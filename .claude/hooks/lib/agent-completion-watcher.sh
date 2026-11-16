@@ -15,8 +15,10 @@
 #   YOUROS_COMPLETION_PID               PID file written on start
 #   YOUROS_COMPLETION_LOCK              singleton lock file (default ~/.youros/subagents/completion-watcher.lock)
 #   YOUROS_COMPLETION_WATCHER_INTERVAL  poll interval in seconds (default 5)
+#   YOUROS_COMPLETION_WATCHER_MAX_LIFETIME  hard lifetime cap in seconds (default 7200)
 
 POLL_INTERVAL="${YOUROS_COMPLETION_WATCHER_INTERVAL:-5}"
+MAX_LIFETIME="${YOUROS_COMPLETION_WATCHER_MAX_LIFETIME:-7200}"
 BACKEND_URL="${YOUROS_BACKEND_URL:-https://127.0.0.1:8000}"
 ANNC_FILE="${YOUROS_COMPLETION_ANNC:-$HOME/.youros/subagents/pending-completion-announcements.jsonl}"
 STATE_FILE="${YOUROS_COMPLETION_STATE:-$HOME/.youros/subagents/completion-watcher-state.json}"
@@ -27,32 +29,35 @@ COUNT_FILE="${YOUROS_COMPLETION_COUNT:-}"   # running-agent count written by POL
 EMPTY_THRESHOLD="${YOUROS_COMPLETION_WATCHER_EMPTY_THRESHOLD:-3}"
 MAX_BACKOFF=30   # seconds; cap for exponential backoff on poll failure
 
-# Singleton: only one watcher may run host-wide at any time, regardless of how
-# many worktrees are open. We use an OS-level exclusive lock so the guarantee is
-# atomic even if several sessions start simultaneously.
-#
-# _ACW_LOCKED=1 is injected by the re-exec path below so the second invocation
-# (the actual daemon) skips this block and proceeds to the loop.
+# Singleton: only one watcher may run per LOCK_FILE at any time, regardless of how
+# many worktrees are open. Acquire an OS-level BSD flock(2) on an inherited file
+# descriptor, reset SIGINT/SIGTERM from SIG_IGN to SIG_DFL (background jobs in
+# non-interactive Bash 3.2 inherit SIG_IGN and otherwise ignore `trap ... INT`),
+# and exec bash directly so the loop process itself owns the lock with no wrapper.
 if [ -z "${_ACW_LOCKED:-}" ]; then
     _SELF="${BASH_SOURCE[0]:-$0}"
     mkdir -p "$(dirname "$LOCK_FILE")" 2>/dev/null || true
-    if command -v lockf >/dev/null 2>&1; then
-        # macOS/BSD: re-exec this script under lockf, which holds an exclusive
-        # BSD flock(2) on LOCK_FILE for the lifetime of its child process.
-        # -k keeps the lock file on exit (required when multiple processes race).
-        # -t 1 waits up to 1s so a session-start that just killed the old
-        #   watcher has time to release the lock before we give up.
-        # If the lock is already held after 1s, lockf exits non-zero → we exit 0.
-        _ACW_LOCKED=1 exec lockf -k -t 1 "$LOCK_FILE" bash "$_SELF" 2>/dev/null
-        exit 0  # only reached when exec itself fails (lockf binary missing)
-    elif command -v flock >/dev/null 2>&1; then
-        # Linux: acquire the lock on fd 9; hold it for the process lifetime.
-        exec 9>"$LOCK_FILE"
-        if ! flock -w 1 9; then
-            exit 0
-        fi
-    fi
-    # Fallthrough (neither tool available): rely on the periodic ghost purge below.
+    exec python3 - "$LOCK_FILE" "$_SELF" <<'PY'
+import fcntl, os, signal, sys, time
+
+lock_path, script_path = sys.argv[1], sys.argv[2]
+fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+os.set_inheritable(fd, True)
+deadline = time.monotonic() + 1.0
+while True:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except OSError:
+        if time.monotonic() >= deadline:
+            sys.exit(0)
+        time.sleep(0.05)
+
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+os.environ["_ACW_LOCKED"] = "1"
+os.execvp("bash", ["bash", script_path])
+PY
 fi
 
 mkdir -p "$(dirname "$ANNC_FILE")" 2>/dev/null || true
@@ -60,14 +65,39 @@ mkdir -p "$(dirname "$STATE_FILE")" 2>/dev/null || true
 
 echo $$ > "$PID_FILE" 2>/dev/null || true
 
+START_EPOCH="$(date +%s)"
 CURL_PID=""
 CURL_TMP=""
+SLEEP_PID=""
 # Allocate a per-run temp file for the running-agent count if not injected.
 if [ -z "$COUNT_FILE" ]; then
     COUNT_FILE="$(mktemp -t completion-watcher-count.XXXXXX 2>/dev/null)" || COUNT_FILE=""
 fi
 
-trap 'rm -f "$PID_FILE" "${CURL_TMP:-}" "${COUNT_FILE:-}"; [ -n "${CURL_PID:-}" ] && kill "${CURL_PID}" 2>/dev/null; true' EXIT INT TERM
+_cleanup() {
+    [ -n "${SLEEP_PID:-}" ] && kill "${SLEEP_PID}" 2>/dev/null || true
+    [ -n "${CURL_PID:-}" ] && kill "${CURL_PID}" 2>/dev/null || true
+    rm -f "$PID_FILE" "${CURL_TMP:-}" "${COUNT_FILE:-}"
+}
+trap '_cleanup' EXIT
+trap 'exit 0' INT TERM
+
+_sleep_bounded() {
+    local want="$1"
+    local now rem
+    now="$(date +%s)"
+    rem=$((MAX_LIFETIME - (now - START_EPOCH)))
+    if [ "$rem" -le 0 ]; then
+        exit 0
+    fi
+    if [ "$want" -gt "$rem" ]; then
+        want="$rem"
+    fi
+    sleep "$want" &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" 2>/dev/null || true
+    SLEEP_PID=""
+}
 
 # Python snippet: compare current /api/agents response against the known-state
 # file. Emit any running → terminal transitions to the announcements file.
@@ -157,20 +187,11 @@ EMPTY_POLLS=0     # consecutive polls where running-agent count == 0
 SAW_RUNNING=0     # set to 1 once we observe at least one running agent
 
 while true; do
-    sleep "$POLL_INTERVAL"
+    _sleep_bounded "$POLL_INTERVAL"
     POLL_COUNT=$((POLL_COUNT + 1))
 
-    # ── Fix 3: Periodic ghost purge with kill -0 liveness guard ──────────────
-    # Belt-and-suspenders for any sibling that bypassed the lock (e.g. LOCK_FILE
-    # manually deleted, or OS without flock/lockf support).
-    # MUST NOT kill a process without first verifying it is still alive.
-    # This prevents the ghost-reaper-kills-live-agent bug (feedback_ghost_reaper_live_pid_check.md).
-    if [ $((POLL_COUNT % 12)) -eq 0 ]; then
-        while IFS= read -r _gpid; do
-            [ "$_gpid" = "$$" ] && continue
-            kill -0 "$_gpid" 2>/dev/null || continue  # already dead — skip
-            kill "$_gpid" 2>/dev/null || true
-        done < <(pgrep -f "agent-completion-watcher.sh" 2>/dev/null)
+    if [ $(( $(date +%s) - START_EPOCH )) -ge "$MAX_LIFETIME" ]; then
+        exit 0
     fi
 
     # ── In-flight curl guard ──────────────────────────────────────────────────
@@ -215,7 +236,7 @@ while true; do
             else
                 _backoff="$MAX_BACKOFF"
             fi
-            sleep "$_backoff"
+            _sleep_bounded "$_backoff"
         fi
         rm -f "$CURL_TMP" 2>/dev/null || true
         CURL_PID=""
