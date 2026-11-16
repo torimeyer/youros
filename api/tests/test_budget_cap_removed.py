@@ -54,19 +54,25 @@ def test_bridge_spawn_body_has_no_budget_field():
 # ---------------------------------------------------------------------------
 
 def test_spawn_agent_cmd_has_no_max_budget_flag():
-    """spawn_agent must not pass --max-budget-usd to the claude subprocess.
+    """A spawn that does not ask for a budget gets no --max-budget-usd.
 
     On subscription auth the flag is ignored by billing but still enforced
-    by the claude CLI, terminating the agent when it hits the cap.
+    by the claude CLI, terminating the agent when it hits the cap. →3119
+    allows an explicit, caller-requested cap; →3125 makes sure the schema's
+    default budget never becomes one. The spawn-endpoint behaviour is covered
+    by test_spawn_without_budget_field_has_no_spend_cap; this guards the
+    command builder and the call site.
     """
-    source = AGENTS_PY_PATH.read_text()
+    import sys
+    sys.path.insert(0, str(AGENTS_PY_PATH.parent.parent))
+    from routers.agents import _build_claude_print_spawn_cmd
 
-    # Find the cmd = [...] block that spawns claude --print and check it
-    # does not include --max-budget-usd.
-    assert "--max-budget-usd" not in source, (
-        "agents.py must not pass --max-budget-usd to the claude subprocess. "
-        "Removing it ensures subscription-auth agents are not killed by a "
-        "billing cap that has no effect on per-month costs."
+    cmd = _build_claude_print_spawn_cmd(model="claude-opus-5-5", perm_mode="default", budget=None)
+    assert "--max-budget-usd" not in cmd
+
+    source = AGENTS_PY_PATH.read_text()
+    assert 'budget=body.budget if "budget" in body.model_fields_set else None' in source, (
+        "spawn must only pass a hard spend cap when the request explicitly set a budget"
     )
 
 

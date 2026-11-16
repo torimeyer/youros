@@ -312,6 +312,7 @@ async def test_recover_endpoint_preserves_worker_flags(monkeypatch):
         "status": "failed",
         "model": "claude-opus-5-5",
         "budget": "4.25",
+        "budget_cap": "4.25",  # →3125: only an explicitly requested cap is stored and carried over
         "prompt": "Analyze service logs.",
         "recovery_count": 0,
     }
@@ -508,3 +509,52 @@ def test_extract_drain_stream_chunks_annotates_forwarded_subagent_blocks():
     assert u_texts == []
     assert u_had_model is True
     assert u_tool_delta == -1
+
+
+@pytest.mark.asyncio
+async def test_recover_without_requested_cap_has_no_spend_cap(monkeypatch):
+    """→3125: a helper that never asked for a cap must not gain the stored
+    default budget as a cap when it is recovered."""
+    import routers.agents as agents_mod
+    from main import app
+
+    captured = _install_spawn_capture(monkeypatch)
+    agents_mod.agent_metadata["test-3125-recover-default"] = {
+        "status": "failed",
+        "model": "claude-opus-5-5",
+        "budget": "2.0",
+        "prompt": "Analyze service logs.",
+        "recovery_count": 0,
+    }
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post("/api/agents/test-3125-recover-default/recover")
+
+    assert resp.status_code == 200, resp.text
+    assert len(captured) == 1
+    assert "--max-budget-usd" not in captured[0]
+
+
+@pytest.mark.asyncio
+async def test_spawn_without_budget_field_has_no_spend_cap(monkeypatch):
+    """→3125: a spawn that never asks for a budget must not get the schema's
+    2.0 default turned into a hard --max-budget-usd cap. On subscription auth
+    the cap saves nothing and stops helpers before they write any code."""
+    from main import app
+
+    captured = _install_spawn_capture(monkeypatch)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/api/agents/spawn",
+            json={
+                "name": "test-3125-no-budget",
+                "prompt": "Build the thing.",
+                "model": "opus",
+                "isolation": "none",
+            },
+        )
+
+    assert resp.status_code == 200, resp.text
+    assert len(captured) == 1
+    assert "--max-budget-usd" not in captured[0]
