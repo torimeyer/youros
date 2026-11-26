@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -854,9 +855,52 @@ _TRANSCRIPT_FLUSH_INTERVAL: float = 25.0
 # If a subprocess produces NO stdout for this many seconds while still
 # running, we treat it as wedged and kill it. Without this guard, agents
 # can register, heartbeat forever, and never stream model output, which
-# looks indistinguishable from a healthy long-running agent. Override in
-# tests via monkeypatch to keep suites fast.
-_STDOUT_SILENCE_LIMIT_SECONDS: float = 300.0
+# looks indistinguishable from a healthy long-running agent. Override via
+# YOUROS_STDOUT_SILENCE_LIMIT_SECONDS or in tests via monkeypatch.
+def _parse_stdout_silence_limit(default: float = 900.0) -> float:
+    raw = os.environ.get("YOUROS_STDOUT_SILENCE_LIMIT_SECONDS", "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        return val if val > 0 else default
+    except ValueError:
+        return default
+
+
+_STDOUT_SILENCE_LIMIT_SECONDS: float = _parse_stdout_silence_limit(900.0)
+
+# External CLI runtimes that manage their own process trees and lifecycle hooks.
+_EXTERNAL_CLI_SOURCES = frozenset({"claude-code", "gemini-cli"})
+
+# In warm-standby mode (YOUROS_STANDBY=1), _agents_snapshot_loop does not run,
+# so list_agents refreshes _cached_snapshot on demand once it ages past this TTL.
+_STANDBY_SNAPSHOT_TTL_SECONDS: float = 2.0
+
+
+def _is_standby_mode() -> bool:
+    """Return True when the backend is running in warm-standby mode."""
+    for mod_name in ("main", "api.main"):
+        main_mod = sys.modules.get(mod_name)
+        if main_mod is not None:
+            fn = getattr(main_mod, "is_standby_mode", None)
+            if callable(fn):
+                return bool(fn())
+    return os.environ.get("YOUROS_STANDBY", "").strip().lower() in ("1", "true", "yes")
+
+
+def _snapshot_needs_refresh(snapshot: dict) -> bool:
+    """Return True when the cached snapshot is cold or past standby TTL."""
+    computed_at_raw = snapshot.get("computed_at")
+    if computed_at_raw is None:
+        return True
+    if not _is_standby_mode():
+        return False
+    computed_dt = _parse_iso(computed_at_raw) if isinstance(computed_at_raw, str) else None
+    if computed_dt is None:
+        return True
+    age_s = (datetime.now(timezone.utc) - computed_dt).total_seconds()
+    return age_s >= _STANDBY_SNAPSHOT_TTL_SECONDS
 
 # Tighter startup limit: if a subprocess has never produced any stdout,
 # kill it much sooner. A subprocess hanging before its first byte is
@@ -2787,8 +2831,8 @@ def _autocomplete_exited_subagents() -> bool:
     now = datetime.now(timezone.utc)
     changed = False
     for name, meta in agent_metadata.items():
-        # Only Agent-tool subagents.
-        if meta.get("source") != "claude-code":
+        # Only Agent-tool / external CLI subagents.
+        if meta.get("source") not in _EXTERNAL_CLI_SOURCES:
             continue
         if meta.get("status") != "running":
             continue
@@ -2984,11 +3028,11 @@ def _recover_stale_agents():
             meta["last_heartbeat_at"] = now.isoformat()
             changed = True
             continue
-        # Case 2: external Claude Code session with recent heartbeat. Keep.
+        # Case 2: external CLI session (Claude Code or Gemini CLI) with recent heartbeat. Keep.
         # We trust the heartbeat ONLY when the agent's source says it has
         # an external process tree. Backend-spawned agents do not.
         source = meta.get("source")
-        if source == "claude-code":
+        if source in _EXTERNAL_CLI_SOURCES:
             heartbeat_raw = meta.get("last_heartbeat_at") or meta.get("spawned_at")
             heartbeat = _parse_iso(heartbeat_raw) if isinstance(heartbeat_raw, str) else None
             if heartbeat is not None:
@@ -3010,7 +3054,7 @@ def _recover_stale_agents():
         #   A. PID is alive (even as orphan/reparented process)
         #   B. Worktree branch has commits since spawn (agent wrote real work)
         #   C. Transcript file is non-empty (agent produced output)
-        if source == "claude-code":
+        if source in _EXTERNAL_CLI_SOURCES:
             _keep_alive = False
             # Signal A: PID alive as orphan
             if pid and _is_pid_alive(pid):
@@ -4851,7 +4895,8 @@ def _extract_drain_stream_chunks(event: Any) -> tuple[list[str], bool, int]:
                         texts.append(f"\n[subagent: {parent_id}] [thinking] {thinking_val}\n")
                 elif btype == "tool_use":
                     had_model = True
-                    tool_delta += 1
+                    if not parent_id:
+                        tool_delta += 1
     elif etype == "user":
         if event.get("isMeta") is not True:
             msg = event.get("message")
@@ -4863,14 +4908,15 @@ def _extract_drain_stream_chunks(event: Any) -> tuple[list[str], bool, int]:
                     ubtype = ublock.get("type")
                     if ubtype == "tool_result":
                         had_model = True
-                        tool_delta -= 1
+                        if not parent_id:
+                            tool_delta -= 1
                     elif parent_id and ubtype == "text" and (ublock.get("text") or "").strip():
                         had_model = True
             elif parent_id and isinstance(ucontent, str) and ucontent.strip():
                 had_model = True
     elif etype in ("tool_result", "thinking"):
         had_model = True
-        if etype == "tool_result":
+        if etype == "tool_result" and not parent_id:
             tool_delta -= 1
 
     return texts, had_model, tool_delta
@@ -4953,11 +4999,9 @@ async def get_agent_transcript(name: str):
         actual_bytes = 0
 
     suffix = source.suffix.lower()
-    jsonl_entries: Optional[list[dict]] = None
     try:
         if suffix in (".output", ".jsonl") or _looks_like_jsonl(source):
-            jsonl_entries = _parse_jsonl_transcript_entries(source)
-            content = _format_jsonl_transcript_from_entries(jsonl_entries)
+            content = _format_jsonl_transcript(source)
         else:
             content = source.read_text(errors="replace")
     except OSError as exc:
@@ -4972,15 +5016,12 @@ async def get_agent_transcript(name: str):
             reason = f"Transcript for '{name}' is empty."
         return {"name": name, "content": "", "bytes": actual_bytes, "empty": True, "reason": reason}
 
-    resp_payload: dict[str, Any] = {
+    return {
         "name": name,
         "content": content,
         "bytes": actual_bytes,
         "empty": False,
     }
-    if jsonl_entries is not None:
-        resp_payload["entries"] = jsonl_entries
-    return resp_payload
 
 
 def _looks_like_jsonl(path: Path) -> bool:
@@ -5164,7 +5205,7 @@ async def _compute_agents_snapshot_async(run_autocomplete: bool = True) -> dict:
                 agents_map[name] = {**agents_map[name], "source": meta_source}
             continue
         pid = meta.get("pid")
-        is_registered = meta.get("source") == "claude-code"
+        is_registered = meta.get("source") in _EXTERNAL_CLI_SOURCES
         persisted_status = meta.get("status")
         if persisted_status == "completed":
             agents_map[name] = {
@@ -5290,14 +5331,14 @@ async def _compute_agents_snapshot_async(run_autocomplete: bool = True) -> dict:
                     persisted_pass_changed = True
                     agents_map[name] = {
                         "name": name,
-                        "source": "claude-code",
+                        "source": meta.get("source") or "claude-code",
                         **meta,
                         "status": "abandoned",
                     }
                 else:
                     agents_map[name] = {
                         "name": name,
-                        "source": "claude-code",
+                        "source": meta.get("source") or "claude-code",
                         **meta,
                         "status": "running",
                     }
@@ -5349,7 +5390,7 @@ async def _compute_agents_snapshot_async(run_autocomplete: bool = True) -> dict:
             continue
         age_seconds = (now_for_sweep - last_seen).total_seconds()
         source = agent.get("source") or (agent_metadata.get(name) or {}).get("source")
-        is_cc_subagent = source == "claude-code"
+        is_cc_subagent = source in _EXTERNAL_CLI_SOURCES
         threshold = (
             STALE_CLAUDE_CODE_SUBAGENT_SECONDS
             if is_cc_subagent
@@ -5638,16 +5679,15 @@ async def list_agents(
     # Read from the background snapshot cache (→1219). Latency: <10 ms.
     async with _snapshot_lock:
         snapshot = dict(_cached_snapshot)
-    if snapshot.get("computed_at") is None:
-        # Cold cache: single-flight the compute so concurrent cold-cache polls
-        # (dashboard storm at startup) collapse into ONE compute instead of
-        # each running its own, exhausting the thread pool and wedging the
-        # event loop (→1687/→1738). Double-checked: a prior holder may have
-        # filled the cache while we waited on the compute lock.
+    if _snapshot_needs_refresh(snapshot):
+        # Cold cache or stale standby snapshot: single-flight the compute so
+        # concurrent polls collapse into ONE compute instead of each running
+        # its own and exhausting the thread pool (→1687/→1738). Double-checked:
+        # a prior holder may have refreshed the cache while we waited.
         async with _snapshot_compute_lock:
             async with _snapshot_lock:
                 snapshot = dict(_cached_snapshot)
-            if snapshot.get("computed_at") is None:
+            if _snapshot_needs_refresh(snapshot):
                 computed = await _compute_agents_snapshot_async()
                 async with _snapshot_lock:
                     _cached_snapshot.update(computed)
@@ -7819,8 +7859,8 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
               Phase 2 — bytes (hook events) but no model output:
                 _STDOUT_API_HANG_LIMIT_SECONDS (120s). Hooks prove the process
                 started; the extended window covers the API round-trip itself.
-              Phase 3 — had model output, now silent:
-                _STDOUT_SILENCE_LIMIT_SECONDS (300s). Mid-stream stall.
+              Phase 3 - had model output, now silent:
+                _STDOUT_SILENCE_LIMIT_SECONDS (900s default). Mid-stream stall.
             """
             _had_any_byte = False
             _had_model_output = False
@@ -7829,10 +7869,6 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             _first_any_byte_at = [time.monotonic()]  # set once; Phase 2 uses this
             _last_model_output_at = [time.monotonic()]
             _open_tool_calls = [0]  # incremented on tool_use, decremented on tool_result
-
-            # stream-json event types that indicate model activity (excluding
-            # "assistant" which is handled separately to extract nested text)
-            _MODEL_EVENT_TYPES = frozenset(("tool_result", "thinking"))
 
             async def _heartbeat_loop() -> None:
                 while True:
@@ -12970,6 +13006,7 @@ class _AgentRuntimeHandoffRequest(BaseModel):
     task_id: Optional[str] = None
     transition_note: Optional[str] = None
     repo_path: Optional[str] = None
+    context_pages: Optional[list[str]] = None
 
 
 @router.post("/agents/{name}/handoff-runtime")
@@ -12989,6 +13026,7 @@ async def handoff_agent_runtime_endpoint(
             task_id=body.task_id,
             transition_note=body.transition_note,
             repo_path=body.repo_path,
+            context_pages=body.context_pages,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

@@ -304,12 +304,16 @@ def test_gemini_settings_json_exists_and_wires_lifecycle_hooks():
 async def test_session_start_gemini_registers_agent_and_passes_endpoint_contract(
     tmp_path: Path, mock_youros_server: _RecordedServer
 ):
-    """Gemini SessionStart registers gemini-cli-<sid> with source='gemini-cli'."""
+    """Gemini SessionStart without model records 'unknown' and preserves .ostk/current_model."""
     # Also set CLAUDE_PROJECT_DIR=True here to prove compatibility with Gemini CLI 0.57.0
     # HookRunner, which exports both GEMINI_PROJECT_DIR and CLAUDE_PROJECT_DIR.
     env, proj_dir = _build_hook_env(
         tmp_path, "gemini", mock_youros_server.base_url, also_set_claude_dir=True
     )
+    # Pre-seed Claude's real current_model to verify Gemini never overwrites it with "unknown".
+    current_model_file = proj_dir / ".ostk" / "current_model"
+    current_model_file.write_text("claude-opus-4-6\n", encoding="utf-8")
+
     payload = {
         "session_id": "gem9876543210abcdef",
         "cwd": str(proj_dir),
@@ -337,11 +341,11 @@ async def test_session_start_gemini_registers_agent_and_passes_endpoint_contract
     assert isinstance(body, dict)
     assert body["name"] == "gemini-cli-gem9876543"
     assert body["source"] == "gemini-cli"
-    assert body["model"] == "gemini-3.1-pro-preview"
+    assert body["model"] == "unknown"
     assert body["status"] == "running"
     assert body["description"] == f"Gemini CLI session (cwd: {proj_dir})"
-    assert (proj_dir / ".ostk" / "current_model").read_text().strip() == (
-        "gemini-3.1-pro-preview"
+    assert current_model_file.read_text(encoding="utf-8").strip() == "claude-opus-4-6", (
+        "Gemini SessionStart with no model must not overwrite .ostk/current_model"
     )
 
     # Verify the exact body is accepted with HTTP 200 by POST /api/agents/register.
@@ -356,7 +360,7 @@ async def test_session_start_gemini_registers_agent_and_passes_endpoint_contract
             api_resp = await client.post("/api/agents/register", json=body)
     assert api_resp.status_code == 200, api_resp.text
     assert agent_metadata[body["name"]]["source"] == "gemini-cli"
-    assert agent_metadata[body["name"]]["model"] == "gemini-3.1-pro-preview"
+    assert agent_metadata[body["name"]]["model"] == "unknown"
 
     agent_metadata.pop(body["name"], None)
 
@@ -1141,6 +1145,190 @@ def test_agent_completion_watcher_singleton_test_is_sandbox_scoped():
     assert re.search(r"cp\s+\"[^\"]+\"\s+\"\$WATCHER\"", src), (
         "agent_completion_watcher_singleton.sh must copy the watcher script into $SCRATCH"
     )
+
+
+# ---------------------------------------------------------------------------
+# 10. Item 21 (3117): Gemini model name + backend/reaper/watcher liveness parity
+# ---------------------------------------------------------------------------
+
+
+def test_session_start_gemini_without_model_does_not_create_current_model_file(
+    tmp_path: Path, mock_youros_server: _RecordedServer
+):
+    """When .ostk/current_model does not exist, Gemini SessionStart with no model must not write 'unknown'."""
+    env, proj_dir = _build_hook_env(tmp_path, "gemini", mock_youros_server.base_url)
+    current_model_file = proj_dir / ".ostk" / "current_model"
+    assert not current_model_file.exists()
+
+    res = subprocess.run(
+        ["bash", str(HOOKS_DIR / "session-start.sh")],
+        input=json.dumps(
+            {
+                "session_id": "gem1122334455",
+                "cwd": str(proj_dir),
+                "hook_event_name": "SessionStart",
+            }
+        ),
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=10,
+    )
+    assert res.returncode == 0, res.stderr
+    assert not current_model_file.exists(), (
+        "session-start.sh must not write 'unknown' into .ostk/current_model"
+    )
+    reg_reqs = [r for r in mock_youros_server.snapshot() if r["path"] == "/api/agents/register"]
+    assert len(reg_reqs) == 1
+    assert reg_reqs[0]["body"]["model"] == "unknown"
+
+
+def test_recover_stale_agents_keeps_active_gemini_cli_sessions_alive(monkeypatch):
+    """Item 21: _recover_stale_agents must keep active gemini-cli rows running across restarts."""
+    from datetime import datetime, timedelta, timezone
+    import routers.agents as agents_mod
+
+    now = datetime.now(timezone.utc)
+    recent_hb = (now - timedelta(seconds=30)).isoformat()
+    old_hb = (now - timedelta(hours=2)).isoformat()
+    fake_pid = 777777
+    killed_pids: list[tuple[int, int]] = []
+
+    saved_meta = dict(agents_mod.agent_metadata)
+    try:
+        agents_mod.agent_metadata.clear()
+        agents_mod.agent_metadata["gemini-cli-live-hb"] = {
+            "source": "gemini-cli",
+            "status": "running",
+            "spawned_at": recent_hb,
+            "last_heartbeat_at": recent_hb,
+        }
+        agents_mod.agent_metadata["gemini-cli-orphan-pid"] = {
+            "source": "gemini-cli",
+            "status": "running",
+            "spawned_at": old_hb,
+            "last_heartbeat_at": old_hb,
+            "pid": fake_pid,
+        }
+
+        monkeypatch.setattr(agents_mod, "_save_agent_state", lambda: None)
+        monkeypatch.setattr(agents_mod, "_is_pid_alive", lambda pid: pid == fake_pid)
+        monkeypatch.setattr(agents_mod, "_is_pid_my_child", lambda pid: False)
+        monkeypatch.setattr(os, "kill", lambda pid, sig: killed_pids.append((pid, sig)))
+
+        agents_mod._recover_stale_agents()
+
+        assert killed_pids == [], f"Live gemini-cli PID must not be signalled: {killed_pids}"
+        assert agents_mod.agent_metadata["gemini-cli-live-hb"]["status"] == "running", (
+            "Active gemini-cli session with fresh heartbeat must not be marked abandoned on restart"
+        )
+        assert agents_mod.agent_metadata["gemini-cli-orphan-pid"]["status"] == "running", (
+            "Active gemini-cli session with live orphan PID must not be marked abandoned on restart"
+        )
+    finally:
+        agents_mod.agent_metadata.clear()
+        agents_mod.agent_metadata.update(saved_meta)
+
+
+def test_ghost_reaper_includes_gemini_cli_alongside_claude_code(tmp_path, monkeypatch):
+    """Item 21: ghost_reaper keeps live gemini-cli sessions and reaps dead/wallclock ghosts."""
+    from datetime import datetime, timedelta, timezone
+    from services.ghost_reaper import find_wallclock_exceeded, reap_ghost_agents
+
+    now = datetime(2026, 11, 26, 18, 0, 0, tzinfo=timezone.utc)
+    fresh = (now - timedelta(minutes=1)).isoformat()
+    stale = (now - timedelta(minutes=10)).isoformat()
+    old_spawn = (now - timedelta(hours=7)).isoformat()
+
+    (tmp_path / "gemini-ghost.md").write_text("")
+    (tmp_path / "gemini-live.md").write_text("")
+
+    registry = {
+        "gemini-ghost": {"source": "gemini-cli", "status": "running", "last_heartbeat_at": stale},
+        "gemini-live": {"source": "gemini-cli", "status": "running", "last_heartbeat_at": fresh},
+    }
+    victims = reap_ghost_agents(registry, tmp_path, now)
+    assert victims == ["gemini-ghost"]
+
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+    wc_reg = {
+        "gemini-stuck": {
+            "source": "gemini-cli",
+            "status": "running",
+            "spawned_at": old_spawn,
+            "pid": 54321,
+        }
+    }
+    exceeded = find_wallclock_exceeded(wc_reg, tmp_path, now)
+    assert exceeded == [("gemini-stuck", 54321)]
+
+
+def test_agent_completion_watcher_tracks_gemini_cli_subagents_and_skips_main_sessions(tmp_path):
+    """Item 21: agent-completion-watcher.sh polls all sources and announces gemini-cli subagent landings."""
+    watcher_src = (HOOKS_DIR / "lib" / "agent-completion-watcher.sh").read_text(encoding="utf-8")
+    assert "?source=claude-code&summary=1" not in watcher_src, (
+        "Watcher curl must not filter out gemini-cli agents with ?source=claude-code"
+    )
+    assert "?summary=1" in watcher_src
+
+    # Extract POLL_PY block from agent-completion-watcher.sh and run it directly against a fixture.
+    m = re.search(r"POLL_PY='\n(.*?)\n'", watcher_src, re.DOTALL)
+    assert m is not None, "Could not locate POLL_PY block in agent-completion-watcher.sh"
+    poll_py = m.group(1)
+
+    resp_file = tmp_path / "resp.json"
+    annc_file = tmp_path / "annc.jsonl"
+    state_file = tmp_path / "state.jsonl"
+    count_file = tmp_path / "count.txt"
+
+    # Poll 1: gemini subagent running + gemini main session running
+    resp_file.write_text(
+        json.dumps(
+            {
+                "agents": [
+                    {"name": "gemini-worker-1", "source": "gemini-cli", "status": "running"},
+                    {"name": "gemini-cli-abc1234567", "source": "gemini-cli", "status": "running"},
+                    {"name": "claude-code-def1234567", "source": "claude-code", "status": "running"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    r1 = subprocess.run(
+        [sys.executable, "-c", poll_py, str(resp_file), str(annc_file), str(state_file), str(count_file)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert r1.returncode == 0
+    assert count_file.read_text(encoding="utf-8").strip() == "1"
+    state_rows = [json.loads(line) for line in state_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert state_rows == [{"name": "gemini-worker-1", "status": "running"}]
+
+    # Poll 2: gemini subagent completes -> announcement emitted
+    resp_file.write_text(
+        json.dumps(
+            {
+                "agents": [
+                    {"name": "gemini-worker-1", "source": "gemini-cli", "status": "completed"},
+                    {"name": "gemini-cli-abc1234567", "source": "gemini-cli", "status": "completed"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    r2 = subprocess.run(
+        [sys.executable, "-c", poll_py, str(resp_file), str(annc_file), str(state_file), str(count_file)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert r2.returncode == 0
+    assert count_file.read_text(encoding="utf-8").strip() == "0"
+    annc_rows = [json.loads(line) for line in annc_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(annc_rows) == 1
+    assert annc_rows[0]["name"] == "gemini-worker-1"
+    assert annc_rows[0]["status"] == "completed"
 
 
 

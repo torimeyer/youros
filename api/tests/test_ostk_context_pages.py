@@ -172,45 +172,45 @@ def test_parse_context_pages_output_empty_pinned_ownerless_and_future_json():
 
 
 @pytest.mark.asyncio
-async def test_list_context_pages_subprocess_and_graceful_degradation(tmp_path):
+async def test_list_context_pages_uses_ostk_service_and_degrades_gracefully(tmp_path):
+    from services.ostk import OstkError
+
     captured: dict = {}
 
-    async def fake_exec(*args, **kwargs):
-        captured["args"] = list(args)
-        captured["kwargs"] = dict(kwargs)
-        return _FakeAsyncProc(
-            stdout=json.dumps(
+    class _FakeOstkService:
+        def __init__(self, cwd: str | None = None):
+            captured["cwd"] = cwd
+
+        async def _run(self, *args: str, timeout: float = 5) -> str:
+            captured["args"] = list(args)
+            captured["timeout"] = timeout
+            return json.dumps(
                 {
                     "ok": True,
                     "verb": "context_pages",
                     "output": "  hot  1200 tok  active-brief @claude-1\n\n1 pages, 1200 tokens total (1200 hot)",
                 }
-            ),
-            returncode=0,
-        )
+            )
 
-    with patch("services.ostk_context_pages.asyncio.create_subprocess_exec", side_effect=fake_exec):
+    with patch("services.ostk_context_pages.OstkService", _FakeOstkService):
         res = await ostk_context_pages.list_context_pages(cwd=tmp_path)
 
-    assert captured["args"] == ["ostk", "context-pages", "--json"]
-    assert captured["kwargs"]["stdin"] == asyncio.subprocess.DEVNULL
-    assert captured["kwargs"]["cwd"] == str(tmp_path)
+    assert captured["cwd"] == str(tmp_path)
+    assert captured["args"] == ["context-pages", "--json"]
     assert res["available"] is True
     assert len(res["pages"]) == 1
     assert res["pages"][0]["name"] == "active-brief"
     assert res["hot_tokens"] == 1200
 
-    # Non-zero exit (no .ostk dir) degrades cleanly
-    with patch(
-        "services.ostk_context_pages.asyncio.create_subprocess_exec",
-        new=AsyncMock(
-            return_value=_FakeAsyncProc(
-                stdout="",
-                stderr="error: no .ostk/ directory found in any parent",
-                returncode=1,
-            )
-        ),
-    ):
+    # OstkError (non-zero exit / no .ostk dir) degrades cleanly
+    class _ErrorOstkService:
+        def __init__(self, cwd: str | None = None):
+            pass
+
+        async def _run(self, *args: str, timeout: float = 5) -> str:
+            raise OstkError("error: no .ostk/ directory found in any parent")
+
+    with patch("services.ostk_context_pages.OstkService", _ErrorOstkService):
         degraded = await ostk_context_pages.list_context_pages(cwd=tmp_path)
     assert degraded == {
         "available": False,
@@ -221,42 +221,46 @@ async def test_list_context_pages_subprocess_and_graceful_degradation(tmp_path):
     }
 
     # Missing binary degrades cleanly
-    with patch(
-        "services.ostk_context_pages.asyncio.create_subprocess_exec",
-        side_effect=FileNotFoundError("ostk not found"),
-    ):
+    class _MissingOstkService:
+        def __init__(self, cwd: str | None = None):
+            pass
+
+        async def _run(self, *args: str, timeout: float = 5) -> str:
+            raise FileNotFoundError("ostk not found")
+
+    with patch("services.ostk_context_pages.OstkService", _MissingOstkService):
         missing = await ostk_context_pages.list_context_pages(cwd=tmp_path)
     assert missing["available"] is False
     assert missing["pages"] == []
 
-    # Hung subprocess times out and gets killed cleanly
-    hung_proc = _FakeAsyncProc(hang=True)
-    with (
-        patch.object(ostk_context_pages, "_SUBPROCESS_TIMEOUT_SECONDS", 0.02),
-        patch(
-            "services.ostk_context_pages.asyncio.create_subprocess_exec",
-            new=AsyncMock(return_value=hung_proc),
-        ),
-    ):
+    # Timeout degrades cleanly
+    class _TimeoutOstkService:
+        def __init__(self, cwd: str | None = None):
+            pass
+
+        async def _run(self, *args: str, timeout: float = 5) -> str:
+            raise OstkError("ostk command timed out")
+
+    with patch("services.ostk_context_pages.OstkService", _TimeoutOstkService):
         timed_out = await ostk_context_pages.list_context_pages(cwd=tmp_path)
-    assert hung_proc.killed is True
     assert timed_out["available"] is False
     assert timed_out["pages"] == []
 
 
 @pytest.mark.asyncio
 async def test_pin_restore_store_commands_and_name_validation(tmp_path):
-    calls: list[list[str]] = []
+    calls: list[tuple[str | None, list[str]]] = []
 
-    async def fake_exec(*args, **kwargs):
-        calls.append(list(args))
-        verb = args[1]
-        return _FakeAsyncProc(
-            stdout=json.dumps({"ok": True, "verb": verb.replace("-", "_"), "output": f"{verb} ok"}),
-            returncode=0,
-        )
+    class _RecordingOstkService:
+        def __init__(self, cwd: str | None = None):
+            self._cwd = cwd
 
-    with patch("services.ostk_context_pages.asyncio.create_subprocess_exec", side_effect=fake_exec):
+        async def _run(self, *args: str, timeout: float = 5) -> str:
+            calls.append((self._cwd, list(args)))
+            verb = args[0]
+            return json.dumps({"ok": True, "verb": verb.replace("-", "_"), "output": f"{verb} ok"})
+
+    with patch("services.ostk_context_pages.OstkService", _RecordingOstkService):
         pin_res = await ostk_context_pages.pin_context_page("arch-plan", unpin=False, cwd=tmp_path)
         unpin_res = await ostk_context_pages.pin_context_page("arch-plan", unpin=True, cwd=tmp_path)
         restore_res = await ostk_context_pages.restore_context_page("arch-plan", cwd=tmp_path)
@@ -266,9 +270,9 @@ async def test_pin_restore_store_commands_and_name_validation(tmp_path):
             owner="saa-3114",
             cwd=tmp_path,
         )
-        store_no_owner = await ostk_context_pages.store_context_page(
+        store_dash_content = await ostk_context_pages.store_context_page(
             "plain-note",
-            "Body without owner",
+            "- --json leading dash content",
             cwd=tmp_path,
         )
 
@@ -278,14 +282,14 @@ async def test_pin_restore_store_commands_and_name_validation(tmp_path):
     assert unpin_res["pinned"] is False
     assert restore_res["ok"] is True
     assert store_res["ok"] is True
-    assert store_no_owner["ok"] is True
+    assert store_dash_content["ok"] is True
 
     assert calls == [
-        ["ostk", "context-pin", "arch-plan", "--json"],
-        ["ostk", "context-pin", "arch-plan", "--unpin", "--json"],
-        ["ostk", "context-restore", "arch-plan", "--json"],
-        ["ostk", "context-store", "arch-plan", "Tiered memory design", "--owner", "saa-3114", "--json"],
-        ["ostk", "context-store", "plain-note", "Body without owner", "--json"],
+        (str(tmp_path), ["context-pin", "arch-plan", "--json"]),
+        (str(tmp_path), ["context-pin", "arch-plan", "--unpin", "--json"]),
+        (str(tmp_path), ["context-restore", "arch-plan", "--json"]),
+        (str(tmp_path), ["context-store", "--owner", "saa-3114", "--json", "--", "arch-plan", "Tiered memory design"]),
+        (str(tmp_path), ["context-store", "--json", "--", "plain-note", "- --json leading dash content"]),
     ]
 
     # Guard against empty names and option injection
@@ -469,8 +473,10 @@ async def test_execute_runtime_handoff_promotes_pins_and_embeds_context_page_poi
             "s015-google-setup-inflight-survey",
         ]
 
-        # Also verify HTTP route compatibility via /api/agents/{name}/handoff-runtime
-        # when HandoffRuntimeModal supplies ostk context-load pointers in transition_note
+        # Verify HTTP routes /api/agents/{name}/handoff-runtime and /api/tasks/{task_id}/handoff-runtime
+        # pass structured context_pages directly even with a clean transition_note (no note scraping).
+        import routers.tasks as tasks_mod
+
         pin_mock.reset_mock()
         restore_mock.reset_mock()
         gem_proc_2 = _FakeStreamSubprocess(
@@ -487,11 +493,8 @@ async def test_execute_runtime_handoff_promotes_pins_and_embeds_context_page_poi
 
         app = FastAPI()
         app.include_router(agents_mod.router, prefix="/api")
-        modal_note = (
-            "Switching runtimes\n\n"
-            "Pinned ostk context pages (load via ostk context-load <name>):\n"
-            "- ostk context-load modal-selected-page"
-        )
+        app.include_router(tasks_mod.router, prefix="/api")
+        clean_note = "Switching runtimes for final verification"
         with (
             patch("services.ostk_handoff.subprocess.run", side_effect=fake_ostk_run),
             patch("services.ostk_context_pages.pin_context_page", new=pin_mock),
@@ -507,7 +510,7 @@ async def test_execute_runtime_handoff_promotes_pins_and_embeds_context_page_poi
                         "target_runtime": "gemini",
                         "target_model": "gemini-3.1-pro",
                         "task_id": "3114",
-                        "transition_note": modal_note,
+                        "transition_note": clean_note,
                         "context_pages": ["modal-selected-page"],
                     },
                 )
@@ -519,8 +522,75 @@ async def test_execute_runtime_handoff_promotes_pins_and_embeds_context_page_poi
         prompt2 = gem_argv2[gem_argv2.index("-p") + 1]
         assert prompt2.count("Pinned ostk context pages (load via ostk context-load <name>):") == 1
         assert "ostk context-load modal-selected-page" in prompt2
+
+        # Task handoff route also accepts structured context_pages directly.
+        pin_mock.reset_mock()
+        restore_mock.reset_mock()
+        gem_proc_3 = _FakeStreamSubprocess(
+            stdout_lines=[
+                (json.dumps({"type": "result", "status": "success"}) + "\n").encode("utf-8"),
+            ],
+            return_code=0,
+            pid=92003,
+        )
+
+        async def fake_gem_exec_3(*args, **kwargs):
+            captured_gemini["argv3"] = list(args)
+            return gem_proc_3
+
+        with (
+            patch("services.ostk_handoff.subprocess.run", side_effect=fake_ostk_run),
+            patch("services.ostk_context_pages.pin_context_page", new=pin_mock),
+            patch("services.ostk_context_pages.restore_context_page", new=restore_mock),
+            patch("services.gemini_cli_provider._find_gemini_binary", return_value="/opt/homebrew/bin/gemini"),
+            patch("services.gemini_cli_provider.asyncio.create_subprocess_exec", side_effect=fake_gem_exec_3),
+        ):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                r_task = await client.post(
+                    "/api/tasks/3114/handoff-runtime",
+                    json={
+                        "target_runtime": "gemini",
+                        "target_model": "gemini-3.1-pro",
+                        "transition_note": "Continue task on Gemini",
+                        "context_pages": ["task-structured-page"],
+                    },
+                )
+        assert r_task.status_code == 200, r_task.text
+        assert r_task.json()["context_pages"] == ["task-structured-page"]
+        assert [c.args[0] for c in pin_mock.await_args_list] == ["task-structured-page"]
+        assert [c.args[0] for c in restore_mock.await_args_list] == ["task-structured-page"]
     finally:
         agents_mod.agent_metadata.clear()
         agents_mod.agent_metadata.update(saved_meta)
         agents_mod.active_agents.clear()
         agents_mod.active_agents.update(saved_active)
+
+
+def test_handoff_does_not_scrape_context_pages_from_note_and_uses_transition_equals_flag(tmp_path):
+    """Items 18 & 23e: no regex note scraping; --transition=... prevents leading-dash flag injection."""
+    from services import ostk_handoff
+
+    assert not hasattr(ostk_handoff, "_CONTEXT_LOAD_POINTER_RE"), (
+        "_CONTEXT_LOAD_POINTER_RE note scraping must be removed"
+    )
+    assert ostk_handoff._normalize_context_pages(["page-a", "page-b"]) == ["page-a", "page-b"]
+    assert ostk_handoff._normalize_context_pages(None) == []
+
+    captured_cmd: list[str] = []
+
+    def fake_run(cmd, *args, **kwargs):
+        captured_cmd.extend(cmd)
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout='{"ok": true}', stderr="")
+
+    with patch("services.ostk_handoff.subprocess.run", side_effect=fake_run):
+        res = ostk_handoff._run_ostk_handoff(tmp_path, "gemini-3.1-pro", "- switch due to rate limit")
+
+    assert res["ok"] is True
+    assert captured_cmd == [
+        "ostk",
+        "handoff",
+        "gemini-3.1-pro",
+        "--transition=- switch due to rate limit",
+        "--json",
+    ]

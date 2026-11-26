@@ -229,15 +229,6 @@ export function HandoffRuntimeModal({
       .filter((p) => selectedPages.has(p.name))
       .map((p) => p.name)
 
-    let composedNote = note
-    if (selectedList.length > 0) {
-      const pointerBlock = [
-        'Pinned ostk context pages (load via ostk context-load <name>):',
-        ...selectedList.map((name) => `- ostk context-load ${name}`),
-      ].join('\n')
-      composedNote = note ? `${note}\n\n${pointerBlock}` : pointerBlock
-    }
-
     try {
       let res: unknown
       if (agentName) {
@@ -245,7 +236,7 @@ export function HandoffRuntimeModal({
           target_runtime: targetRuntime,
           target_model: targetModel,
           task_id: taskId,
-          transition_note: composedNote,
+          transition_note: note,
         }
         if (selectedList.length > 0) {
           payload.context_pages = selectedList
@@ -258,7 +249,7 @@ export function HandoffRuntimeModal({
         const payload: Record<string, unknown> = {
           target_runtime: targetRuntime,
           target_model: targetModel,
-          transition_note: composedNote,
+          transition_note: note,
         }
         if (selectedList.length > 0) {
           payload.context_pages = selectedList

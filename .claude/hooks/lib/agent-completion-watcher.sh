@@ -134,14 +134,16 @@ except Exception:
     pass
 
 # Build current snapshot from poll response.
-# Use ?source=claude-code&summary=1 (no limit) so new agents beyond slot 100
-# are visible. summary=1 drops heavy fields; completed_at/summary may be absent.
+# Use ?summary=1 (no limit, all sources) so both claude-code and gemini-cli
+# agents beyond slot 100 are visible. summary=1 drops heavy fields;
+# completed_at/summary may be absent.
+WATCHED_SOURCES = {"claude-code", "gemini-cli"}
 current = {}
 for a in data.get("agents", []) or []:
-    if a.get("source") != "claude-code":
+    if a.get("source") not in WATCHED_SOURCES:
         continue
     name = a.get("name") or ""
-    if not name or name.startswith("claude-code-") or name in EXCLUDE_NAMES:
+    if not name or name.startswith(("claude-code-", "gemini-cli-")) or name in EXCLUDE_NAMES:
         continue  # skip main-session rows and bots
     current[name] = a.get("status") or ""
 
@@ -248,7 +250,7 @@ while true; do
     # newly-spawned agents beyond the old 100-row cutoff are always visible.
     CURL_TMP="$(mktemp -t completion-watcher-resp.XXXXXX 2>/dev/null)" || continue
     curl -sSk --connect-timeout 2 -m 8 \
-        "${BACKEND_URL}/api/agents?source=claude-code&summary=1" \
+        "${BACKEND_URL}/api/agents?summary=1" \
         -o "$CURL_TMP" 2>/dev/null &
     CURL_PID=$!
 done

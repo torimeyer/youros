@@ -3154,6 +3154,7 @@ class _TaskRuntimeHandoffRequest(BaseModel):
     task_id: Optional[str] = None
     transition_note: Optional[str] = None
     repo_path: Optional[str] = None
+    context_pages: Optional[list[str]] = None
 
 
 @router.post("/tasks/{task_id}/handoff-runtime")
@@ -3173,6 +3174,7 @@ async def handoff_task_runtime_endpoint(
             task_id=effective_tid,
             transition_note=body.transition_note,
             repo_path=body.repo_path,
+            context_pages=body.context_pages,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

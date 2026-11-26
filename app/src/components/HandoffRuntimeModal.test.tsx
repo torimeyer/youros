@@ -175,7 +175,7 @@ describe('HandoffRuntimeModal ostk tiered context pages integration (→3114)', 
     })
   })
 
-  it('includes selected ostk context-load pointers and context_pages in the handoff submission', async () => {
+  it('sends selected context_pages structurally without appending duplicate ostk context-load text to transition_note', async () => {
     const onClose = vi.fn()
     const onHandedOff = vi.fn()
     mockedGet.mockResolvedValueOnce({
@@ -243,10 +243,57 @@ describe('HandoffRuntimeModal ostk tiered context pages integration (→3114)', 
     expect(calledBody.target_model).toBe('gemini-3.1-pro')
     expect(calledBody.task_id).toBe('3114')
     expect(calledBody.context_pages).toEqual(['hot-research', 'warm-design'])
-    expect(calledBody.transition_note).toContain('Switch to Gemini for final tests')
-    expect(calledBody.transition_note).toContain('ostk context-load hot-research')
-    expect(calledBody.transition_note).toContain('ostk context-load warm-design')
+    expect(calledBody.transition_note).toBe('Switch to Gemini for final tests')
+    expect(calledBody.transition_note).not.toContain('ostk context-load')
     expect(onHandedOff).toHaveBeenCalledWith({ ok: true, to_agent: 'builder-claude-to-gemini' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends structured context_pages and clean transition_note on task handoff', async () => {
+    const onClose = vi.fn()
+    mockedGet.mockResolvedValueOnce({
+      available: true,
+      pages: [
+        {
+          name: 'task-brief-page',
+          tier: 'hot',
+          tokens: 640,
+          owner: 'agent-1',
+          pinned: false,
+        },
+      ],
+      total_pages: 1,
+      total_tokens: 640,
+      hot_tokens: 640,
+    })
+    mockedPost.mockResolvedValueOnce({ ok: true, to_agent: 'task-3114-gemini' })
+
+    render(
+      <HandoffRuntimeModal
+        isOpen={true}
+        onClose={onClose}
+        taskId="3114"
+        currentModel="claude-sonnet-5-5"
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('context-page-checkbox-task-brief-page')).toBeInTheDocument()
+    })
+
+    fireEvent.change(screen.getByTestId('handoff-transition-note'), {
+      target: { value: 'Continue task on Gemini' },
+    })
+    fireEvent.click(screen.getByTestId('confirm-handoff-btn'))
+
+    await waitFor(() => {
+      expect(mockedPost).toHaveBeenCalledWith('/tasks/3114/handoff-runtime', {
+        target_runtime: 'gemini',
+        target_model: 'gemini-3.1-pro',
+        transition_note: 'Continue task on Gemini',
+        context_pages: ['task-brief-page'],
+      })
+    })
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 

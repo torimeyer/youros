@@ -456,9 +456,7 @@ async def test_get_agent_transcript_endpoint_exposes_subagent_entries(tmp_path):
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert "[subagent: toolu_nested_77] Subagent finished scan." in data["content"]
-    assert len(data["entries"]) == 1
-    assert data["entries"][0]["parent_tool_use_id"] == "toolu_nested_77"
-    assert data["entries"][0]["is_subagent"] is True
+    assert "entries" not in data
 
 
 def test_extract_drain_stream_chunks_annotates_forwarded_subagent_blocks():
@@ -486,7 +484,7 @@ def test_extract_drain_stream_chunks_annotates_forwarded_subagent_blocks():
     }
     s_texts, s_had_model, s_tool_delta = _extract_drain_stream_chunks(sub_evt)
     assert s_had_model is True
-    assert s_tool_delta == 1
+    assert s_tool_delta == 0
     assert any("[subagent: toolu_live_42] [thinking] Inspecting router." in t for t in s_texts)
     assert any("[subagent: toolu_live_42] Router verified." in t for t in s_texts)
 
@@ -500,7 +498,7 @@ def test_extract_drain_stream_chunks_annotates_forwarded_subagent_blocks():
     u_texts, u_had_model, u_tool_delta = _extract_drain_stream_chunks(sub_user_result)
     assert u_texts == []
     assert u_had_model is True
-    assert u_tool_delta == -1
+    assert u_tool_delta == 0
 
 
 @pytest.mark.asyncio

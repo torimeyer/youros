@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 STALE_HEARTBEAT_SECONDS = 300   # 5 minutes
 SWEEP_INTERVAL_SECONDS = 60     # run loop every 60 s
 GHOST_STATUSES = frozenset({"running", "completed_timeout"})
+REAPABLE_CLI_SOURCES = frozenset({"claude-code", "gemini-cli"})
 
 MAX_AGENT_WALLCLOCK_HOURS = 6    # kill agents alive longer than this
 TRANSCRIPT_STALE_SECONDS = 1800  # 30 min of no transcript growth
@@ -83,7 +84,7 @@ def reap_ghost_agents(
         if not isinstance(meta, dict):
             continue
 
-        if meta.get("source") != "claude-code":
+        if meta.get("source") not in REAPABLE_CLI_SOURCES:
             continue
 
         status = (meta.get("status") or "").strip().lower()
@@ -228,7 +229,7 @@ def find_wallclock_exceeded(
     for name, meta in registry.items():
         if not isinstance(meta, dict):
             continue
-        if meta.get("source") != "claude-code":
+        if meta.get("source") not in REAPABLE_CLI_SOURCES:
             continue
         if (meta.get("status") or "").strip().lower() != "running":
             continue

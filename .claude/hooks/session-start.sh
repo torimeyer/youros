@@ -49,7 +49,7 @@ else:
 
 if runtime == "gemini":
     proj_dir = os.environ.get("GEMINI_PROJECT_DIR") or os.environ.get("CLAUDE_PROJECT_DIR") or ""
-    default_model = "gemini-3.1-pro-preview"
+    default_model = "unknown"
     prefix = "gemini-cli"
     source_val = "gemini-cli"
     label = "Gemini CLI"
@@ -98,7 +98,7 @@ if [ -n "$PARSED" ]; then
 fi
 
 # ---- 1. Record the current model for downstream hooks. ----
-if [ -n "$CWD" ] && [ -d "$CWD/.ostk" ]; then
+if [ -n "$CWD" ] && [ -d "$CWD/.ostk" ] && [ -n "$MODEL" ] && [ "$MODEL" != "unknown" ]; then
     echo "$MODEL" > "$CWD/.ostk/current_model" 2>/dev/null || true
 fi
 

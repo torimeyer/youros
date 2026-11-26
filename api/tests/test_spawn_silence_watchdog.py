@@ -180,7 +180,7 @@ class _OneThenSilentProc:
         self.returncode = -9
 
 
-async def _run_drain_helper(proc, name: str, tpath: Path) -> None:
+async def _run_drain_helper(proc, name: str, tpath: Path, clock_fn=None) -> None:
     """Invoke the same drain logic spawn_agent uses, isolated for testing.
 
     Mirrors the three-threshold + stream-json parsing in _drain_stdout,
@@ -190,11 +190,12 @@ async def _run_drain_helper(proc, name: str, tpath: Path) -> None:
     import json as _json
     import time as _time
 
+    _now = clock_fn or _time.monotonic
     _had_any_byte = False
     _had_model_output = False
-    _last_any_byte_at = [_time.monotonic()]
-    _first_any_byte_at = [_time.monotonic()]
-    _last_model_output_at = [_time.monotonic()]
+    _last_any_byte_at = [_now()]
+    _first_any_byte_at = [_now()]
+    _last_model_output_at = [_now()]
     _open_tool_calls = [0]  # incremented on tool_use, decremented on tool_result
     _MODEL_EVENT_TYPES = frozenset(("text", "tool_use", "tool_result", "thinking"))
 
@@ -203,7 +204,7 @@ async def _run_drain_helper(proc, name: str, tpath: Path) -> None:
             await asyncio.sleep(agents_mod._TRANSCRIPT_FLUSH_INTERVAL)
             if proc.returncode is not None:
                 break
-            now = _time.monotonic()
+            now = _now()
             if not _had_any_byte:
                 silent_for = now - _last_any_byte_at[0]
                 limit = agents_mod._STDOUT_FIRST_BYTE_LIMIT_SECONDS
@@ -246,9 +247,9 @@ async def _run_drain_helper(proc, name: str, tpath: Path) -> None:
                 if not chunk:
                     break
                 if not _had_any_byte:
-                    _first_any_byte_at[0] = _time.monotonic()
+                    _first_any_byte_at[0] = _now()
                 _had_any_byte = True
-                _last_any_byte_at[0] = _time.monotonic()
+                _last_any_byte_at[0] = _now()
                 _json_buf += chunk
                 while b"\n" in _json_buf:
                     line, _json_buf = _json_buf.split(b"\n", 1)
@@ -261,12 +262,12 @@ async def _run_drain_helper(proc, name: str, tpath: Path) -> None:
                             text = event.get("text", "")
                             if text:
                                 _had_model_output = True
-                                _last_model_output_at[0] = _time.monotonic()
+                                _last_model_output_at[0] = _now()
                                 tfh.write(text.encode("utf-8", errors="replace"))
                                 tfh.flush()
                         elif etype in _MODEL_EVENT_TYPES:
                             _had_model_output = True
-                            _last_model_output_at[0] = _time.monotonic()
+                            _last_model_output_at[0] = _now()
                             if etype == "tool_use":
                                 _open_tool_calls[0] += 1
                             elif etype == "tool_result":
@@ -277,7 +278,7 @@ async def _run_drain_helper(proc, name: str, tpath: Path) -> None:
                         tfh.write(line + b"\n")
                         tfh.flush()
                         _had_model_output = True
-                        _last_model_output_at[0] = _time.monotonic()
+                        _last_model_output_at[0] = _now()
     finally:
         hb_task.cancel()
         try:
@@ -443,3 +444,217 @@ async def test_periodic_hooks_do_not_prevent_api_hang_kill(tmp_path, monkeypatch
     assert "killing wedged process" in body, f"watchdog did not fire: {body!r}"
     assert "api-hang" in body, f"expected api-hang label, got: {body!r}"
     assert proc._killed, "watchdog did not kill the process"
+
+
+def test_default_stdout_silence_limit_is_900s_and_env_overridable(monkeypatch):
+    """Item 9 (3119): Phase-3 silence limit defaults to 900s and honors env override."""
+    assert agents_mod._STDOUT_SILENCE_LIMIT_SECONDS == 900.0
+    monkeypatch.setenv("YOUROS_STDOUT_SILENCE_LIMIT_SECONDS", "1200")
+    assert agents_mod._parse_stdout_silence_limit(900.0) == 1200.0
+    monkeypatch.setenv("YOUROS_STDOUT_SILENCE_LIMIT_SECONDS", "not-a-number")
+    assert agents_mod._parse_stdout_silence_limit(900.0) == 900.0
+    monkeypatch.setenv("YOUROS_STDOUT_SILENCE_LIMIT_SECONDS", "-5")
+    assert agents_mod._parse_stdout_silence_limit(900.0) == 900.0
+
+
+@pytest.mark.asyncio
+async def test_post_tool_turn_over_5_minutes_is_not_killed(tmp_path, monkeypatch):
+    """Item 9 (3119): a 360s post-tool thinking turn (>300s, <900s) must NOT be killed."""
+    monkeypatch.setattr(agents_mod, "_TRANSCRIPT_FLUSH_INTERVAL", 0.02)
+
+    clock = [1000.0]
+
+    class _PostToolLongThinkProc:
+        def __init__(self) -> None:
+            self.returncode: int | None = None
+            self.stdout = self
+            self._step = 0
+            self._killed = False
+
+        async def read(self, n: int) -> bytes:
+            if self._killed:
+                return b""
+            if self._step == 0:
+                self._step = 1
+                return b'{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}\n'
+            if self._step == 1:
+                self._step = 2
+                return b'{"type":"tool_result","tool_use_id":"t1","content":"ok"}\n'
+            if self._step == 2:
+                # Advance fake clock by 360s (6 minutes) after tool_result while
+                # _open_tool_calls is 0, simulating a long post-tool thinking turn.
+                self._step = 3
+                clock[0] += 360.0
+                await asyncio.sleep(0.08)
+                if self._killed:
+                    return b""
+                return b'{"type":"text","text":"Finished reasoning after 6 minutes."}\n'
+            self.returncode = 0
+            return b""
+
+        def kill(self) -> None:
+            self._killed = True
+            self.returncode = -9
+
+    transcript = tmp_path / "post_tool_think.md"
+    transcript.write_text("")
+    proc = _PostToolLongThinkProc()
+
+    await asyncio.wait_for(
+        _run_drain_helper(proc, "test-post-tool-6min", transcript, clock_fn=lambda: clock[0]),
+        timeout=2.0,
+    )
+
+    body = transcript.read_text()
+    assert not proc._killed, f"watchdog falsely killed 6-min post-tool turn: {body!r}"
+    assert "killing wedged process" not in body, body
+    assert "Finished reasoning after 6 minutes." in body
+
+
+def test_nested_subagent_tool_events_do_not_change_open_tool_delta():
+    """Item 9 (3119): _extract_drain_stream_chunks counts tool_delta only on top-level events."""
+    top_use = {
+        "type": "assistant",
+        "message": {
+            "content": [{"type": "tool_use", "id": "t_top", "name": "Agent"}]
+        },
+    }
+    _, had_model_top_use, delta_top_use = agents_mod._extract_drain_stream_chunks(top_use)
+    assert had_model_top_use is True
+    assert delta_top_use == 1
+
+    nested_use = {
+        "type": "assistant",
+        "parent_tool_use_id": "t_top",
+        "message": {
+            "content": [
+                {"type": "text", "text": "Subagent checking file."},
+                {"type": "tool_use", "id": "t_nested", "name": "Read"},
+            ]
+        },
+    }
+    texts_nested, had_model_nested_use, delta_nested_use = agents_mod._extract_drain_stream_chunks(nested_use)
+    assert had_model_nested_use is True
+    assert delta_nested_use == 0
+    assert any("[subagent: t_top]" in t for t in texts_nested)
+
+    nested_result = {
+        "type": "user",
+        "parent_tool_use_id": "t_top",
+        "message": {
+            "content": [{"type": "tool_result", "tool_use_id": "t_nested", "content": "ok"}]
+        },
+    }
+    _, had_model_nested_res, delta_nested_res = agents_mod._extract_drain_stream_chunks(nested_result)
+    assert had_model_nested_res is True
+    assert delta_nested_res == 0
+
+    nested_flat_result = {
+        "type": "tool_result",
+        "parent_tool_use_id": "t_top",
+        "tool_use_id": "t_nested",
+        "content": "ok",
+    }
+    _, had_model_flat, delta_flat = agents_mod._extract_drain_stream_chunks(nested_flat_result)
+    assert had_model_flat is True
+    assert delta_flat == 0
+
+    top_result = {
+        "type": "user",
+        "message": {
+            "content": [{"type": "tool_result", "tool_use_id": "t_top", "content": "done"}]
+        },
+    }
+    _, had_model_top_res, delta_top_res = agents_mod._extract_drain_stream_chunks(top_result)
+    assert had_model_top_res is True
+    assert delta_top_res == -1
+
+
+@pytest.mark.asyncio
+async def test_list_agents_standby_mode_refreshes_snapshot_after_2s_ttl(monkeypatch):
+    """Standby mode enforces a 2-second TTL on list_agents snapshot cache."""
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setenv("YOUROS_STANDBY", "1")
+    monkeypatch.setattr(agents_mod, "_STANDBY_SNAPSHOT_TTL_SECONDS", 2.0)
+
+    saved_snapshot = dict(agents_mod._cached_snapshot)
+    compute_calls = 0
+
+    async def fake_compute(*args, **kwargs):
+        nonlocal compute_calls
+        compute_calls += 1
+        return {
+            "daemon_running": False,
+            "status": "ok",
+            "agents": [],
+            "avg_min_per_dollar": 0.0,
+            "computed_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    try:
+        agents_mod._cached_snapshot.clear()
+        agents_mod._cached_snapshot.update({"agents": [], "computed_at": None, "daemon_running": False})
+        monkeypatch.setattr(agents_mod, "_compute_agents_snapshot_async", fake_compute)
+        monkeypatch.setattr(agents_mod, "_load_deleted_agents", lambda: set())
+        monkeypatch.setattr(agents_mod, "_fill_transcript_bytes", lambda rows: None)
+
+        # Call 1: cold cache -> computes once
+        await agents_mod.list_agents(summary=1)
+        assert compute_calls == 1
+
+        # Call 2: fresh cache (<2s) -> serves cached snapshot
+        await agents_mod.list_agents(summary=1)
+        assert compute_calls == 1
+
+        # Simulate 3 seconds elapsed in standby mode -> must recompute
+        stale_ts = (datetime.now(timezone.utc) - timedelta(seconds=3)).isoformat()
+        agents_mod._cached_snapshot["computed_at"] = stale_ts
+        await agents_mod.list_agents(summary=1)
+        assert compute_calls == 2
+    finally:
+        agents_mod._cached_snapshot.clear()
+        agents_mod._cached_snapshot.update(saved_snapshot)
+
+
+@pytest.mark.asyncio
+async def test_dead_code_removed_model_event_types_and_transcript_entries(tmp_path):
+    """Item 12a-b: unused _MODEL_EVENT_TYPES and transcript 'entries' field are removed."""
+    import json as _json
+    from unittest.mock import patch
+
+    agents_src = Path(agents_mod.__file__).read_text(encoding="utf-8")
+    assert "_MODEL_EVENT_TYPES" not in agents_src, "Unused _MODEL_EVENT_TYPES must be removed"
+
+    jsonl_path = tmp_path / "deadcode-transcript.jsonl"
+    jsonl_path.write_text(
+        _json.dumps(
+            {
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Hello cleanly."}],
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    saved_meta = dict(agents_mod.agent_metadata)
+    try:
+        agents_mod.agent_metadata["test-deadcode-entries"] = {
+            "spawned_at": "2026-11-26T01:00:00+00:00",
+            "source": "claude-code",
+            "transcript_path": str(jsonl_path),
+            "transcript_path_source": "caller",
+        }
+        with patch("config.PROJECT_ROOT", tmp_path):
+            (tmp_path / "transcripts").mkdir(parents=True, exist_ok=True)
+            res = await agents_mod.get_agent_transcript("test-deadcode-entries")
+        assert res["empty"] is False
+        assert "Hello cleanly." in res["content"]
+        assert "entries" not in res, f"Unused 'entries' field must not be returned: {list(res.keys())}"
+    finally:
+        agents_mod.agent_metadata.clear()
+        agents_mod.agent_metadata.update(saved_meta)

@@ -46,12 +46,8 @@ _TEST_CMD_RE = re.compile(
     r"(?:\bpytest\b|\bvitest\b|run-vitest\.sh|\bnpm\s+(?:run\s+)?test\b|\btsc\s+-b\b|\bcargo\s+test\b|\bgo\s+test\b)"
 )
 
-_CONTEXT_LOAD_POINTER_RE = re.compile(r"\bostk\s+context-load\s+([a-zA-Z0-9_.:/-]+)")
-
-
 def _normalize_context_pages(
     context_pages: Optional[list[str]],
-    transition_note: Optional[str] = None,
 ) -> list[str]:
     ordered: list[str] = []
     seen: set[str] = set()
@@ -66,13 +62,6 @@ def _normalize_context_pages(
         if cleaned not in seen:
             seen.add(cleaned)
             ordered.append(cleaned)
-
-    if transition_note and "ostk context-load" in transition_note:
-        for match in _CONTEXT_LOAD_POINTER_RE.finditer(transition_note):
-            cand = match.group(1).strip().strip("`'\",.;)")
-            if cand and not cand.startswith("-") and cand != "<name>" and cand not in seen:
-                seen.add(cand)
-                ordered.append(cand)
 
     return ordered
 
@@ -154,7 +143,7 @@ def _run_ostk_handoff(
     target_arg: str,
     transition_text: str,
 ) -> dict[str, Any]:
-    cmd = ["ostk", "handoff", target_arg, "--transition", transition_text, "--json"]
+    cmd = ["ostk", "handoff", target_arg, f"--transition={transition_text}", "--json"]
     try:
         proc = subprocess.run(
             cmd,
@@ -605,7 +594,7 @@ async def execute_runtime_handoff(
             f"Unsupported target_runtime {target_runtime!r}; expected 'gemini' or 'claude'."
         )
 
-    effective_context_pages = _normalize_context_pages(context_pages, transition_note)
+    effective_context_pages = _normalize_context_pages(context_pages)
 
     source_agent: Optional[str] = None
     source_meta: Optional[dict[str, Any]] = None

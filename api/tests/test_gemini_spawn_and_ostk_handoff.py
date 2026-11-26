@@ -472,7 +472,12 @@ async def test_agent_and_task_runtime_handoff_reuses_worktree_and_records_receip
     assert body["base_sha"] == base_sha
 
     # Verify ostk handoff and ostk work activate were both invoked natively
-    assert any(c[:2] == ["ostk", "handoff"] and "--transition" in c and "--json" in c for c in ostk_cli_calls)
+    assert any(
+        c[:2] == ["ostk", "handoff"]
+        and any(arg.startswith("--transition=") for arg in c)
+        and "--json" in c
+        for c in ostk_cli_calls
+    )
     assert any(c[:3] == ["ostk", "work", "activate"] and "→3095" in c for c in ostk_cli_calls)
 
     # Verify prior commit was preserved untouched in the reused worktree

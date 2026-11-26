@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from services.ostk import get_effective_root
+from services.ostk import OstkError, OstkService, get_effective_root
 
 logger = logging.getLogger(__name__)
 
@@ -272,28 +272,13 @@ async def _run_ostk_command(
     cwd: Path | None = None,
 ) -> tuple[int, str, str]:
     effective_cwd = cwd or get_effective_root()
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        cwd=str(effective_cwd),
-    )
+    ostk_args = cmd[1:] if cmd and cmd[0] == "ostk" else list(cmd)
+    svc = OstkService(cwd=str(effective_cwd))
     try:
-        stdout_bytes, stderr_bytes = await asyncio.wait_for(
-            proc.communicate(),
-            timeout=_SUBPROCESS_TIMEOUT_SECONDS,
-        )
-    except asyncio.TimeoutError:
-        try:
-            proc.kill()
-            await proc.wait()
-        except Exception:
-            pass
-        raise
-    stdout_text = (stdout_bytes or b"").decode("utf-8", errors="replace").strip()
-    stderr_text = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
-    return int(proc.returncode or 0), stdout_text, stderr_text
+        stdout_text = await svc._run(*ostk_args, timeout=_SUBPROCESS_TIMEOUT_SECONDS)
+        return 0, (stdout_text or "").strip(), ""
+    except OstkError as exc:
+        return 1, "", str(exc).strip()
 
 
 def _extract_envelope_fields(rc: int, stdout_text: str, stderr_text: str) -> tuple[bool, str, str]:
@@ -411,10 +396,11 @@ async def store_context_page(
     cmd = [
         "ostk",
         "context-store",
-        cleaned_name,
-        content,
         *(["--owner", cleaned_owner] if cleaned_owner else []),
         "--json",
+        "--",
+        cleaned_name,
+        content,
     ]
     try:
         rc, stdout_text, stderr_text = await _run_ostk_command(cmd, cwd=cwd)
