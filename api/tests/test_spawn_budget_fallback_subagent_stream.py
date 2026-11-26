@@ -1,9 +1,9 @@
-"""Tests for needle ->3119: Claude 2.1.323 headless worker flags and subagent stream parsing.
+"""Tests for needle ->3119 / ->3143: Claude 2.1.323 headless worker flags and subagent stream parsing.
 
 Covers:
 1. _build_claude_print_spawn_cmd:
    - Always passes --forward-subagent-text after --permission-mode.
-   - Passes --max-budget-usd <amount> when budget > 0; omits when None or <= 0.
+   - Never passes --max-budget-usd (budget is bookkeeping only on subscription auth).
    - Passes --fallback-model sonnet when model is in the opus/fable primary tier;
      omits --fallback-model on sonnet/haiku so CLI never sees fallback == model.
 2. End-to-end /api/agents/spawn and /api/agents/{name}/recover subprocess argv.
@@ -61,6 +61,8 @@ def _clean_registry():
         "test-3119-haiku-nobudget",
         "test-3119-opus-recover",
         "test-3119-jsonl-subagent",
+        "test-3125-recover-default",
+        "test-3125-no-budget",
     }
     for n in test_names:
         agents_mod.agent_metadata.pop(n, None)
@@ -129,7 +131,6 @@ def test_build_spawn_cmd_preserves_prefix_and_adds_forward_subagent_text(monkeyp
     cmd = _build_claude_print_spawn_cmd(
         model="claude-sonnet-5-5",
         perm_mode="acceptEdits",
-        budget=2.0,
     )
 
     assert cmd[:9] == [
@@ -145,38 +146,26 @@ def test_build_spawn_cmd_preserves_prefix_and_adds_forward_subagent_text(monkeyp
     ]
     assert "--forward-subagent-text" in cmd
     assert cmd.index("--forward-subagent-text") > cmd.index("--permission-mode")
+    assert "--max-budget-usd" not in cmd
 
 
 @pytest.mark.parametrize(
-    "budget,expected_val",
+    "model,perm_mode",
     [
-        (2.0, 2.0),
-        (0.5, 0.5),
-        (3.75, 3.75),
-        (0.125, 0.125),
+        ("claude-sonnet-5-5", "default"),
+        ("claude-opus-5-5", "bypassPermissions"),
+        ("claude-haiku-5-5", "acceptEdits"),
+        ("opus", "default"),
     ],
 )
-def test_build_spawn_cmd_includes_max_budget_usd_when_positive(budget, expected_val):
+def test_build_spawn_cmd_never_includes_max_budget_usd(model, perm_mode):
+    import inspect
     from routers.agents import _build_claude_print_spawn_cmd
 
+    assert "budget" not in inspect.signature(_build_claude_print_spawn_cmd).parameters
     cmd = _build_claude_print_spawn_cmd(
-        model="claude-sonnet-5-5",
-        perm_mode="default",
-        budget=budget,
-    )
-    assert "--max-budget-usd" in cmd
-    idx = cmd.index("--max-budget-usd")
-    assert float(cmd[idx + 1]) == pytest.approx(expected_val)
-
-
-@pytest.mark.parametrize("budget", [None, 0, 0.0, -1.0, -0.01])
-def test_build_spawn_cmd_omits_max_budget_usd_when_none_or_nonpositive(budget):
-    from routers.agents import _build_claude_print_spawn_cmd
-
-    cmd = _build_claude_print_spawn_cmd(
-        model="claude-sonnet-5-5",
-        perm_mode="default",
-        budget=budget,
+        model=model,
+        perm_mode=perm_mode,
     )
     assert "--max-budget-usd" not in cmd
 
@@ -197,7 +186,6 @@ def test_build_spawn_cmd_adds_sonnet_fallback_for_opus_and_fable(heavy_model):
     cmd = _build_claude_print_spawn_cmd(
         model=heavy_model,
         perm_mode="bypassPermissions",
-        budget=5.0,
     )
     assert "--fallback-model" in cmd
     idx = cmd.index("--fallback-model")
@@ -220,7 +208,6 @@ def test_build_spawn_cmd_omits_fallback_for_sonnet_and_haiku(non_heavy_model):
     cmd = _build_claude_print_spawn_cmd(
         model=non_heavy_model,
         perm_mode="bypassPermissions",
-        budget=2.0,
     )
     assert "--fallback-model" not in cmd
 
@@ -231,7 +218,8 @@ def test_build_spawn_cmd_omits_fallback_for_sonnet_and_haiku(non_heavy_model):
 
 
 @pytest.mark.asyncio
-async def test_spawn_endpoint_passes_budget_fallback_and_subagent_stream_for_opus(monkeypatch):
+async def test_spawn_endpoint_omits_budget_cap_and_passes_fallback_and_subagent_stream_for_opus(monkeypatch):
+    import routers.agents as agents_mod
     from main import app
 
     captured = _install_spawn_capture(monkeypatch)
@@ -252,14 +240,16 @@ async def test_spawn_endpoint_passes_budget_fallback_and_subagent_stream_for_opu
     assert len(captured) == 1
     argv = captured[0]
     assert "--forward-subagent-text" in argv
-    assert "--max-budget-usd" in argv
-    assert float(argv[argv.index("--max-budget-usd") + 1]) == pytest.approx(3.5)
+    assert "--max-budget-usd" not in argv
     assert "--fallback-model" in argv
     assert argv[argv.index("--fallback-model") + 1] == "sonnet"
+    assert agents_mod.agent_metadata["test-3119-opus-spawn"]["budget"] == "3.5"
+    assert "budget_cap" not in agents_mod.agent_metadata["test-3119-opus-spawn"]
 
 
 @pytest.mark.asyncio
 async def test_spawn_endpoint_sonnet_and_zero_budget_flags(monkeypatch):
+    import routers.agents as agents_mod
     from main import app
 
     captured = _install_spawn_capture(monkeypatch)
@@ -292,9 +282,10 @@ async def test_spawn_endpoint_sonnet_and_zero_budget_flags(monkeypatch):
 
     sonnet_argv = captured[0]
     assert "--forward-subagent-text" in sonnet_argv
-    assert "--max-budget-usd" in sonnet_argv
-    assert float(sonnet_argv[sonnet_argv.index("--max-budget-usd") + 1]) == pytest.approx(2.0)
+    assert "--max-budget-usd" not in sonnet_argv
     assert "--fallback-model" not in sonnet_argv
+    assert agents_mod.agent_metadata["test-3119-sonnet-spawn"]["budget"] == "2.0"
+    assert "budget_cap" not in agents_mod.agent_metadata["test-3119-sonnet-spawn"]
 
     haiku_argv = captured[1]
     assert "--forward-subagent-text" in haiku_argv
@@ -303,7 +294,7 @@ async def test_spawn_endpoint_sonnet_and_zero_budget_flags(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_recover_endpoint_preserves_worker_flags(monkeypatch):
+async def test_recover_endpoint_preserves_worker_flags_without_budget_cap(monkeypatch):
     import routers.agents as agents_mod
     from main import app
 
@@ -312,7 +303,7 @@ async def test_recover_endpoint_preserves_worker_flags(monkeypatch):
         "status": "failed",
         "model": "claude-opus-5-5",
         "budget": "4.25",
-        "budget_cap": "4.25",  # →3125: only an explicitly requested cap is stored and carried over
+        "budget_cap": "4.25",  # Legacy metadata field must be ignored on recover
         "prompt": "Analyze service logs.",
         "recovery_count": 0,
     }
@@ -325,10 +316,11 @@ async def test_recover_endpoint_preserves_worker_flags(monkeypatch):
     assert len(captured) == 1
     argv = captured[0]
     assert "--forward-subagent-text" in argv
-    assert "--max-budget-usd" in argv
-    assert float(argv[argv.index("--max-budget-usd") + 1]) == pytest.approx(4.25)
+    assert "--max-budget-usd" not in argv
     assert "--fallback-model" in argv
     assert argv[argv.index("--fallback-model") + 1] == "sonnet"
+    assert agents_mod.agent_metadata["test-3119-opus-recover"]["budget"] == "4.25"
+    assert "budget_cap" not in agents_mod.agent_metadata["test-3119-opus-recover"]
 
 
 # ---------------------------------------------------------------------------

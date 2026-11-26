@@ -5777,7 +5777,6 @@ MODEL_MAP = {
 def _build_claude_print_spawn_cmd(
     model: str,
     perm_mode: str,
-    budget: Optional[float] = None,
 ) -> list[str]:
     """Build the headless Claude Code 2.1.323 worker argv for ``--print`` spawns.
 
@@ -5785,15 +5784,12 @@ def _build_claude_print_spawn_cmd(
     appends:
       - ``--forward-subagent-text`` so nested subagent text/thinking blocks
         arrive on stream-json with ``parent_tool_use_id`` set.
-      - ``--max-budget-usd <amount>`` when ``budget`` is a positive number.
       - ``--fallback-model sonnet`` when ``model`` is in the heavy primary
         tier (``opus`` or ``fable``) so transient 529 Overloaded responses
         fall back to Sonnet instead of aborting the worker. Omitted when
         ``model`` is already Sonnet or Haiku because Claude CLI rejects
         ``--fallback-model`` equal to ``--model``.
     """
-    import math as _math
-
     cmd = [
         CLAUDE_BIN, "--print",
         "--model", model,
@@ -5801,18 +5797,6 @@ def _build_claude_print_spawn_cmd(
         "--permission-mode", perm_mode,
         "--forward-subagent-text",
     ]
-    if budget is not None:
-        try:
-            budget_val = float(budget)
-        except (TypeError, ValueError):
-            budget_val = 0.0
-        if not _math.isnan(budget_val) and not _math.isinf(budget_val) and budget_val > 0:
-            formatted_budget = (
-                f"{budget_val:.2f}"
-                if round(budget_val, 2) == round(budget_val, 4)
-                else str(round(budget_val, 4))
-            )
-            cmd.extend(["--max-budget-usd", formatted_budget])
 
     model_lower = (model or "").strip().lower()
     if ("opus" in model_lower or "fable" in model_lower) and model_lower != "sonnet":
@@ -6657,16 +6641,10 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
     async def _native_spawn_internals(req: SpawnRequest) -> SpawnResult:
         # Map the provider-neutral SpawnRequest back onto the AgentSpawn body
         # the in-process spawn implementation expects.
-        # →3125: remember whether the caller asked for a budget before the
-        # copy-back below marks the field as set. Only an explicit budget
-        # becomes a hard --max-budget-usd cap.
-        _budget_explicit = "budget" in body.model_fields_set
         body.name = req.name
         body.prompt = req.prompt
         body.model = req.model
         body.budget = req.budget
-        if not _budget_explicit:
-            body.model_fields_set.discard("budget")
         body.template = req.template
         body.task = req.task
         body.isolation = req.isolation
@@ -6948,10 +6926,6 @@ def _compose_spawn_meta(
         "model": model,
         "tokens_used": 0,
     }
-    # →3125: remember a caller-requested spend cap so a recovered helper keeps
-    # it. A defaulted budget is bookkeeping only and is never stored as a cap.
-    if "budget" in body.model_fields_set:
-        spawn_meta["budget_cap"] = str(body.budget)
     if pid is not None:
         spawn_meta["pid"] = pid
     if body.token_limit is not None:
@@ -7521,13 +7495,9 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
     # Map isolation level to Claude CLI permission mode
     _perm_mode = isolation_to_permission_mode(get_isolation_level())
 
-    # →3125: the schema default (2.0) is bookkeeping only. A hard spend cap
-    # is passed only when the spawn request explicitly set a budget; on
-    # subscription auth a default cap just stops helpers mid-task.
     cmd = _build_claude_print_spawn_cmd(
         model=model,
         perm_mode=_perm_mode,
-        budget=body.budget if "budget" in body.model_fields_set else None,
     )
 
     try:
@@ -10231,13 +10201,16 @@ async def recover_agent(name: str):
     _set_agent_status(name, "recovering", recovery_count=recovery_count + 1, last_recovery_at=_now_iso())
     await _save_agent_state_async()
 
-    # Spawn the recovered agent
+    # Spawn the recovered agent (budget is bookkeeping only; never a CLI cap)
+    try:
+        recovery_budget = float(meta.get("budget") or "2.0")
+    except (TypeError, ValueError):
+        recovery_budget = 2.0
     spawn_body = AgentSpawn(
         name=name,
         prompt=full_prompt,
         model=model_short,
-        # →3125: only a cap the original spawn asked for carries over.
-        **({"budget": float(meta["budget_cap"])} if meta.get("budget_cap") else {}),
+        budget=recovery_budget,
         token_limit=meta.get("token_limit"),
     )
     try:

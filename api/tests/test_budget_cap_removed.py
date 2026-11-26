@@ -54,26 +54,125 @@ def test_bridge_spawn_body_has_no_budget_field():
 # ---------------------------------------------------------------------------
 
 def test_spawn_agent_cmd_has_no_max_budget_flag():
-    """A spawn that does not ask for a budget gets no --max-budget-usd.
+    """spawn_agent must not pass --max-budget-usd to the claude subprocess.
 
     On subscription auth the flag is ignored by billing but still enforced
-    by the claude CLI, terminating the agent when it hits the cap. →3119
-    allows an explicit, caller-requested cap; →3125 makes sure the schema's
-    default budget never becomes one. The spawn-endpoint behaviour is covered
-    by test_spawn_without_budget_field_has_no_spend_cap; this guards the
-    command builder and the call site.
+    by the claude CLI, terminating the agent when it hits the cap. Even when
+    callers send budget=2.0 for bookkeeping, no hard spend cap may be passed.
     """
+    import inspect
     import sys
+
     sys.path.insert(0, str(AGENTS_PY_PATH.parent.parent))
     from routers.agents import _build_claude_print_spawn_cmd
 
-    cmd = _build_claude_print_spawn_cmd(model="claude-opus-5-5", perm_mode="default", budget=None)
+    source = AGENTS_PY_PATH.read_text()
+    assert "--max-budget-usd" not in source, (
+        "agents.py must not pass --max-budget-usd to the claude subprocess. "
+        "Removing it ensures subscription-auth agents are not killed by a "
+        "billing cap that has no effect on per-month costs."
+    )
+    assert "budget_cap" not in source, (
+        "agents.py must not track or carry over a hard budget_cap."
+    )
+
+    assert "budget" not in inspect.signature(_build_claude_print_spawn_cmd).parameters
+    cmd = _build_claude_print_spawn_cmd(model="claude-opus-5-5", perm_mode="default")
     assert "--max-budget-usd" not in cmd
 
-    source = AGENTS_PY_PATH.read_text()
-    assert 'budget=body.budget if "budget" in body.model_fields_set else None' in source, (
-        "spawn must only pass a hard spend cap when the request explicitly set a budget"
-    )
+
+@pytest.mark.asyncio
+async def test_spawn_endpoint_with_explicit_budget_omits_max_budget_flag(monkeypatch):
+    """Explicit budget=2.0 in /api/agents/spawn is bookkeeping only and never
+    emits --max-budget-usd in the claude subprocess argv."""
+    import sys
+    from httpx import ASGITransport, AsyncClient
+
+    sys.path.insert(0, str(AGENTS_PY_PATH.parent.parent))
+    import routers.agents as agents_mod
+    from main import app
+    from services.spawn_isolation import _reset_spawn_lock_registry_for_tests
+
+    agent_name = "test-3143-explicit-budget"
+    captured_cmds: list[list[str]] = []
+
+    class _FakeStream:
+        async def read(self, _n: int) -> bytes:
+            return b""
+
+    class _FakeProc:
+        pid = 613143
+        returncode = 0
+
+        def __init__(self) -> None:
+            self.stdin = None
+            self.stdout = _FakeStream()
+            self.stderr = _FakeStream()
+
+        async def wait(self) -> int:
+            return 0
+
+    async def _fake_exec(*args, **_kwargs):
+        captured_cmds.append([str(a) for a in args])
+        return _FakeProc()
+
+    async def _noop_run(*_args, **_kwargs):
+        return ""
+
+    real_create_task = agents_mod.asyncio.create_task
+
+    def _quiet_background_tasks(coro, *a, **kw):
+        cname = getattr(coro, "__name__", "") or getattr(
+            getattr(coro, "cr_code", None), "co_name", ""
+        )
+        if cname.startswith(("_drain_stderr", "_drain_stdout", "_startup_deadline_watchdog")):
+            coro.close()
+
+            class _DoneTask:
+                def cancel(self) -> None:
+                    return None
+
+                def done(self) -> bool:
+                    return True
+
+                def add_done_callback(self, _cb) -> None:
+                    return None
+
+            return _DoneTask()
+        return real_create_task(coro, *a, **kw)
+
+    monkeypatch.setenv("YOUROS_SPAWN_FORCE_CUSTOM", "1")
+    monkeypatch.setattr(agents_mod.asyncio, "create_subprocess_exec", _fake_exec)
+    monkeypatch.setattr(agents_mod.ostk, "_run", _noop_run)
+    monkeypatch.setattr(agents_mod.asyncio, "create_task", _quiet_background_tasks)
+
+    _reset_spawn_lock_registry_for_tests()
+    agents_mod.agent_metadata.pop(agent_name, None)
+    agents_mod.active_agents.pop(agent_name, None)
+    agents_mod._resolve_cache.pop(agent_name, None)
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post(
+                "/api/agents/spawn",
+                json={
+                    "name": agent_name,
+                    "prompt": "Check configuration.",
+                    "model": "sonnet",
+                    "budget": 2.0,
+                    "isolation": "none",
+                },
+            )
+        assert resp.status_code == 200, resp.text
+        assert len(captured_cmds) == 1
+        assert "--max-budget-usd" not in captured_cmds[0]
+        assert agents_mod.agent_metadata[agent_name]["budget"] == "2.0"
+        assert "budget_cap" not in agents_mod.agent_metadata[agent_name]
+    finally:
+        agents_mod.agent_metadata.pop(agent_name, None)
+        agents_mod.active_agents.pop(agent_name, None)
+        agents_mod._resolve_cache.pop(agent_name, None)
+        _reset_spawn_lock_registry_for_tests()
 
 
 # ---------------------------------------------------------------------------
