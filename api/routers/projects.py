@@ -1,6 +1,8 @@
 import asyncio
 import base64
 import os
+import shutil
+import socket
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -35,16 +37,59 @@ def _is_git_repo(path: Path) -> bool:
         return False
 
 
+_OSTK_SOCKET_PROBE_TIMEOUT_SECONDS = 0.25
+_OSTK_INIT_TIMEOUT_SECONDS = 15.0
+_OSTK_INIT_IMPORT_TIMEOUT_SECONDS = 120.0
+
+
+def _probe_unix_socket(
+    sock_path: Path, timeout: float = _OSTK_SOCKET_PROBE_TIMEOUT_SECONDS
+) -> bool:
+    """Return True only when sock_path is an actively listening AF_UNIX socket."""
+    try:
+        if not sock_path.exists():
+            return False
+    except OSError:
+        return False
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(timeout)
+        sock.connect(str(sock_path))
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def _cleanup_incomplete_ostk_dir(ostk_dir: Path, had_ostk_before: bool) -> None:
+    """Remove an incomplete .ostk/ directory created during a failed init attempt."""
+    if had_ostk_before:
+        return
+    try:
+        if ostk_dir.is_dir() and not ostk_dir.is_symlink():
+            shutil.rmtree(ostk_dir, ignore_errors=True)
+        elif ostk_dir.exists() or ostk_dir.is_symlink():
+            ostk_dir.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _ostk_repo_status(repo_dir: Path) -> dict:
     """Return .ostk/ directory and daemon socket readiness flags for a repository."""
     try:
         ostk_initialized = (repo_dir / ".ostk").is_dir()
     except OSError:
         ostk_initialized = False
-    try:
-        ostk_socket_live = ostk_initialized and (repo_dir / ".ostk" / "ostk.sock").exists()
-    except OSError:
-        ostk_socket_live = False
+    ostk_socket_live = (
+        _probe_unix_socket(repo_dir / ".ostk" / "ostk.sock")
+        if ostk_initialized
+        else False
+    )
     return {
         "ostk_initialized": ostk_initialized,
         "ostk_socket_live": ostk_socket_live,
@@ -427,11 +472,17 @@ async def init_ostk_repo(body: OstkInitRequest = Body(default_factory=OstkInitRe
         raw_path = str(get_effective_root())
 
     resolved = _validate_git_repo_dir(raw_path)
-    had_ostk_before = (resolved / ".ostk").is_dir()
+    ostk_dir = resolved / ".ostk"
+    had_ostk_before = ostk_dir.exists() or ostk_dir.is_symlink()
 
     cmd = ["ostk", "init"]
     if body.import_existing:
         cmd.append("--import")
+    timeout_seconds = (
+        _OSTK_INIT_IMPORT_TIMEOUT_SECONDS
+        if body.import_existing
+        else _OSTK_INIT_TIMEOUT_SECONDS
+    )
 
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -450,7 +501,7 @@ async def init_ostk_repo(body: OstkInitRequest = Body(default_factory=OstkInitRe
     try:
         stdout_bytes, stderr_bytes = await asyncio.wait_for(
             proc.communicate(),
-            timeout=15.0,
+            timeout=timeout_seconds,
         )
     except asyncio.TimeoutError:
         try:
@@ -458,22 +509,24 @@ async def init_ostk_repo(body: OstkInitRequest = Body(default_factory=OstkInitRe
             await proc.wait()
         except ProcessLookupError:
             pass
+        _cleanup_incomplete_ostk_dir(ostk_dir, had_ostk_before)
         raise HTTPException(
             status_code=500,
-            detail="ostk init timed out after 15 seconds.",
+            detail=f"ostk init timed out after {int(timeout_seconds)} seconds.",
         )
 
     stdout_text = (stdout_bytes or b"").decode("utf-8", errors="replace")
     stderr_text = (stderr_bytes or b"").decode("utf-8", errors="replace")
-    status = _ostk_repo_status(resolved)
-    newly_created_ostk = not had_ostk_before and status["ostk_initialized"]
 
-    if proc.returncode != 0 and not newly_created_ostk:
+    if proc.returncode != 0:
+        _cleanup_incomplete_ostk_dir(ostk_dir, had_ostk_before)
         summary = (stderr_text.strip() or stdout_text.strip() or "unknown error")[:400]
         raise HTTPException(
             status_code=500,
             detail=f"ostk init failed (exit {proc.returncode}): {summary}",
         )
+
+    status = _ostk_repo_status(resolved)
 
     try:
         if resolved == get_effective_root().resolve():
