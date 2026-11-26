@@ -44,6 +44,7 @@ fi
 
 STANDBY_PID=""
 STANDBY_STARTED=0
+KEEP_STANDBY_ON_EXIT=0
 
 write_active_port() {
     local target_port="$1"
@@ -125,8 +126,10 @@ release_lock() {
 cleanup() {
     local exit_code=$?
     set +e
-    write_active_port "$PRIMARY_PORT" 2>/dev/null || true
-    terminate_standby 2>/dev/null || true
+    if [ "$KEEP_STANDBY_ON_EXIT" != "1" ]; then
+        write_active_port "$PRIMARY_PORT" 2>/dev/null || true
+        terminate_standby 2>/dev/null || true
+    fi
     release_lock 2>/dev/null || true
     exit "$exit_code"
 }
@@ -161,6 +164,18 @@ check_health() {
 sync_worker_state() {
     local target_port="$1"
     curl --connect-timeout 2 -m 3 -sSk -X POST "${SCHEME}://127.0.0.1:${target_port}/api/internal/reload-state" >/dev/null 2>&1 || true
+}
+
+promote_standby() {
+    local target_port="$1"
+    local http_code
+    http_code="$(curl --connect-timeout 3 -m 10 -sSk -o /dev/null -w '%{http_code}' -X POST "${SCHEME}://127.0.0.1:${target_port}/api/internal/promote-standby" 2>/dev/null || true)"
+    if [ "$http_code" = "200" ]; then
+        echo "Promoted standby on port ${target_port} to active (background loops started, spawns unlocked)." >&2
+        return 0
+    fi
+    echo "WARNING: promote-standby on port ${target_port} returned HTTP ${http_code:-000}." >&2
+    return 1
 }
 
 wait_for_health() {
@@ -290,14 +305,14 @@ if [ -n "$LEFTOVER_STANDBY" ]; then
     fi
 fi
 
-echo "Starting standby backend on port $STANDBY_PORT..."
+echo "Starting standby backend on port $STANDBY_PORT (YOUROS_STANDBY=1)..."
 STANDBY_STARTED=1
 if [ -n "${STANDBY_START_CMD:-}" ]; then
-    PORT="$STANDBY_PORT" RELEASE_MODE=1 YOUROS_NO_WATCHDOG=1 MYOS_NO_WATCHDOG=1 \
+    PORT="$STANDBY_PORT" YOUROS_STANDBY=1 RELEASE_MODE=1 YOUROS_NO_WATCHDOG=1 MYOS_NO_WATCHDOG=1 \
         eval "$STANDBY_START_CMD" > "$LOG_DIR/backend-standby.log" 2>&1 < /dev/null &
     STANDBY_PID=$!
 else
-    PORT="$STANDBY_PORT" RELEASE_MODE=1 YOUROS_NO_WATCHDOG=1 MYOS_NO_WATCHDOG=1 YOUROS_FORCE_RESTART=1 \
+    PORT="$STANDBY_PORT" YOUROS_STANDBY=1 RELEASE_MODE=1 YOUROS_NO_WATCHDOG=1 MYOS_NO_WATCHDOG=1 YOUROS_FORCE_RESTART=1 \
         bash "$SCRIPT_DIR/dev-backend.sh" > "$LOG_DIR/backend-standby.log" 2>&1 < /dev/null &
     STANDBY_PID=$!
 fi
@@ -320,6 +335,10 @@ trigger_primary_restart
 
 if ! wait_for_primary_replacement "$OLD_PRIMARY_PIDS" "$READINESS_TIMEOUT"; then
     echo "ERROR: Primary backend on port $PRIMARY_PORT failed to recover within ${READINESS_TIMEOUT}s." >&2
+    echo "       Keeping live traffic on standby port $STANDBY_PORT and promoting it to active..." >&2
+    KEEP_STANDBY_ON_EXIT=1
+    write_active_port "$STANDBY_PORT" 2>/dev/null || true
+    promote_standby "$STANDBY_PORT" || true
     exit 1
 fi
 

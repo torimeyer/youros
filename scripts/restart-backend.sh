@@ -20,6 +20,40 @@ done
 TARGET_PORT="${PRIMARY_PORT:-${PORT:-${UVICORN_PORT:-8000}}}"
 ZERO_DOWNTIME_SCRIPT="$SCRIPT_DIR/reload-backend-zero-downtime.sh"
 
+# IN-FLIGHT WORKTREE AGENT GUARD: refuse to restart a healthy backend while
+# worktree-isolated agents are still running or queued. Backend-managed agent
+# workers die with the backend, orphaning uncommitted work in their worktrees.
+# Bare session rows (no worktree_path) survive a restart and do not block it.
+# Override with YOUROS_FORCE_RESTART=1 to bounce anyway.
+if [ "${YOUROS_FORCE_RESTART:-0}" != "1" ]; then
+    if [ -n "$(lsof -tiTCP:${TARGET_PORT} -sTCP:LISTEN 2>/dev/null || true)" ]; then
+        _agents_json=$(curl -sf --connect-timeout 2 -m 3 -k "https://127.0.0.1:${TARGET_PORT}/api/agents" 2>/dev/null \
+            || curl -sf --connect-timeout 2 -m 3 "http://127.0.0.1:${TARGET_PORT}/api/agents" 2>/dev/null \
+            || true)
+        if [ -n "$_agents_json" ]; then
+            _running=$(printf '%s' "$_agents_json" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    rows = d.get("agents", d) if isinstance(d, dict) else d
+    for a in rows:
+        wt = a.get("worktree_path")
+        if a.get("status") in ("running", "queued") and wt and wt not in ("", "-"):
+            print("  - %s (%s) worktree=%s" % (a.get("name", "?"), a.get("status", "?"), wt))
+except Exception:
+    pass
+' 2>/dev/null || true)
+            if [ -n "$_running" ]; then
+                echo "REFUSING to restart backend on port ${TARGET_PORT}: worktree agents are still running." >&2
+                echo "$_running" >&2
+                echo "Their work lives in the worktrees above and will be orphaned if the backend restarts." >&2
+                echo "Wait for them to finish, or set YOUROS_FORCE_RESTART=1 to restart anyway." >&2
+                exit 1
+            fi
+        fi
+    fi
+fi
+
 if [ "$HARD_RESTART" != "1" ] && [ -f "$ZERO_DOWNTIME_SCRIPT" ]; then
     if [ -n "$(lsof -tiTCP:${TARGET_PORT} -sTCP:LISTEN 2>/dev/null || true)" ]; then
         exec bash "$ZERO_DOWNTIME_SCRIPT"

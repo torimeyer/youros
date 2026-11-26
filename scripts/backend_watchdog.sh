@@ -82,6 +82,11 @@ PROBE_RETRY_SLEEP="${YOUROS_WATCHDOG_PROBE_RETRY_SLEEP:-5}"
 # a different port via env var so they don't collide with a live dev
 # backend on :8000.
 BACKEND_PORT="${YOUROS_WATCHDOG_BACKEND_PORT:-8000}"
+STANDBY_PORT="${YOUROS_WATCHDOG_STANDBY_PORT:-8002}"
+DATA_DIR="${YOUROS_HOME:-${MYOS_DIR:-${HOME:-}/.youros}}"
+ACTIVE_PORT_FILE="${YOUROS_WATCHDOG_ACTIVE_PORT_FILE:-${ACTIVE_PORT_FILE:-$DATA_DIR/active_backend_port}}"
+RELOAD_LOCK="${YOUROS_WATCHDOG_RELOAD_LOCK:-/tmp/youros-zero-downtime-reload.lock}"
+STANDBY_DRAIN_SECONDS="${YOUROS_WATCHDOG_STANDBY_DRAIN:-2}"
 BACKEND_PIDFILE="/tmp/youros-backend-${BACKEND_PORT}.pid"
 LAUNCHER_LOCK="/tmp/youros-backend-launcher-${BACKEND_PORT}.lock"
 # Serialises concurrent restart_backend calls across watchdog instances.
@@ -233,6 +238,72 @@ launcher_lock_held() {
     return 1
 }
 
+reload_lock_held() {
+    # Returns 0 if a blue-green zero-downtime reload is currently in flight.
+    if [ ! -f "$RELOAD_LOCK" ]; then
+        return 1
+    fi
+    local holder
+    holder=$(cat "$RELOAD_LOCK" 2>/dev/null || true)
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
+restore_active_port_if_needed() {
+    # When primary :8000 is healthy again after a failed reload left live
+    # traffic on the promoted standby :8002, atomically point active_backend_port
+    # back at BACKEND_PORT and stop the superseded standby after a brief drain.
+    if [ "$STANDBY_PORT" = "$BACKEND_PORT" ] || [ ! -f "$ACTIVE_PORT_FILE" ]; then
+        return 0
+    fi
+    local cur_port
+    cur_port=$(tr -d '[:space:]' < "$ACTIVE_PORT_FILE" 2>/dev/null || true)
+    if [ "$cur_port" != "$STANDBY_PORT" ]; then
+        return 0
+    fi
+    if reload_lock_held; then
+        return 0
+    fi
+    local parent_dir tmp_file
+    parent_dir="$(dirname "$ACTIVE_PORT_FILE")"
+    mkdir -p "$parent_dir" 2>/dev/null || true
+    tmp_file="${ACTIVE_PORT_FILE}.tmp.$$"
+    if printf '%s\n' "$BACKEND_PORT" > "$tmp_file" 2>/dev/null && mv -f "$tmp_file" "$ACTIVE_PORT_FILE" 2>/dev/null; then
+        log "INFO primary backend on port $BACKEND_PORT healthy; restored active_backend_port from $cur_port to $BACKEND_PORT"
+    else
+        rm -f "$tmp_file" 2>/dev/null || true
+        log "WARNING failed to restore active_backend_port to $BACKEND_PORT"
+        return 1
+    fi
+    local standby_pids
+    standby_pids=$(lsof -tiTCP:"$STANDBY_PORT" -sTCP:LISTEN 2>/dev/null | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//' || true)
+    if [ -n "$standby_pids" ]; then
+        sleep "$STANDBY_DRAIN_SECONDS"
+        # shellcheck disable=SC2086
+        kill -TERM $standby_pids 2>/dev/null || true
+        local tick=0
+        while [ "$tick" -lt 20 ]; do
+            local remaining
+            remaining=$(lsof -tiTCP:"$STANDBY_PORT" -sTCP:LISTEN 2>/dev/null || true)
+            if [ -z "$remaining" ]; then
+                break
+            fi
+            sleep 0.1
+            tick=$((tick + 1))
+        done
+        local leftover
+        leftover=$(lsof -tiTCP:"$STANDBY_PORT" -sTCP:LISTEN 2>/dev/null | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//' || true)
+        if [ -n "$leftover" ]; then
+            # shellcheck disable=SC2086
+            kill -KILL $leftover 2>/dev/null || true
+        fi
+        log "INFO stopped superseded standby listener on port $STANDBY_PORT (pid(s): $standby_pids)"
+    fi
+    return 0
+}
+
 restart_backend() {
     # Before spawning a new dev-backend.sh, confirm there really is no
     # live backend AND no in-flight launcher. The health endpoint can
@@ -378,11 +449,19 @@ restart_backend() {
     # small value so they don't have to wait the full startup window.
     _restart_wait="${YOUROS_WATCHDOG_RESTART_WAIT:-15}"
     _rw=0
-    while [ "$_rw" -lt "$_restart_wait" ] && ! probe_once; do
+    _recovered=0
+    while [ "$_rw" -lt "$_restart_wait" ]; do
+        if probe_once; then
+            _recovered=1
+            break
+        fi
         sleep 1
         _rw=$((_rw + 1))
     done
     rm -f "$RESTART_LOCK" 2>/dev/null || true
+    if [ "$_recovered" = "1" ]; then
+        restore_active_port_if_needed
+    fi
 }
 
 restarts=0
@@ -402,6 +481,7 @@ while :; do
     sleep "$INTERVAL"
     if probe_once; then
         consecutive_pid_alive_failures=0
+        restore_active_port_if_needed
         continue
     fi
     # Three spaced retries absorb the full uvicorn reload window
@@ -409,9 +489,9 @@ while :; do
     # for up to 10 seconds). Only after three consecutive misses
     # spaced 5 seconds apart do we consider the backend actually down.
     # This removes most of the restart thrash caused by MCP flapping.
-    sleep "${YOUROS_WATCHDOG_TRANSIENT_RETRY_SLEEP:-5}" && probe_once && { log "INFO transient miss, recovered on retry"; continue; }
-    sleep "${YOUROS_WATCHDOG_TRANSIENT_RETRY_SLEEP:-5}" && probe_once && { log "INFO transient miss, recovered on retry"; continue; }
-    sleep "${YOUROS_WATCHDOG_TRANSIENT_RETRY_SLEEP:-5}" && probe_once && { log "INFO transient miss, recovered on retry"; continue; }
+    sleep "${YOUROS_WATCHDOG_TRANSIENT_RETRY_SLEEP:-5}" && probe_once && { log "INFO transient miss, recovered on retry"; restore_active_port_if_needed; continue; }
+    sleep "${YOUROS_WATCHDOG_TRANSIENT_RETRY_SLEEP:-5}" && probe_once && { log "INFO transient miss, recovered on retry"; restore_active_port_if_needed; continue; }
+    sleep "${YOUROS_WATCHDOG_TRANSIENT_RETRY_SLEEP:-5}" && probe_once && { log "INFO transient miss, recovered on retry"; restore_active_port_if_needed; continue; }
     restarts=$((restarts + 1))
     if [ "$restarts" -gt "$MAX_RESTARTS" ]; then
         log "ERROR exceeded max restarts ($MAX_RESTARTS), exiting"

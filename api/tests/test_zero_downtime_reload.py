@@ -27,11 +27,12 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
+import main as main_module
 from main import app
 from routers import agents as agents_router
 
@@ -39,6 +40,7 @@ from routers import agents as agents_router
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RELOAD_SCRIPT = REPO_ROOT / "scripts" / "reload-backend-zero-downtime.sh"
 RESTART_SCRIPT = REPO_ROOT / "scripts" / "restart-backend.sh"
+WATCHDOG_SCRIPT = REPO_ROOT / "scripts" / "backend_watchdog.sh"
 
 
 def _pick_free_port(preferred: int | None = None) -> int:
@@ -87,6 +89,9 @@ def _write_worker_server_script(script_path: Path) -> None:
             IN_MEMORY = {
                 "items": dict(load_disk().get("items", {})),
                 "reloads": 0,
+                "standby_env": os.environ.get("YOUROS_STANDBY", ""),
+                "promoted": False,
+                "promote_calls": 0,
             }
 
             class Handler(BaseHTTPRequestHandler):
@@ -114,6 +119,9 @@ def _write_worker_server_script(script_path: Path) -> None:
                                     "pid": os.getpid(),
                                     "reloads": IN_MEMORY["reloads"],
                                     "items": IN_MEMORY["items"],
+                                    "standby_env": IN_MEMORY["standby_env"],
+                                    "promoted": IN_MEMORY["promoted"],
+                                    "promote_calls": IN_MEMORY["promote_calls"],
                                 },
                             )
                         return
@@ -134,6 +142,21 @@ def _write_worker_server_script(script_path: Path) -> None:
                             {
                                 "status": "ok",
                                 "agents_loaded": len(IN_MEMORY["items"]),
+                                "role": ROLE,
+                            },
+                        )
+                        return
+                    if self.path == "/api/internal/promote-standby":
+                        IN_MEMORY["promoted"] = True
+                        IN_MEMORY["promote_calls"] += 1
+                        marker_log = STATE_FILE.parent / "promote_calls.log"
+                        with marker_log.open("a", encoding="utf-8") as fh:
+                            fh.write(f"{ROLE}:{PORT}\\n")
+                        self._send_json(
+                            200,
+                            {
+                                "status": "promoted",
+                                "standby": False,
                                 "role": ROLE,
                             },
                         )
@@ -383,11 +406,22 @@ async def test_internal_reload_state_endpoint_enforces_loopback_and_reloads(tmp_
         async with httpx.AsyncClient(transport=remote_transport, base_url="http://127.0.0.1:8000") as rc:
             monkeypatch.delenv("ALLOW_NON_LOOPBACK", raising=False)
             r_blocked = await rc.post("/api/internal/reload-state")
-            assert r_blocked.status_code == 403
+            assert r_blocked.status_code in (401, 403)
 
             monkeypatch.setenv("ALLOW_NON_LOOPBACK", "1")
             r_still_blocked = await rc.post("/api/internal/reload-state")
             assert r_still_blocked.status_code == 403
+
+        # Duplicate _InternalReloadLoopbackMiddleware must be removed (Item 13)
+        assert not hasattr(main_module, "_InternalReloadLoopbackMiddleware")
+
+        # "testclient" sentinel must be rejected outside pytest even under ALLOW_NON_LOOPBACK=1
+        testclient_transport = httpx.ASGITransport(app=app, client=("testclient", 54321))
+        async with httpx.AsyncClient(transport=testclient_transport, base_url="http://127.0.0.1:8000") as tc:
+            monkeypatch.setenv("ALLOW_NON_LOOPBACK", "1")
+            monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+            r_tc_blocked = await tc.post("/api/internal/reload-state")
+            assert r_tc_blocked.status_code == 403
     finally:
         agents_router.agent_metadata.clear()
         agents_router.agent_metadata.update(orig_meta)
@@ -765,3 +799,407 @@ def test_restart_backend_delegates_to_zero_downtime_unless_hard_passed(tmp_path)
         assert hard_marker.exists()
     finally:
         listener.kill()
+
+
+@pytest.mark.asyncio
+async def test_standby_mode_skips_autonomous_startup_sweeps_and_loops(monkeypatch):
+    monkeypatch.setenv("YOUROS_STANDBY", "1")
+    prune_mock = AsyncMock()
+    sweep_sessions_mock = AsyncMock()
+    snapshotter_mock = AsyncMock()
+    reconcile_mock = AsyncMock()
+    drain_mock = AsyncMock()
+    recovery_mock = AsyncMock()
+    notify_shutdown_mock = AsyncMock()
+
+    monkeypatch.setattr(main_module, "prune_stale_agent_state", prune_mock)
+    monkeypatch.setattr(main_module, "sweep_stale_backend_sessions", sweep_sessions_mock)
+    monkeypatch.setattr(main_module, "schedule_agents_snapshotter", snapshotter_mock)
+    monkeypatch.setattr(main_module, "schedule_agent_reconciliation", reconcile_mock)
+    monkeypatch.setattr(agents_router, "schedule_build_queue_startup_drain", drain_mock)
+    monkeypatch.setattr(agents_router, "schedule_startup_recovery", recovery_mock)
+    monkeypatch.setattr(main_module, "notify_chat_clients_on_shutdown", notify_shutdown_mock)
+    monkeypatch.setattr("services.nonblocking_logging.install_nonblocking_logging", lambda: None)
+    monkeypatch.setattr("services.nonblocking_logging.shutdown_nonblocking_logging", lambda: None)
+
+    async with main_module.lifespan(app):
+        assert main_module.is_standby_mode() is True
+        prune_mock.assert_not_awaited()
+        sweep_sessions_mock.assert_not_awaited()
+        snapshotter_mock.assert_not_awaited()
+        reconcile_mock.assert_not_awaited()
+        drain_mock.assert_not_awaited()
+        recovery_mock.assert_not_awaited()
+
+    notify_shutdown_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_standby_middleware_blocks_spawns_and_allows_normal_requests(tmp_path, monkeypatch):
+    state_file = tmp_path / "agent_state.json"
+    deleted_file = tmp_path / "deleted_agents.json"
+    state_file.write_text("{}", encoding="utf-8")
+    deleted_file.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(agents_router, "AGENT_STATE_PATH", state_file)
+    monkeypatch.setattr(agents_router, "DELETED_AGENTS_PATH", deleted_file)
+    monkeypatch.setenv("YOUROS_STANDBY", "1")
+
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 54321))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as c:
+        for path in (
+            "/api/agents/spawn",
+            "/api/agents/worker-alpha/recover",
+            "/api/specs/docs/spec/example.md/build",
+            "/api/workflows/wf-123/run",
+        ):
+            res = await c.post(path, json={})
+            assert res.status_code == 503, f"Expected 503 on {path} in standby, got {res.status_code}"
+            assert res.headers.get("x-youros-restarting") == "1", f"Missing X-YourOS-Restarting header on {path}"
+            body = res.json()
+            assert "detail" in body and body["detail"]
+
+        # Normal HTTP reads and internal state sync continue working during cutover
+        health_res = await c.get("/api/health")
+        assert health_res.status_code == 200
+        reload_res = await c.post("/api/internal/reload-state")
+        assert reload_res.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_promote_standby_enforces_loopback_starts_background_work_and_unlocks_spawns(monkeypatch):
+    monkeypatch.setenv("YOUROS_STANDBY", "1")
+    start_bg_mock = AsyncMock(return_value=True)
+    monkeypatch.setattr(main_module, "_start_autonomous_background_work", start_bg_mock)
+    monkeypatch.setattr(main_module, "notify_chat_clients_on_shutdown", AsyncMock())
+    monkeypatch.setattr("services.nonblocking_logging.install_nonblocking_logging", lambda: None)
+    monkeypatch.setattr("services.nonblocking_logging.shutdown_nonblocking_logging", lambda: None)
+
+    async with main_module.lifespan(app):
+        assert main_module.is_standby_mode() is True
+        start_bg_mock.assert_not_awaited()
+
+        # Remote client blocked (401 without ALLOW_NON_LOOPBACK, 403 with ALLOW_NON_LOOPBACK=1)
+        remote_transport = httpx.ASGITransport(app=app, client=("198.51.100.88", 54321))
+        async with httpx.AsyncClient(transport=remote_transport, base_url="http://127.0.0.1:8000") as rc:
+            monkeypatch.delenv("ALLOW_NON_LOOPBACK", raising=False)
+            r_no_opt = await rc.post("/api/internal/promote-standby")
+            assert r_no_opt.status_code in (401, 403)
+
+            monkeypatch.setenv("ALLOW_NON_LOOPBACK", "1")
+            r_opt = await rc.post("/api/internal/promote-standby")
+            assert r_opt.status_code == 403
+
+        # Spoofed X-Forwarded-For rejected with 403
+        loopback_transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 54321))
+        async with httpx.AsyncClient(transport=loopback_transport, base_url="http://127.0.0.1:8000") as c:
+            r_xff = await c.post(
+                "/api/internal/promote-standby",
+                headers={"X-Forwarded-For": "203.0.113.10"},
+            )
+            assert r_xff.status_code == 403
+            assert main_module.is_standby_mode() is True
+            start_bg_mock.assert_not_awaited()
+
+            # Spawns are blocked before promotion
+            r_spawn_before = await c.post("/api/agents/spawn", json={})
+            assert r_spawn_before.status_code == 503
+            assert r_spawn_before.headers.get("x-youros-restarting") == "1"
+
+            # Promote standby on loopback
+            r_promote = await c.post("/api/internal/promote-standby")
+            assert r_promote.status_code == 200
+            assert r_promote.json() == {"status": "promoted", "standby": False}
+            assert main_module.is_standby_mode() is False
+            start_bg_mock.assert_awaited_once_with(app)
+
+            # Idempotent second call does not re-start background work
+            r_promote_again = await c.post("/api/internal/promote-standby")
+            assert r_promote_again.status_code == 200
+            assert r_promote_again.json() == {"status": "already_active", "standby": False}
+            assert start_bg_mock.await_count == 1
+
+            # Spawns are immediately unlocked (hits normal route validation 422 instead of 503)
+            r_spawn_after = await c.post("/api/agents/spawn", json={})
+            assert r_spawn_after.status_code != 503
+            assert r_spawn_after.headers.get("x-youros-restarting") is None
+
+
+def test_zero_downtime_reload_sets_standby_env_and_promotes_on_primary_failure(tmp_path):
+    youros_home = tmp_path / "youros_home"
+    youros_home.mkdir()
+    state_file = youros_home / "shared_state.json"
+    state_file.write_text(json.dumps({"items": {}}), encoding="utf-8")
+    active_port_file = youros_home / "active_backend_port"
+    lock_file = tmp_path / "reload.lock"
+    worker_script = tmp_path / "worker_server.py"
+    _write_worker_server_script(worker_script)
+
+    primary_port = _pick_free_port(18951)
+    standby_port = _pick_free_port(18952)
+    while standby_port == primary_port:
+        standby_port = _pick_free_port()
+
+    active_port_file.write_text(f"{primary_port}\n", encoding="utf-8")
+
+    primary_v1 = subprocess.Popen(
+        [sys.executable, str(worker_script), "primary-v1", str(primary_port), str(state_file), "0"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    standby_pid_from_health: int | None = None
+    try:
+        _wait_http_200(primary_port)
+
+        # Simulate primary dying and failing to come back
+        fail_restart_helper = tmp_path / "fail_restart_primary.sh"
+        fail_restart_helper.write_text(
+            f"#!/usr/bin/env bash\nkill -9 {primary_v1.pid} 2>/dev/null || true\n",
+            encoding="utf-8",
+        )
+        fail_restart_helper.chmod(0o755)
+
+        env = os.environ.copy()
+        env.update(
+            {
+                "YOUROS_HOME": str(youros_home),
+                "PRIMARY_PORT": str(primary_port),
+                "STANDBY_PORT": str(standby_port),
+                "ACTIVE_PORT_FILE": str(active_port_file),
+                "RELOAD_LOCK_FILE": str(lock_file),
+                "SCHEME": "http",
+                "READINESS_TIMEOUT": "1.5",
+                "DRAIN_SECONDS": "0.2",
+                "STANDBY_START_CMD": f'"{sys.executable}" "{worker_script}" standby "{standby_port}" "{state_file}" 0.1',
+                "PRIMARY_RESTART_CMD": f'bash "{fail_restart_helper}"',
+            }
+        )
+
+        proc = subprocess.run(
+            ["bash", str(RELOAD_SCRIPT)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert proc.returncode == 1, f"Expected exit 1 when primary fails recovery, got {proc.returncode}"
+
+        # Must NOT revert active_backend_port to dead primary; keep traffic on promoted standby
+        assert active_port_file.read_text(encoding="utf-8").strip() == str(standby_port)
+
+        standby_health = _wait_http_200(standby_port, timeout_s=3.0)
+        standby_pid_from_health = int(standby_health["pid"])
+        assert standby_health["standby_env"] == "1", "Standby worker must launch with YOUROS_STANDBY=1"
+        assert standby_health["promoted"] is True, "Standby must be promoted when primary fails recovery"
+        assert standby_health["promote_calls"] >= 1
+    finally:
+        primary_v1.kill()
+        if standby_pid_from_health is not None:
+            try:
+                os.kill(standby_pid_from_health, signal.SIGKILL)
+            except Exception:
+                pass
+
+
+def test_backend_watchdog_restores_active_port_when_primary_recovers(tmp_path):
+    assert WATCHDOG_SCRIPT.is_file()
+    youros_home = tmp_path / "youros_home"
+    youros_home.mkdir()
+    state_file = youros_home / "shared_state.json"
+    state_file.write_text("{}", encoding="utf-8")
+    active_port_file = youros_home / "active_backend_port"
+    worker_script = tmp_path / "worker_server.py"
+    _write_worker_server_script(worker_script)
+
+    primary_port = _pick_free_port(18961)
+    standby_port = _pick_free_port(18962)
+    while standby_port == primary_port:
+        standby_port = _pick_free_port()
+
+    active_port_file.write_text(f"{standby_port}\n", encoding="utf-8")
+
+    primary_proc = subprocess.Popen(
+        [sys.executable, str(worker_script), "primary-recovered", str(primary_port), str(state_file), "0"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    standby_proc = subprocess.Popen(
+        [sys.executable, str(worker_script), "promoted-standby", str(standby_port), str(state_file), "0"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    wd_pidfile = tmp_path / "wd.pid"
+    wd_logfile = tmp_path / "wd.log"
+    reload_lock = tmp_path / "reload.lock"
+    wd_proc = None
+    try:
+        _wait_http_200(primary_port)
+        _wait_http_200(standby_port)
+
+        # First hold reload_lock with our live PID: watchdog must NOT disturb active reload
+        reload_lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+        env = os.environ.copy()
+        env.update(
+            {
+                "YOUROS_HOME": str(youros_home),
+                "YOUROS_WATCHDOG_PIDFILE": str(wd_pidfile),
+                "YOUROS_WATCHDOG_LOGFILE": str(wd_logfile),
+                "YOUROS_WATCHDOG_BACKEND_PORT": str(primary_port),
+                "YOUROS_WATCHDOG_STANDBY_PORT": str(standby_port),
+                "YOUROS_WATCHDOG_ACTIVE_PORT_FILE": str(active_port_file),
+                "YOUROS_WATCHDOG_RELOAD_LOCK": str(reload_lock),
+                "YOUROS_WATCHDOG_HEALTH_URL": f"http://127.0.0.1:{primary_port}/api/health",
+                "YOUROS_WATCHDOG_INTERVAL": "1",
+                "YOUROS_WATCHDOG_PROBE_RETRY_SLEEP": "0",
+                "YOUROS_WATCHDOG_STANDBY_DRAIN": "0.1",
+            }
+        )
+        wd_proc = subprocess.Popen(
+            ["bash", str(WATCHDOG_SCRIPT)],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        # While reload lock is held, active_port_file must stay at standby_port
+        time.sleep(1.6)
+        assert active_port_file.read_text(encoding="utf-8").strip() == str(standby_port)
+        assert standby_proc.poll() is None
+
+        # Release reload lock -> watchdog sees healthy primary and restores active_backend_port
+        reload_lock.unlink()
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            if active_port_file.read_text(encoding="utf-8").strip() == str(primary_port):
+                break
+            time.sleep(0.1)
+
+        assert active_port_file.read_text(encoding="utf-8").strip() == str(primary_port)
+
+        # Superseded standby should be cleanly terminated shortly after drain
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline and standby_proc.poll() is None:
+            time.sleep(0.1)
+        assert standby_proc.poll() is not None, "Expected watchdog to stop superseded standby after restoring primary"
+    finally:
+        if wd_proc is not None:
+            wd_proc.kill()
+        primary_proc.kill()
+        standby_proc.kill()
+
+
+def test_restart_backend_refuses_when_worktree_agents_running_unless_forced(tmp_path):
+    fake_scripts = tmp_path / "scripts"
+    fake_scripts.mkdir()
+    (fake_scripts / "restart-backend.sh").write_text(
+        RESTART_SCRIPT.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (fake_scripts / "restart-backend.sh").chmod(0o755)
+
+    zd_marker = tmp_path / "zd_called"
+    hard_marker = tmp_path / "dev_backend_called"
+    (fake_scripts / "reload-backend-zero-downtime.sh").write_text(
+        f"#!/usr/bin/env bash\ntouch '{zd_marker}'\nexit 0\n",
+        encoding="utf-8",
+    )
+    (fake_scripts / "reload-backend-zero-downtime.sh").chmod(0o755)
+    (fake_scripts / "dev-backend.sh").write_text(
+        f"#!/usr/bin/env bash\ntouch '{hard_marker}'\nexit 0\n",
+        encoding="utf-8",
+    )
+    (fake_scripts / "dev-backend.sh").chmod(0o755)
+
+    agents_payload: dict = {
+        "agents": [
+            {
+                "name": "worker-wt-1",
+                "status": "running",
+                "worktree_path": "/tmp/fake-worktree-1",
+            }
+        ]
+    }
+
+    class AgentsHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_GET(self):
+            if self.path == "/api/agents":
+                raw = json.dumps(agents_payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), AgentsHandler)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        env = os.environ.copy()
+        env["PORT"] = str(port)
+        env.pop("YOUROS_FORCE_RESTART", None)
+
+        # Default restart must refuse while a worktree agent is running
+        r_refused = subprocess.run(
+            ["bash", str(fake_scripts / "restart-backend.sh")],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert r_refused.returncode == 1
+        assert "worker-wt-1" in r_refused.stderr
+        assert not zd_marker.exists()
+
+        # --hard without YOUROS_FORCE_RESTART=1 must also refuse without killing the server
+        r_hard_refused = subprocess.run(
+            ["bash", str(fake_scripts / "restart-backend.sh"), "--hard"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert r_hard_refused.returncode == 1
+        assert "worker-wt-1" in r_hard_refused.stderr
+        assert not hard_marker.exists()
+
+        # YOUROS_FORCE_RESTART=1 overrides the guard
+        forced_env = dict(env)
+        forced_env["YOUROS_FORCE_RESTART"] = "1"
+        r_forced = subprocess.run(
+            ["bash", str(fake_scripts / "restart-backend.sh")],
+            env=forced_env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert r_forced.returncode == 0
+        assert zd_marker.exists()
+        zd_marker.unlink()
+
+        # Bare sessions (no worktree_path) and completed worktree agents must NOT block restart
+        agents_payload["agents"] = [
+            {"name": "claude-session", "status": "running", "worktree_path": ""},
+            {"name": "done-worker", "status": "completed", "worktree_path": "/tmp/wt-done"},
+        ]
+        r_bare_ok = subprocess.run(
+            ["bash", str(fake_scripts / "restart-backend.sh")],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert r_bare_ok.returncode == 0
+        assert zd_marker.exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)

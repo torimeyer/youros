@@ -36,7 +36,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from services.staticfiles_ws_guard import StaticFilesWSGuard, SPAStaticFiles
 from services.request_trace import TraceMiddleware
-from services.loopback_guard import LoopbackGuardMiddleware
+from services.loopback_guard import LoopbackGuardMiddleware, _running_under_pytest
 from services.security_headers import SecurityHeadersMiddleware
 from services.slow_call_middleware import SlowCallMiddleware
 
@@ -79,6 +79,104 @@ async def _start_optional_enterprise_schedulers(keep_fn):
     keep_fn(await start_portfolio_scheduler())
 
 
+import os as _os
+import re as _re
+
+_STARTUP_TASKS: set = set()
+_standby_override: bool | None = None
+_autonomous_background_started: bool = False
+
+
+def is_standby_mode() -> bool:
+    """Return True while this backend process is running in warm-standby mode."""
+    if _standby_override is not None:
+        return _standby_override
+    return _os.environ.get("YOUROS_STANDBY", "").strip().lower() in ("1", "true", "yes")
+
+
+def _clear_standby_mode(target_app: FastAPI) -> None:
+    """Exit standby mode in-process and clear YOUROS_STANDBY for child processes."""
+    global _standby_override
+    _standby_override = None
+    _os.environ.pop("YOUROS_STANDBY", None)
+    target_app.state.standby = False
+
+
+def _reset_lifespan_runtime_state(target_app: FastAPI) -> None:
+    """Reset runtime startup flags on lifespan shutdown (clean across test runs)."""
+    global _autonomous_background_started, _standby_override
+    _autonomous_background_started = False
+    _standby_override = None
+    target_app.state.autonomous_background_started = False
+    target_app.state.standby = is_standby_mode()
+
+
+async def _start_autonomous_background_work(target_app: FastAPI) -> bool:
+    """Start all autonomous startup sweeps and background loops (idempotent).
+
+    Skipped during warm-standby boot (YOUROS_STANDBY=1) so the temporary backup
+    backend does not race primary :8000 on disk state, session folders, or
+    queued builds. Called either at normal startup or on promotion via
+    POST /api/internal/promote-standby.
+    """
+    global _autonomous_background_started
+    if _autonomous_background_started:
+        return False
+    _autonomous_background_started = True
+    target_app.state.autonomous_background_started = True
+    try:
+        await prune_stale_agent_state()
+        # →2985: the stale-agent recovery sweep used to run at routers.agents
+        # import time, blocking cold start on git subprocesses. It now runs in
+        # a worker thread scheduled here.
+        await agents.schedule_startup_recovery()
+        await fix_audit_watermark()
+        await schedule_upgrade_check()
+        await schedule_label_backfill()
+        await schedule_settings_sync_pull()
+        await schedule_overdue_task_check()
+        # →1806: prewarm_cli now forks off-thread via subprocess.run + asyncio.to_thread
+        # so the event loop stays responsive during startup. Both prewarmed.
+        await prewarm_claude_cli()
+        await prewarm_gemini_cli()
+        await pregenerate_briefing()
+        await prewarm_savings()
+        await schedule_session_task_reaper()
+        await schedule_ghost_spawn_reaper()
+        await schedule_liveness_supervisor()
+        await backfill_chat_ack_bots()
+        await backfill_stuck_in_progress_tasks()
+        await sweep_stale_backend_sessions()
+        await schedule_agent_reconciliation()
+        await schedule_agents_snapshotter()
+        await agents.schedule_spawn_lock_sweep()
+        await agents.schedule_build_queue_startup_drain()
+        await schedule_worktree_reaper()
+        await schedule_recurring_task_spawner()
+        await schedule_test_artifact_sweep()
+        await schedule_test_artifact_spec_sweep()
+        await schedule_merge_debt_watcher()
+        await schedule_spec_commit_scanner()
+        from services.provider_detection import warm_provider_cache
+        _keep(asyncio.create_task(warm_provider_cache()))
+        # Data-only seed loader (spec S009 Track 0.3): apply any starter
+        # content a downstream distribution dropped into ~/.myos/seeds/.
+        # Runs off the event loop and is fail-open, so a bad seed can only
+        # be logged and skipped, never break startup.
+        from services.seed_loader import apply_seeds
+        _keep(asyncio.create_task(asyncio.to_thread(apply_seeds)))
+        from services.ostk import start_clock_refresher
+        _keep(await start_clock_refresher())
+        from services.reminders import start_reminder_scheduler
+        _keep(await start_reminder_scheduler())
+        await _start_optional_enterprise_schedulers(_keep)
+    except Exception:
+        _autonomous_background_started = False
+        target_app.state.autonomous_background_started = False
+        raise
+    return True
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # →2042: route all logging through a background queue FIRST, before any
@@ -88,52 +186,16 @@ async def lifespan(app: FastAPI):
     # write while holding the global logging lock, freezing the whole loop.
     from services.nonblocking_logging import install_nonblocking_logging
     install_nonblocking_logging()
-    await prune_stale_agent_state()
-    # →2985: the stale-agent recovery sweep used to run at routers.agents
-    # import time, blocking cold start on git subprocesses. It now runs in
-    # a worker thread scheduled here.
-    await agents.schedule_startup_recovery()
-    await fix_audit_watermark()
-    await schedule_upgrade_check()
-    await schedule_label_backfill()
-    await schedule_settings_sync_pull()
-    await schedule_overdue_task_check()
-    # →1806: prewarm_cli now forks off-thread via subprocess.run + asyncio.to_thread
-    # so the event loop stays responsive during startup. Both prewarmed.
-    await prewarm_claude_cli()
-    await prewarm_gemini_cli()
-    await pregenerate_briefing()
-    await prewarm_savings()
-    await schedule_session_task_reaper()
-    await schedule_ghost_spawn_reaper()
-    await schedule_liveness_supervisor()
-    await backfill_chat_ack_bots()
-    await backfill_stuck_in_progress_tasks()
-    await sweep_stale_backend_sessions()
-    await schedule_agent_reconciliation()
-    await schedule_agents_snapshotter()
-    await agents.schedule_spawn_lock_sweep()
-    await agents.schedule_build_queue_startup_drain()
-    await schedule_worktree_reaper()
-    await schedule_recurring_task_spawner()
-    await schedule_test_artifact_sweep()
-    await schedule_test_artifact_spec_sweep()
-    await schedule_merge_debt_watcher()
-    await schedule_spec_commit_scanner()
     await install_signal_shutdown_hook()
-    from services.provider_detection import warm_provider_cache
-    _keep(asyncio.create_task(warm_provider_cache()))
-    # Data-only seed loader (spec S009 Track 0.3): apply any starter
-    # content a downstream distribution dropped into ~/.myos/seeds/.
-    # Runs off the event loop and is fail-open, so a bad seed can only
-    # be logged and skipped, never break startup.
-    from services.seed_loader import apply_seeds
-    _keep(asyncio.create_task(asyncio.to_thread(apply_seeds)))
-    from services.ostk import start_clock_refresher
-    _keep(await start_clock_refresher())
-    from services.reminders import start_reminder_scheduler
-    _keep(await start_reminder_scheduler())
-    await _start_optional_enterprise_schedulers(_keep)
+    standby = is_standby_mode()
+    app.state.standby = standby
+    if standby:
+        import logging as _logging
+        _logging.getLogger("youros.startup").info(
+            "Standby mode active (YOUROS_STANDBY=1): skipped autonomous startup sweeps and background loops until promoted."
+        )
+    else:
+        await _start_autonomous_background_work(app)
     yield
     await notify_chat_clients_on_shutdown()
     # →1569: cancel background tasks started via _keep() so async tests using
@@ -143,6 +205,7 @@ async def lifespan(app: FastAPI):
             t.cancel()
     if _STARTUP_TASKS:
         await asyncio.gather(*_STARTUP_TASKS, return_exceptions=True)
+    _reset_lifespan_runtime_state(app)
     # →2042: drain and stop the logging queue listener last, so shutdown logs
     # still flush.
     from services.nonblocking_logging import shutdown_nonblocking_logging
@@ -151,16 +214,58 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="yourOS API", lifespan=lifespan)
 
-import os as _os
-
-_STARTUP_TASKS: set = set()
-
 
 def _keep(task):
     if task is not None:
         _STARTUP_TASKS.add(task)
         task.add_done_callback(_STARTUP_TASKS.discard)
     return task
+
+
+_STANDBY_BLOCKED_SPAWN_PATTERNS = (
+    _re.compile(r"^/api/agents/spawn/?$"),
+    _re.compile(r"^/api/agents/[^/]+/recover/?$"),
+    _re.compile(r"^/api/specs/.+/build/?$"),
+    _re.compile(r"^/api/workflows/[^/]+/run/?$"),
+)
+
+_STANDBY_SPAWN_BLOCKED_BODY = (
+    b'{"detail":"Backend is reloading; new agent spawns are briefly paused. Please retry in a moment."}'
+)
+
+
+def _is_standby_blocked_spawn(method: str, path: str) -> bool:
+    if method.upper() != "POST":
+        return False
+    return any(pattern.match(path) for pattern in _STANDBY_BLOCKED_SPAWN_PATTERNS)
+
+
+class _StandbySpawnBlockMiddleware:
+    """Block new child-process spawns with 503 while running in warm-standby mode."""
+
+    def __init__(self, inner_app):
+        self.app = inner_app
+
+    async def __call__(self, scope, receive, send):
+        if (
+            scope.get("type") == "http"
+            and is_standby_mode()
+            and _is_standby_blocked_spawn(scope.get("method", ""), scope.get("path", ""))
+        ):
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 503,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(_STANDBY_SPAWN_BLOCKED_BODY)).encode("ascii")),
+                        (b"x-youros-restarting", b"1"),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": _STANDBY_SPAWN_BLOCKED_BODY})
+            return
+        await self.app(scope, receive, send)
 
 
 # Restrict CORS to localhost origins so malicious webpages cannot make
@@ -181,11 +286,13 @@ _CORS_ORIGINS = [
     "http://127.0.0.1:8000",
 ] + _CORS_EXTRA
 
+app.add_middleware(_StandbySpawnBlockMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-YourOS-Restarting"],
 )
 app.add_middleware(TraceMiddleware)
 app.add_middleware(SlowCallMiddleware)
@@ -197,60 +304,38 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(LoopbackGuardMiddleware)
 
 
-_STRICT_INTERNAL_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+_STRICT_INTERNAL_LOOPBACK_HOSTS = {"127.0.0.1", "::1"}
+
+
+def _is_strict_loopback_ip(value: str) -> bool:
+    return value in _STRICT_INTERNAL_LOOPBACK_HOSTS or value.startswith("::ffff:127.")
 
 
 def _is_strict_internal_loopback(host: str | None, forwarded_for: str | None = None) -> bool:
-    """Return True only when client peer (and any X-Forwarded-For hop) is loopback."""
+    """Return True only when client peer (and every X-Forwarded-For hop) is loopback."""
     if forwarded_for:
-        first_hop = forwarded_for.split(",", 1)[0].strip()
-        if first_hop and first_hop not in _STRICT_INTERNAL_LOOPBACK_HOSTS and not first_hop.startswith("::ffff:127."):
-            return False
+        for hop in forwarded_for.split(","):
+            cleaned_hop = hop.strip()
+            if cleaned_hop and not _is_strict_loopback_ip(cleaned_hop):
+                return False
     if host is None:
         return True
     cleaned = host.strip()
     if not cleaned:
         return True
-    if cleaned in _STRICT_INTERNAL_LOOPBACK_HOSTS:
+    if _is_strict_loopback_ip(cleaned):
         return True
-    if cleaned.startswith("::ffff:127."):
+    if cleaned == "testclient" and _running_under_pytest():
         return True
     return False
 
 
-class _InternalReloadLoopbackMiddleware:
-    """Enforce strict 403 loopback-only access on /api/internal/reload-state."""
-
-    def __init__(self, inner_app):
-        self.app = inner_app
-
-    async def __call__(self, scope, receive, send):
-        if scope.get("type") == "http" and scope.get("path") == "/api/internal/reload-state":
-            client = scope.get("client")
-            host = client[0] if client else None
-            forwarded_for = None
-            for hdr_key, hdr_val in scope.get("headers") or ():
-                if hdr_key.lower() == b"x-forwarded-for":
-                    forwarded_for = hdr_val.decode("latin-1", errors="replace")
-                    break
-            if not _is_strict_internal_loopback(host, forwarded_for):
-                body = b'{"detail":"Loopback access only"}'
-                await send(
-                    {
-                        "type": "http.response.start",
-                        "status": 403,
-                        "headers": [
-                            (b"content-type", b"application/json"),
-                            (b"content-length", str(len(body)).encode("ascii")),
-                        ],
-                    }
-                )
-                await send({"type": "http.response.body", "body": body})
-                return
-        await self.app(scope, receive, send)
-
-
-app.add_middleware(_InternalReloadLoopbackMiddleware)
+def _require_strict_internal_loopback(request: Request) -> None:
+    """Enforce loopback-only access on internal control routes even under ALLOW_NON_LOOPBACK=1."""
+    host = request.client.host if request.client is not None else None
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if not _is_strict_internal_loopback(host, forwarded_for):
+        raise HTTPException(status_code=403, detail="Loopback access only")
 
 app.include_router(tasks.router, prefix="/api")
 app.include_router(events_router.router)
@@ -1231,12 +1316,19 @@ async def health():
 
 @app.post("/api/internal/reload-state", include_in_schema=False)
 async def reload_internal_state(request: Request):
-    host = request.client.host if request.client is not None else None
-    forwarded_for = request.headers.get("x-forwarded-for")
-    if not _is_strict_internal_loopback(host, forwarded_for):
-        raise HTTPException(status_code=403, detail="Loopback access only")
+    _require_strict_internal_loopback(request)
     count = agents.reload_agent_state_from_disk()
     return {"status": "ok", "agents_loaded": count}
+
+
+@app.post("/api/internal/promote-standby", include_in_schema=False)
+async def promote_standby(request: Request):
+    _require_strict_internal_loopback(request)
+    if not is_standby_mode():
+        return {"status": "already_active", "standby": False}
+    _clear_standby_mode(app)
+    await _start_autonomous_background_work(app)
+    return {"status": "promoted", "standby": False}
 
 
 # Serve the built frontend in production mode. When the app/dist directory
