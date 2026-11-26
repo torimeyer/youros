@@ -16,6 +16,7 @@ import asyncio
 import errno
 import json
 import os
+import re
 import shutil
 import time
 from datetime import datetime, timedelta, timezone
@@ -29,7 +30,15 @@ IDLE_CUTOFF_MINUTES = 30
 GEMINI_TAIL_BYTES = 4096
 BACKEND_SESSION_PREFIX = "myos-api-"
 
+CLAUDE_PROJECTS_DIR = Path.home() / ".claude" / "projects"
 GEMINI_TMP_DIR = Path.home() / ".gemini" / "tmp"
+
+_SUPERVISED_WORKTREE_MARKERS = (
+    "/.claude/worktrees/",
+    "/.youros/worktrees/",
+    "/.gemini/antigravity/worktrees/",
+)
+_API_SLUG_RE = re.compile(r"^api(?:-\d+)?$", re.IGNORECASE)
 
 _cached_sessions: Optional[list[dict]] = None
 _cached_at: float = 0.0
@@ -99,6 +108,103 @@ def _find_claude_binary() -> Optional[str]:
         except OSError:
             continue
     return None
+
+
+def sanitize_claude_project_cwd(cwd: str) -> str:
+    """Encode a cwd path the way Claude Code names ~/.claude/projects/<dir>."""
+    return re.sub(r"[^a-zA-Z0-9-]", "-", cwd)
+
+
+def _claude_transcript_mtime(
+    cwd: Optional[str],
+    session_id: str,
+    projects_dir: Optional[Path] = None,
+) -> Optional[datetime]:
+    """Return UTC mtime of ~/.claude/projects/<sanitized-cwd>/<sessionId>.jsonl if present."""
+    if not cwd or not session_id:
+        return None
+    if "/" in session_id or "\\" in session_id or ".." in session_id:
+        return None
+    base_dir = projects_dir if projects_dir is not None else CLAUDE_PROJECTS_DIR
+    transcript = base_dir / sanitize_claude_project_cwd(cwd) / f"{session_id}.jsonl"
+    try:
+        st = transcript.stat()
+    except OSError:
+        return None
+    return datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
+
+
+def _normalize_path_key(raw: Optional[str]) -> Optional[str]:
+    """Normalize a filesystem path for reliable cross-source equality checks."""
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    norm = os.path.normpath(cleaned)
+    try:
+        if os.path.exists(norm):
+            return os.path.realpath(norm)
+    except OSError:
+        pass
+    return norm
+
+
+def _is_supervised_gemini_worktree_or_api(cwd: Optional[str], project_slug: str) -> bool:
+    """Return True for backend-supervised Gemini worktrees or api/ one-shot calls."""
+    if cwd:
+        norm = cwd.replace("\\", "/").rstrip("/")
+        norm_with_slash = f"{norm}/"
+        if any(marker in norm_with_slash for marker in _SUPERVISED_WORKTREE_MARKERS):
+            return True
+        if Path(norm).name.lower() == "api":
+            return True
+    elif _API_SLUG_RE.match(project_slug or ""):
+        return True
+    return False
+
+
+def _is_gemini_agent_meta(name: str, meta: dict) -> bool:
+    if not isinstance(meta, dict):
+        return False
+    probe = " ".join(
+        str(meta.get(k) or "") for k in ("runtime", "provider", "model")
+    ).lower()
+    if "gemini" in probe:
+        return True
+    return "gemini" in (name or "").lower()
+
+
+def _collect_active_gemini_agent_matches(
+    agent_metadata_snapshot: Optional[dict] = None,
+) -> tuple[set[str], set[str]]:
+    """Collect normalized cwds and ids/names for active running Gemini helpers."""
+    meta_map = dict(agent_metadata_snapshot) if isinstance(agent_metadata_snapshot, dict) else {}
+    active_cwds: set[str] = set()
+    active_ids: set[str] = set()
+
+    for name, meta in meta_map.items():
+        if not isinstance(meta, dict):
+            continue
+        if meta.get("status") != "running":
+            continue
+        if not _is_gemini_agent_meta(str(name), meta):
+            continue
+        name_clean = str(name).strip().lower()
+        if name_clean:
+            active_ids.add(name_clean)
+        for id_key in ("session_id", "gemini_session_id"):
+            val = meta.get(id_key)
+            if isinstance(val, str) and val.strip():
+                active_ids.add(val.strip().lower())
+        # Prefer worktree_path when present so a helper in a worktree does not
+        # hide an interactive human Gemini CLI session open in the parent repo.
+        effective_cwd = meta.get("worktree_path") or meta.get("cwd") or meta.get("repo_path")
+        norm_cwd = _normalize_path_key(effective_cwd)
+        if norm_cwd:
+            active_cwds.add(norm_cwd)
+
+    return active_cwds, active_ids
 
 
 def _parse_timestamp(raw: object, fallback: datetime) -> datetime:
@@ -194,8 +300,15 @@ async def discover_claude_sessions(
         cwd = str(cwd_raw).strip() if isinstance(cwd_raw, str) and cwd_raw.strip() else None
         project_slug = Path(cwd).name if cwd else None
 
-        raw_ts = entry.get("lastEventAt") or entry.get("updatedAt") or entry.get("startedAt")
-        ref_dt = _parse_timestamp(raw_ts, now_utc)
+        explicit_ts = entry.get("lastEventAt") or entry.get("updatedAt")
+        if explicit_ts is not None:
+            ref_dt = _parse_timestamp(explicit_ts, now_utc)
+        else:
+            transcript_mtime = _claude_transcript_mtime(cwd, session_id)
+            if transcript_mtime is not None:
+                ref_dt = transcript_mtime
+            else:
+                ref_dt = _parse_timestamp(entry.get("startedAt"), now_utc)
         last_event_at = ref_dt.isoformat()
         age_seconds = max(0, int((now_utc - ref_dt).total_seconds()))
         activity = str(entry.get("activity") or "").strip()
@@ -282,6 +395,7 @@ def _read_gemini_project_root(project_dir: Path) -> Optional[str]:
 def _scan_gemini_sessions_sync(
     gemini_tmp_dir: Optional[Path] = None,
     now: Optional[datetime] = None,
+    agent_metadata_snapshot: Optional[dict] = None,
 ) -> list[dict]:
     """Synchronously scan recent Gemini CLI session JSONL files (runs in to_thread)."""
     base_dir = gemini_tmp_dir if gemini_tmp_dir is not None else GEMINI_TMP_DIR
@@ -291,6 +405,9 @@ def _scan_gemini_sessions_sync(
     now_utc = now or datetime.now(timezone.utc)
     idle_cutoff = now_utc - timedelta(minutes=IDLE_CUTOFF_MINUTES)
     active_cutoff = now_utc - timedelta(minutes=ACTIVE_CUTOFF_MINUTES)
+    active_gemini_cwds, active_gemini_ids = _collect_active_gemini_agent_matches(
+        agent_metadata_snapshot
+    )
 
     results: list[dict] = []
     seen_ids: set[str] = set()
@@ -308,6 +425,15 @@ def _scan_gemini_sessions_sync(
         project_dir = session_file.parent.parent
         project_slug = project_dir.name
         if project_slug.startswith(BACKEND_SESSION_PREFIX):
+            continue
+
+        cwd = _read_gemini_project_root(project_dir)
+        if _is_supervised_gemini_worktree_or_api(cwd, project_slug):
+            continue
+        norm_cwd = _normalize_path_key(cwd)
+        if norm_cwd and norm_cwd in active_gemini_cwds:
+            continue
+        if project_slug.lower() in active_gemini_ids:
             continue
 
         raw_lines = _tail_jsonl_lines(session_file, max_bytes=GEMINI_TAIL_BYTES)
@@ -334,7 +460,11 @@ def _scan_gemini_sessions_sync(
 
         if not session_id:
             session_id = session_file.stem
-        if session_id in seen_ids or session_id.startswith(BACKEND_SESSION_PREFIX):
+        if (
+            session_id in seen_ids
+            or session_id.startswith(BACKEND_SESSION_PREFIX)
+            or session_id.lower() in active_gemini_ids
+        ):
             continue
         seen_ids.add(session_id)
 
@@ -342,7 +472,6 @@ def _scan_gemini_sessions_sync(
         status = "active" if mtime >= active_cutoff else "idle"
         last_event_at = mtime.isoformat()
         age_seconds = max(0, int((now_utc - mtime).total_seconds()))
-        cwd = _read_gemini_project_root(project_dir)
         activity = _extract_gemini_activity(parsed_objs)
 
         results.append(
@@ -373,12 +502,28 @@ def _scan_gemini_sessions_sync(
     return results
 
 
+def _snapshot_live_agent_metadata() -> dict:
+    try:
+        from routers.agents import agent_metadata
+        return dict(agent_metadata)
+    except Exception:
+        return {}
+
+
 async def discover_gemini_sessions(
     gemini_tmp_dir: Optional[Path] = None,
     now: Optional[datetime] = None,
+    agent_metadata_snapshot: Optional[dict] = None,
 ) -> list[dict]:
     """Scan `~/.gemini/tmp/*/chats/session-*.jsonl` off the event loop."""
-    return await asyncio.to_thread(_scan_gemini_sessions_sync, gemini_tmp_dir, now)
+    meta_snapshot = (
+        dict(agent_metadata_snapshot)
+        if agent_metadata_snapshot is not None
+        else _snapshot_live_agent_metadata()
+    )
+    return await asyncio.to_thread(
+        _scan_gemini_sessions_sync, gemini_tmp_dir, now, meta_snapshot
+    )
 
 
 async def discover_external_runtime_sessions(force_refresh: bool = False) -> list[dict]:

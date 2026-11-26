@@ -724,3 +724,221 @@ async def test_active_and_coordination_merge_external_when_patched_or_requested(
     assert coord_ids == {"ostk-local-a", "ext-gem-77"}
 
 
+# ---------------------------------------------------------------------------
+# Item 3 (->3121 / ->3145): sessions cache sharing, Claude worktree encoding,
+# and active Gemini helper deduplication
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_sessions_and_active_share_coordination_snapshot_cache(client, tmp_path):
+    """GET /api/sessions and GET /api/sessions/active reuse _coordination_snapshot() within TTL."""
+    import routers.sessions as sessions_mod
+
+    sessions_dir = tmp_path / "sessions"
+    now = datetime.now(timezone.utc)
+    recent = (now - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _write_session(sessions_dir, "claude-code-cached-1", recent)
+
+    with patch("routers.sessions.SESSIONS_DIR", sessions_dir), \
+         patch("routers.agents.nudge_history", {}), \
+         patch("services.ostk.ostk.list_locks", new=AsyncMock(return_value=[])), \
+         patch(
+             "routers.sessions._gather_sessions_and_events_sync",
+             wraps=sessions_mod._gather_sessions_and_events_sync,
+         ) as gather_spy:
+        r_sessions = await client.get("/api/sessions")
+        r_active = await client.get("/api/sessions/active")
+        r_coord = await client.get("/api/sessions/coordination")
+
+    assert r_sessions.status_code == 200
+    assert r_active.status_code == 200
+    assert r_coord.status_code == 200
+
+    # All three endpoints hit the shared coordination snapshot cache (single disk gather).
+    assert gather_spy.call_count == 1, (
+        f"Expected 1 gather shared across /sessions, /sessions/active, and /sessions/coordination; "
+        f"got {gather_spy.call_count}"
+    )
+
+    s_data = r_sessions.json()
+    assert s_data["count"] == 1
+    assert s_data["active_count"] == 1
+    assert s_data["external_count"] == 0
+    assert "conflicts" in s_data
+
+    a_data = r_active.json()
+    assert a_data["count"] == 1
+    assert a_data["active_count"] == 1
+    assert a_data["sessions"][0]["session_id"] == "claude-code-cached-1"
+    assert len(a_data["sessions"][0]["recent_events"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_coord_cache_keyed_on_sessions_dir_and_external_discovery_flag(client, tmp_path):
+    """Swapping SESSIONS_DIR or toggling external discovery misses the cache without manual reset."""
+    import routers.sessions as sessions_mod
+
+    dir_a = tmp_path / "sessions_a"
+    dir_b = tmp_path / "sessions_b"
+    now = datetime.now(timezone.utc)
+    recent = (now - timedelta(seconds=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _write_session(dir_a, "seat-alpha", recent)
+    _write_session(dir_b, "seat-beta", recent)
+
+    fake_external = [
+        {
+            "id": "ext-claude-live",
+            "session_id": "ext-claude-live",
+            "name": "ext-claude-live",
+            "status": "active",
+            "last_event_at": recent,
+            "age_seconds": 15,
+            "activity": "",
+            "recent_files": [],
+            "runtime": "claude",
+            "kind": "interactive",
+            "pid": 42424,
+            "cwd": "/Users/torimeyer/claude/torios",
+            "external": True,
+        }
+    ]
+
+    with patch("routers.agents.nudge_history", {}), \
+         patch("services.ostk.ostk.list_locks", new=AsyncMock(return_value=[])):
+        with patch("routers.sessions.SESSIONS_DIR", dir_a):
+            resp_a = await client.get("/api/sessions/coordination")
+        assert [s["session_id"] for s in resp_a.json()["sessions"]] == ["seat-alpha"]
+
+        # Without clearing _coord_cache, switching SESSIONS_DIR must miss cache.
+        with patch("routers.sessions.SESSIONS_DIR", dir_b):
+            resp_b_coord = await client.get("/api/sessions/coordination")
+            resp_b = await client.get("/api/sessions")
+        assert [s["session_id"] for s in resp_b_coord.json()["sessions"]] == ["seat-beta"]
+        assert [s["session_id"] for s in resp_b.json()["sessions"]] == ["seat-beta"]
+
+        # Without clearing _coord_cache, enabling external discovery on dir_b must miss cache.
+        with patch("routers.sessions.SESSIONS_DIR", dir_b), \
+             patch("routers.sessions.discover_external_runtime_sessions", new=AsyncMock(return_value=fake_external)):
+            resp_b_ext = await client.get("/api/sessions/active")
+        assert {s["session_id"] for s in resp_b_ext.json()["sessions"]} == {"seat-beta", "ext-claude-live"}
+
+        # reset_session_caches() clears the keyed cache so a fresh scan runs on the same key.
+        sessions_mod.reset_session_caches()
+        _write_session(dir_b, "seat-gamma", recent)
+        with patch("routers.sessions.SESSIONS_DIR", dir_b):
+            resp_b_after_reset = await client.get("/api/sessions")
+        assert {s["session_id"] for s in resp_b_after_reset.json()["sessions"]} == {"seat-beta", "seat-gamma"}
+
+
+def test_claude_code_transcript_sessions_encodes_dots_for_worktree_paths(tmp_path):
+    """_claude_code_transcript_sessions sanitizes non-alnum chars (including '.') like Claude Code."""
+    import os
+    from pathlib import Path
+    import routers.sessions as sessions_mod
+
+    fake_home = tmp_path / "home"
+    worktree_root = Path("/Users/torimeyer/claude/torios/.claude/worktrees/agent-v4.1-fix")
+    # Claude Code replaces '/', '.', etc. with '-' -> '--claude-worktrees-agent-v4-1-fix'
+    sanitized_dir = (
+        fake_home
+        / ".claude"
+        / "projects"
+        / "-Users-torimeyer-claude-torios--claude-worktrees-agent-v4-1-fix"
+    )
+    sanitized_dir.mkdir(parents=True)
+    transcript = sanitized_dir / "abcdef1234567890.jsonl"
+    transcript.write_text('{"type":"event"}\n', encoding="utf-8")
+    recent_mtime = (datetime.now(timezone.utc) - timedelta(seconds=30)).timestamp()
+    os.utime(transcript, (recent_mtime, recent_mtime))
+
+    # Bypass conftest's autouse mock on routers.sessions._claude_code_transcript_sessions
+    real_fn = getattr(
+        sessions_mod,
+        "_ORIG_CLAUDE_CODE_TRANSCRIPT_SESSIONS",
+        sessions_mod._claude_code_transcript_sessions,
+    )
+    with patch("pathlib.Path.home", return_value=fake_home), \
+         patch("routers.sessions.get_effective_root", return_value=worktree_root):
+        found = real_fn()
+
+    assert len(found) == 1
+    assert found[0]["session_id"] == "claude-code-abcdef1234"
+    assert found[0]["status"] == "active"
+
+
+@pytest.mark.asyncio
+async def test_merge_external_sessions_suppresses_duplicate_active_gemini_agent_by_cwd(client, tmp_path):
+    """External Gemini entry matching a running agent_metadata Gemini helper's cwd does not duplicate."""
+    sessions_dir = tmp_path / "sessions"
+    now = datetime.now(timezone.utc)
+    recent_z = (now - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent = (now - timedelta(seconds=20)).isoformat()
+    _write_session(sessions_dir, "gemini-helper-1", recent_z)
+
+    fake_meta = {
+        "gemini-helper-1": {
+            "status": "running",
+            "runtime": "gemini",
+            "repo_path": "/Users/torimeyer/claude/torios",
+            "worktree_path": None,
+            "spawned_at": recent,
+            "last_heartbeat_at": recent,
+            "task": "Review PR",
+        }
+    }
+
+    fake_external = [
+        {
+            "id": "gem-dup-uuid-111",
+            "session_id": "gem-dup-uuid-111",
+            "name": "gem-dup-uuid-111",
+            "status": "active",
+            "last_event_at": recent,
+            "age_seconds": 20,
+            "activity": "Reading files",
+            "recent_files": [],
+            "runtime": "gemini",
+            "kind": "interactive",
+            "pid": None,
+            "cwd": "/Users/torimeyer/claude/torios",
+            "project_slug": "torios",
+            "external": True,
+        },
+        {
+            "id": "gem-human-cli-222",
+            "session_id": "gem-human-cli-222",
+            "name": "gem-human-cli-222",
+            "status": "active",
+            "last_event_at": recent,
+            "age_seconds": 10,
+            "activity": "Interactive chat",
+            "recent_files": [],
+            "runtime": "gemini",
+            "kind": "interactive",
+            "pid": None,
+            "cwd": "/Users/torimeyer/claude/pepper-runway",
+            "project_slug": "pepper-runway",
+            "external": True,
+        },
+    ]
+
+    with patch("routers.sessions.SESSIONS_DIR", sessions_dir), \
+         patch("routers.agents.nudge_history", {}), \
+         patch("routers.agents.agent_metadata", fake_meta), \
+         patch("services.ostk.ostk.list_locks", new=AsyncMock(return_value=[])), \
+         patch("routers.sessions.discover_external_runtime_sessions", new=AsyncMock(return_value=fake_external)):
+        resp = await client.get("/api/sessions?include_external=true")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    ids = {s["id"] for s in data["sessions"]}
+    assert "gemini-helper-1" in ids
+    assert "gem-human-cli-222" in ids
+    assert "gem-dup-uuid-111" not in ids
+    by_id = {s["id"]: s for s in data["sessions"]}
+    assert by_id["gemini-helper-1"]["external"] is False
+    assert by_id["gem-human-cli-222"]["external"] is True
+
+
+

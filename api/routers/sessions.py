@@ -22,8 +22,10 @@ from config import OSTK_DIR
 from services.ostk import get_effective_root
 import services.runtime_sessions as _runtime_sessions_svc
 from services.runtime_sessions import (
+    _normalize_path_key,
     discover_external_runtime_sessions as _default_discover_external_runtime_sessions,
     reset_runtime_sessions_cache,
+    sanitize_claude_project_cwd,
 )
 from services.session_events import bus as _session_events_bus
 
@@ -392,9 +394,9 @@ def _claude_code_transcript_sessions() -> list[dict]:
         return []
 
     # Match the current repo's cwd so we only report sessions that are
-    # actually editing this project. Claude Code encodes cwd as "-" for
-    # each path separator.
-    cwd_tag = str(get_effective_root()).replace("/", "-")
+    # actually editing this project. Claude Code replaces every character
+    # outside [a-zA-Z0-9-] (including '/' and '.' in /.claude/worktrees/) with '-'.
+    cwd_tag = sanitize_claude_project_cwd(str(get_effective_root()))
     project_dir = projects_root / cwd_tag
     if not project_dir.is_dir():
         return []
@@ -422,6 +424,9 @@ def _claude_code_transcript_sessions() -> list[dict]:
             "_transcript_only": True,
         })
     return results
+
+
+_ORIG_CLAUDE_CODE_TRANSCRIPT_SESSIONS = _claude_code_transcript_sessions
 
 
 def _agent_sessions() -> list[dict]:
@@ -610,6 +615,9 @@ def _merge_external_sessions(
             else None
         )
 
+        ext_runtime = str(ext.get("runtime") or "").strip().lower()
+        ext_cwd_norm = _normalize_path_key(ext.get("cwd"))
+
         matched_row: Optional[dict] = None
         for row in merged:
             row_id = str(row.get("id") or row.get("session_id") or "").strip()
@@ -635,7 +643,19 @@ def _merge_external_sessions(
                 or (ext_name and row_name and row_name.lower() == ext_name.lower())
                 or (ext_id and row_name and row_name.lower() == ext_id.lower())
             )
-            if id_match or pid_match or name_match:
+            # Suppress duplicate ~/.gemini/tmp entries for active managed Gemini helpers
+            # sharing the same cwd (Gemini chat JSONLs carry random UUIDs and no PID).
+            row_runtime = str(row.get("runtime") or "").strip().lower()
+            row_cwd_norm = _normalize_path_key(row.get("cwd"))
+            gemini_cwd_match = bool(
+                ext_runtime == "gemini"
+                and ext_pid is None
+                and ext_cwd_norm
+                and row_runtime == "gemini"
+                and not row.get("external")
+                and row_cwd_norm == ext_cwd_norm
+            )
+            if id_match or pid_match or name_match or gemini_cwd_match:
                 matched_row = row
                 break
 
@@ -650,6 +670,24 @@ def _merge_external_sessions(
                 matched_row["cwd"] = ext["cwd"]
             if ext.get("project_slug") and not matched_row.get("project_slug"):
                 matched_row["project_slug"] = ext["project_slug"]
+            ext_ts_raw = ext.get("last_event_at") or ext.get("last_active_at") or ext.get("last_active")
+            row_ts_raw = matched_row.get("last_active_at") or matched_row.get("last_event_at") or matched_row.get("last_active")
+            if isinstance(ext_ts_raw, str) and ext_ts_raw.strip():
+                try:
+                    ext_dt = datetime.fromisoformat(ext_ts_raw.replace("Z", "+00:00"))
+                    row_dt = (
+                        datetime.fromisoformat(str(row_ts_raw).replace("Z", "+00:00"))
+                        if row_ts_raw
+                        else None
+                    )
+                    if row_dt is None or ext_dt > row_dt:
+                        iso_val = ext_dt.isoformat()
+                        matched_row["last_active"] = iso_val
+                        matched_row["last_active_at"] = iso_val
+                        matched_row["last_event_at"] = iso_val
+                        matched_row["age_seconds"] = max(0, int((now_ref - ext_dt).total_seconds()))
+                except (ValueError, TypeError):
+                    pass
             if matched_row.get("_transcript_only"):
                 matched_row["external"] = True
             else:
@@ -719,7 +757,24 @@ def _merge_external_sessions(
 _COORD_TTL_SECONDS = 3.0
 _coord_cache: Optional[dict] = None
 _coord_cache_ts: float = 0.0
-_coord_refresh_lock = asyncio.Lock()
+_coord_cache_key: Optional[tuple[Path, bool]] = None
+_coord_refresh_lock: Optional[asyncio.Lock] = asyncio.Lock()
+_coord_refresh_lock_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def _get_coord_refresh_lock() -> asyncio.Lock:
+    """Return an asyncio.Lock bound to the current running event loop."""
+    global _coord_refresh_lock, _coord_refresh_lock_loop
+    loop = asyncio.get_running_loop()
+    if _coord_refresh_lock is None or _coord_refresh_lock_loop is not loop:
+        _coord_refresh_lock = asyncio.Lock()
+        _coord_refresh_lock_loop = loop
+    return _coord_refresh_lock
+
+
+def _coord_snapshot_key(include_external: Optional[bool] = None) -> tuple[Path, bool]:
+    """Cache key isolating snapshots by sessions dir and external-discovery mode."""
+    return (_effective_sessions_dir(), _should_discover_external(include_external))
 
 
 def _gather_sessions_and_events_sync(
@@ -779,17 +834,23 @@ def _gather_sessions_and_events_sync(
             "runtime": s.get("runtime") or _infer_session_runtime(sid, meta),
             "kind": s.get("kind") or "interactive",
             "pid": pid_val,
-            "cwd": s.get("cwd") or meta.get("worktree_path") or meta.get("cwd"),
+            "cwd": s.get("cwd") or meta.get("worktree_path") or meta.get("cwd") or meta.get("repo_path"),
             "external": bool(s.get("external", False)),
             "started_at": meta.get("spawned_at"),
+            "last_active": la_iso,
             "last_active_at": la_iso,
             "last_event_at": la_iso,
             "age_seconds": age_seconds,
             "status": s["status"],
             "activity": activity,
             "recent_files": recent_files,
+            "recent_events": list(s.get("recent_events") or []),
             "stuck": stuck,
         }
+        for field in ("task", "current_step", "prompt", "spawned_at"):
+            val = s.get(field)
+            if val:
+                row_entry[field] = val
         if s.get("_transcript_only"):
             row_entry["_transcript_only"] = True
         sessions.append(row_entry)
@@ -867,28 +928,43 @@ async def _coordination_snapshot() -> dict:
     Concurrent callers within the TTL share one cached result and only one
     refresh runs at a time, bounding the expensive gather to about once per
     TTL regardless of how many pollers, WS clients, or mutations fire.
+    Keyed on (_effective_sessions_dir(), _should_discover_external(None)) so
+    active-repo switches or test overrides never receive stale cross-key hits.
     """
-    global _coord_cache, _coord_cache_ts
+    global _coord_cache, _coord_cache_ts, _coord_cache_key
+    cache_key = _coord_snapshot_key(None)
     now = time.monotonic()
-    if _coord_cache is not None and (now - _coord_cache_ts) < _COORD_TTL_SECONDS:
+    if (
+        _coord_cache is not None
+        and _coord_cache_key == cache_key
+        and (now - _coord_cache_ts) < _COORD_TTL_SECONDS
+    ):
         return _coord_cache
-    async with _coord_refresh_lock:
+    async with _get_coord_refresh_lock():
+        cache_key = _coord_snapshot_key(None)
         now = time.monotonic()
-        if _coord_cache is not None and (now - _coord_cache_ts) < _COORD_TTL_SECONDS:
+        if (
+            _coord_cache is not None
+            and _coord_cache_key == cache_key
+            and (now - _coord_cache_ts) < _COORD_TTL_SECONDS
+        ):
             return _coord_cache
         data = await _build_coordination_data()
         _coord_cache = data
         _coord_cache_ts = time.monotonic()
+        _coord_cache_key = cache_key
         return data
 
 
 async def _publish_session_state() -> None:
     """Recompute coordination data and push to WS subscribers. Best-effort."""
-    global _coord_cache, _coord_cache_ts
+    global _coord_cache, _coord_cache_ts, _coord_cache_key
     try:
+        cache_key = _coord_snapshot_key(None)
         data = await _build_coordination_data()
         _coord_cache = data
         _coord_cache_ts = time.monotonic()
+        _coord_cache_key = cache_key
         await _session_events_bus.publish("snapshot", data)
     except Exception:
         pass  # never block mutation endpoints
@@ -925,25 +1001,16 @@ async def list_sessions(include_external: Optional[bool] = Query(default=None)):
 
     Merges ostk/agent sessions with ground-truth external Claude (`claude agents
     --json`) and Gemini (`~/.gemini/tmp/*/chats/session-*.jsonl`) sessions,
-    deduplicating by session ID, PID, or name.
+    deduplicating by session ID, PID, or name. Reuses the short-TTL
+    `_coordination_snapshot()` cache when `include_external` is omitted.
     """
-    from routers.agents import agent_metadata, nudge_history
-
-    meta_snapshot = dict(agent_metadata)
-    nudge_snapshot = {k: list(v) for k, v in nudge_history.items()}
-
-    sessions, _, conflicts = await asyncio.to_thread(
-        _gather_sessions_and_events_sync, meta_snapshot, nudge_snapshot
-    )
-
-    if _should_discover_external(include_external):
-        discover_fn = _resolve_discover_callable()
-        external_sessions = await discover_fn()
-        sessions = _merge_external_sessions(sessions, external_sessions)
+    if include_external is not None:
+        snapshot = await _build_coordination_data(include_external=include_external)
     else:
-        for row in sessions:
-            row.pop("_transcript_only", None)
+        snapshot = await _coordination_snapshot()
 
+    sessions = snapshot["sessions"]
+    conflicts = snapshot["conflicts"]
     return {
         "sessions": sessions,
         "conflicts": conflicts,
@@ -1229,9 +1296,10 @@ async def get_session_digest() -> dict:
 
 def reset_session_caches() -> None:
     """Clear short-lived coordination and digest caches when active_repo_path changes."""
-    global _coord_cache, _coord_cache_ts, _digest_cache, _digest_cache_ts
+    global _coord_cache, _coord_cache_ts, _coord_cache_key, _digest_cache, _digest_cache_ts
     _coord_cache = None
     _coord_cache_ts = 0.0
+    _coord_cache_key = None
     _digest_cache = None
     _digest_cache_ts = 0.0
     reset_runtime_sessions_cache()
@@ -1252,22 +1320,18 @@ async def get_active_sessions(include_external: Optional[bool] = Query(default=N
     spawned fleet members). Without the merge the counter was always zero
     for tabs that never ran an ostk command.
 
-    The actual scan does synchronous file I/O over every session dir and
-    Claude Code transcript, so it is offloaded to a worker thread
-    (->2018): on the event loop it blocked every other request and WS
-    publish under the live frontend's multi-socket polling.
+    Served from the short-TTL, off-loop `_coordination_snapshot()` cache when
+    `include_external` is omitted so multi-poller traffic shares a single scan.
     """
-    payload = await asyncio.to_thread(_build_active_sessions)
-    if _should_discover_external(include_external):
-        discover_fn = _resolve_discover_callable()
-        external_sessions = await discover_fn()
-        merged = _merge_external_sessions(payload["sessions"], external_sessions)
-        return {
-            "sessions": merged,
-            "count": len(merged),
-            "active_count": sum(1 for s in merged if s.get("status") == "active"),
-            "idle_count": sum(1 for s in merged if s.get("status") == "idle"),
-        }
-    for row in payload["sessions"]:
-        row.pop("_transcript_only", None)
-    return payload
+    if include_external is not None:
+        snapshot = await _build_coordination_data(include_external=include_external)
+    else:
+        snapshot = await _coordination_snapshot()
+
+    sessions = snapshot["sessions"]
+    return {
+        "sessions": sessions,
+        "count": len(sessions),
+        "active_count": sum(1 for s in sessions if s.get("status") == "active"),
+        "idle_count": sum(1 for s in sessions if s.get("status") == "idle"),
+    }

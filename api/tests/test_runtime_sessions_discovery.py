@@ -300,3 +300,183 @@ async def test_invalid_pids_and_backend_self_sessions_filtered(tmp_path):
     # os.kill was never invoked with bool/str/negative/None PIDs
     assert all(isinstance(p, int) and not isinstance(p, bool) and p > 0 for p in killed_pids)
 
+
+@pytest.mark.asyncio
+async def test_claude_discovery_uses_transcript_mtime_for_last_active_including_worktrees(tmp_path):
+    """When claude agents --json omits lastEventAt/updatedAt, read ~/.claude/projects/<sanitized-cwd>/<sessionId>.jsonl mtime."""
+    now = datetime(2026, 11, 26, 17, 0, 0, tzinfo=timezone.utc)
+    four_hours_ago_ms = int((now - timedelta(hours=4)).timestamp() * 1000)
+
+    projects_dir = tmp_path / "claude_projects"
+
+    # 1. Standard repo session: startedAt is 4h ago, transcript touched 45s ago
+    repo_proj = projects_dir / "-Users-torimeyer-claude-torios"
+    repo_proj.mkdir(parents=True)
+    repo_jsonl = repo_proj / "6b60ca12-6edc-46a2-9529-1edf91b1a73b.jsonl"
+    repo_jsonl.write_text('{"type":"assistant"}\n', encoding="utf-8")
+    repo_mtime = (now - timedelta(seconds=45)).timestamp()
+    os.utime(repo_jsonl, (repo_mtime, repo_mtime))
+
+    # 2. Worktree session with dots in /.claude/worktrees/ and branch name: touched 90s ago
+    wt_proj = projects_dir / "-Users-torimeyer-claude-torios--claude-worktrees-agent-v4-1-fix"
+    wt_proj.mkdir(parents=True)
+    wt_jsonl = wt_proj / "wt-sess-abc123.jsonl"
+    wt_jsonl.write_text('{"type":"assistant"}\n', encoding="utf-8")
+    wt_mtime = (now - timedelta(seconds=90)).timestamp()
+    os.utime(wt_jsonl, (wt_mtime, wt_mtime))
+
+    sample = [
+        {
+            "pid": 14165,
+            "cwd": "/Users/torimeyer/claude/torios",
+            "kind": "interactive",
+            "startedAt": four_hours_ago_ms,
+            "sessionId": "6b60ca12-6edc-46a2-9529-1edf91b1a73b",
+            "name": "torios-main",
+            "status": "active",
+        },
+        {
+            "pid": 14166,
+            "cwd": "/Users/torimeyer/claude/torios/.claude/worktrees/agent-v4.1-fix",
+            "kind": "background",
+            "startedAt": four_hours_ago_ms,
+            "sessionId": "wt-sess-abc123",
+            "name": "agent-v4.1-fix",
+            "status": "active",
+        },
+        {
+            "pid": 14167,
+            "cwd": "/Users/torimeyer/claude/no-transcript-repo",
+            "kind": "interactive",
+            "startedAt": four_hours_ago_ms,
+            "sessionId": "missing-transcript-id",
+            "name": "fallback-started",
+            "status": "idle",
+        },
+    ]
+    proc = _fake_subprocess(json.dumps(sample).encode("utf-8"))
+
+    with (
+        patch.object(runtime_sessions, "CLAUDE_PROJECTS_DIR", projects_dir),
+        patch.object(runtime_sessions, "_find_claude_binary", return_value="/usr/local/bin/claude"),
+        patch("services.runtime_sessions.asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
+        patch("services.runtime_sessions.os.kill", return_value=None),
+    ):
+        results = await runtime_sessions.discover_claude_sessions(now=now)
+
+    by_id = {r["id"]: r for r in results}
+    assert set(by_id.keys()) == {
+        "6b60ca12-6edc-46a2-9529-1edf91b1a73b",
+        "wt-sess-abc123",
+        "missing-transcript-id",
+    }
+
+    main_row = by_id["6b60ca12-6edc-46a2-9529-1edf91b1a73b"]
+    assert 44 <= main_row["age_seconds"] <= 46
+    assert main_row["last_event_at"] == main_row["last_active"] == main_row["last_active_at"]
+
+    wt_row = by_id["wt-sess-abc123"]
+    assert 89 <= wt_row["age_seconds"] <= 91
+    assert wt_row["last_event_at"] == wt_row["last_active"] == wt_row["last_active_at"]
+
+    fallback_row = by_id["missing-transcript-id"]
+    assert 14395 <= fallback_row["age_seconds"] <= 14405
+
+
+@pytest.mark.asyncio
+async def test_gemini_discovery_suppresses_worktrees_api_and_active_helpers_but_keeps_human_cli(tmp_path):
+    """Suppress backend-supervised Gemini worktrees, api/ one-shots, and active agent_metadata helpers without hiding human CLI."""
+    now = datetime.now(timezone.utc)
+    recent_mtime = (now - timedelta(minutes=1)).timestamp()
+    gemini_tmp = tmp_path / "gemini_tmp"
+
+    def _seed_gemini(slug: str, session_id: str, project_root: str | None) -> None:
+        pdir = gemini_tmp / slug
+        (pdir / "chats").mkdir(parents=True)
+        if project_root is not None:
+            (pdir / ".project_root").write_text(project_root + "\n", encoding="utf-8")
+        sf = pdir / "chats" / f"session-2026-11-26T16-00-{session_id[:8]}.jsonl"
+        sf.write_text(json.dumps({"sessionId": session_id, "kind": "main"}) + "\n", encoding="utf-8")
+        os.utime(sf, (recent_mtime, recent_mtime))
+
+    # 1. Backend-supervised Claude worktree -> MUST BE SUPPRESSED
+    _seed_gemini(
+        "agent-claude-wt",
+        "gem-wt-claude-1",
+        "/Users/torimeyer/claude/torios/.claude/worktrees/agent-claude-wt",
+    )
+    # 2. Backend-supervised yourOS worktree -> MUST BE SUPPRESSED
+    _seed_gemini(
+        "agent-youros-wt",
+        "gem-wt-youros-2",
+        "/Users/torimeyer/claude/torios/.youros/worktrees/agent-youros-wt",
+    )
+    # 3. api/ one-shot with .project_root -> MUST BE SUPPRESSED
+    _seed_gemini(
+        "api",
+        "gem-api-oneshot-3",
+        "/Users/torimeyer/claude/torios/api",
+    )
+    # 4. api-N one-shot without .project_root -> MUST BE SUPPRESSED
+    _seed_gemini(
+        "api-4",
+        "gem-api-slug-4",
+        None,
+    )
+    # 5. Active agent_metadata Gemini helper (no worktree, running in helper-repo) -> MUST BE SUPPRESSED
+    _seed_gemini(
+        "helper-repo",
+        "gem-active-helper-5",
+        "/Users/torimeyer/work/helper-repo",
+    )
+    # 6. Interactive human Gemini CLI in torios (running Gemini helper is in a WORKTREE,
+    #    completed Gemini helper was in torios, running Claude helper is in torios) -> MUST BE KEPT
+    _seed_gemini(
+        "torios",
+        "gem-human-torios-6",
+        "/Users/torimeyer/claude/torios",
+    )
+    # 7. Interactive human Gemini CLI in pepper-runway -> MUST BE KEPT
+    _seed_gemini(
+        "pepper-runway",
+        "gem-human-pepper-7",
+        "/Users/torimeyer/claude/pepper-runway",
+    )
+
+    fake_agent_metadata = {
+        "gemini-helper-direct": {
+            "status": "running",
+            "runtime": "gemini",
+            "repo_path": "/Users/torimeyer/work/helper-repo",
+            "worktree_path": None,
+        },
+        "gemini-helper-in-worktree": {
+            "status": "running",
+            "runtime": "gemini",
+            "repo_path": "/Users/torimeyer/claude/torios",
+            "worktree_path": "/Users/torimeyer/claude/torios/.youros/worktrees/agent-youros-wt",
+        },
+        "gemini-helper-completed": {
+            "status": "completed",
+            "runtime": "gemini",
+            "repo_path": "/Users/torimeyer/claude/torios",
+            "worktree_path": None,
+        },
+        "claude-helper-running": {
+            "status": "running",
+            "runtime": "claude",
+            "repo_path": "/Users/torimeyer/claude/torios",
+            "worktree_path": None,
+        },
+    }
+
+    with (
+        patch.object(runtime_sessions, "GEMINI_TMP_DIR", gemini_tmp),
+        patch("routers.agents.agent_metadata", fake_agent_metadata),
+    ):
+        results = await runtime_sessions.discover_gemini_sessions(now=now)
+
+    found_ids = {r["id"] for r in results}
+    assert found_ids == {"gem-human-torios-6", "gem-human-pepper-7"}
+
+
