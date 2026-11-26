@@ -49,18 +49,66 @@ on_signal() {
 trap cleanup EXIT
 trap on_signal INT TERM
 
+file_mtime_epoch() {
+  local path="$1"
+  stat -f '%m' "$path" 2>/dev/null || stat -c '%Y' "$path" 2>/dev/null || true
+}
+
+write_build_manifest() {
+  local stage_dir="$1"
+  local manifest_path="$stage_dir/.build-manifest"
+  : > "$manifest_path"
+  if [ -d "$stage_dir/assets" ]; then
+    while IFS= read -r -d '' f; do
+      printf '%s\n' "${f##*/}"
+    done < <(find "$stage_dir/assets" -maxdepth 1 -type f -print0) | LC_ALL=C sort > "$manifest_path"
+  fi
+}
+
 acquire_swap_lock() {
   local attempts=0
   local max_attempts=600
-  while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+  local missing_pid_attempts=0
+  local missing_pid_limit=20
+  local missing_pid_stale_seconds=2
+  while true; do
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+      LOCK_HELD=1
+      break
+    fi
     if [ -f "$LOCK_DIR/pid" ]; then
       local holder_pid
       holder_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
-      if [ -n "$holder_pid" ] && ! kill -0 "$holder_pid" 2>/dev/null; then
-        rm -rf "$LOCK_DIR" 2>/dev/null || true
-        continue
+      if [ -n "$holder_pid" ]; then
+        missing_pid_attempts=0
+        if ! kill -0 "$holder_pid" 2>/dev/null; then
+          rm -rf "$LOCK_DIR" 2>/dev/null || true
+          continue
+        fi
+      else
+        missing_pid_attempts=$((missing_pid_attempts + 1))
+      fi
+    else
+      missing_pid_attempts=$((missing_pid_attempts + 1))
+    fi
+
+    if [ "$missing_pid_attempts" -gt 0 ]; then
+      local lock_mtime now_epoch lock_age
+      lock_mtime="$(file_mtime_epoch "$LOCK_DIR")"
+      now_epoch="$(date +%s)"
+      lock_age=0
+      if [ -n "$lock_mtime" ] && [ "$now_epoch" -ge "$lock_mtime" ]; then
+        lock_age=$((now_epoch - lock_mtime))
+      fi
+      if [ "$lock_age" -ge "$missing_pid_stale_seconds" ] || [ "$missing_pid_attempts" -ge "$missing_pid_limit" ]; then
+        if [ ! -s "$LOCK_DIR/pid" ]; then
+          rm -rf "$LOCK_DIR" 2>/dev/null || true
+          missing_pid_attempts=0
+          continue
+        fi
       fi
     fi
+
     attempts=$((attempts + 1))
     if [ "$attempts" -ge "$max_attempts" ]; then
       echo "build-frontend-atomic: timed out waiting for swap lock $LOCK_DIR" >&2
@@ -68,8 +116,8 @@ acquire_swap_lock() {
     fi
     sleep 0.05
   done
-  LOCK_HELD=1
-  printf '%s\n' "$$" > "$LOCK_DIR/pid"
+  printf '%s\n' "$$" > "$LOCK_DIR/pid.$$"
+  mv -f "$LOCK_DIR/pid.$$" "$LOCK_DIR/pid"
 }
 
 release_swap_lock() {
@@ -127,14 +175,52 @@ if [ ! -s "$STAGE_DIR/index.html" ]; then
   exit 1
 fi
 
+# Record ONLY the assets produced by this build before carrying over prior chunks.
+write_build_manifest "$STAGE_DIR"
+
 acquire_swap_lock
 
-if [ -d "$DIST_DIR/assets" ] && [ "${CHUNK_RETENTION_MINUTES:-0}" -gt 0 ]; then
+if [ -d "$DIST_DIR/assets" ]; then
   mkdir -p "$STAGE_DIR/assets"
-  while IFS= read -r -d '' f; do
-    base="$(basename "$f")"
-    [ -e "$STAGE_DIR/assets/$base" ] || cp -p "$f" "$STAGE_DIR/assets/$base"
-  done < <(find "$DIST_DIR/assets" -maxdepth 1 -type f -mmin "-$CHUNK_RETENTION_MINUTES" -print0)
+  if [ -f "$DIST_DIR/.build-manifest" ]; then
+    # Always retain 100% of the immediately preceding build's manifest assets regardless of age.
+    while IFS= read -r base || [ -n "$base" ]; do
+      [ -n "$base" ] || continue
+      case "$base" in
+        */*|.|..) continue ;;
+      esac
+      if [ -f "$DIST_DIR/assets/$base" ] && [ ! -e "$STAGE_DIR/assets/$base" ]; then
+        cp -p "$DIST_DIR/assets/$base" "$STAGE_DIR/assets/$base"
+      fi
+    done < "$DIST_DIR/.build-manifest"
+  elif [ -f "$DIST_DIR/index.html" ]; then
+    # Upgrading an unmanifested legacy dist/: retain all assets in index.html's mtime cohort
+    # regardless of age so lazy route chunks from the previous build are not dropped.
+    index_mtime="$(file_mtime_epoch "$DIST_DIR/index.html")"
+    if [ -n "$index_mtime" ]; then
+      cohort_window="${LEGACY_COHORT_WINDOW_SECONDS:-120}"
+      while IFS= read -r -d '' f; do
+        f_mtime="$(file_mtime_epoch "$f")"
+        [ -n "$f_mtime" ] || continue
+        diff=$((f_mtime - index_mtime))
+        if [ "$diff" -lt 0 ]; then
+          diff=$((-diff))
+        fi
+        if [ "$diff" -le "$cohort_window" ]; then
+          base="${f##*/}"
+          [ -e "$STAGE_DIR/assets/$base" ] || cp -p "$f" "$STAGE_DIR/assets/$base"
+        fi
+      done < <(find "$DIST_DIR/assets" -maxdepth 1 -type f -print0)
+    fi
+  fi
+
+  # Retain older non-manifest chunks only within CHUNK_RETENTION_MINUTES (default 24h).
+  if [ "${CHUNK_RETENTION_MINUTES:-0}" -gt 0 ]; then
+    while IFS= read -r -d '' f; do
+      base="${f##*/}"
+      [ -e "$STAGE_DIR/assets/$base" ] || cp -p "$f" "$STAGE_DIR/assets/$base"
+    done < <(find "$DIST_DIR/assets" -maxdepth 1 -type f -mmin "-$CHUNK_RETENTION_MINUTES" -print0)
+  fi
 fi
 
 if [ -e "$DIST_DIR" ]; then
