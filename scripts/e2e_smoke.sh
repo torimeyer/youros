@@ -483,14 +483,17 @@ youros_home = os.environ.get('YOUROS_HOME', os.path.expanduser('~/.youros'))
 myos_home = os.path.expanduser('~/.myos')
 dirs = [
     Path(youros_home) / 'specs',
+    Path(youros_home) / 'specs' / 'archive',
     Path(myos_home) / 'specs',
+    Path(myos_home) / 'specs' / 'archive',
 ]
+archive_e2e_pat = re.compile(r'(?:^|[-_])e2e-', re.IGNORECASE)
 total = 0
 for d in dirs:
     if not d.is_dir():
         continue
     for f in d.iterdir():
-        if f.is_file() and f.suffix == '.md' and pat.match(f.name):
+        if f.is_file() and f.suffix == '.md' and (pat.match(f.name) or archive_e2e_pat.search(f.name)):
             try:
                 f.unlink()
                 total += 1

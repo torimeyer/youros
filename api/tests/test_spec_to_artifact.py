@@ -138,7 +138,9 @@ PRODUCES_TO_TEMPLATE = {
 @pytest.mark.parametrize("produces,expected_template", list(PRODUCES_TO_TEMPLATE.items()))
 def test_build_spec_routes_to_template(produces, expected_template, tmp_path):
     """build_spec with produces=X spawns one agent using the right template; skips task decomposition."""
-    spec_file = tmp_path / "my-spec.md"
+    spec_dir = tmp_path / "docs" / "spec"
+    spec_dir.mkdir(parents=True, exist_ok=True)
+    spec_file = spec_dir / "my-spec.md"
     spec_file.write_text(SPEC_BODY[produces])
 
     spawned_bodies = []
@@ -147,21 +149,9 @@ def test_build_spec_routes_to_template(produces, expected_template, tmp_path):
         spawned_bodies.append(body)
 
     with patch("routers.specs._validate_doc_path"), \
-         patch("routers.specs.Path") as mock_path_cls, \
+         patch("routers.specs._effective_repo_root", return_value=tmp_path), \
          patch("routers.specs._resolve_task_configs", new_callable=AsyncMock) as mock_resolve, \
          patch("routers.agents.spawn_agent", new_callable=AsyncMock, side_effect=mock_spawn):
-
-        # Make Path(PROJECT_ROOT) / spec_path return our temp file
-        mock_path_instance = MagicMock()
-        mock_path_instance.__truediv__ = MagicMock(return_value=spec_file)
-        mock_path_instance.exists.return_value = True
-        mock_path_cls.return_value = mock_path_instance
-        spec_file_mock = MagicMock()
-        spec_file_mock.exists.return_value = True
-        spec_file_mock.read_text.return_value = SPEC_BODY[produces]
-        mock_path_instance.__truediv__.return_value = spec_file_mock
-        mock_path_instance.__truediv__.return_value.__truediv__ = MagicMock(return_value=spec_file_mock)
-
         resp = client.post("/api/specs/docs/spec/my-spec.md/build")
 
     assert resp.status_code == 200
