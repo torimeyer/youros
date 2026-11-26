@@ -9,24 +9,21 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _reset_coord_cache():
-    """Reset the module-level coordination snapshot cache between tests.
-
-    _coord_cache and _coord_cache_ts survive across tests (3-second TTL).
-    Without resetting them, test 1's cached sessions/events/locks leak
-    into all subsequent tests that patch SESSIONS_DIR or nudge_history.
-    _coord_refresh_lock is also replaced: asyncio.Lock binds to the first
-    event loop that acquires it, and pytest-asyncio gives each test a fresh
-    loop — a stale lock raises 'bound to a different event loop' on any
-    cache miss in tests 2+.
+def _reset_coord_cache(monkeypatch):
+    """Reset the module-level coordination snapshot cache and inject a no-op
+    external session discoverer between tests so unit tests never spawn
+    `claude agents --json` or leak cached snapshots across tests.
     """
     import routers.sessions as _sm
-    _sm._coord_cache = None
-    _sm._coord_cache_ts = 0.0
+    _sm.reset_session_caches()
     _sm._coord_refresh_lock = asyncio.Lock()
+    monkeypatch.setattr(
+        _sm,
+        "discover_external_runtime_sessions",
+        AsyncMock(return_value=[]),
+    )
     yield
-    _sm._coord_cache = None
-    _sm._coord_cache_ts = 0.0
+    _sm.reset_session_caches()
 
 
 def _make_event(ts_iso, tool="shell", kind="tool_call", seq=1):
@@ -939,6 +936,59 @@ async def test_merge_external_sessions_suppresses_duplicate_active_gemini_agent_
     by_id = {s["id"]: s for s in data["sessions"]}
     assert by_id["gemini-helper-1"]["external"] is False
     assert by_id["gem-human-cli-222"]["external"] is True
+
+
+@pytest.mark.asyncio
+async def test_build_coordination_data_accepts_injected_discover_fn_without_test_checks(tmp_path):
+    """_build_coordination_data and _coordination_snapshot use injected discover_fn directly."""
+    import routers.sessions as sessions_mod
+
+    # Production code must not contain mock-detection helpers.
+    assert not hasattr(sessions_mod, "_should_discover_external")
+    assert not hasattr(sessions_mod, "_ORIG_GET_SESSIONS")
+
+    sessions_dir = tmp_path / "sessions"
+    now = datetime.now(timezone.utc)
+    recent = (now - timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _write_session(sessions_dir, "local-seat-1", recent)
+
+    injected_external = [
+        {
+            "id": "injected-ext-1",
+            "session_id": "injected-ext-1",
+            "name": "injected-ext-1",
+            "status": "active",
+            "last_event_at": recent,
+            "age_seconds": 10,
+            "activity": "Injected",
+            "recent_files": [],
+            "runtime": "claude",
+            "kind": "interactive",
+            "pid": 12345,
+            "cwd": str(tmp_path),
+            "external": True,
+        }
+    ]
+    discover_mock = AsyncMock(return_value=injected_external)
+
+    with patch("routers.sessions.SESSIONS_DIR", sessions_dir), \
+         patch("routers.agents.nudge_history", {}), \
+         patch("services.ostk.ostk.list_locks", new=AsyncMock(return_value=[])):
+        data = await sessions_mod._build_coordination_data(discover_fn=discover_mock)
+        assert discover_mock.await_count == 1
+        assert {s["id"] for s in data["sessions"]} == {"local-seat-1", "injected-ext-1"}
+
+        # Passing include_external=False skips calling discover_fn.
+        data_no_ext = await sessions_mod._build_coordination_data(
+            include_external=False, discover_fn=discover_mock
+        )
+        assert discover_mock.await_count == 1
+        assert {s["id"] for s in data_no_ext["sessions"]} == {"local-seat-1"}
+
+        # _coordination_snapshot also accepts discover_fn directly.
+        snap = await sessions_mod._coordination_snapshot(discover_fn=discover_mock)
+        assert discover_mock.await_count == 2
+        assert {s["id"] for s in snap["sessions"]} == {"local-seat-1", "injected-ext-1"}
 
 
 

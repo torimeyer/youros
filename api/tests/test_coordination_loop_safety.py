@@ -8,11 +8,25 @@ other requests (health, agents, chat provider-detection) -> HTTP 502/000.
 """
 import asyncio
 import time
+from unittest.mock import AsyncMock
 
 import pytest
 
 from routers import sessions
 from services.ostk import ostk
+
+
+@pytest.fixture(autouse=True)
+def _noop_external_discovery(monkeypatch):
+    """Inject a no-op external session discoverer so loop safety tests never spawn claude CLI."""
+    sessions.reset_session_caches()
+    monkeypatch.setattr(
+        sessions,
+        "discover_external_runtime_sessions",
+        AsyncMock(return_value=[]),
+    )
+    yield
+    sessions.reset_session_caches()
 
 
 async def _no_locks():

@@ -380,11 +380,13 @@ class TestModuleSingleton:
 class TestOstkServiceSocketFallback:
 
     @pytest.mark.asyncio
-    async def test_falls_back_to_subprocess_when_socket_unavailable(self):
+    async def test_falls_back_to_subprocess_when_socket_unavailable(self, tmp_path):
         """When socket raises, _run falls back to subprocess."""
         from services.ostk import OstkService
 
-        svc = OstkService()
+        sock_file = tmp_path / "ostk.sock"
+        sock_file.write_text("")
+        svc = OstkService(socket_path=sock_file)
         svc._socket_available = None  # unknown state
 
         # Mock _run_socket to fail
@@ -403,11 +405,13 @@ class TestOstkServiceSocketFallback:
         assert svc._socket_available is False
 
     @pytest.mark.asyncio
-    async def test_uses_socket_when_available(self):
+    async def test_uses_socket_when_available(self, tmp_path):
         """When socket works, _run uses it and skips subprocess."""
         from services.ostk import OstkService
 
-        svc = OstkService()
+        sock_file = tmp_path / "ostk.sock"
+        sock_file.write_text("")
+        svc = OstkService(socket_path=sock_file)
         svc._socket_available = None
 
         with patch.object(svc, "_run_socket",
@@ -418,14 +422,16 @@ class TestOstkServiceSocketFallback:
         assert svc._socket_available is True
 
     @pytest.mark.asyncio
-    async def test_skips_socket_when_known_unavailable(self):
+    async def test_skips_socket_when_known_unavailable(self, tmp_path):
         """When _socket_available is False and the failure is recent (inside
         the retry cooldown), skip the socket entirely. After the cooldown
         the socket is probed again (covered in test_2887_activity_feed)."""
         import time
         from services.ostk import OstkService
 
-        svc = OstkService()
+        sock_file = tmp_path / "ostk.sock"
+        sock_file.write_text("")
+        svc = OstkService(socket_path=sock_file)
         svc._socket_available = False
         svc._socket_failed_at = time.monotonic()
 
@@ -440,6 +446,21 @@ class TestOstkServiceSocketFallback:
 
         mock_sock.assert_not_called()
         assert result == "subprocess result"
+
+    def test_socket_worth_trying_checks_injected_socket_path_without_mock_detection(self, tmp_path):
+        """_socket_worth_trying relies on socket_path existence, never mock introspection."""
+        from services.ostk import OstkService
+
+        missing_sock = tmp_path / "missing.sock"
+        svc = OstkService(socket_path=missing_sock)
+        # Even when _run_socket is mocked on the instance, a missing socket file returns False.
+        svc._run_socket = AsyncMock(return_value="should-not-bypass-exists")
+        assert svc._socket_worth_trying() is False
+
+        existing_sock = tmp_path / "live.sock"
+        existing_sock.write_text("")
+        svc_live = OstkService(socket_path=existing_sock)
+        assert svc_live._socket_worth_trying() is True
 
 
 # ---------------------------------------------------------------------------
@@ -548,3 +569,46 @@ class TestResolveSocketTool:
         """work close goes through subprocess."""
         result = self.svc._resolve_socket_tool(("work", "close", "042"))
         assert result is None
+
+    def test_context_pages(self):
+        assert self.svc._resolve_socket_tool(("context-pages",)) == ("context_pages", {})
+        assert self.svc._resolve_socket_tool(("context-pages", "--json")) == ("context_pages", {})
+        assert self.svc._resolve_socket_tool(
+            ("context-pages", "--state", "hot", "--json")
+        ) == ("context_pages", {"state": "hot"})
+        assert self.svc._resolve_socket_tool(
+            ("context-pages", "--state=warm")
+        ) == ("context_pages", {"state": "warm"})
+
+    def test_context_pin(self):
+        assert self.svc._resolve_socket_tool(
+            ("context-pin", "handoff-1", "--json")
+        ) == ("context_pin", {"name": "handoff-1"})
+        assert self.svc._resolve_socket_tool(
+            ("context-pin", "handoff-1", "--unpin", "--json")
+        ) == ("context_pin", {"name": "handoff-1", "unpin": True})
+        assert self.svc._resolve_socket_tool(
+            ("context-pin", "--unpin", "--", "handoff-1")
+        ) == ("context_pin", {"name": "handoff-1", "unpin": True})
+        assert self.svc._resolve_socket_tool(("context-pin",)) is None
+
+    def test_context_restore(self):
+        assert self.svc._resolve_socket_tool(
+            ("context-restore", "handoff-1", "--json")
+        ) == ("context_restore", {"name": "handoff-1"})
+        assert self.svc._resolve_socket_tool(
+            ("context-restore", "--json", "--", "handoff-1")
+        ) == ("context_restore", {"name": "handoff-1"})
+        assert self.svc._resolve_socket_tool(("context-restore",)) is None
+
+    def test_context_store(self):
+        assert self.svc._resolve_socket_tool(
+            ("context-store", "note-1", "body text", "--json")
+        ) == ("context_store", {"name": "note-1", "content": "body text"})
+        assert self.svc._resolve_socket_tool(
+            ("context-store", "note-1", "body text", "--owner", "builder", "--json")
+        ) == ("context_store", {"name": "note-1", "content": "body text", "owner": "builder"})
+        assert self.svc._resolve_socket_tool(
+            ("context-store", "--owner=builder", "--json", "--", "note-1", "--leading-dash-body")
+        ) == ("context_store", {"name": "note-1", "content": "--leading-dash-body", "owner": "builder"})
+        assert self.svc._resolve_socket_tool(("context-store", "only-name")) is None

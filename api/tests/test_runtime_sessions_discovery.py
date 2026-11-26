@@ -480,3 +480,18 @@ async def test_gemini_discovery_suppresses_worktrees_api_and_active_helpers_but_
     assert found_ids == {"gem-human-torios-6", "gem-human-pepper-7"}
 
 
+def test_find_claude_binary_uses_injected_fallback_dirs_without_mock_detection(tmp_path):
+    """_find_claude_binary honors fallback_dirs cleanly even when shutil.which is mocked."""
+    bin_dir = tmp_path / "custom_bin"
+    bin_dir.mkdir()
+    fake_claude = bin_dir / "claude"
+    fake_claude.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    fake_claude.chmod(0o755)
+
+    # Empty fallback_dirs returns None when shutil.which returns None.
+    with patch("services.runtime_sessions.shutil.which", return_value=None):
+        assert runtime_sessions._find_claude_binary(fallback_dirs=()) is None
+        # With an explicit fallback_dirs seam, MagicMock on shutil.which does NOT short-circuit.
+        assert runtime_sessions._find_claude_binary(fallback_dirs=(bin_dir,)) == str(fake_claude)
+
+

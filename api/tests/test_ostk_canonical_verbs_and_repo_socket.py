@@ -114,6 +114,51 @@ class TestCanonicalCliVerbs:
         assert out["events"] == "42"
 
     @pytest.mark.asyncio
+    async def test_os_clock_populates_kernel_from_cached_ostk_version_when_missing(self):
+        """When ostk show clock omits kernel, fall back to cached ostk --version once."""
+        import services.ostk as ostk_mod
+
+        ostk_mod.reset_ostk_version_cache()
+        svc = OstkService()
+        clock_text = "first: ?\nlast:  ?\nelapsed: ?\nevents: 12944\n"
+        version_proc = MagicMock(stdout="ostk 7.7.7\n", stderr="", returncode=0)
+
+        try:
+            with patch.object(
+                svc, "_run", new=AsyncMock(return_value=clock_text)
+            ), patch("subprocess.run", return_value=version_proc) as mock_sub:
+                first = await svc.os_clock()
+                second = await svc.os_clock()
+
+            assert first["events"] == "12944"
+            assert first["kernel"] == "v7.7.7"
+            assert second["kernel"] == "v7.7.7"
+            mock_sub.assert_called_once()
+            assert mock_sub.call_args.args[0] == ["ostk", "--version"]
+        finally:
+            ostk_mod.reset_ostk_version_cache()
+
+    @pytest.mark.asyncio
+    async def test_os_clock_preserves_existing_kernel_without_spawning_version(self):
+        """When socket clock already includes kernel, ostk --version is not spawned."""
+        import services.ostk as ostk_mod
+
+        ostk_mod.reset_ostk_version_cache()
+        svc = OstkService()
+        clock_text = "wall      2026-11-13T23:50:00Z\nkernel    v7.7.7 (@prime+0)\nevents    42\n"
+
+        try:
+            with patch.object(
+                svc, "_run", new=AsyncMock(return_value=clock_text)
+            ), patch("subprocess.run") as mock_sub:
+                out = await svc.os_clock()
+
+            assert out["kernel"] == "v7.7.7 (@prime+0)"
+            mock_sub.assert_not_called()
+        finally:
+            ostk_mod.reset_ostk_version_cache()
+
+    @pytest.mark.asyncio
     async def test_kernel_spawn_retains_canonical_kernel_spawn_verb(self):
         """Regression guard: ostk kernel spawn is still the canonical LLM worker
         spawn command in ostk 7.7.7 (ostk spawn is a raw shell backgrounder).
@@ -450,6 +495,29 @@ class TestAgentfileValidationEndpoint:
         assert data["signature"] == "signed"
         assert data["lint"] == lint_items
 
+    def test_validate_agentfile_name_unit(self):
+        """Direct unit tests for _validate_agentfile_name rejecting traversal inputs."""
+        from fastapi import HTTPException
+        from routers.agentfiles import _validate_agentfile_name
+
+        for valid_name in ("builder", "spec-writer_2", "v2.helper"):
+            _validate_agentfile_name(valid_name)
+
+        for bad_name in (
+            "",
+            ".",
+            "..",
+            "../secret",
+            "a/b",
+            "a\\b",
+            "..secret",
+            "secret..x",
+            "foo\x00bar",
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                _validate_agentfile_name(bad_name)
+            assert exc_info.value.status_code == 400, f"Expected 400 for {bad_name!r}"
+
     @pytest.mark.asyncio
     async def test_validate_not_found_and_path_traversal_rejected(
         self, api_client, tmp_path
@@ -457,20 +525,52 @@ class TestAgentfileValidationEndpoint:
         repo_root = tmp_path / "repo"
         agents_dir = repo_root / "agents"
         agents_dir.mkdir(parents=True)
+        sentinel = "TOP_SECRET_SENTINEL_99182"
         secret_outside = repo_root / "secret.agent"
-        secret_outside.write_text('FROM auto\nPROMPT "secret"\n')
+        secret_outside.write_text(f'FROM auto\nPROMPT "{sentinel}"\n')
 
         with patch("services.ostk.get_effective_root", return_value=repo_root), \
              patch("routers.agentfiles.AGENTS_DIR", agents_dir), \
              patch("routers.agentfiles.USER_AGENTFILES_DIR", repo_root / "no-user"):
             r_missing = await api_client.post("/api/agentfiles/does-not-exist/validate")
             assert r_missing.status_code == 404
+            assert sentinel not in r_missing.text
 
             r_backslash = await api_client.post("/api/agentfiles/..%5Csecret/validate")
             assert r_backslash.status_code == 400
+            assert sentinel not in r_backslash.text
 
             r_traversal = await api_client.post("/api/agentfiles/..%2Fsecret/validate")
-            assert r_traversal.status_code in (400, 404, 405)
+            assert r_traversal.status_code in (400, 404)
+            assert sentinel not in r_traversal.text
 
             r_dots = await api_client.post("/api/agentfiles/../validate")
-            assert r_dots.status_code in (400, 404, 405)
+            assert r_dots.status_code in (400, 404)
+            assert sentinel not in r_dots.text
+
+    @pytest.mark.asyncio
+    async def test_unknown_non_get_api_routes_return_404_not_405(self, api_client, tmp_path):
+        """Unmatched non-GET /api/... requests reaching the static mount return 404 JSON, not 405."""
+        from fastapi import FastAPI
+        from services.staticfiles_ws_guard import SPAStaticFiles, StaticFilesWSGuard
+
+        (tmp_path / "index.html").write_text("<!doctype html><title>app</title>")
+        mini = FastAPI()
+        mini.mount(
+            "/",
+            StaticFilesWSGuard(SPAStaticFiles(directory=str(tmp_path), html=True)),
+            name="frontend",
+        )
+
+        transport = httpx.ASGITransport(app=mini)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as mini_client:
+            for method in ("POST", "PUT", "DELETE", "PATCH"):
+                resp = await mini_client.request(method, "/api/does-not-exist-anywhere")
+                assert resp.status_code == 404, f"{method} returned {resp.status_code}: {resp.text}"
+                assert resp.json() == {"detail": "Not Found"}
+
+        # Also verify against the real mounted FastAPI app
+        for method in ("POST", "PUT", "DELETE"):
+            resp = await api_client.request(method, "/api/does-not-exist-anywhere")
+            assert resp.status_code == 404, f"app {method} returned {resp.status_code}: {resp.text}"
+            assert resp.json() == {"detail": "Not Found"}

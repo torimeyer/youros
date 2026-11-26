@@ -75,11 +75,13 @@ class TestSocketLatch:
         assert sub.called
         assert svc._socket_available is True
 
-    async def test_socket_failure_is_retried_after_cooldown(self):
+    async def test_socket_failure_is_retried_after_cooldown(self, tmp_path):
         """A socket failure is transient (daemon restart, dropped
         connection). After the cooldown the socket must be probed again
         instead of shelling out to the deprecated alias forever."""
-        svc = OstkService(cwd="/tmp")
+        sock_file = tmp_path / "ostk.sock"
+        sock_file.write_text("")
+        svc = OstkService(cwd=str(tmp_path), socket_path=sock_file)
         svc._socket_available = False
         svc._socket_failed_at = time.monotonic() - 10_000
         svc._run_socket = AsyncMock(return_value="socket-ok")
@@ -88,8 +90,10 @@ class TestSocketLatch:
         assert out == "socket-ok"
         assert svc._socket_available is True
 
-    async def test_socket_failure_not_retried_within_cooldown(self):
-        svc = OstkService(cwd="/tmp")
+    async def test_socket_failure_not_retried_within_cooldown(self, tmp_path):
+        sock_file = tmp_path / "ostk.sock"
+        sock_file.write_text("")
+        svc = OstkService(cwd=str(tmp_path), socket_path=sock_file)
         svc._socket_available = False
         svc._socket_failed_at = time.monotonic()
         svc._run_socket = AsyncMock(

@@ -1,5 +1,6 @@
 from starlette.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
+from starlette.responses import JSONResponse
 
 
 class SPAStaticFiles(StaticFiles):
@@ -43,5 +44,10 @@ class StaticFilesWSGuard:
             await send({"type": "websocket.close", "code": 1000})
             return
         if scope["type"] != "http":
+            return
+        path = (scope.get("path") or "").lstrip("/")
+        if (path == "api" or path.startswith("api/")) and scope.get("method", "GET") not in ("GET", "HEAD"):
+            response = JSONResponse({"detail": "Not Found"}, status_code=404)
+            await response(scope, receive, send)
             return
         await self._app(scope, receive, send)

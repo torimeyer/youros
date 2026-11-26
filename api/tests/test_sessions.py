@@ -8,9 +8,24 @@ Covers:
 
 import json
 from datetime import datetime, timezone, timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _noop_external_session_discovery(monkeypatch):
+    """Inject a no-op external session discoverer so unit tests stay deterministic."""
+    import routers.sessions as sessions_mod
+
+    sessions_mod.reset_session_caches()
+    monkeypatch.setattr(
+        sessions_mod,
+        "discover_external_runtime_sessions",
+        AsyncMock(return_value=[]),
+    )
+    yield
+    sessions_mod.reset_session_caches()
 
 
 def _write_events(sessions_dir, session_name, events):
@@ -245,3 +260,54 @@ async def test_recent_events_capped_at_5(client, tmp_path):
     data = resp.json()
     assert data["count"] == 1
     assert len(data["sessions"][0]["recent_events"]) == 5
+
+
+@pytest.mark.asyncio
+async def test_gemini_cli_sessions_recognized_alongside_claude_code(client, tmp_path):
+    """Active gemini-cli-* sessions are classified and deduplicated symmetrically with claude-code-*."""
+    from routers import sessions as sessions_mod
+
+    assert sessions_mod._session_type("claude-code-abc1234567") == "claude-code"
+    assert sessions_mod._session_type("gemini-cli-abc1234567") == "gemini-cli"
+    assert sessions_mod._extract_pid_from_session_id("gemini-cli-p55123") == 55123
+    assert sessions_mod._extract_pid_from_session_id("gemini-pid-55123") == 55123
+
+    sessions_dir = tmp_path / "sessions"
+    now = datetime.now(timezone.utc)
+    recent = (now - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _write_events(sessions_dir, "gemini-cli-ad8a3b583a", [
+        _make_event(recent, tool="shell", seq=1),
+    ])
+
+    ext_gemini = [
+        {
+            "id": "ad8a3b583a45-48e0-a0a5-4dba32d9b910",
+            "session_id": "ad8a3b583a45-48e0-a0a5-4dba32d9b910",
+            "name": "ad8a3b583a45-48e0-a0a5-4dba32d9b910",
+            "status": "active",
+            "last_event_at": recent,
+            "age_seconds": 60,
+            "activity": "Reading files",
+            "recent_files": [],
+            "runtime": "gemini",
+            "kind": "interactive",
+            "pid": None,
+            "cwd": "/Users/torimeyer/claude/torios",
+            "external": True,
+        }
+    ]
+
+    with patch("routers.sessions.SESSIONS_DIR", sessions_dir), \
+         patch("routers.sessions.discover_external_runtime_sessions", new=AsyncMock(return_value=ext_gemini)):
+        resp = await client.get("/api/sessions/active")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["active_count"] == 1
+    row = data["sessions"][0]
+    assert row["session_id"] == "gemini-cli-ad8a3b583a"
+    assert row["type"] == "gemini-cli"
+    assert row["runtime"] == "gemini"
+    assert row["status"] == "active"
+    assert row["external"] is False

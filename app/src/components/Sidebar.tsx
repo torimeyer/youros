@@ -646,7 +646,8 @@ export function Sidebar() {
         hasEverBeenHealthy = true
         setHealthState('healthy')
         setLastHealthyAt(Date.now())
-        const k = res.kernel || ''
+        const rawKernel = (res.kernel || '').trim()
+        const k = rawKernel.toLowerCase() === 'unknown' ? '' : rawKernel
         setOstkKernel(k)
         scheduleNext(SUCCESS_INTERVAL)
       } catch {

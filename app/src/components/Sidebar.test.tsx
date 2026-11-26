@@ -1244,6 +1244,25 @@ describe('Sidebar backend status dot (→1229)', () => {
     expect(dot.title).toContain('v4.0.0')
     vi.useRealTimers()
   })
+
+  it('tooltip suppresses (unknown) when /status/clock returns unknown kernel', async () => {
+    vi.useFakeTimers()
+    try {
+      mockedApiGet.mockImplementation(async (url: string) => {
+        if (url === '/status/clock') return { kernel: 'unknown' }
+        if (url.startsWith('/agents')) return { active: [], agents: [] }
+        if (url === '/upgrade/status') return { youros: { current: 'v1.0.0' } }
+        return {}
+      })
+      render(<MemoryRouter><Sidebar /></MemoryRouter>)
+      await vi.advanceTimersByTimeAsync(1)
+      const dot = screen.getByTestId('backend-status-dot')
+      expect(dot.title).toBe('Backend healthy. Last checked just now.')
+      expect(dot.title.toLowerCase()).not.toContain('unknown')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('Sidebar status panel does not expose Claude indicator', () => {

@@ -45,7 +45,7 @@ async def get_clock():
             clock = {}
 
     return {
-        "kernel": clock.get("kernel", "unknown"),
+        "kernel": clock.get("kernel") or "unknown",
         "session": clock.get("session", "0s"),
         "wall": clock.get("wall", ""),
         "audit": clock.get("audit", "0 events"),

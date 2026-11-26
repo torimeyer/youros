@@ -14,22 +14,19 @@ import re
 import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 
 from config import OSTK_DIR
 from services.ostk import get_effective_root
-import services.runtime_sessions as _runtime_sessions_svc
 from services.runtime_sessions import (
     _normalize_path_key,
-    discover_external_runtime_sessions as _default_discover_external_runtime_sessions,
+    discover_external_runtime_sessions,
     reset_runtime_sessions_cache,
     sanitize_claude_project_cwd,
 )
 from services.session_events import bus as _session_events_bus
-
-discover_external_runtime_sessions = _default_discover_external_runtime_sessions
 
 router = APIRouter(tags=["sessions"])
 
@@ -371,9 +368,6 @@ def _get_sessions() -> list[dict]:
     return results
 
 
-_ORIG_GET_SESSIONS = _get_sessions
-
-
 def _claude_code_transcript_sessions() -> list[dict]:
     """Infer live Claude Code sessions from transcript file mtimes.
 
@@ -515,7 +509,7 @@ def cleanup_stale_backend_sessions() -> int:
     return swept
 
 
-_PID_SUFFIX_RE = re.compile(r"(?:-p|^claude-pid-)(\d+)$")
+_PID_SUFFIX_RE = re.compile(r"(?:-p|^(?:claude|gemini)-pid-)(\d+)$")
 
 
 def _extract_pid_from_session_id(session_id: str) -> Optional[int]:
@@ -551,39 +545,13 @@ def _infer_session_runtime(session_id: str, meta: Optional[dict] = None) -> str:
 def _session_type(session_id: str) -> str:
     if session_id.startswith("claude-code-"):
         return "claude-code"
+    if session_id.startswith("gemini-cli-"):
+        return "gemini-cli"
     if session_id.startswith("agent-"):
         return "agent"
     if session_id.startswith("chat-"):
         return "chat"
     return "ostk"
-
-
-def _should_discover_external(include_external: Optional[bool] = None) -> bool:
-    """Determine whether host Claude/Gemini runtime discovery should run.
-
-    When tests patch SESSIONS_DIR (or _get_sessions) to an isolated fixture
-    without explicitly enabling include_external or patching
-    discover_external_runtime_sessions, skip real host process scanning so
-    synthetic assertions stay deterministic.
-    """
-    if include_external is True:
-        return True
-    if include_external is False:
-        return False
-    if discover_external_runtime_sessions is not _default_discover_external_runtime_sessions:
-        return True
-    if (
-        _runtime_sessions_svc.discover_external_runtime_sessions
-        is not _default_discover_external_runtime_sessions
-    ):
-        return True
-    return SESSIONS_DIR == _DEFAULT_SESSIONS_DIR and _get_sessions is _ORIG_GET_SESSIONS
-
-
-def _resolve_discover_callable():
-    if discover_external_runtime_sessions is not _default_discover_external_runtime_sessions:
-        return discover_external_runtime_sessions
-    return _runtime_sessions_svc.discover_external_runtime_sessions
 
 
 def _merge_external_sessions(
@@ -634,7 +602,14 @@ def _merge_external_sessions(
                 and row_id
                 and (
                     row_id.lower() == ext_id.lower()
-                    or (len(ext_id) >= 10 and row_id.lower() == f"claude-code-{ext_id[:10]}".lower())
+                    or (
+                        len(ext_id) >= 10
+                        and row_id.lower()
+                        in {
+                            f"claude-code-{ext_id[:10]}".lower(),
+                            f"gemini-cli-{ext_id[:10]}".lower(),
+                        }
+                    )
                 )
             )
             pid_match = ext_pid is not None and row_pid is not None and row_pid == ext_pid
@@ -757,7 +732,7 @@ def _merge_external_sessions(
 _COORD_TTL_SECONDS = 3.0
 _coord_cache: Optional[dict] = None
 _coord_cache_ts: float = 0.0
-_coord_cache_key: Optional[tuple[Path, bool]] = None
+_coord_cache_key: Optional[tuple[Path, bool, int]] = None
 _coord_refresh_lock: Optional[asyncio.Lock] = asyncio.Lock()
 _coord_refresh_lock_loop: Optional[asyncio.AbstractEventLoop] = None
 
@@ -772,9 +747,13 @@ def _get_coord_refresh_lock() -> asyncio.Lock:
     return _coord_refresh_lock
 
 
-def _coord_snapshot_key(include_external: Optional[bool] = None) -> tuple[Path, bool]:
-    """Cache key isolating snapshots by sessions dir and external-discovery mode."""
-    return (_effective_sessions_dir(), _should_discover_external(include_external))
+def _coord_snapshot_key(
+    include_external: Optional[bool] = None,
+    discover_fn: Optional[Callable[[], Awaitable[list[dict]]]] = None,
+) -> tuple[Path, bool, int]:
+    """Cache key isolating snapshots by sessions dir, external mode, and discover callable."""
+    fn = discover_fn if discover_fn is not None else discover_external_runtime_sessions
+    return (_effective_sessions_dir(), include_external is not False, id(fn))
 
 
 def _gather_sessions_and_events_sync(
@@ -873,7 +852,10 @@ def _gather_sessions_and_events_sync(
     return sessions, events, conflicts
 
 
-async def _build_coordination_data(include_external: Optional[bool] = None) -> dict:
+async def _build_coordination_data(
+    include_external: Optional[bool] = None,
+    discover_fn: Optional[Callable[[], Awaitable[list[dict]]]] = None,
+) -> dict:
     """Assemble the full coordination snapshot (sessions, locks, events).
 
     The filesystem-heavy session/event gather is offloaded to a worker thread
@@ -891,9 +873,11 @@ async def _build_coordination_data(include_external: Optional[bool] = None) -> d
         _gather_sessions_and_events_sync, meta_snapshot, nudge_snapshot
     )
 
-    if _should_discover_external(include_external):
-        discover_fn = _resolve_discover_callable()
-        external_sessions = await discover_fn()
+    if include_external is not False:
+        effective_discover = (
+            discover_fn if discover_fn is not None else discover_external_runtime_sessions
+        )
+        external_sessions = await effective_discover()
         sessions = _merge_external_sessions(sessions, external_sessions)
     else:
         for row in sessions:
@@ -922,17 +906,19 @@ async def _build_coordination_data(include_external: Optional[bool] = None) -> d
     }
 
 
-async def _coordination_snapshot() -> dict:
+async def _coordination_snapshot(
+    discover_fn: Optional[Callable[[], Awaitable[list[dict]]]] = None,
+) -> dict:
     """Short-TTL, single-flight wrapper around _build_coordination_data.
 
     Concurrent callers within the TTL share one cached result and only one
     refresh runs at a time, bounding the expensive gather to about once per
     TTL regardless of how many pollers, WS clients, or mutations fire.
-    Keyed on (_effective_sessions_dir(), _should_discover_external(None)) so
-    active-repo switches or test overrides never receive stale cross-key hits.
+    Keyed on (_effective_sessions_dir(), external mode, discover callable) so
+    active-repo switches or injected discoverers never receive stale hits.
     """
     global _coord_cache, _coord_cache_ts, _coord_cache_key
-    cache_key = _coord_snapshot_key(None)
+    cache_key = _coord_snapshot_key(None, discover_fn=discover_fn)
     now = time.monotonic()
     if (
         _coord_cache is not None
@@ -941,7 +927,7 @@ async def _coordination_snapshot() -> dict:
     ):
         return _coord_cache
     async with _get_coord_refresh_lock():
-        cache_key = _coord_snapshot_key(None)
+        cache_key = _coord_snapshot_key(None, discover_fn=discover_fn)
         now = time.monotonic()
         if (
             _coord_cache is not None
@@ -949,7 +935,7 @@ async def _coordination_snapshot() -> dict:
             and (now - _coord_cache_ts) < _COORD_TTL_SECONDS
         ):
             return _coord_cache
-        data = await _build_coordination_data()
+        data = await _build_coordination_data(discover_fn=discover_fn)
         _coord_cache = data
         _coord_cache_ts = time.monotonic()
         _coord_cache_key = cache_key

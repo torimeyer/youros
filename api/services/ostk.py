@@ -14,10 +14,23 @@ from typing import Optional, Union
 
 from config import PROJECT_ROOT, OSTK_DIR as _OSTK_DIR
 from services.atomic_io import atomic_write_text
-from services.ostk_socket import get_ostk_socket as _default_get_ostk_socket
+from services.ostk_socket import get_ostk_socket
 from services.youros_paths import youros_home
 
-get_ostk_socket = _default_get_ostk_socket
+_ostk_version_cache: Optional[str] = None
+
+
+def reset_ostk_version_cache() -> None:
+    """Clear the cached ostk binary version (used by tests)."""
+    global _ostk_version_cache
+    _ostk_version_cache = None
+
+
+def _parse_ostk_version(output: str) -> Optional[str]:
+    match = re.search(r"v?(\d+\.\d+(?:\.\d+)*)", output or "")
+    if not match:
+        return None
+    return f"v{match.group(1)}"
 
 _logger = logging.getLogger(__name__)
 
@@ -666,8 +679,16 @@ class OstkService:
     _SOCKET_RETRY_SECONDS = 60.0
     _socket_failed_at: float = 0.0
 
-    def __init__(self, cwd: str = None):
+    def __init__(
+        self,
+        cwd: Optional[str] = None,
+        socket_path: Optional[Union[str, Path]] = None,
+    ):
         self.__dict__["cwd"] = cwd
+        self._socket_path: Optional[Path] = (
+            Path(socket_path) if socket_path is not None else None
+        )
+        self._explicit_socket = None
         # Tri-state: None = unknown, True = working, False = unavailable
         self._socket_available: Optional[bool] = None
         # time.monotonic() of the last socket-transport failure.
@@ -779,9 +800,102 @@ class OstkService:
         if head == "recall" and len(args) >= 2:
             return ("recall", {"query": " ".join(args[1:])})
 
+        if head == "context-pages":
+            params: dict[str, object] = {}
+            rest = args[1:]
+            i = 0
+            while i < len(rest):
+                tok = rest[i]
+                if tok == "--state" and i + 1 < len(rest):
+                    params["state"] = rest[i + 1]
+                    i += 2
+                elif tok.startswith("--state="):
+                    params["state"] = tok.split("=", 1)[1]
+                    i += 1
+                else:
+                    i += 1
+            return ("context_pages", params)
+
+        if head == "context-pin":
+            params = {}
+            positionals: list[str] = []
+            rest = args[1:]
+            i = 0
+            while i < len(rest):
+                tok = rest[i]
+                if tok == "--":
+                    positionals.extend(rest[i + 1:])
+                    break
+                if tok == "--unpin":
+                    params["unpin"] = True
+                    i += 1
+                elif tok in ("--json", "-v", "--verbose"):
+                    i += 1
+                else:
+                    positionals.append(tok)
+                    i += 1
+            if not positionals:
+                return None
+            params["name"] = positionals[0]
+            return ("context_pin", params)
+
+        if head == "context-restore":
+            positionals = []
+            rest = args[1:]
+            i = 0
+            while i < len(rest):
+                tok = rest[i]
+                if tok == "--":
+                    positionals.extend(rest[i + 1:])
+                    break
+                if tok in ("--json", "-v", "--verbose"):
+                    i += 1
+                else:
+                    positionals.append(tok)
+                    i += 1
+            if not positionals:
+                return None
+            return ("context_restore", {"name": positionals[0]})
+
+        if head == "context-store":
+            params = {}
+            positionals = []
+            rest = args[1:]
+            i = 0
+            while i < len(rest):
+                tok = rest[i]
+                if tok == "--":
+                    positionals.extend(rest[i + 1:])
+                    break
+                if tok == "--owner" and i + 1 < len(rest):
+                    params["owner"] = rest[i + 1]
+                    i += 2
+                elif tok.startswith("--owner="):
+                    params["owner"] = tok.split("=", 1)[1]
+                    i += 1
+                elif tok in ("--json", "-v", "--verbose"):
+                    i += 1
+                else:
+                    positionals.append(tok)
+                    i += 1
+            if len(positionals) < 2:
+                return None
+            params["name"] = positionals[0]
+            params["content"] = positionals[1]
+            return ("context_store", params)
+
         return None
 
     def _get_repo_socket(self):
+        if self._socket_path is not None:
+            if (
+                self._explicit_socket is None
+                or self._explicit_socket.socket_path != self._socket_path
+            ):
+                from services.ostk_socket import OstkSocket
+
+                self._explicit_socket = OstkSocket(socket_path=self._socket_path)
+            return self._explicit_socket
         try:
             return get_ostk_socket(self.cwd)
         except TypeError:
@@ -802,8 +916,9 @@ class OstkService:
     def _socket_worth_trying(self) -> bool:
         """True when the socket transport should be attempted for self.cwd.
 
-        Looks up the pooled OstkSocket for ``self.cwd`` so any active repo with
-        a live ``.ostk/ostk.sock`` gets the Unix domain socket fast-path, while
+        Looks up the pooled OstkSocket for ``self.cwd`` (or an explicitly
+        injected ``socket_path``) so any active repo with a live
+        ``.ostk/ostk.sock`` gets the Unix domain socket fast-path, while
         respecting both the per-service retry cooldown and per-socket circuit
         state (->2887, ->3112).
         """
@@ -816,16 +931,9 @@ class OstkService:
         if getattr(sock, "is_circuit_open", False):
             return False
 
-        run_socket_mocked = (
-            "_run_socket" in self.__dict__
-            or getattr(type(self), "_run_socket", None) is not _DEFAULT_RUN_SOCKET
-        )
-        get_socket_patched = get_ostk_socket is not _default_get_ostk_socket
-
-        if get_socket_patched or not run_socket_mocked:
-            sock_path = getattr(sock, "socket_path", None)
-            if sock_path is not None and not sock_path.exists():
-                return False
+        sock_path = getattr(sock, "socket_path", None)
+        if sock_path is not None and not sock_path.exists():
+            return False
 
         return True
 
@@ -2597,11 +2705,38 @@ class OstkService:
 
     # --- OS Status ---
 
+    async def _get_cached_ostk_version(self) -> Optional[str]:
+        """Return cached ``ostk --version`` string (e.g. ``v7.7.7``), spawning once."""
+        global _ostk_version_cache
+        if _ostk_version_cache is not None:
+            return _ostk_version_cache
+        import subprocess
+
+        try:
+            proc = await asyncio.to_thread(
+                subprocess.run,
+                ["ostk", "--version"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                stdin=subprocess.DEVNULL,
+            )
+        except Exception:
+            return None
+        if proc.returncode != 0:
+            return None
+        version = _parse_ostk_version((proc.stdout or "") or (proc.stderr or ""))
+        if version:
+            _ostk_version_cache = version
+        return version
+
     async def os_clock(self) -> dict:
         """Run ``ostk show clock`` and parse the key-value output into a dict.
 
         Returns a dict with keys like wall, session, kernel, swap,
         last_gen, audit, and focus (or first, last, elapsed, events).
+        When the CLI fallback omits ``kernel``, populate it from cached
+        ``ostk --version``.
         """
         raw = await self._run("show", "clock")
         result: dict[str, str] = {}
@@ -2616,6 +2751,10 @@ class OstkService:
                 key = m.group(1).strip().rstrip(":").replace(" ", "_")
                 value = m.group(2).strip()
                 result[key] = value
+        if result and not result.get("kernel"):
+            version = await self._get_cached_ostk_version()
+            if version:
+                result["kernel"] = version
         return result
 
     async def os_status(self) -> str:
@@ -4865,7 +5004,6 @@ class OstkService:
         }
 
 
-_DEFAULT_RUN_SOCKET = OstkService._run_socket
 ostk = OstkService()
 
 # --- Clock cache ---
