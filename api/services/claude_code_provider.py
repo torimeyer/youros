@@ -823,7 +823,6 @@ async def complete(
     system: Optional[str] = None,
     model: str = "claude-sonnet-4-6",
     max_tokens: int = 1024,
-    api_key: Optional[str] = None,
 ) -> Optional[str]:
     """One-shot non-streaming call through the local Claude CLI.
 
@@ -839,9 +838,6 @@ async def complete(
         return None
 
     env = _build_subprocess_env()
-    if api_key and api_key.strip():
-        env["ANTHROPIC_API_KEY"] = api_key.strip()
-
     prompt = _messages_to_prompt(messages, system)
     args = [
         claude_path,
@@ -851,19 +847,16 @@ async def complete(
         "--dangerously-skip-permissions",
         # Disable all built-in tools, skills/slash commands, MCP servers, and
         # session file persistence on stateless helper inference calls (->3118).
-        # Equals assignment on --tools="" plus "--" before prompt prevents
-        # Commander's variadic <tools...> parser from consuming the prompt.
-        '--tools=""',
+        # Empty equals assignment (--tools=) plus "--" before prompt prevents
+        # Commander's variadic <tools...> parser from consuming the prompt and
+        # avoids passing literal quotes without a shell.
+        "--tools=",
         "--disable-slash-commands",
         "--no-session-persistence",
         "--strict-mcp-config",
+        "--",
+        prompt,
     ]
-    if env.get("ANTHROPIC_API_KEY", "").strip():
-        # --bare skips hooks, LSP, plugin sync, keychain reads, and CLAUDE.md
-        # auto-discovery, authenticating strictly via ANTHROPIC_API_KEY.
-        # Omit on OAuth subscription calls where ANTHROPIC_API_KEY is absent.
-        args.append("--bare")
-    args.extend(["--", prompt])
     import subprocess
     try:
         # ->1806: run the fork+wait inside a worker thread. Forking the heavy
@@ -1102,14 +1095,15 @@ async def stream_chat(
     # Disable every tool for plain-text chat turns (e.g. All pill
     # broadcast). Without this, the CLI runs its full agent loop even
     # for casual questions because --dangerously-skip-permissions gives
-    # it unrestricted access. Using --tools="" with = assignment disables
-    # every built-in tool cleanly without variadic consumption of the
-    # positional prompt, --disable-slash-commands blocks skills/commands,
-    # and --strict-mcp-config with no explicit --mcp-config blocks every
-    # MCP server so remote tools cannot fire either (->3118).
+    # it unrestricted access. Using --tools= with empty equals assignment
+    # disables every built-in tool cleanly without variadic consumption of
+    # the positional prompt or literal quotes, --disable-slash-commands
+    # blocks skills/commands, and --strict-mcp-config with no explicit
+    # --mcp-config blocks every MCP server so remote tools cannot fire
+    # either (->3118).
     if kwargs.get("disable_tools"):
         args.extend([
-            '--tools=""',
+            "--tools=",
             "--disable-slash-commands",
             "--strict-mcp-config",
         ])

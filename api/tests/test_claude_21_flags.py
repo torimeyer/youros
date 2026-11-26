@@ -1,14 +1,12 @@
-"""Tests for Claude Code 2.1.323 toolless, ephemeral, and bare helper flags.
+"""Tests for Claude Code 2.1.323 toolless and ephemeral helper flags.
 
-Covers needle ->3118:
-  1. complete() replaces the 28-item --disallowed-tools list with --tools="",
-     --disable-slash-commands, --no-session-persistence, and --strict-mcp-config,
-     plus -- before the positional prompt so variadic or option parsing never
-     swallows or misparses the prompt.
-  2. complete() adds --bare when ANTHROPIC_API_KEY is present in the subprocess
-     environment, and omits --bare when authenticating via OAuth subscription
-     (no ANTHROPIC_API_KEY in subprocess env).
-  3. stream_chat() with disable_tools=True uses --tools="",
+Covers needle ->3118 and cleanup ->3154:
+  1. complete() uses --tools= (no literal quotes in argv), --disable-slash-commands,
+     --no-session-persistence, and --strict-mcp-config, plus -- before the
+     positional prompt so variadic or option parsing never swallows the prompt.
+  2. complete() never passes --bare and strips ANTHROPIC_API_KEY so OAuth
+     subscription auth always applies.
+  3. stream_chat() with disable_tools=True uses --tools=,
      --disable-slash-commands, and --strict-mcp-config instead of the 28-item
      --disallowed-tools list.
   4. stream_chat() passes --no-session-persistence when stateless
@@ -20,6 +18,7 @@ Covers needle ->3118:
 
 from __future__ import annotations
 
+import inspect
 import json
 import subprocess
 from typing import Optional
@@ -197,62 +196,22 @@ class TestCompleteHelperFlags:
 
         assert out == "helper reply"
         args = captured["args"]
-        assert '--tools=""' in args
+        assert "--tools=" in args
+        assert '--tools=""' not in args
         assert "--disable-slash-commands" in args
         assert "--no-session-persistence" in args
         assert "--strict-mcp-config" in args
+        assert "--bare" not in args
         assert not any(a.startswith("--disallowed-tools") for a in args), (
             f"complete() must not pass the legacy 28-item --disallowed-tools list; got {args}"
         )
 
     @pytest.mark.asyncio
-    async def test_complete_passes_bare_when_api_key_in_subprocess_env(self, monkeypatch):
+    async def test_complete_never_passes_bare_and_has_no_api_key_param(self, monkeypatch):
+        sig = inspect.signature(ccp.complete)
+        assert "api_key" not in sig.parameters
+
         monkeypatch.setattr(ccp, "_find_claude_binary", lambda: "/usr/local/bin/claude")
-        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-
-        calls: list[tuple[list[str], dict[str, str]]] = []
-
-        class _OkResult:
-            returncode = 0
-            stdout = b"bare reply\n"
-            stderr = b""
-
-        def _fake_run(args, **kwargs):
-            calls.append((list(args), dict(kwargs.get("env") or {})))
-            return _OkResult()
-
-        monkeypatch.setattr(subprocess, "run", _fake_run)
-
-        # Path 1: explicit api_key argument sets ANTHROPIC_API_KEY in subprocess env.
-        out1 = await ccp.complete(
-            [{"role": "user", "content": "fast ping"}],
-            api_key="sk-ant-explicit-key",
-        )
-        assert out1 == "bare reply"
-        args1, env1 = calls[-1]
-        assert env1.get("ANTHROPIC_API_KEY") == "sk-ant-explicit-key"
-        assert "--bare" in args1
-        assert args1.index("--bare") < len(args1) - 1
-
-        # Path 2: subprocess env builder already supplies ANTHROPIC_API_KEY.
-        monkeypatch.setattr(
-            ccp,
-            "_build_subprocess_env",
-            lambda: {"PATH": "/usr/bin", "ANTHROPIC_API_KEY": "sk-ant-from-env"},
-        )
-        out2 = await ccp.complete([{"role": "user", "content": "fast ping 2"}])
-        assert out2 == "bare reply"
-        args2, env2 = calls[-1]
-        assert env2.get("ANTHROPIC_API_KEY") == "sk-ant-from-env"
-        assert "--bare" in args2
-
-    @pytest.mark.asyncio
-    async def test_complete_omits_bare_when_oauth_subscription_has_no_api_key(
-        self, monkeypatch
-    ):
-        monkeypatch.setattr(ccp, "_find_claude_binary", lambda: "/usr/local/bin/claude")
-        # Even if parent env has ANTHROPIC_API_KEY, _build_subprocess_env strips it
-        # so subscription/OAuth keychain auth wins; --bare must NOT be passed.
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-parent-must-strip")
 
         calls: list[tuple[list[str], dict[str, str]]] = []
@@ -274,14 +233,17 @@ class TestCompleteHelperFlags:
         assert "ANTHROPIC_API_KEY" not in env
         assert "--bare" not in args
 
-        # Blank/whitespace api_key must also stay on OAuth path without --bare.
-        await ccp.complete(
-            [{"role": "user", "content": "hello blank key"}],
-            api_key="   ",
+        # Even if _build_subprocess_env were stubbed with ANTHROPIC_API_KEY,
+        # the unreachable --bare branch must not exist.
+        monkeypatch.setattr(
+            ccp,
+            "_build_subprocess_env",
+            lambda: {"PATH": "/usr/bin", "ANTHROPIC_API_KEY": "sk-ant-from-env"},
         )
-        args_blank, env_blank = calls[-1]
-        assert "ANTHROPIC_API_KEY" not in env_blank
-        assert "--bare" not in args_blank
+        out2 = await ccp.complete([{"role": "user", "content": "hello stub"}])
+        assert out2 == "oauth reply"
+        args2, _ = calls[-1]
+        assert "--bare" not in args2
 
     @pytest.mark.asyncio
     async def test_complete_protects_positional_prompt_with_double_dash_separator(
@@ -306,13 +268,14 @@ class TestCompleteHelperFlags:
         system = "- Always use bullet points"
         expected_prompt = _messages_to_prompt(messages, system)
 
-        await ccp.complete(messages, system=system, api_key="sk-ant-key")
+        await ccp.complete(messages, system=system)
 
         args = captured["args"]
         assert "--tools" not in args, (
-            "Must use --tools=\"\" (equals assignment) instead of space-separated --tools"
+            "Must use --tools= (equals assignment) instead of space-separated --tools"
         )
-        assert '--tools=""' in args
+        assert "--tools=" in args
+        assert '--tools=""' not in args
         assert args[-2] == "--", (
             f"Expected '--' immediately before positional prompt; got tail {args[-3:]}"
         )
@@ -349,7 +312,8 @@ class TestStreamChatHelperFlags:
                 p.stop()
 
         assert text == "broadcast reply"
-        assert '--tools=""' in captured_args
+        assert "--tools=" in captured_args
+        assert '--tools=""' not in captured_args
         assert "--disable-slash-commands" in captured_args
         assert "--strict-mcp-config" in captured_args
         assert "--no-session-persistence" in captured_args
@@ -389,7 +353,8 @@ class TestStreamChatHelperFlags:
                 p.stop()
 
         assert text == "tab toolless reply"
-        assert '--tools=""' in captured_args
+        assert "--tools=" in captured_args
+        assert '--tools=""' not in captured_args
         assert "--disable-slash-commands" in captured_args
         assert "--strict-mcp-config" in captured_args
         assert captured_args.count("--strict-mcp-config") == 1
@@ -428,6 +393,7 @@ class TestStreamChatHelperFlags:
         assert text == "stateless tool reply"
         assert "--disallowed-tools=Grep,Read,Glob" in captured_args
         assert "--no-session-persistence" in captured_args
+        assert "--tools=" not in captured_args
         assert '--tools=""' not in captured_args
         assert "--disable-slash-commands" not in captured_args
         assert captured_args[-2] == "--"
@@ -464,6 +430,7 @@ class TestStreamChatHelperFlags:
         assert "--disallowed-tools=Grep,Read,Glob" in warm_captured
         assert "--no-session-persistence" not in warm_captured
         assert "--session-id" in warm_captured
+        assert "--tools=" not in warm_captured
         assert '--tools=""' not in warm_captured
         assert "--disable-slash-commands" not in warm_captured
 

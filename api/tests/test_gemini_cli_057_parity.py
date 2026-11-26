@@ -562,15 +562,15 @@ async def test_unknown_named_skill_still_raises_value_error():
 
 
 # ---------------------------------------------------------------------------
-# 6. Gemini 0.57.0 Read-Only Plan Mode & Admin Policy Tier (->3120)
+# 6. Gemini 0.57.0 Read-Only Plan Mode Helper & Stream Chat Approval Mode
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_stream_chat_read_only_switches_yolo_to_plan_and_admin_policy():
+async def test_stream_chat_always_uses_yolo_while_readonly_args_stay_available_for_critiques():
     proc = FakeProcess(
         stdout_lines=[
-            _jsonl({"type": "message", "role": "assistant", "content": "plan mode ok", "delta": True}),
+            _jsonl({"type": "message", "role": "assistant", "content": "chat ok", "delta": True}),
             _jsonl({"type": "result", "status": "success", "stats": {"input_tokens": 4, "output_tokens": 3}}),
         ],
         return_code=0,
@@ -586,11 +586,15 @@ async def test_stream_chat_read_only_switches_yolo_to_plan_and_admin_policy():
             read_only=True,
         )
 
-    assert reply == "plan mode ok"
+    assert reply == "chat ok"
     argv = list(mock_exec.call_args.args)
     assert "--approval-mode" in argv
-    assert argv[argv.index("--approval-mode") + 1] == "plan"
-    assert "--admin-policy" in argv
-    assert argv[argv.index("--admin-policy") + 1] == str(gcp.get_readonly_policy_path())
-    assert "yolo" not in argv
+    assert argv[argv.index("--approval-mode") + 1] == "yolo"
+    assert "--admin-policy" not in argv
+    assert gcp.build_gemini_readonly_args() == [
+        "--approval-mode",
+        "plan",
+        "--admin-policy",
+        str(gcp.get_readonly_policy_path()),
+    ]
 

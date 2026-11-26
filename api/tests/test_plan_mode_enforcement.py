@@ -231,6 +231,9 @@ def test_readonly_critique_policy_toml_schema_and_rules():
         "interact",
         "edit",
         "fs_write",
+        "dispatch",
+        "note",
+        "handoff",
     }.issubset(ostk_denied)
 
     assert {
@@ -297,6 +300,9 @@ def test_readonly_critique_policy_evaluates_at_admin_tier_5_1_in_real_gemini_057
         "  [{ name: 'mcp_ostk_fs_ops', args: { op: 'write' } }, 'ostk', 'deny'],\n"
         "  [{ name: 'mcp_ostk_bash', args: { command: 'id' } }, 'ostk', 'deny'],\n"
         "  [{ name: 'mcp_ostk_spawn', args: {} }, 'ostk', 'deny'],\n"
+        "  [{ name: 'mcp_ostk_dispatch', args: {} }, 'ostk', 'deny'],\n"
+        "  [{ name: 'mcp_ostk_note', args: { text: 'x' } }, 'ostk', 'deny'],\n"
+        "  [{ name: 'mcp_ostk_handoff', args: {} }, 'ostk', 'deny'],\n"
         "  [{ name: 'read_file', args: { file_path: 'README.md' } }, undefined, 'allow'],\n"
         "  [{ name: 'grep_search', args: { pattern: 'x' } }, undefined, 'allow'],\n"
         "  [{ name: 'glob', args: { pattern: '*.py' } }, undefined, 'allow'],\n"
@@ -370,8 +376,18 @@ async def test_live_critique_gemini_passes_plan_mode_and_admin_policy(tmp_path):
     assert "--yolo" not in argv
 
 
+EXPECTED_CLAUDE_CRITIQUE_TOOLS = "--tools=Read,Grep,Glob,ToolSearch"
+EXPECTED_CLAUDE_CRITIQUE_ALLOWED_TOOLS = (
+    "--allowed-tools=Read,Grep,Glob,ToolSearch,"
+    "mcp__ostk__read,mcp__ostk__search,mcp__ostk__recall,"
+    "mcp__ostk__recall_outline,mcp__ostk__recall_search,"
+    "mcp__ostk__digest,mcp__ostk__help,mcp__ostk__verb_help,"
+    "mcp__ostk__verb_load,mcp__ostk__roster"
+)
+
+
 @pytest.mark.asyncio
-async def test_live_critique_claude_passes_plan_permission_mode_and_disallowed_tools(tmp_path):
+async def test_live_critique_claude_enforces_strict_readonly_allowlist(tmp_path):
     from routers.spec_critique import _run_optional_live_critique
 
     repo = tmp_path / "claude_crit_repo"
@@ -403,10 +419,13 @@ async def test_live_critique_claude_passes_plan_permission_mode_and_disallowed_t
     assert "--permission-mode" in argv
     assert argv[argv.index("--permission-mode") + 1] == "plan"
     assert "--no-session-persistence" in argv
-    assert (
-        "--disallowed-tools=Edit,Write,Bash,NotebookEdit,"
-        "mcp__ostk__fs_ops,mcp__ostk__bash,mcp__ostk__spawn"
-    ) in argv
+    assert "--setting-sources" in argv
+    assert argv[argv.index("--setting-sources") + 1] == ""
+    assert "--permission-prompts" in argv
+    assert argv[argv.index("--permission-prompts") + 1] == "none"
+    assert EXPECTED_CLAUDE_CRITIQUE_TOOLS in argv
+    assert EXPECTED_CLAUDE_CRITIQUE_ALLOWED_TOOLS in argv
+    assert not any(a.startswith("--disallowed-tools") for a in argv)
     assert "--model" in argv
     assert argv[argv.index("--model") + 1] == "claude-sonnet-4-5"
     assert argv[-2] == "--"
@@ -468,17 +487,30 @@ async def test_cross_critique_endpoint_live_llm_enforces_readonly_for_both_runti
     assert gem_argv[gem_argv.index("--admin-policy") + 1] == str(gcp.get_readonly_policy_path())
     assert cla_argv[cla_argv.index("--permission-mode") + 1] == "plan"
     assert "--no-session-persistence" in cla_argv
+    assert cla_argv[cla_argv.index("--setting-sources") + 1] == ""
+    assert cla_argv[cla_argv.index("--permission-prompts") + 1] == "none"
+    assert EXPECTED_CLAUDE_CRITIQUE_TOOLS in cla_argv
+    assert EXPECTED_CLAUDE_CRITIQUE_ALLOWED_TOOLS in cla_argv
 
 
 # ---------------------------------------------------------------------------
-# 3. GeminiCliProvider.spawn_subagent & stream_gemini_cli read_only=True vs yolo
+# 3. Dead read_only switches and aliases removed from gemini_cli_provider
 # ---------------------------------------------------------------------------
+
+
+def test_gemini_provider_removes_dead_readonly_helpers_and_aliases():
+    assert hasattr(gcp, "build_gemini_readonly_args")
+    assert hasattr(gcp, "get_readonly_policy_path")
+    assert not hasattr(gcp, "_is_readonly_agentfile_tools")
+    assert not hasattr(gcp, "_READONLY_AGENTFILE_TOOLS")
+    assert not hasattr(gcp, "GeminiCliProvider")
+    assert not hasattr(gcp, "stream_gemini_cli")
 
 
 @pytest.mark.asyncio
-async def test_gemini_spawn_subagent_read_only_vs_default_yolo(tmp_path):
-    provider = gcp.GeminiCliProvider()
-    repo = tmp_path / "spawn_ro_repo"
+async def test_gemini_spawn_subagent_and_stream_chat_use_yolo_approval_mode(tmp_path):
+    provider = gcp.GeminiCliRuntimeProvider()
+    repo = tmp_path / "spawn_yolo_repo"
     _init_git_repo(repo)
 
     captured_argvs: list[list[str]] = []
@@ -486,7 +518,10 @@ async def test_gemini_spawn_subagent_read_only_vs_default_yolo(tmp_path):
     async def fake_exec(*args, **kwargs):
         captured_argvs.append(list(args))
         return _FakeProcess(
-            stdout_lines=[_jsonl({"type": "result", "status": "success", "stats": {"input_tokens": 5, "output_tokens": 2}})],
+            stdout_lines=[
+                _jsonl({"type": "message", "role": "assistant", "content": "ok", "delta": True}),
+                _jsonl({"type": "result", "status": "success", "stats": {"input_tokens": 5, "output_tokens": 2}}),
+            ],
             return_code=0,
         )
 
@@ -494,25 +529,6 @@ async def test_gemini_spawn_subagent_read_only_vs_default_yolo(tmp_path):
         patch("services.gemini_cli_provider._find_gemini_binary", return_value="/opt/homebrew/bin/gemini"),
         patch("services.gemini_cli_provider.asyncio.create_subprocess_exec", side_effect=fake_exec),
     ):
-        # 1. extra={"read_only": True} -> plan + --admin-policy
-        await provider.spawn_subagent(
-            SpawnRequest(
-                name="gem-ro-critique",
-                prompt="Audit spec without mutating files",
-                isolation="none",
-                repo_path=str(repo),
-                extra={"read_only": True},
-            )
-        )
-        # 2. keyword read_only=True -> plan + --admin-policy
-        await provider.spawn_subagent(
-            name="gem-ro-kw",
-            prompt="Audit via keyword read_only",
-            isolation="none",
-            repo_path=str(repo),
-            read_only=True,
-        )
-        # 3. default (read_only not set) -> yolo
         await provider.spawn_subagent(
             SpawnRequest(
                 name="gem-default-yolo",
@@ -521,108 +537,19 @@ async def test_gemini_spawn_subagent_read_only_vs_default_yolo(tmp_path):
                 repo_path=str(repo),
             )
         )
-        await asyncio.sleep(0.05)
-
-    assert len(captured_argvs) == 3
-
-    for ro_argv in (captured_argvs[0], captured_argvs[1]):
-        assert "--approval-mode" in ro_argv
-        assert ro_argv[ro_argv.index("--approval-mode") + 1] == "plan"
-        assert "--admin-policy" in ro_argv
-        assert ro_argv[ro_argv.index("--admin-policy") + 1] == str(gcp.get_readonly_policy_path())
-        assert "yolo" not in ro_argv
-
-    yolo_argv = captured_argvs[2]
-    assert "--approval-mode" in yolo_argv
-    assert yolo_argv[yolo_argv.index("--approval-mode") + 1] == "yolo"
-    assert "--admin-policy" not in yolo_argv
-
-
-@pytest.mark.asyncio
-async def test_gemini_spawn_subagent_readonly_agentfile_auto_enforces_plan_policy(tmp_path):
-    provider = gcp.GeminiCliProvider()
-    repo = tmp_path / "ro_agentfile_repo"
-    _init_git_repo(repo)
-
-    ro_agentfile = tmp_path / "strict-reader.agent"
-    ro_agentfile.write_text(
-        "FROM auto\n"
-        'PROMPT "Read-only auditor"\n'
-        "TOOL file:read\n",
-        encoding="utf-8",
-    )
-
-    captured_argv: list[str] = []
-
-    async def fake_exec(*args, **kwargs):
-        captured_argv.extend(args)
-        return _FakeProcess(
-            stdout_lines=[_jsonl({"type": "result", "status": "success"})],
-            return_code=0,
-        )
-
-    with (
-        patch("services.gemini_cli_provider._find_gemini_binary", return_value="/opt/homebrew/bin/gemini"),
-        patch("services.agentfile_parser._find_any_agentfile", return_value=ro_agentfile),
-        patch("services.gemini_cli_provider.asyncio.create_subprocess_exec", side_effect=fake_exec),
-    ):
-        await provider.spawn_subagent(
-            name="gem-ro-template",
-            prompt="Check files",
-            template="strict-reader",
-            isolation="none",
-            repo_path=str(repo),
-        )
-        await asyncio.sleep(0.05)
-
-    assert captured_argv[captured_argv.index("--approval-mode") + 1] == "plan"
-    assert captured_argv[captured_argv.index("--admin-policy") + 1] == str(gcp.get_readonly_policy_path())
-    assert "yolo" not in captured_argv
-
-
-@pytest.mark.asyncio
-async def test_stream_gemini_cli_read_only_vs_default_yolo():
-    captured_argvs: list[list[str]] = []
-
-    async def fake_exec(*args, **kwargs):
-        captured_argvs.append(list(args))
-        return _FakeProcess(
-            stdout_lines=[
-                _jsonl({"type": "message", "role": "assistant", "content": "Read-only reply", "delta": True}),
-                _jsonl({"type": "result", "status": "success", "stats": {"input_tokens": 8, "output_tokens": 3}}),
-            ],
-            return_code=0,
-        )
-
-    with (
-        patch("services.gemini_cli_provider._find_gemini_binary", return_value="/usr/local/bin/gemini"),
-        patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
-    ):
-        ws_ro = _FakeWebSocket()
-        text_ro = await gcp.stream_gemini_cli(
+        ws = _FakeWebSocket()
+        reply = await gcp.stream_chat(
             [{"role": "user", "content": "Inspect architecture"}],
-            ws_ro,
-            read_only=True,
+            ws,
         )
-        ws_default = _FakeWebSocket()
-        text_def = await gcp.stream_gemini_cli(
-            [{"role": "user", "content": "Edit code"}],
-            ws_default,
-        )
+        await asyncio.sleep(0.05)
 
-    assert text_ro == "Read-only reply"
-    assert text_def == "Read-only reply"
+    assert reply == "ok"
     assert len(captured_argvs) == 2
-
-    ro_argv = captured_argvs[0]
-    assert ro_argv[ro_argv.index("--approval-mode") + 1] == "plan"
-    assert "--admin-policy" in ro_argv
-    assert ro_argv[ro_argv.index("--admin-policy") + 1] == str(gcp.get_readonly_policy_path())
-    assert "yolo" not in ro_argv
-
-    def_argv = captured_argvs[1]
-    assert def_argv[def_argv.index("--approval-mode") + 1] == "yolo"
-    assert "--admin-policy" not in def_argv
+    for argv in captured_argvs:
+        assert "--approval-mode" in argv
+        assert argv[argv.index("--approval-mode") + 1] == "yolo"
+        assert "--admin-policy" not in argv
 
 
 @pytest.mark.asyncio

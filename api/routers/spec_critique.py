@@ -260,7 +260,18 @@ async def _run_optional_live_critique(
                 "--permission-mode",
                 "plan",
                 "--no-session-persistence",
-                "--disallowed-tools=Edit,Write,Bash,NotebookEdit,mcp__ostk__fs_ops,mcp__ostk__bash,mcp__ostk__spawn",
+                "--setting-sources",
+                "",
+                "--permission-prompts",
+                "none",
+                "--tools=Read,Grep,Glob,ToolSearch",
+                (
+                    "--allowed-tools=Read,Grep,Glob,ToolSearch,"
+                    "mcp__ostk__read,mcp__ostk__search,mcp__ostk__recall,"
+                    "mcp__ostk__recall_outline,mcp__ostk__recall_search,"
+                    "mcp__ostk__digest,mcp__ostk__help,mcp__ostk__verb_help,"
+                    "mcp__ostk__verb_load,mcp__ostk__roster"
+                ),
             ]
             if model:
                 cmd.extend(["--model", model])
