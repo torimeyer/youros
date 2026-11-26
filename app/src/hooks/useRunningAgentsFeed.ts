@@ -28,6 +28,7 @@ export function useRunningAgentsFeed() {
   const setConnected = useRunningAgentsStore((s) => s.setConnected)
   const setTerminatedAgent = useRunningAgentsStore((s) => s.setTerminatedAgent)
   const [isConnected, setIsConnected] = useState(false)
+  const [pollFailed, setPollFailed] = useState(false)
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const fallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const refetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -50,8 +51,12 @@ export function useRunningAgentsFeed() {
         : data && typeof data === 'object' && Array.isArray((data as { agents?: unknown }).agents)
           ? (data as { agents: RunningAgent[] }).agents
           : null
-      if (list === null) return
+      if (list === null) {
+        setPollFailed(true)
+        return
+      }
       lastAppliedSeqRef.current = seq
+      setPollFailed(false)
       const running = list.filter((a) => ACTIVE_STATUSES.has(a.status))
       // Skip setSnapshot when the agent list is identical. list.filter()
       // always returns a new array reference, which would cause storeAgents
@@ -67,6 +72,9 @@ export function useRunningAgentsFeed() {
       // Transient network or gateway error during backend restart: preserve
       // prevAgentsRef and the store snapshot (stale-while-reconnecting) until
       // a real 200 OK snapshot arrives (→3109).
+      if (mountedRef.current && seq >= lastAppliedSeqRef.current) {
+        setPollFailed(true)
+      }
     }
   }, [setSnapshot])
 
@@ -127,12 +135,14 @@ export function useRunningAgentsFeed() {
     }
   }, [refetchSnapshot, scheduleRefetch, setTerminatedAgent])
 
-  // Mirror stream connected state; start/stop REST fallback on disconnect
+  // Mirror stream and snapshot health into the store; start/stop REST fallback
+  // whenever the stream drops or snapshot polling fails.
+  const isHealthy = isConnected && !pollFailed
   useEffect(() => {
-    setConnected(isConnected)
+    setConnected(isHealthy)
 
-    if (isConnected) {
-      // Stream reconnected: cancel pending fallback timer and stop polling
+    if (isHealthy) {
+      // Stream connected and latest snapshot succeeded: stop fallback polling
       if (fallbackTimerRef.current !== null) {
         clearTimeout(fallbackTimerRef.current)
         fallbackTimerRef.current = null
@@ -144,14 +154,16 @@ export function useRunningAgentsFeed() {
       return
     }
 
-    // Stream down: start fallback poll after FALLBACK_DELAY_MS
-    fallbackTimerRef.current = setTimeout(() => {
-      fallbackTimerRef.current = null
-      if (pollRef.current !== null) return
-      pollRef.current = setInterval(() => {
-        void refetchSnapshot()
-      }, FALLBACK_POLL_MS)
-    }, FALLBACK_DELAY_MS)
+    // Stream down or snapshot poll failed: start fallback poll after FALLBACK_DELAY_MS
+    if (pollRef.current === null && fallbackTimerRef.current === null) {
+      fallbackTimerRef.current = setTimeout(() => {
+        fallbackTimerRef.current = null
+        if (pollRef.current !== null) return
+        pollRef.current = setInterval(() => {
+          void refetchSnapshot()
+        }, FALLBACK_POLL_MS)
+      }, FALLBACK_DELAY_MS)
+    }
 
     return () => {
       if (fallbackTimerRef.current !== null) {
@@ -159,7 +171,7 @@ export function useRunningAgentsFeed() {
         fallbackTimerRef.current = null
       }
     }
-  }, [isConnected, setConnected, refetchSnapshot])
+  }, [isHealthy, setConnected, refetchSnapshot])
 
   // Cleanup on unmount
   useEffect(() => {

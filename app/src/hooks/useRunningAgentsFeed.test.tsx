@@ -1,15 +1,41 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { renderHook, act } from '@testing-library/react'
+import { render, renderHook, act, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 
-vi.mock('../lib/api', () => ({
-  api: {
-    get: vi.fn().mockResolvedValue([]),
-  },
-}))
+vi.mock('../lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/api')>()
+  return {
+    ...actual,
+    api: {
+      get: vi.fn().mockResolvedValue([]),
+      post: vi.fn().mockResolvedValue({}),
+      put: vi.fn().mockResolvedValue({}),
+      patch: vi.fn().mockResolvedValue({}),
+      delete: vi.fn().mockResolvedValue({}),
+    },
+  }
+})
 
 import { api } from '../lib/api'
 import { useRunningAgentsFeed, EVENTS_STREAM_PATH } from './useRunningAgentsFeed'
 import { useRunningAgentsStore } from '../stores/runningAgents'
+import Agents from '../pages/Agents'
+
+if (typeof window !== 'undefined' && !window.matchMedia) {
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: true,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  })
+}
 
 // →2946: the Running Agents panel subscribes to the consolidated event
 // stream at GET /api/events (SSE) instead of the old agents-only WebSocket.
@@ -338,5 +364,153 @@ describe('useRunningAgentsFeed (consolidated event stream)', () => {
     expect(useRunningAgentsStore.getState().agents).toEqual([])
 
     unmount()
+  })
+
+  it('marks connected false when snapshot polling fails even if SSE stayed open, preserves rows, and recovers (→3109)', async () => {
+    mockedGet.mockResolvedValueOnce([{ name: 'runner', status: 'running' }])
+    const { unmount } = renderHook(() => useRunningAgentsFeed())
+    const es = FakeEventSource.instances[0]
+
+    await act(async () => {
+      es.serverOpen()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(useRunningAgentsStore.getState().connected).toBe(true)
+    expect(useRunningAgentsStore.getState().agents).toEqual([{ name: 'runner', status: 'running' }])
+
+    // An event triggers a snapshot fetch that fails with a transient 502
+    mockedGet
+      .mockRejectedValueOnce(Object.assign(new Error('Bad Gateway'), { status: 502 }))
+      .mockResolvedValueOnce([{ name: 'runner', status: 'running' }])
+
+    await act(async () => {
+      es.serverEvent({ type: 'agent.delta', payload: { name: 'runner', status: 'running' } })
+      await vi.advanceTimersByTimeAsync(300)
+    })
+
+    // Store must flag connected=false while keeping the cached snapshot intact
+    expect(useRunningAgentsStore.getState().connected).toBe(false)
+    expect(useRunningAgentsStore.getState().agents).toEqual([{ name: 'runner', status: 'running' }])
+
+    // Fallback polling kicks in and restores connected=true once 200 OK returns
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000)
+    })
+    expect(useRunningAgentsStore.getState().connected).toBe(true)
+    expect(useRunningAgentsStore.getState().agents).toEqual([{ name: 'runner', status: 'running' }])
+
+    unmount()
+  })
+})
+
+describe('Agents page reconnecting indicator (→3109)', () => {
+  const MOCK_HEARTBEAT = new Date(Date.now() - 30_000).toISOString()
+
+  beforeEach(() => {
+    vi.useRealTimers()
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    mockedGet.mockReset()
+    resetStore()
+  })
+
+  it('shows Reconnecting... when feed is disconnected while cached rows are present, and hides it when reconnected', async () => {
+    mockedGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') {
+        return {
+          daemon_running: true,
+          status: 'ok',
+          active: ['cached-worker'],
+          agents: [
+            {
+              name: 'cached-worker',
+              status: 'running',
+              source: 'claude-code',
+              last_heartbeat_at: MOCK_HEARTBEAT,
+            },
+          ],
+        }
+      }
+      if (path === '/agents/templates') return { templates: [] }
+      if (path.includes('/persona-templates')) return { templates: [] }
+      if (path.includes('/user-templates')) return { templates: [] }
+      if (path.includes('/pm-templates')) return { templates: [] }
+      if (path.includes('/duration-stats')) return { median_seconds: 60, p75_seconds: 90, sample_count: 5, window_days: 7 }
+      return {}
+    })
+
+    useRunningAgentsStore.setState({
+      count: 1,
+      agents: [{ name: 'cached-worker', status: 'running' }],
+      connected: false,
+      lastUpdatedAt: new Date().toISOString(),
+      lastTerminatedAgent: null,
+    })
+
+    render(
+      <MemoryRouter>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      const indicator = screen.getByTestId('agents-reconnecting-indicator')
+      expect(indicator).toBeInTheDocument()
+      expect(indicator.textContent).toContain('Reconnecting...')
+    })
+
+    await act(async () => {
+      useRunningAgentsStore.setState({ connected: true })
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('agents-reconnecting-indicator')).not.toBeInTheDocument()
+    })
+  })
+
+  it('shows Reconnecting... when /agents polling fails while cached rows are present', async () => {
+    window.localStorage.setItem(
+      'myos.agentsCache.v1',
+      JSON.stringify([
+        {
+          name: 'stale-worker',
+          status: 'running',
+          source: 'claude-code',
+          last_heartbeat_at: MOCK_HEARTBEAT,
+        },
+      ]),
+    )
+
+    mockedGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') {
+        throw new TypeError('Failed to fetch')
+      }
+      if (path === '/agents/templates') return { templates: [] }
+      if (path.includes('/persona-templates')) return { templates: [] }
+      if (path.includes('/user-templates')) return { templates: [] }
+      if (path.includes('/pm-templates')) return { templates: [] }
+      if (path.includes('/duration-stats')) return { median_seconds: 60, p75_seconds: 90, sample_count: 5, window_days: 7 }
+      return {}
+    })
+
+    useRunningAgentsStore.setState({
+      count: 1,
+      agents: [{ name: 'stale-worker', status: 'running' }],
+      connected: true,
+      lastUpdatedAt: new Date().toISOString(),
+      lastTerminatedAgent: null,
+    })
+
+    render(
+      <MemoryRouter>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      const indicator = screen.getByTestId('agents-reconnecting-indicator')
+      expect(indicator).toBeInTheDocument()
+      expect(indicator.textContent).toContain('Reconnecting...')
+    })
   })
 })

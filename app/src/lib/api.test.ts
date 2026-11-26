@@ -54,6 +54,77 @@ describe('api client', () => {
       const callArgs = fetchMock.mock.calls[0][1]
       expect(callArgs.headers).toBeUndefined()
     })
+
+    it('forwards custom headers on GET requests', async () => {
+      const fetchMock = mockFetch({ ok: true })
+      await api.get('/tasks', { headers: { 'X-YourOS-Confirm': '1' } })
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/tasks',
+        expect.objectContaining({
+          method: 'GET',
+          headers: { 'X-YourOS-Confirm': '1' },
+        }),
+      )
+    })
+  })
+
+  describe('custom headers and ApiError headers', () => {
+    it('merges custom headers with default Content-Type when sending a JSON body', async () => {
+      const fetchMock = mockFetch({ ok: true })
+      await api.post(
+        '/secrets/trust-sign',
+        { confirm: true },
+        { headers: { 'X-YourOS-Confirm': '1' } },
+      )
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/secrets/trust-sign',
+        expect.objectContaining({
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-YourOS-Confirm': '1',
+          },
+          body: JSON.stringify({ confirm: true }),
+        }),
+      )
+    })
+
+    it('accepts a Headers instance in RequestOptions.headers', async () => {
+      const fetchMock = mockFetch({ ok: true })
+      const headers = new Headers({ 'X-Custom-Trace': 'abc123' })
+      await api.post('/tasks', { title: 'Test' }, { headers })
+
+      const callHeaders = fetchMock.mock.calls[0][1].headers as Record<string, string>
+      expect(callHeaders['Content-Type']).toBe('application/json')
+      expect(callHeaders['x-custom-trace']).toBe('abc123')
+    })
+
+    it('preserves response headers on ApiError', async () => {
+      const responseHeaders = new Headers({
+        'X-YourOS-Restarting': '1',
+        'Retry-After': '2',
+      })
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 503,
+        headers: responseHeaders,
+        text: () => Promise.resolve('Restarting'),
+      }) as unknown as typeof fetch
+
+      try {
+        await api.get('/agents', { retryOn502: 0 })
+        expect.fail('Expected ApiError to be thrown')
+      } catch (err) {
+        expect(err).toBeInstanceOf(ApiError)
+        const apiErr = err as ApiError
+        expect(apiErr.status).toBe(503)
+        expect(apiErr.headers).toBe(responseHeaders)
+        expect(apiErr.headers?.get('X-YourOS-Restarting')).toBe('1')
+        expect(apiErr.headers?.get('Retry-After')).toBe('2')
+      }
+    })
   })
 
   describe('api.post', () => {
@@ -257,9 +328,21 @@ describe('api client', () => {
       expect(calls).toBe(2)
     })
 
-    it('retries when an attempt times out and succeeds on the retry (→2777)', async () => {
-      // A hung dev-proxy socket surfaces as an abort at the request
-      // timeout. That is exactly the transient class retries exist for.
+    it('does NOT retry GET timeouts by default even when retryOn502 > 0 (→3109)', async () => {
+      let calls = 0
+      global.fetch = vi.fn().mockImplementation(() => {
+        calls++
+        return Promise.reject(new DOMException('The operation was aborted', 'AbortError'))
+      }) as unknown as typeof fetch
+
+      await expect(api.get('/status/clock', { retryOn502: 4, retryDelayMs: 0 })).rejects.toBeInstanceOf(
+        ApiTimeoutError,
+      )
+      expect(calls).toBe(1)
+    })
+
+    it('retries when an attempt times out if retryOnTimeout is true (→2777, →3109)', async () => {
+      // Callers that explicitly opt into retryOnTimeout still retry timed-out attempts.
       let calls = 0
       global.fetch = vi.fn().mockImplementation(() => {
         calls++
@@ -271,7 +354,11 @@ describe('api client', () => {
         })
       }) as unknown as typeof fetch
 
-      const result = await api.get('/status/clock', { retryOn502: 1, retryDelayMs: 0 })
+      const result = await api.get('/status/clock', {
+        retryOn502: 1,
+        retryDelayMs: 0,
+        retryOnTimeout: true,
+      })
       expect(result).toEqual({ saved: true })
       expect(calls).toBe(2)
     })
@@ -346,7 +433,7 @@ describe('api client', () => {
       const prevVitest = process.env.VITEST
       delete process.env.VITEST
       try {
-        // 1. Default GET retries transient 502/503/TypeError and recovers
+        // 1. Default GET retries unmarked 502, restarting 503, and TypeError and recovers
         let getCalls = 0
         global.fetch = vi.fn().mockImplementation(() => {
           getCalls++
@@ -361,6 +448,7 @@ describe('api client', () => {
             return Promise.resolve({
               ok: false,
               status: 503,
+              headers: new Headers({ 'X-YourOS-Restarting': '1' }),
               text: () => Promise.resolve('Service Unavailable'),
             })
           }
@@ -377,6 +465,33 @@ describe('api client', () => {
         const recovered = await api.get('/agents', { retryDelayMs: 0 })
         expect(recovered).toEqual({ agents: ['alive'] })
         expect(getCalls).toBe(4)
+
+        // 1b. Default GET does NOT retry timeouts in browser mode
+        let timeoutCalls = 0
+        global.fetch = vi.fn().mockImplementation(() => {
+          timeoutCalls++
+          return Promise.reject(new DOMException('The operation was aborted', 'AbortError'))
+        }) as unknown as typeof fetch
+
+        await expect(api.get('/slow', { retryDelayMs: 0 })).rejects.toBeInstanceOf(ApiTimeoutError)
+        expect(timeoutCalls).toBe(1)
+
+        // 1c. Default GET does NOT retry permanent 503 without X-YourOS-Restarting: 1
+        let permanent503Calls = 0
+        global.fetch = vi.fn().mockImplementation(() => {
+          permanent503Calls++
+          return Promise.resolve({
+            ok: false,
+            status: 503,
+            headers: new Headers(),
+            text: () => Promise.resolve('Contacts are only available on macOS'),
+          })
+        }) as unknown as typeof fetch
+
+        await expect(api.get('/contacts', { retryDelayMs: 0 })).rejects.toThrow(
+          'Contacts are only available on macOS',
+        )
+        expect(permanent503Calls).toBe(1)
 
         // 2. Explicit { retryOn502: 0 } opts out of default retries even in browser mode
         let optOutCalls = 0
@@ -414,7 +529,41 @@ describe('api client', () => {
       }
     })
 
-    it('retries transient 503 and 504 responses and recovers just like 502 (→3109)', async () => {
+    it('does NOT retry 503 without X-YourOS-Restarting: 1 header (→3109)', async () => {
+      let unmarkedCalls = 0
+      global.fetch = vi.fn().mockImplementation(() => {
+        unmarkedCalls++
+        return Promise.resolve({
+          ok: false,
+          status: 503,
+          headers: new Headers(),
+          text: () => Promise.resolve('Contacts are only available on macOS'),
+        })
+      }) as unknown as typeof fetch
+
+      await expect(api.get('/contacts', { retryOn502: 4, retryDelayMs: 0 })).rejects.toThrow(
+        'Contacts are only available on macOS',
+      )
+      expect(unmarkedCalls).toBe(1)
+
+      let wrongHeaderCalls = 0
+      global.fetch = vi.fn().mockImplementation(() => {
+        wrongHeaderCalls++
+        return Promise.resolve({
+          ok: false,
+          status: 503,
+          headers: new Headers({ 'X-YourOS-Restarting': '0' }),
+          text: () => Promise.resolve('Service Unavailable'),
+        })
+      }) as unknown as typeof fetch
+
+      await expect(api.get('/contacts', { retryOn502: 4, retryDelayMs: 0 })).rejects.toThrow(
+        'Service Unavailable',
+      )
+      expect(wrongHeaderCalls).toBe(1)
+    })
+
+    it('retries 503 with X-YourOS-Restarting: 1 and 504 responses and recovers just like 502 (→3109)', async () => {
       let calls503 = 0
       global.fetch = vi.fn().mockImplementation(() => {
         calls503++
@@ -422,6 +571,7 @@ describe('api client', () => {
           return Promise.resolve({
             ok: false,
             status: 503,
+            headers: new Headers({ 'X-YourOS-Restarting': '1' }),
             text: () => Promise.resolve('Service Unavailable'),
           })
         }
@@ -485,6 +635,7 @@ describe('api client', () => {
             return Promise.resolve({
               ok: false,
               status: 503,
+              headers: new Headers({ 'X-YourOS-Restarting': '1' }),
               text: () => Promise.resolve('Restarting'),
             })
           }

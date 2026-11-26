@@ -2350,6 +2350,7 @@ export default function Agents() {
   // (model, budget, cost, transcript bytes) and for the Recent tab,
   // which needs terminal-status rows.
   const _storeAgents = useRunningAgentsStore((s) => s.agents)
+  const feedConnected = useRunningAgentsStore((s) => s.connected)
   const runningAgentNames = useMemo(() => new Set(_storeAgents.map((a) => a.name)), [_storeAgents])
 
   // Real-time fast path: merge WS store updates into allAgents so the
@@ -2383,7 +2384,10 @@ export default function Agents() {
     });
   }, [_storeAgents]);
 
-  const [, setConnectionStatus] = useState("Connecting...");
+  const [connectionStatus, setConnectionStatus] = useState("Connecting...");
+  const hasCachedRows = allAgents.length > 0 || _storeAgents.length > 0;
+  const isReconnecting =
+    connectionStatus === "Disconnected" || (hasCachedRows && !feedConnected);
   const [, setDaemonRunning] = useState(false);
   // Rolling median of recent agent durations, used by AgentStatusBar
   // to compute "~Nm left". Fetched from /api/agents/duration-stats on
@@ -3560,6 +3564,17 @@ export default function Agents() {
     return () => clearInterval(interval);
   }, []);
 
+  // When the live event feed transitions from disconnected to connected after
+  // a failed /agents poll, refresh immediately so Reconnecting... clears right away.
+  const prevFeedConnectedRef = useRef(feedConnected);
+  useEffect(() => {
+    const wasConnected = prevFeedConnectedRef.current;
+    prevFeedConnectedRef.current = feedConnected;
+    if (!wasConnected && feedConnected && connectionStatus === "Disconnected") {
+      void fetchAgents();
+    }
+  }, [feedConnected, connectionStatus]);
+
 
   // Clean up stale customAgentTemplates entries. Older onboarding builds
   // stuffed persona marketplace templates into this list, which made the
@@ -4055,7 +4070,19 @@ export default function Agents() {
         {/* Header */}
         <div className="mb-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-xl sm:text-2xl font-bold text-white">Agents</h1>
+            <div className="flex items-center gap-3">
+              <h1 className="text-xl sm:text-2xl font-bold text-white">Agents</h1>
+              {isReconnecting && (
+                <span
+                  data-testid="agents-reconnecting-indicator"
+                  role="status"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-600 dark:text-amber-300"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" aria-hidden="true" />
+                  Reconnecting...
+                </span>
+              )}
+            </div>
             <Button
               variant="primary"
               size="md"

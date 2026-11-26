@@ -11,12 +11,13 @@ const BASE = '/api'
 export const REQUEST_TIMEOUT_MS = 30000
 
 // Default transient retry policy for idempotent GET requests in the browser
-// so brief backend restarts (502/503/504/connection reset) self-heal without
-// flashing empty states (→3109).
+// so brief backend restarts (unmarked proxy 502/504, restarting 503, or
+// connection resets) self-heal without flashing empty states (→3109).
 export const DEFAULT_GET_RETRIES = 4
 export const DEFAULT_GET_RETRY_DELAY_MS = 350
+export const RESTARTING_HEADER = 'X-YourOS-Restarting'
 
-const TRANSIENT_HTTP_STATUSES = new Set([502, 503, 504])
+const GATEWAY_RETRY_STATUSES = new Set([502, 504])
 
 function isRunningUnderVitest(): boolean {
   const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
@@ -36,23 +37,30 @@ export function resolveDefaultRetries(
 }
 
 // Options for api.get (and other verbs). Pass retryOn502 > 0 to silently
-// retry on 502 responses and network errors (e.g. during backend warmup).
+// retry on 502/504, restarting 503, and network errors (e.g. during backend warmup).
 // retryDelayMs controls the wait between attempts.
-// timeoutMs overrides the global REQUEST_TIMEOUT_MS for a single call —
+// timeoutMs overrides the global REQUEST_TIMEOUT_MS for a single call:
 // useful for hydration paths where a fast fallback is preferable to a
 // 30-second hang.
+// retryOnTimeout opts into retrying ApiTimeoutError (off by default so a
+// hung backend does not block a GET across multiple 30-second timeouts).
+// headers adds custom request headers merged with the default Content-Type.
 export interface RequestOptions {
   retryOn502?: number
   retryDelayMs?: number
   timeoutMs?: number
+  retryOnTimeout?: boolean
+  headers?: HeadersInit
 }
 
-// Custom error that preserves the parsed JSON detail from FastAPI responses
-// so UI code can check things like err.response.data.detail.api_not_enabled.
+// Custom error that preserves the parsed JSON detail and response headers
+// from FastAPI responses so callers and retry logic can inspect things like
+// err.response.data.detail.api_not_enabled or X-YourOS-Restarting.
 export class ApiError extends Error {
   status: number
+  readonly headers?: Headers
   response: { status: number; data: { detail?: unknown } }
-  constructor(status: number, text: string) {
+  constructor(status: number, text: string, headers?: Headers) {
     let parsed: { detail?: unknown } = { detail: text }
     try {
       parsed = JSON.parse(text)
@@ -68,6 +76,7 @@ export class ApiError extends Error {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.headers = headers
     this.response = { status, data: parsed }
   }
 }
@@ -131,21 +140,73 @@ function normalizePath(path: string): string {
   return path
 }
 
-async function requestOnce<T>(method: string, path: string, body?: unknown, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
+function buildRequestHeaders(
+  body: unknown,
+  customHeaders?: HeadersInit,
+): Record<string, string> | undefined {
+  if (!body && !customHeaders) return undefined
+  const merged: Record<string, string> = {}
+  let hasContentType = false
+  if (customHeaders) {
+    if (customHeaders instanceof Headers) {
+      customHeaders.forEach((value, key) => {
+        merged[key] = value
+        if (key.toLowerCase() === 'content-type') hasContentType = true
+      })
+    } else if (Array.isArray(customHeaders)) {
+      for (const [key, value] of customHeaders) {
+        merged[key] = value
+        if (key.toLowerCase() === 'content-type') hasContentType = true
+      }
+    } else {
+      for (const [key, value] of Object.entries(customHeaders)) {
+        merged[key] = value
+        if (key.toLowerCase() === 'content-type') hasContentType = true
+      }
+    }
+  }
+  if (body && !hasContentType) {
+    merged['Content-Type'] = 'application/json'
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined
+}
+
+function isRestarting503(err: ApiError): boolean {
+  if (err.status !== 503) return false
+  if (!err.headers || typeof err.headers.get !== 'function') return false
+  return err.headers.get(RESTARTING_HEADER)?.trim() === '1'
+}
+
+function isRetryableError(err: unknown, retryOnTimeout: boolean): boolean {
+  if (err instanceof ApiError) {
+    return GATEWAY_RETRY_STATUSES.has(err.status) || isRestarting503(err)
+  }
+  if (err instanceof TypeError) return true
+  if (err instanceof ApiTimeoutError) return retryOnTimeout
+  return false
+}
+
+async function requestOnce<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  customHeaders?: HeadersInit,
+): Promise<T> {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
   const normalizedPath = normalizePath(path)
   try {
     const res = await fetch(`${BASE}${normalizedPath}`, {
       method,
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      headers: buildRequestHeaders(body, customHeaders),
       body: body ? JSON.stringify(body) : undefined,
       signal: controller.signal,
       credentials: 'include',
     })
     if (!res.ok) {
       const text = await res.text()
-      throw new ApiError(res.status, text)
+      throw new ApiError(res.status, text, res.headers)
     }
     if (res.status === 204) {
       notifySidebarOnWrite(method, normalizedPath)
@@ -173,6 +234,7 @@ async function request<T>(method: string, path: string, body?: unknown, options:
   const baseDelay =
     options.retryDelayMs !== undefined ? options.retryDelayMs : DEFAULT_GET_RETRY_DELAY_MS
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS
+  const retryOnTimeout = Boolean(options.retryOnTimeout)
   let lastErr: unknown
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (attempt > 0 && options.retryDelayMs !== 0) {
@@ -180,18 +242,14 @@ async function request<T>(method: string, path: string, body?: unknown, options:
       await new Promise<void>((r) => setTimeout(r, delay))
     }
     try {
-      return await requestOnce<T>(method, path, body, timeoutMs)
+      return await requestOnce<T>(method, path, body, timeoutMs, options.headers)
     } catch (err) {
       lastErr = err
-      // Only retry transient failures: gateway/restart 502/503/504, raw
-      // network errors, and timeouts. A hung dev-proxy socket surfaces as a
-      // timeout and a fresh attempt gets a live connection (→2777, →3109).
-      // Intentional HTTP errors (4xx, 500) throw immediately on attempt 1.
-      const isRetryable =
-        (err instanceof ApiError && TRANSIENT_HTTP_STATUSES.has(err.status)) ||
-        err instanceof TypeError ||
-        err instanceof ApiTimeoutError
-      if (!isRetryable || attempt >= maxRetries) throw err
+      // Only retry transient failures: unmarked proxy 502/504, 503 with
+      // X-YourOS-Restarting: 1, raw network errors, and opt-in timeouts.
+      // Intentional HTTP errors (4xx, 500, permanent 503) and default GET
+      // timeouts throw immediately on attempt 1 (→2777, →3109).
+      if (!isRetryableError(err, retryOnTimeout) || attempt >= maxRetries) throw err
     }
   }
   throw lastErr
@@ -204,16 +262,22 @@ export const SETTINGS_SAVE_TIMEOUT_MS = 5000
 // a settings fetch that raced the save cannot overwrite the newer local
 // value. Recording lives here, at the single chokepoint every caller
 // (store setters, Settings handlers, wizard) already goes through.
-function patchWithSettingsBarrier<T>(path: string, body: unknown): Promise<T> {
+function patchWithSettingsBarrier<T>(path: string, body: unknown, options?: RequestOptions): Promise<T> {
   if (path !== '/settings' || !body || typeof body !== 'object') {
-    return request<T>('PATCH', path, body)
+    return request<T>('PATCH', path, body, options)
   }
   const keys = Object.keys(body as Record<string, unknown>)
   recordSettingsWriteStart(keys)
   // Short per-attempt timeout: a hung save gives up after 5s and retries
   // on a fresh connection instead of eating the full default timeout
   // before anyone notices (→2777).
-  const req = request<T>('PATCH', path, body, { retryOn502: 2, retryDelayMs: 300, timeoutMs: SETTINGS_SAVE_TIMEOUT_MS })
+  const req = request<T>('PATCH', path, body, {
+    retryOn502: 2,
+    retryDelayMs: 300,
+    timeoutMs: SETTINGS_SAVE_TIMEOUT_MS,
+    retryOnTimeout: true,
+    ...options,
+  })
   const settle = () => recordSettingsWriteSettled(keys)
   req.then(settle, settle)
   return req
@@ -222,7 +286,7 @@ function patchWithSettingsBarrier<T>(path: string, body: unknown): Promise<T> {
 export const api = {
   get: <T>(path: string, options?: RequestOptions) => request<T>('GET', path, undefined, options),
   post: <T>(path: string, body?: unknown, options?: RequestOptions) => request<T>('POST', path, body, options),
-  put: <T>(path: string, body: unknown) => request<T>('PUT', path, body),
-  patch: <T>(path: string, body: unknown) => patchWithSettingsBarrier<T>(path, body),
-  delete: <T>(path: string) => request<T>('DELETE', path),
+  put: <T>(path: string, body: unknown, options?: RequestOptions) => request<T>('PUT', path, body, options),
+  patch: <T>(path: string, body: unknown, options?: RequestOptions) => patchWithSettingsBarrier<T>(path, body, options),
+  delete: <T>(path: string, options?: RequestOptions) => request<T>('DELETE', path, undefined, options),
 }
