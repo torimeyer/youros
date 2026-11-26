@@ -1,4 +1,6 @@
-from fastapi import APIRouter, HTTPException
+import json
+
+from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel
 
 from services.ostk import ostk, OstkError
@@ -107,9 +109,44 @@ async def key_status():
     }
 
 
+@router.get("/secrets/trust-preview")
+async def get_trust_humanfile_preview():
+    """Return current HUMANFILE contents, git diff, and trust status without modifying anything."""
+    from services import provider_detection as _pd
+
+    return await _pd.get_ostk_humanfile_preview()
+
+
 @router.post("/secrets/trust-sign")
-async def sign_trust_humanfile():
-    """Attempt non-interactive HUMANFILE signing via ostk and return updated trust state."""
+async def sign_trust_humanfile(
+    request: Request,
+    x_youros_confirm: str | None = Header(default=None, alias="X-YourOS-Confirm"),
+):
+    """Attempt non-interactive HUMANFILE signing via ostk and return updated trust state.
+
+    Requires custom header X-YourOS-Confirm: 1 and JSON body {"confirm": true}
+    so cross-site requests cannot silently sign HUMANFILE.
+    """
+    if (x_youros_confirm or "").strip() != "1":
+        raise HTTPException(
+            status_code=403,
+            detail="Missing or invalid confirmation header. Review HUMANFILE changes and confirm from the app.",
+        )
+
+    raw_body = await request.body()
+    payload = None
+    if raw_body:
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            payload = None
+
+    if not isinstance(payload, dict) or payload.get("confirm") is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit confirmation is required before signing HUMANFILE.",
+        )
+
     from services import provider_detection as _pd
 
     return await _pd.sign_ostk_humanfile()

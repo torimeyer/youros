@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import Icon from './Icon'
 import { api } from '../lib/api'
 import { TodayDigestPanel, type DigestData } from '../pages/TodayDigestPanel'
+import TrustSignModal, { type TrustSignResult } from './TrustSignModal'
 
 interface RawSeat {
   id?: string
@@ -70,19 +71,6 @@ interface TrustStatusResponse {
   }
 }
 
-interface TrustSignResponse {
-  signed?: boolean
-  humanfile_valid?: boolean
-  trust?: {
-    ostk_available?: boolean
-    humanfile_valid?: boolean
-    humanfile_warning?: string | null
-  }
-  message?: string
-  manual_command?: string
-  requires_tty?: boolean
-}
-
 interface OstkRosterSeat {
   seat: string
   pid: number | null
@@ -95,8 +83,9 @@ interface OstkRosterSeat {
   wake: string
   ctx_pct: string
   attested: string
+  is_attested?: boolean
   verdict: string
-  verdict_category: 'valid' | 'impostor' | 'unverifiable'
+  verdict_category: 'attested' | 'valid' | 'impostor' | 'unverifiable'
 }
 
 interface OstkRosterResponse {
@@ -104,6 +93,7 @@ interface OstkRosterResponse {
   seats: OstkRosterSeat[]
   counts: {
     total: number
+    attested?: number
     valid: number
     impostor: number
     unverifiable: number
@@ -390,7 +380,7 @@ export default function MissionControlFleetStrip() {
   const [sessionsPayload, setSessionsPayload] = useState<SessionsResponse | RawSeat[] | null>(null)
   const [trustStatus, setTrustStatus] = useState<TrustStatusResponse | null>(null)
   const [rosterData, setRosterData] = useState<OstkRosterResponse | null>(null)
-  const [signingTrust, setSigningTrust] = useState(false)
+  const [trustModalOpen, setTrustModalOpen] = useState(false)
   const [trustSignFeedback, setTrustSignFeedback] = useState<{
     message: string
     manualCommand: string
@@ -433,6 +423,8 @@ export default function MissionControlFleetStrip() {
     }
     if (isValidOstkRoster(roster)) {
       setRosterData(roster)
+    } else {
+      setRosterData(null)
     }
   }, [])
 
@@ -464,43 +456,44 @@ export default function MissionControlFleetStrip() {
     return false
   }, [trustStatus])
 
-  const handleResignTrust = async () => {
-    setSigningTrust(true)
+  const handleTrustSigned = async (resp: TrustSignResult) => {
     setTrustSignFeedback(null)
-    try {
-      const resp = await Promise.resolve(api.post<TrustSignResponse>('/secrets/trust-sign')).catch(
-        () => null,
-      )
-      const refreshed = await Promise.resolve(
-        api.get<TrustStatusResponse>('/secrets/key-status'),
-      ).catch(() => null)
-      if (refreshed !== null) {
-        setTrustStatus(refreshed)
-      } else if (resp?.trust) {
-        setTrustStatus((prev) => ({ ...(prev ?? {}), ...resp.trust }))
-      }
-      if (resp && !resp.signed) {
-        setTrustSignFeedback({
-          message:
-            resp.message ||
-            'Could not sign HUMANFILE automatically. Enter your passphrase in a terminal.',
-          manualCommand: resp.manual_command || 'ostk trust sign --humanfile',
-        })
-      }
-    } finally {
-      setSigningTrust(false)
+    const refreshed = await Promise.resolve(
+      api.get<TrustStatusResponse>('/secrets/key-status'),
+    ).catch(() => null)
+    if (refreshed !== null) {
+      setTrustStatus(refreshed)
+    } else if (resp?.trust) {
+      setTrustStatus((prev) => ({ ...(prev ?? {}), ...resp.trust }))
     }
   }
 
   const rosterSummary = useMemo(() => {
     if (!rosterData || !rosterData.available || rosterData.seats.length === 0) return null
-    const attested = typeof rosterData.counts?.valid === 'number' ? rosterData.counts.valid : 0
+    const hasExplicitAttestedCount = typeof rosterData.counts?.attested === 'number'
+    const attested = hasExplicitAttestedCount
+      ? (rosterData.counts.attested as number)
+      : rosterData.seats.filter(
+          (r) =>
+            r.is_attested === true ||
+            r.verdict_category === 'attested' ||
+            (r.verdict || '').toUpperCase().includes('VALID[ATTESTED]'),
+        ).length
+    const consistencyValid = hasExplicitAttestedCount
+      ? (typeof rosterData.counts?.valid === 'number' ? rosterData.counts.valid : 0)
+      : rosterData.seats.filter(
+          (r) =>
+            r.verdict_category === 'valid' &&
+            r.is_attested !== true &&
+            !(r.verdict || '').toUpperCase().includes('VALID[ATTESTED]'),
+        ).length
     const impostor = typeof rosterData.counts?.impostor === 'number' ? rosterData.counts.impostor : 0
     const activeCount = rosterData.seats.filter(
       (r) => (r.health || '').toLowerCase() === 'active',
     ).length
     return {
       attested,
+      consistencyValid,
       activeCount,
       impostor,
       total: rosterData.counts?.total ?? rosterData.seats.length,
@@ -614,14 +607,13 @@ export default function MissionControlFleetStrip() {
           {humanfileInvalid && (
             <button
               type="button"
-              disabled={signingTrust}
-              onClick={handleResignTrust}
+              onClick={() => setTrustModalOpen(true)}
               data-testid="mission-control-resign-btn"
               style={{ backgroundColor: 'var(--color-accent)' }}
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-60 transition-opacity"
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium text-white hover:opacity-90 transition-opacity"
             >
               <Icon name="key" size={12} />
-              {signingTrust ? 'Signing...' : 'Re-sign HUMANFILE'}
+              Re-sign HUMANFILE
             </button>
           )}
           {rosterSummary && (
@@ -631,11 +623,31 @@ export default function MissionControlFleetStrip() {
                 backgroundColor: 'var(--color-surface, var(--theme-surface))',
                 borderColor: 'var(--color-border, var(--theme-border))',
               }}
-              title={`ostk roster: ${rosterSummary.total} total, ${rosterSummary.attested} attested, ${rosterSummary.impostor} impostor`}
+              title={`ostk roster: ${rosterSummary.total} total, ${rosterSummary.attested} attested, ${rosterSummary.consistencyValid} consistency-checked, ${rosterSummary.impostor} impostor`}
               className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium text-slate-700 dark:text-slate-200"
             >
-              <Icon name="verified" size={13} className="text-emerald-500" />
-              <span>Seats: {rosterSummary.attested} attested</span>
+              <Icon
+                name={rosterSummary.attested > 0 ? 'verified' : 'shield'}
+                size={13}
+                className={rosterSummary.attested > 0 ? 'text-emerald-500' : 'text-sky-500'}
+              />
+              {rosterSummary.attested > 0 ? (
+                <>
+                  <span>Seats: {rosterSummary.attested} attested</span>
+                  {rosterSummary.consistencyValid > 0 && (
+                    <>
+                      <span aria-hidden="true" className="opacity-50">
+                        ·
+                      </span>
+                      <span>{rosterSummary.consistencyValid} consistency-checked</span>
+                    </>
+                  )}
+                </>
+              ) : rosterSummary.consistencyValid > 0 ? (
+                <span>Seats: {rosterSummary.consistencyValid} consistency-checked (unattested)</span>
+              ) : (
+                <span>Seats: 0 attested</span>
+              )}
               <span aria-hidden="true" className="opacity-50">
                 ·
               </span>
@@ -809,9 +821,11 @@ export default function MissionControlFleetStrip() {
             const verdictBadgeCls =
               matchedRoster?.verdict_category === 'impostor'
                 ? 'border border-rose-500/40 bg-rose-500/20 text-rose-600 dark:text-rose-300 font-semibold'
-                : matchedRoster?.verdict_category === 'valid'
+                : matchedRoster?.verdict_category === 'attested'
                   ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold'
-                  : 'border border-amber-500/30 bg-amber-500/15 text-amber-600 dark:text-amber-400 font-medium'
+                  : matchedRoster?.verdict_category === 'valid'
+                    ? 'border border-sky-500/30 bg-sky-500/15 text-sky-600 dark:text-sky-400 font-medium'
+                    : 'border border-amber-500/30 bg-amber-500/15 text-amber-600 dark:text-amber-400 font-medium'
             return (
             <div
               key={seat.key}
@@ -935,6 +949,13 @@ export default function MissionControlFleetStrip() {
           )}
         </div>
       )}
+      <TrustSignModal
+        open={trustModalOpen}
+        onClose={() => setTrustModalOpen(false)}
+        warning={trustStatus?.humanfile_warning || trustStatus?.ostk_trust?.humanfile_warning || null}
+        onSigned={handleTrustSigned}
+        onFailed={(failure) => setTrustSignFeedback(failure)}
+      />
     </section>
   )
 }

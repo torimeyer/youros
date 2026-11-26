@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import OnboardingWizard, { AtlassianSetupCard } from './OnboardingWizard'
 import { OrgNameStep, AdminEmailStep } from './TeamOnboardingSteps'
@@ -1216,7 +1216,11 @@ describe('OnboardingWizard - one-click HUMANFILE trust signing (->3115)', () => 
     useAppStore.setState({ onboarded: false, osName: '', darkMode: false })
   })
 
-  it('renders Re-sign HUMANFILE button when humanfile_valid is false, posts to /secrets/trust-sign, refreshes status, and shows verified state', async () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('opens shared TrustSignModal when clicking Re-sign HUMANFILE, sends confirmation header + body on confirm, refreshes status, and shows verified state', async () => {
     let signed = false
     vi.mocked(api.get).mockImplementation((urlPath: string) => {
       if (urlPath === '/providers/detect') {
@@ -1236,19 +1240,46 @@ describe('OnboardingWizard - one-click HUMANFILE trust signing (->3115)', () => 
       }
       return Promise.resolve({})
     })
-    vi.mocked(api.post).mockImplementation((urlPath: string) => {
-      if (urlPath === '/secrets/trust-sign') {
-        signed = true
-        return Promise.resolve({
-          signed: true,
-          humanfile_valid: true,
-          trust: { ostk_available: true, humanfile_valid: true, humanfile_warning: null },
-          message: 'HUMANFILE signed and verified.',
-          manual_command: 'ostk trust sign --humanfile',
-          requires_tty: false,
-        })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url === '/api/secrets/trust-preview') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              exists: true,
+              path: '/repo/HUMANFILE',
+              content: 'ALLOW read\nDENY write\n',
+              diff: '@@ -1 +1,2 @@\n ALLOW read\n+DENY write\n',
+              has_diff: true,
+              diff_source: 'git_working_tree',
+              trust: {
+                ostk_available: true,
+                humanfile_valid: false,
+                humanfile_warning: 'HUMANFILE was modified since it was signed.',
+              },
+              manual_command: 'ostk trust sign --humanfile',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
       }
-      return Promise.resolve({})
+      if (url === '/api/secrets/trust-sign' && init?.method === 'POST') {
+        signed = true
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              signed: true,
+              humanfile_valid: true,
+              trust: { ostk_available: true, humanfile_valid: true, humanfile_warning: null },
+              message: 'HUMANFILE signed and verified.',
+              manual_command: 'ostk trust sign --humanfile',
+              requires_tty: false,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }))
     })
 
     render(<OnboardingWizard />)
@@ -1260,8 +1291,22 @@ describe('OnboardingWizard - one-click HUMANFILE trust signing (->3115)', () => 
 
     fireEvent.click(resignBtn)
 
+    const modal = await screen.findByTestId('trust-sign-modal')
+    expect(await within(modal).findByTestId('trust-sign-diff')).toHaveTextContent('+DENY write')
+    expect(fetchSpy.mock.calls.some(([u]) => u === '/api/secrets/trust-sign')).toBe(false)
+
+    fireEvent.click(within(modal).getByTestId('trust-sign-confirm'))
+
     await waitFor(() => {
-      expect(vi.mocked(api.post)).toHaveBeenCalledWith('/secrets/trust-sign')
+      const signCall = fetchSpy.mock.calls.find(([u]) => u === '/api/secrets/trust-sign')
+      expect(signCall).toBeDefined()
+      const init = signCall?.[1] as RequestInit
+      expect(init.method).toBe('POST')
+      expect(init.headers).toEqual({
+        'Content-Type': 'application/json',
+        'X-YourOS-Confirm': '1',
+      })
+      expect(init.body).toBe(JSON.stringify({ confirm: true }))
     })
     await waitFor(() => {
       expect(screen.queryByTestId('humanfile-trust-warning')).not.toBeInTheDocument()
@@ -1271,7 +1316,7 @@ describe('OnboardingWizard - one-click HUMANFILE trust signing (->3115)', () => 
     )
   })
 
-  it('displays passphrase fallback message and ostk trust sign --humanfile command when /secrets/trust-sign returns signed: false', async () => {
+  it('displays passphrase fallback message and ostk trust sign --humanfile command when TrustSignModal confirm returns signed: false', async () => {
     vi.mocked(api.get).mockImplementation((urlPath: string) => {
       if (urlPath === '/providers/detect') {
         return Promise.resolve({
@@ -1283,28 +1328,54 @@ describe('OnboardingWizard - one-click HUMANFILE trust signing (->3115)', () => 
       }
       return Promise.resolve({})
     })
-    vi.mocked(api.post).mockImplementation((urlPath: string) => {
-      if (urlPath === '/secrets/trust-sign') {
-        return Promise.resolve({
-          signed: false,
-          humanfile_valid: false,
-          trust: {
-            ostk_available: true,
-            humanfile_valid: false,
-            humanfile_warning: 'HUMANFILE was modified since it was signed.',
-          },
-          message: 'Your signing key requires an interactive passphrase or unlocked SSH/GPG agent.',
-          manual_command: 'ostk trust sign --humanfile',
-          requires_tty: true,
-        })
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url === '/api/secrets/trust-preview') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              exists: true,
+              path: '/repo/HUMANFILE',
+              content: 'ALLOW read\n',
+              diff: '',
+              has_diff: false,
+              diff_source: 'none',
+              trust: { ostk_available: true, humanfile_valid: false },
+              manual_command: 'ostk trust sign --humanfile',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
       }
-      return Promise.resolve({})
+      if (url === '/api/secrets/trust-sign' && init?.method === 'POST') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              signed: false,
+              humanfile_valid: false,
+              trust: {
+                ostk_available: true,
+                humanfile_valid: false,
+                humanfile_warning: 'HUMANFILE was modified since it was signed.',
+              },
+              message: 'Your signing key requires an interactive passphrase or unlocked SSH/GPG agent.',
+              manual_command: 'ostk trust sign --humanfile',
+              requires_tty: true,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }))
     })
 
     render(<OnboardingWizard />)
 
     const resignBtn = await screen.findByTestId('resign-humanfile-trust')
     fireEvent.click(resignBtn)
+
+    const modal = await screen.findByTestId('trust-sign-modal')
+    fireEvent.click(within(modal).getByTestId('trust-sign-confirm'))
 
     const fallback = await screen.findByTestId('humanfile-sign-fallback')
     expect(fallback).toHaveTextContent(/interactive passphrase/i)

@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import MissionControlFleetStrip from './MissionControlFleetStrip'
 import { api } from '../lib/api'
@@ -26,6 +26,11 @@ describe('MissionControlFleetStrip (→3094)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockedApiPost.mockResolvedValue({ ok: true })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
   })
 
   it('renders active Claude and Gemini seats with runtime badges, repo basenames, touched files, and quiet stall indicator', async () => {
@@ -328,7 +333,7 @@ describe('MissionControlFleetStrip (→3094)', () => {
     expect(screen.queryByTestId('mission-control-dogfood-pill')).toBeNull()
   })
 
-  it('renders inline Re-sign HUMANFILE button when humanfile_valid is false and refreshes key-status on success (->3115)', async () => {
+  it('opens TrustSignModal with HUMANFILE diff preview, requires confirm, sends X-YourOS-Confirm header + confirm body, and refreshes key-status on success (->3115)', async () => {
     let signed = false
     mockedApiGet.mockImplementation((urlPath: string) => {
       if (urlPath === '/sessions') {
@@ -343,19 +348,47 @@ describe('MissionControlFleetStrip (→3094)', () => {
       }
       return Promise.resolve(null)
     })
-    mockedApiPost.mockImplementation((urlPath: string) => {
-      if (urlPath === '/secrets/trust-sign') {
-        signed = true
-        return Promise.resolve({
-          signed: true,
-          humanfile_valid: true,
-          trust: { ostk_available: true, humanfile_valid: true, humanfile_warning: null },
-          message: 'HUMANFILE signed and verified.',
-          manual_command: 'ostk trust sign --humanfile',
-          requires_tty: false,
-        })
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url === '/api/secrets/trust-preview') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              exists: true,
+              path: '/repo/HUMANFILE',
+              content: 'ALLOW read\nDENY delete\n',
+              diff: '@@ -1 +1,2 @@\n ALLOW read\n+DENY delete\n',
+              has_diff: true,
+              diff_source: 'git_working_tree',
+              trust: {
+                ostk_available: true,
+                humanfile_valid: false,
+                humanfile_warning: 'HUMANFILE was modified since it was signed.',
+              },
+              manual_command: 'ostk trust sign --humanfile',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
       }
-      return Promise.resolve({ ok: true })
+      if (url === '/api/secrets/trust-sign' && init?.method === 'POST') {
+        signed = true
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              signed: true,
+              humanfile_valid: true,
+              trust: { ostk_available: true, humanfile_valid: true, humanfile_warning: null },
+              message: 'HUMANFILE signed and verified.',
+              manual_command: 'ostk trust sign --humanfile',
+              requires_tty: false,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }))
     })
 
     renderStrip()
@@ -365,16 +398,36 @@ describe('MissionControlFleetStrip (→3094)', () => {
 
     fireEvent.click(resignBtn)
 
+    const modal = await screen.findByTestId('trust-sign-modal')
+    expect(modal).toBeInTheDocument()
+    expect(await within(modal).findByTestId('trust-sign-diff')).toHaveTextContent('+DENY delete')
+
+    // Must not POST trust-sign before human confirms inside modal.
+    expect(
+      fetchSpy.mock.calls.some(([u]) => u === '/api/secrets/trust-sign'),
+    ).toBe(false)
+
+    fireEvent.click(within(modal).getByTestId('trust-sign-confirm'))
+
     await waitFor(() => {
-      expect(mockedApiPost).toHaveBeenCalledWith('/secrets/trust-sign')
+      const signCall = fetchSpy.mock.calls.find(([u]) => u === '/api/secrets/trust-sign')
+      expect(signCall).toBeDefined()
+      const init = signCall?.[1] as RequestInit
+      expect(init.method).toBe('POST')
+      expect(init.headers).toEqual({
+        'Content-Type': 'application/json',
+        'X-YourOS-Confirm': '1',
+      })
+      expect(init.body).toBe(JSON.stringify({ confirm: true }))
     })
     await waitFor(() => {
       expect(screen.getByTestId('mission-control-trust-pill')).toHaveTextContent('ostk verified')
     })
+    expect(screen.queryByTestId('trust-sign-modal')).toBeNull()
     expect(screen.queryByTestId('mission-control-resign-btn')).toBeNull()
   })
 
-  it('surfaces passphrase fallback message when inline Re-sign HUMANFILE returns signed: false (->3115)', async () => {
+  it('surfaces passphrase fallback message when TrustSignModal confirm returns signed: false (->3115)', async () => {
     mockedApiGet.mockImplementation((urlPath: string) => {
       if (urlPath === '/sessions') {
         return Promise.resolve({ sessions: [] })
@@ -388,18 +441,42 @@ describe('MissionControlFleetStrip (→3094)', () => {
       }
       return Promise.resolve(null)
     })
-    mockedApiPost.mockImplementation((urlPath: string) => {
-      if (urlPath === '/secrets/trust-sign') {
-        return Promise.resolve({
-          signed: false,
-          humanfile_valid: false,
-          trust: { ostk_available: true, humanfile_valid: false },
-          message: 'Signing key requires an interactive passphrase.',
-          manual_command: 'ostk trust sign --humanfile',
-          requires_tty: true,
-        })
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url === '/api/secrets/trust-preview') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              exists: true,
+              path: '/repo/HUMANFILE',
+              content: 'ALLOW read\n',
+              diff: '',
+              has_diff: false,
+              diff_source: 'none',
+              trust: { ostk_available: true, humanfile_valid: false },
+              manual_command: 'ostk trust sign --humanfile',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
       }
-      return Promise.resolve({ ok: true })
+      if (url === '/api/secrets/trust-sign' && init?.method === 'POST') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              signed: false,
+              humanfile_valid: false,
+              trust: { ostk_available: true, humanfile_valid: false },
+              message: 'Signing key requires an interactive passphrase.',
+              manual_command: 'ostk trust sign --humanfile',
+              requires_tty: true,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }))
     })
 
     renderStrip()
@@ -407,12 +484,15 @@ describe('MissionControlFleetStrip (→3094)', () => {
     const resignBtn = await screen.findByTestId('mission-control-resign-btn')
     fireEvent.click(resignBtn)
 
+    const modal = await screen.findByTestId('trust-sign-modal')
+    fireEvent.click(within(modal).getByTestId('trust-sign-confirm'))
+
     const feedback = await screen.findByTestId('mission-control-trust-sign-feedback')
     expect(feedback).toHaveTextContent(/interactive passphrase/i)
     expect(feedback).toHaveTextContent('ostk trust sign --humanfile')
   })
 
-  it('fetches /secrets/roster, renders attestation summary pill + IMPOSTOR SEAT DETECTED badge, and matches verdicts onto session rows (->3115)', async () => {
+  it('fetches /secrets/roster, distinguishes attested vs consistency-only seats, renders IMPOSTOR SEAT DETECTED badge, and matches verdicts onto session rows (->3115)', async () => {
     mockedApiGet.mockImplementation((urlPath: string) => {
       if (urlPath === '/sessions') {
         return Promise.resolve({
@@ -463,8 +543,9 @@ describe('MissionControlFleetStrip (→3094)', () => {
               wake: 'live',
               ctx_pct: '18%',
               attested: '45s',
+              is_attested: true,
               verdict: 'VALID[attested]',
-              verdict_category: 'valid',
+              verdict_category: 'attested',
             },
             {
               seat: 'gemini-seat-2',
@@ -478,6 +559,7 @@ describe('MissionControlFleetStrip (→3094)', () => {
               wake: 'poll',
               ctx_pct: '7%',
               attested: '12s',
+              is_attested: false,
               verdict: 'VALID',
               verdict_category: 'valid',
             },
@@ -493,11 +575,12 @@ describe('MissionControlFleetStrip (→3094)', () => {
               wake: 'poll?',
               ctx_pct: '0%',
               attested: '-',
+              is_attested: false,
               verdict: 'IMPOSTOR[session-contradiction]',
               verdict_category: 'impostor',
             },
           ],
-          counts: { total: 3, valid: 2, impostor: 1, unverifiable: 0 },
+          counts: { total: 3, attested: 1, valid: 1, impostor: 1, unverifiable: 0 },
         })
       }
       return Promise.resolve(null)
@@ -508,7 +591,9 @@ describe('MissionControlFleetStrip (→3094)', () => {
     expect(mockedApiGet).toHaveBeenCalledWith('/secrets/roster')
 
     const rosterPill = await screen.findByTestId('mission-control-roster-pill')
-    expect(rosterPill).toHaveTextContent(/Seats:\s*2 attested/i)
+    expect(rosterPill).toHaveTextContent(/Seats:\s*1 attested/i)
+    expect(rosterPill).toHaveTextContent(/1 consistency-checked/i)
+    expect(rosterPill).not.toHaveTextContent(/2 attested/i)
     expect(rosterPill).toHaveTextContent(/3 active/i)
 
     const impostorBadge = await screen.findByTestId('mission-control-impostor-badge')
@@ -524,6 +609,115 @@ describe('MissionControlFleetStrip (→3094)', () => {
     expect(within(rogueSeat).getByTestId('seat-verdict-badge')).toHaveTextContent(
       'IMPOSTOR[session-contradiction]',
     )
+  })
+
+  it('labels consistency-only valid seats as consistency-checked (unattested) when attested count is 0 (->3115)', async () => {
+    mockedApiGet.mockImplementation((urlPath: string) => {
+      if (urlPath === '/sessions') return Promise.resolve({ sessions: [] })
+      if (urlPath === '/secrets/key-status') return Promise.resolve({ ostk_available: true, humanfile_valid: true })
+      if (urlPath === '/secrets/roster') {
+        return Promise.resolve({
+          available: true,
+          seats: [
+            {
+              seat: 'gemini-seat-1',
+              pid: 10899,
+              health: 'active',
+              age: '12s',
+              session: 'sess-g1',
+              role: 'auditor',
+              serving: null,
+              lineage: 'root->gemini',
+              wake: 'poll',
+              ctx_pct: '7%',
+              attested: '12s',
+              is_attested: false,
+              verdict: 'VALID',
+              verdict_category: 'valid',
+            },
+            {
+              seat: 'gemini-seat-2',
+              pid: 10900,
+              health: 'active',
+              age: '10s',
+              session: 'sess-g2',
+              role: 'builder',
+              serving: null,
+              lineage: 'root->gemini',
+              wake: 'poll',
+              ctx_pct: '5%',
+              attested: '10s',
+              is_attested: false,
+              verdict: 'VALID',
+              verdict_category: 'valid',
+            },
+          ],
+          counts: { total: 2, attested: 0, valid: 2, impostor: 0, unverifiable: 0 },
+        })
+      }
+      return Promise.resolve(null)
+    })
+
+    renderStrip()
+
+    const rosterPill = await screen.findByTestId('mission-control-roster-pill')
+    expect(rosterPill).toHaveTextContent(/2 consistency-checked \(unattested\)/i)
+    expect(rosterPill).not.toHaveTextContent(/2 attested/i)
+  })
+
+  it('clears stale roster pill when a subsequent /secrets/roster refresh returns available: false (->3115)', async () => {
+    vi.useFakeTimers()
+    let rosterAvailable = true
+    mockedApiGet.mockImplementation((urlPath: string) => {
+      if (urlPath === '/sessions') return Promise.resolve({ sessions: [] })
+      if (urlPath === '/secrets/key-status') return Promise.resolve({ ostk_available: true, humanfile_valid: true })
+      if (urlPath === '/secrets/roster') {
+        if (!rosterAvailable) {
+          return Promise.resolve({
+            available: false,
+            seats: [],
+            counts: { total: 0, attested: 0, valid: 0, impostor: 0, unverifiable: 0 },
+          })
+        }
+        return Promise.resolve({
+          available: true,
+          seats: [
+            {
+              seat: 'claude-seat-1',
+              pid: 10421,
+              health: 'active',
+              age: '10s',
+              session: 'sess-1',
+              role: 'builder',
+              serving: null,
+              lineage: 'root->claude',
+              wake: 'live',
+              ctx_pct: '5%',
+              attested: '10s',
+              is_attested: true,
+              verdict: 'VALID[attested]',
+              verdict_category: 'attested',
+            },
+          ],
+          counts: { total: 1, attested: 1, valid: 0, impostor: 0, unverifiable: 0 },
+        })
+      }
+      return Promise.resolve(null)
+    })
+
+    renderStrip()
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('mission-control-roster-pill')).toBeInTheDocument()
+
+    rosterAvailable = false
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15000)
+    })
+    expect(screen.queryByTestId('mission-control-roster-pill')).toBeNull()
   })
 
   it('distinguishes standalone terminal (external: true) and claude --bg (kind: background) sessions with badges (->3121)', async () => {

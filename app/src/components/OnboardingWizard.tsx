@@ -4,6 +4,7 @@ import Icon from './Icon'
 import { api, ApiError } from '../lib/api'
 import { reportError } from '../lib/reportError'
 import { GoogleAccountSetupCard } from './GoogleWorkspaceSetupCard'
+import TrustSignModal, { type TrustSignResult } from './TrustSignModal'
 import {
   OrgNameStep,
   AdminEmailStep,
@@ -1130,52 +1131,25 @@ function ConnectStep({
 }) {
   const [googleOAuthAvailable, setGoogleOAuthAvailable] = useState(false)
   const [googleConnected, setGoogleConnected] = useState(false)
-  const [signingHumanfile, setSigningHumanfile] = useState(false)
+  const [trustModalOpen, setTrustModalOpen] = useState(false)
   const [humanfileSignedNotice, setHumanfileSignedNotice] = useState<string | null>(null)
   const [humanfileSignFallback, setHumanfileSignFallback] = useState<{
     message: string
     manualCommand: string
   } | null>(null)
 
-  const handleResignHumanfile = async () => {
-    setSigningHumanfile(true)
+  const handleTrustSigned = (resp: TrustSignResult) => {
     setHumanfileSignFallback(null)
-    try {
-      const resp = await api.post<{
-        signed?: boolean
-        humanfile_valid?: boolean
-        message?: string
-        manual_command?: string
-        requires_tty?: boolean
-      }>('/secrets/trust-sign')
-      if (resp?.signed) {
-        setHumanfileSignedNotice(resp.message || 'HUMANFILE signed and verified.')
-        onTrustSigned?.()
-        onRecheck?.()
-        api
-          .get<{ google_oauth_available?: boolean; google_connected?: boolean }>('/secrets/key-status')
-          .then((data) => {
-            setGoogleOAuthAvailable(data.google_oauth_available ?? false)
-            setGoogleConnected(data.google_connected ?? false)
-          })
-          .catch(() => {})
-      } else {
-        setHumanfileSignFallback({
-          message:
-            resp?.message ||
-            'Could not sign HUMANFILE automatically. Enter your passphrase in a terminal.',
-          manualCommand: resp?.manual_command || 'ostk trust sign --humanfile',
-        })
-      }
-    } catch (e) {
-      reportError('humanfile trust sign failed', e)
-      setHumanfileSignFallback({
-        message: 'Could not sign HUMANFILE automatically. Run the command below in your terminal.',
-        manualCommand: 'ostk trust sign --humanfile',
+    setHumanfileSignedNotice(resp.message || 'HUMANFILE signed and verified.')
+    onTrustSigned?.()
+    onRecheck?.()
+    api
+      .get<{ google_oauth_available?: boolean; google_connected?: boolean }>('/secrets/key-status')
+      .then((data) => {
+        setGoogleOAuthAvailable(data.google_oauth_available ?? false)
+        setGoogleConnected(data.google_connected ?? false)
       })
-    } finally {
-      setSigningHumanfile(false)
-    }
+      .catch(() => {})
   }
   type AtlassianProductInfo = { connected?: boolean; site?: string; method?: string | null; authenticated_today?: boolean }
   type AtlassianProducts = { jira?: AtlassianProductInfo; confluence?: AtlassianProductInfo }
@@ -1260,13 +1234,12 @@ function ConnectStep({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={signingHumanfile}
-                  onClick={handleResignHumanfile}
+                  onClick={() => setTrustModalOpen(true)}
                   style={{ backgroundColor: 'var(--color-accent)' }}
-                  className="px-3 py-1 rounded-md text-xs font-medium text-white hover:opacity-90 disabled:opacity-60 transition-opacity"
+                  className="px-3 py-1 rounded-md text-xs font-medium text-white hover:opacity-90 transition-opacity"
                   data-testid="resign-humanfile-trust"
                 >
-                  {signingHumanfile ? 'Signing...' : 'Re-sign HUMANFILE'}
+                  Re-sign HUMANFILE
                 </button>
                 <button
                   type="button"
@@ -1298,6 +1271,13 @@ function ConnectStep({
           </div>
         </div>
       )}
+      <TrustSignModal
+        open={trustModalOpen}
+        onClose={() => setTrustModalOpen(false)}
+        warning={humanfileWarning}
+        onSigned={handleTrustSigned}
+        onFailed={(failure) => setHumanfileSignFallback(failure)}
+      />
       <p className={`${subtextCls} mb-3`}>
         Pick how you want to talk to your AI. You can change this anytime in Settings.
       </p>

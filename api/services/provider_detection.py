@@ -301,9 +301,6 @@ async def detect_ostk_trust(force: bool = False, cwd: Path | None = None) -> dic
     return dict(res)
 
 
-detect_ostk_trust_async = detect_ostk_trust
-
-
 _INTERACTIVE_SIGN_MARKERS = (
     "passphrase",
     "/dev/tty",
@@ -340,6 +337,119 @@ def _reset_ostk_roster_cache() -> None:
     _ostk_roster_cache_cwd = None
 
 
+_HUMANFILE_PREVIEW_MAX_BYTES = 64 * 1024
+
+
+def _resolve_humanfile_path(effective_cwd: Path, allow_home_fallback: bool) -> Path | None:
+    """Locate the active HUMANFILE path without modifying anything on disk."""
+    candidates = [
+        effective_cwd / "HUMANFILE",
+        effective_cwd / ".HUMANFILE",
+    ]
+    if allow_home_fallback:
+        candidates.append(Path.home() / ".HUMANFILE")
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _read_git_diff_for_file(repo_cwd: Path, target_file: Path) -> tuple[str, str]:
+    """Return (diff_text, diff_source) for target_file inside repo_cwd without mutating git state."""
+    try:
+        rel_path = str(target_file.resolve().relative_to(repo_cwd.resolve()))
+    except ValueError:
+        return "", "none"
+
+    for args, source_label in (
+        (["git", "diff", "--", rel_path], "git_working_tree"),
+        (["git", "diff", "--cached", "--", rel_path], "git_staged"),
+    ):
+        try:
+            res = subprocess.run(
+                args,
+                cwd=str(repo_cwd),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=_OSTK_SUBPROCESS_TIMEOUT,
+                text=True,
+            )
+            if res.returncode == 0 and (res.stdout or "").strip():
+                return res.stdout, source_label
+        except Exception:
+            return "", "none"
+
+    try:
+        status_res = subprocess.run(
+            ["git", "status", "--porcelain", "--", rel_path],
+            cwd=str(repo_cwd),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=_OSTK_SUBPROCESS_TIMEOUT,
+            text=True,
+        )
+        if status_res.returncode == 0 and (status_res.stdout or "").startswith("??"):
+            return "", "untracked"
+    except Exception:
+        pass
+    return "", "none"
+
+
+async def get_ostk_humanfile_preview(cwd: Path | None = None) -> dict:
+    """Safely read current HUMANFILE contents, git diff, and trust status without modifying files."""
+    from services.ostk import get_effective_root
+
+    effective_cwd = Path(cwd or get_effective_root())
+    manual_command = "ostk trust sign --humanfile"
+    trust = (
+        await detect_ostk_trust(cwd=cwd)
+        if cwd is not None
+        else await detect_ostk_trust()
+    )
+
+    target = _resolve_humanfile_path(effective_cwd, allow_home_fallback=(cwd is None))
+    if target is None:
+        return {
+            "exists": False,
+            "path": None,
+            "content": "",
+            "diff": "",
+            "has_diff": False,
+            "diff_source": "none",
+            "trust": trust,
+            "manual_command": manual_command,
+        }
+
+    def _read_preview() -> tuple[str, str, str]:
+        try:
+            raw_bytes = target.read_bytes()
+            if len(raw_bytes) > _HUMANFILE_PREVIEW_MAX_BYTES:
+                content_text = raw_bytes[:_HUMANFILE_PREVIEW_MAX_BYTES].decode("utf-8", errors="replace")
+            else:
+                content_text = raw_bytes.decode("utf-8", errors="replace")
+        except OSError:
+            content_text = ""
+        diff_text, diff_source = _read_git_diff_for_file(effective_cwd, target)
+        return content_text, diff_text, diff_source
+
+    content, diff, diff_source = await asyncio.to_thread(_read_preview)
+    return {
+        "exists": True,
+        "path": str(target),
+        "content": content,
+        "diff": diff,
+        "has_diff": bool(diff.strip()),
+        "diff_source": diff_source,
+        "trust": trust,
+        "manual_command": manual_command,
+    }
+
+
 async def sign_ostk_humanfile(cwd: Path | None = None) -> dict:
     """Non-interactively run `ostk trust sign --humanfile` and re-verify trust.
 
@@ -362,7 +472,7 @@ async def sign_ostk_humanfile(cwd: Path | None = None) -> dict:
                 subprocess.run,
                 ["ostk", "trust", "sign", "--humanfile"],
                 cwd=effective_cwd,
-                stdin=asyncio.subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 timeout=_OSTK_SUBPROCESS_TIMEOUT,
@@ -437,7 +547,7 @@ def _empty_roster(available: bool) -> dict:
     return {
         "available": available,
         "seats": [],
-        "counts": {"total": 0, "valid": 0, "impostor": 0, "unverifiable": 0},
+        "counts": {"total": 0, "attested": 0, "valid": 0, "impostor": 0, "unverifiable": 0},
     }
 
 
@@ -445,7 +555,12 @@ def _clone_roster(data: dict) -> dict:
     return {
         "available": bool(data.get("available", False)),
         "seats": [dict(s) for s in data.get("seats", [])],
-        "counts": dict(data.get("counts", {"total": 0, "valid": 0, "impostor": 0, "unverifiable": 0})),
+        "counts": dict(
+            data.get(
+                "counts",
+                {"total": 0, "attested": 0, "valid": 0, "impostor": 0, "unverifiable": 0},
+            )
+        ),
     }
 
 
@@ -492,10 +607,16 @@ def parse_ostk_roster(raw_text: str) -> dict:
         verdict_upper = verdict.upper()
         if verdict_upper.startswith("IMPOSTOR"):
             verdict_category = "impostor"
+            is_attested = False
+        elif verdict_upper.startswith("VALID") and "[ATTESTED]" in verdict_upper:
+            verdict_category = "attested"
+            is_attested = True
         elif verdict_upper.startswith("VALID"):
             verdict_category = "valid"
+            is_attested = False
         else:
             verdict_category = "unverifiable"
+            is_attested = False
 
         seats.append(
             {
@@ -510,6 +631,7 @@ def parse_ostk_roster(raw_text: str) -> dict:
                 "wake": wake,
                 "ctx_pct": ctx_pct,
                 "attested": attested,
+                "is_attested": is_attested,
                 "verdict": verdict,
                 "verdict_category": verdict_category,
             }
@@ -517,6 +639,7 @@ def parse_ostk_roster(raw_text: str) -> dict:
 
     counts = {
         "total": len(seats),
+        "attested": sum(1 for s in seats if s["verdict_category"] == "attested"),
         "valid": sum(1 for s in seats if s["verdict_category"] == "valid"),
         "impostor": sum(1 for s in seats if s["verdict_category"] == "impostor"),
         "unverifiable": sum(1 for s in seats if s["verdict_category"] == "unverifiable"),
@@ -549,7 +672,7 @@ async def get_ostk_roster(cwd: Path | None = None, *, force: bool = False) -> di
                 subprocess.run,
                 ["ostk", "roster"],
                 cwd=effective_cwd,
-                stdin=asyncio.subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 timeout=_OSTK_SUBPROCESS_TIMEOUT,

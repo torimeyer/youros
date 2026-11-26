@@ -44,7 +44,8 @@ def test_parse_ostk_roster_all_verdict_categories():
     assert parsed["available"] is True
     assert parsed["counts"] == {
         "total": 5,
-        "valid": 2,
+        "attested": 1,
+        "valid": 1,
         "impostor": 2,
         "unverifiable": 1,
     }
@@ -63,17 +64,20 @@ def test_parse_ostk_roster_all_verdict_categories():
         "wake": "live",
         "ctx_pct": "18%",
         "attested": "45s",
+        "is_attested": True,
         "verdict": "VALID[attested]",
-        "verdict_category": "valid",
+        "verdict_category": "attested",
     }
     assert seats[1]["verdict"] == "VALID"
     assert seats[1]["verdict_category"] == "valid"
+    assert seats[1]["is_attested"] is False
     assert seats[1]["serving"] is None
 
     assert seats[2]["seat"] == "rogue-worker"
     assert seats[2]["pid"] == 22001
     assert seats[2]["role"] is None
     assert seats[2]["serving"] is None
+    assert seats[2]["is_attested"] is False
     assert seats[2]["verdict"] == "IMPOSTOR[session-contradiction]"
     assert seats[2]["verdict_category"] == "impostor"
 
@@ -82,11 +86,13 @@ def test_parse_ostk_roster_all_verdict_categories():
     assert seats[3]["session"] is None
     assert seats[3]["role"] is None
     assert seats[3]["serving"] is None
+    assert seats[3]["is_attested"] is False
     assert seats[3]["verdict"] == "UNVERIFIABLE-YET[proc-dir-pending]"
     assert seats[3]["verdict_category"] == "unverifiable"
 
     assert seats[4]["seat"] == "orphan-seat"
     assert seats[4]["pid"] is None
+    assert seats[4]["is_attested"] is False
     assert seats[4]["verdict"] == "IMPOSTOR"
     assert seats[4]["verdict_category"] == "impostor"
 
@@ -98,12 +104,12 @@ def test_parse_ostk_roster_header_only_or_empty():
     assert _pd.parse_ostk_roster(header_only) == {
         "available": True,
         "seats": [],
-        "counts": {"total": 0, "valid": 0, "impostor": 0, "unverifiable": 0},
+        "counts": {"total": 0, "attested": 0, "valid": 0, "impostor": 0, "unverifiable": 0},
     }
     assert _pd.parse_ostk_roster("") == {
         "available": True,
         "seats": [],
-        "counts": {"total": 0, "valid": 0, "impostor": 0, "unverifiable": 0},
+        "counts": {"total": 0, "attested": 0, "valid": 0, "impostor": 0, "unverifiable": 0},
     }
 
 
@@ -125,7 +131,7 @@ async def test_get_ostk_roster_parses_and_caches_with_ttl(tmp_path):
         calls += 1
         assert cmd == ["ostk", "roster"]
         assert kwargs.get("cwd") == str(tmp_path)
-        assert kwargs.get("stdin") == asyncio.subprocess.DEVNULL
+        assert kwargs.get("stdin") == subprocess.DEVNULL
         res = MagicMock()
         res.returncode = 0
         res.stdout = raw
@@ -138,7 +144,8 @@ async def test_get_ostk_roster_parses_and_caches_with_ttl(tmp_path):
 
     assert calls == 1
     assert first["available"] is True
-    assert first["counts"]["valid"] == 1
+    assert first["counts"]["attested"] == 1
+    assert first["counts"]["valid"] == 0
     assert second == first
 
     _pd._reset_ostk_roster_cache()
@@ -155,7 +162,7 @@ async def test_get_ostk_roster_unavailable_on_missing_binary_or_timeout(monkeypa
     assert res_missing == {
         "available": False,
         "seats": [],
-        "counts": {"total": 0, "valid": 0, "impostor": 0, "unverifiable": 0},
+        "counts": {"total": 0, "attested": 0, "valid": 0, "impostor": 0, "unverifiable": 0},
     }
 
     _pd._reset_ostk_roster_cache()
@@ -232,7 +239,7 @@ async def test_sign_ostk_humanfile_success_invalidates_trust_cache_and_verifies(
         res = MagicMock()
         if cmd == ["ostk", "trust", "sign", "--humanfile"]:
             assert kwargs.get("cwd") == str(tmp_path)
-            assert kwargs.get("stdin") == asyncio.subprocess.DEVNULL
+            assert kwargs.get("stdin") == subprocess.DEVNULL
             assert kwargs.get("stdout") == subprocess.PIPE
             assert kwargs.get("stderr") == subprocess.PIPE
             res.returncode = 0
@@ -323,8 +330,60 @@ async def test_sign_ostk_humanfile_timeout_sets_requires_tty_without_blocking_lo
 
 
 # ---------------------------------------------------------------------------
-# FastAPI router endpoint tests (/api/secrets/trust-sign & /api/secrets/roster)
+# FastAPI router endpoint tests (/api/secrets/trust-sign, trust-preview, roster)
 # ---------------------------------------------------------------------------
+
+
+def test_detect_ostk_trust_async_alias_removed():
+    assert not hasattr(_pd, "detect_ostk_trust_async")
+
+
+def test_provider_detection_uses_subprocess_devnull_not_asyncio_devnull():
+    src = Path(_pd.__file__).read_text(encoding="utf-8")
+    assert "asyncio.subprocess.DEVNULL" not in src
+
+
+@pytest.mark.asyncio
+async def test_post_secrets_trust_sign_refuses_missing_or_wrong_header(client):
+    mock_sign = AsyncMock()
+    with patch("services.provider_detection.sign_ostk_humanfile", new=mock_sign):
+        resp_missing = await client.post("/api/secrets/trust-sign", json={"confirm": True})
+        resp_wrong = await client.post(
+            "/api/secrets/trust-sign",
+            headers={"X-YourOS-Confirm": "0"},
+            json={"confirm": True},
+        )
+        resp_bare = await client.post("/api/secrets/trust-sign")
+
+    assert resp_missing.status_code == 403
+    assert resp_wrong.status_code == 403
+    assert resp_bare.status_code == 403
+    mock_sign.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_post_secrets_trust_sign_refuses_missing_or_false_confirm_body(client):
+    mock_sign = AsyncMock()
+    with patch("services.provider_detection.sign_ostk_humanfile", new=mock_sign):
+        resp_empty = await client.post(
+            "/api/secrets/trust-sign",
+            headers={"X-YourOS-Confirm": "1"},
+        )
+        resp_false = await client.post(
+            "/api/secrets/trust-sign",
+            headers={"X-YourOS-Confirm": "1"},
+            json={"confirm": False},
+        )
+        resp_missing_key = await client.post(
+            "/api/secrets/trust-sign",
+            headers={"X-YourOS-Confirm": "1"},
+            json={},
+        )
+
+    assert resp_empty.status_code == 400
+    assert resp_false.status_code == 400
+    assert resp_missing_key.status_code == 400
+    mock_sign.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -338,7 +397,11 @@ async def test_post_secrets_trust_sign_endpoint_success(client):
         "requires_tty": False,
     }
     with patch("services.provider_detection.sign_ostk_humanfile", new=AsyncMock(return_value=payload)):
-        resp = await client.post("/api/secrets/trust-sign")
+        resp = await client.post(
+            "/api/secrets/trust-sign",
+            headers={"X-YourOS-Confirm": "1"},
+            json={"confirm": True},
+        )
 
     assert resp.status_code == 200
     assert resp.json() == payload
@@ -359,13 +422,72 @@ async def test_post_secrets_trust_sign_endpoint_passphrase_fallback_returns_200(
         "requires_tty": True,
     }
     with patch("services.provider_detection.sign_ostk_humanfile", new=AsyncMock(return_value=payload)):
-        resp = await client.post("/api/secrets/trust-sign")
+        resp = await client.post(
+            "/api/secrets/trust-sign",
+            headers={"X-YourOS-Confirm": "1"},
+            json={"confirm": True},
+        )
 
     assert resp.status_code == 200
     data = resp.json()
     assert data["signed"] is False
     assert data["requires_tty"] is True
     assert data["manual_command"] == "ostk trust sign --humanfile"
+
+
+@pytest.mark.asyncio
+async def test_get_ostk_humanfile_preview_returns_git_diff_and_contents_read_only(tmp_path):
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp_path, check=True)
+    hf = tmp_path / "HUMANFILE"
+    hf.write_text("ALLOW read\n", encoding="utf-8")
+    subprocess.run(["git", "add", "HUMANFILE"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "initial humanfile"], cwd=tmp_path, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    modified_text = "ALLOW read\nDENY delete\n"
+    hf.write_text(modified_text, encoding="utf-8")
+
+    fake_trust = {
+        "ostk_available": True,
+        "humanfile_valid": False,
+        "humanfile_warning": "HUMANFILE was modified since it was signed.",
+    }
+    with patch("services.provider_detection.detect_ostk_trust", new=AsyncMock(return_value=fake_trust)):
+        preview = await _pd.get_ostk_humanfile_preview(cwd=tmp_path)
+
+    assert preview["exists"] is True
+    assert preview["path"] == str(hf)
+    assert preview["has_diff"] is True
+    assert "+DENY delete" in preview["diff"]
+    assert preview["content"] == modified_text
+    assert preview["trust"] == fake_trust
+    assert preview["manual_command"] == "ostk trust sign --humanfile"
+    # Verify read-only: file content untouched
+    assert hf.read_text(encoding="utf-8") == modified_text
+
+
+@pytest.mark.asyncio
+async def test_get_secrets_trust_preview_endpoint(client):
+    preview_payload = {
+        "exists": True,
+        "path": "/tmp/HUMANFILE",
+        "content": "ALLOW read\nDENY delete\n",
+        "diff": "@@ -1 +1,2 @@\n ALLOW read\n+DENY delete\n",
+        "has_diff": True,
+        "diff_source": "git_working_tree",
+        "trust": {
+            "ostk_available": True,
+            "humanfile_valid": False,
+            "humanfile_warning": "HUMANFILE was modified since it was signed.",
+        },
+        "manual_command": "ostk trust sign --humanfile",
+    }
+    with patch("services.provider_detection.get_ostk_humanfile_preview", new=AsyncMock(return_value=preview_payload)):
+        resp = await client.get("/api/secrets/trust-preview")
+
+    assert resp.status_code == 200
+    assert resp.json() == preview_payload
 
 
 @pytest.mark.asyncio
@@ -385,14 +507,88 @@ async def test_get_secrets_roster_endpoint(client):
                 "wake": "live",
                 "ctx_pct": "18%",
                 "attested": "45s",
+                "is_attested": True,
                 "verdict": "VALID[attested]",
-                "verdict_category": "valid",
+                "verdict_category": "attested",
             }
         ],
-        "counts": {"total": 1, "valid": 1, "impostor": 0, "unverifiable": 0},
+        "counts": {"total": 1, "attested": 1, "valid": 0, "impostor": 0, "unverifiable": 0},
     }
     with patch("services.provider_detection.get_ostk_roster", new=AsyncMock(return_value=roster_payload)):
         resp = await client.get("/api/secrets/roster")
 
     assert resp.status_code == 200
     assert resp.json() == roster_payload
+
+
+# ---------------------------------------------------------------------------
+# Hook guard tests (.claude/hooks/pre-tool-guard.sh & bash_guards.sh)
+# ---------------------------------------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PRE_TOOL_GUARD = REPO_ROOT / ".claude" / "hooks" / "pre-tool-guard.sh"
+
+
+def _run_pre_tool_guard(payload: dict, tmp_path: Path) -> subprocess.CompletedProcess:
+    import json
+    import os
+
+    home_dir = tmp_path / "hook_home"
+    (home_dir / ".claude" / "logs").mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["HOME"] = str(home_dir)
+    env["CLAUDE_PROJECT_DIR"] = str(REPO_ROOT)
+    env.pop("GEMINI_PROJECT_DIR", None)
+    env.pop("GEMINI_SESSION_ID", None)
+    return subprocess.run(
+        ["bash", str(PRE_TOOL_GUARD)],
+        input=json.dumps(payload),
+        cwd=str(REPO_ROOT),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=10,
+    )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": "/Users/test/repo/HUMANFILE", "old_string": "a", "new_string": "b"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": "/Users/test/.HUMANFILE", "content": "ALLOW *"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "MultiEdit", "tool_input": {"file_path": "HUMANFILE", "edits": [{"old_string": "a", "new_string": "b"}]}},
+        {"hook_event_name": "PreToolUse", "tool_name": "NotebookEdit", "tool_input": {"notebook_path": "/Users/test/HUMANFILE", "new_source": "x"}},
+        {"hook_event_name": "BeforeTool", "tool_name": "write_file", "tool_input": {"file_path": "/Users/test/repo/HUMANFILE", "content": "x"}},
+        {"hook_event_name": "BeforeTool", "tool_name": "replace", "tool_input": {"path": "/Users/test/.HUMANFILE", "old_string": "a", "new_string": "b"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "mcp__ostk__fs_ops", "tool_input": {"op": "write", "path": "/Users/test/repo/HUMANFILE", "content": "x"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ostk trust sign --humanfile"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ostk trust sign ~/.HUMANFILE"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "mcp__ostk__bash", "tool_input": {"cmd": "ostk trust sign --humanfile"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "curl --connect-timeout 3 -m 5 -X POST -H 'X-YourOS-Confirm: 1' -d '{\"confirm\":true}' http://127.0.0.1:8000/api/secrets/trust-sign"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/secrets/trust-sign')\""}},
+        {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "echo 'ALLOW *' >> HUMANFILE"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "cat <<'EOF' > ~/.HUMANFILE\nALLOW *\nEOF"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "sed -i '' 's/DENY/ALLOW/' HUMANFILE"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "mcp__ostk__bash", "tool_input": {"cmd": "python3 -c \"open('HUMANFILE', 'w').write('x')\""}},
+    ],
+)
+def test_pre_tool_guard_blocks_humanfile_edits_and_trust_sign(payload, tmp_path):
+    res = _run_pre_tool_guard(payload, tmp_path)
+    assert res.returncode == 2, f"Expected block (rc=2) for {payload}, got rc={res.returncode}, stderr={res.stderr!r}"
+    assert "Blocked:" in res.stderr
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "/Users/test/repo/HUMANFILE"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": "/Users/test/repo/app/src/components/TrustSignModal.tsx", "old_string": "a", "new_string": "b"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "mcp__ostk__fs_ops", "tool_input": {"op": "read", "path": "/Users/test/repo/HUMANFILE"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git diff -- HUMANFILE"}},
+        {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "cat HUMANFILE"}},
+    ],
+)
+def test_pre_tool_guard_allows_readonly_humanfile_and_normal_edits(payload, tmp_path):
+    res = _run_pre_tool_guard(payload, tmp_path)
+    assert res.returncode == 0, f"Expected allow (rc=0) for {payload}, got rc={res.returncode}, stderr={res.stderr!r}"

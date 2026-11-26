@@ -97,12 +97,81 @@ case "$TOOL" in
     Agent|Task) _finish_allow ;;
 esac
 
+# ---- Security guard: block helper edits to HUMANFILE / .HUMANFILE ----
+_humanfile_edit_guard() {
+    local tool="$1" input_json="$2"
+    local REASON
+    REASON=$(HOOK_TOOL="$tool" INPUT_JSON="$input_json" python3 <<'PY' 2>/dev/null
+import json, os, sys
+
+tool = os.environ.get("HOOK_TOOL", "")
+try:
+    d = json.loads(os.environ.get("INPUT_JSON", "") or "{}", strict=False)
+except Exception:
+    sys.exit(0)
+
+ti = d.get("tool_input", {}) or {}
+if not isinstance(ti, dict):
+    sys.exit(0)
+
+def is_humanfile(path_val) -> bool:
+    if not isinstance(path_val, str) or not path_val.strip():
+        return False
+    base = os.path.basename(path_val.strip().rstrip("/"))
+    return base.lower() in ("humanfile", ".humanfile")
+
+paths = []
+if tool == "mcp__ostk__fs_ops":
+    READ_ONLY_OPS = {"read", "stat", "ls", "list", "exists", "info", "head", "tail", "hash", "checksum", "diff"}
+    op = str(ti.get("op") or ti.get("action") or ti.get("command") or "").strip().lower()
+    if op not in READ_ONLY_OPS:
+        for key in ("path", "file_path", "target", "target_file", "dst", "dest", "destination"):
+            if key in ti:
+                paths.append(ti.get(key))
+    for list_key in ("ops", "operations", "edits"):
+        items = ti.get(list_key)
+        if isinstance(items, list):
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                item_op = str(item.get("op") or item.get("action") or op).strip().lower()
+                if item_op in READ_ONLY_OPS:
+                    continue
+                for key in ("path", "file_path", "target", "target_file", "dst", "dest", "destination"):
+                    if key in item:
+                        paths.append(item.get(key))
+else:
+    for key in ("file_path", "path", "notebook_path", "target_file", "dst", "dest", "destination"):
+        if key in ti:
+            paths.append(ti.get(key))
+    edits = ti.get("edits")
+    if isinstance(edits, list):
+        for item in edits:
+            if isinstance(item, dict):
+                for key in ("file_path", "path", "target_file"):
+                    if key in item:
+                        paths.append(item.get(key))
+
+for p in paths:
+    if is_humanfile(p):
+        print(f"Helpers cannot edit or write '{p}'. Only the human may modify HUMANFILE or .HUMANFILE.")
+        sys.exit(0)
+PY
+    )
+    if [ -n "$REASON" ]; then
+        log_rule_fire "humanfile_guard" "$tool" "block" "$REASON"
+        deny "$REASON"
+    fi
+}
+
 # ---- Dispatch by tool ----
 
 case "$TOOL" in
     # --- Bash|Monitor|mcp__ostk__bash: bash guards + tool-specific rules ---
     Bash|Monitor|mcp__ostk__bash)
         . "$LIB/rules/bash_guards.sh"
+        _bg_humanfile_trust_guard "$TOOL" "$CMD"
+        _BG_HUMANFILE_CHECKED=1
         rule_enabled bash_guards && _bash_guards_check "$TOOL" "$CMD"
 
         if [ "$TOOL" = "Monitor" ]; then
@@ -140,8 +209,11 @@ except Exception:
         fi
         ;;
 
-    # --- Read|Edit|Write|Grep|Glob ---
-    Read|Edit|Write|Grep|Glob)
+    # --- Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob ---
+    Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob)
+        if [ "$TOOL" = "Edit" ] || [ "$TOOL" = "Write" ] || [ "$TOOL" = "MultiEdit" ] || [ "$TOOL" = "NotebookEdit" ]; then
+            _humanfile_edit_guard "$TOOL" "$INPUT"
+        fi
         . "$LIB/rules/ostk_first.sh"
         rule_enabled ostk_first && _ostk_first_check "$TOOL" "$CMD"
         . "$LIB/rules/saa_must_spawn.sh"
@@ -183,8 +255,9 @@ for line in reversed(lines):
         fi
         ;;
 
-    # --- mcp__ostk__fs_ops: worktree path guard ---
+    # --- mcp__ostk__fs_ops: humanfile guard + worktree path guard ---
     mcp__ostk__fs_ops)
+        _humanfile_edit_guard "$TOOL" "$INPUT"
         . "$LIB/rules/worktree_cwd_guard.sh"
         rule_enabled worktree_cwd_guard && _worktree_cwd_guard_fs_ops "$TOOL" "$INPUT"
         ;;

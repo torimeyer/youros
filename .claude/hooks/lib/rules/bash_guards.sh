@@ -310,6 +310,107 @@ PY
   fi
 }
 
+# ---- Sub-rule 10: humanfile-trust-guard (Bash|Monitor|mcp__ostk__bash, hard deny) ----
+_bg_humanfile_trust_guard() {
+  local tool="$1" cmd="$2"
+  [ -z "$cmd" ] && return 0
+  local REASON
+  REASON=$(HOOK_CMD="$cmd" python3 <<'PY' 2>/dev/null
+import os, re, shlex, sys
+
+cmd = os.environ.get("HOOK_CMD", "")
+if not cmd.strip():
+    sys.exit(0)
+
+# Fast exit when command mentions neither humanfile nor trust signing.
+lower = cmd.lower()
+if "humanfile" not in lower and "trust" not in lower and "trust-sign" not in lower:
+    sys.exit(0)
+
+# 1. Block ostk trust sign (any path or flags before trust sign).
+if re.search(r'(?:^|[\s;|&(])(?:\S*/)?ostk\b[^\n;|&]*\btrust\s+sign\b', cmd, re.IGNORECASE):
+    print("Helpers cannot run 'ostk trust sign'. Only the human may sign HUMANFILE after reviewing changes.")
+    sys.exit(0)
+
+# 2. Block calling /api/secrets/trust-sign or /secrets/trust-sign.
+if re.search(r"/secrets/trust-sign\b", cmd, re.IGNORECASE):
+    pure_readonly = re.match(
+        r"^\s*(?:grep|rg|git\s+(?:diff|log|show|status|blame))\b",
+        cmd,
+    ) and not re.search(r"[;|&]|\x60|\$\(", cmd)
+    if not pure_readonly:
+        print("Helpers cannot call /api/secrets/trust-sign. Trust signing requires human confirmation in the app or terminal.")
+        sys.exit(0)
+
+# 3. Block shell modifications to HUMANFILE or .HUMANFILE while allowing read-only inspection.
+STRIP_QUOTES = "\x27\x22\x60"
+
+def is_humanfile_path(token: str) -> bool:
+    cleaned = token.strip().strip(STRIP_QUOTES).rstrip(";),:")
+    if not cleaned:
+        return False
+    # Strip shell variable prefixes or leading = (e.g., of=/path/HUMANFILE)
+    if "=" in cleaned and not cleaned.startswith("/"):
+        cleaned = cleaned.split("=", 1)[1].strip(STRIP_QUOTES)
+    base = os.path.basename(cleaned.rstrip("/"))
+    return base.lower() in ("humanfile", ".humanfile")
+
+# Detect whole-filename reference to HUMANFILE or .HUMANFILE anywhere in command.
+has_humanfile_ref = bool(
+    re.search(r"(?:^|[\s/\x27\x22\x60=:,(])\.?humanfile(?:$|[\s\x27\x22\x60;),:])", cmd, re.IGNORECASE)
+)
+if not has_humanfile_ref:
+    sys.exit(0)
+
+# 3a. Output redirection to HUMANFILE / .HUMANFILE (>, >>, >|, 1>, &>)
+for m in re.finditer(r"(?:\d|&)?>>?\|?\s*([^\s;|&]+)", cmd):
+    if is_humanfile_path(m.group(1)):
+        print("Helpers cannot write to HUMANFILE or .HUMANFILE via shell redirection. Only the human may edit HUMANFILE.")
+        sys.exit(0)
+
+# 3b. tee writing to HUMANFILE / .HUMANFILE
+if re.search(r"(?:^|[\s;|&(])tee\b", cmd):
+    for tok in re.split(r"\s+", cmd):
+        if is_humanfile_path(tok):
+            print("Helpers cannot write to HUMANFILE or .HUMANFILE via tee. Only the human may edit HUMANFILE.")
+            sys.exit(0)
+
+# 3c. In-place editors and file mutation commands targeting HUMANFILE / .HUMANFILE
+MUTATING_CMD_RE = re.compile(
+    r"(?:^|[\s;|&(])(?:"
+    r"sed\s+[^\n;|&]*-i|"
+    r"perl\s+[^\n;|&]*-[a-zA-Z]*i|"
+    r"ed|ex|vi|vim|nvim|nano|truncate|rm|mv|cp|install|touch|chmod|chown|ln|"
+    r"git\s+(?:checkout|restore|rm)"
+    r")\b",
+    re.IGNORECASE,
+)
+if MUTATING_CMD_RE.search(cmd):
+    print("Helpers cannot modify, delete, or overwrite HUMANFILE or .HUMANFILE. Only the human may edit HUMANFILE.")
+    sys.exit(0)
+
+dd_match = re.search(r"(?:^|[\s;|&(])dd\b[^\n;|&]*\bof=([^\s;|&]+)", cmd, re.IGNORECASE)
+if dd_match and is_humanfile_path(dd_match.group(1)):
+    print("Helpers cannot overwrite HUMANFILE or .HUMANFILE via dd. Only the human may edit HUMANFILE.")
+    sys.exit(0)
+
+# 3d. Inline interpreters writing to HUMANFILE / .HUMANFILE
+INTERP_RE = re.compile(r"(?:^|[\s;|&(])(?:\S*/)?(?:python3?|node|ruby|perl)\b", re.IGNORECASE)
+WRITE_HINT_RE = re.compile(
+    r"open\s*\(|write_text|write_bytes|writefile|appendfile|unlink|remove|rename|replace|shutil|file\.write|truncate|inplace|[\x27\x22]w[\x27\x22]|[\x27\x22]a[\x27\x22]|[\x27\x22]r\+[\x27\x22]|[\x27\x22]wb[\x27\x22]",
+    re.IGNORECASE,
+)
+if INTERP_RE.search(cmd) and WRITE_HINT_RE.search(cmd):
+    print("Helpers cannot modify HUMANFILE or .HUMANFILE from an inline script. Only the human may edit HUMANFILE.")
+    sys.exit(0)
+PY
+  )
+  if [ -n "$REASON" ]; then
+    log_rule_fire "bash_guards" "$tool" "block" "humanfile/trust-sign guard: $REASON"
+    deny "$REASON"
+  fi
+}
+
 # ---- Top-level dispatcher ----
 _bash_guards_check() {
   local tool="$1" cmd="$2"
@@ -317,6 +418,9 @@ _bash_guards_check() {
   # Sub-rules that apply to Bash|Monitor|mcp__ostk__bash
   case "$tool" in
     Bash|Monitor|mcp__ostk__bash)
+      if [ "${_BG_HUMANFILE_CHECKED:-0}" != "1" ]; then
+        _bg_humanfile_trust_guard "$tool" "$cmd"
+      fi
       _bg_zsh_reserved_var "$tool" "$cmd"
       ;;
   esac
