@@ -122,6 +122,13 @@ sys.stdout.write(val)
 PY
 )
 
+# Gemini CLI 0.57.0 sends no tool_use_id on AfterTool. Never fall back to
+# Claude's shared last.bg / last.name pointers (which would truncate last.bg,
+# prematurely complete a live Claude subagent, or auto-merge its worktree).
+if [ "$RUNTIME" = "gemini" ] && [ -z "$TOOL_USE_ID" ]; then
+    _finish_complete
+fi
+
 # Background subagents: Claude Code fires PostToolUse the moment the Agent
 # tool CALL returns, not when the subagent's work actually finishes. For
 # run_in_background:true the call returns immediately while the subagent

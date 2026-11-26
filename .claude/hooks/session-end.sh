@@ -57,7 +57,10 @@ sid = (d.get("session_id") or session_obj.get("id") or env_sid or "").strip()
 explicit_name = (os.environ.get("YOUROS_AGENT_NAME") or "").strip()
 
 if explicit_name:
-    raw_name = explicit_name
+    # Backend-spawned agents set YOUROS_AGENT_NAME; the backend spawner tracks
+    # process exit and promotes pending_summary. Skip posting /complete here so
+    # a generic session-ended summary cannot overwrite the real summary.
+    raw_name = ""
 elif sid:
     raw_name = f"{prefix}-{sid[:10]}"
 else:
@@ -85,7 +88,8 @@ fi
 
 API_BASE="${YOUROS_BACKEND_URL:-${TORIOS_API_BASE:-https://localhost:8000}}"
 
-if [ -n "$AGENT_NAME" ]; then
+_EXPLICIT_AGENT_NAME=$(printf '%s' "${YOUROS_AGENT_NAME:-}" | tr -d '[:space:]')
+if [ -n "$AGENT_NAME" ] && [ -z "$_EXPLICIT_AGENT_NAME" ]; then
     curl -sSk --connect-timeout 2 -m 3 \
         -X POST "${API_BASE}/api/agents/${AGENT_NAME}/complete" \
         -H 'Content-Type: application/json' \

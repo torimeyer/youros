@@ -754,3 +754,393 @@ def test_subagent_hooks_gemini_handle_investigator_and_generalist_cleanly(
     assert watch_res.returncode == 0, watch_res.stderr
     assert isinstance(json.loads(watch_res.stdout), dict)
 
+
+# ---------------------------------------------------------------------------
+# 6. Item 16 (3117): Gemini subagent AfterTool without tool_use_id must not
+#    touch Claude's shared last.bg / last.name pointers
+# ---------------------------------------------------------------------------
+
+
+def test_complete_agent_gemini_without_tool_use_id_preserves_claude_last_files(
+    tmp_path: Path, mock_youros_server: _RecordedServer
+):
+    """Gemini AfterTool without tool_use_id exits {} without reading or truncating last.bg/last.name."""
+    gem_env, gem_proj = _build_hook_env(
+        tmp_path, "gemini", mock_youros_server.base_url
+    )
+    subagents_dir = Path(gem_env["HOME"]) / ".youros" / "subagents"
+    last_name = subagents_dir / "last.name"
+    last_bg = subagents_dir / "last.bg"
+
+    # Case A: Claude background subagent markers present (both last.name and last.bg).
+    last_name.write_text("claude-worker-live\n", encoding="utf-8")
+    last_bg.write_text("1\n", encoding="utf-8")
+
+    res_bg = subprocess.run(
+        ["bash", str(HOOKS_DIR / "complete-agent.sh")],
+        input=json.dumps(
+            {
+                "session_id": "gem9876543",
+                "cwd": str(gem_proj),
+                "hook_event_name": "AfterTool",
+                "tool_name": "generalist",
+                "tool_input": {"request": "inspect"},
+                "tool_response": {"llmContent": "finished"},
+            }
+        ),
+        capture_output=True,
+        text=True,
+        env=gem_env,
+        timeout=10,
+    )
+    assert res_bg.returncode == 0, res_bg.stderr
+    assert json.loads(res_bg.stdout) == {}
+    assert last_bg.read_text(encoding="utf-8").strip() == "1", (
+        "Gemini AfterTool without tool_use_id must not truncate Claude's last.bg"
+    )
+    assert last_name.read_text(encoding="utf-8").strip() == "claude-worker-live", (
+        "Gemini AfterTool without tool_use_id must not modify Claude's last.name"
+    )
+    assert mock_youros_server.snapshot() == [], mock_youros_server.snapshot()
+
+    # Case B: Foreground Claude subagent marker present (last.name only, no last.bg).
+    last_bg.unlink()
+    res_fg = subprocess.run(
+        ["bash", str(HOOKS_DIR / "complete-agent.sh")],
+        input=json.dumps(
+            {
+                "session_id": "gem9876543",
+                "cwd": str(gem_proj),
+                "hook_event_name": "AfterTool",
+                "tool_name": "codebase_investigator",
+                "tool_input": {"objective": "check"},
+                "tool_response": {"llmContent": "finished"},
+            }
+        ),
+        capture_output=True,
+        text=True,
+        env=gem_env,
+        timeout=10,
+    )
+    assert res_fg.returncode == 0, res_fg.stderr
+    assert json.loads(res_fg.stdout) == {}
+    assert last_name.read_text(encoding="utf-8").strip() == "claude-worker-live", (
+        "Gemini AfterTool without tool_use_id must not clear Claude's last.name"
+    )
+    complete_reqs = [
+        r for r in mock_youros_server.snapshot() if "/complete" in r["path"]
+    ]
+    assert complete_reqs == [], f"Unexpected /complete posted: {complete_reqs}"
+
+    # Case C: Claude PostToolUse without tool_use_id still falls back to last.name.
+    cld_env, cld_proj = _build_hook_env(
+        tmp_path, "claude", mock_youros_server.base_url
+    )
+    cld_last_name = Path(cld_env["HOME"]) / ".youros" / "subagents" / "last.name"
+    cld_last_name.write_text("claude-fg-worker\n", encoding="utf-8")
+    res_cld = subprocess.run(
+        ["bash", str(HOOKS_DIR / "complete-agent.sh")],
+        input=json.dumps(
+            {
+                "session_id": "cld1234567",
+                "cwd": str(cld_proj),
+                "hook_event_name": "PostToolUse",
+                "tool_name": "Agent",
+                "tool_response": {"output": "all done"},
+            }
+        ),
+        capture_output=True,
+        text=True,
+        env=cld_env,
+        timeout=10,
+    )
+    assert res_cld.returncode == 0, res_cld.stderr
+    assert "/api/agents/claude-fg-worker/complete" in [
+        r["path"] for r in mock_youros_server.snapshot()
+    ], mock_youros_server.snapshot()
+
+
+def test_post_agent_watch_gemini_without_tool_use_id_ignores_claude_last_name(
+    tmp_path: Path, mock_youros_server: _RecordedServer
+):
+    """Gemini post-agent-watch.sh without tool_use_id exits {} without reading last.name."""
+    gem_env, gem_proj = _build_hook_env(
+        tmp_path, "gemini", mock_youros_server.base_url
+    )
+    subagents_dir = Path(gem_env["HOME"]) / ".youros" / "subagents"
+    last_name = subagents_dir / "last.name"
+    last_name.write_text("claude-worker-live\n", encoding="utf-8")
+
+    # Enable both rules so we catch any fallback read of last.name.
+    rules_path = Path(gem_env["HOME"]) / ".youros" / "rules.json"
+    rules_path.write_text(
+        json.dumps(
+            {
+                "rules": {
+                    "auto_monitor_spawn": {"enabled": True},
+                    "scaffold_commit_watcher": {"enabled": True},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    gem_env["TORIOS_API_BASE"] = mock_youros_server.base_url
+
+    watch_res = subprocess.run(
+        ["bash", str(HOOKS_DIR / "post-agent-watch.sh")],
+        input=json.dumps(
+            {
+                "session_id": "gem9876543",
+                "cwd": str(gem_proj),
+                "hook_event_name": "AfterTool",
+                "tool_name": "codebase_investigator",
+                "tool_input": {"objective": "read-only check"},
+                "tool_response": {"llmContent": "report"},
+            }
+        ),
+        capture_output=True,
+        text=True,
+        env=gem_env,
+        timeout=10,
+    )
+    assert watch_res.returncode == 0, watch_res.stderr
+    assert json.loads(watch_res.stdout) == {}
+    assert last_name.read_text(encoding="utf-8").strip() == "claude-worker-live"
+    assert "claude-worker-live" not in watch_res.stderr, watch_res.stderr
+    assert mock_youros_server.snapshot() == [], mock_youros_server.snapshot()
+
+
+# ---------------------------------------------------------------------------
+# 7. Item 17 (3117): session-end.sh skips /complete when YOUROS_AGENT_NAME set
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("runtime", ["claude", "gemini"])
+def test_session_end_skips_complete_when_youros_agent_name_is_set(
+    tmp_path: Path, mock_youros_server: _RecordedServer, runtime: str
+):
+    """Backend-spawned agents (YOUROS_AGENT_NAME set) must not overwrite pending_summary via session-end.sh."""
+    env, proj_dir = _build_hook_env(tmp_path, runtime, mock_youros_server.base_url)
+    env["YOUROS_AGENT_NAME"] = "spawned-worker-42"
+
+    res = subprocess.run(
+        ["bash", str(HOOKS_DIR / "session-end.sh")],
+        input=json.dumps(
+            {
+                "session_id": f"{runtime[:3]}9988776655",
+                "cwd": str(proj_dir),
+                "hook_event_name": "SessionEnd",
+                "reason": "exit",
+            }
+        ),
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=10,
+    )
+    assert res.returncode == 0, res.stderr
+    if runtime == "gemini":
+        assert json.loads(res.stdout) == {}
+
+    complete_reqs = [
+        r for r in mock_youros_server.snapshot() if "/api/agents/" in r["path"] and r["path"].endswith("/complete")
+    ]
+    assert complete_reqs == [], (
+        f"session-end.sh must skip /complete when YOUROS_AGENT_NAME is set, got: {complete_reqs}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 8. Item 19 (3117): Gemini completion announcements move from BeforeTool to AfterTool
+# ---------------------------------------------------------------------------
+
+
+def test_gemini_completion_announcements_preserved_in_before_tool_and_drained_in_after_tool(
+    tmp_path: Path, mock_youros_server: _RecordedServer
+):
+    """heartbeat-and-drain.sh preserves pending announcements for Gemini; post-tool-watch.sh drains and emits AfterTool additionalContext."""
+    gem_env, gem_proj = _build_hook_env(
+        tmp_path, "gemini", mock_youros_server.base_url
+    )
+    annc_file = (
+        Path(gem_env["HOME"])
+        / ".youros"
+        / "subagents"
+        / "pending-completion-announcements.jsonl"
+    )
+    annc_row = {
+        "name": "worker-alpha",
+        "status": "completed",
+        "summary": "shipped fix",
+        "completed_at": "2026-11-26T17:00:00Z",
+    }
+    annc_file.write_text(json.dumps(annc_row) + "\n", encoding="utf-8")
+
+    # 1. BeforeTool (heartbeat-and-drain.sh) MUST leave pending-completion-announcements.jsonl intact
+    #    and emit empty {} JSON for Gemini (since Gemini CLI 0.57.0 ignores BeforeTool additionalContext).
+    hb_res = subprocess.run(
+        ["bash", str(HOOKS_DIR / "heartbeat-and-drain.sh")],
+        input=json.dumps(
+            {
+                "session_id": "gem9876543210abcdef",
+                "cwd": str(gem_proj),
+                "hook_event_name": "BeforeTool",
+                "tool_name": "run_shell_command",
+                "tool_input": {"command": "git status"},
+            }
+        ),
+        capture_output=True,
+        text=True,
+        env=gem_env,
+        timeout=10,
+    )
+    assert hb_res.returncode == 0, hb_res.stderr
+    assert json.loads(hb_res.stdout) == {}, f"Expected {{}} on Gemini BeforeTool, got {hb_res.stdout!r}"
+    assert annc_file.is_file() and "worker-alpha" in annc_file.read_text(encoding="utf-8"), (
+        "heartbeat-and-drain.sh must not drain pending-completion-announcements.jsonl for Gemini"
+    )
+
+    # 2. AfterTool (post-tool-watch.sh) drains the file and emits AfterTool additionalContext.
+    ptw_res = subprocess.run(
+        ["bash", str(HOOKS_DIR / "post-tool-watch.sh")],
+        input=json.dumps(
+            {
+                "session_id": "gem9876543210abcdef",
+                "cwd": str(gem_proj),
+                "hook_event_name": "AfterTool",
+                "tool_name": "run_shell_command",
+                "tool_input": {"command": "git status"},
+                "tool_response": {"llmContent": "clean"},
+            }
+        ),
+        capture_output=True,
+        text=True,
+        env=gem_env,
+        timeout=10,
+    )
+    assert ptw_res.returncode == 0, ptw_res.stderr
+    parsed_ptw = json.loads(ptw_res.stdout)
+    assert parsed_ptw["hookSpecificOutput"]["hookEventName"] == "AfterTool"
+    ctx = parsed_ptw["hookSpecificOutput"]["additionalContext"]
+    assert "AGENT LANDED" in ctx
+    assert "worker-alpha" in ctx
+    assert "shipped fix" in ctx
+    assert not annc_file.exists(), "post-tool-watch.sh must drain and remove pending-completion-announcements.jsonl"
+
+    # 3. Collision test: rule output (SAA REMINDER) + pending announcement on the SAME AfterTool call
+    #    must produce ONE valid JSON object containing both messages.
+    rules_path = Path(gem_env["HOME"]) / ".youros" / "rules.json"
+    rules_path.write_text(json.dumps({"rules": {"edit_postwatch": {"enabled": True}}}))
+    target_file = str(gem_proj / "collision.py")
+    for _ in range(2):
+        subprocess.run(
+            ["bash", str(HOOKS_DIR / "post-tool-watch.sh")],
+            input=json.dumps(
+                {
+                    "session_id": "gem9876543210abcdef",
+                    "cwd": str(gem_proj),
+                    "hook_event_name": "AfterTool",
+                    "tool_name": "replace",
+                    "tool_input": {"file_path": target_file},
+                    "tool_response": {"llmContent": "ok"},
+                }
+            ),
+            capture_output=True,
+            text=True,
+            env=gem_env,
+            timeout=10,
+            check=True,
+        )
+
+    annc_file.write_text(
+        json.dumps(
+            {
+                "name": "worker-beta",
+                "status": "completed",
+                "summary": "merged pr",
+                "completed_at": "2026-11-26T17:01:00Z",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    ptw_both = subprocess.run(
+        ["bash", str(HOOKS_DIR / "post-tool-watch.sh")],
+        input=json.dumps(
+            {
+                "session_id": "gem9876543210abcdef",
+                "cwd": str(gem_proj),
+                "hook_event_name": "AfterTool",
+                "tool_name": "replace",
+                "tool_input": {"file_path": target_file},
+                "tool_response": {"llmContent": "ok"},
+            }
+        ),
+        capture_output=True,
+        text=True,
+        env=gem_env,
+        timeout=10,
+    )
+    assert ptw_both.returncode == 0, ptw_both.stderr
+    parsed_both = json.loads(ptw_both.stdout)
+    assert parsed_both["hookSpecificOutput"]["hookEventName"] == "AfterTool"
+    both_ctx = parsed_both["hookSpecificOutput"]["additionalContext"]
+    assert "SAA REMINDER" in both_ctx
+    assert "AGENT LANDED" in both_ctx
+    assert "worker-beta" in both_ctx
+    assert not annc_file.exists()
+
+    # 4. Claude backward compatibility: PreToolUse drains pending announcements in plain text.
+    cld_env, cld_proj = _build_hook_env(
+        tmp_path, "claude", mock_youros_server.base_url
+    )
+    cld_annc = (
+        Path(cld_env["HOME"])
+        / ".youros"
+        / "subagents"
+        / "pending-completion-announcements.jsonl"
+    )
+    cld_annc.write_text(json.dumps(annc_row) + "\n", encoding="utf-8")
+    hb_cld = subprocess.run(
+        ["bash", str(HOOKS_DIR / "heartbeat-and-drain.sh")],
+        input=json.dumps(
+            {
+                "session_id": "cld1234567890abcdef",
+                "cwd": str(cld_proj),
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": "git status"},
+            }
+        ),
+        capture_output=True,
+        text=True,
+        env=cld_env,
+        timeout=10,
+    )
+    assert hb_cld.returncode == 0, hb_cld.stderr
+    assert "AGENT LANDED" in hb_cld.stdout
+    assert "worker-alpha" in hb_cld.stdout
+    assert not cld_annc.exists()
+
+
+# ---------------------------------------------------------------------------
+# 9. Item 22: agent_completion_watcher_singleton.sh cleanup scoped to sandbox
+# ---------------------------------------------------------------------------
+
+
+def test_agent_completion_watcher_singleton_test_is_sandbox_scoped():
+    """agent_completion_watcher_singleton.sh must copy the watcher into $SCRATCH and scope kills to $SCRATCH."""
+    script_path = HOOKS_DIR / "tests" / "agent_completion_watcher_singleton.sh"
+    src = script_path.read_text(encoding="utf-8")
+    assert 'pgrep -f "agent-completion-watcher.sh"' not in src, (
+        "Unscoped pgrep -f 'agent-completion-watcher.sh' kills live watchers on the machine"
+    )
+    assert 'pgrep -f "$SCRATCH"' in src, (
+        "agent_completion_watcher_singleton.sh must scope process cleanup to $SCRATCH"
+    )
+    assert re.search(r"cp\s+\"[^\"]+\"\s+\"\$WATCHER\"", src), (
+        "agent_completion_watcher_singleton.sh must copy the watcher script into $SCRATCH"
+    )
+
+
+

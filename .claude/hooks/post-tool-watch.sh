@@ -136,25 +136,92 @@ PY
 
 if [ "$RUNTIME" = "gemini" ]; then
     _PTW_OUT="$(_post_tool_watch_dispatch)"
-    PTW_RAW="$_PTW_OUT" python3 <<'PY'
+    _ANNC_FILE="${YOUROS_COMPLETION_ANNC:-$HOME/.youros/subagents/pending-completion-announcements.jsonl}"
+    _ANNC_TMP=""
+    if [ -s "$_ANNC_FILE" ]; then
+        _CANDIDATE="${_ANNC_FILE}.drain.$$"
+        if mv "$_ANNC_FILE" "$_CANDIDATE" 2>/dev/null; then
+            _ANNC_TMP="$_CANDIDATE"
+        fi
+    fi
+    PTW_RAW="$_PTW_OUT" ANNC_TMP="$_ANNC_TMP" python3 <<'PY'
 import json, os
+from datetime import datetime, timezone
 
 raw = (os.environ.get("PTW_RAW") or "").strip()
-if not raw:
-    print("{}")
-else:
+annc_tmp = (os.environ.get("ANNC_TMP") or "").strip()
+
+annc_text = ""
+if annc_tmp and os.path.isfile(annc_tmp):
+    rows = []
     try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, dict):
-            hso = parsed.get("hookSpecificOutput")
-            if isinstance(hso, dict) and hso.get("hookEventName") == "PostToolUse":
-                hso["hookEventName"] = "AfterTool"
-            print(json.dumps(parsed))
-        else:
-            print(json.dumps({"hookSpecificOutput": {"hookEventName": "AfterTool", "additionalContext": raw}}))
+        with open(annc_tmp, "r", encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                    if isinstance(obj, dict):
+                        rows.append(obj)
+                except Exception:
+                    pass
     except Exception:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "AfterTool", "additionalContext": raw}}))
+        rows = []
+    if rows:
+        now = datetime.now(timezone.utc)
+        lines = ["AGENT LANDED (detected mid-turn by completion watcher):"]
+        for r in rows:
+            name = r.get("name", "?")
+            status = r.get("status", "?")
+            summary = r.get("summary", "")
+            completed_at = r.get("completed_at", "")
+            try:
+                dt = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))
+                secs = int((now - dt).total_seconds())
+                age = f"{max(secs, 0)}s ago" if secs < 60 else f"{secs // 60}m ago"
+            except Exception:
+                age = "?"
+            label = "done" if status == "completed" else status
+            suffix = f" - {summary}" if summary else ""
+            lines.append(f"- {name} [{label}] {age}{suffix}")
+        lines.append("Run git log --oneline -5 to see commits. Do not narrate these agents as still running.")
+        annc_text = "\n".join(lines)
+
+if not raw and not annc_text:
+    print("{}")
+elif not raw:
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "AfterTool", "additionalContext": annc_text}}))
+else:
+    parsed = None
+    try:
+        candidate = json.loads(raw)
+        if isinstance(candidate, dict):
+            parsed = candidate
+    except Exception:
+        parsed = None
+
+    if parsed is not None:
+        hso = parsed.get("hookSpecificOutput")
+        if isinstance(hso, dict):
+            if hso.get("hookEventName") in (None, "", "PostToolUse"):
+                hso["hookEventName"] = "AfterTool"
+            if annc_text:
+                existing = (hso.get("additionalContext") or "").strip()
+                hso["additionalContext"] = f"{existing}\n\n{annc_text}" if existing else annc_text
+        elif annc_text:
+            parsed["hookSpecificOutput"] = {
+                "hookEventName": "AfterTool",
+                "additionalContext": annc_text,
+            }
+        print(json.dumps(parsed))
+    else:
+        combined = f"{raw}\n\n{annc_text}" if annc_text else raw
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "AfterTool", "additionalContext": combined}}))
 PY
+    if [ -n "$_ANNC_TMP" ]; then
+        rm -f "$_ANNC_TMP" 2>/dev/null || true
+    fi
 else
     _post_tool_watch_dispatch
 fi

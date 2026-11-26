@@ -58,12 +58,25 @@ elif isinstance(tr, dict):
                 elif isinstance(item, str):
                     haystack += item + "\n"
 
+tool_use_id = ""
+for key in ("tool_use_id", "toolUseId", "id"):
+    v = d.get(key)
+    if isinstance(v, str) and v.strip():
+        tool_use_id = v.strip()
+        break
+if not tool_use_id:
+    tu = d.get("tool_use") or {}
+    if isinstance(tu, dict):
+        v = tu.get("id") or tu.get("tool_use_id") or ""
+        if isinstance(v, str) and v.strip():
+            tool_use_id = v.strip()
+
 spawn_name = ""
 m = re.search(r"Spawned REST agent name:\s*(\S+)", haystack)
 if m:
     spawn_name = m.group(1).strip()
 
-if not spawn_name:
+if not spawn_name and not (runtime == "gemini" and not tool_use_id):
     last_file = os.path.expanduser("~/.youros/subagents/last.name")
     try:
         spawn_name = open(last_file).read().strip()
@@ -71,7 +84,7 @@ if not spawn_name:
         pass
 
 session_id = (d.get("session_id") or "").strip()
-sys.stdout.write(f"{runtime}{US}{tool}{US}{spawn_name}{US}{session_id}")
+sys.stdout.write(f"{runtime}{US}{tool}{US}{spawn_name}{US}{session_id}{US}{tool_use_id}")
 PY
 )
 
@@ -79,8 +92,9 @@ RUNTIME="claude"
 TOOL=""
 AGENT_NAME=""
 SESSION_ID=""
+TOOL_USE_ID=""
 if [ -n "$AGENT_PARSED" ]; then
-    IFS=$'\x1f' read -r RUNTIME TOOL AGENT_NAME SESSION_ID <<<"$AGENT_PARSED"
+    IFS=$'\x1f' read -r RUNTIME TOOL AGENT_NAME SESSION_ID TOOL_USE_ID <<<"$AGENT_PARSED"
 fi
 
 if [ -z "${CLAUDE_PROJECT_DIR:-}" ] && [ -n "${GEMINI_PROJECT_DIR:-}" ]; then
@@ -93,6 +107,12 @@ _finish_watch() {
     fi
     exit 0
 }
+
+# Gemini CLI 0.57.0 sends no tool_use_id on AfterTool. Exit cleanly without
+# reading Claude's shared last.name pointer or running Claude agent watchers.
+if [ "$RUNTIME" = "gemini" ] && [ -z "$TOOL_USE_ID" ]; then
+    _finish_watch
+fi
 
 case "${TOOL:-}" in
     Agent|Task|codebase_investigator|generalist) : ;;

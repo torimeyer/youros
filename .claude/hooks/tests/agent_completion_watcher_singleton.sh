@@ -14,17 +14,23 @@
 set -u
 
 REPO_ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-WATCHER="$REPO_ROOT/.claude/hooks/lib/agent-completion-watcher.sh"
+SRC_WATCHER="$REPO_ROOT/.claude/hooks/lib/agent-completion-watcher.sh"
 SCRATCH=$(mktemp -d -t watcher-singleton-test.XXXXXX)
+WATCHER="$SCRATCH/agent-completion-watcher.sh"
 LOCK_FILE="$SCRATCH/singleton.lock"
 SERVER_PID=""
 LOCK_HOLDER=""
 FAILED=0
 
+# Only ever touch processes whose command line contains this test's sandbox path.
+sandbox_pids() {
+    pgrep -f "$SCRATCH" 2>/dev/null | grep -v "^$$\$" || true
+}
+
 cleanup() {
     [ -n "$LOCK_HOLDER" ] && kill -9 "$LOCK_HOLDER" 2>/dev/null || true
     [ -n "$SERVER_PID" ] && kill -9 "$SERVER_PID" 2>/dev/null || true
-    pgrep -f "agent-completion-watcher.sh" 2>/dev/null | xargs kill -9 2>/dev/null || true
+    for p in $(sandbox_pids); do kill -9 "$p" 2>/dev/null || true; done
     rm -rf "$SCRATCH"
 }
 trap cleanup EXIT INT TERM
@@ -32,7 +38,9 @@ trap cleanup EXIT INT TERM
 fail() { echo "FAIL: $1"; FAILED=1; }
 pass() { echo "  pass: $1"; }
 
-[ -f "$WATCHER" ] || { echo "FAIL: watcher not found at $WATCHER"; exit 1; }
+[ -f "$SRC_WATCHER" ] || { echo "FAIL: watcher not found at $SRC_WATCHER"; exit 1; }
+cp "$SRC_WATCHER" "$WATCHER"
+chmod +x "$WATCHER"
 
 ANNC="$SCRATCH/annc.jsonl"
 STATE="$SCRATCH/state.json"
@@ -98,7 +106,7 @@ else
     fail "Test 2: expected 1 watcher alive, got $ALIVE"
 fi
 
-pgrep -f "agent-completion-watcher.sh" 2>/dev/null | xargs kill -9 2>/dev/null || true
+for p in $(sandbox_pids); do kill -9 "$p" 2>/dev/null || true; done
 sleep 0.3
 rm -f "$LOCK_FILE"
 

@@ -205,6 +205,14 @@ if [ "${YOUROS_DISABLE_COMPLETION_WATCHER:-0}" != "1" ] && ! _daemon_alive && [ 
     disown 2>/dev/null || true
 fi
 
+# Gemini CLI 0.57.0 ignores additionalContext on BeforeTool, so draining here
+# would delete pending completion announcements before the model sees them.
+# Leave ANNC_FILE intact for post-tool-watch.sh (AfterTool) to drain and emit.
+if [ "$RUNTIME" = "gemini" ]; then
+    printf '{}\n'
+    exit 0
+fi
+
 if [ ! -s "$ANNC_FILE" ]; then
     if [ "$RUNTIME" = "gemini" ]; then
         printf '{}\n'
