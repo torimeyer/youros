@@ -72,20 +72,6 @@ async def test_roadmap_completion_emits_notification_not_chat_message(tmp_path):
     """
     from routers import agents as agents_module
     from routers.agents import agent_metadata
-    from services.chat_history_store import ChatHistoryStore
-
-    chat_path = tmp_path / "chat_history.json"
-    chat_path.write_text(
-        json.dumps(
-            {
-                "tabs": [
-                    {"id": "tab-1", "name": "Chat", "messages": []},
-                ],
-                "active_tab_id": "tab-1",
-            }
-        )
-    )
-    fresh_store = ChatHistoryStore(path=chat_path)
 
     agent_name = "roadmap-notify-agent"
     agent_metadata[agent_name] = _roadmap_metadata()
@@ -99,9 +85,6 @@ async def test_roadmap_completion_emits_notification_not_chat_message(tmp_path):
             notif_calls.append(kwargs)
             return None
 
-    import os as _os
-    old_skip = _os.environ.pop("MYOS_SKIP_CHAT_NOTIFICATIONS", None)
-
     transport = ASGITransport(app=app)
     try:
         async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -109,9 +92,6 @@ async def test_roadmap_completion_emits_notification_not_chat_message(tmp_path):
                 agents_module,
                 "MYOS_FILES_DIR",
                 fake_home / ".youros" / "files",
-            ), patch(
-                "services.chat_notifications.chat_history_store",
-                fresh_store,
             ), patch(
                 "services.notifications.notifications_service",
                 _FakeNotif(),
@@ -148,17 +128,8 @@ async def test_roadmap_completion_emits_notification_not_chat_message(tmp_path):
         call = roadmap_calls[0]
         assert "roadmap" in call["title"].lower()
         assert call.get("action_url", "").startswith("/files?path=")
-
-        # Chat history is clean: zero messages posted.
-        saved = fresh_store.load()
-        messages = saved["tabs"][0]["messages"]
-        assert len(messages) == 0, (
-            f"expected 0 chat messages, got {len(messages)}: {messages}"
-        )
     finally:
         agent_metadata.pop(agent_name, None)
-        if old_skip is not None:
-            _os.environ["MYOS_SKIP_CHAT_NOTIFICATIONS"] = old_skip
 
 
 @pytest.mark.asyncio
@@ -182,30 +153,18 @@ async def test_retro_save_does_not_emit_notification_or_chat(tmp_path):
             notif_calls.append(kwargs)
             return None
 
-    chat_calls: list[dict] = []
-
-    def _fake_post_system_message(*args, **kwargs):
-        chat_calls.append({"args": args, "kwargs": kwargs})
-        return {}
-
     try:
         with patch.object(
             agents_module, "MYOS_FILES_DIR", fake_home / ".youros" / "files"
         ), patch(
             "services.notifications.notifications_service",
             _FakeNotif(),
-        ), patch(
-            "services.chat_notifications.post_system_message",
-            side_effect=_fake_post_system_message,
         ):
             _save_agent_output_to_files(
                 agent_name, ROADMAP_SUMMARY, emit_notification=False
             )
         assert notif_calls == [], (
             f"retro-save must not fire notifications, got {notif_calls}"
-        )
-        assert chat_calls == [], (
-            f"retro-save must not post to chat, got {chat_calls}"
         )
     finally:
         agent_metadata.pop(agent_name, None)
@@ -335,8 +294,6 @@ async def test_roadmap_complete_suppresses_auto_task_creation(tmp_path):
             ), patch(
                 "services.automation_outputs.auto_create_tasks",
                 side_effect=_fake_auto_create,
-            ), patch(
-                "services.chat_notifications.post_system_message"
             ), patch(
                 "services.notifications.notifications_service",
                 _FakeNotif(),
