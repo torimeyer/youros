@@ -1859,6 +1859,54 @@ async def test_drive_structured_preview_slides_returns_thumbnail_strip(client, t
 
 
 @pytest.mark.asyncio
+async def test_fetch_slides_thumbnails_runs_in_parallel_keeps_order_and_isolates_failures():
+    """Thumbnails are fetched concurrently, in slide order, one failure does not sink the rest."""
+    import time
+    import threading
+    from routers.drive import _fetch_slides_thumbnails
+
+    slide_ids = [f"p{i}" for i in range(6)]
+    services = []
+
+    def make_service():
+        svc = MagicMock()
+        services.append((svc, threading.get_ident()))
+        svc.presentations().get().execute.return_value = {
+            "slides": [{"objectId": sid} for sid in slide_ids]
+        }
+
+        def get_thumb(presentationId, pageObjectId, **kwargs):
+            req = MagicMock()
+
+            def _exec():
+                time.sleep(0.2)
+                if pageObjectId == "p2":
+                    raise RuntimeError("boom")
+                return {"contentUrl": f"https://img/{pageObjectId}"}
+
+            req.execute.side_effect = _exec
+            return req
+
+        svc.presentations().pages().getThumbnail.side_effect = get_thumb
+        return svc
+
+    with (
+        patch("routers.drive.get_credentials", return_value={"access_token": "t"}),
+        patch("googleapiclient.discovery.build", side_effect=lambda *a, **k: make_service()),
+    ):
+        start = time.monotonic()
+        result = await _fetch_slides_thumbnails("deck-1")
+        elapsed = time.monotonic() - start
+
+    assert elapsed < 0.6, f"thumbnails fetched serially ({elapsed:.2f}s)"
+    assert [r["slide_id"] for r in result] == slide_ids
+    by_id = {r["slide_id"]: r["thumbnail_url"] for r in result}
+    assert by_id["p2"] == ""
+    assert by_id["p0"] == "https://img/p0"
+    assert by_id["p5"] == "https://img/p5"
+
+
+@pytest.mark.asyncio
 async def test_drive_structured_preview_slides_fallback_on_api_error(client, tmp_path):
     """When the Slides API fails, fall back to the Drive thumbnail as a single image."""
     token_path = tmp_path / "google_token.json"
