@@ -155,13 +155,16 @@ describe('MissionControlFleetStrip (→3094)', () => {
     expect(banner.textContent).toContain('claude-alpha')
     expect(banner.textContent).toContain('gemini-beta')
 
+    // →3191: the only lock route is /agents/locks, which takes { name }.
     fireEvent.click(within(banner).getByRole('button', { name: /Acquire Lock/i }))
     await waitFor(() => {
-      expect(mockedApiPost).toHaveBeenCalledWith('/locks', {
-        path: 'api/routers/search.py',
-        holder: 'operator',
+      expect(mockedApiPost).toHaveBeenCalledWith('/agents/locks', {
+        name: 'api/routers/search.py',
       })
     })
+    expect(
+      await within(banner).findByRole('button', { name: /Lock Acquired/i }),
+    ).toBeInTheDocument()
 
     fireEvent.click(within(banner).getByRole('button', { name: /Nudge Agent/i }))
     await waitFor(() => {
@@ -172,6 +175,32 @@ describe('MissionControlFleetStrip (→3094)', () => {
         }),
       )
     })
+  })
+
+  it('shows the lock failure instead of marking the path locked when /agents/locks rejects (→3191)', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/sessions') {
+        return Promise.resolve({
+          sessions: [
+            { id: 'claude-alpha', name: 'claude-alpha', runtime: 'claude', status: 'active', touched_files: ['api/routers/search.py'] },
+            { id: 'gemini-beta', name: 'gemini-beta', runtime: 'gemini', status: 'active', touched_files: ['api/routers/search.py'] },
+          ],
+        })
+      }
+      return Promise.resolve(null)
+    })
+    mockedApiPost.mockRejectedValue(new Error('lock held by gemini-beta'))
+
+    renderStrip()
+
+    const banner = await screen.findByTestId('mission-control-conflict-banner')
+    fireEvent.click(within(banner).getByRole('button', { name: /Acquire Lock/i }))
+
+    const failure = await within(banner).findByTestId('lock-error-api/routers/search.py')
+    expect(failure).toHaveTextContent(/Could not lock/i)
+    expect(failure).toHaveTextContent('lock held by gemini-beta')
+    expect(within(banner).queryByRole('button', { name: /Lock Acquired/i })).toBeNull()
+    expect(within(banner).getByRole('button', { name: /Acquire Lock/i })).toBeInTheDocument()
   })
 
   it('toggles TodayDigestPanel inline when clicking toggle-today-digest', async () => {

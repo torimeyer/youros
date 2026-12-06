@@ -390,6 +390,7 @@ export default function MissionControlFleetStrip() {
   const [digestData, setDigestData] = useState<DigestData | null>(null)
   const [digestOpen, setDigestOpen] = useState(false)
   const [lockedPaths, setLockedPaths] = useState<Record<string, boolean>>({})
+  const [lockErrors, setLockErrors] = useState<Record<string, string>>({})
   const [nudgedSeats, setNudgedSeats] = useState<Record<string, boolean>>({})
 
   const loadFleet = useCallback(async () => {
@@ -541,9 +542,21 @@ export default function MissionControlFleetStrip() {
     }
   }, [digestData, seats])
 
+  // →3191: only mark the path locked when the backend says it took the
+  // lock. A failure shows its reason under the conflict row.
   const handleAcquireLock = async (path: string) => {
-    await Promise.resolve(api.post('/locks', { path, holder: 'operator' })).catch(() => null)
-    setLockedPaths((prev) => ({ ...prev, [path]: true }))
+    setLockErrors((prev) => {
+      const next = { ...prev }
+      delete next[path]
+      return next
+    })
+    try {
+      await api.post('/agents/locks', { name: path })
+      setLockedPaths((prev) => ({ ...prev, [path]: true }))
+    } catch (err) {
+      const reason = err instanceof Error && err.message ? err.message : 'unknown error'
+      setLockErrors((prev) => ({ ...prev, [path]: reason }))
+    }
   }
 
   const handleNudgeAgent = async (conflict: NormalizedConflict) => {
@@ -774,10 +787,11 @@ export default function MissionControlFleetStrip() {
             {conflicts.map((conflict) => {
               const targetSeat = conflict.seats[0] || ''
               const isLocked = Boolean(lockedPaths[conflict.path])
+              const lockError = lockErrors[conflict.path]
               const isNudged = Boolean(nudgedSeats[`${conflict.path}:${targetSeat}`])
               return (
+                <div key={conflict.path}>
                 <div
-                  key={conflict.path}
                   className="flex flex-wrap items-center justify-between gap-2 text-xs"
                 >
                   <div className="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -807,6 +821,16 @@ export default function MissionControlFleetStrip() {
                       {isNudged ? 'Nudged' : 'Nudge Agent'}
                     </button>
                   </div>
+                </div>
+                {lockError && (
+                  <p
+                    role="alert"
+                    data-testid={`lock-error-${conflict.path}`}
+                    className="mt-1 text-xs text-rose-600 dark:text-rose-400"
+                  >
+                    Could not lock {conflict.path}: {lockError}
+                  </p>
+                )}
                 </div>
               )
             })}
