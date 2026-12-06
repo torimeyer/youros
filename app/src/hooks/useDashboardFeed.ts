@@ -28,12 +28,21 @@ export function useDashboardFeed() {
       if (cancelled) return
       controller = new AbortController()
       try {
-        const res = await fetch('/api/dashboard', { signal: controller.signal })
+        // /api/coordination/dashboard is the HTTP twin of the socket
+        // snapshot (same builder on the backend), so the poll and the
+        // socket fill the store from the same fields. /api/dashboard has
+        // no agent count at all.
+        const res = await fetch('/api/coordination/dashboard', { signal: controller.signal })
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const data = await res.json()
+        const data = (await res.json()) as {
+          agents_count?: number
+          tasks_count?: number
+          last_sync_at?: string
+        }
         useDashboardStore.setState({
-          agentsCount: data.counts?.open || 0,
-          tasksCount: data.counts?.open || 0,
+          agentsCount: data.agents_count || 0,
+          tasksCount: data.tasks_count || 0,
+          lastSyncAt: data.last_sync_at ?? null,
         })
         backoff = 0
       } catch (e: unknown) {
