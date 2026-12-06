@@ -93,6 +93,22 @@ describe('TackAutocomplete', () => {
     })
   })
 
+  // →3191: /tack/suggestions now exists on the backend and returns the
+  // kernel's close matches; the dropdown shows those, not the fallback list.
+  it('asks /tack/suggestions with the typed text and shows what it returns', async () => {
+    mockApiGet.mockResolvedValue([
+      { value: ':compile', type: 'command' },
+      { value: ':close', type: 'command' },
+    ])
+    render(<Wrapper inputValue=":comp" onSelect={vi.fn()} />)
+    await waitFor(() => {
+      expect(screen.getByText(':close')).toBeInTheDocument()
+    })
+    expect(mockApiGet).toHaveBeenCalledWith('/tack/suggestions?q=%3Acomp')
+    expect(screen.getByText(':compile')).toBeInTheDocument()
+    expect(screen.queryByText(':status')).toBeNull()
+  })
+
   it('falls back to static suggestions when api.get rejects', async () => {
     mockApiGet.mockRejectedValue(new Error('Network error'))
     render(<Wrapper inputValue="/" onSelect={vi.fn()} />)
