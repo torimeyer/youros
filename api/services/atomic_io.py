@@ -17,16 +17,26 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any, Union
+from typing import Any, Optional, Union
+
+# Owner read/write only. Pass as ``mode=`` for files that hold secrets
+# (OAuth tokens, personal access tokens, client credentials).
+SECRET_FILE_MODE = 0o600
 
 
-def atomic_write_text(path: Union[str, Path], content: str) -> None:
+def atomic_write_bytes(
+    path: Union[str, Path], content: bytes, *, mode: Optional[int] = None
+) -> None:
     """Write ``content`` to ``path`` atomically.
 
     Creates parent dirs if missing, writes to ``<path>.tmp``, flushes +
     fsyncs the temp file, then ``os.replace``s it onto the target path.
     If any step fails the temp file is removed and the original path is
     untouched.
+
+    When ``mode`` is given, the temp file gets exactly that mode before
+    any byte is written, so the final file never exists with looser
+    permissions, not even for an instant (→3190).
     """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -35,7 +45,13 @@ def atomic_write_text(path: Union[str, Path], content: str) -> None:
         # Open, write, flush, fsync. fsync forces the bytes to disk
         # before the rename so a crash right after os.replace cannot
         # resurrect the old content with a half-flushed buffer.
-        with open(tmp, "w", encoding="utf-8") as f:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        fd = os.open(tmp, flags, 0o666 if mode is None else mode)
+        if mode is not None:
+            # O_CREAT's mode is filtered by the umask and ignored when a
+            # leftover temp file already exists, so set it explicitly.
+            os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as f:
             f.write(content)
             f.flush()
             try:
@@ -55,9 +71,23 @@ def atomic_write_text(path: Union[str, Path], content: str) -> None:
         raise
 
 
-def atomic_write_json(path: Union[str, Path], data: Any, *, indent: int = 2) -> None:
+def atomic_write_text(
+    path: Union[str, Path], content: str, *, mode: Optional[int] = None
+) -> None:
+    """Write ``content`` (UTF-8) to ``path`` atomically.
+
+    See :func:`atomic_write_bytes` for the guarantees and ``mode``.
+    """
+    atomic_write_bytes(path, content.encode("utf-8"), mode=mode)
+
+
+def atomic_write_json(
+    path: Union[str, Path], data: Any, *, indent: int = 2, mode: Optional[int] = None
+) -> None:
     """Serialize ``data`` and write it atomically. Convenience wrapper
     around :func:`atomic_write_text` so stores do not have to repeat
     the ``json.dumps(..., indent=2)`` incantation on every save.
     """
-    atomic_write_text(path, json.dumps(data, indent=indent, ensure_ascii=False))
+    atomic_write_text(
+        path, json.dumps(data, indent=indent, ensure_ascii=False), mode=mode
+    )

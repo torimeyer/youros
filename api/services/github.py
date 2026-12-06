@@ -13,7 +13,7 @@ from typing import Optional
 
 import httpx
 
-from services.atomic_io import atomic_write_json
+from services.atomic_io import SECRET_FILE_MODE, atomic_write_json
 from services.youros_paths import youros_home
 
 MYOS_DIR = youros_home()
@@ -111,7 +111,9 @@ def save_config(token: str, repo: str) -> None:
     """Persist PAT and repo to disk."""
     global _config_cache, _config_cache_mtime
     _ensure_dirs()
-    atomic_write_json(TOKEN_PATH, {"token": token, "repo": repo})
+    atomic_write_json(
+        TOKEN_PATH, {"token": token, "repo": repo}, mode=SECRET_FILE_MODE
+    )
     _config_cache = None
     _config_cache_mtime = 0.0
     _cache_clear()

@@ -12,7 +12,7 @@ import os
 import time
 from pathlib import Path
 
-from services.atomic_io import atomic_write_text
+from services.atomic_io import SECRET_FILE_MODE, atomic_write_text
 from services.ssl_bootstrap import install_certifi_default as _install_certifi_default
 from services.youros_paths import youros_home
 
@@ -46,7 +46,7 @@ def _read_tokens() -> dict:
         obj, _idx = json.JSONDecoder().raw_decode(text.lstrip())
         if isinstance(obj, dict):
             try:
-                atomic_write_text(TOKEN_PATH, json.dumps(obj))
+                atomic_write_text(TOKEN_PATH, json.dumps(obj), mode=SECRET_FILE_MODE)
             except OSError:
                 pass
             return obj
@@ -210,7 +210,7 @@ def exchange_code(code: str, redirect_uri: str) -> None:
     # Store raw tokens (includes refresh_token on first auth).
     # Atomic write so a crash mid-save never leaves a half-written
     # token file that forces Tori to re-auth.
-    atomic_write_text(TOKEN_PATH, json.dumps(tokens))
+    atomic_write_text(TOKEN_PATH, json.dumps(tokens), mode=SECRET_FILE_MODE)
     # Connection state changed: drop every cached status payload so the
     # next poll picks up the new email, scopes, and authed=True state.
     _invalidate_google_status_cache()
@@ -276,7 +276,7 @@ def _refresh_if_needed(tokens: dict) -> dict:
         new_tokens.setdefault("scope", tokens.get("scope", ""))
         expires_in = new_tokens.get("expires_in", 3600)
         new_tokens["expires_at"] = time.time() + int(expires_in)
-        atomic_write_text(TOKEN_PATH, json.dumps(new_tokens))
+        atomic_write_text(TOKEN_PATH, json.dumps(new_tokens), mode=SECRET_FILE_MODE)
         return new_tokens
     except urllib.error.HTTPError as exc:
         # Read the error body to check for invalid_grant, which means the
@@ -291,7 +291,7 @@ def _refresh_if_needed(tokens: dict) -> dict:
         if is_invalid_grant:
             try:
                 revoked = {**tokens, "revoked": True}
-                atomic_write_text(TOKEN_PATH, json.dumps(revoked))
+                atomic_write_text(TOKEN_PATH, json.dumps(revoked), mode=SECRET_FILE_MODE)
                 _invalidate_google_status_cache()
             except Exception:
                 pass
@@ -319,7 +319,7 @@ def save_token(tokens: dict) -> None:
     _ensure_dirs()
     tokens = {**tokens}  # don't mutate caller's dict
     tokens.pop("revoked", None)  # clear any stale revoked flag on every save
-    atomic_write_text(TOKEN_PATH, json.dumps(tokens))
+    atomic_write_text(TOKEN_PATH, json.dumps(tokens), mode=SECRET_FILE_MODE)
     _invalidate_google_status_cache()
 
 

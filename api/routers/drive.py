@@ -22,6 +22,7 @@ from fastapi.responses import RedirectResponse, Response, StreamingResponse
 
 from config import FRONTEND_URL_DEFAULT
 from services import connections_cache, recent_deletes
+from services.atomic_io import SECRET_FILE_MODE, atomic_write_bytes
 from services.google_auth import (
     CREDENTIALS_PATH,
     DRIVE_CACHE_DIR,
@@ -123,9 +124,9 @@ async def drive_upload_credentials(file: UploadFile = File(...)):
             ),
         }
 
-    MYOS_DIR = CREDENTIALS_PATH.parent
-    MYOS_DIR.mkdir(parents=True, exist_ok=True)
-    CREDENTIALS_PATH.write_bytes(content)
+    # Owner-only, written atomically (→3190): the file holds the OAuth
+    # client secret. atomic_write_bytes also creates the parent dir.
+    atomic_write_bytes(CREDENTIALS_PATH, content, mode=SECRET_FILE_MODE)
     # Credentials file just appeared. Drop the cached status so the
     # Settings page sees credentials_file_present=True on the next poll.
     connections_cache.invalidate(_DRIVE_STATUS_CACHE_KEY)

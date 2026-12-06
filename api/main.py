@@ -188,6 +188,10 @@ async def lifespan(app: FastAPI):
     from services.nonblocking_logging import install_nonblocking_logging
     install_nonblocking_logging()
     await install_signal_shutdown_hook()
+    # →3190: token files saved by older versions were readable by every
+    # local account. Make them owner-only once per start.
+    from services.secret_files import tighten_secret_file_modes
+    await asyncio.to_thread(tighten_secret_file_modes)
     standby = is_standby_mode()
     app.state.standby = standby
     if standby:
