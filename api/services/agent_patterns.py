@@ -658,28 +658,6 @@ def promote_template(template_name: str) -> dict | None:
     return entry
 
 
-def auto_detect_proven() -> list[dict]:
-    """Scan template stats and auto-promote templates that qualify.
-
-    A template qualifies for auto-promotion when it has >= 5 runs
-    and >= 90% success rate. Returns the list of newly promoted entries.
-    """
-    stats = template_stats()
-    existing = _load_proven_templates()
-    existing_ids = {e.get("template_id") for e in existing}
-    newly_promoted: list[dict] = []
-
-    for s in stats:
-        if s["template_id"] in existing_ids:
-            continue
-        if s["spawn_count"] >= 5 and s["success_rate"] >= 0.9:
-            entry = promote_template(s["template_name"])
-            if entry:
-                newly_promoted.append(entry)
-
-    return newly_promoted
-
-
 def suggested_adjustments() -> list[dict]:
     """Generate suggested adjustments for templates that fail repeatedly.
 

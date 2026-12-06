@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -25,7 +24,6 @@ MYOS_DIR = youros_home()
 GMAIL_CACHE_DIR = MYOS_DIR / "gmail_cache"
 TRIAGE_CACHE_PATH = GMAIL_CACHE_DIR / "triage_result.json"
 
-_TRIAGE_CACHE_TTL = 300  # 5 minutes
 _TRIAGE_MODEL = "claude-sonnet-4-6"
 
 CATEGORIES = ("action_needed", "task_worthy", "informational", "noise")
@@ -33,19 +31,6 @@ CATEGORIES = ("action_needed", "task_worthy", "informational", "noise")
 
 def _ensure_dirs() -> None:
     GMAIL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-
-
-def _load_triage_cache() -> Optional[dict]:
-    if not TRIAGE_CACHE_PATH.exists():
-        return None
-    age = time.time() - TRIAGE_CACHE_PATH.stat().st_mtime
-    if age > _TRIAGE_CACHE_TTL:
-        return None
-    try:
-        data = json.loads(TRIAGE_CACHE_PATH.read_text())
-        return data if data else None
-    except Exception:
-        return None
 
 
 def _save_triage_cache(result: dict) -> None:

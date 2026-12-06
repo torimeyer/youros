@@ -277,35 +277,6 @@ async def get_pr(owner: str, repo: str, number: int) -> dict:
     return result
 
 
-async def update_issue(issue_number: int, state: Optional[str] = None, labels: Optional[list[str]] = None) -> dict:
-    """Update an existing issue."""
-    repo = _repo()
-    if _breaker_is_open():
-        raise RuntimeError("GitHub API is temporarily unavailable.")
-
-    payload: dict = {}
-    if state:
-        payload["state"] = state
-    if labels is not None:
-        payload["labels"] = labels
-
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.patch(
-                f"{GITHUB_API_BASE}/repos/{repo}/issues/{issue_number}",
-                headers=_headers(),
-                json=payload,
-            )
-            if resp.status_code >= 400:
-                _breaker_record_failure()
-                raise RuntimeError(f"GitHub API error: {resp.status_code}")
-            _breaker_record_success()
-            return resp.json()
-    except httpx.HTTPError as exc:
-        _breaker_record_failure()
-        raise RuntimeError(f"Could not reach GitHub: {exc}") from exc
-
-
 # Label mapping: GitHub labels to myOS label equivalents
 GITHUB_TO_MYOS_LABEL = {
     "bug": "Bug",

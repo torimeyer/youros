@@ -154,17 +154,6 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _pick_ack(index: int) -> str:
-    """Return a canned ack response, rotating through the list.
-
-    ``index`` is a monotonically increasing counter kept per agent.
-    We mod it against the list length so the rotation wraps cleanly.
-    Kept as a free function so tests can assert rotation without
-    monkey-patching random state.
-    """
-    return ACK_RESPONSES[index % len(ACK_RESPONSES)]
-
-
 # Below this floor (in seconds) we treat the agent as "fast enough"
 # that quoting a number would feel silly and could still be wrong by
 # a factor of two. A plain acknowledgement is honest and enough.

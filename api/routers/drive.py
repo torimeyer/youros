@@ -257,12 +257,6 @@ def _frontend_drive_url(request: Request) -> str:
     return f"{_frontend_url(request)}{FRONTEND_DRIVE_URL}"
 
 
-def _append_query(url: str, param: str) -> str:
-    """Append a query parameter to a URL, using & if ? already present."""
-    sep = "&" if "?" in url else "?"
-    return f"{url}{sep}{param}"
-
-
 def _validate_return_to(return_to: str, default: str, request: Request) -> str:
     """Validate and return a safe post-OAuth redirect target.
 
@@ -985,28 +979,6 @@ async def _get_file_meta(file_id: str) -> dict:
     return await asyncio.get_event_loop().run_in_executor(None, _call)
 
 
-async def _export_as_pdf(file_id: str) -> bytes:
-    """Export a Google-native file as PDF using the Drive API."""
-    import asyncio
-    import io
-
-    def _call():
-        from googleapiclient.http import MediaIoBaseDownload
-
-        service = _get_cached_drive_service()
-        request = service.files().export_media(
-            fileId=file_id, mimeType="application/pdf"
-        )
-        buf = io.BytesIO()
-        downloader = MediaIoBaseDownload(buf, request)
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
-        return buf.getvalue()
-
-    return await asyncio.get_event_loop().run_in_executor(None, _call)
-
-
 async def _fetch_meta_and_pdf_if_exportable(file_id: str) -> tuple[dict, bytes | None]:
     """Fetch metadata and, in the same executor call, export as PDF if the file is a
     Google-native type.  Reuses the cached service for both operations so the cold
@@ -1148,7 +1120,6 @@ async def _export_office_file_as_pdf(file_id: str, target_google_mime: str) -> b
 # Cap preview payloads so the response stays small and fast.
 _SHEET_MAX_ROWS = 20
 _SHEET_MAX_COLS = 10
-_DOC_MAX_CHARS = 4000
 _SLIDES_MAX_THUMBS = 20
 
 

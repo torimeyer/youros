@@ -65,15 +65,6 @@ def _model_totals(by_model: list[dict], prefixes: tuple[str, ...]) -> dict:
     }
 
 
-def _today_model_totals(by_date_today: Optional[dict], by_model: list[dict], prefixes: tuple[str, ...]) -> int:
-    if by_date_today is None:
-        return 0
-    # Use proportion of today's total from each model's share
-    today_count = by_date_today.get("count", 0)
-    all_count = sum(m.get("count", 0) for m in by_model if _is_model(m.get("model", ""), prefixes))
-    return all_count if today_count > 0 else 0
-
-
 async def _session_tokens() -> dict:
     try:
         proc = await asyncio.create_subprocess_exec(

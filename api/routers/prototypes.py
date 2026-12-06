@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import os
 import re
 import secrets
 import uuid
@@ -32,7 +31,6 @@ import services.prototypes_store as store
 from services import recent_deletes
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-_MAGIC_SECRET = os.environ.get("PROTOTYPES_MAGIC_SECRET", "change-me-in-production")
 _TOKEN_TTL_DAYS = 7
 
 router = APIRouter(tags=["prototypes"])
@@ -255,9 +253,6 @@ def invite_reviewer(prototype_id: str, body: InviteCreate):
         "expires_in_days": _TOKEN_TTL_DAYS,
         "review_url": f"/prototypes/{prototype_id}/review?token={token}",
     }
-
-
-_STATUS_PIPELINE = ["draft", "in-review", "approved", "shipped"]
 
 
 class PrototypeUpdate(BaseModel):

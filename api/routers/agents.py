@@ -4057,17 +4057,6 @@ def _reset_candidates_cache() -> None:
     _candidates_cache.clear()
 
 
-def _dir_mtime_ns(path: Path) -> int:
-    """Return the mtime_ns of ``path`` if it exists, else 0. Used as a cheap
-    cache-busting key: when a new subagent file is written the parent
-    directory mtime changes, so the cache key changes and we rescan.
-    """
-    try:
-        return path.stat().st_mtime_ns
-    except OSError:
-        return 0
-
-
 def _recent_session_dirs(root: Path, max_dirs: int) -> list[Path]:
     """Return the max_dirs most recently modified direct subdirectories of root.
 

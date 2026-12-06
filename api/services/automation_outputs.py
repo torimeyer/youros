@@ -23,7 +23,6 @@ Skip rules are intentional:
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 from datetime import datetime, timezone
@@ -564,31 +563,3 @@ async def auto_create_tasks(
 
     return created
 
-
-def auto_create_tasks_sync(
-    next_steps: Iterable[str],
-    source_name: str,
-    automation_kind: str = "automation",
-    priority: str = "P2",
-) -> list[dict[str, Any]]:
-    """Fire-and-forget wrapper that works from synchronous completion paths.
-
-    ``_schedule_demo_force_complete`` is an async task, and the agent
-    ``/complete`` route is async, so both can await :func:`auto_create_tasks`
-    directly. This helper is kept for sync callers that want to schedule
-    the task-creation pass without awaiting it (returns immediately).
-    """
-    items = [s.strip() for s in (next_steps or []) if s and s.strip()]
-    if not items:
-        return []
-    try:
-        asyncio.create_task(
-            auto_create_tasks(items, source_name, automation_kind, priority)
-        )
-    except RuntimeError:
-        # No running loop. Nothing to do; caller is outside async context.
-        logger.info(
-            "automation_outputs: no event loop for task auto-creation of %d items",
-            len(items),
-        )
-    return [{"title": i} for i in items]

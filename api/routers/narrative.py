@@ -46,9 +46,6 @@ _PERSONAL_EVENT_RE = re.compile(
 def _myos_dir() -> Path:
     return Path(os.environ.get("MYOS_DIR", str(youros_home())))
 
-def _narratives_dir() -> Path:
-    return _myos_dir() / "narratives"
-
 def _specs_dir() -> Path:
     return _myos_dir() / "specs"
 
@@ -352,13 +349,6 @@ class DraftResponse(BaseModel):
     draft_id: str
     markdown: str
     source_refs: list[dict]
-
-
-class DraftSummary(BaseModel):
-    draft_id: str
-    created_at: str
-    audience: str
-    source_count: int
 
 
 class PromoteResponse(BaseModel):

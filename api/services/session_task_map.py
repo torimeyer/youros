@@ -146,12 +146,6 @@ def clear() -> None:
         pass
 
 
-def all_session_ids_with_children() -> set[str]:
-    """Return every parent session_id that has at least one child task."""
-    data = _load()
-    return set(data["task_to_session"].values())
-
-
 def all_children_counts() -> dict[str, int]:
     """Return a map of session_id -> count of child tasks in one pass.
 

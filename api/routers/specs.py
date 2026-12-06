@@ -2683,42 +2683,6 @@ async def _build_fallback_from_acceptance_criteria(
     return configs
 
 
-def _advance_spec_status_if_all_builder_tasks_closed(task_id: str) -> None:
-    """Flip a spec's frontmatter status to ``done`` when every builder
-    task recorded for that spec in ``_spec_task_origin`` has been
-    closed.
-
-    Called from the Tasks router after a task is closed. ``task_id`` is
-    the id that was just flipped to closed. We look up the spec the
-    task came from, gather every sibling builder task for that spec
-    from ``_spec_task_origin``, and ask ostk for their statuses. If
-    ALL are closed, we rewrite the frontmatter ``status:`` line to
-    ``done`` so the Specs page lands on the build-complete state
-    without waiting for the user to run Verify first.
-    """
-    norm_tid = str(task_id or "").lstrip("\u2192")
-    spec_path = _spec_task_origin.get(norm_tid)
-    if not spec_path:
-        return
-
-    # Collect every task_id the build for this spec produced.
-    sibling_ids = [
-        tid for tid, sp in _spec_task_origin.items() if sp == spec_path
-    ]
-    if not sibling_ids:
-        return
-
-    # We need task statuses. Since this helper is called from a sync
-    # closure inside an async route in tasks.py, fetch them via a small
-    # blocking wrapper: we rely on the caller to await us if they want
-    # the real async path. For the code path in tasks.close_task, the
-    # route is already async and calls the async variant below. This
-    # sync shell exists only to keep the helper importable and tested.
-    raise RuntimeError(
-        "use _advance_spec_status_if_all_builder_tasks_closed_async instead"
-    )
-
-
 async def close_spec_builder_task(agent_name: str) -> Optional[str]:
     """Close the builder task tied to ``agent_name`` and advance spec status.
 

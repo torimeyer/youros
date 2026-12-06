@@ -70,17 +70,6 @@ class TaskDeleteAll(BaseModel):
     labels: Optional[List[str]] = None   # label IDs
 
 
-class HayCreate(BaseModel):
-    thought: str
-    template_id: Optional[str] = None
-
-
-class HayConvert(BaseModel):
-    straw: str
-    priority: str = "P1"
-    delete_hay: Optional[bool] = False
-
-
 class Settings(BaseModel):
     onboarded: bool = False
     # Transient step index saved before an OAuth redirect so the wizard
@@ -349,15 +338,6 @@ class CommitCreate(BaseModel):
     spec: Optional[str] = None
     section: Optional[str] = None
     agent: Optional[str] = None
-
-
-class ThreadCreate(BaseModel):
-    name: str
-    needle_ids: Optional[List[str]] = None
-
-
-class ThreadUpdate(BaseModel):
-    name: Optional[str] = None
 
 
 class SpecDraft(BaseModel):
