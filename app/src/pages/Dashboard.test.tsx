@@ -1623,9 +1623,10 @@ describe('Unified Mission Control Fleet Strip on Dashboard (→3094)', () => {
     const banner = within(strip).getByTestId('mission-control-conflict-banner')
     fireEvent.click(within(banner).getByRole('button', { name: /Acquire Lock/i }))
     await waitFor(() => {
-      expect(api.post).toHaveBeenCalledWith('/locks', {
-        path: 'app/src/pages/Dashboard.tsx',
-        holder: 'operator',
+      // →3191: the real lock route is POST /agents/locks with { name };
+      // the old '/locks' address never existed on the backend.
+      expect(api.post).toHaveBeenCalledWith('/agents/locks', {
+        name: 'app/src/pages/Dashboard.tsx',
       })
     })
   })
