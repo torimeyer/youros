@@ -6,16 +6,14 @@ const BASE = '/api'
 // Hard upper bound on how long any API call can hang before the UI
 // treats it as a failure. A stuck fetch (proxy timeout, dropped socket,
 // buggy server) must never pin a button in its "sending" state forever.
-// Exported so tests can shorten it via Object.defineProperty on a mock
-// or override the module entirely.
-export const REQUEST_TIMEOUT_MS = 30000
+const REQUEST_TIMEOUT_MS = 30000
 
 // Default transient retry policy for idempotent GET requests in the browser
 // so brief backend restarts (unmarked proxy 502/504, restarting 503, or
 // connection resets) self-heal without flashing empty states (→3109).
 export const DEFAULT_GET_RETRIES = 4
 export const DEFAULT_GET_RETRY_DELAY_MS = 350
-export const RESTARTING_HEADER = 'X-YourOS-Restarting'
+const RESTARTING_HEADER = 'X-YourOS-Restarting'
 
 const GATEWAY_RETRY_STATUSES = new Set([502, 504])
 
@@ -256,7 +254,7 @@ async function request<T>(method: string, path: string, body?: unknown, options:
 }
 
 // Per-attempt timeout for settings saves; see patchWithSettingsBarrier.
-export const SETTINGS_SAVE_TIMEOUT_MS = 5000
+const SETTINGS_SAVE_TIMEOUT_MS = 5000
 
 // →2777: every PATCH /settings records its keys with the write barrier so
 // a settings fetch that raced the save cannot overwrite the newer local

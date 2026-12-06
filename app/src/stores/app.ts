@@ -142,33 +142,21 @@ export const PROVIDER_TO_MODEL: Record<string, string> = {
   'Google Gemini': 'gemini',
 }
 
-// Standard terminology (always used)
-const TERMS = {
-  task: 'Task', tasks: 'Tasks',
-  note: 'Note', notes: 'Notes',
-} as const
-
-export type TermKey = keyof typeof TERMS
-
-export function useTerms() {
-  return (key: TermKey) => TERMS[key]
-}
-
-export interface EnterpriseUser {
+interface EnterpriseUser {
   authenticated: boolean
   email: string
   role: string
 }
 
-export type InstanceMode = 'personal' | 'team'
+type InstanceMode = 'personal' | 'team'
 
-export type SidebarPosition = 'left' | 'right'
-export type FontSize = 'small' | 'medium' | 'large'
-export type IconStyle = 'filled' | 'outlined'
-export type CardStyle = 'glass' | 'solid'
-export type DashboardLayout = 'full' | 'focus'
-export type StatusDotStyle = 'dots' | 'badges'
-export type GreetingStyle = 'time' | 'quote' | 'none'
+type SidebarPosition = 'left' | 'right'
+type FontSize = 'small' | 'medium' | 'large'
+type IconStyle = 'filled' | 'outlined'
+type CardStyle = 'glass' | 'solid'
+type DashboardLayout = 'full' | 'focus'
+type StatusDotStyle = 'dots' | 'badges'
+type GreetingStyle = 'time' | 'quote' | 'none'
 
 // A spec that the user just asked to create (via "Make spec" on a
 // roadmap bullet) whose backend generation is still in flight. Lives
@@ -176,7 +164,7 @@ export type GreetingStyle = 'time' | 'quote' | 'none'
 // the user navigates there, without waiting on the POST to return.
 // Keyed by tempId in pendingSpecs so a single session can have several
 // in flight at once.
-export interface PendingSpec {
+interface PendingSpec {
   tempId: string
   title: string
   status: 'generating' | 'ready' | 'error'
@@ -379,18 +367,18 @@ export function cancelHydrationRetry(): void {
 // MIN keeps the chat usable (message list still readable, input still wide
 // enough to type a sentence). MAX reserves room for the sidebar (224px)
 // plus a sliver of main content so nothing gets hidden behind the chat.
-export const CHAT_WIDTH_MIN = 280
-export const CHAT_WIDTH_RESERVED_FOR_REST = 320
+const CHAT_WIDTH_MIN = 280
+const CHAT_WIDTH_RESERVED_FOR_REST = 320
 
-export const SIDEBAR_WIDTH_DEFAULT = 224
-export const SIDEBAR_WIDTH_MIN = 200
-export const SIDEBAR_WIDTH_MAX = 400
+const SIDEBAR_WIDTH_DEFAULT = 224
+const SIDEBAR_WIDTH_MIN = 200
+const SIDEBAR_WIDTH_MAX = 400
 
-export function clampSidebarWidth(width: number): number {
+function clampSidebarWidth(width: number): number {
   return Math.max(SIDEBAR_WIDTH_MIN, Math.min(SIDEBAR_WIDTH_MAX, Math.round(width)))
 }
 
-export function clampChatWidth(width: number, viewportWidth: number): number {
+function clampChatWidth(width: number, viewportWidth: number): number {
   const ceiling = Math.max(CHAT_WIDTH_MIN, viewportWidth - CHAT_WIDTH_RESERVED_FOR_REST)
   return Math.max(CHAT_WIDTH_MIN, Math.min(ceiling, Math.round(width)))
 }
