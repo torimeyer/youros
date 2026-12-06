@@ -79,3 +79,7 @@ projects/
 # Plans are local-only, never committed (standing rule 2026-07-06)
 docs/uat/
 docs/fix/*-plan.md
+
+# Relevance reviews of the private backlog (local only)
+docs/research/spec-relevance-*.md
+docs/research/task-relevance-review-*.md
