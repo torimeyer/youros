@@ -1,0 +1,134 @@
+"""Origin check for HTTP requests and websocket handshakes (→3190 A1).
+
+A web page open in the user's browser could otherwise drive the local
+backend: open /ws/chat and run prompts, or fire body-less POSTs such as
+/api/agents/cancel-all (no CORS preflight for those). The guard rejects
+any request whose Origin header is present and not on the allowed list.
+Requests with no Origin header (curl, agents, scripts) keep working.
+
+These tests run against the real ``main.app`` so they prove the guard is
+registered centrally and covers every websocket route, not just one.
+"""
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+import pytest
+from starlette.routing import WebSocketRoute
+from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+FOREIGN = "https://evil.example.com"
+APP_ORIGIN = "https://localhost:3010"
+
+
+@pytest.fixture
+def client():
+    from main import app
+
+    # No context manager: skip lifespan so no background loops start.
+    return TestClient(app)
+
+
+def _ws_paths() -> list[str]:
+    from main import app
+
+    paths = []
+    for route in app.routes:
+        if isinstance(route, WebSocketRoute):
+            paths.append(re.sub(r"\{[^}]+\}", "x", route.path))
+    return paths
+
+
+def test_app_has_websocket_routes():
+    # Guard against the parametrized test below silently checking nothing.
+    assert "/ws/chat" in _ws_paths()
+    assert len(_ws_paths()) >= 10
+
+
+def test_foreign_origin_websocket_refused(client):
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect("/ws/chat", headers={"origin": FOREIGN}):
+            pass
+    assert exc.value.code == 1008
+
+
+@pytest.mark.parametrize("path", _ws_paths())
+def test_every_websocket_route_refuses_foreign_origin(client, path):
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect(path, headers={"origin": FOREIGN}):
+            pass
+    assert exc.value.code == 1008
+
+
+def test_null_origin_websocket_refused(client):
+    # Sandboxed iframes and file:// pages send "Origin: null".
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect("/ws/chat", headers={"origin": "null"}):
+            pass
+    assert exc.value.code == 1008
+
+
+def test_same_origin_websocket_accepted(client):
+    with client.websocket_connect("/ws/chat", headers={"origin": APP_ORIGIN}) as ws:
+        # Accepted: the handshake completed and the socket is usable.
+        assert ws is not None
+
+
+def test_no_origin_websocket_accepted(client):
+    with client.websocket_connect("/ws/chat") as ws:
+        assert ws is not None
+
+
+def test_foreign_origin_post_refused_with_403(client):
+    # Body-less POST: a browser sends it with no CORS preflight.
+    resp = client.post("/api/agents/cancel-all", headers={"origin": FOREIGN})
+    assert resp.status_code == 403
+
+
+def test_foreign_origin_get_refused_with_403(client):
+    resp = client.get("/api/health", headers={"origin": FOREIGN})
+    assert resp.status_code == 403
+
+
+def test_no_origin_post_still_works(client):
+    resp = client.post("/api/agents/cancel-all")
+    assert resp.status_code == 200
+
+
+def test_allowed_origin_post_works(client):
+    resp = client.post("/api/agents/cancel-all", headers={"origin": APP_ORIGIN})
+    assert resp.status_code == 200
+
+
+def test_backend_served_app_origin_allowed(client):
+    # The built app served by the backend itself (app/dist on :8000).
+    resp = client.get("/api/health", headers={"origin": "https://127.0.0.1:8000"})
+    assert resp.status_code == 200
+
+
+def test_extension_origin_allowed_only_for_gemini_capture(client):
+    ext = "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
+    # The yourOS Gemini Capture extension (extension/background.js) posts
+    # here from its service worker, which carries its chrome-extension://
+    # origin. The route has its own bearer token check, so with no token
+    # the guard lets it through and the route answers 401, not 403.
+    capture = client.post(
+        "/api/gemini-capture",
+        headers={"origin": ext},
+        json={
+            "conversation_id": "c1",
+            "role": "user",
+            "text": "hi",
+            "timestamp": "2026-12-06T00:00:00Z",
+            "turn_index": 0,
+        },
+    )
+    assert capture.status_code == 401
+    # Any other route stays closed to extension origins.
+    other = client.post("/api/agents/cancel-all", headers={"origin": ext})
+    assert other.status_code == 403
