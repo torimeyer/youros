@@ -495,21 +495,6 @@ def clear_detection_cache() -> None:
     _detection_cache["expires_at"] = 0.0
 
 
-def has_cached_auth_status() -> bool:
-    """Return True when a non-stale cached detection result exists.
-
-    Callers that want to warm the cache (e.g. ``prewarm_fleet``) can use
-    this to skip a redundant shell-out when a very recent probe already
-    answered the question. This keeps demo-critical spawns fast even when
-    the user hits Prewarm multiple times in a row.
-    """
-    now = time.monotonic()
-    return (
-        _detection_cache["result"] is not None
-        and now < _detection_cache["expires_at"]
-    )
-
-
 def _find_claude_binary() -> Optional[str]:
     """Return the absolute path to the ``claude`` program or None."""
     return shutil.which("claude")

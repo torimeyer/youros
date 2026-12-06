@@ -8260,63 +8260,6 @@ async def list_fleets():
     return {"fleets": list_fleet_templates()}
 
 
-@router.post("/agents/fleets/{fleet_id}/prewarm")
-async def prewarm_fleet(fleet_id: str):
-    """Warm up everything that slows down the first spawn of a fleet.
-
-    Demo-critical: when Tori clicks the fleet template button on stage,
-    every agent spawn would otherwise pay for a cold ``claude auth
-    status`` probe (up to ~1.5 s), plus the template lookup, plus the
-    shared agent workspace mkdir. This endpoint does all of that once in
-    advance so the visible ``/fleets/spawn`` latency drops to the pure
-    subprocess fork time.
-
-    Returns a small readiness dict. Safe to call on every Agents page
-    mount. Never spawns actual agents.
-    """
-    from pathlib import Path
-    from services.fleet_templates import list_fleet_templates
-    from services.claude_code_provider import (
-        is_claude_code_available,
-        has_cached_auth_status,
-        _find_claude_binary,
-    )
-
-    templates = list_fleet_templates()
-    fleet = next((f for f in templates if f["id"] == fleet_id), None)
-    if not fleet:
-        raise HTTPException(status_code=404, detail=f"Fleet template '{fleet_id}' not found")
-
-    # Warm the auth-status cache. The very first spawn otherwise blocks
-    # on `claude auth status` which adds ~1.5 s per member on a cold run.
-    # Skip the force-probe when we already have a fresh cached result so
-    # hitting Prewarm twice in a row stays cheap. Tori can still force a
-    # refresh via Settings (that path still passes force=True explicitly).
-    if has_cached_auth_status():
-        auth_ok = await is_claude_code_available()
-    else:
-        auth_ok = await is_claude_code_available(force=True)
-    binary_path = _find_claude_binary()
-
-    # Touch the shared agent workspace dir so the first member does not
-    # pay for the mkdir. Harmless if the dir already exists.
-    try:
-        workspace_dir = youros_home() / "agent_workspace"
-        workspace_dir.mkdir(parents=True, exist_ok=True)
-    except Exception:
-        # Never let a fs hiccup fail the prewarm. The spawn path will
-        # retry the mkdir itself.
-        pass
-
-    return {
-        "ready": True,
-        "fleet_id": fleet_id,
-        "member_count": len(fleet.get("members", [])),
-        "auth_ok": auth_ok,
-        "binary_path": binary_path,
-    }
-
-
 @router.post("/agents/ack-bot/backfill")
 async def backfill_ack_bots():
     """Start an ack bot for every running registered subagent.
@@ -11562,15 +11505,6 @@ async def install_persona_templates(body: dict):
     return {"installed": installed, "count": len(installed)}
 
 
-@router.post("/agents/pm-templates/{template_id}/install")
-async def install_template(template_id: str):
-    """Mark a marketplace template as installed."""
-    changed = agent_templates_store.install(template_id)
-    if not changed:
-        return {"result": "already_installed", "id": template_id}
-    return {"result": "installed", "id": template_id}
-
-
 @router.post("/agents/pm-templates")
 async def create_pm_template(body: dict):
     """Create a new custom agent template."""
@@ -12451,111 +12385,6 @@ async def agents_state_ws(websocket: WebSocket):
     finally:
         if keepalive:
             keepalive.cancel()
-
-
-@router.websocket("/ws/agent/{name}")
-async def agent_stream(websocket: WebSocket, name: str):
-    await websocket.accept()
-    proc = active_agents.get(name)
-    if not proc or not proc.stdout:
-        await websocket.send_json({"type": "error", "data": f"No active agent '{name}'"})
-        await websocket.close()
-        return
-
-    async def read_stdout():
-        """Stream agent stdout lines to the WebSocket client."""
-        try:
-            async for line in proc.stdout:
-                await websocket.send_json({
-                    "type": "output",
-                    "data": line.decode().rstrip(),
-                })
-            return_code = await proc.wait()
-            await websocket.send_json({
-                "type": "done",
-                "return_code": return_code,
-            })
-            if name in active_agents:
-                del active_agents[name]
-            _agent_stdin_writers.pop(name, None)
-        except WebSocketDisconnect:
-            # Normal client-side disconnect. Not an error.
-            pass
-        except Exception:
-            # Unexpected failures must be visible in server logs,
-            # otherwise silent WebSocket deaths hide real bugs
-            # (JSON encode errors, send_json on a closed socket,
-            # subprocess read failures). Leave the stack trace.
-            logger.exception("agent attach read_stdout failed for %s", name)
-
-    async def read_client():
-        """Read messages from the WebSocket client and forward to agent."""
-        try:
-            while True:
-                data = await websocket.receive_json()
-                msg_type = data.get("type", "")
-                if msg_type == "nudge":
-                    message = data.get("message", "").strip()
-                    if not message:
-                        continue
-
-                    # Write nudge file
-                    nudge_data = await ostk.write_nudge(name, message)
-
-                    # Try stdin delivery
-                    delivery = "file_only"
-                    if proc and hasattr(proc, "stdin") and proc.stdin:
-                        try:
-                            proc.stdin.write((message + "\n").encode())
-                            await proc.stdin.drain()
-                            delivery = "stdin"
-                        except (BrokenPipeError, ConnectionResetError, OSError):
-                            pass
-
-                    delivery_message = _nudge_delivery_message(delivery, name)
-
-                    # Track in session history
-                    if name not in nudge_history:
-                        nudge_history[name] = []
-                    record = {
-                        "message": message,
-                        "timestamp": nudge_data["timestamp"],
-                        "source": "ui",
-                        "stdin_delivered": delivery == "stdin",
-                        "delivery": delivery,
-                        "delivery_message": delivery_message,
-                    }
-                    nudge_history[name].append(record)
-
-                    # Echo the nudge back to the client for display
-                    await websocket.send_json({
-                        "type": "nudge_ack",
-                        "data": record,
-                    })
-        except WebSocketDisconnect:
-            pass
-        except Exception:
-            logger.exception("agent attach read_client failed for %s", name)
-
-    # Run both tasks concurrently
-    stdout_task = asyncio.create_task(read_stdout())
-    client_task = asyncio.create_task(read_client())
-    try:
-        done, pending = await asyncio.wait(
-            [stdout_task, client_task],
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        for task in pending:
-            task.cancel()
-        # Await cancelled tasks so their CancelledError is processed and they
-        # are not destroyed while still pending ("Task was destroyed but it is pending!").
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-    except Exception:
-        logger.exception("agent attach task wait failed for %s", name)
-        stdout_task.cancel()
-        client_task.cancel()
-        await asyncio.gather(stdout_task, client_task, return_exceptions=True)
 
 
 @router.websocket("/ws/agents/{name}/stream")

@@ -1080,44 +1080,6 @@ async def test_create_draft_compat_endpoint(client, tmp_path, monkeypatch):
     assert any(drafts_dir.glob("*.md"))
 
 
-@pytest.mark.asyncio
-async def test_promote_compat_endpoint(client):
-    """Compat /api/docs/promote delegates to promote_draft (same pure-Python path)."""
-    from config import PROJECT_ROOT
-    from services.ostk import USER_SPECS_DIR, ostk as _ostk_svc
-
-    draft_dir = Path(PROJECT_ROOT) / "docs" / "draft"
-    draft_dir.mkdir(parents=True, exist_ok=True)
-    USER_SPECS_DIR.mkdir(parents=True, exist_ok=True)
-    draft_path = draft_dir / "test-compat-promote-tmp.md"
-    spec_path = USER_SPECS_DIR / "test-compat-promote-tmp.md"
-    draft_path.write_text(
-        "---\ntitle: Compat Promote Test\nstatus: draft\n---\n# Compat Test\n\n"
-        "See api/services/receipts_gate.py for implementation.\n\n- [ ] AC item\n"
-    )
-    try:
-        # Same class as ->1940: doc_promote calls doc_decompose which leaks real tasks.
-        with patch.object(_ostk_svc, "doc_decompose", new_callable=AsyncMock):
-            resp = await client.post(
-                "/api/docs/promote",
-                json={"path": "docs/draft/test-compat-promote-tmp.md"},
-            )
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["result"] == str(spec_path)
-    finally:
-        draft_path.unlink(missing_ok=True)
-        spec_path.unlink(missing_ok=True)
-
-
-@pytest.mark.asyncio
-async def test_decompose_compat_endpoint(client):
-    """POST /docs/decompose compat alias also returns the no-op response (→2938)."""
-    resp = await client.post("/api/docs/decompose", json={"path": "docs/spec/plan.md"})
-
-    assert resp.status_code == 200
-    assert resp.json()["task_ids"] == []
-
-
 # --- Path validation / traversal regression tests ---
 
 

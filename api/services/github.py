@@ -277,22 +277,6 @@ async def get_pr(owner: str, repo: str, number: int) -> dict:
     return result
 
 
-async def create_issue(title: str, body: str = "", labels: Optional[list[str]] = None) -> dict:
-    """Create a new issue in the connected repo."""
-    repo = _repo()
-    payload: dict = {"title": title}
-    if body:
-        payload["body"] = body
-    if labels:
-        payload["labels"] = labels
-    data = await _github_post(f"/repos/{repo}/issues", payload)
-    return {
-        "number": data.get("number"),
-        "title": data.get("title", ""),
-        "html_url": data.get("html_url", ""),
-    }
-
-
 async def update_issue(issue_number: int, state: Optional[str] = None, labels: Optional[list[str]] = None) -> dict:
     """Update an existing issue."""
     repo = _repo()

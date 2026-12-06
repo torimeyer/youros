@@ -953,40 +953,6 @@ async def start_peer_chat(body: dict):
     return {"ok": True, "turns": turns}
 
 
-@router.post("/api/chat/tools/run")
-async def run_chat_tool(body: dict, request: Request = None):
-    from services.rate_limit import rate_limit_check
-    if request is not None:
-        rate_limit_check(request, "chat.send")
-    """Execute a single chat tool by name and return the result string.
-
-    Mirrors the inline tool dispatch the chat WebSocket performs after
-    the model emits a ``tool_use`` block. Used by the demo smoke script
-    so each chat-driven surface can be hit by a plain HTTP curl without
-    booting a full streaming chat session. Body shape:
-
-        {"name": "build_tasks_from_file", "input": {"file_path": "..."}}
-
-    Returns ``{"result": "<tool stdout>"}`` on success, or HTTP 400 if
-    the tool name is unknown / the input is malformed.
-    """
-    from services.tool_executor import execute_tool
-
-    name = (body or {}).get("name")
-    if not name or not isinstance(name, str):
-        raise HTTPException(status_code=400, detail="name is required")
-    raw_input = (body or {}).get("input") or {}
-    if not isinstance(raw_input, dict):
-        raise HTTPException(status_code=400, detail="input must be an object")
-    try:
-        result = await execute_tool(name, raw_input)
-    except KeyError as exc:
-        raise HTTPException(status_code=400, detail=f"missing field: {exc}")
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail=str(exc))
-    return {"result": result}
-
-
 @router.get("/api/giphy/search")
 async def search_giphy(q: str = Query(...), limit: int = Query(default=12, le=25)):
     """Search Giphy for GIFs."""

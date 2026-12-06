@@ -6,8 +6,7 @@ post-meeting follow-ups.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter
 
 from services.meeting_tasks import (
     tasks_for_meeting,
@@ -35,19 +34,3 @@ async def meeting_nudge(event_id: str):
     """Return a post-meeting follow-up nudge if the meeting has ended."""
     return await post_meeting_nudge(event_id)
 
-
-class FollowUpRequest(BaseModel):
-    title: str
-    description: str = ""
-
-
-@router.post("/meetings/{event_id}/follow-up")
-async def create_follow_up(event_id: str, body: FollowUpRequest):
-    """Create a follow-up task linked to a meeting."""
-    from services.ostk import ostk, OstkError
-
-    try:
-        result = await ostk.add_task(body.title, description=body.description)
-        return {"ok": True, "result": result, "event_id": event_id}
-    except OstkError as exc:
-        raise HTTPException(status_code=500, detail=str(exc))

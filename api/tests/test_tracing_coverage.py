@@ -231,29 +231,6 @@ async def test_settings_patch_fires(monkeypatch):
 # probe_run
 # ---------------------------------------------------------------------------
 
-@pytest.mark.asyncio
-async def test_probe_run_fires(monkeypatch):
-    """run_probe emits probe_run."""
-    import services.probe_runner as pr_mod
-
-    events: list[str] = []
-
-    def spy(name, **kwargs):
-        events.append(name)
-
-    monkeypatch.setattr(
-        "services.tracing.trace_event",
-        spy,
-        raising=False,
-    )
-    monkeypatch.setattr(pr_mod, "_resolve_provider", MagicMock(return_value="claude"), raising=False)
-    monkeypatch.setattr(pr_mod, "_probe_claude", MagicMock(return_value={"ok": True}), raising=False)
-
-    await pr_mod.run_probe()
-
-    assert "probe_run" in events
-
-
 # ---------------------------------------------------------------------------
 # live_task_tracker teardown regression
 # ---------------------------------------------------------------------------

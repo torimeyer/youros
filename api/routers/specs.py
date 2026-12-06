@@ -4264,17 +4264,3 @@ async def get_recent_docs_compat():
 async def create_draft_compat(body: SpecDraft):
     return await create_draft(body)
 
-
-@_compat.post("/docs/promote")
-async def promote_draft_compat(body: SpecPromote):
-    return await promote_draft(body)
-
-
-@_compat.post("/docs/decompose")
-async def decompose_spec_compat(body: SpecDecompose):
-    return await decompose_spec(body)
-
-
-@_compat.delete("/docs/{doc_path:path}")
-async def delete_doc_compat(doc_path: str):
-    return await delete_spec(doc_path)

@@ -382,8 +382,3 @@ class ResolveDuplicateBody(BaseModel):
 class ResolveDuplicatesBulkBody(BaseModel):
     threshold: float = 0.8
 
-
-# Backward-compatible aliases so any code still using the old names works.
-DocDraft = SpecDraft
-DocPromote = SpecPromote
-DocDecompose = SpecDecompose

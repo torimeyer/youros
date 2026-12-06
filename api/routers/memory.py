@@ -104,11 +104,6 @@ class SplitTopicRequest(BaseModel):
     topic_name: str
 
 
-class RenameTopicRequest(BaseModel):
-    old_name: str
-    new_name: str
-
-
 @router.post("/user/split-topic")
 async def split_topic(body: SplitTopicRequest):
     """Move bullets from the index into a named topic file."""
@@ -124,15 +119,6 @@ async def split_topic(body: SplitTopicRequest):
         raise HTTPException(status_code=404, detail="None of the bullets were found in memory")
         
     return {"ok": True, "succeeded": len(succeeded), "failed": len(failed)}
-
-
-@router.post("/user/rename-topic")
-async def rename_topic(body: RenameTopicRequest):
-    """Rename a topic file and update the index link."""
-    ok = _user_mem.rename_topic(body.old_name, body.new_name)
-    if not ok:
-        raise HTTPException(status_code=404, detail="Topic file not found")
-    return {"ok": True}
 
 
 class SuggestTopicsRequest(BaseModel):

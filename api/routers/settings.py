@@ -332,15 +332,6 @@ async def get_probe_status():
     return {"last_probe_result": result}
 
 
-@router.post("/settings/probe/run")
-async def run_probe():
-    """Run a health check probe and save the result."""
-    from services.probe_runner import run_probe
-    result = await run_probe()
-    settings_store.update({"last_probe_result": result})
-    return result
-
-
 @router.delete("/settings/data")
 async def wipe_user_data():
     """Delete all user data inside ~/.youros/ except settings.json."""

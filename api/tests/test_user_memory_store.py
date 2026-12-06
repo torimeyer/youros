@@ -276,34 +276,6 @@ class TestSplitIntoTopic:
         assert store._undo_snapshot is not None
 
 
-class TestRenameTopic:
-    def test_rename_renames_file(self, tmp_memory_path, monkeypatch):
-        topic_dir = tmp_memory_path.parent / "memory"
-        monkeypatch.setattr(store, "_TOPIC_DIR", topic_dir)
-        store.append_bullet("Preferences", "use plain language")
-        store.split_into_topic("plain language", "style")
-        result = store.rename_topic("style", "writing-style")
-        assert result is True
-        assert not (topic_dir / "style.md").exists()
-        assert (topic_dir / "writing-style.md").exists()
-
-    def test_rename_updates_index_link(self, tmp_memory_path, monkeypatch):
-        topic_dir = tmp_memory_path.parent / "memory"
-        monkeypatch.setattr(store, "_TOPIC_DIR", topic_dir)
-        store.append_bullet("Preferences", "use plain language")
-        store.split_into_topic("plain language", "style")
-        store.rename_topic("style", "writing-style")
-        content = tmp_memory_path.read_text(encoding="utf-8")
-        assert "[writing-style](memory/writing-style.md)" in content
-        assert "[style](memory/style.md)" not in content
-
-    def test_rename_nonexistent_topic_returns_false(self, tmp_memory_path, monkeypatch):
-        topic_dir = tmp_memory_path.parent / "memory"
-        monkeypatch.setattr(store, "_TOPIC_DIR", topic_dir)
-        result = store.rename_topic("nonexistent", "new-name")
-        assert result is False
-
-
 class TestReadForContext:
     def test_no_overflow_returns_full_index(self, tmp_memory_path):
         tmp_memory_path.write_text("# Preferences\n- use plain language\n", encoding="utf-8")
