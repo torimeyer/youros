@@ -331,7 +331,13 @@ def test_marketplace_seed_writes_agentfiles_on_first_load(tmp_path, monkeypatch)
     mod._seed_marketplace_agentfiles()
 
     # At least one marketplace template should have produced a file.
-    marketplace_templates = [t for t in mod.BUILTIN_AGENT_TEMPLATES if t.get("source") == "marketplace"]
+    # Research, Review and Test keep their one hand-written file in agents/ (→3189),
+    # so the seeder writes no marketplace copy for them.
+    marketplace_templates = [
+        t for t in mod.BUILTIN_AGENT_TEMPLATES
+        if t.get("source") == "marketplace"
+        and mod._name_to_stem(t["name"]) not in mod.ROOT_AGENTFILE_STEMS
+    ]
     assert marketplace_templates, "Expected at least one marketplace template"
 
     files = list(fake_mkt_dir.glob("*.agent"))

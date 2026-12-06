@@ -214,14 +214,6 @@
       "name": "Refactor Plan",
       "desc": "Review messy code and propose a clean refactoring plan."
     },
-    "marketplace/research": {
-      "desc": "Finds information for you. Searches the web, reads sources, and writes a clear summary of what it found.",
-      "name": "Research"
-    },
-    "marketplace/review": {
-      "desc": "Reads through code changes and flags bugs, missing edge cases, style issues, and security concerns. Gives clear, actionable feedback.",
-      "name": "Review"
-    },
     "roadmap": {
       "desc": "Draft a multi-year quarterly roadmap from a set of initiatives.",
       "mcp": [
@@ -243,10 +235,6 @@
     "study-guide": {
       "name": "Study Guide",
       "desc": "Turn class notes into a study guide with key concepts and example questions."
-    },
-    "marketplace/test": {
-      "desc": "Runs your tests and tells you what passed and what broke. For failures, it reads the code and suggests how to fix them.",
-      "name": "Test"
     },
     "trip-planner": {
       "name": "Trip Planner",
