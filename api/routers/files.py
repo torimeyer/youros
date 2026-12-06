@@ -409,6 +409,59 @@ async def files_timeline(limit: int = Query(50, ge=1, le=200)):
     return {"files": entries[:limit]}
 
 
+@router.get("/files/uploads")
+async def files_uploads():
+    """List the files the user uploaded, newest first (→3191).
+
+    Uploads live in the Source Library (``~/.youros/sources/default/``),
+    one ``<id>.<ext>`` file per upload plus an ``<id>.json`` sidecar.
+    Pasted links (type "url") are not uploads and are left out. The shape
+    matches /files/timeline so the chat attachment picker reads both the
+    same way, and ``path`` points at the stored file.
+    """
+    import json
+    import mimetypes
+
+    from services import source_library
+
+    d = source_library.SOURCES_BASE / "default"
+    if not d.is_dir():
+        return {"files": []}
+
+    entries = []
+    for meta_file in d.glob("*.json"):
+        try:
+            meta = json.loads(meta_file.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict) or meta.get("type") == "url":
+            continue
+        sid = meta.get("id") or meta_file.stem
+        content = d / f"{sid}.{meta.get('type', '')}"
+        if not content.is_file():
+            continue
+        name = meta.get("title") or content.name
+        mime, _ = mimetypes.guess_type(name)
+        try:
+            size = content.stat().st_size
+        except OSError:
+            continue
+        entries.append(
+            {
+                "id": sid,
+                "name": name,
+                "path": str(content),
+                "size": size,
+                "modified_at": meta.get("upload_time", ""),
+                "mime_type": mime or "application/octet-stream",
+                "provenance": {"source": "upload"},
+            }
+        )
+
+    entries.sort(key=lambda e: e["modified_at"], reverse=True)
+    return {"files": entries}
+
+
 @router.post("/files/open")
 async def open_file_native(path: str = Query(..., description="Relative or absolute path to the file")):
     """Open a file in the system's default native app (macOS: open, Linux: xdg-open).
