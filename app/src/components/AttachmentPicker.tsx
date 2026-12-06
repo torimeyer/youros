@@ -115,7 +115,8 @@ function TabContent({
             source: 'agent',
           }))
         } else if (tab === 'uploads') {
-          const res = await api.get<{ files: TimelineFile[] }>('/files/list?path=uploads')
+          // Files the user uploaded to the Source Library, same shape as /files/timeline.
+          const res = await api.get<{ files: TimelineFile[] }>('/files/uploads')
           result = res.files.map((f) => ({
             id: f.id ?? f.name,
             name: f.name,

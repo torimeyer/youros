@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, act } from '@testing-library/react'
 import { api } from './lib/api'
 import { useAppStore } from './stores/app'
+import { useGrantsStore } from './stores/grantsStore'
+import { useLocksStore } from './stores/locksStore'
 
 vi.mock('./lib/api', () => ({
   api: {
@@ -193,5 +195,76 @@ describe('App routing', () => {
     render(<App />)
     await Promise.resolve()
     expect(window.location.search).toBe('?keep=this')
+  })
+})
+
+// →3191: the Agents page reads grantsStore and locksStore, but the feeds
+// that fill them were never mounted, so both stayed empty forever. The app
+// shell now starts each feed exactly once.
+class FakeSocket {
+  static instances: FakeSocket[] = []
+  static CONNECTING = 0
+  static OPEN = 1
+  static CLOSING = 2
+  static CLOSED = 3
+  readyState = 0
+  url: string
+  onopen: ((ev: unknown) => void) | null = null
+  onclose: ((ev: unknown) => void) | null = null
+  onerror: ((ev: unknown) => void) | null = null
+  onmessage: ((ev: { data: string }) => void) | null = null
+  constructor(url: string) {
+    this.url = url
+    FakeSocket.instances.push(this)
+  }
+  send() {}
+  close() { this.readyState = 3 }
+  open() { this.readyState = 1; this.onopen?.({}) }
+  emit(payload: unknown) { this.onmessage?.({ data: JSON.stringify(payload) }) }
+}
+
+describe('App live grants and locks feeds (→3191)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    FakeSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeSocket)
+    useAppStore.setState({ hydrated: true, onboarded: true, enterpriseEnabled: false } as never)
+    useGrantsStore.setState({ grants: [], connected: false })
+    useLocksStore.setState({ locks: [], wsConnected: false })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    window.history.pushState({}, '', '/')
+  })
+
+  const socketsFor = (path: string) => FakeSocket.instances.filter((s) => s.url.endsWith(path))
+
+  it('opens one grants feed and one locks feed and fills both stores', async () => {
+    render(<App />)
+    await screen.findByTestId('page-dashboard')
+
+    const grants = socketsFor('/api/ws/grants/state')
+    const locks = socketsFor('/api/ws/locks/state')
+    expect(grants).toHaveLength(1)
+    expect(locks).toHaveLength(1)
+
+    act(() => {
+      grants[0].open()
+      locks[0].open()
+    })
+    expect(useGrantsStore.getState().connected).toBe(true)
+    expect(useLocksStore.getState().wsConnected).toBe(true)
+
+    act(() => {
+      grants[0].emit({
+        type: 'snapshot',
+        grants: [{ id: 'g1', agent: 'agent-1', type: 'fs', target: '/tmp', status: 'pending', requested_at: '2026-12-06T00:00:00Z' }],
+      })
+      locks[0].emit({ type: 'snapshot', locks: [{ name: 'app/src/x.ts', holder: 'agent-1' }] })
+    })
+
+    expect(useGrantsStore.getState().grants.map((g) => g.id)).toEqual(['g1'])
+    expect(useLocksStore.getState().locks.map((l) => l.name)).toEqual(['app/src/x.ts'])
   })
 })

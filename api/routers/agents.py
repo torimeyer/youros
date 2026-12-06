@@ -11898,6 +11898,28 @@ async def list_locks():
     return {"locks": locks}
 
 
+class LockAcquire(BaseModel):
+    name: str
+
+
+@router.post("/agents/locks")
+async def acquire_lock(body: LockAcquire):
+    """Take a coordination lock by name (the fleet strip's "Acquire Lock").
+
+    Returns 409 with the kernel's reason when the lock cannot be taken, so
+    the UI can show the failure instead of pretending it worked (→3191).
+    """
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Lock name cannot be empty")
+    try:
+        result = await ostk.create_lock(name)
+    except OstkError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    asyncio.create_task(_publish_locks_state())
+    return {"result": result, "lock": name, "action": "acquired"}
+
+
 @router.get("/agents/spawn-locks")
 async def get_spawn_locks(paths: Optional[str] = Query(default=None)):
     """List active spawn path-locks, optionally filtered to entries overlapping given paths.

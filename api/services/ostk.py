@@ -800,6 +800,25 @@ class OstkService:
         if head == "recall" and len(args) >= 2:
             return ("recall", {"query": " ".join(args[1:])})
 
+        # Coordination locks (→3191). ostk 7.x takes ``--action`` and
+        # ``--name`` flags, and only the daemon answers ``list``, so the
+        # socket is the real path. The CLI keeps its own lock table that
+        # agents never see.
+        if head == "lock":
+            lock_params: dict[str, object] = {}
+            rest = args[1:]
+            i = 0
+            while i < len(rest):
+                tok = rest[i]
+                if tok in ("--action", "--name") and i + 1 < len(rest):
+                    lock_params[tok[2:]] = rest[i + 1]
+                    i += 2
+                else:
+                    i += 1
+            if "action" not in lock_params:
+                return None
+            return ("lock", lock_params)
+
         if head == "context-pages":
             params: dict[str, object] = {}
             rest = args[1:]
@@ -4731,7 +4750,7 @@ class OstkService:
         If no locks exist or the command fails, returns an empty list.
         """
         try:
-            raw = await self._run("lock", "list", timeout=5)
+            raw = await self._run("lock", "--action", "list", timeout=5)
         except OstkError:
             return []
 
@@ -4739,13 +4758,20 @@ class OstkService:
             return []
 
         locks: list[dict] = []
-        # Try JSON parse first
+        # Try JSON parse first. The kernel names each lock under "lock";
+        # the API and frontend use "name", so copy it across.
         try:
             parsed = json.loads(raw)
+            items = None
             if isinstance(parsed, list):
-                return parsed
-            if isinstance(parsed, dict) and "locks" in parsed:
-                return parsed["locks"]
+                items = parsed
+            elif isinstance(parsed, dict) and "locks" in parsed:
+                items = parsed["locks"]
+            if items is not None:
+                for item in items:
+                    if isinstance(item, dict) and "name" not in item and "lock" in item:
+                        item["name"] = item["lock"]
+                return items
         except json.JSONDecodeError:
             pass
 
@@ -4769,7 +4795,11 @@ class OstkService:
 
     async def release_lock(self, name: str) -> str:
         """Release a coordination lock by name."""
-        return await self._run("lock", "release", name, timeout=5)
+        return await self._run("lock", "--action", "release", "--name", name, timeout=5)
+
+    async def create_lock(self, name: str) -> str:
+        """Create (acquire) a coordination lock by name. Raises OstkError when it fails."""
+        return await self._run("lock", "--action", "create", "--name", name, timeout=5)
 
     # --- ostk profile wrappers (Tier 2.1) ---
 

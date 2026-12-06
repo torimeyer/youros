@@ -74,6 +74,29 @@ describe('useDashboardFeed polling', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  // →3191: the poll used to read /api/dashboard, which only has task
+  // counts, and copied counts.open into BOTH agentsCount and tasksCount.
+  // The fallback poll must read the same shape the socket snapshot sends
+  // (agents_count, tasks_count) from /api/coordination/dashboard.
+  it('polls the coordination endpoint and keeps agent and task counts separate', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ agents_count: 2, tasks_count: 7, last_sync_at: '2026-12-06T00:00:00Z' }),
+    })
+    renderHook(() => useDashboardFeed())
+    const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1]
+    act(() => ws.triggerOpen())
+    act(() => ws.triggerClose())
+    await act(async () => {})
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/coordination/dashboard')
+    const state = useDashboardStore.getState()
+    expect(state.agentsCount).toBe(2)
+    expect(state.tasksCount).toBe(7)
+    expect(state.lastSyncAt).toBe('2026-12-06T00:00:00Z')
+  })
+
   it('does not stack multiple pollers on repeated WS closes', async () => {
     renderHook(() => useDashboardFeed())
     const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1]

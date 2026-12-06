@@ -73,7 +73,7 @@ describe('AttachmentPicker', () => {
     // Default: agents tab loads first
     mockApi.get.mockImplementation((url: string) => {
       if (url.includes('/files/timeline')) return Promise.resolve(AGENT_FILES)
-      if (url.includes('/files/list')) return Promise.resolve(UPLOAD_FILES)
+      if (url === '/files/uploads') return Promise.resolve(UPLOAD_FILES)
       if (url.includes('/drive/files')) return Promise.resolve(DRIVE_FILES)
       return Promise.reject(new Error('unexpected url'))
     })
@@ -118,6 +118,26 @@ describe('AttachmentPicker', () => {
     })
 
     expect(screen.getByText('upload.png')).toBeInTheDocument()
+    // →3191: /files/list never existed; uploads come from /files/uploads.
+    expect(mockApi.get).toHaveBeenCalledWith('/files/uploads')
+    expect(mockApi.get).not.toHaveBeenCalledWith(expect.stringContaining('/files/list'))
+  })
+
+  it('shows the load failure on the Uploads tab when /files/uploads fails (→3191)', async () => {
+    setup()
+    await waitFor(() => {
+      expect(screen.getByTestId('tab-content-agents')).toBeInTheDocument()
+    })
+    mockApi.get.mockImplementation((url: string) =>
+      url === '/files/uploads' ? Promise.reject(new Error('boom')) : Promise.resolve({ files: [] }),
+    )
+
+    fireEvent.click(screen.getByTestId('tab-uploads'))
+
+    await waitFor(() => {
+      expect(screen.getByText(/Could not load files/)).toBeInTheDocument()
+    })
+    expect(screen.queryByText(/No uploads yet/)).not.toBeInTheDocument()
   })
 
   it('switches to the Drive tab and loads Drive files', async () => {

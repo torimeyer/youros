@@ -8,6 +8,8 @@ import { useRunningAgentsFeed } from './hooks/useRunningAgentsFeed'
 import { useSessionsFeed } from './hooks/useSessionsFeed'
 import { useDashboardFeed } from './hooks/useDashboardFeed'
 import { useNotificationsFeed } from './hooks/useNotificationsFeed'
+import { useGrantsFeed } from './hooks/useGrantsFeed'
+import { useLocksFeed } from './hooks/useLocksFeed'
 import { useTaskFinishedSound } from './hooks/useTaskFinishedSound'
 
 const OnboardingWizard = lazy(() => import('./components/OnboardingWizard'))
@@ -76,6 +78,10 @@ export default function App() {
   useSessionsFeed()
   useDashboardFeed()
   useNotificationsFeed()
+  // →3191: the Agents page reads grantsStore and locksStore; these two
+  // feeds are what fill them. Mounted once here so every page shares them.
+  useGrantsFeed()
+  useLocksFeed()
   useTaskFinishedSound()
   const hydrated = useAppStore((s) => s.hydrated)
   const onboarded = useAppStore((s) => s.onboarded)

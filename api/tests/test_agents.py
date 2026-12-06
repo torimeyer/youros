@@ -6447,7 +6447,10 @@ async def test_ostk_release_lock():
     with patch.object(svc, "_run", mock_run):
         result = await svc.release_lock("deploy-prod")
     assert "released" in result
-    mock_run.assert_called_once_with("lock", "release", "deploy-prod", timeout=5)
+    # →3191: ostk 7.x rejects the positional form; it needs --action/--name.
+    mock_run.assert_called_once_with(
+        "lock", "--action", "release", "--name", "deploy-prod", timeout=5
+    )
 
 
 # ---------------------------------------------------------------------------
