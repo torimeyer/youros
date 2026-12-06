@@ -37,6 +37,7 @@ from fastapi.staticfiles import StaticFiles
 from services.staticfiles_ws_guard import StaticFilesWSGuard, SPAStaticFiles
 from services.request_trace import TraceMiddleware
 from services.loopback_guard import LoopbackGuardMiddleware, _running_under_pytest
+from services.origin_guard import OriginGuardMiddleware
 from services.security_headers import SecurityHeadersMiddleware
 from services.slow_call_middleware import SlowCallMiddleware
 
@@ -187,6 +188,10 @@ async def lifespan(app: FastAPI):
     from services.nonblocking_logging import install_nonblocking_logging
     install_nonblocking_logging()
     await install_signal_shutdown_hook()
+    # →3190: token files saved by older versions were readable by every
+    # local account. Make them owner-only once per start.
+    from services.secret_files import tighten_secret_file_modes
+    await asyncio.to_thread(tighten_secret_file_modes)
     standby = is_standby_mode()
     app.state.standby = standby
     if standby:
@@ -287,6 +292,10 @@ _CORS_ORIGINS = [
 ] + _CORS_EXTRA
 
 app.add_middleware(_StandbySpawnBlockMiddleware)
+# →3190: CORS does not cover websockets or body-less "simple" POSTs, so
+# refuse any HTTP request or websocket handshake that carries an Origin
+# header not on this same list. No Origin (curl, agents) passes through.
+app.add_middleware(OriginGuardMiddleware, allowed_origins=_CORS_ORIGINS)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_CORS_ORIGINS,

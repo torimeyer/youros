@@ -972,6 +972,18 @@ def build_spec_claim_block(spec_id: str, agent_name: str) -> str:
     )
 
 
+# Sentinels (→2891, →3190) shared by BOTH mailbox builders below. They
+# must be the first and last line of every generated block so the title
+# logic in routers/transcripts.py excises the block wholesale.
+MAILBOX_BEGIN_SENTINEL = "<!-- mailbox:begin -->"
+MAILBOX_END_SENTINEL = "<!-- mailbox:end -->"
+
+
+def _wrap_mailbox_block(body: str) -> str:
+    """Wrap a mailbox block body in the begin/end sentinel lines."""
+    return f"{MAILBOX_BEGIN_SENTINEL}\n{body}\n{MAILBOX_END_SENTINEL}"
+
+
 def agent_mailbox_instruction_short(agent_name: str, model: str = "sonnet") -> str:
     """Return a compact mailbox block for fast-spawning agents.
 
@@ -985,6 +997,9 @@ def agent_mailbox_instruction_short(agent_name: str, model: str = "sonnet") -> s
     The short block intentionally keeps every curl target the tests rely
     on: register, heartbeat, /nudges, /reply, /complete. It also embeds
     the agent name literally so curl examples copy paste without edits.
+
+    Wrapped in the same sentinels as the long block (→3190); without them
+    the leading bootstrap line leaked into transcript titles.
     """
     slow = MAILBOX_SLOW_POLL_SECONDS
     base = "https://127.0.0.1:8000/api/agents"
@@ -1005,7 +1020,7 @@ def agent_mailbox_instruction_short(agent_name: str, model: str = "sonnet") -> s
     heartbeat_body = '{"step":"<now>"}'
     reply_body = '{"message":"<reply>"}'
     complete_body = '{"summary":"<one line>"}'
-    return (
+    return _wrap_mailbox_block(
         _bootstrap
         + "## Mailbox (mandatory). Reply fast, the user is on the other end.\n"
         f"Register: curl -sSk -X POST {base}/register {ct} "
@@ -1146,8 +1161,7 @@ def agent_mailbox_instruction(
     """
     fast = MAILBOX_FAST_POLL_SECONDS
     slow = MAILBOX_SLOW_POLL_SECONDS
-    return (
-        "<!-- mailbox:begin -->\n"
+    return _wrap_mailbox_block(
         "## Bootstrap (do this before ANYTHING else)\n\n"
         "Load the shell tool now, it is deferred until you call ToolSearch:\n"
         "   `ToolSearch(query=\"select:mcp__ostk__bash\", max_results=1)`\n\n"
@@ -1316,7 +1330,6 @@ def agent_mailbox_instruction(
         "tickets, comment, or move work without bouncing the user out of yourOS. "
         "Skip if /api/atlassian/status returns connected=false."
         + _team_mailbox_section(team_id)
-        + "\n<!-- mailbox:end -->"
     )
 
 

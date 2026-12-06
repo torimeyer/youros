@@ -184,6 +184,29 @@ class TestSentinelExcision:
         # Backend spawn layout: block first, brief after a separator.
         assert _skip_mailbox_boilerplate(block + "\n\n---\n\n" + TASK_PROSE) == TASK_PROSE
 
+    def test_real_short_block_is_wrapped_and_excised(self, tmp_path):
+        """→3190: the compact block used by quick spawns (ostk_handoff,
+        gemini_cli_provider) must carry the same sentinels. Without them
+        its leading "First: ToolSearch(...)" line read as task prose and
+        became the transcript title."""
+        from routers.agents import agent_mailbox_instruction_short
+
+        block = agent_mailbox_instruction_short("agent-3190")
+        lines = block.splitlines()
+        assert lines[0].strip() == "<!-- mailbox:begin -->"
+        assert lines[-1].strip() == "<!-- mailbox:end -->"
+        # Nothing inside the block can ever be a title.
+        assert _skip_mailbox_boilerplate(block) == ""
+        # Quick-spawn layout: brief first, short block appended.
+        assert _skip_mailbox_boilerplate(TASK_PROSE + "\n\n" + block) == TASK_PROSE
+        assert _skip_mailbox_boilerplate(block + "\n\n---\n\n" + TASK_PROSE) == TASK_PROSE
+        # Empty brief (ostk_handoff appends the block to req.prompt, which
+        # may be ""): the title must fall through to spawn_task, not to a
+        # line from the block.
+        jsonl = tmp_path / "sess-short.jsonl"
+        jsonl.write_text(_user_entry("\n\n" + block) + "\n")
+        assert _derive_title(jsonl, spawn_task="quick demo spawn") == "quick demo spawn"
+
 
 # ---------------------------------------------------------------------------
 # Backfill endpoint clears cached never-wait titles and empty sentinels
