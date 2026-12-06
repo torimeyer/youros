@@ -942,20 +942,6 @@ async def _coordination_snapshot(
         return data
 
 
-async def _publish_session_state() -> None:
-    """Recompute coordination data and push to WS subscribers. Best-effort."""
-    global _coord_cache, _coord_cache_ts, _coord_cache_key
-    try:
-        cache_key = _coord_snapshot_key(None)
-        data = await _build_coordination_data()
-        _coord_cache = data
-        _coord_cache_ts = time.monotonic()
-        _coord_cache_key = cache_key
-        await _session_events_bus.publish("snapshot", data)
-    except Exception:
-        pass  # never block mutation endpoints
-
-
 @router.websocket("/ws/sessions/state")
 async def sessions_state_ws(websocket: WebSocket) -> None:
     """Push coordination snapshot to clients in real time.
@@ -1013,48 +999,6 @@ async def get_coordination(include_external: Optional[bool] = Query(default=None
     if include_external is not None:
         return await _build_coordination_data(include_external=include_external)
     return await _coordination_snapshot()
-
-
-def _build_active_sessions() -> dict:
-    """Synchronous body of GET /api/sessions/active.
-
-    Runs ALL of the disk-walking work: _get_sessions() opens+tails every
-    .ostk/sessions/*/events.jsonl and json.loads each tail line, and
-    _claude_code_transcript_sessions() globs+stat()s every Claude Code
-    transcript. On a busy box (dozens of sessions/transcripts) this is
-    ~tens of ms per call, and the live frontend polls it from several
-    sockets at once. Run on the event-loop thread (as it was), each poll
-    blocked the single uvicorn loop long enough to starve every other
-    request and WebSocket publish -- the ->2018 live freeze.
-
-    This is pulled into a plain sync function so get_active_sessions can
-    hand it to asyncio.to_thread() and keep the loop free, mirroring the
-    offload the specs scan got in be3496a8.
-    """
-    sessions = _get_sessions()
-    seen = {s["session_id"] for s in sessions}
-    for extra in _agent_sessions():
-        if extra["session_id"] not in seen:
-            sessions.append(extra)
-            seen.add(extra["session_id"])
-    # Also pick up every Claude Code session that is writing its
-    # transcript right now, even if it never called /register.
-    for extra in _claude_code_transcript_sessions():
-        if extra["session_id"] not in seen:
-            sessions.append(extra)
-            seen.add(extra["session_id"])
-    # Drop zombie backend-self sessions. Uvicorn hot reloads leave behind
-    # one myos-api-NNN row per worker generation. The backend should not
-    # count itself in the user's sidebar.
-    sessions = [s for s in sessions if not _is_backend_self_session(s["session_id"])]
-    # Re-sort newest first after the merge.
-    sessions.sort(key=lambda s: s["last_active"], reverse=True)
-    return {
-        "sessions": sessions,
-        "count": len(sessions),
-        "active_count": sum(1 for s in sessions if s["status"] == "active"),
-        "idle_count": sum(1 for s in sessions if s["status"] == "idle"),
-    }
 
 
 # ---------------------------------------------------------------------------

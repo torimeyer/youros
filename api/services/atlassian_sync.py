@@ -36,13 +36,6 @@ def confluence_is_available() -> bool:
     return not _confluence_not_available
 
 
-_DEFAULT_STATE: dict = {
-    "jira": {"seen": {}},
-    "confluence": {"seen": {}},
-    "last_run_at": None,
-}
-
-
 def _load_state() -> dict:
     if not STATE_PATH.exists():
         return {

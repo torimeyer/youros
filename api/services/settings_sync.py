@@ -31,14 +31,6 @@ SYNC_FILES = [
     "templates.json",
 ]
 
-# Files to never sync
-NEVER_SYNC = {
-    "notifications.json",
-    "google_token.json",
-    "sync_config.json",
-}
-
-
 def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
     """Run a subprocess and return the result. Raises on non-zero exit."""
     return subprocess.run(

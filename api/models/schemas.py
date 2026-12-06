@@ -70,17 +70,6 @@ class TaskDeleteAll(BaseModel):
     labels: Optional[List[str]] = None   # label IDs
 
 
-class HayCreate(BaseModel):
-    thought: str
-    template_id: Optional[str] = None
-
-
-class HayConvert(BaseModel):
-    straw: str
-    priority: str = "P1"
-    delete_hay: Optional[bool] = False
-
-
 class Settings(BaseModel):
     onboarded: bool = False
     # Transient step index saved before an OAuth redirect so the wizard
@@ -351,15 +340,6 @@ class CommitCreate(BaseModel):
     agent: Optional[str] = None
 
 
-class ThreadCreate(BaseModel):
-    name: str
-    needle_ids: Optional[List[str]] = None
-
-
-class ThreadUpdate(BaseModel):
-    name: Optional[str] = None
-
-
 class SpecDraft(BaseModel):
     title: str = Field(..., max_length=500)
     fallback_ac: bool = Field(False)
@@ -382,8 +362,3 @@ class ResolveDuplicateBody(BaseModel):
 class ResolveDuplicatesBulkBody(BaseModel):
     threshold: float = 0.8
 
-
-# Backward-compatible aliases so any code still using the old names works.
-DocDraft = SpecDraft
-DocPromote = SpecPromote
-DocDecompose = SpecDecompose

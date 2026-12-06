@@ -52,12 +52,3 @@ def list_gemini_models() -> List[Dict[str, str]]:
     """Return a copy of the Gemini model list so callers cannot mutate module state."""
     return [dict(m) for m in GEMINI_MODELS]
 
-
-def gemini_model_ids() -> List[str]:
-    """Return just the canonical Gemini CLI model identifiers."""
-    return [m["id"] for m in GEMINI_MODELS]
-
-
-def is_valid_gemini_model(model_id: str) -> bool:
-    """Return True if ``model_id`` matches a supported Gemini CLI model or alias."""
-    return model_id in gemini_model_ids() or model_id in GEMINI_CLI_ALIASES

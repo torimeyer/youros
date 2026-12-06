@@ -284,34 +284,6 @@ def split_into_topic(bullet_text: str, topic_name: str) -> bool:
     return True
 
 
-def rename_topic(old_name: str, new_name: str) -> bool:
-    """Rename a topic file and update the index link.
-
-    Returns True on success, False if the topic file does not exist.
-    """
-    topic_dir = _TOPIC_DIR
-    old_file = topic_dir / f"{old_name}.md"
-    new_file = topic_dir / f"{new_name}.md"
-
-    if not old_file.exists():
-        return False
-
-    old_file.rename(new_file)
-
-    path = _memory_path()
-    if path.exists():
-        content = path.read_text(encoding="utf-8")
-        old_link = f"[{old_name}](memory/{old_name}.md)"
-        new_link = f"[{new_name}](memory/{new_name}.md)"
-        updated = content.replace(old_link, new_link)
-        if updated != content:
-            path.write_text(updated, encoding="utf-8")
-            with _cache_lock:
-                _reset_cache()
-
-    return True
-
-
 def read_for_context(context_keywords: "list[str]") -> str:
     """Return memory content appropriate for system-prompt injection.
 

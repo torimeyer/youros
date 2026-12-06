@@ -86,13 +86,3 @@ async def patch_recurring(rule_id: str, body: ToggleIn = ToggleIn()):
         raise HTTPException(status_code=404, detail="rule not found")
     return {"rule": rule}
 
-
-@router.post("/recurring/run")
-async def run_recurring():
-    """Manually trigger any rules that are due right now.
-
-    Exists so users (and tests) can verify a rule spawns a task without
-    waiting for the background timer.
-    """
-    results = await recurring_tasks.spawn_due_tasks()
-    return {"results": results}

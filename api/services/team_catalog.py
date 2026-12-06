@@ -11,16 +11,12 @@ import logging
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Optional
 from services.youros_paths import youros_home
 
 logger = logging.getLogger(__name__)
 
 CATALOG_BASE = youros_home() / "team_catalog"
-
-EntryStatus = Literal["draft", "published", "rolled_back"]
-EntryKind = Literal["agentfile"]
-
 
 def _org_path(org_id: str) -> Path:
     p = CATALOG_BASE / org_id
@@ -192,7 +188,3 @@ def install_agentfile(org_id: str, entry_id: str) -> Optional[dict]:
     logger.info("Installed agentfile '%s' to %s", entry["name"], dest)
     return {"installed_path": str(dest), "name": entry["name"], "version": entry["version"]}
 
-
-def get_entry(org_id: str, entry_id: str) -> Optional[dict]:
-    data = _load(org_id)
-    return data["entries"].get(entry_id)

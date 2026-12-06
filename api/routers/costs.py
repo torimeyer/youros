@@ -297,10 +297,6 @@ def _get_raw_events_cached(audit_path: Path) -> tuple[list[dict], tuple, tuple]:
     return events, audit_stat, transcript_stat
 
 
-# Keep the old name as an alias so any code that imports it still works.
-_parse_audit_agents = _parse_audit_events
-
-
 def _filter_by_period(events: list[dict], period: Optional[str]) -> list[dict]:
     """Filter events by time period: today, week, month, or all.
 

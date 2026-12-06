@@ -98,11 +98,3 @@ async def snooze_reminder(reminder_id: str, body: Optional[SnoozeRequest] = None
             break
     return updated
 
-
-@router.post("/reminders/parse")
-async def parse_reminder_endpoint(body: dict):
-    text = body.get("text", "")
-    tz = body.get("time_zone", "UTC")
-    parsed = reminders_svc.parse_reminder(text, tz=tz)
-    parsed["fire_at_utc"] = parsed["fire_at_utc"].isoformat()
-    return parsed

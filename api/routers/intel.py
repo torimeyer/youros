@@ -53,15 +53,6 @@ class CaptureRequest(BaseModel):
     text: Optional[str] = None
 
 
-class CaptureResponse(BaseModel):
-    id: str
-    competitor: str
-    tags: List[str]
-    url: Optional[str]
-    text: Optional[str]
-    captured_at: str
-
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

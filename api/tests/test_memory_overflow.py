@@ -154,30 +154,6 @@ def test_split_is_undoable(tmp_path):
 # ── rename_topic ──────────────────────────────────────────────────────────────
 
 
-def test_rename_topic_renames_file(tmp_path):
-    """rename_topic moves the topic file."""
-    topic_dir = tmp_path / "memory"
-    topic_dir.mkdir(exist_ok=True)
-    (topic_dir / "vocab.md").write_text("# vocab\n- Don't say grep.\n", encoding="utf-8")
-    _write_memory(tmp_path, "# Preferences\n\n[vocab](memory/vocab.md)\n")
-    result = store.rename_topic("vocab", "vocabulary")
-    assert result is True
-    assert (topic_dir / "vocabulary.md").exists()
-    assert not (topic_dir / "vocab.md").exists()
-
-
-def test_rename_topic_updates_index_link(tmp_path):
-    """Index link is updated to new name after rename."""
-    topic_dir = tmp_path / "memory"
-    topic_dir.mkdir(exist_ok=True)
-    (topic_dir / "vocab.md").write_text("# vocab\n- Don't say grep.\n", encoding="utf-8")
-    _write_memory(tmp_path, "# Preferences\n\n[vocab](memory/vocab.md)\n")
-    store.rename_topic("vocab", "vocabulary")
-    index = (tmp_path / "MEMORY.md").read_text(encoding="utf-8")
-    assert "[vocabulary](memory/vocabulary.md)" in index
-    assert "vocab.md" not in index
-
-
 # ── FR-012: read_for_context ──────────────────────────────────────────────────
 
 

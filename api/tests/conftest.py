@@ -93,14 +93,6 @@ os.environ.setdefault("MYOS_USER_DRAFTS_DIR", str(_user_data_tmp / "drafts"))
 # directly with a patched MYOS_FILES_DIR.
 os.environ.setdefault("MYOS_SKIP_AUTOMATION_FILES_SAVE", "1")
 
-# Roadmap /complete runs now post a chat system message via
-# services.chat_notifications. That helper writes to the real
-# ~/.youros/chat_history.json by default. Opt out during tests so the
-# user's actual chat panel never inherits a stray pytest entry.
-# Tests that specifically want to exercise the helper unset this in
-# their own scope (see test_roadmap_chat_flow.py).
-os.environ.setdefault("MYOS_SKIP_CHAT_NOTIFICATIONS", "1")
-
 # Rate limiter is opt-out during tests. Tests that exercise the limiter
 # explicitly clear this and call services.rate_limit._reset_all().
 os.environ.setdefault("MYOS_DISABLE_RATE_LIMIT", "1")

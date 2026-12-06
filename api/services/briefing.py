@@ -760,8 +760,6 @@ async def _fetch_events_for_action_items() -> list:
         return []
 
 
-_ANTHROPIC_INFRA_MARKERS = ("overloaded", "529")
-
 # Infrastructure / fleet agent name prefixes that the user never spawned
 # interactively. These come from demo scripts, overnight fleets, smoke
 # scripts, and automated build/fix loops. Even when they hit the API
@@ -771,56 +769,6 @@ _INFRA_AGENT_NAME_RE = re.compile(
     r"^(demo-smoke-|build-\d+|test-|smoke-|overnight-|fix-|diagnose-|verify-|harden-|dedupe-|cleanup-|backfill-|backend-|template-|tasks-|usage-|github-|calendar-|drive-|inline-|onboarding-|chat-|workflow-|spec-|fleet-build-|dupe-guard-|stale-complete-|reap-|ghost-)",
     re.IGNORECASE,
 )
-
-
-def _is_reviewable_failed_run(run: dict) -> bool:
-    """Return True when this agent run is a real user-actionable failure.
-
-    NOTE: this helper is no longer called from ``generate_action_items``.
-    The briefing does not surface Review failed cards at all. Kept here
-    because the constants it references (``_INFRA_AGENT_NAME_RE``) are
-    imported by other modules and because other surfaces may want the
-    same filter rule in the future.
-
-    Excludes:
-      - anything that is not a bucketed ``failed`` status (covers
-        ``completed``, ``running``, ``abandoned``, and the demo-mode
-        ``completed_timeout`` raw status which the analyzer buckets as
-        ``abandoned`` but we also guard explicitly against regressions).
-      - rows the Agents page filters out as non-user-spawned (chat-turn
-        rows, audit rows, hooks, subscription chat, the main Claude Code
-        session). Reuses ``is_user_spawned_agent`` so the briefing stays
-        in lockstep with the Agents view.
-      - rows whose source is ``subagent``: these are agents I spawned on
-        the user's behalf. The user did not launch them directly and
-        does not need to review each one's outcome.
-      - rows whose name matches the infrastructure name pattern
-        (demo-smoke-*, build-NNN, overnight-*, fix-*, etc). Scripts like
-        test_all_demo.py POST straight to /api/agents/spawn, which lands
-        with source='api' instead of source='subagent', so the source
-        filter alone lets them slip through. The name pattern catches
-        them whatever source they carry.
-      - failures whose summary points at an Anthropic infra blip
-        (``Overloaded`` / ``529``). Those retry themselves and are not
-        something the user can fix.
-    """
-    from services.agent_filters import is_user_spawned_agent
-
-    if run.get("status") != "failed":
-        return False
-    if str(run.get("raw_status") or "").lower() == "completed_timeout":
-        return False
-    if not is_user_spawned_agent(run):
-        return False
-    if str(run.get("source") or "").lower() == "subagent":
-        return False
-    name = str(run.get("name") or "")
-    if _INFRA_AGENT_NAME_RE.match(name):
-        return False
-    summary = str(run.get("summary") or "").lower()
-    if any(marker in summary for marker in _ANTHROPIC_INFRA_MARKERS):
-        return False
-    return True
 
 
 async def _fetch_agent_runs_for_action_items() -> list:

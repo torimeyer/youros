@@ -20,9 +20,6 @@ TASK_SOURCE_PATH = youros_home() / "task_source.json"
 
 _MAX_SOURCE_REF_LEN = 500
 
-_VALID_SOURCES = {"slack", "meeting", "email", "gmail", "manual"}
-
-
 class TaskSourceStore:
     def __init__(self, path: Path = TASK_SOURCE_PATH):
         self._path = path

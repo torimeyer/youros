@@ -6,7 +6,6 @@ which check(s) failed. All checks are always evaluated (no early-return).
 """
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,17 +46,6 @@ class Readiness:
 # Regex patterns
 # ---------------------------------------------------------------------------
 
-# Matches docs/spec/*.md, ~/.youros/specs/*.md (~/ or absolute), ~/.claude/plans/*.md
-_PLAN_PATH_RE = re.compile(
-    r"(?:"
-    r"docs/spec/[\w.\-]+\.md"
-    r"|"
-    r"\S*?\.youros/specs/[\w.\-]+\.md"
-    r"|"
-    r"\S*?\.claude/plans/[\w.\-]+\.md"
-    r")"
-)
-
 # Matches unchecked AC checkbox lines
 _AC_RE = re.compile(r"^\s*-\s+\[\s\]\s+(.+)$", re.MULTILINE)
 
@@ -90,32 +78,6 @@ _OUT_OF_REPO_RE = re.compile(
 # Generic title patterns: "update X" or "fix X" with nothing after the noun
 _GENERIC_TITLE_RE = re.compile(r"^(?:update|fix)\s+\w+\s*$", re.IGNORECASE)
 
-# Task check names (3 checks as of →1564)
-_TASK_CHECK_NAMES = ["outcome_concrete", "in_repo_scope", "is_unblocked"]
-
-# Spec check names (5 checks as of →1564)
-_SPEC_CHECK_NAMES = [
-    "has_ac_checkboxes",
-    "no_vague_ac",
-    "has_file_paths",
-    "referenced_files_exist",
-    "in_repo_scope",
-]
-
-# Legacy list kept for import compatibility — do not use in new code
-_CHECK_NAMES = [
-    "plan_path_present",
-    "file_exists",
-    "has_ac_checkboxes",
-    "no_vague_ac",
-    "has_file_paths",
-    "ac_count_threshold",
-    "referenced_files_exist",
-    "in_repo_scope",
-    "is_unblocked",
-]
-
-
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -126,26 +88,6 @@ def _get_project_root() -> Path:
         return Path(config.PROJECT_ROOT)
     except Exception:
         return Path(".").resolve()
-
-
-def _expand(path: str) -> str:
-    """Expand ~ and return absolute path."""
-    return str(Path(os.path.expanduser(path)).resolve())
-
-
-def _extract_plan_path(text: str) -> Optional[str]:
-    """Return the first plan/spec path found in text, expanded and absolute."""
-    m = _PLAN_PATH_RE.search(text)
-    if not m:
-        return None
-    raw = m.group(0)
-    if not raw.startswith("/") and not raw.startswith("~"):
-        try:
-            import config
-            return str(Path(config.PROJECT_ROOT) / raw)
-        except Exception:
-            return raw
-    return _expand(raw)
 
 
 def _read_file(path: str) -> Optional[str]:

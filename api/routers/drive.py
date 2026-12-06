@@ -12,7 +12,6 @@ import os
 import secrets
 import threading
 import time
-from pathlib import Path
 
 logger = logging.getLogger(__name__)
 from typing import Optional
@@ -256,12 +255,6 @@ FRONTEND_DRIVE_URL = "/drive"
 def _frontend_drive_url(request: Request) -> str:
     """Build the default post-auth redirect URL at request time."""
     return f"{_frontend_url(request)}{FRONTEND_DRIVE_URL}"
-
-
-def _append_query(url: str, param: str) -> str:
-    """Append a query parameter to a URL, using & if ? already present."""
-    sep = "&" if "?" in url else "?"
-    return f"{url}{sep}{param}"
 
 
 def _validate_return_to(return_to: str, default: str, request: Request) -> str:
@@ -986,28 +979,6 @@ async def _get_file_meta(file_id: str) -> dict:
     return await asyncio.get_event_loop().run_in_executor(None, _call)
 
 
-async def _export_as_pdf(file_id: str) -> bytes:
-    """Export a Google-native file as PDF using the Drive API."""
-    import asyncio
-    import io
-
-    def _call():
-        from googleapiclient.http import MediaIoBaseDownload
-
-        service = _get_cached_drive_service()
-        request = service.files().export_media(
-            fileId=file_id, mimeType="application/pdf"
-        )
-        buf = io.BytesIO()
-        downloader = MediaIoBaseDownload(buf, request)
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
-        return buf.getvalue()
-
-    return await asyncio.get_event_loop().run_in_executor(None, _call)
-
-
 async def _fetch_meta_and_pdf_if_exportable(file_id: str) -> tuple[dict, bytes | None]:
     """Fetch metadata and, in the same executor call, export as PDF if the file is a
     Google-native type.  Reuses the cached service for both operations so the cold
@@ -1149,7 +1120,6 @@ async def _export_office_file_as_pdf(file_id: str, target_google_mime: str) -> b
 # Cap preview payloads so the response stays small and fast.
 _SHEET_MAX_ROWS = 20
 _SHEET_MAX_COLS = 10
-_DOC_MAX_CHARS = 4000
 _SLIDES_MAX_THUMBS = 20
 
 
@@ -1560,158 +1530,8 @@ def _build_docs_service():
     return build("docs", "v1", credentials=creds)
 
 
-class CreateDocFromMd(BaseModel):
-    path: str
-    title: Optional[str] = None
-
-
-class ReplaceDocFromMd(BaseModel):
-    doc_id: str
-    path: str
-
-
-class BatchUpdateDoc(BaseModel):
-    doc_id: str
-    requests: list
-
-
 class UpdateDocText(BaseModel):
     text: str
-
-
-@router.post("/drive/docs/create-from-md")
-async def create_doc_from_md(body: CreateDocFromMd):
-    """Upload a .md file to Drive and convert it to a Google Doc."""
-    import asyncio
-
-    file_path = Path(body.path).expanduser().resolve()
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail=f"File not found: {body.path}")
-
-    content = file_path.read_bytes()
-    title = body.title or file_path.stem
-
-    try:
-        folder_id = await _get_or_create_myos_folder()
-    except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Could not access the yourOS folder in Drive: {exc}",
-        ) from exc
-
-    def _call():
-        import io
-        from googleapiclient.http import MediaIoBaseUpload
-
-        service = _get_cached_drive_service()
-        media = MediaIoBaseUpload(
-            io.BytesIO(content),
-            mimetype="text/markdown",
-            resumable=False,
-        )
-        meta = {
-            "name": title,
-            "parents": [folder_id],
-            "mimeType": "application/vnd.google-apps.document",
-        }
-        result = (
-            service.files()
-            .create(body=meta, media_body=media, fields="id,name,webViewLink")
-            .execute()
-        )
-        return result
-
-    try:
-        created = await asyncio.get_event_loop().run_in_executor(None, _call)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Could not create Google Doc from markdown: {exc}",
-        ) from exc
-
-    return {
-        "doc_id": created.get("id"),
-        "title": created.get("name"),
-        "url": created.get("webViewLink"),
-    }
-
-
-@router.post("/drive/docs/replace-from-md")
-async def replace_doc_from_md(body: ReplaceDocFromMd):
-    """Replace an existing Google Doc's content by re-uploading a .md file."""
-    import asyncio
-
-    file_path = Path(body.path).expanduser().resolve()
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail=f"File not found: {body.path}")
-
-    content = file_path.read_bytes()
-
-    def _call():
-        import io
-        from googleapiclient.http import MediaIoBaseUpload
-
-        service = _get_cached_drive_service()
-        media = MediaIoBaseUpload(
-            io.BytesIO(content),
-            mimetype="text/markdown",
-            resumable=False,
-        )
-        result = (
-            service.files()
-            .update(
-                fileId=body.doc_id,
-                media_body=media,
-                fields="id,name,webViewLink",
-            )
-            .execute()
-        )
-        return result
-
-    try:
-        updated = await asyncio.get_event_loop().run_in_executor(None, _call)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Could not replace Google Doc content: {exc}",
-        ) from exc
-
-    return {
-        "doc_id": updated.get("id"),
-        "title": updated.get("name"),
-        "url": updated.get("webViewLink"),
-    }
-
-
-@router.post("/drive/docs/batch-update")
-async def batch_update_doc(body: BatchUpdateDoc):
-    """Forward a Google Docs batchUpdate request."""
-    import asyncio
-
-    def _call():
-        service = _build_docs_service()
-        result = (
-            service.documents()
-            .batchUpdate(
-                documentId=body.doc_id,
-                body={"requests": body.requests},
-            )
-            .execute()
-        )
-        return result
-
-    try:
-        response = await asyncio.get_event_loop().run_in_executor(None, _call)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Google Docs batchUpdate failed: {exc}",
-        ) from exc
-
-    return {
-        "doc_id": response.get("documentId"),
-        "replies": response.get("replies", []),
-    }
 
 
 @router.get("/drive/docs/{doc_id}")
