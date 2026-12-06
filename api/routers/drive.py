@@ -1274,6 +1274,8 @@ async def _fetch_slides_thumbnails(file_id: str) -> list[dict]:
     of falling back to a single Drive thumbnail.
     """
     import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
 
     def _call():
         from googleapiclient.discovery import build
@@ -1296,14 +1298,22 @@ async def _fetch_slides_thumbnails(file_id: str) -> list[dict]:
         slides = build("slides", "v1", credentials=creds)
         pres = slides.presentations().get(presentationId=file_id).execute()
         slide_list = pres.get("slides", [])[:_SLIDES_MAX_THUMBS]
-        out = []
-        for s in slide_list:
-            sid = s.get("objectId")
-            if not sid:
-                continue
+        slide_ids = [s.get("objectId") for s in slide_list if s.get("objectId")]
+        if not slide_ids:
+            return []
+
+        # httplib2 is not thread-safe, so each worker thread builds its own
+        # service from the shared credentials.
+        local = threading.local()
+
+        def _one(sid: str) -> dict:
             try:
+                svc = getattr(local, "slides", None)
+                if svc is None:
+                    svc = build("slides", "v1", credentials=creds)
+                    local.slides = svc
                 thumb = (
-                    slides.presentations()
+                    svc.presentations()
                     .pages()
                     .getThumbnail(
                         presentationId=file_id,
@@ -1312,11 +1322,13 @@ async def _fetch_slides_thumbnails(file_id: str) -> list[dict]:
                     )
                     .execute()
                 )
-                out.append({"slide_id": sid, "thumbnail_url": thumb.get("contentUrl", "")})
+                return {"slide_id": sid, "thumbnail_url": thumb.get("contentUrl", "")}
             except Exception as _thumb_exc:
                 logger.debug("getThumbnail failed for slide %s in %s: %s", sid, file_id, _thumb_exc)
-                out.append({"slide_id": sid, "thumbnail_url": ""})
-        return out
+                return {"slide_id": sid, "thumbnail_url": ""}
+
+        with ThreadPoolExecutor(max_workers=min(8, len(slide_ids))) as pool:
+            return list(pool.map(_one, slide_ids))  # map keeps slide order
 
     return await asyncio.get_event_loop().run_in_executor(None, _call)
 
