@@ -47,7 +47,9 @@ def _ws_paths() -> list[str]:
 def test_app_has_websocket_routes():
     # Guard against the parametrized test below silently checking nothing.
     assert "/ws/chat" in _ws_paths()
-    assert len(_ws_paths()) >= 10
+    # 9 since →3192 deleted the never-called /ws/agent/{name} and
+    # /ws/workflows/state routes (11 before that).
+    assert len(_ws_paths()) >= 9
 
 
 def test_foreign_origin_websocket_refused(client):
