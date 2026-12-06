@@ -821,3 +821,52 @@ async def test_ack_bot_with_no_measurement_never_promises_a_time():
     assert "second" not in lowered, f"no-data ack must not quote seconds: {msg!r}"
     assert "minute" not in lowered, f"no-data ack must not quote minutes: {msg!r}"
     assert msg in chat_ack_bot._ACK_RESPONSES_NO_ESTIMATE
+
+
+def _pending_event_waits() -> list[asyncio.Task]:
+    """Pending tasks whose coroutine is a bare ``Event.wait``."""
+    return [
+        t for t in asyncio.all_tasks()
+        if not t.done()
+        and getattr(t.get_coro(), "__qualname__", "") == "Event.wait"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ack_bot_poll_timeouts_leave_no_pending_waits():
+    """→3190: each poll timeout must cancel its inner wait.
+
+    The loop used to wrap ``event.wait()`` in ``asyncio.shield`` inside
+    ``wait_for``. On every timeout only the shield wrapper was
+    cancelled, so one ``Event.wait`` task was left pending per poll (one
+    every two seconds per watched agent). They were garbage collected
+    when the agent ended, flooding backend.err with "Task was destroyed
+    but it is pending". After many timeouts there must be no leftovers.
+    """
+    name = "ack-no-leak"
+    _reset(name)
+    agents_router.agent_metadata[name] = {"status": "running", "source": "claude-code"}
+
+    original_interval = chat_ack_bot.ACK_POLL_INTERVAL_SECONDS
+    chat_ack_bot.ACK_POLL_INTERVAL_SECONDS = 0.01
+    before = set(_pending_event_waits())
+    try:
+        with patch.object(agents_router.ostk, "list_nudges", new=AsyncMock(return_value=[])):
+            with patch.object(
+                agents_router.ostk, "list_nudge_replies", new=AsyncMock(return_value=[])
+            ):
+                task = chat_ack_bot.start(name)
+                # Roughly 20 poll timeouts.
+                await asyncio.sleep(0.25)
+                assert not task.done(), "bot should still be running"
+                leaked = [t for t in _pending_event_waits() if t not in before]
+                chat_ack_bot.stop(name)
+                try:
+                    await asyncio.wait_for(task, timeout=1.0)
+                except (asyncio.CancelledError, asyncio.TimeoutError):
+                    pass
+    finally:
+        chat_ack_bot.ACK_POLL_INTERVAL_SECONDS = original_interval
+        _reset(name)
+
+    assert leaked == [], f"{len(leaked)} Event.wait tasks left pending after poll timeouts"

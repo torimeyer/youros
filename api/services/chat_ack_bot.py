@@ -556,9 +556,12 @@ async def run_for(name: str) -> None:
             # Fast path: POST /nudge signals the event and we wake
             # immediately. Slow path: fall through after the poll
             # interval to catch nudges that raced the event setup.
+            # No asyncio.shield here (→3190): wait_for must cancel the
+            # inner wait on timeout. A shielded wait stayed pending
+            # forever after every timeout and leaked one task per poll.
             try:
                 await asyncio.wait_for(
-                    asyncio.shield(event.wait()),
+                    event.wait(),
                     timeout=ACK_POLL_INTERVAL_SECONDS,
                 )
             except asyncio.TimeoutError:
