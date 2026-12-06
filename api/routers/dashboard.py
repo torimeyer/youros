@@ -273,6 +273,16 @@ async def _publish_dashboard_state() -> None:
         pass
 
 
+@router.get("/coordination/dashboard")
+async def get_coordination_dashboard():
+    """HTTP twin of the /ws/dashboard/data snapshot.
+
+    app/src/hooks/useDashboardFeed.ts polls this when the websocket is
+    unavailable, so the sidebar agent and task counts stay correct.
+    """
+    return await _build_dashboard_data()
+
+
 @router.websocket("/ws/dashboard/data")
 async def dashboard_data_ws(websocket: WebSocket) -> None:
     """Push dashboard state to clients in real time.

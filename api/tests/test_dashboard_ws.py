@@ -125,3 +125,32 @@ async def test_dashboard_ws_ignores_other_domains_on_shared_bus():
     assert len(snapshots) == 2
     assert ws.of_type("delta") == []
     assert ws.of_type("agent.delta") == []
+
+
+# ---------------------------------------------------------------------------
+# HTTP twin of the snapshot (→3191 fallback poll in useDashboardFeed.ts)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_coordination_dashboard_http_returns_snapshot_counts():
+    """GET /api/coordination/dashboard returns the same counts as the socket.
+
+    app/src/hooks/useDashboardFeed.ts polls this when the websocket is down.
+    It was deleted as unused in →3192 the same day →3191 started calling it.
+    """
+    from httpx import ASGITransport, AsyncClient
+    from main import app
+
+    with patch("routers.dashboard.ostk") as mock_ostk:
+        mock_ostk.list_tasks = AsyncMock(return_value=[
+            {"id": "→1", "status": "open", "title": "real task"},
+            {"id": "→2", "status": "closed", "title": "done task"},
+        ])
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            res = await ac.get("/api/coordination/dashboard")
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["tasks_count"] == 1
+    assert isinstance(body["agents_count"], int)
