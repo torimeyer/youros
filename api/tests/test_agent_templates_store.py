@@ -113,3 +113,48 @@ def test_seeder_skips_write_when_already_in_sync(tmp_path, monkeypatch):
 
     # mtime must not change when content is already in sync.
     assert sync_path.stat().st_mtime == mtime_before, "Seeder wrote to a file already in sync"
+
+
+# ---------------------------------------------------------------------------
+# Research, Review and Test live once, in agents/<stem>.agent (→3189)
+# ---------------------------------------------------------------------------
+
+def test_seeder_does_not_write_copies_of_root_agentfiles(tmp_path, monkeypatch):
+    """Research, Review and Test have a hand-written file in agents/. The seeder
+    must not write a second, drifting copy of them into agents/marketplace/."""
+    import services.agent_templates_store as sts
+
+    templates = [
+        {"id": f"builtin-{s}", "name": s.title(), "source": "marketplace",
+         "description": "d", "prompt_template": "p"}
+        for s in ("research", "review", "test")
+    ]
+    templates.append({"id": "x", "name": "Other Thing", "source": "marketplace",
+                      "description": "d", "prompt_template": "p"})
+    mp_dir = tmp_path / "marketplace"
+    monkeypatch.setattr(sts, "MARKETPLACE_AGENTS_DIR", mp_dir)
+    monkeypatch.setattr(sts, "BUILTIN_AGENT_TEMPLATES", templates)
+
+    sts._seed_marketplace_agentfiles()
+
+    assert sorted(p.name for p in mp_dir.glob("*.agent")) == ["other-thing.agent"]
+
+
+def test_capabilities_for_root_agentfile_templates_read_agents_dir(tmp_path, monkeypatch):
+    """A marketplace template whose file lives in agents/ (Research) must read
+    its capabilities from that file, not from agents/marketplace/."""
+    import services.agent_templates_store as sts
+
+    root_dir = tmp_path / "root_agents"
+    mp_dir = root_dir / "marketplace"
+    mp_dir.mkdir(parents=True)
+    (root_dir / "research.agent").write_text(
+        sts._make_agentfile_text(
+            {"name": "Research", "source": "marketplace",
+             "description": "d", "prompt_template": "p"}
+        )
+    )
+    monkeypatch.setattr(sts, "ROOT_AGENTS_DIR", root_dir)
+    monkeypatch.setattr(sts, "MARKETPLACE_AGENTS_DIR", mp_dir)
+
+    assert sts._load_agentfile_capabilities("marketplace", "Research") is not None

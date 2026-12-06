@@ -46,23 +46,24 @@ check "long name: wt_id uses blake2s suffix" \
     "n9-worktree-branch-lo-bdef4fd7" \
     "$CMD" --wt-id "n9-worktree-branch-lookup-helper-ce3a90"
 
-# --- End-to-end agent name: derive branch from my own worktree ---
-check "agent name: returns correct branch" \
-    "worktree-agent-n9-worktree-branch-lo-bdef4fd7" \
-    "$CMD" "n9-worktree-branch-lookup-helper-ce3a90"
-
-# --- Path input: my own worktree ---
+# --- Agent name and path input: the n9 worktree ---
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # Derive the main repo root (script runs from a worktree, worktrees live in the main repo)
 GIT_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null)"
 MAIN_ROOT="${GIT_COMMON_DIR%/.git}"
 MY_WT="$MAIN_ROOT/.claude/worktrees/agent-n9-worktree-branch-lo-bdef4fd7"
+# Both the agent-name lookup and the path lookup need the n9 worktree to exist
+# on disk (agent-branch.sh refuses names whose worktree is missing). That
+# worktree only exists while the n9 agent's work is alive, so skip when absent.
 if [[ -d "$MY_WT" ]]; then
+    check "agent name: returns correct branch" \
+        "worktree-agent-n9-worktree-branch-lo-bdef4fd7" \
+        "$CMD" "n9-worktree-branch-lookup-helper-ce3a90"
     check "path input: returns branch from git" \
         "worktree-agent-n9-worktree-branch-lo-bdef4fd7" \
         "$CMD" "$MY_WT"
 else
-    echo "  SKIP: path test (worktree not present in this environment)"
+    echo "  SKIP: agent name and path tests (n9 worktree not present in this environment)"
 fi
 
 # --- Error cases ---

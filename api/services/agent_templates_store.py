@@ -47,9 +47,14 @@ TEMPLATE_DESCRIPTIONS_PATH = youros_home() / "template_descriptions.json"
 # Custom agentfiles go to ~/.youros/agents/custom/<stem>.agent (outside repo).
 try:
     from config import PROJECT_ROOT
-    MARKETPLACE_AGENTS_DIR = PROJECT_ROOT / "agents" / "marketplace"
+    ROOT_AGENTS_DIR = PROJECT_ROOT / "agents"
 except Exception:
-    MARKETPLACE_AGENTS_DIR = Path(__file__).resolve().parent.parent.parent / "agents" / "marketplace"
+    ROOT_AGENTS_DIR = Path(__file__).resolve().parent.parent.parent / "agents"
+MARKETPLACE_AGENTS_DIR = ROOT_AGENTS_DIR / "marketplace"
+
+# Marketplace templates whose agentfile is hand-written in agents/<stem>.agent.
+# They get no generated copy in agents/marketplace/ (the two used to drift).
+ROOT_AGENTFILE_STEMS = frozenset({"research", "review", "test"})
 
 CUSTOM_AGENTS_DIR = youros_home() / "agents" / "custom"
 
@@ -137,6 +142,8 @@ def _seed_marketplace_agentfiles() -> None:
         if t.get("source") != "marketplace":
             continue
         stem = _name_to_stem(t["name"])
+        if stem in ROOT_AGENTFILE_STEMS:
+            continue  # lives in agents/<stem>.agent, never copied here
         path = MARKETPLACE_AGENTS_DIR / f"{stem}.agent"
         new_text = _make_agentfile_text(t)
         if path.exists():
@@ -176,7 +183,10 @@ def _load_agentfile_capabilities(source: str, name: str) -> Optional[dict]:
             builtin_dir = Path(__file__).resolve().parent.parent.parent / "agents"
         path = builtin_dir / f"{stem}.agent"
     elif source == "marketplace":
-        path = MARKETPLACE_AGENTS_DIR / f"{stem}.agent"
+        if stem in ROOT_AGENTFILE_STEMS:
+            path = ROOT_AGENTS_DIR / f"{stem}.agent"
+        else:
+            path = MARKETPLACE_AGENTS_DIR / f"{stem}.agent"
     elif source == "custom":
         path = CUSTOM_AGENTS_DIR / f"{stem}.agent"
     else:
