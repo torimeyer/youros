@@ -47,15 +47,28 @@
 #                              a live dev watchdog)
 #   YOUROS_WATCHDOG_LOGFILE      path to the watchdog logfile (default
 #                              /tmp/youros-backend-watchdog.log)
+#   YOUROS_WATCHDOG_STATE_DIR    folder holding every pidfile, lock and log the
+#                              watchdog owns (default /tmp). Tests point this at
+#                              a throwaway folder so they cannot reach the live
+#                              watchdog. The startup ghost purge only ever
+#                              targets watchdogs recorded in this instance's own
+#                              members file (<pidfile>.members).
+#   YOUROS_WATCHDOG_PURGE_DRY_RUN set to 1 to print the pids the startup ghost
+#                              purge would kill ("WOULD KILL: ...") and exit
+#                              without killing anything or entering the loop.
 
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# Every pidfile, lock and log this script owns lives under STATE_DIR. Tests set
+# YOUROS_WATCHDOG_STATE_DIR to a throwaway folder so they can never touch the
+# live watchdog's files or processes.
+STATE_DIR="${YOUROS_WATCHDOG_STATE_DIR:-/tmp}"
 # DEV_BACKEND is overridable so tests (and future supervisors) can point the
 # watchdog at a stub instead of the real launcher that binds port 8000.
 DEV_BACKEND="${YOUROS_WATCHDOG_DEV_BACKEND:-$SCRIPT_DIR/dev-backend.sh}"
-PIDFILE="${YOUROS_WATCHDOG_PIDFILE:-/tmp/youros-backend-watchdog.pid}"
-LOGFILE="${YOUROS_WATCHDOG_LOGFILE:-/tmp/youros-backend-watchdog.log}"
+PIDFILE="${YOUROS_WATCHDOG_PIDFILE:-$STATE_DIR/youros-backend-watchdog.pid}"
+LOGFILE="${YOUROS_WATCHDOG_LOGFILE:-$STATE_DIR/youros-backend-watchdog.log}"
 INTERVAL="${YOUROS_WATCHDOG_INTERVAL:-30}"
 # Auto-detect scheme: use https only when the localhost cert files exist.
 # This matches the logic in scripts/dev-backend.sh (lines 300-305) so the
@@ -85,16 +98,16 @@ BACKEND_PORT="${YOUROS_WATCHDOG_BACKEND_PORT:-8000}"
 STANDBY_PORT="${YOUROS_WATCHDOG_STANDBY_PORT:-8002}"
 DATA_DIR="${YOUROS_HOME:-${MYOS_DIR:-${HOME:-}/.youros}}"
 ACTIVE_PORT_FILE="${YOUROS_WATCHDOG_ACTIVE_PORT_FILE:-${ACTIVE_PORT_FILE:-$DATA_DIR/active_backend_port}}"
-RELOAD_LOCK="${YOUROS_WATCHDOG_RELOAD_LOCK:-/tmp/youros-zero-downtime-reload.lock}"
+RELOAD_LOCK="${YOUROS_WATCHDOG_RELOAD_LOCK:-$STATE_DIR/youros-zero-downtime-reload.lock}"
 STANDBY_DRAIN_SECONDS="${YOUROS_WATCHDOG_STANDBY_DRAIN:-2}"
-BACKEND_PIDFILE="/tmp/youros-backend-${BACKEND_PORT}.pid"
-LAUNCHER_LOCK="/tmp/youros-backend-launcher-${BACKEND_PORT}.lock"
+BACKEND_PIDFILE="$STATE_DIR/youros-backend-${BACKEND_PORT}.pid"
+LAUNCHER_LOCK="$STATE_DIR/youros-backend-launcher-${BACKEND_PORT}.lock"
 # Serialises concurrent restart_backend calls across watchdog instances.
 # Two simultaneous watchdogs both seeing a dead PID can both pass the
 # backend_pid_alive check and both spawn dev-backend.sh — the second then
 # kills the uvicorn the first just started (kill-and-replace) and starts
 # its own, producing a double-bind on port 8000 via macOS SO_REUSEPORT.
-RESTART_LOCK="/tmp/youros-backend-restart.lock"
+RESTART_LOCK="$STATE_DIR/youros-backend-restart.lock"
 # Serialises concurrent watchdog startups so two simultaneous launches cannot
 # both pass the dedup check (→942 recurrence: duplicate log lines at identical
 # timestamps confirmed two live watchdogs).
@@ -145,11 +158,47 @@ rm -f "$STARTUP_LOCK" 2>/dev/null || true
 # Kill any ghost watchdog processes that survived a pre-fix double-spawn.
 # The STARTUP_LOCK (above) serializes concurrent startups so only ONE new
 # watchdog writes PIDFILE, but ghost siblings from before the STARTUP_LOCK
-# fix was deployed can still be alive — they hold no lock and appear in
-# pgrep but not in PIDFILE. Without this purge they run indefinitely, and
+# fix was deployed can still be alive — they hold no lock and are not in
+# PIDFILE. Without this purge they run indefinitely, and
 # both fire restart_backend on the next backend failure, causing dual
 # dev-backend.sh spawns and the kill-and-replace cascade in →942.
-_ghost_wds=$(pgrep -f "backend_watchdog.sh" 2>/dev/null | grep -v "^$$" || true)
+# (Ghosts that predate the members file also exit on their own: the main-loop
+# self-check below makes any watchdog quit once PIDFILE names a different live pid.)
+ts() { date -u +"%Y-%m-%dT%H:%M:%SZ"; }
+log() { echo "[$(ts)] watchdog: $*" >> "$LOGFILE"; }
+
+# A ghost is a watchdog process that THIS instance started and recorded. Every
+# watchdog appends its pid to a members file next to its pidfile (inside the
+# state dir). The purge only ever looks at pids in that file, so a second copy
+# with a different pidfile or state dir (a test run, another checkout) is a
+# different instance and can never be killed from here. Nothing is found by
+# scanning the process list by name, because that cannot tell instances apart
+# (ps will not show another process's environment on macOS).
+MEMBERS_FILE="${PIDFILE}.members"
+echo "$$" >> "$MEMBERS_FILE" 2>/dev/null || true
+
+ghost_candidates() {
+    local pid cmd
+    [ -f "$MEMBERS_FILE" ] || return 0
+    for pid in $(sort -u "$MEMBERS_FILE" 2>/dev/null); do
+        case "$pid" in ''|*[!0-9]*) continue ;; esac
+        [ "$pid" = "$$" ] && continue
+        kill -0 "$pid" 2>/dev/null || continue
+        # Guard against pid reuse: it must still be a watchdog script process.
+        cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
+        printf '%s\n' "$cmd" | grep -Eq '(^|/| )backend_watchdog\.sh( |$)' || continue
+        echo "$pid"
+    done
+}
+
+_ghost_wds=$(ghost_candidates)
+if [ "${YOUROS_WATCHDOG_PURGE_DRY_RUN:-0}" = "1" ]; then
+    echo "WOULD KILL: $(echo "$_ghost_wds" | tr '\n' ' ')"
+    rm -f "$PIDFILE" 2>/dev/null || true
+    grep -vx "$$" "$MEMBERS_FILE" > "$MEMBERS_FILE.$$" 2>/dev/null || true
+    mv -f "$MEMBERS_FILE.$$" "$MEMBERS_FILE" 2>/dev/null || rm -f "$MEMBERS_FILE.$$" 2>/dev/null || true
+    exit 0
+fi
 if [ -n "$_ghost_wds" ]; then
     log "INFO purging ghost watchdog(s): $(echo "$_ghost_wds" | tr '\n' ' ')"
     # shellcheck disable=SC2086
@@ -167,6 +216,10 @@ cleanup() {
     if [ -f "$PIDFILE" ] && [ "$(cat "$PIDFILE" 2>/dev/null || true)" = "$$" ]; then
         rm -f "$PIDFILE" 2>/dev/null || true
     fi
+    if [ -f "$MEMBERS_FILE" ]; then
+        grep -vx "$$" "$MEMBERS_FILE" > "$MEMBERS_FILE.$$" 2>/dev/null || true
+        mv -f "$MEMBERS_FILE.$$" "$MEMBERS_FILE" 2>/dev/null || rm -f "$MEMBERS_FILE.$$" 2>/dev/null || true
+    fi
     if [ -f "$RESTART_LOCK" ] && [ "$(cat "$RESTART_LOCK" 2>/dev/null || true)" = "$$" ]; then
         rm -f "$RESTART_LOCK" 2>/dev/null || true
     fi
@@ -174,10 +227,12 @@ cleanup() {
         rm -f "$STARTUP_LOCK" 2>/dev/null || true
     fi
 }
-trap cleanup EXIT INT TERM
+# INT/TERM must actually exit: a handler that only ran cleanup() left the loop
+# running, so `kill <pid>` never stopped the watchdog. EXIT then runs cleanup.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-ts() { date -u +"%Y-%m-%dT%H:%M:%SZ"; }
-log() { echo "[$(ts)] watchdog: $*" >> "$LOGFILE"; }
 
 probe_once() {
     # Returns 0 if /api/health returns 200 within 5 seconds, else nonzero.
@@ -323,7 +378,7 @@ restart_backend() {
         log "WARNING backend pid $_locked_pid alive but health probe failed ${consecutive_pid_alive_failures}x -- event loop likely deadlocked; sending SIGKILL"
         # Capture a py-spy thread dump before killing so we can diagnose what
         # was blocking the asyncio event loop.
-        _pyspy_out="/tmp/youros-deadlock-$(date +%s)-pid${_locked_pid}.txt"
+        _pyspy_out="$STATE_DIR/youros-deadlock-$(date +%s)-pid${_locked_pid}.txt"
         _pyspy_timeout="${YOUROS_WATCHDOG_PYSPY_TIMEOUT:-5}"
         if command -v py-spy >/dev/null 2>&1; then
             _pyspy_exit=0
@@ -442,7 +497,7 @@ restart_backend() {
     # second crash inside the same dev session also gets caught. The
     # launcher lock in dev-backend.sh serializes this invocation against
     # any concurrent manual run.
-    YOUROS_NO_WATCHDOG=1 nohup "$DEV_BACKEND" >> /tmp/dev-backend.log 2>&1 &
+    YOUROS_NO_WATCHDOG=1 nohup "$DEV_BACKEND" >> "$STATE_DIR/dev-backend.log" 2>&1 &
     log "INFO restart launched, dev-backend.sh pid=$!"
     # Hold the restart lock until uvicorn has had time to bind (up to
     # YOUROS_WATCHDOG_RESTART_WAIT seconds, default 15). Tests set this to a

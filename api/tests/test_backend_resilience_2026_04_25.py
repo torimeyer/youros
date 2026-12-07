@@ -334,20 +334,31 @@ sleep 5
 # ---------------------------------------------------------------------------
 
 
-def test_ghost_purge_uses_pgrep():
-    """backend_watchdog.sh must use pgrep to find and kill ghost watchdog siblings."""
+def test_ghost_purge_never_scans_process_list_by_name():
+    """The ghost purge must not kill by process-name search.
+
+    Searching pgrep for "backend_watchdog.sh" and killing every match killed
+    the live launchd watchdog whenever a test or a second checkout started
+    another copy. The purge may only target pids this instance recorded in its
+    own members file.
+    """
     text = _watchdog_text()
-    assert "pgrep" in text and "backend_watchdog.sh" in text, (
-        "backend_watchdog.sh must use pgrep to find ghost watchdog siblings"
+    assert 'pgrep -f "backend_watchdog.sh"' not in text, (
+        "ghost purge must not kill every process matching the script name"
+    )
+    assert 'MEMBERS_FILE="${PIDFILE}.members"' in text, (
+        "ghost purge must be scoped to this instance's members file"
+    )
+    assert "YOUROS_WATCHDOG_STATE_DIR" in text, (
+        "all watchdog state must be relocatable via YOUROS_WATCHDOG_STATE_DIR"
     )
 
 
 def test_ghost_purge_excludes_self():
-    """The ghost purge must exclude the current process (grep -v $$)."""
+    """The ghost purge must exclude the current process."""
     text = _watchdog_text()
-    # The purge block must filter out the running watchdog's own PID
-    assert 'grep -v "^$$"' in text or "grep -v '^$$'" in text, (
-        "ghost purge must exclude own PID via 'grep -v \"^$$\"' to avoid self-kill"
+    assert '[ "$pid" = "$$" ] && continue' in text, (
+        "ghost purge must skip its own PID to avoid self-kill"
     )
 
 
@@ -360,10 +371,10 @@ def test_ghost_purge_comes_after_pidfile_write():
     """
     text = _watchdog_text()
     pidfile_write_pos = text.find('echo $$ > "$PIDFILE"')
-    pgrep_pos = text.find('pgrep -f "backend_watchdog.sh"')
+    purge_pos = text.find("_ghost_wds=$(ghost_candidates)")
     assert pidfile_write_pos != -1, "PIDFILE write not found"
-    assert pgrep_pos != -1, "pgrep ghost purge not found"
-    assert pidfile_write_pos < pgrep_pos, (
+    assert purge_pos != -1, "ghost purge not found"
+    assert pidfile_write_pos < purge_pos, (
         "PIDFILE write must precede ghost purge (so ghosts see new canonical PID)"
     )
 
@@ -434,6 +445,50 @@ exit 1
         assert "superseded" in log, (
             f"ghost must log 'superseded' before exiting; log was: {log!r}"
         )
+
+
+def test_ghost_purge_dry_run_targets_only_own_instance_members():
+    """Functional (→3194): the purge picks only pids in its own members file.
+
+    A bystander process that looks like a watchdog but belongs to another
+    instance (here: a live sleeper, standing in for the launchd watchdog) must
+    never appear in the would-kill list, while a pid recorded in this
+    instance's members file must.
+    """
+    import os
+    import signal
+
+    watchdog = str(Path(__file__).resolve().parents[2] / "scripts" / "backend_watchdog.sh")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Both stand-ins must pass the "still a watchdog process" check, so run
+        # copies of a script named backend_watchdog.sh that only sleep.
+        fake = Path(tmpdir) / "backend_watchdog.sh"
+        fake.write_text("#!/usr/bin/env bash\nsleep 60\n")
+        fake.chmod(0o755)
+        bystander = subprocess.Popen(["bash", str(fake)])
+        member = subprocess.Popen(["bash", str(fake)])
+        try:
+            state = Path(tmpdir) / "state"
+            state.mkdir()
+            Path(f"{state}/youros-backend-watchdog.pid.members").write_text(f"{member.pid}\n")
+            env = {
+                **os.environ,
+                "YOUROS_WATCHDOG_STATE_DIR": str(state),
+                "YOUROS_WATCHDOG_PURGE_DRY_RUN": "1",
+            }
+            result = subprocess.run(
+                ["bash", watchdog], env=env, capture_output=True, text=True, timeout=15
+            )
+            assert result.returncode == 0, result.stderr
+            line = [ln for ln in result.stdout.splitlines() if ln.startswith("WOULD KILL:")]
+            assert line, f"dry-run line missing: {result.stdout!r}"
+            pids = line[0].split(":", 1)[1].split()
+            assert pids == [str(member.pid)], pids
+            assert str(bystander.pid) not in pids
+        finally:
+            for proc in (bystander, member):
+                proc.send_signal(signal.SIGKILL)
+                proc.wait()
 
 
 # ---------------------------------------------------------------------------

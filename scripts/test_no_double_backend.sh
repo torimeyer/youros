@@ -35,7 +35,9 @@ if [ ! -f "$REPO_DIR/api/.venv/bin/activate" ]; then
     fi
 fi
 
-TEST_PORT="${TEST_PORT:-8002}"
+# 18002, not 8002: 8002 is the live zero-downtime standby port, and this test
+# kills whatever listens on its port.
+TEST_PORT="${TEST_PORT:-18002}"
 PIDFILE="/tmp/youros-backend-${TEST_PORT}.pid"
 LAUNCHER_LOCK="/tmp/youros-backend-launcher-${TEST_PORT}.lock"
 
@@ -57,6 +59,11 @@ assert() {
     fi
 }
 
+# Guardrails: never run against the live backend or standby ports.
+if [ "$TEST_PORT" = "8002" ]; then
+    echo "TEST_PORT=8002 is the live standby port. Refusing." >&2
+    exit 1
+fi
 # Guardrails: if TEST_PORT is 8000 the operator made a mistake. Refuse.
 if [ "$TEST_PORT" = "8000" ]; then
     echo "TEST_PORT=8000 would interfere with a live dev backend. Refusing." >&2
@@ -222,14 +229,17 @@ rm -f "$PIDFILE" "$LAUNCHER_LOCK"
 # Use a sleep-forever subshell so we have a guaranteed-live pid that
 # does not collide with the test runner's own $$. Point BACKEND_PIDFILE
 # at that pid, then run the watchdog's core decision loop once.
+# Isolation (→3194): the watchdog keeps all its pidfiles, locks and logs in a
+# throwaway state dir, so it can never touch the real launchd watchdog.
+WD_STATE_DIR=$(mktemp -d /tmp/test_no_double_backend_wd_XXXXXX)
+REAL_WD_LOG="$WD_STATE_DIR/youros-backend-watchdog.log"
 ( sleep 120 ) &
 DUMMY_PID=$!
-echo "$DUMMY_PID" > "$PIDFILE"
+echo "$DUMMY_PID" > "$WD_STATE_DIR/youros-backend-${TEST_PORT}.pid"
 
 # Point at a dead health URL. backend_pid_alive() should short-circuit
 # and emit the "still alive" skip-log line instead of relaunching.
-REAL_WD_LOG="/tmp/youros-backend-watchdog.log"
-rm -f "$REAL_WD_LOG"
+YOUROS_WATCHDOG_STATE_DIR="$WD_STATE_DIR" \
 YOUROS_WATCHDOG_INTERVAL=1 \
 YOUROS_WATCHDOG_HEALTH_URL="http://127.0.0.1:18797/api/health" \
 YOUROS_WATCHDOG_MAX_RESTARTS=1 \
@@ -247,13 +257,15 @@ kill "$WD_PID" 2>/dev/null || true
 wait "$WD_PID" 2>/dev/null || true
 kill "$DUMMY_PID" 2>/dev/null || true
 
-if [ -f "$REAL_WD_LOG" ] && grep -q "still alive; skipping restart" "$REAL_WD_LOG"; then
+if [ -f "$REAL_WD_LOG" ] && grep -q "backend pid alive.*skipping restart" "$REAL_WD_LOG"; then
     assert "watchdog_skips_restart_when_backend_pid_alive" 1
 else
     echo "  (watchdog log tail:)"
     tail -10 "$REAL_WD_LOG" 2>/dev/null | sed 's/^/    /'
     assert "watchdog_skips_restart_when_backend_pid_alive" 0
 fi
+
+rm -rf "$WD_STATE_DIR"
 
 echo ""
 echo "Results: $pass passed, $fail failed"
