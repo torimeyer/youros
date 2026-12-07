@@ -1035,3 +1035,24 @@ def _reset_github_response_cache():
     _cache_clear()
     yield
     _cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_snapshot_compute_lock():
+    """Give every test its own agents snapshot lock.
+
+    routers.agents keeps one module-level asyncio.Lock. The real app has a
+    single event loop, so that is fine, but every async test runs in its own
+    loop. The first test that contends the lock binds it to that loop, and
+    the next test that contends it fails with "is bound to a different event
+    loop" (seen with test_agent_http_drops.py followed by
+    test_agents_snapshot_single_flight.py, in the full suite and the smoke
+    test). A fresh lock per test removes the order dependence.
+    """
+    import asyncio
+
+    import routers.agents as _agents_mod
+
+    _agents_mod._snapshot_compute_lock = asyncio.Lock()
+    yield
+    _agents_mod._snapshot_compute_lock = asyncio.Lock()
