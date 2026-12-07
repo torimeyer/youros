@@ -2661,6 +2661,55 @@ def _has_heartbeat_contract(meta: dict) -> bool:
     )
 
 
+def _contract_heartbeat_fresh(meta: dict, now: datetime) -> bool:
+    """→3201: True when the row is ALIVE by the heartbeat contract.
+
+    The mailbox promises every agent STALE_AGENT_TIMEOUT_SECONDS of quiet
+    before the board gives up on it. For a row that has proven it follows
+    that contract (``_has_heartbeat_contract``) and whose death is unproven
+    (no pid on record to probe), a heartbeat inside that window is the
+    newest proof of life there is: an idle or misattributed log, a shorter
+    per-source cutoff, or a missing transcript must never outrank it. Rows
+    with a stored pid keep the pid as ground truth (alive pid is skipped by
+    every sweep, dead pid is positive evidence of death).
+    """
+    if meta.get("pid"):
+        return False
+    if not _has_heartbeat_contract(meta):
+        return False
+    raw = meta.get("last_heartbeat_at")
+    last = _parse_iso(raw) if isinstance(raw, str) else None
+    if last is None:
+        return False
+    return (now - last).total_seconds() <= STALE_AGENT_TIMEOUT_SECONDS
+
+
+# Markers the sweeps stamp on statuses they INFERRED (→2896).
+_SWEEP_FLAGGED_BY = ("idle_sweep", "stale_sweep")
+# Reason prefix the reconcile backstop wrote on its "stopped" rows before
+# →3201 made it stamp flagged_by; those on-disk rows are inferences too.
+_RECONCILE_REASON_PREFIX = "reconcile:"
+
+
+def _terminal_status_is_sweep_guess(meta: dict) -> bool:
+    """→3201: True when a row's terminal status was a sweep's GUESS, not a
+    fact (the agent's own /complete, a user cancel, a kill).
+
+    One definition shared by /register self-reclaim (→2956) and /heartbeat
+    revive (→2896), so the two can never disagree about which rows an agent
+    may take back. Covers the sweep-only statuses, any status stamped with a
+    sweep marker, and legacy reconcile stops written before the marker.
+    """
+    status = meta.get("status")
+    if meta.get("flagged_by") in _SWEEP_FLAGGED_BY:
+        return True
+    if status in ("terminated_stale", "completed_timeout"):
+        return True
+    return status == "stopped" and str(
+        meta.get("terminated_reason") or ""
+    ).startswith(_RECONCILE_REASON_PREFIX)
+
+
 def _stale_flip_evidence(name: str, meta: dict, now: datetime) -> tuple:
     """→2956 evidence standard for reaper flips of a heartbeat-contract row.
 
@@ -2842,6 +2891,12 @@ def _autocomplete_exited_subagents() -> bool:
         # Check stored PID on macOS/Linux.
         pid = meta.get("pid")
         if pid and _is_pid_alive(pid):
+            continue
+        # →3201: no pid (death unproven) and a contract heartbeat inside
+        # STALE_AGENT_TIMEOUT_SECONDS: the agent is alive by contract, even
+        # when the log we resolved for it has gone quiet (it is often the
+        # parent session's log, which idles while the parent waits).
+        if _contract_heartbeat_fresh(meta, now):
             continue
 
         # Path A: transcript-idle check (fast path).
@@ -5397,6 +5452,13 @@ async def _compute_agents_snapshot_async(run_autocomplete: bool = True) -> dict:
             else STALE_AGENT_TIMEOUT_SECONDS
         )
         if age_seconds <= threshold:
+            continue
+        # →3201: the 480 s cutoff is for Agent-tool subagents that never
+        # heard of the heartbeat contract. A contract row was promised the
+        # full STALE_AGENT_TIMEOUT_SECONDS in its mailbox.
+        if _contract_heartbeat_fresh(
+            agent_metadata.get(name) or agent, now_for_sweep
+        ):
             continue
         if _proc_handle_is_alive(name):
             continue
@@ -8559,11 +8621,10 @@ async def register_agent(body: AgentSpawn, request: Request = None):
     # '-retry-1', saa-2946 became '-r2').
     _reclaimed_row = False
     if existing_status in _TERMINAL_STATUSES and status == "running":
-        _sweep_inferred = (
-            existing_status in ("terminated_stale", "completed_timeout")
-            or existing.get("flagged_by") in ("idle_sweep", "stale_sweep")
-        )
-        if not _sweep_inferred:
+        # →3201: one shared definition with /heartbeat revive. It also
+        # covers reconcile "stopped" rows, which used to 409 and forced
+        # cleanup-3190/3191/3192 into '-retry-N' / '-rN' copies.
+        if not _terminal_status_is_sweep_guess(existing):
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -10009,7 +10070,7 @@ async def heartbeat_agent(name: str, body: Optional[AgentHeartbeat] = None):
         # Explicit terminal statuses (user /complete, /cancel) carry no
         # flagged_by marker and stay final.
         _revivable = (
-            meta.get("flagged_by") in ("idle_sweep", "stale_sweep")
+            _terminal_status_is_sweep_guess(meta)
             and body is not None
             and bool(body.step and body.step.strip())
             and meta.get("revival_count", 0) < MAX_HEARTBEAT_REVIVALS
@@ -10517,12 +10578,16 @@ def _reconcile_agents_sync() -> tuple[list[str], int]:
             still_running += 1
             continue
 
-        # Check heartbeat age.
+        # Check heartbeat age. →3201: the cutoff is the STALE_AGENT_TIMEOUT_SECONDS
+        # every agent is promised in its mailbox. This used to be
+        # STALE_AGENT_AUTOCOMPLETE_SECONDS (300 s), so the backstop stopped
+        # cleanup-3191-retry-2 five minutes after its last heartbeat while it
+        # was still working.
         last_seen_raw = meta.get("last_heartbeat_at") or meta.get("spawned_at")
         last_seen = _parse_iso(last_seen_raw) if isinstance(last_seen_raw, str) else None
         if last_seen is not None:
             age_seconds = (now - last_seen).total_seconds()
-            if age_seconds <= STALE_AGENT_AUTOCOMPLETE_SECONDS:
+            if age_seconds <= STALE_AGENT_TIMEOUT_SECONDS:
                 still_running += 1
                 continue
 
@@ -10540,9 +10605,24 @@ def _reconcile_agents_sync() -> tuple[list[str], int]:
             except (TypeError, ValueError):
                 pass
 
+        # →3201: same →2956 evidence standard as the other sweeps. Heartbeat
+        # silence alone is never death for a row that follows the contract.
+        if _has_heartbeat_contract(meta):
+            _allow_flip, _ = _stale_flip_evidence(name, meta, now)
+            if not _allow_flip:
+                still_running += 1
+                continue
+
         # No live process, no recent heartbeat, no transcript activity.
-        # Mark as stopped.
-        _set_agent_status(name, "stopped", terminated_at=now_iso, terminated_reason="reconcile: no live process or recent heartbeat")
+        # Mark as stopped. →3201: this is an inference, so stamp the sweep
+        # marker; without it /register and /heartbeat treated the guess as
+        # a final status and 409'd the agent coming back.
+        _set_agent_status(
+            name, "stopped",
+            terminated_at=now_iso,
+            terminated_reason=f"{_RECONCILE_REASON_PREFIX} no live process or recent heartbeat",
+            flagged_by="stale_sweep",
+        )
         reconciled_names.append(name)
 
         # Clean up the active_agents dict entry if lingering.
