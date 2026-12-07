@@ -29,6 +29,7 @@ FORBIDDEN_PREFIXES=(
     ".ostk/sessions/"
     ".ostk/memory/"
     ".ostk/needles/"
+    ".ostk/ENTITYFILE"
     "docs/spec/"
     "docs/draft/"
     "docs/superpowers/"
