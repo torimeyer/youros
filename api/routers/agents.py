@@ -11,7 +11,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request, Response, We
 from pydantic import BaseModel
 
 from models.schemas import AgentSpawn, AgentNudge, AgentNudgeReply, GrantApprove, GrantDeny
-from services.ostk import ostk, OstkError
+from services.ostk import ostk, OstkError, OstkLockUnavailableError
 from services.agentfile_parser import get_agent_config
 import services.agent_memory as agent_memory_svc
 from services import chat_ack_bot
@@ -11988,12 +11988,16 @@ async def acquire_lock(body: LockAcquire):
 
     Returns 409 with the kernel's reason when the lock cannot be taken, so
     the UI can show the failure instead of pretending it worked (→3191).
+    Returns 503 when the kernel daemon, the one lock table, cannot be
+    reached (→3200): nothing was locked.
     """
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Lock name cannot be empty")
     try:
         result = await ostk.create_lock(name)
+    except OstkLockUnavailableError as e:
+        raise HTTPException(status_code=503, detail=str(e))
     except OstkError as e:
         raise HTTPException(status_code=409, detail=str(e))
     asyncio.create_task(_publish_locks_state())
@@ -12063,14 +12067,20 @@ async def spawn_preflight(paths: Optional[str] = Query(default=None)):
     }
 
 
-@router.delete("/agents/locks/{lock_name}")
+@router.delete("/agents/locks/{lock_name:path}")
 async def release_lock(lock_name: str):
-    """Force release a coordination lock by name."""
+    """Force release a coordination lock by name.
+
+    ``:path`` because lock names are usually file paths: the UI sends
+    ``encodeURIComponent(name)`` and the router sees the decoded slashes.
+    """
     try:
         result = await ostk.release_lock(lock_name)
-        return {"result": result, "lock": lock_name, "action": "released"}
+    except OstkLockUnavailableError as e:
+        raise HTTPException(status_code=503, detail=str(e))
     except OstkError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    return {"result": result, "lock": lock_name, "action": "released"}
 
 
 @router.delete("/agents/{name}")

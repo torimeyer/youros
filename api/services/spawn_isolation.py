@@ -210,10 +210,12 @@ def decide_isolation(
 # releases. Release happens in the spawn's completion path (drain_stderr
 # callback) and on every error branch via ``release_spawn_locks``.
 #
-# The in-process map is authoritative. ``ostk lock create`` is issued as
-# a best-effort side effect so operators can inspect orphan locks via
-# ``ostk lock list`` and so out-of-process tooling sees the reservation.
-# If the subprocess call fails, the in-process reservation still holds.
+# The in-process map is authoritative. A kernel lock is also taken as a
+# best-effort side effect, through ``OstkService.create_lock``, which only
+# ever talks to the kernel daemon (→3200), so operators and other agents
+# see the reservation in the daemon's lock list (GET /api/agents/locks or
+# the MCP lock tool). If the daemon call fails, the in-process
+# reservation still holds.
 
 # Sentinel glob that means "I promise not to edit anything". Research
 # verbs (explore, read, review, audit, report, ...) may pass this to
@@ -361,9 +363,9 @@ def acquire_spawn_locks(
                 if holder is not None and holder[0] == spawn_id:
                     _spawn_lock_holders.pop(key, None)
             return False, [], contenders
-    # Best-effort: also create ostk locks so operators can see them via
-    # `ostk lock list`. Failures are ignored; the in-process registry
-    # is the source of truth.
+    # Best-effort: also take kernel daemon locks so operators can see
+    # them in the daemon's lock list. Failures are ignored; the
+    # in-process registry is the source of truth for spawns.
     try:
         asyncio.get_event_loop()
         _schedule_ostk_lock_create(spawn_id, acquired)

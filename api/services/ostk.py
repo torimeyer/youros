@@ -49,6 +49,37 @@ class OstkError(Exception):
     pass
 
 
+class OstkLockUnavailableError(OstkError):
+    """The kernel daemon could not be reached for a coordination lock call (→3200).
+
+    Locks live only in the daemon, so nothing was taken or released. This
+    is different from a plain ``OstkError`` from a lock call, which means
+    the daemon answered and refused (for example, someone else holds it).
+    """
+
+
+# The kernel appends a telemetry trailer (``[ostk:telemetry]`` plus
+# optional ``[whoami]`` / ``[health]`` lines) to every text reply and
+# every tool error it sends over the socket.
+_KERNEL_TRAILER = "[ostk:telemetry]"
+
+# ``OstkSocket.call_tool`` formats a JSON-RPC error that the daemon sent
+# back for the tool itself as "Tool '<name>' error: <message>". Any other
+# OstkSocketError is a transport failure (no socket, refused connection,
+# timeout, broken handshake).
+_SOCKET_TOOL_ERROR_RE = re.compile(r"^Tool '[^']*' error: ", re.DOTALL)
+
+
+def _strip_kernel_trailer(text: str) -> str:
+    """Drop the kernel's telemetry trailer from a socket reply."""
+    if text.startswith(_KERNEL_TRAILER):
+        return ""
+    idx = text.find("\n" + _KERNEL_TRAILER)
+    if idx == -1:
+        return text
+    return text[:idx].rstrip()
+
+
 # →2954: keys the spec pipeline guarantees in frontmatter. Every draft
 # endpoint writes ``status: draft``; doc_promote() writes ``status: spec``
 # plus promoted_at/spec_id even when the draft had no frontmatter at all.
@@ -800,10 +831,9 @@ class OstkService:
         if head == "recall" and len(args) >= 2:
             return ("recall", {"query": " ".join(args[1:])})
 
-        # Coordination locks (→3191). ostk 7.x takes ``--action`` and
-        # ``--name`` flags, and only the daemon answers ``list``, so the
-        # socket is the real path. The CLI keeps its own lock table that
-        # agents never see.
+        # Coordination locks (→3191, →3200). ostk 7.x takes ``--action``
+        # and ``--name`` flags. Locks are ONLY ever sent to the daemon:
+        # see ``_run_lock_via_daemon`` for why the CLI is never used.
         if head == "lock":
             lock_params: dict[str, object] = {}
             rest = args[1:]
@@ -969,7 +999,50 @@ class OstkService:
             self._socket_failed_at = time.monotonic()
             return None
 
+    async def _run_lock_via_daemon(self, *args: str, timeout: int = 5) -> str:
+        """Run an ``ostk lock`` call against the kernel daemon, never the CLI (→3200).
+
+        The daemon is the one lock table. A lock taken by the ``ostk lock``
+        CLI is a file owned by ``cli:<pid>`` of a process that exits at
+        once, so the daemon treats it as stale: its list does not show it
+        as held (or at all, for names with a slash) and any other agent's
+        take reclaims it. Falling back to the CLI therefore let two agents
+        both believe they held the same file. The CLI also has no ``list``
+        action, so readers saw an empty table.
+
+        So this skips the socket cooldown latch (an unrelated socket
+        hiccup must not move locks to another table) and does not latch
+        the socket off when the daemon refuses a take (a refusal is an
+        answer, not a broken socket).
+
+        Raises ``OstkError`` with the daemon's reason when it refuses, and
+        ``OstkLockUnavailableError`` when the daemon cannot be reached.
+        Returns the reply text without the kernel's telemetry trailer.
+        """
+        from services.ostk_socket import OstkSocketError
+
+        try:
+            output = await self._run_socket(*args, timeout=timeout)
+        except OstkSocketError as exc:
+            message = str(exc)
+            if _SOCKET_TOOL_ERROR_RE.match(message):
+                reason = _strip_kernel_trailer(_SOCKET_TOOL_ERROR_RE.sub("", message, count=1))
+                raise OstkError(reason) from exc
+            raise OstkLockUnavailableError(
+                f"Could not reach the ostk kernel for this lock, so nothing was "
+                f"locked or released: {message}"
+            ) from exc
+        except Exception as exc:
+            raise OstkLockUnavailableError(
+                f"Could not reach the ostk kernel for this lock, so nothing was "
+                f"locked or released: {exc}"
+            ) from exc
+        return _strip_kernel_trailer(output)
+
     async def _run(self, *args: str, timeout: int = 5) -> str:
+        if args and args[0] == "lock":
+            return await self._run_lock_via_daemon(*args, timeout=timeout)
+
         # Try socket transport first (fast path). Only commands that HAVE a
         # socket mapping are attempted: an unmapped command falling through
         # to the subprocess is normal and must not poison the availability
@@ -4744,14 +4817,17 @@ class OstkService:
     # --- Coordination Locks (needle 338) ---
 
     async def list_locks(self) -> list[dict]:
-        """List active coordination locks via ostk lock list.
+        """List active coordination locks from the kernel daemon's lock table.
 
-        Returns a list of dicts with lock name, holder, and creation time.
-        If no locks exist or the command fails, returns an empty list.
+        Returns a list of dicts with lock name, holder, and state.
+        If no locks exist or the daemon cannot be reached, returns an
+        empty list (and logs a warning for the unreachable case).
         """
         try:
             raw = await self._run("lock", "--action", "list", timeout=5)
-        except OstkError:
+        except OstkError as exc:
+            if isinstance(exc, OstkLockUnavailableError):
+                _logger.warning("ostk.list_locks.unavailable err=%s", exc)
             return []
 
         if not raw.strip() or "no active locks" in raw.lower():
