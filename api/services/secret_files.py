@@ -1,7 +1,8 @@
 """Keep secret files under the yourOS data root owner-only (→3190).
 
-Older versions saved the GitHub token, the Google token and the Google
-client credentials with the default 0644 mode, readable by every local
+Older versions saved the GitHub token, the Google token, the Google
+client credentials, settings.json (Gemini OAuth tokens), the Slack token
+and the extension token (→3198) with the default 0644 mode, readable by every local
 account. Writers now save them 0600 (see ``atomic_io.SECRET_FILE_MODE``);
 this module tightens files left behind by those older versions. The
 backend calls it once at startup.
@@ -24,6 +25,9 @@ SECRET_FILE_NAMES: tuple[str, ...] = (
     "github_token.json",
     "google_token.json",
     "google_credentials.json",
+    "settings.json",
+    "slack_token.json",
+    "extension_token",
 )
 
 

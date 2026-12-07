@@ -15,7 +15,7 @@ from typing import Optional
 
 import httpx
 
-from services.atomic_io import atomic_write_json
+from services.atomic_io import SECRET_FILE_MODE, atomic_write_json
 from services.youros_paths import youros_home
 
 MYOS_DIR = youros_home()
@@ -72,7 +72,7 @@ def _migrate_legacy_token() -> None:
             _ensure_dirs()
             workspace_path = WORKSPACES_DIR / f"{team_id}.json"
             if not workspace_path.exists():
-                atomic_write_json(workspace_path, tokens)
+                atomic_write_json(workspace_path, tokens, mode=SECRET_FILE_MODE)
             TOKEN_PATH.unlink(missing_ok=True)
     except Exception:
         pass
@@ -142,9 +142,11 @@ def add_workspace(tokens: dict) -> None:
     team_obj = tokens.get("team") or {}
     team_id = tokens.get("workspace_id") or team_obj.get("id", "")
     if team_id:
-        atomic_write_json(WORKSPACES_DIR / f"{team_id}.json", tokens)
+        atomic_write_json(
+            WORKSPACES_DIR / f"{team_id}.json", tokens, mode=SECRET_FILE_MODE
+        )
     else:
-        atomic_write_json(TOKEN_PATH, tokens)
+        atomic_write_json(TOKEN_PATH, tokens, mode=SECRET_FILE_MODE)
     _invalidate_slack_status_cache()
 
 

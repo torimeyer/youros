@@ -566,7 +566,7 @@ class TestSlackWorkspaceFields:
         token_path = tmp_path / "slack_token.json"
         saved = {}
 
-        def fake_write(path, data):
+        def fake_write(path, data, **kwargs):
             saved.update(data)
             path.write_text(_json.dumps(data))
 

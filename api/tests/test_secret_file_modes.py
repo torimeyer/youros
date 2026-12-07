@@ -163,3 +163,63 @@ async def test_lifespan_tightens_secret_files(tmp_path, monkeypatch):
 
     async with main_module.lifespan(main_module.app):
         assert _mode(token) == 0o600
+
+
+# --- settings.json, slack_token.json, extension_token (→3198) ---
+
+
+def test_settings_store_save_writes_0600(tmp_path, loose_umask):
+    from services import settings_store as ss
+
+    path = tmp_path / "settings.json"
+    with patch.object(ss, "SETTINGS_PATH", path):
+        ss.SettingsStore.save(ss.settings_store, {"name": "x"})
+    assert _mode(path) == 0o600
+
+
+def test_settings_store_migration_rewrite_writes_0600(tmp_path, loose_umask):
+    from services import settings_store as ss
+
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"morning_briefing_enabled": True}))
+    path.chmod(0o644)
+    with patch.object(ss, "SETTINGS_PATH", path):
+        ss.settings_store.load()
+    assert _mode(path) == 0o600
+
+
+def test_slack_add_workspace_writes_0600(tmp_path, loose_umask):
+    from services import slack
+
+    legacy = tmp_path / "slack_token.json"
+    ws_dir = tmp_path / "slack_workspaces"
+    with patch.object(slack, "TOKEN_PATH", legacy), patch.object(
+        slack, "WORKSPACES_DIR", ws_dir
+    ), patch.object(slack, "MYOS_DIR", tmp_path):
+        slack.add_workspace({"access_token": "xoxp-1"})
+        assert _mode(legacy) == 0o600
+        slack.add_workspace({"access_token": "xoxp-2", "workspace_id": "T1"})
+    assert _mode(ws_dir / "T1.json") == 0o600
+
+
+def test_extension_token_created_0600(tmp_path, loose_umask):
+    from routers import gemini_capture
+
+    path = tmp_path / "extension_token"
+    with patch.object(gemini_capture, "_TOKEN_PATH", path):
+        token = gemini_capture._get_token()
+    assert token
+    assert _mode(path) == 0o600
+
+
+def test_startup_tighten_covers_settings_slack_and_extension(tmp_path):
+    from services.secret_files import tighten_secret_file_modes
+
+    names = ("settings.json", "slack_token.json", "extension_token")
+    for name in names:
+        p = tmp_path / name
+        p.write_text("{}")
+        p.chmod(0o644)
+    tighten_secret_file_modes(tmp_path)
+    for name in names:
+        assert _mode(tmp_path / name) == 0o600, name
