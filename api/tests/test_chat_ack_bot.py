@@ -859,12 +859,19 @@ async def test_ack_bot_poll_timeouts_leave_no_pending_waits():
                 # Roughly 20 poll timeouts.
                 await asyncio.sleep(0.25)
                 assert not task.done(), "bot should still be running"
-                leaked = [t for t in _pending_event_waits() if t not in before]
                 chat_ack_bot.stop(name)
                 try:
                     await asyncio.wait_for(task, timeout=1.0)
                 except (asyncio.CancelledError, asyncio.TimeoutError):
                     pass
+                # Sample only after the bot has fully stopped. While it
+                # runs, one wait is legitimately live (on Python 3.11
+                # ``wait_for`` wraps it in a task; 3.12+ does not), so
+                # counting mid-run is not stable across versions. After
+                # teardown, anything still pending is a real leak.
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                leaked = [t for t in _pending_event_waits() if t not in before]
     finally:
         chat_ack_bot.ACK_POLL_INTERVAL_SECONDS = original_interval
         _reset(name)
