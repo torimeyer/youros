@@ -418,13 +418,13 @@ def _schedule_ostk_lock_create(spawn_id: str, keys: List[str]) -> None:
 
     async def _do() -> None:
         try:
-            from services import ostk as _ostk
+            from services.ostk import ostk as _ostk
         except Exception:
             return
         for key in keys:
             name = _ostk_lock_name(spawn_id, key)
             try:
-                await _ostk._run("lock", "create", "--name", name, timeout=3)
+                await _ostk.create_lock(name)
             except Exception as exc:
                 logger.debug(
                     "spawn.lock.ostk_create_failed name=%s err=%s",
@@ -442,13 +442,13 @@ def _schedule_ostk_lock_release(spawn_id: str, keys: List[str]) -> None:
 
     async def _do() -> None:
         try:
-            from services import ostk as _ostk
+            from services.ostk import ostk as _ostk
         except Exception:
             return
         for key in keys:
             name = _ostk_lock_name(spawn_id, key)
             try:
-                await _ostk._run("lock", "release", "--name", name, timeout=3)
+                await _ostk.release_lock(name)
             except Exception as exc:
                 logger.debug(
                     "spawn.lock.ostk_release_failed name=%s err=%s",
