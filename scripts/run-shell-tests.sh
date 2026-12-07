@@ -26,6 +26,7 @@ SAFE_TESTS=(
   test_session_start_report.sh
   test_spawn_monitor.sh
   test_status_sh_retries_on_timeout.sh
+  test_stop_sh_isolation.sh
   test_worktree_reaper.sh
   test_worktree_reaper_base.sh
   test_worktree_reaper_cherrypicked.sh
