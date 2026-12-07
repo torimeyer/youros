@@ -1056,3 +1056,24 @@ def _fresh_snapshot_compute_lock():
     _agents_mod._snapshot_compute_lock = asyncio.Lock()
     yield
     _agents_mod._snapshot_compute_lock = asyncio.Lock()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_agents_cached_snapshot():
+    """Give every test an empty agents list cache (→3213).
+
+    GET /api/agents stores its computed list in the module-level
+    routers.agents._cached_snapshot. A test that lists agents while it has
+    fake rows leaves those rows in the cache after its own agent_metadata is
+    restored, so the next test that lists agents sees a ghost row (seen with
+    test_2956_board_trust.py followed by test_1308_ttl_stale_rows.py). Reset
+    the cache before and after each test, even when the test fails.
+    """
+    import routers.agents as _agents_mod
+
+    def _empty() -> dict:
+        return {"agents": [], "computed_at": None, "daemon_running": False}
+
+    _agents_mod._cached_snapshot = _empty()
+    yield
+    _agents_mod._cached_snapshot = _empty()
