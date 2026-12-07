@@ -2,12 +2,12 @@
 # Runs the shell tests under scripts/ that no other runner calls.
 #
 # Default: the safe group. These need no live server and change nothing outside
-#          a temp folder. Each test gets a throwaway HOME and a 120 second limit.
+#          a temp folder. Each test gets a throwaway HOME and a 120 second limit (360 for the watchdog test).
 # --live:  also run the live group. The live group needs the backend running on
 #          :8000, or starts processes, or changes git config or ~/.youros.
 #          Do not run it on a machine where you are unhappy to have services
-#          poked. test_backend_watchdog.sh and test_no_double_backend.sh are
-#          left out of both groups on purpose (see the note at the bottom).
+#          poked. test_no_double_backend.sh is left out of both groups on
+#          purpose (see the note at the bottom).
 #
 # Usage: scripts/run-shell-tests.sh [--live]
 # Note: test_build_frontend_atomic.sh needs app/node_modules (npm install in app/).
@@ -17,6 +17,7 @@ SAFE_TESTS=(
   test_adopt_youros_via_machined.sh
   test_agent_branch.sh
   test_auto_close_on_commit.sh
+  test_backend_watchdog.sh
   test_build_frontend_atomic.sh
   test_check_no_hardcoded_youros.sh
   test_dev_backend_guard.sh
@@ -63,9 +64,13 @@ LIVE_TESTS=(
 )
 
 # Left out of both groups (kept on disk, known problems):
-#   test_backend_watchdog.sh, test_no_double_backend.sh: backend_watchdog.sh
-#     kills every process matching "backend_watchdog.sh" on start, so running
-#     these on a machine with the real watchdog kills it (launchd restarts it).
+#   test_no_double_backend.sh: parts 1 to 4 start a real dev-backend.sh and a
+#     real uvicorn on :18002 against the real data folder, which is not safe for
+#     the default group. Its watchdog part is isolated (throwaway state folder),
+#     but the file as a whole needs a real server, so run it by hand.
+# test_backend_watchdog.sh is in the safe group: it points the watchdog at a
+#   throwaway state folder (YOUROS_WATCHDOG_STATE_DIR), which keeps the
+#   watchdog's startup cleanup from reaching the real launchd watchdog.
 #   test_entityfile_drift_guard.sh: needs .ostk/ENTITYFILE, which is not in the repo.
 #   test_safe_vitest_hook.sh: points at .claude/hooks/safe-vitest.sh, deleted in
 #     90d33124; the rule now lives in .claude/hooks/lib/rules/bash_guards.sh.
@@ -79,11 +84,19 @@ elif [ -n "${1:-}" ]; then
   exit 2
 fi
 
+# Per-test time limit in seconds. The watchdog test waits on real timers.
+limit_for() {
+  case "$1" in
+    test_backend_watchdog.sh) echo 360 ;;
+    *) echo 120 ;;
+  esac
+}
+
 pass=0
 failed=()
 for t in "${TESTS[@]}"; do
   home="$(mktemp -d)"
-  if HOME="$home" perl -e 'alarm 120; exec @ARGV' bash "./$t" > "$home/out.log" 2>&1 < /dev/null; then
+  if HOME="$home" perl -e 'alarm shift; exec @ARGV' "$(limit_for "$t")" bash "./$t" > "$home/out.log" 2>&1 < /dev/null; then
     echo "PASS  $t"
     pass=$((pass + 1))
   else

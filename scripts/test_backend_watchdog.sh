@@ -45,6 +45,17 @@ WD_PIDFILE="$WORKDIR/watchdog.pid"
 
 mkdir -p "$WORKDIR/scripts"
 
+# Isolation (→3194): every pidfile, lock and log the watchdog writes goes under
+# this throwaway folder, and the watchdog's ghost purge only targets pids it
+# recorded in this folder. Nothing here can reach the real launchd watchdog.
+STATE_DIR="$WORKDIR/state"
+mkdir -p "$STATE_DIR"
+export YOUROS_WATCHDOG_STATE_DIR="$STATE_DIR"
+# Shrink the watchdog's built-in retry sleeps (defaults 5s each, ~56s per
+# failed check) so each decision happens in a few seconds, as the timings below assume.
+export YOUROS_WATCHDOG_PROBE_RETRY_SLEEP=0
+export YOUROS_WATCHDOG_TRANSIENT_RETRY_SLEEP=1
+
 # Build a stub dev-backend.sh that just touches a sentinel and exits.
 cat > "$STUB_SCRIPT" <<'STUB'
 #!/usr/bin/env bash
@@ -162,7 +173,7 @@ wait 2>/dev/null || true
 # --- Test 5: when the backend PID is alive but health consistently fails,
 #             the watchdog should SIGKILL the process and restart. ---
 DEADLOCK_PORT=18801
-DEADLOCK_PIDFILE="/tmp/youros-backend-${DEADLOCK_PORT}.pid"
+DEADLOCK_PIDFILE="$STATE_DIR/youros-backend-${DEADLOCK_PORT}.pid"
 
 # Start a long-running process to impersonate a deadlocked backend (alive but silent).
 sleep 300 &
@@ -204,7 +215,7 @@ assert "watchdog_sigkills_deadlocked_pid_and_restarts" "$got_deadlock_restart"
 
 # --- Test 6: py-spy is invoked when the deadlock branch fires ---
 PYSPY_PORT=18802
-PYSPY_PIDFILE="/tmp/youros-backend-${PYSPY_PORT}.pid"
+PYSPY_PIDFILE="$STATE_DIR/youros-backend-${PYSPY_PORT}.pid"
 MOCK_PYSPY_DIR="$WORKDIR/mock-pyspy-bin"
 PYSPY_SENTINEL="$WORKDIR/pyspy_called"
 
@@ -256,7 +267,7 @@ assert "pyspy_invoked_on_deadlock_detection" "$got_pyspy"
 
 # --- Test 7: SIGKILL still fires when py-spy is absent from PATH ---
 NOPYSPY_PORT=18803
-NOPYSPY_PIDFILE="/tmp/youros-backend-${NOPYSPY_PORT}.pid"
+NOPYSPY_PIDFILE="$STATE_DIR/youros-backend-${NOPYSPY_PORT}.pid"
 
 sleep 300 &
 FAKE_PID7=$!
@@ -299,7 +310,7 @@ assert "sigkill_still_fires_when_pyspy_absent" "$got_nopyspy_restart"
 # if the timeout is not enforced. With PYSPY_TIMEOUT=2, the watchdog must
 # kill it and proceed to SIGKILL + restart within the 60s window.
 TIMEOUT_PORT=18804
-TIMEOUT_PIDFILE="/tmp/youros-backend-${TIMEOUT_PORT}.pid"
+TIMEOUT_PIDFILE="$STATE_DIR/youros-backend-${TIMEOUT_PORT}.pid"
 SLOW_PYSPY_DIR="$WORKDIR/slow-pyspy-bin"
 
 mkdir -p "$SLOW_PYSPY_DIR"
