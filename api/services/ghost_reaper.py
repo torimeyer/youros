@@ -30,6 +30,10 @@ from typing import Callable, Dict, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 STALE_HEARTBEAT_SECONDS = 300   # 5 minutes
+# →3201: how long an agent that follows the mailbox heartbeat contract may
+# stay quiet. Must equal routers.agents.STALE_AGENT_TIMEOUT_SECONDS (a test
+# locks them together); kept here so this pure module never imports a router.
+CONTRACT_HEARTBEAT_TIMEOUT_SECONDS = 900
 SWEEP_INTERVAL_SECONDS = 60     # run loop every 60 s
 GHOST_STATUSES = frozenset({"running", "completed_timeout"})
 REAPABLE_CLI_SOURCES = frozenset({"claude-code", "gemini-cli"})
@@ -115,6 +119,24 @@ def reap_ghost_agents(
             continue
         if hb >= cutoff:
             continue  # fresh — still alive
+
+        # →3201: an agent that heartbeats with real steps (current_step, or
+        # a past revive/reclaim) has proven it follows the mailbox contract,
+        # which promises CONTRACT_HEARTBEAT_TIMEOUT_SECONDS of quiet. With no
+        # pid on record its death is unproven, and a missing transcript is
+        # not evidence (isolated workspaces read 0 bytes), so it is never a
+        # ghost inside that window.
+        _contract = bool(
+            meta.get("current_step")
+            or meta.get("revival_count")
+            or meta.get("reclaim_count")
+        )
+        if (
+            pid is None
+            and _contract
+            and hb >= now - timedelta(seconds=CONTRACT_HEARTBEAT_TIMEOUT_SECONDS)
+        ):
+            continue
 
         # Worktree-commits guard: if the agent's worktree has commits ahead of
         # main since spawn, the agent was doing real work.  This is defense-in-

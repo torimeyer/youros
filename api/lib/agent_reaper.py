@@ -470,47 +470,101 @@ def _worktree_head_hash(name: str, worktree_path: str) -> Optional[str]:
         return None
 
 
-def _do_sweep_sync() -> int:
-    """Blocking sweep implementation — called via asyncio.to_thread, never on event loop.
+# Progress stamps the event loop writes on /heartbeat and /register. A reaper
+# decision is only valid while these still match the snapshot it was made
+# from (→3201).
+_PROGRESS_FIELDS = ("last_heartbeat_at", "current_step_updated_at")
 
-    _worktree_head_hash calls subprocess.run which blocks; running this entire function
-    in a thread keeps the event loop free during the 30s reaper cycle.
+
+def _detect_sync(snapshot: Dict[str, dict], now: datetime) -> Dict[str, list]:
+    """Blocking detection, run via asyncio.to_thread, never on the event loop.
+
+    _worktree_head_hash calls subprocess.run which blocks, so all detection
+    runs in a thread. →3201 / plan D3: it reads a PRIVATE snapshot of the
+    agent table and never touches the live table. The live table has one
+    owner, the event loop, and only ``_apply_decisions`` writes to it.
     """
-    from routers.agents import agent_metadata, _save_agent_state, _get_transcript_metrics
-
-    now = datetime.now(timezone.utc)
+    from routers.agents import _get_transcript_metrics
 
     def _get_bytes(name: str) -> int:
         return _get_transcript_metrics(name).get("transcript_bytes", 0)
 
-    victims = find_stuck_agents(agent_metadata, now, get_transcript_bytes=_get_bytes)
-    stalled = detect_stalled_agents(
-        agent_metadata,
-        now,
-        get_transcript_bytes=_get_bytes,
-        get_worktree_head=_worktree_head_hash,
-    )
-    zombies = find_zombie_agents(agent_metadata, get_transcript_bytes=_get_bytes)
-    bridge_rows = find_stale_session_bridge_rows(
-        agent_metadata, now, get_transcript_bytes=_get_bytes
-    )
+    return {
+        "stuck": find_stuck_agents(snapshot, now, get_transcript_bytes=_get_bytes),
+        "stalled": detect_stalled_agents(
+            snapshot,
+            now,
+            get_transcript_bytes=_get_bytes,
+            get_worktree_head=_worktree_head_hash,
+        ),
+        "zombies": find_zombie_agents(snapshot, get_transcript_bytes=_get_bytes),
+        "bridge": find_stale_session_bridge_rows(
+            snapshot, now, get_transcript_bytes=_get_bytes
+        ),
+    }
 
-    if not victims and not stalled and not zombies and not bridge_rows:
-        return 0
 
-    now_iso = now.isoformat()
-    for name, error_msg in victims:
-        meta = agent_metadata.get(name)
+def _moved_since_snapshot(live: dict, snap: dict) -> bool:
+    """True when the live row changed in a way that voids a decision made on
+    ``snap``: a different status (e.g. the agent's own /complete landed), or
+    a heartbeat / step newer than the one the reaper saw."""
+    if live.get("status") != snap.get("status"):
+        return True
+    for field in _PROGRESS_FIELDS:
+        current = _parse_iso(live.get(field))
+        if current is None:
+            continue
+        seen = _parse_iso(snap.get(field))
+        if seen is None or current > seen:
+            return True
+    return False
+
+
+def _apply_decisions(
+    registry: Dict[str, dict],
+    snapshot: Dict[str, dict],
+    decisions: Dict[str, list],
+    now_iso: str,
+) -> int:
+    """Write reaper decisions into the live agent table. Returns rows changed.
+
+    Runs on the event loop, the table's single owner, and contains no await,
+    so no request handler can land between the re-check and the write. Each
+    decision is re-checked against the live row first: a row that is no
+    longer running, or whose heartbeat/step is newer than the snapshot the
+    decision came from, is left alone (→3201, plan D3: the reaper used to
+    overwrite a finished agent, or one that had just heartbeated).
+    """
+
+    def _still_eligible(name: str) -> Optional[dict]:
+        live = registry.get(name)
+        snap = snapshot.get(name)
+        if live is None or snap is None:
+            return None
+        if live.get("status") != "running":
+            return None
+        if _moved_since_snapshot(live, snap):
+            logger.info(
+                "agent_reaper: skipped name=%s, row moved since the sweep snapshot",
+                name,
+            )
+            return None
+        return live
+
+    applied = 0
+    for name, error_msg in decisions.get("stuck", []):
+        meta = _still_eligible(name)
         if meta is None:
             continue
         meta["status"] = "failed"
         meta["last_error"] = error_msg
         meta["failed_at"] = now_iso
+        applied += 1
         logger.warning("agent_reaper: marked failed name=%s error=%s", name, error_msg)
 
-    for name in stalled:
-        meta = agent_metadata.get(name)
-        if meta is None or meta.get("status") != "running":
+    for name in decisions.get("stalled", []):
+        meta = _still_eligible(name)
+        if meta is None:
             continue
         pid_desc = f"PID {meta.get('pid')} alive" if meta.get("pid") else "PID unknown"
         meta["status"] = "stalled"
@@ -519,35 +573,54 @@ def _do_sweep_sync() -> int:
             f"stalled: transcript empty for >{STALL_THRESHOLD_SECONDS}s "
             f"with no step progress ({pid_desc})"
         )
+        applied += 1
         logger.warning("agent_reaper: marked stalled name=%s pid=%s", name, meta.get("pid"))
 
-    for name, note in zombies:
-        meta = agent_metadata.get(name)
-        if meta is None or meta.get("status") != "running":
+    for name, note in decisions.get("zombies", []):
+        meta = _still_eligible(name)
+        if meta is None:
             continue
         meta["status"] = "completed"
         meta["completed_at"] = now_iso
         meta["completion_note"] = note
+        applied += 1
         logger.info("agent_reaper: zombie completed name=%s note=%s", name, note)
 
-    for name, error_msg in bridge_rows:
-        meta = agent_metadata.get(name)
-        if meta is None or meta.get("status") != "running":
+    for name, error_msg in decisions.get("bridge", []):
+        meta = _still_eligible(name)
+        if meta is None:
             continue
         meta["status"] = "abandoned"
         meta["abandoned_at"] = now_iso
         meta["last_error"] = error_msg
+        applied += 1
         logger.warning(
             "agent_reaper: abandoned session-bridge name=%s error=%s", name, error_msg
         )
 
-    _save_agent_state()
-    return len(victims) + len(stalled) + len(zombies) + len(bridge_rows)
+    return applied
 
 
 async def _do_sweep() -> int:
-    """Find stuck/stalled agents and update their status. Returns count updated."""
-    return await asyncio.to_thread(_do_sweep_sync)
+    """Find stuck/stalled agents and update their status. Returns count updated.
+
+    Snapshot on the loop, detect in a thread (to_thread), apply on the loop.
+    """
+    from routers.agents import agent_metadata, _save_agent_state_async
+
+    now = datetime.now(timezone.utc)
+    # list() of the items view is taken in one step under the GIL, so this
+    # copy never trips "dictionary changed size during iteration".
+    snapshot = {
+        name: dict(meta)
+        for name, meta in list(agent_metadata.items())
+        if isinstance(meta, dict)
+    }
+    decisions = await asyncio.to_thread(_detect_sync, snapshot, now)
+    applied = _apply_decisions(agent_metadata, snapshot, decisions, now.isoformat())
+    if applied:
+        await _save_agent_state_async()
+    return applied
 
 
 async def run_forever() -> None:
