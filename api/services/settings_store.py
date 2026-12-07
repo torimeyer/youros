@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 from models.schemas import Settings
-from services.atomic_io import atomic_write_json
+from services.atomic_io import SECRET_FILE_MODE, atomic_write_json
 from services.youros_paths import youros_home
 
 # Allow test suites and e2e launchers to redirect all settings I/O to an
@@ -162,7 +162,7 @@ class SettingsStore:
         # are preserved via the ``features_default_on_migrated`` flag.
         data, features_migrated = _migrate_feature_defaults_all_true(data)
         if migrated or features_migrated:
-            atomic_write_json(SETTINGS_PATH, data)
+            atomic_write_json(SETTINGS_PATH, data, mode=SECRET_FILE_MODE)
         # Backfill any fields missing from an older settings.json with the
         # pydantic schema defaults. This is how new server-backed settings
         # like ``tour_complete`` show up for users who were onboarded before
@@ -178,7 +178,7 @@ class SettingsStore:
     def save(self, data: dict):
         if "features" in data and isinstance(data["features"], dict):
             data["features"] = _normalize_features(data["features"])
-        atomic_write_json(SETTINGS_PATH, data)
+        atomic_write_json(SETTINGS_PATH, data, mode=SECRET_FILE_MODE)
 
     def get(self, key: str, default=None):
         return self.load().get(key, default)

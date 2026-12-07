@@ -9,6 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Header
 from pydantic import BaseModel
 
+from services.atomic_io import SECRET_FILE_MODE, atomic_write_text
 from services.gemini_captures_store import gemini_captures_store
 from services.youros_paths import youros_home
 
@@ -19,9 +20,8 @@ _TOKEN_PATH = youros_home() / "extension_token"
 
 def _get_token() -> str:
     if not _TOKEN_PATH.exists():
-        _TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
         token = str(uuid.uuid4())
-        _TOKEN_PATH.write_text(token)
+        atomic_write_text(_TOKEN_PATH, token, mode=SECRET_FILE_MODE)
         return token
     return _TOKEN_PATH.read_text().strip()
 
