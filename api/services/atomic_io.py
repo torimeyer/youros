@@ -25,16 +25,24 @@ from typing import Any, Optional, Union
 # (OAuth tokens, personal access tokens, client credentials).
 SECRET_FILE_MODE = 0o600
 
-# Serializes the process-global umask read when mode=None so concurrent
-# writers never race on os.umask().
-_UMASK_LOCK = threading.Lock()
+def _read_umask_once() -> int:
+    """Read the process umask a single time, at import.
+
+    ``os.umask`` can only be read by setting it, which changes the whole
+    process for an instant. Doing that on every write races with other
+    threads creating files. Read it once here, while only one thread is
+    importing, and reuse the value.
+    """
+    val = os.umask(0o022)
+    os.umask(val)
+    return val
+
+
+_UMASK = _read_umask_once()
 
 
 def _current_umask() -> int:
-    with _UMASK_LOCK:
-        val = os.umask(0o022)
-        os.umask(val)
-        return val
+    return _UMASK
 
 
 def atomic_write_bytes(

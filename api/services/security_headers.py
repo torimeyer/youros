@@ -23,7 +23,9 @@ from starlette.responses import Response
 _PROD_CSP = (
     "default-src 'self'; "
     "connect-src 'self' ws: wss: https:; "
-    "img-src 'self' data: https:; "
+    "img-src 'self' data: blob: https:; "
+    "frame-src 'self' blob:; "
+    "object-src 'self' blob:; "
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "font-src 'self' https://fonts.gstatic.com; "
     "script-src 'self'"

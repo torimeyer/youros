@@ -29,3 +29,22 @@ async def test_csp_production_excludes_unsafe_eval(client, monkeypatch):
     monkeypatch.setenv("MYOS_ENV", "production")
     r = await client.get("/api/health")
     assert "unsafe-eval" not in r.headers["content-security-policy"]
+
+
+@pytest.mark.asyncio
+async def test_csp_production_allows_blob_previews(client, monkeypatch):
+    """QuickLook image and PDF previews load from blob: URLs."""
+    monkeypatch.setenv("MYOS_ENV", "production")
+    r = await client.get("/api/health")
+    csp = r.headers["content-security-policy"]
+    directives = {
+        d.strip().split(" ", 1)[0]: d.strip().split(" ", 1)[1]
+        for d in csp.split(";")
+        if " " in d.strip()
+    }
+    assert "blob:" in directives["img-src"].split()
+    assert "blob:" in directives["frame-src"].split()
+    assert "blob:" in directives["object-src"].split()
+    # Still locked down: no wildcard or eval.
+    assert "unsafe-eval" not in csp
+    assert "*" not in csp.replace("*.", "")
