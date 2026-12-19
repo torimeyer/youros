@@ -2,6 +2,8 @@
 
 Your local-first personal AI operating system for macOS and Linux, built on [ostk](https://ostk.ai).
 
+Website: [getyouros.com](https://getyouros.com) · [Install guide](https://getyouros.com/install) · [Privacy](https://getyouros.com/privacy) · [Roadmap](https://getyouros.com/roadmap)
+
 > **Looking for toriOS?** You are in the right place. **yourOS** began as **toriOS**, my personal AI workspace (used to build projects like Treehouse Hideaway). When you install yourOS, you name your own instance during setup (`toriOS`, `alexOS`, or whatever fits you).
 
 ## Why yourOS if you already use Claude Code or Gemini CLI?

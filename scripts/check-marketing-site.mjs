@@ -1,0 +1,293 @@
+#!/usr/bin/env node
+/**
+ * Automated browser verification for the getyouros.com static website.
+ * Serves marketing/getyouros/ on an ephemeral local port and checks links,
+ * metadata, interactions, image loading, and responsive layout across viewports.
+ */
+
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from '../app/node_modules/playwright/index.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+const siteRoot = path.join(repoRoot, 'marketing', 'getyouros');
+
+const args = process.argv.slice(2);
+const shotsIdx = args.indexOf('--screenshots-dir');
+const screenshotsDir = shotsIdx !== -1 ? args[shotsIdx + 1] : null;
+if (screenshotsDir) {
+  fs.mkdirSync(screenshotsDir, { recursive: true });
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.xml': 'application/xml; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+};
+
+function resolveFile(urlPath) {
+  const clean = decodeURIComponent(urlPath.split('?')[0].split('#')[0]);
+  const safePath = path.normalize(clean).replace(/^(\.\.[/\\])+/, '');
+  const candidates = [
+    path.join(siteRoot, safePath),
+    path.join(siteRoot, safePath, 'index.html'),
+    path.join(siteRoot, `${safePath}.html`),
+  ];
+  for (const cand of candidates) {
+    if (cand.startsWith(siteRoot) && fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+      return cand;
+    }
+  }
+  return null;
+}
+
+const server = http.createServer((req, res) => {
+  const filePath = resolveFile(req.url || '/');
+  if (!filePath) {
+    const notFound = path.join(siteRoot, '404.html');
+    res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(fs.existsSync(notFound) ? fs.readFileSync(notFound) : 'Not found');
+    return;
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+  fs.createReadStream(filePath).pipe(res);
+});
+
+const failures = [];
+let checks = 0;
+
+function pass(msg) {
+  checks++;
+  console.log(`PASS  ${msg}`);
+}
+
+function fail(msg) {
+  checks++;
+  failures.push(msg);
+  console.error(`FAIL  ${msg}`);
+}
+
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const { port } = server.address();
+const baseUrl = `http://127.0.0.1:${port}`;
+
+const ROUTES = ['/', '/install', '/privacy', '/roadmap'];
+const VIEWPORTS = [
+  { name: 'desktop', width: 1440, height: 900 },
+  { name: 'tablet', width: 768, height: 1024 },
+  { name: 'mobile-portrait', width: 390, height: 844 },
+  { name: 'mobile-landscape', width: 844, height: 390 },
+];
+
+const browser = await chromium.launch();
+try {
+  // 1. Check all routes across all viewports
+  for (const vp of VIEWPORTS) {
+    const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
+    const page = await ctx.newPage();
+
+    for (const route of ROUTES) {
+      const consoleErrors = [];
+      const failedReqs = [];
+      const onConsole = (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(msg.text());
+      };
+      const onPageError = (err) => consoleErrors.push(String(err));
+      const onResponse = (resp) => {
+        if (resp.status() >= 400) failedReqs.push(`${resp.status()} ${resp.url()}`);
+      };
+      page.on('console', onConsole);
+      page.on('pageerror', onPageError);
+      page.on('response', onResponse);
+
+      const resp = await page.goto(`${baseUrl}${route}`, { waitUntil: 'networkidle' });
+      if (!resp || resp.status() !== 200) {
+        fail(`[${vp.name}] ${route} returned HTTP ${resp ? resp.status() : 'none'}`);
+      } else {
+        pass(`[${vp.name}] ${route} HTTP 200`);
+      }
+
+      // Check zero horizontal overflow
+      const overflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      if (overflow.scrollWidth > overflow.innerWidth + 1) {
+        fail(`[${vp.name}] ${route} horizontal overflow: scrollWidth=${overflow.scrollWidth} > innerWidth=${overflow.innerWidth}`);
+      } else {
+        pass(`[${vp.name}] ${route} no horizontal overflow (${overflow.scrollWidth}/${overflow.innerWidth})`);
+      }
+
+      // Check visible images loaded
+      const brokenImgs = await page.evaluate(() => {
+        return Array.from(document.querySelectorAll('img'))
+          .filter((img) => img.offsetParent !== null)
+          .filter((img) => !img.complete || img.naturalWidth === 0)
+          .map((img) => img.getAttribute('src'));
+      });
+      if (brokenImgs.length > 0) {
+        fail(`[${vp.name}] ${route} broken images: ${brokenImgs.join(', ')}`);
+      }
+
+      if (consoleErrors.length > 0) {
+        fail(`[${vp.name}] ${route} console errors: ${consoleErrors.join('; ')}`);
+      }
+      if (failedReqs.length > 0) {
+        fail(`[${vp.name}] ${route} failed requests: ${failedReqs.join('; ')}`);
+      }
+
+      // Capture visual verification screenshots if requested
+      if (screenshotsDir && (vp.name === 'desktop' || vp.name === 'mobile-portrait' || (vp.name === 'mobile-landscape' && route === '/'))) {
+        const slug = route === '/' ? 'home' : route.replace(/^\//, '');
+        await page.screenshot({
+          path: path.join(screenshotsDir, `${slug}-${vp.name}.png`),
+          fullPage: route === '/' || vp.name === 'desktop',
+        });
+      }
+
+      page.off('console', onConsole);
+      page.off('pageerror', onPageError);
+      page.off('response', onResponse);
+    }
+    await ctx.close();
+  }
+
+  // 2. Metadata, internal links, and interactive checks on desktop
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+
+  for (const route of ROUTES) {
+    await page.goto(`${baseUrl}${route}`, { waitUntil: 'networkidle' });
+    const meta = await page.evaluate(() => ({
+      title: document.title.trim(),
+      canonical: document.querySelector('link[rel="canonical"]')?.getAttribute('href') || '',
+      ogImage: document.querySelector('meta[property="og:image"]')?.getAttribute('content') || '',
+      desc: document.querySelector('meta[name="description"]')?.getAttribute('content') || '',
+      internalHrefs: Array.from(document.querySelectorAll('a[href^="/"]')).map((a) => a.getAttribute('href')),
+    }));
+
+    if (!meta.title || !meta.canonical.startsWith('https://getyouros.com/') || !meta.ogImage.includes('og-image.png') || !meta.desc) {
+      fail(`Metadata incomplete on ${route}: ${JSON.stringify(meta)}`);
+    } else {
+      pass(`Metadata valid on ${route}`);
+    }
+
+    for (const href of new Set(meta.internalHrefs)) {
+      const cleanHref = href.split('#')[0] || '/';
+      const checkRes = await page.request.get(`${baseUrl}${cleanHref}`);
+      if (checkRes.status() !== 200) {
+        fail(`Broken internal link on ${route}: ${href} -> HTTP ${checkRes.status()}`);
+      }
+    }
+  }
+
+  // Interactive check on Home: screenshot tabs + Copy button + JSON-LD
+  await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+  const jsonLdOk = await page.evaluate(() => {
+    const el = document.querySelector('script[type="application/ld+json"]');
+    if (!el) return false;
+    const data = JSON.parse(el.textContent || '{}');
+    return data['@type'] === 'SoftwareApplication' && data.url === 'https://getyouros.com/';
+  });
+  if (jsonLdOk) pass('Valid SoftwareApplication JSON-LD on /');
+  else fail('Missing or invalid SoftwareApplication JSON-LD on /');
+
+  const homeTabs = page.locator('[data-tabs] [role="tab"]');
+  const tabCount = await homeTabs.count();
+  if (tabCount < 4) {
+    fail(`Expected 4 preview tabs on /, found ${tabCount}`);
+  } else {
+    let tabsOk = true;
+    for (let i = 0; i < tabCount; i++) {
+      await homeTabs.nth(i).click();
+      const panelId = await homeTabs.nth(i).getAttribute('aria-controls');
+      const panelVisible = await page.locator(`#${panelId}`).isVisible();
+      const imgLoaded = await page.locator(`#${panelId} img`).evaluate(async (img) => {
+        if (!img.complete) {
+          await new Promise((resolve) => {
+            img.addEventListener('load', resolve, { once: true });
+            img.addEventListener('error', resolve, { once: true });
+          });
+        }
+        return img.complete && img.naturalWidth > 0;
+      });
+      if (!panelVisible || !imgLoaded) {
+        tabsOk = false;
+        fail(`Tab ${i} (${panelId}) failed to show loaded screenshot`);
+      }
+    }
+    if (tabsOk) pass(`All ${tabCount} homepage screenshot tabs switch and load images cleanly`);
+  }
+
+  // Test copy button on / (wait briefly for async clipboard promise or fallback)
+  const copyBtn = page.locator('[data-copy-target]').first();
+  await copyBtn.click();
+  try {
+    await page.waitForFunction(
+      () => document.querySelector('[data-copy-target]')?.textContent?.trim() === 'Copied',
+      null,
+      { timeout: 1500 },
+    );
+    pass('Quick-install Copy button updates to Copied');
+  } catch {
+    const copiedText = (await copyBtn.textContent())?.trim();
+    fail(`Quick-install Copy button expected "Copied", got "${copiedText}"`);
+  }
+
+  // Interactive check on /install: OS tabs
+  await page.goto(`${baseUrl}/install`, { waitUntil: 'networkidle' });
+  const osTabs = page.locator('[data-tabs] [role="tab"]');
+  if ((await osTabs.count()) >= 2) {
+    await osTabs.nth(1).click();
+    const secondPanelId = await osTabs.nth(1).getAttribute('aria-controls');
+    if (await page.locator(`#${secondPanelId}`).isVisible()) {
+      pass('Install page OS tab switches to Linux cleanly');
+    } else {
+      fail('Install page Linux tab did not reveal panel');
+    }
+  } else {
+    fail('Install page missing OS switcher tabs');
+  }
+
+  // 404 check
+  const res404 = await page.goto(`${baseUrl}/does-not-exist`, { waitUntil: 'networkidle' });
+  if (res404 && res404.status() === 404 && (await page.locator('h1').textContent())?.trim()) {
+    pass('404 page renders with HTTP 404 status');
+  } else {
+    fail('404 page did not render properly');
+  }
+
+  await ctx.close();
+
+  // 3. Mobile menu toggle check on 390x844
+  const mCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const mPage = await mCtx.newPage();
+  await mPage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+  const toggle = mPage.locator('[data-menu-toggle]');
+  await toggle.click();
+  const expanded = await toggle.getAttribute('aria-expanded');
+  const navVisible = await mPage.locator('[data-mobile-nav]').isVisible();
+  if (expanded === 'true' && navVisible) pass('Mobile navigation menu toggles open on 390x844');
+  else fail('Mobile navigation menu failed to open on 390x844');
+  await mCtx.close();
+} finally {
+  await browser.close();
+  server.close();
+}
+
+console.log(`\nSummary: ${checks - failures.length}/${checks} checks passed.`);
+if (failures.length > 0) {
+  console.error('\nFailures:');
+  for (const f of failures) console.error(` - ${f}`);
+  process.exit(1);
+}

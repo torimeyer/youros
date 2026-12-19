@@ -1,26 +1,38 @@
-# getyouros.com holding page
+# getyouros.com site
 
-A single-page holding site for `getyouros.com`, designed to (a) start ranking for the search term "youros" on Google, (b) catch interested visitors with an email capture, and (c) give us analytics to measure whether `youros.com` traffic-leak to HugeDomains is a real problem.
+Static marketing site for `getyouros.com`, designed to (a) rank for "youros" on search engines, (b) give visitors a fast install path and clear product/privacy/roadmap documentation, and (c) provide analytics to measure whether `youros.com` traffic leak to HugeDomains is a real problem.
 
-See the plan at `~/.claude/plans/i-bought-it-on-groovy-sun.md` for context.
+## Site structure
 
-## Files
-
-- `index.html` - the holding page. Sunset-gradient wordmark ("y[sunset-O]uros"), dark navy background (`#020617` from `app/src/index.css`), brand colors (pink `#ec4899`, purple `#8b5cf6`, amber `#fbbf24`). Real "Download youros" CTA pointing at `https://github.com/torimeyer/youros/releases/latest`. Swap the href to a dedicated `/install` page once one exists.
-- `favicon.svg` - just the sunset disc. Renders crisp at any size.
-- `robots.txt` - allow all crawlers, points to sitemap
-- `sitemap.xml` - single-URL sitemap for faster Google indexing
-
-## CTA wiring
-
-The "Download youros" button has a `<!-- TODO -->` comment above it in `index.html`. Today it links to GitHub releases (real, works now). When you have a real install page or hosted installer, update the `href`. Two reasonable evolutions:
-
-- **Direct curl-pipe** - host `install.sh` on Cloudflare Pages alongside `index.html` and link the CTA to `/install` (a page with `curl -sSL https://getyouros.com/install.sh | bash` copy-pasteable in a code block)
-- **GitHub releases** (current default) - keeps you off the hook for hosting binaries, lets the GH UI handle platform-specific downloads
+- `index.html` (`/`): main landing page with the sunset wordmark, product overview, interactive showcase tabs, and quick install snippet.
+- `install.html` (`/install`): platform-specific installation instructions for macOS and Linux.
+- `privacy.html` (`/privacy`): local-first architecture and privacy commitments.
+- `roadmap.html` (`/roadmap`): multi-year product roadmap.
+- `404.html`: branded dark sunset not-found page with links back to `/` and `/install`.
+- `styles.css`: shared dark sunset stylesheet for all pages.
+- `site.js`: shared client behavior (mobile navigation toggle, accessible tab switching, copy-to-clipboard buttons).
+- `_headers`: Cloudflare Pages security headers (`X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy`, `Content-Security-Policy`) plus long-lived cache headers for `/assets/*` and `/favicon.svg`.
+- `_redirects`: Cloudflare Pages redirects, including `/install.sh` to the hosted installer script.
+- `assets/`: social preview image (`og-image.png`) and app screenshots.
+- `favicon.svg`: sunset disc icon.
+- `robots.txt`: allows all crawlers and points to `https://getyouros.com/sitemap.xml`.
+- `sitemap.xml`: canonical 4-URL sitemap (`/`, `/install`, `/privacy`, `/roadmap`).
 
 ## Deploy to Cloudflare Pages
 
-The fastest path. Free, HTTPS, deploys in under a minute.
+### Option 1: Git integration (recommended for automatic deploys)
+
+1. In the Cloudflare dashboard: **Workers & Pages -> Create -> Pages -> Connect to Git**
+2. Repository: `torimeyer/youros`
+3. Production branch: `main`
+4. Build command: leave empty (static HTML/CSS/JS)
+5. Build output directory: `marketing/getyouros`
+6. Save and deploy
+7. **Custom domains -> Set up a custom domain**:
+   - Add `getyouros.com` (Cloudflare auto-issues the TLS certificate)
+   - Also add `www.getyouros.com` and configure a 301 redirect to `https://getyouros.com`
+
+### Option 2: Wrangler CLI deploy
 
 ```bash
 # Install wrangler if not present
@@ -31,23 +43,36 @@ cd marketing/getyouros
 wrangler pages deploy . --project-name=getyouros
 ```
 
-Or via the Cloudflare dashboard:
+## Configure 301 redirects for `www.getyouros.com` and the 4 defensive domains
 
-1. **Workers & Pages → Create → Pages → Upload assets**
-2. Drag this directory's contents in
-3. Project name: `getyouros`
-4. **Custom domains → Set up a custom domain → `getyouros.com`** (Cloudflare auto-issues the cert)
-5. Also add `www.getyouros.com` with a redirect to the apex
+All four defensive domains must 301 redirect to `https://getyouros.com` while preserving path and query string, and `www.getyouros.com` must redirect to the apex `https://getyouros.com`:
 
-## Configure `your-os.net` → `getyouros.com` (301 redirect)
+- `www.getyouros.com`
+- `your-operating-system.com` (and `www.your-operating-system.com`)
+- `your-os.net` (and `www.your-os.net`)
+- `your-os.org` (and `www.your-os.org`)
+- `youros.us` (and `www.youros.us`)
 
-In the Cloudflare dashboard for `your-os.net`:
+### Step 1 (critical): Add proxied placeholder DNS records BEFORE adding the Redirect Rule
 
-1. **Rules → Redirect Rules → Create rule**
-2. Name: `your-os.net → getyouros.com`
-3. **When incoming requests match:** Custom filter expression:
+Cloudflare Redirect Rules only run on traffic proxied through Cloudflare. If an apex (`@`) or `www` DNS record is missing or gray-clouded (DNS only), requests never reach Cloudflare's edge and the redirect will fail or time out.
+
+For **each** of the 4 defensive domains (`your-operating-system.com`, `your-os.net`, `your-os.org`, `youros.us`) in Cloudflare DNS:
+
+1. Add an `AAAA` record at `@` with target `100::` and Proxy status **Proxied (orange cloud)**.
+2. Add an `AAAA` record at `www` with target `100::` and Proxy status **Proxied (orange cloud)**.
+
+For `getyouros.com`: ensure `www.getyouros.com` is added as a custom domain (or has a proxied DNS record) so Cloudflare can intercept and redirect it to the apex `https://getyouros.com`.
+
+### Step 2: Create the 301 Dynamic Redirect rule
+
+In the Cloudflare dashboard for each defensive zone (`your-operating-system.com`, `your-os.net`, `your-os.org`, `youros.us`):
+
+1. **Rules -> Redirect Rules -> Create rule**
+2. Name: `Redirect to getyouros.com`
+3. **When incoming requests match:** Custom filter expression (replace `<domain>` with the zone domain):
    ```
-   (http.host eq "your-os.net") or (http.host eq "www.your-os.net")
+   (http.host eq "<domain>") or (http.host eq "www.<domain>")
    ```
 4. **Then:** Dynamic redirect, status **301**
 5. **Target URL expression:**
@@ -57,74 +82,89 @@ In the Cloudflare dashboard for `your-os.net`:
 6. Preserve query string: **enabled**
 7. **Deploy**
 
+Repeat this exact pattern on `getyouros.com` for `www.getyouros.com` (`http.host eq "www.getyouros.com"` -> Dynamic 301 -> `concat("https://getyouros.com", http.request.uri.path)` with Preserve query string enabled).
+
 ## Configure Cloudflare Email Routing for `hello@getyouros.com`
 
-The holding page's "Get notified" button links to `hello@getyouros.com`. Cloudflare Email Routing forwards that to your real inbox for free.
+Footer and contact links point to `hello@getyouros.com`. Cloudflare Email Routing forwards that to your real inbox for free.
 
 In the Cloudflare dashboard for `getyouros.com`:
 
-1. **Email → Email Routing → Get started**
+1. **Email -> Email Routing -> Get started**
 2. Cloudflare auto-adds MX + TXT records
-3. **Custom addresses → Create address:** `hello` → forward to your real email (e.g., `you@example.com`)
+3. **Custom addresses -> Create address:** `hello` -> forward to your real email (for example, `you@example.com`)
 4. Verify the destination via the email Cloudflare sends
 
 ## Enable Cloudflare Web Analytics
 
 Free, server-side, no JS required (Pages includes it automatically when deployed via Cloudflare Pages).
 
-1. **Analytics & Logs → Web Analytics**
+1. **Analytics & Logs -> Web Analytics**
 2. The `getyouros.com` site appears automatically once Pages is connected
 3. Tracks: page views, visitor sources (direct/search/referral), top countries
 
-If you want the granular JS-based analytics instead, paste the snippet from **Web Analytics → Add a site** into `index.html` just before `</body>`.
+If you want the granular JS-based analytics instead, paste the snippet from **Web Analytics -> Add a site** into the HTML pages just before `</body>` (remember to allow the Cloudflare analytics script origin in `_headers` if you add an external snippet).
 
 ## Verify Google Search Console
 
 The critical signal for measuring `youros` search demand:
 
 1. Go to [search.google.com/search-console](https://search.google.com/search-console)
-2. **Add property → URL prefix:** `https://getyouros.com/`
+2. **Add property -> URL prefix:** `https://getyouros.com/`
 3. Verification method: **DNS TXT record** (since you control Cloudflare DNS)
 4. Copy the TXT value Google gives you
 5. In Cloudflare DNS for `getyouros.com`: add a TXT record with that value at `@`
 6. Click verify in Search Console
-7. **Submit sitemap:** in Search Console → Sitemaps → Add `https://getyouros.com/sitemap.xml`
+7. **Submit sitemap:** in Search Console -> Sitemaps -> Add `https://getyouros.com/sitemap.xml`
 
-The signal to watch: **Performance → Queries → search "youros"**. If monthly impressions grow but click-through stays low, traffic is leaking to the squatter.
+The signal to watch: **Performance -> Queries -> search "youros"**. If monthly impressions grow but click-through stays low, traffic is leaking to the squatter.
 
 ## Verification commands
 
-After everything is set up:
+After DNS, Pages, and Redirect Rules are live, verify all 5 domains (`getyouros.com`, `your-operating-system.com`, `your-os.net`, `your-os.org`, `youros.us`):
 
 ```bash
-# Redirect works, preserves path + query
-curl -sI 'https://your-os.net/test?q=1'
-# expect: HTTP/2 301, location: https://getyouros.com/test?q=1
+# Canonical pages load with valid cert and security headers
+for path in / /install /privacy /roadmap; do
+  curl -sI "https://getyouros.com${path}"
+done
+# expect: HTTP/2 200, content-type: text/html, and CSP / X-Frame-Options headers
 
-# www variant also redirects
-curl -sI 'https://www.your-os.net/'
+# Branded 404 page
+curl -sI 'https://getyouros.com/does-not-exist'
+# expect: HTTP/2 404
 
-# Canonical loads with valid cert
-curl -sI 'https://getyouros.com/'
-# expect: HTTP/2 200, content-type: text/html
+# www.getyouros.com redirects to apex preserving path + query
+curl -sI 'https://www.getyouros.com/install?source=check'
+# expect: HTTP/2 301, location: https://getyouros.com/install?source=check
 
-# Holding page contains "youros" for Google
+# All 4 defensive domains (apex and www) 301 redirect preserving path + query
+for domain in your-operating-system.com your-os.net your-os.org youros.us; do
+  curl -sI "https://${domain}/test?q=1"
+  curl -sI "https://www.${domain}/test?q=1"
+done
+# expect on every response: HTTP/2 301, location: https://getyouros.com/test?q=1
+
+# Canonical page contains "youros" for search indexing
 curl -s 'https://getyouros.com/' | grep -i 'youros'
 
-# Sitemap is reachable
-curl -sI 'https://getyouros.com/sitemap.xml'
+# Sitemap is reachable and lists all 4 URLs
+curl -s 'https://getyouros.com/sitemap.xml'
+
+# Installer redirect works
+curl -sI 'https://getyouros.com/install.sh'
 ```
 
 ## After 30 days, check
 
 - Cloudflare Web Analytics: direct / search / referral breakdown
-- Search Console → Performance: impressions and clicks for query "youros"
-- Search Console → Performance: position for query "youros" — should be #1 within 60–90 days if the page is indexed
+- Search Console -> Performance: impressions and clicks for query "youros"
+- Search Console -> Performance: position for query "youros" (should be #1 within 60-90 days once indexed)
 
 ## When to revisit buying `youros.com`
 
 From the plan's decision rule:
 
-> If Search Console shows >100 monthly searches for "youros" by month 3 AND `direct` traffic share to `getyouros.com` is <30%, the leak is real and the $2–5k purchase becomes worth it.
+> If Search Console shows >100 monthly searches for "youros" by month 3 AND `direct` traffic share to `getyouros.com` is <30%, the leak is real and the $2k-$5k purchase becomes worth it.
 
 HugeDomains contact: `1-303-893-0552` or via the make-offer form on their site.

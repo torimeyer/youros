@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy: what stays on your laptop and what leaves | yourOS</title>
+<meta name="description" content="yourOS runs entirely on your own computer. No cloud account, no hidden sync, and zero telemetry.">
+<link rel="canonical" href="https://getyouros.com/privacy">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<meta property="og:title" content="Privacy: what stays on your laptop and what leaves | yourOS">
+<meta property="og:description" content="yourOS runs entirely on your own computer. No cloud account, no hidden sync, and zero telemetry.">
+<meta property="og:url" content="https://getyouros.com/privacy">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://getyouros.com/assets/og-image.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://getyouros.com/assets/og-image.png">
+<meta name="theme-color" content="#020617">
+<link rel="stylesheet" href="/styles.css">
+<script src="/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main-content">Skip to main content</a>
+
+<header class="site-header">
+  <div class="container header-inner">
+    <a class="brand-link" href="/" aria-label="yourOS home">
+      <svg class="brand-icon" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs>
+          <linearGradient id="brand-sky" x1="50%" y1="0%" x2="50%" y2="100%">
+            <stop offset="0%" stop-color="#5b21b6"/>
+            <stop offset="38%" stop-color="#be185d"/>
+            <stop offset="70%" stop-color="#f97316"/>
+            <stop offset="100%" stop-color="#fed7aa"/>
+          </linearGradient>
+          <radialGradient id="brand-sun" cx="50%" cy="50%" r="60%">
+            <stop offset="0%" stop-color="#fff3c4"/>
+            <stop offset="55%" stop-color="#fbbf24"/>
+            <stop offset="100%" stop-color="#ef6b4f"/>
+          </radialGradient>
+          <clipPath id="brand-clip"><circle cx="50" cy="50" r="44"/></clipPath>
+        </defs>
+        <circle cx="50" cy="50" r="44" fill="url(#brand-sky)" stroke="#3b0764" stroke-width="4"/>
+        <g clip-path="url(#brand-clip)">
+          <line x1="6" y1="62" x2="94" y2="62" stroke="#3b0764" stroke-width="2"/>
+          <line x1="6" y1="63.5" x2="94" y2="63.5" stroke="#fed7aa" stroke-width="1"/>
+          <circle cx="50" cy="58" r="16" fill="url(#brand-sun)"/>
+          <ellipse cx="50" cy="62" rx="28" ry="3" fill="#fcd34d" opacity="0.6"/>
+        </g>
+      </svg>
+      <span class="brand-wordmark">your<span class="brand-wordmark-accent">OS</span></span>
+    </a>
+
+    <nav class="nav-desktop" aria-label="Primary">
+      <a class="nav-link" href="/#features">Features</a>
+      <a class="nav-link" href="/privacy" aria-current="page">Privacy</a>
+      <a class="nav-link" href="/roadmap">Roadmap</a>
+      <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="btn btn-primary nav-cta" href="/install">Install</a>
+    </nav>
+
+    <button
+      type="button"
+      class="menu-toggle"
+      data-menu-toggle
+      aria-expanded="false"
+      aria-controls="mobile-nav"
+      aria-label="Toggle navigation menu"
+    >
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+        <line x1="4" y1="7" x2="20" y2="7"/>
+        <line x1="4" y1="12" x2="20" y2="12"/>
+        <line x1="4" y1="17" x2="20" y2="17"/>
+      </svg>
+    </button>
+  </div>
+
+  <nav id="mobile-nav" class="nav-mobile" data-mobile-nav aria-label="Mobile">
+    <a class="nav-link" href="/#features">Features</a>
+    <a class="nav-link" href="/privacy" aria-current="page">Privacy</a>
+    <a class="nav-link" href="/roadmap">Roadmap</a>
+    <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+    <a class="btn btn-primary" href="/install">Install</a>
+  </nav>
+</header>
+
+<main id="main-content">
+  <section class="page-hero">
+    <div class="container container-narrow">
+      <span class="section-eyebrow">Privacy Architecture</span>
+      <h1>Privacy: what stays on your laptop and what leaves</h1>
+      <p>yourOS runs entirely on your own computer. No cloud account, no hidden sync, and zero telemetry.</p>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <div class="container container-narrow">
+      <h2>1. What lives on your laptop</h2>
+      <p>All user data stays outside the git repository in <code>~/.youros/</code> and is never committed to source control. Here is every file and folder stored there:</p>
+
+      <div class="data-table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">File or folder</th>
+              <th scope="col">What it holds</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>~/.youros/settings.json</code></td>
+              <td>Theme, model preference, API keys, Gemini OAuth tokens</td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/github_token.json</code></td>
+              <td>Your GitHub personal access token</td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/google_token.json</code></td>
+              <td>Google Drive, Calendar, and Gmail OAuth tokens</td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/google_credentials.json</code></td>
+              <td>Google OAuth app credentials</td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/slack_workspaces/{team_id}.json</code></td>
+              <td>Slack workspace tokens</td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/atlassian.json</code></td>
+              <td>Atlassian site URL and email</td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/specs/</code></td>
+              <td>Your spec files</td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/drafts/</code></td>
+              <td>Draft documents</td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/upgrade_cache.json</code></td>
+              <td>Cached version-check result (1-hour TTL)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>The repository directory holds code, configuration, and ostk state in <code>.ostk/</code>. It holds no user data, and the pre-commit hook blocks any accidental commit of session content.</p>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <div class="container container-narrow">
+      <h2>2. What leaves your laptop</h2>
+
+      <h3>Chat via your chosen provider</h3>
+      <p>When you send a message, the text goes only to whichever model provider you picked in Settings:</p>
+      <ul>
+        <li><strong>Claude via Claude Code (default):</strong> message goes to the local Claude Code process, which uses your existing Claude subscription. No API key is stored by yourOS.</li>
+        <li><strong>Gemini via Gemini CLI:</strong> message goes to the local Gemini CLI process using your existing Google login. No API key is stored by yourOS.</li>
+        <li><strong>Anthropic API key:</strong> message goes to <code>api.anthropic.com</code> using the key you pasted.</li>
+        <li><strong>Gemini API key or OAuth:</strong> message goes to Google's Gemini API.</li>
+      </ul>
+      <p>yourOS does not see or store the content of your conversations beyond the local chat history in <code>~/.youros/</code>.</p>
+
+      <h3>Connected tools</h3>
+      <p>When you ask yourOS to read a GitHub issue, check your calendar, or search Slack, the request goes straight to that tool's own API:</p>
+      <ul>
+        <li><strong>GitHub:</strong> <code>api.github.com</code></li>
+        <li><strong>Google (Drive, Calendar, Gmail):</strong> <code>*.googleapis.com</code></li>
+        <li><strong>Slack:</strong> Slack's API</li>
+        <li><strong>Atlassian:</strong> <code>api.atlassian.com</code> or your own Atlassian site</li>
+      </ul>
+      <p>These calls happen only when you actively use those tools. yourOS does not poll or sync in the background on its own schedule. Chat cannot use any of these tools until you switch on "Allow in chat" for a tool in Settings; once allowed, chat can send requests to that tool's service, and those requests leave your laptop the same way.</p>
+
+      <h3>Version check</h3>
+      <p>When you open the Settings upgrade panel, yourOS checks <code>api.github.com/repos/os-tack/ostk.ai/releases/latest</code> to see if a newer version of ostk is available. The result is cached in <code>~/.youros/upgrade_cache.json</code> for one hour, with zero user information sent outbound in that request.</p>
+
+      <h3>UI fonts</h3>
+      <p>The app loads Material Symbols icons from <code>fonts.googleapis.com</code> at startup. This is a standard font CDN request and carries no user data.</p>
+
+      <div class="callout" role="note" aria-label="Telemetry policy">
+        <strong>Zero telemetry: no usage analytics, no crash reports, no error tracking.</strong> The codebase has zero tracking libraries (checked across PostHog, Mixpanel, Segment, Amplitude, Sentry, and Datadog), and the in-app Privacy Policy states the same.
+      </div>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <div class="container container-narrow">
+      <h2>3. Disconnecting a tool</h2>
+      <p>Disconnecting a tool removes the stored credential from disk and clears the in-memory cache immediately. Here is what happens for each provider:</p>
+      <ul>
+        <li><strong>GitHub:</strong> deletes <code>~/.youros/github_token.json</code> and clears the in-memory token cache so subsequent API calls fail immediately. No call is made to GitHub to invalidate the token server-side; if you want that, revoke the personal access token in your GitHub account settings.</li>
+        <li><strong>Slack:</strong> deletes the per-workspace JSON file at <code>~/.youros/slack_workspaces/{team_id}.json</code>. Disconnecting all workspaces removes all files in that directory.</li>
+        <li><strong>Atlassian:</strong> deletes <code>~/.youros/atlassian.json</code> and clears the matching entries in your macOS keychain (access token, refresh token, and personal access token). The keychain entries are zeroed out, not just removed, so the memory is overwritten.</li>
+        <li><strong>Google Workspace (Drive, Calendar, Gmail):</strong> on token refresh failure Google marks the token revoked and sets a <code>revoked: true</code> flag in <code>~/.youros/google_token.json</code>. The disconnect flow also calls <code>https://oauth2.googleapis.com/revoke?</code> to invalidate the token at Google's server.</li>
+        <li><strong>Google AI (Gemini OAuth):</strong> clears <code>gemini_oauth_access_token</code>, <code>gemini_oauth_refresh_token</code>, and <code>gemini_auth_method</code> to empty strings in <code>~/.youros/settings.json</code>.</li>
+      </ul>
+      <p><strong>Mid-session behavior:</strong> any in-flight request that started before you clicked disconnect may still finish because it already has the token in memory for that request, and no new requests will be made with the old credential.</p>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <div class="container container-narrow">
+      <h2>4. Data flow at a glance</h2>
+      <p>Every outbound connection from your machine follows this exact path:</p>
+
+      <div class="code-block">
+        <div class="code-block-header">
+          <span>Outbound network paths</span>
+        </div>
+        <pre><code>Your keyboard
+     |
+     v
+yourOS frontend (localhost:8000, or localhost:3010 in dev)
+     |
+     v
+yourOS backend (localhost:8000)
+     |
+     +---&gt; model provider API (chat text only, when you send a message)
+     |
+     +---&gt; connected tool APIs (when you use that tool)
+     |       GitHub: api.github.com
+     |       Google: *.googleapis.com
+     |       Slack:  slack.com
+     |       Jira:   api.atlassian.com / your-site.atlassian.net
+     |
+     +---&gt; api.github.com/repos/os-tack/ostk.ai (version check only, hourly cache)
+     |
+     +---&gt; fonts.googleapis.com (icon font, no user data)
+     |
+     x    (nowhere else)
+
+Credentials: ~/.youros/          Disconnecting: file deleted + memory cleared
+User data:   ~/.youros/          Telemetry: none
+Repo:        code only</code></pre>
+      </div>
+
+      <p>Every detail on this page is verified directly against the open-source codebase. You can <a href="https://github.com/torimeyer/youros/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer">inspect the full PRIVACY.md on GitHub</a> to check the exact file paths and functions yourself.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="container footer-inner">
+    <div class="footer-brand">
+      <span class="footer-domain">getyouros.com</span>
+      <p class="footer-note">Built on ostk. Local-first and open source.</p>
+    </div>
+    <nav class="footer-links" aria-label="Footer">
+      <a href="/install">Install</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/roadmap">Roadmap</a>
+      <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
+      <a href="mailto:hello@getyouros.com">hello@getyouros.com</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

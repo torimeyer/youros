@@ -7,211 +7,319 @@
 <meta name="description" content="yourOS (formerly toriOS) is a local-first personal AI operating system for macOS and Linux, built on ostk.">
 <link rel="canonical" href="https://getyouros.com/">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<meta name="theme-color" content="#020617">
 <meta property="og:title" content="yourOS: an OS that knows you">
-<meta property="og:description" content="yourOS (formerly toriOS) is a local-first personal AI operating system built on ostk.">
+<meta property="og:description" content="yourOS (formerly toriOS) is a local-first personal AI operating system for macOS and Linux, built on ostk.">
 <meta property="og:url" content="https://getyouros.com/">
 <meta property="og:type" content="website">
-<meta name="theme-color" content="#020617">
-
-<style>
-  :root {
-    --bg: #020617;
-    --text: #e2e8f0;
-    --text-muted: #94a3b8;
-    --accent-pink: #ec4899;
-    --accent-purple: #8b5cf6;
-    --accent-orange: #f97316;
-    --accent-amber: #fbbf24;
-    --shadow-pink: 0 8px 24px -8px rgba(236, 72, 153, 0.5);
-  }
-
-  * { box-sizing: border-box; }
-
-  html, body {
-    margin: 0;
-    padding: 0;
-    background: var(--bg);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-  }
-
-  body {
-    min-height: 100vh;
-    display: grid;
-    place-items: center;
-    padding: 4rem 1.5rem 6rem;
-    overflow-x: hidden;
-    position: relative;
-  }
-
-  /* Ambient sunset glow */
-  body::before {
-    content: "";
-    position: fixed;
-    inset: 0;
-    background:
-      radial-gradient(ellipse 60% 50% at 50% 38%, rgba(236, 72, 153, 0.20), transparent 60%),
-      radial-gradient(ellipse 70% 60% at 50% 72%, rgba(139, 92, 246, 0.16), transparent 70%),
-      radial-gradient(ellipse 90% 40% at 50% 100%, rgba(249, 115, 22, 0.13), transparent 70%);
-    pointer-events: none;
-    z-index: 0;
-  }
-
-  main {
-    position: relative;
-    z-index: 1;
-    max-width: 36rem;
-    width: 100%;
-    text-align: center;
-  }
-
-  .logo {
-    width: min(28rem, 100%);
-    height: auto;
-    margin: 0 auto 1.25rem;
-    display: block;
-    filter: drop-shadow(0 8px 28px rgba(236, 72, 153, 0.15));
-  }
-
-  .tagline {
-    font-size: clamp(1.1rem, 2.4vw, 1.35rem);
-    font-style: italic;
-    color: var(--text-muted);
-    margin: 0 0 2.75rem;
-    line-height: 1.5;
-    letter-spacing: 0.005em;
-  }
-  .tagline em {
-    font-style: normal;
-    color: var(--accent-amber);
-    font-weight: 500;
-  }
-
-  .cta {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.55rem;
-    padding: 0.95rem 1.85rem;
-    background: var(--accent-pink);
-    color: #fff;
-    border: none;
-    border-radius: 999px;
-    font-size: 1.05rem;
-    font-weight: 600;
-    text-decoration: none;
-    letter-spacing: 0.01em;
-    box-shadow: var(--shadow-pink);
-    transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
-  }
-  .cta:hover {
-    transform: translateY(-1px);
-    background: #f06aaa;
-    box-shadow: 0 14px 36px -8px rgba(236, 72, 153, 0.6);
-  }
-  .cta:active { transform: translateY(0); }
-  .cta svg { width: 1.05em; height: 1.05em; }
-
-  .platforms {
-    margin: 1rem 0 0;
-    font-size: 0.875rem;
-    color: var(--text-muted);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-  }
-
-  footer {
-    position: absolute;
-    bottom: 1.5rem;
-    left: 0;
-    right: 0;
-    text-align: center;
-    font-size: 0.8125rem;
-    color: var(--text-muted);
-    opacity: 0.5;
-    z-index: 1;
-    letter-spacing: 0.04em;
-  }
-
-  @media (max-width: 520px) {
-    footer { position: static; margin-top: 3rem; }
-    body { padding-bottom: 2rem; }
-  }
-</style>
+<meta property="og:image" content="https://getyouros.com/assets/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/styles.css">
+<script src="/site.js" defer></script>
 </head>
-
 <body>
 
-<main>
-  <svg class="logo" viewBox="0 0 480 210" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="youros">
-    <defs>
-      <linearGradient id="vG" x1="0%" y1="0%" x2="100%" y2="0%">
-        <stop offset="0%" stop-color="#fbbf24"/>
-        <stop offset="38%" stop-color="#ec4899"/>
-        <stop offset="100%" stop-color="#8b5cf6"/>
-      </linearGradient>
-      <linearGradient id="sky" x1="50%" y1="0%" x2="50%" y2="100%">
-        <stop offset="0%" stop-color="#5b21b6"/>
-        <stop offset="38%" stop-color="#be185d"/>
-        <stop offset="70%" stop-color="#f97316"/>
-        <stop offset="100%" stop-color="#fed7aa"/>
-      </linearGradient>
-      <radialGradient id="sun" cx="50%" cy="50%" r="60%">
-        <stop offset="0%" stop-color="#fff3c4"/>
-        <stop offset="55%" stop-color="#fbbf24"/>
-        <stop offset="100%" stop-color="#ef6b4f"/>
-      </radialGradient>
-      <clipPath id="discClip"><circle cx="138" cy="94" r="38"/></clipPath>
-    </defs>
+<a class="skip-link" href="#main">Skip to main content</a>
 
-    <g transform="rotate(-2 240 105)">
-      <!-- y -->
-      <text x="95" y="128" text-anchor="end"
-            font-family="'Marker Felt','Caveat','Bradley Hand','Comic Sans MS',cursive"
-            font-size="118" font-weight="700" fill="url(#vG)"
-            style="letter-spacing:-2px;">y</text>
+<header class="site-header">
+  <div class="container header-inner">
+    <a class="brand-link" href="/" aria-label="yourOS home">
+      <svg class="brand-icon" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs>
+          <linearGradient id="brand-sky" x1="50%" y1="0%" x2="50%" y2="100%">
+            <stop offset="0%" stop-color="#5b21b6"/>
+            <stop offset="38%" stop-color="#be185d"/>
+            <stop offset="70%" stop-color="#f97316"/>
+            <stop offset="100%" stop-color="#fed7aa"/>
+          </linearGradient>
+          <radialGradient id="brand-sun" cx="50%" cy="50%" r="60%">
+            <stop offset="0%" stop-color="#fff3c4"/>
+            <stop offset="55%" stop-color="#fbbf24"/>
+            <stop offset="100%" stop-color="#ef6b4f"/>
+          </radialGradient>
+          <clipPath id="brand-clip"><circle cx="50" cy="50" r="44"/></clipPath>
+        </defs>
+        <circle cx="50" cy="50" r="44" fill="url(#brand-sky)" stroke="#3b0764" stroke-width="4"/>
+        <g clip-path="url(#brand-clip)">
+          <line x1="6" y1="62" x2="94" y2="62" stroke="#3b0764" stroke-width="2"/>
+          <line x1="6" y1="63.5" x2="94" y2="63.5" stroke="#fed7aa" stroke-width="1"/>
+          <circle cx="50" cy="58" r="16" fill="url(#brand-sun)"/>
+          <ellipse cx="50" cy="62" rx="28" ry="3" fill="#fcd34d" opacity="0.6"/>
+        </g>
+      </svg>
+      <span class="brand-wordmark">your<span class="brand-wordmark-accent">OS</span></span>
+    </a>
 
-      <!-- sunset-disc O -->
-      <circle cx="138" cy="94" r="38" fill="url(#sky)" stroke="#3b0764" stroke-width="3.5"/>
-      <g clip-path="url(#discClip)">
-        <line x1="100" y1="104" x2="176" y2="104" stroke="#3b0764" stroke-width="1.6" opacity="0.85"/>
-        <line x1="100" y1="105.5" x2="176" y2="105.5" stroke="#fed7aa" stroke-width="0.8" opacity="0.9"/>
-        <circle cx="138" cy="98" r="14" fill="url(#sun)"/>
-        <ellipse cx="138" cy="104" rx="26" ry="2.8" fill="#fcd34d" opacity="0.55"/>
-      </g>
+    <nav class="nav-desktop" aria-label="Primary">
+      <a class="nav-link" href="#features">Features</a>
+      <a class="nav-link" href="/privacy">Privacy</a>
+      <a class="nav-link" href="/roadmap">Roadmap</a>
+      <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="btn btn-primary nav-cta" href="/install">Install</a>
+    </nav>
 
-      <!-- uros -->
-      <text x="181" y="128" text-anchor="start"
-            font-family="'Marker Felt','Caveat','Bradley Hand','Comic Sans MS',cursive"
-            font-size="118" font-weight="700" fill="url(#vG)"
-            style="letter-spacing:-2px;">uros</text>
+    <button
+      type="button"
+      class="menu-toggle"
+      data-menu-toggle
+      aria-expanded="false"
+      aria-controls="mobile-nav"
+      aria-label="Toggle navigation menu"
+    >
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+        <line x1="4" y1="7" x2="20" y2="7"/>
+        <line x1="4" y1="12" x2="20" y2="12"/>
+        <line x1="4" y1="17" x2="20" y2="17"/>
+      </svg>
+    </button>
+  </div>
 
-      <!-- hand-drawn underline -->
-      <path d="M52 168 Q 240 184, 432 160"
-            stroke="url(#vG)" stroke-width="4"
-            stroke-linecap="round" fill="none" opacity="0.85"/>
-    </g>
-  </svg>
+  <nav id="mobile-nav" class="nav-mobile" data-mobile-nav aria-label="Mobile">
+    <a class="nav-link" href="#features">Features</a>
+    <a class="nav-link" href="/privacy">Privacy</a>
+    <a class="nav-link" href="/roadmap">Roadmap</a>
+    <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+    <a class="btn btn-primary" href="/install">Install</a>
+  </nav>
+</header>
 
-  <p class="tagline">an OS that <em>knows you</em>.</p>
+<main id="main">
+  <section class="hero">
+    <div class="container">
+      <div class="hero-badge">
+        <span class="hero-badge-dot" aria-hidden="true"></span>
+        Open source · macOS and Linux · Built on ostk
+      </div>
 
-  <!-- TODO: swap href to dedicated /install page once it exists.
-       For now points at the canonical GitHub releases page. -->
-  <a class="cta" href="https://github.com/torimeyer/youros/releases/latest">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
-         stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-      <polyline points="7 10 12 15 17 10"/>
-      <line x1="12" y1="15" x2="12" y2="3"/>
-    </svg>
-    Download youros
-  </a>
+      <h1 class="hero-title">An OS that <span class="hero-title-gradient">knows you</span>.</h1>
 
-  <p class="platforms">for macOS · Linux</p>
+      <p class="hero-lead">
+        yourOS is a local-first personal AI operating system for macOS and Linux. It turns Claude Code and Gemini CLI into one persistent workspace for specs, tasks, memory, and background agents, running entirely on your computer.
+      </p>
+
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-lg" href="/install">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          Install yourOS
+        </a>
+        <a class="btn btn-secondary btn-lg" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/>
+          </svg>
+          View on GitHub
+        </a>
+      </div>
+
+      <p class="hero-meta">Works with your existing Claude Code or Gemini CLI subscription. No API key or cloud account required.</p>
+
+      <div class="quick-install">
+        <div class="quick-install-header">
+          <span class="quick-install-label">Quick start (macOS and Linux)</span>
+          <button type="button" class="copy-btn" data-copy-target="#hero-install-cmd" aria-label="Copy quick start install commands">Copy</button>
+        </div>
+        <pre id="hero-install-cmd"><code>git clone https://github.com/torimeyer/youros.git ~/youros
+cd ~/youros
+./install.sh</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="preview-title">
+    <div class="container">
+      <div class="section-header">
+        <span class="section-eyebrow">Inside the app</span>
+        <h2 class="section-title" id="preview-title">One workspace for your whole AI workflow</h2>
+        <p class="section-subtitle">Open yourOS in a local browser tab to focus your day, organize plans into tasks, supervise background agents, and chat across models.</p>
+      </div>
+
+      <div class="showcase" data-tabs>
+        <div class="tab-list" role="tablist" aria-label="yourOS app screens">
+          <button type="button" class="tab-btn" role="tab" id="tab-dashboard" aria-selected="true" aria-controls="panel-dashboard" tabindex="0">Dashboard</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-specs" aria-selected="false" aria-controls="panel-specs" tabindex="-1">Specs and Tasks</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-agents" aria-selected="false" aria-controls="panel-agents" tabindex="-1">Agents</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-chat" aria-selected="false" aria-controls="panel-chat" tabindex="-1">Chat</button>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-dashboard" aria-labelledby="tab-dashboard">
+          <div class="showcase-frame">
+            <img src="/assets/screenshots/dashboard.webp" width="1280" height="720" loading="eager" alt="yourOS Dashboard screen showing the daily focus card, a summary of recent changes, and quick launch buttons.">
+          </div>
+          <p class="showcase-caption">Start every session with a smart focus card, a clear summary of what changed since last time, and quick actions to pick up right where you left off.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-specs" aria-labelledby="tab-specs" hidden>
+          <div class="showcase-frame">
+            <img src="/assets/screenshots/specs-tasks.webp" width="1280" height="720" decoding="async" alt="yourOS Specs and Tasks screen showing approved design notes organized into prioritized, dependency-linked tasks.">
+          </div>
+          <p class="showcase-caption">Turn rough ideas into approved specs and break them directly into dependency-ordered tasks with priorities, labels, and context briefings.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-agents" aria-labelledby="tab-agents" hidden>
+          <div class="showcase-frame">
+            <img src="/assets/screenshots/agents.webp" width="1280" height="720" decoding="async" alt="yourOS Agents screen displaying active background agents in isolated git worktrees with progress updates and permission prompts.">
+          </div>
+          <p class="showcase-caption">Supervise background agents in isolated git worktrees, review live progress, approve permission prompts, and check real commit and test receipts before merging.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-chat" aria-labelledby="tab-chat" hidden>
+          <div class="showcase-frame">
+            <img src="/assets/screenshots/chat.webp" width="1280" height="720" decoding="async" alt="yourOS Multi-tab Chat screen showing side-by-side tabs for Claude and Gemini with file attachments and quick task creation.">
+          </div>
+          <p class="showcase-caption">Run multi-tab chats with Claude and Gemini, stream tool runs live, attach files or images, and convert decisions into tasks without leaving the thread.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="why" aria-labelledby="why-title">
+    <div class="container">
+      <div class="section-header">
+        <span class="section-eyebrow">Why yourOS</span>
+        <h2 class="section-title" id="why-title">Keep the big picture when terminal windows close</h2>
+        <p class="section-subtitle">Command-line assistants are great inside a single session, then lose the thread when you quit. yourOS gives them a lasting home on your computer.</p>
+      </div>
+
+      <div class="grid-3">
+        <article class="card card-accent">
+          <div class="card-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2v4"/>
+              <path d="M12 18v4"/>
+              <path d="M4.93 4.93l2.83 2.83"/>
+              <path d="M16.24 16.24l2.83 2.83"/>
+              <path d="M2 12h4"/>
+              <path d="M18 12h4"/>
+              <path d="M4.93 19.07l2.83-2.83"/>
+              <path d="M16.24 7.76l2.83-2.83"/>
+            </svg>
+          </div>
+          <h3>Context that survives restarts</h3>
+          <p>Specs, tasks, and long-term memory persist across sessions on your own drive. Restart your computer or switch tabs and every piece of context stays intact.</p>
+        </article>
+
+        <article class="card card-accent">
+          <div class="card-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="14" rx="2"/>
+              <path d="M8 21h8"/>
+              <path d="M12 18v3"/>
+              <path d="M8 11l2.5 2.5L16 8"/>
+            </svg>
+          </div>
+          <h3>Supervise agents in one place</h3>
+          <p>Dispatch background agents in isolated git worktrees, watch live progress, approve permissions, and inspect real commit and test receipts before anything merges.</p>
+        </article>
+
+        <article class="card card-accent">
+          <div class="card-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
+              <polyline points="10 17 15 12 10 7"/>
+              <line x1="15" y1="12" x2="3" y2="12"/>
+            </svg>
+          </div>
+          <h3>Use subscriptions you already pay for</h3>
+          <p>yourOS detects local Claude Code and Gemini CLI logins in seconds with zero extra setup, or lets you paste an Anthropic or Gemini API key whenever you prefer.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="features" aria-labelledby="features-title">
+    <div class="container">
+      <div class="section-header">
+        <span class="section-eyebrow">What is inside</span>
+        <h2 class="section-title" id="features-title">Everything needed to plan, run, and review AI work</h2>
+        <p class="section-subtitle">Every screen reads from the same local workspace so your notes, tasks, and agent runs always stay in sync.</p>
+      </div>
+
+      <div class="grid-4">
+        <article class="feature-card">
+          <h3>Dashboard</h3>
+          <p>Smart focus card, daily summary, a clear diff of what changed since your last session, and quick launch actions.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Multi-tab Chat</h3>
+          <p>Chat with Claude and Gemini across separate tabs, watch tool calls stream live, attach files or images, and create tasks in one click.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Specs to Tasks</h3>
+          <p>Draft specs, promote approved plans, and break them directly into dependency-ordered tasks without retyping.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Dependency-linked Tasks</h3>
+          <p>Organize priorities from P0 to P3, link what blocks what, check for duplicates, and keep every git commit linked to its task.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Agent Fleet</h3>
+          <p>Run background agents in isolated git worktrees, monitor live progress, approve permissions, delegate tasks, and edit reusable recipes.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Ideas Capture</h3>
+          <p>Capture quick thoughts before they slip away, group related notes by topic automatically, and promote ready ideas into tasks.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Cost Visibility</h3>
+          <p>Track token usage and spend broken down clearly by model and agent run so you always know where resources go.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Built on ostk</h3>
+          <p>Powered by a local coordination layer for session handoffs, searchable memory, workspace backups, and startup trust checks.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-tight" aria-labelledby="privacy-title">
+    <div class="container">
+      <div class="banner">
+        <div class="banner-copy">
+          <span class="section-eyebrow">Privacy by design</span>
+          <h2 id="privacy-title">Everything stays in <code>~/.youros/</code> on your machine</h2>
+          <p>Your settings, chat history, specs, drafts, and local task state live outside the app folder, so pulling updates never touches your data. There is zero telemetry and zero login wall. Nothing leaves your computer except messages to the AI provider you choose and external tools you turn on.</p>
+        </div>
+        <a class="btn btn-secondary btn-lg" href="/privacy">Read how privacy works</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="cta-title">
+    <div class="container">
+      <div class="section-header">
+        <span class="section-eyebrow">Get started</span>
+        <h2 class="section-title" id="cta-title">Run your own personal AI workspace today</h2>
+        <p class="section-subtitle">Install yourOS locally on macOS or Linux in a few minutes, or explore the source code and documentation on GitHub.</p>
+      </div>
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
+        <a class="btn btn-secondary btn-lg" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">Star or browse on GitHub</a>
+      </div>
+    </div>
+  </section>
 </main>
 
-<footer>getyouros.com</footer>
+<footer class="site-footer">
+  <div class="container footer-inner">
+    <div class="footer-brand">
+      <span class="footer-domain">getyouros.com</span>
+      <p class="footer-note">Built on ostk. Local-first and open source.</p>
+    </div>
+    <nav class="footer-links" aria-label="Footer">
+      <a href="/install">Install</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/roadmap">Roadmap</a>
+      <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
+      <a href="mailto:hello@getyouros.com">hello@getyouros.com</a>
+    </nav>
+  </div>
+</footer>
 
 <script type="application/ld+json">
 {
@@ -222,9 +330,9 @@
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS, Linux",
   "url": "https://getyouros.com/",
-  "downloadUrl": "https://github.com/torimeyer/youros/releases/latest",
+  "downloadUrl": "https://getyouros.com/install",
   "codeRepository": "https://github.com/torimeyer/youros",
-  "description": "yourOS (formerly toriOS) is a local-first personal AI operating system that knows you."
+  "description": "yourOS (formerly toriOS) is a local-first personal AI operating system for macOS and Linux, built on ostk."
 }
 </script>
 
