@@ -1217,6 +1217,11 @@ async def stream_chat(
     proc = None
     _warm_lock: Optional[asyncio.Lock] = None
     _warm_lock_acquired = False
+    # True once this turn's prompt has been written to the warm worker's
+    # stdin. From that point the worker will emit output for this turn, so
+    # a cancel anywhere after it (drain, first read, stream) must evict the
+    # worker or that unread output leaks into the next turn on this tab.
+    _warm_stdin_written = False
 
     def _release_warm_lock() -> None:
         nonlocal _warm_lock_acquired
@@ -1270,6 +1275,7 @@ async def stream_chat(
                     }) + "\n"
                 )
                 _wproc.stdin.write(_msg_json.encode())
+                _warm_stdin_written = True
                 await _wproc.stdin.drain()
                 proc = _wproc
                 _is_warm_turn = True
@@ -1486,6 +1492,10 @@ async def stream_chat(
                 await _heartbeat_task
             except (asyncio.CancelledError, Exception):
                 pass
+    except asyncio.CancelledError:
+        if _warm_stdin_written and tab_id:
+            evict_warm_proc(tab_id)
+        raise
     finally:
         _release_warm_lock()
 
