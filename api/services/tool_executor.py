@@ -34,7 +34,7 @@ _SECRET_SUFFIXES = (".key", ".pem")
 _SHELL_META_TOKENS = (";", "&&", "||", "|", "`", "$(", "$", ">", "<", "\n", "\r", "&")
 _SAFE_READONLY_EXECUTABLES = frozenset({"pwd", "whoami", "date", "uname", "which", "echo"})
 _SAFE_GIT_READONLY_SUBCOMMANDS = frozenset({"status", "diff", "log", "show", "rev-parse"})
-_UNSAFE_GIT_FLAGS = ("--output", "-o", "--ext-diff", "--exec", "--upload-pack", "-c")
+_UNSAFE_GIT_FLAGS = ("--output", "-o", "--ext-diff", "--exec", "--upload-pack", "-c", "--no-index", "--textconv")
 
 # Private, loopback, link-local, CGNAT, and IPv6 ULA networks blocked for SSRF protection.
 _SSRF_BLOCKED_NETWORKS = (
@@ -104,12 +104,21 @@ def _allowed_read_roots() -> list[Path]:
     """Return all resolved directory roots that read_file is allowed to access."""
     import config as _cfg
     home_dir = youros_home().resolve()
-    return [
+    roots = [
         Path(_cfg.PROJECT_ROOT).resolve(),
         (home_dir / "specs").resolve(),
         (home_dir / "drafts").resolve(),
         (home_dir / "files").resolve(),
+        (home_dir / "projects").resolve(),
+        (Path.home() / "myos").resolve(),
     ]
+    # Same readable roots as the Files page (routers/projects.py
+    # _resolve_readable_path): the active repo is readable too.
+    try:
+        roots.insert(1, Path(_cfg.get_active_repo_path()).resolve())
+    except Exception:
+        pass
+    return roots
 
 
 def _safe_read_path(raw_path: str) -> Path:
@@ -129,6 +138,16 @@ def _safe_read_path(raw_path: str) -> Path:
         if raw_candidate.is_absolute()
         else (workspace_resolved / raw_candidate).resolve()
     )
+    if not raw_candidate.is_absolute() and not resolved.exists():
+        # Relative path not in the workspace: try the active repo, like the
+        # Files page does.
+        try:
+            active_root = Path(_cfg.get_active_repo_path()).resolve()
+            alt = (active_root / raw_candidate).resolve()
+            if alt.is_relative_to(active_root) and alt.exists():
+                resolved = alt
+        except Exception:
+            pass
 
     if _is_secret_path(raw_candidate) or _is_secret_path(resolved):
         raise ValueError(f"Reading sensitive or secret files is not allowed: {raw_path}")
@@ -138,6 +157,35 @@ def _safe_read_path(raw_path: str) -> Path:
             return resolved
 
     raise ValueError(f"Path is outside the workspace: {raw_path}")
+
+
+def _is_safe_readonly_arg(arg: str) -> bool:
+    """Return False if an argument could point a read-only command at a file
+    outside the workspace or at a secret: ~ paths, absolute paths outside the
+    workspace, ``..`` escapes, and secret names (also after ``rev:`` in
+    ``git show HEAD:.env``)."""
+    import config as _cfg
+
+    value = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
+    if arg.startswith("-") and "=" not in arg:
+        return True
+    if not value:
+        return True
+    if value.startswith("~"):
+        return False
+    path_part = value.split(":", 1)[1] if ":" in value and not value.startswith("/") else value
+    if not path_part:
+        return True
+    if _is_secret_path(Path(path_part)):
+        return False
+    workspace = Path(_cfg.PROJECT_ROOT).resolve()
+    candidate = Path(path_part)
+    resolved = candidate.resolve() if candidate.is_absolute() else (workspace / candidate).resolve()
+    if not resolved.is_relative_to(workspace):
+        return False
+    if _is_secret_path(resolved):
+        return False
+    return True
 
 
 def _is_safe_readonly_command(command: str) -> bool:
@@ -163,7 +211,7 @@ def _is_safe_readonly_command(command: str) -> bool:
 
     if exe == "ls":
         for arg in args:
-            if _is_secret_path(Path(arg)):
+            if arg.startswith("~") or _is_secret_path(Path(arg)):
                 return False
         return True
 
@@ -174,6 +222,8 @@ def _is_safe_readonly_command(command: str) -> bool:
             return False
         for arg in args[1:]:
             if any(arg == flag or arg.startswith(flag + "=") for flag in _UNSAFE_GIT_FLAGS):
+                return False
+            if not _is_safe_readonly_arg(arg):
                 return False
         return True
 
@@ -199,6 +249,29 @@ def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> boo
 
 async def _validate_fetch_url(url: str) -> str:
     """Validate that a URL targets a public HTTP(S) host, blocking SSRF targets."""
+    validated, _ip = await _resolve_fetch_target(url)
+    return validated
+
+
+def _pinned_request_parts(url: str, ip: str) -> tuple[str, dict[str, str], dict[str, str]]:
+    """Return (url_with_ip, headers, extensions) so the request connects to the
+    already-validated IP while TLS and the Host header still use the real name.
+
+    This closes DNS rebinding: the HTTP client never does its own lookup.
+    """
+    parsed = urlparse(url)
+    hostname = parsed.hostname or ""
+    ip_host = f"[{ip}]" if ":" in ip else ip
+    netloc = ip_host + (f":{parsed.port}" if parsed.port else "")
+    pinned = parsed._replace(netloc=netloc).geturl()
+    host_header = parsed.netloc.rsplit("@", 1)[-1]
+    extensions = {"sni_hostname": hostname} if parsed.scheme == "https" else {}
+    return pinned, {"Host": host_header}, extensions
+
+
+async def _resolve_fetch_target(url: str) -> tuple[str, str]:
+    """Validate a URL like _validate_fetch_url and also return the checked IP
+    to connect to."""
     parsed = urlparse((url or "").strip())
     if parsed.scheme not in ("http", "https"):
         raise ValueError(f"Blocked URL scheme '{parsed.scheme}': only http and https are allowed.")
@@ -217,7 +290,7 @@ async def _validate_fetch_url(url: str) -> str:
     if ip_literal is not None:
         if _is_blocked_ip(ip_literal):
             raise ValueError(f"Blocked private, loopback, or link-local IP address: {hostname}")
-        return parsed.geturl()
+        return parsed.geturl(), str(ip_literal)
 
     # Resolve DNS and ensure every returned IP address is public.
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
@@ -225,6 +298,7 @@ async def _validate_fetch_url(url: str) -> str:
     infos = await loop.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
     if not infos:
         raise ValueError(f"Could not resolve hostname: {hostname}")
+    pinned_ip = ""
     for info in infos:
         sockaddr = info[4]
         raw_ip = sockaddr[0]
@@ -235,7 +309,9 @@ async def _validate_fetch_url(url: str) -> str:
             raise ValueError(
                 f"Blocked private, loopback, or link-local IP address ({resolved_ip}) for host {hostname}"
             )
-    return parsed.geturl()
+        if not pinned_ip:
+            pinned_ip = str(resolved_ip)
+    return parsed.geturl(), pinned_ip
 
 
 # ---- Anthropic tool definitions (sent to the API) ----
@@ -300,8 +376,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "description": (
             "Run a shell command in the workspace directory. Returns stdout and stderr. "
             "Simple read-only commands (such as ls, pwd, echo without shell variables, git status/diff/log) run directly. "
-            "All other shell commands follow a two-step confirmation flow: first call without confirm to get a preview, "
-            "show the exact command to the user, and only call again with confirm=true after the user confirms."
+            "All other shell commands need the user's approval: the first call returns a preview and an approval_id, "
+            "and the app shows the user an Approve button. Only after the user approves in the app, call again with "
+            "the same command and that approval_id. Asking in chat is not approval."
         ),
         "input_schema": {
             "type": "object",
@@ -310,9 +387,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "The shell command to execute.",
                 },
-                "confirm": {
-                    "type": "boolean",
-                    "description": "Must be true to execute non-read-only commands after user confirmation.",
+                "approval_id": {
+                    "type": "string",
+                    "description": "The approval_id from the preview, usable once after the user approves it in the app.",
                 },
             },
             "required": ["command"],
@@ -618,9 +695,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "description": (
             "Send a new email via the user's connected Gmail account. "
             "Use this when the user asks to send, email, or write to someone. "
-            "Two-step confirmation flow: first call without confirm to preview the draft. "
-            "Show the recipient, subject, and body to the user and ask for confirmation. "
-            "Only after the user confirms, call again with confirm=true to actually send it. "
+            "Needs the user's approval: the first call returns a preview and an approval_id, and the app shows the "
+            "user an Approve button. Only after the user approves in the app, call again with the same recipient, "
+            "subject, and body plus that approval_id. Asking in chat is not approval. "
             "If the user's Gmail is not connected or send permission is missing, returns an error with instructions."
         ),
         "input_schema": {
@@ -638,9 +715,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Plain text email body.",
                 },
-                "confirm": {
-                    "type": "boolean",
-                    "description": "Must be true to actually send the email. False or omitted returns a preview.",
+                "approval_id": {
+                    "type": "string",
+                    "description": "The approval_id from the preview, usable once after the user approves it in the app.",
                 },
             },
             "required": ["to", "subject", "body"],
@@ -907,7 +984,7 @@ async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
         elif name == "run_command":
             return await _run_command(
                 input_data["command"],
-                confirm=bool(input_data.get("confirm", False)),
+                approval_id=str(input_data.get("approval_id") or ""),
             )
         elif name == "list_directory":
             return await _list_directory(input_data.get("path", ""))
@@ -964,7 +1041,7 @@ async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
                 to=input_data["to"],
                 subject=input_data["subject"],
                 body=input_data["body"],
-                confirm=bool(input_data.get("confirm", False)),
+                approval_id=str(input_data.get("approval_id") or ""),
             )
         elif name == "delete_emails":
             return await _delete_emails(
@@ -1057,15 +1134,31 @@ async def _read_file(path: str) -> str:
     return content
 
 
+def _safe_write_path(raw_path: str) -> Path:
+    """Resolve a write target inside the workspace, refusing any .git folder."""
+    candidate = Path(raw_path).expanduser()
+    resolved = _safe_path(raw_path)
+    for p in (candidate, resolved):
+        if any(part.lower() == ".git" for part in p.parts):
+            raise ValueError(f"Writing inside a .git folder is not allowed: {raw_path}")
+    return resolved
+
+
 async def _write_file(path: str, content: str) -> str:
-    safe = _safe_path(path)
+    try:
+        safe = _safe_write_path(path)
+    except ValueError as e:
+        return f"Error: {e}"
     safe.parent.mkdir(parents=True, exist_ok=True)
     safe.write_text(content)
     return f"Wrote {len(content)} characters to {safe}"
 
 
 async def _edit_file(path: str, old_text: str, new_text: str) -> str:
-    safe = _safe_path(path)
+    try:
+        safe = _safe_write_path(path)
+    except ValueError as e:
+        return f"Error: {e}"
     if not safe.exists():
         return f"File not found: {path}"
     content = safe.read_text()
@@ -1079,20 +1172,51 @@ async def _edit_file(path: str, old_text: str, new_text: str) -> str:
     return f"Edited {safe}"
 
 
-async def _run_command(command: str, confirm: bool = False) -> str:
-    if not confirm and not _is_safe_readonly_command(command):
-        return (
-            f"Confirmation required before running shell command: `{command}`\n"
-            "Show this exact command to the user and ask for confirmation. "
-            "Only after the user confirms, call run_command again with confirm=true."
-        )
+def _approval_preview(tool: str, args: dict[str, Any], summary: str) -> str:
+    """Register a pending action and return the preview text with its approval id."""
+    from services import tool_approvals
+
+    approval_id = tool_approvals.request_approval(tool, args)
+    return (
+        f"Approval required before {summary}\n"
+        f"approval_id: {approval_id}\n"
+        f"[approval_required tool={tool} approval_id={approval_id}]\n"
+        "The app is showing the user an Approve button for this exact action. "
+        f"Only after the user approves it in the app, call {tool} again with the same arguments "
+        f"and approval_id={approval_id}. A yes typed in chat is not approval."
+    )
+
+
+async def _run_command(command: str, approval_id: str = "") -> str:
+    from services import tool_approvals
+
+    args = {"command": command}
+    readonly = _is_safe_readonly_command(command)
+    if not readonly:
+        if not approval_id:
+            return _approval_preview("run_command", args, f"running shell command: `{command}`")
+        if not tool_approvals.consume(approval_id, "run_command", args):
+            return (
+                "Error: this command was not approved in the app, or the approval expired, was already used, "
+                "or was for a different command. Call run_command without approval_id to ask again."
+            )
     try:
-        proc = await asyncio.create_subprocess_shell(
-            command,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=str(WORKSPACE),
-        )
+        if readonly:
+            # Read-only commands never go through a shell: no expansion of ~,
+            # globs, or variables, and nothing can be chained.
+            proc = await asyncio.create_subprocess_exec(
+                *shlex.split(command),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=str(WORKSPACE),
+            )
+        else:
+            proc = await asyncio.create_subprocess_shell(
+                command,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=str(WORKSPACE),
+            )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=COMMAND_TIMEOUT)
         parts = []
         if stdout:
@@ -1697,7 +1821,7 @@ async def _web_search(query: str) -> str:
 async def _web_fetch(url: str) -> str:
     """Fetch a public web page and return its text content, blocking SSRF targets."""
     try:
-        current_url = await _validate_fetch_url(url)
+        current_url, current_ip = await _resolve_fetch_target(url)
     except ValueError as e:
         return f"Fetch blocked: {e}"
     except Exception as e:
@@ -1707,13 +1831,18 @@ async def _web_fetch(url: str) -> str:
         async with httpx.AsyncClient(follow_redirects=False, timeout=15) as client:
             resp = None
             for _ in range(_MAX_FETCH_REDIRECTS + 1):
-                resp = await client.get(current_url, headers={"User-Agent": "Mozilla/5.0"})
+                pinned_url, pin_headers, pin_ext = _pinned_request_parts(current_url, current_ip)
+                resp = await client.get(
+                    pinned_url,
+                    headers={"User-Agent": "Mozilla/5.0", **pin_headers},
+                    extensions=pin_ext,
+                )
                 is_redirect = getattr(resp, "is_redirect", False) or resp.status_code in (301, 302, 303, 307, 308)
                 location = resp.headers.get("location") if is_redirect else None
                 if location:
                     next_url = urljoin(current_url, location)
                     try:
-                        current_url = await _validate_fetch_url(next_url)
+                        current_url, current_ip = await _resolve_fetch_target(next_url)
                     except ValueError as e:
                         return f"Fetch blocked on redirect: {e}"
                     continue
@@ -1936,7 +2065,7 @@ async def _create_calendar_event(
         return f"Could not create the calendar event: {exc}"
 
 
-async def _send_email(to: str, subject: str, body: str, confirm: bool = False) -> str:
+async def _send_email(to: str, subject: str, body: str, approval_id: str = "") -> str:
     """Preview or send a new email via the user's connected Gmail account."""
     try:
         from services.google_auth import is_authenticated, get_email
@@ -1953,15 +2082,20 @@ async def _send_email(to: str, subject: str, body: str, confirm: bool = False) -
                 "Reconnect your Google account in Settings to enable sending emails."
             )
 
-        if not confirm:
+        from services import tool_approvals
+
+        email_args = {"to": to, "subject": subject, "body": body}
+        if not approval_id:
             preview_body = body if len(body) <= 500 else body[:500] + "... (truncated)"
+            return _approval_preview(
+                "send_email",
+                email_args,
+                f"sending email:\nTo: {to}\nSubject: {subject}\nBody:\n{preview_body}\n",
+            )
+        if not tool_approvals.consume(approval_id, "send_email", email_args):
             return (
-                "Confirmation required before sending email:\n"
-                f"To: {to}\n"
-                f"Subject: {subject}\n"
-                f"Body:\n{preview_body}\n\n"
-                "Show this draft to the user and ask for confirmation. "
-                "Only after the user confirms, call send_email again with confirm=true."
+                "Error: this email was not approved in the app, or the approval expired, was already used, "
+                "or was for a different draft. Call send_email without approval_id to ask again."
             )
 
         import base64

@@ -2836,52 +2836,64 @@ class ChatService:
             if isinstance(s, dict)
             and s.get("enabled", True)
             and s.get("url")
-            and s.get("allowed_in_chat") is not False
+            # Only servers the user explicitly switched on for chat.
+            and s.get("allowed_in_chat") is True
         ]
 
-    # Map built-in external integration tools to the Settings mcp_servers names
-    # that unlock them when ``allowed_in_chat`` is explicitly True.
-    _EXTERNAL_TOOL_INTEGRATIONS: dict[str, tuple[str, ...]] = {
-        "search_github": ("github",),
-        "get_calendar_events": ("google calendar", "google_calendar", "calendar", "google"),
-        "create_calendar_event": ("google calendar", "google_calendar", "calendar", "google"),
-        "send_email": ("gmail", "google mail", "google_mail", "google"),
-        "delete_emails": ("gmail", "google mail", "google_mail", "google"),
-        "search_gmail": ("gmail", "google mail", "google_mail", "google"),
-        "upload_to_drive": ("google drive", "google_drive", "gdrive", "drive", "google"),
-        "search_drive": ("google drive", "google_drive", "gdrive", "drive", "google"),
-        "search_slack": ("slack",),
-        "search_jira": ("jira", "atlassian", "confluence"),
+    # Built-in external integration tools and the real account connection
+    # (OAuth / token integration) each one needs. A same-named MCP server
+    # entry does not unlock them; a connected account does.
+    _EXTERNAL_TOOL_INTEGRATIONS: dict[str, str] = {
+        "search_github": "github",
+        "get_calendar_events": "google_calendar",
+        "create_calendar_event": "google_calendar",
+        "send_email": "gmail",
+        "delete_emails": "gmail",
+        "search_gmail": "gmail",
+        "upload_to_drive": "google_drive",
+        "search_drive": "google_drive",
+        "search_slack": "slack",
+        "search_jira": "jira",
     }
 
-    def _get_allowed_chat_integrations(self) -> set[str]:
-        """Return lowercased integration names explicitly marked allowed_in_chat."""
+    @staticmethod
+    def _connected_integrations() -> set[str]:
+        """Return the integrations whose real account connection is live."""
+        connected: set[str] = set()
+
+        def _check(name: str, fn) -> None:
+            try:
+                if fn():
+                    connected.add(name)
+            except Exception:
+                pass
+
+        from services import google_auth
         try:
-            entries = settings_store.get("mcp_servers", []) or []
+            google_ok = bool(google_auth.is_authenticated())
         except Exception:
-            return set()
-        if not isinstance(entries, list):
-            return set()
-        allowed: set[str] = set()
-        for entry in entries:
-            if isinstance(entry, dict) and entry.get("allowed_in_chat") is True:
-                name = str(entry.get("name") or "").strip().lower()
-                if name:
-                    allowed.add(name)
-        return allowed
+            google_ok = False
+        if google_ok:
+            connected.add("google_drive")
+            _check("gmail", google_auth.has_gmail_scope)
+            _check("google_calendar", google_auth.has_calendar_scope)
+
+        from services import slack, atlassian, github
+        _check("slack", slack.is_connected)
+        _check("jira", atlassian.is_connected)
+        _check("github", github.is_connected)
+        return connected
 
     def _get_allowed_tool_definitions(self) -> list[dict[str, Any]]:
         """Filter TOOL_DEFINITIONS so external integration tools are exposed only
-        when the user explicitly enabled 'Allow in chat' for that integration.
+        when that account is actually connected.
         """
-        allowed_integrations = self._get_allowed_chat_integrations()
+        connected = self._connected_integrations()
         filtered: list[dict[str, Any]] = []
         for tool in TOOL_DEFINITIONS:
             name = tool.get("name", "")
-            required_aliases = self._EXTERNAL_TOOL_INTEGRATIONS.get(name)
-            if required_aliases is None:
-                filtered.append(tool)
-            elif any(alias in allowed_integrations for alias in required_aliases):
+            required = self._EXTERNAL_TOOL_INTEGRATIONS.get(name)
+            if required is None or required in connected:
                 filtered.append(tool)
         return filtered
 

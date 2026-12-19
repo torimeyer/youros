@@ -1633,7 +1633,20 @@ class _FakeUrlOpenResponse:
 
 
 class TestExtractGifFrames:
-    """Verify _extract_gif_frames produces the right block shapes."""
+    """Verify _extract_gif_frames produces the right block shapes.
+
+    The network step (_fetch_gif_bytes, pinned to the checked IP) is faked;
+    its redirect and pinning rules are covered in
+    test_chat_security_tracks_ab.py.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _resolved(self):
+        with patch(
+            "routers.chat._resolve_gif_target",
+            side_effect=lambda u: (u, "93.184.215.14"),
+        ):
+            yield
 
     def test_multi_frame_gif_returns_base64_blocks(self):
         """A real 3-frame GIF should produce 3 base64 image blocks
@@ -1642,11 +1655,12 @@ class TestExtractGifFrames:
         gif_bytes = _build_animated_gif_bytes(num_frames=3)
         url = "http://example.com/animated.gif"
 
-        def fake_urlopen(target_url, timeout=10):
+        def fake_fetch(target_url, ip, max_bytes=None, transport=None):
             assert target_url == url
-            return _FakeUrlOpenResponse(gif_bytes)
+            assert ip == "93.184.215.14"
+            return gif_bytes
 
-        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("routers.chat._fetch_gif_bytes", side_effect=fake_fetch):
             blocks = _extract_gif_frames(url, max_frames=4)
 
         assert len(blocks) == 3
@@ -1664,8 +1678,8 @@ class TestExtractGifFrames:
         url = "http://example.com/six.gif"
 
         with patch(
-            "urllib.request.urlopen",
-            side_effect=lambda u, timeout=10: _FakeUrlOpenResponse(gif_bytes),
+            "routers.chat._fetch_gif_bytes",
+            side_effect=lambda u, ip, **kw: gif_bytes,
         ):
             blocks = _extract_gif_frames(url, max_frames=4)
 
@@ -1681,8 +1695,8 @@ class TestExtractGifFrames:
         url = "http://example.com/static.png"
 
         with patch(
-            "urllib.request.urlopen",
-            side_effect=lambda u, timeout=10: _FakeUrlOpenResponse(png_bytes),
+            "routers.chat._fetch_gif_bytes",
+            side_effect=lambda u, ip, **kw: png_bytes,
         ):
             blocks = _extract_gif_frames(url, max_frames=4)
 
@@ -1693,15 +1707,15 @@ class TestExtractGifFrames:
         }
 
     def test_unreachable_url_returns_url_fallback(self):
-        """If urlopen raises, we must fall back to a single URL block
+        """If the download raises, we must fall back to a single URL block
         and never propagate the exception.
         """
         url = "http://does-not-exist.invalid/foo.gif"
 
-        def boom(target_url, timeout=10):
+        def boom(target_url, ip, **kw):
             raise OSError("network unreachable")
 
-        with patch("urllib.request.urlopen", side_effect=boom):
+        with patch("routers.chat._fetch_gif_bytes", side_effect=boom):
             blocks = _extract_gif_frames(url, max_frames=4)
 
         assert blocks == [
@@ -1713,8 +1727,8 @@ class TestExtractGifFrames:
         url = "http://example.com/corrupt.gif"
 
         with patch(
-            "urllib.request.urlopen",
-            side_effect=lambda u, timeout=10: _FakeUrlOpenResponse(b"not an image"),
+            "routers.chat._fetch_gif_bytes",
+            side_effect=lambda u, ip, **kw: b"not an image",
         ):
             blocks = _extract_gif_frames(url, max_frames=4)
 

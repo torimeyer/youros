@@ -7,8 +7,9 @@ Covers:
    execute_tool dispatch, and the system prompt.
 3. Workspace + allowed user-subdir scoping and strict secret denylist in
    ``_read_file``.
-4. Confirmation gating (preview first, execute only with ``confirm=True``)
-   for ``run_command`` (non-read-only) and ``send_email``.
+4. Approval gating (preview first, execute only with a server-issued
+   approval id the user approved in the app) for ``run_command``
+   (non-read-only) and ``send_email``.
 5. SSRF protection in ``_web_fetch`` blocking private, loopback, link-local,
    IPv6 ULA, DNS rebinding, and redirects to internal addresses.
 """
@@ -70,6 +71,19 @@ EXTERNAL_TOOL_NAMES = {
 
 
 class TestExternalToolFiltering:
+    @pytest.fixture(autouse=True)
+    def _no_accounts_connected(self):
+        """Pin every integration to disconnected so results never depend on
+        tokens left behind by other tests or on this machine. Tests that need
+        a connection patch it again inside the test."""
+        with (
+            patch("services.google_auth.is_authenticated", return_value=False),
+            patch("services.slack.is_connected", return_value=False),
+            patch("services.atlassian.is_connected", return_value=False),
+            patch("services.github.is_connected", return_value=False),
+        ):
+            yield
+
     @pytest.mark.asyncio
     async def test_external_tools_excluded_by_default(self):
         from services.chat_providers import ChatService
@@ -135,18 +149,19 @@ class TestExternalToolFiltering:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "server_name,expected_included",
+        "connected,expected_included",
         [
-            ("GitHub", {"search_github"}),
-            ("Slack", {"search_slack"}),
-            ("Google Calendar", {"get_calendar_events", "create_calendar_event"}),
-            ("Gmail", {"send_email", "delete_emails", "search_gmail"}),
-            ("Google Drive", {"upload_to_drive", "search_drive"}),
-            ("Jira", {"search_jira"}),
-            ("Atlassian", {"search_jira"}),
+            ("github", {"search_github"}),
+            ("slack", {"search_slack"}),
+            ("google_calendar", {"get_calendar_events", "create_calendar_event", "upload_to_drive", "search_drive"}),
+            ("gmail", {"send_email", "delete_emails", "search_gmail", "upload_to_drive", "search_drive"}),
+            ("google_drive", {"upload_to_drive", "search_drive"}),
+            ("jira", {"search_jira"}),
         ],
     )
-    async def test_only_allowed_integration_tools_included(self, server_name, expected_included):
+    async def test_only_allowed_integration_tools_included(self, connected, expected_included):
+        """Built-in integration tools follow the real account connection
+        (not an MCP server name)."""
         from services.chat_providers import ChatService
 
         service = ChatService()
@@ -156,15 +171,21 @@ class TestExternalToolFiltering:
             return_value=_make_response([_make_text_block("Ok")])
         )
 
-        servers = [{"name": server_name, "allowed_in_chat": True}]
+        google = connected in ("google_calendar", "gmail", "google_drive")
         with (
             patch("services.chat_providers._resolve_chat_backend", new=AsyncMock(return_value="anthropic_api")),
             patch("services.chat_providers.settings_store") as mock_settings,
             patch("services.chat_providers.anthropic.AsyncAnthropic", return_value=mock_client),
+            patch("services.google_auth.is_authenticated", return_value=google),
+            patch("services.google_auth.has_gmail_scope", return_value=connected == "gmail"),
+            patch("services.google_auth.has_calendar_scope", return_value=connected == "google_calendar"),
+            patch("services.slack.is_connected", return_value=connected == "slack"),
+            patch("services.atlassian.is_connected", return_value=connected == "jira"),
+            patch("services.github.is_connected", return_value=connected == "github"),
         ):
             mock_settings.get.side_effect = lambda key, default=None: (
                 "sk-test" if key == "anthropic_api_key"
-                else servers if key == "mcp_servers"
+                else [] if key == "mcp_servers"
                 else default
             )
             await service.agent_anthropic([{"role": "user", "content": "hi"}], ws)
@@ -186,7 +207,7 @@ class TestExternalToolFiltering:
         )
 
         servers = [
-            {"name": "stitch", "url": "https://stitch.example.com", "enabled": True},
+            {"name": "stitch", "url": "https://stitch.example.com", "enabled": True, "allowed_in_chat": True},
         ]
         with (
             patch("services.chat_providers._resolve_chat_backend", new=AsyncMock(return_value="anthropic_api")),
@@ -419,7 +440,7 @@ class TestConfirmationGating:
             result = await execute_tool("run_command", {"command": cmd})
 
         mock_shell.assert_not_called()
-        assert "confirm" in result.lower()
+        assert "approval_id" in result
 
     @pytest.mark.asyncio
     async def test_run_command_allows_safe_readonly_without_confirm(self):
@@ -429,9 +450,14 @@ class TestConfirmationGating:
 
     @pytest.mark.asyncio
     async def test_run_command_executes_when_confirmed(self):
+        from services import tool_approvals
+
+        cmd = "python3 -c 'print(42)'"
+        aid = tool_approvals.request_approval("run_command", {"command": cmd})
+        assert tool_approvals.approve(aid)
         result = await execute_tool(
             "run_command",
-            {"command": "python3 -c 'print(42)'", "confirm": True},
+            {"command": cmd, "approval_id": aid},
         )
         assert "42" in result
         assert "Exit code: 0" in result
@@ -454,7 +480,7 @@ class TestConfirmationGating:
             )
 
         mock_build.assert_not_called()
-        assert "confirm" in result.lower()
+        assert "approval_id" in result
         assert "alice@example.com" in result
         assert "Quarterly Update" in result
 
@@ -462,6 +488,13 @@ class TestConfirmationGating:
     async def test_send_email_sends_when_confirmed(self):
         fake_service = MagicMock()
         fake_service.users.return_value.messages.return_value.send.return_value.execute.return_value = {"id": "msg1"}
+        from services import tool_approvals
+
+        aid = tool_approvals.request_approval(
+            "send_email",
+            {"to": "alice@example.com", "subject": "Quarterly Update", "body": "Hello Alice"},
+        )
+        assert tool_approvals.approve(aid)
 
         with (
             patch("services.google_auth.is_authenticated", return_value=True),
@@ -475,7 +508,7 @@ class TestConfirmationGating:
                     "to": "alice@example.com",
                     "subject": "Quarterly Update",
                     "body": "Hello Alice",
-                    "confirm": True,
+                    "approval_id": aid,
                 },
             )
 

@@ -43,6 +43,7 @@ from services.slow_call_middleware import SlowCallMiddleware
 
 from routers import tasks, dashboard, settings, agents, chat, status, projects, transcripts, costs, auth, onboarding, onboarding_pack, search, threads, secrets, activity, specs, guesswho, files, beautify, drive, notifications, upgrade, sync, calendar, gmail, gmail_reply, gmail_triage, meeting_prep, meeting_tasks as meeting_tasks_router, workspace, briefing, workflows, export, task_suggestions as task_suggestions_router, recurring_tasks as recurring_tasks_router, agent_patterns, agentfiles, indexing, knowledge, predictions, growth, task_audit, github, push, decisions, sessions, prototypes, models as models_router, probes, trace, providers, adoption, since_you_last_looked, agent_undo, mcp_catalog, my_setup, gemini as gemini_router, inbox as inbox_router, spec_drive
 from routers import theme_rollup
+from routers import tool_approvals as tool_approvals_router
 from routers import tack as tack_router
 from routers import patterns as patterns_router
 from routers import git as git_router
@@ -367,6 +368,7 @@ app.include_router(rules_router.router, prefix="/api")
 app.include_router(intel_router.router, prefix="/api")
 app.include_router(agents.router, prefix="/api")
 app.include_router(chat.router)
+app.include_router(tool_approvals_router.router, prefix="/api")
 app.include_router(status.router, prefix="/api")
 app.include_router(projects.router, prefix="/api")
 app.include_router(transcripts.router, prefix="/api")

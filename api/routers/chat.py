@@ -499,69 +499,89 @@ GIF_RE = re.compile(r"\[gif:(https?://[^\]]+)\]")
 _MAX_GIF_BYTES = 15 * 1024 * 1024  # 15 MB max download size
 
 
-def _validate_gif_url(url: str) -> str:
-    """Validate GIF URL against SSRF targets (private/loopback/link-local hosts)."""
-    from services.tool_executor import _validate_fetch_url
-
+def _run_coro_sync(coro):
+    """Run a coroutine from sync code, whether or not a loop is running."""
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(_validate_fetch_url(url))
+        return asyncio.run(coro)
 
     import concurrent.futures
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, _validate_fetch_url(url)).result()
+        return pool.submit(asyncio.run, coro).result()
 
 
-def _read_bounded(resp, max_bytes: int = _MAX_GIF_BYTES) -> bytes:
-    """Read at most max_bytes from a response object, raising ValueError if exceeded."""
-    headers = getattr(resp, "headers", None)
-    if headers is not None:
-        raw_len = headers.get("Content-Length") if hasattr(headers, "get") else None
-        if raw_len is not None:
-            try:
-                parsed_len = int(raw_len)
-            except (TypeError, ValueError):
-                parsed_len = 0
-            if parsed_len > max_bytes:
-                raise ValueError(f"GIF exceeds maximum size of {max_bytes} bytes")
+def _validate_gif_url(url: str) -> str:
+    """Validate GIF URL against SSRF targets (private/loopback/link-local hosts)."""
+    return _resolve_gif_target(url)[0]
 
-    chunks: list[bytes] = []
-    total = 0
-    try:
-        while True:
-            chunk = resp.read(min(65536, max_bytes - total + 1))
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise ValueError(f"GIF exceeds maximum size of {max_bytes} bytes")
-            chunks.append(chunk)
-        return b"".join(chunks)
-    except TypeError:
-        # Support simple test doubles whose read() accepts no size argument.
-        data = resp.read()
-        if len(data) > max_bytes:
-            raise ValueError(f"GIF exceeds maximum size of {max_bytes} bytes")
-        return data
+
+def _resolve_gif_target(url: str) -> tuple[str, str]:
+    """Validate a GIF URL and return (url, checked public IP to connect to)."""
+    from services.tool_executor import _resolve_fetch_target
+
+    return _run_coro_sync(_resolve_fetch_target(url))
+
+
+def _fetch_gif_bytes(
+    url: str,
+    pinned_ip: str,
+    max_bytes: int | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> bytes:
+    """Download a GIF from the already-validated IP, refusing redirects.
+
+    The connection goes to ``pinned_ip`` (no second DNS lookup, so DNS
+    rebinding cannot swap in a private address); TLS and the Host header
+    still use the real hostname. Any 3xx answer raises ValueError, and so
+    does a body larger than ``max_bytes``.
+    """
+    from services.tool_executor import _pinned_request_parts
+
+    limit = _MAX_GIF_BYTES if max_bytes is None else max_bytes
+    pinned_url, headers, extensions = _pinned_request_parts(url, pinned_ip)
+    with httpx.Client(follow_redirects=False, timeout=10, transport=transport) as client:
+        request = client.build_request("GET", pinned_url, headers=headers, extensions=extensions)
+        resp = client.send(request, stream=True)
+        try:
+            if resp.is_redirect or 300 <= resp.status_code < 400:
+                raise ValueError("GIF URL redirected; redirects are not followed")
+            resp.raise_for_status()
+            raw_len = resp.headers.get("content-length")
+            if raw_len is not None:
+                try:
+                    if int(raw_len) > limit:
+                        raise ValueError(f"GIF exceeds maximum size of {limit} bytes")
+                except (TypeError, ValueError) as exc:
+                    if "exceeds" in str(exc):
+                        raise
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in resp.iter_bytes(65536):
+                total += len(chunk)
+                if total > limit:
+                    raise ValueError(f"GIF exceeds maximum size of {limit} bytes")
+                chunks.append(chunk)
+            return b"".join(chunks)
+        finally:
+            resp.close()
 
 
 def _extract_gif_frames(url: str, max_frames: int = 4) -> list[dict]:
     """Download a GIF and extract evenly spaced frames as base64 PNG blocks.
 
-    Blocks private, loopback, and link-local URLs via _validate_fetch_url and
-    enforces a strict response download size cap (_MAX_GIF_BYTES).
-    Returns a list of Anthropic image blocks. Blocked or oversized URLs return
-    an empty list; transient network or decode failures fall back to a single
-    URL-based image block.
+    Blocks private, loopback, and link-local URLs, connects only to the
+    validated IP, refuses redirects, and enforces a download size cap
+    (_MAX_GIF_BYTES). Returns a list of Anthropic image blocks. Blocked,
+    redirected, or oversized URLs return an empty list; transient network or
+    decode failures fall back to a single URL-based image block.
     """
     import base64
     import io
-    import urllib.request
 
     try:
-        validated_url = _validate_gif_url(url)
+        validated_url, pinned_ip = _resolve_gif_target(url)
     except ValueError:
         return []
     except Exception:
@@ -569,17 +589,10 @@ def _extract_gif_frames(url: str, max_frames: int = 4) -> list[dict]:
         return [{"type": "image", "source": {"type": "url", "url": url}}]
 
     try:
-        with urllib.request.urlopen(validated_url, timeout=10) as resp:
-            final_url = resp.geturl() if hasattr(resp, "geturl") else validated_url
-            if final_url and final_url != validated_url:
-                try:
-                    _validate_gif_url(final_url)
-                except ValueError:
-                    return []
-            try:
-                data = _read_bounded(resp, max_bytes=_MAX_GIF_BYTES)
-            except ValueError:
-                return []
+        try:
+            data = _fetch_gif_bytes(validated_url, pinned_ip, max_bytes=_MAX_GIF_BYTES)
+        except ValueError:
+            return []
         from PIL import Image
         img = Image.open(io.BytesIO(data))
         n_frames = getattr(img, "n_frames", 1)

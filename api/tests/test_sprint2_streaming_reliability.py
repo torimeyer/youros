@@ -440,51 +440,48 @@ class TestWebSocketCancelAndShortcuts:
             "http://[::1]/loopback.gif",
         ]
 
-        with patch("urllib.request.urlopen") as mock_urlopen:
+        with patch.object(chat_router, "_fetch_gif_bytes") as mock_fetch:
             for url in blocked_urls:
                 blocks = chat_router._extract_gif_frames(url, max_frames=2)
                 assert blocks == [], f"SSRF URL {url} must return [], got {blocks}"
-            mock_urlopen.assert_not_called()
+            mock_fetch.assert_not_called()
 
     def test_extract_gif_frames_caps_download_size(self):
+        import httpx
+
         import routers.chat as chat_router
 
-        class OversizedResponse:
-            def __init__(self, chunk_size: int = 1024 * 1024, max_chunks: int = 30) -> None:
-                self.headers: dict[str, str] = {}
-                self._chunk_size = chunk_size
-                self._remaining = max_chunks
-                self.bytes_read = 0
+        class Endless(httpx.SyncByteStream):
+            def __init__(self) -> None:
+                self.bytes_sent = 0
 
-            def __enter__(self):
-                return self
+            def __iter__(self):
+                for _ in range(30):
+                    self.bytes_sent += 1024 * 1024
+                    yield b"A" * (1024 * 1024)
 
-            def __exit__(self, *args):
-                return False
+        stream = Endless()
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=stream))
 
-            def read(self, amt: int = -1) -> bytes:
-                if self._remaining <= 0:
-                    return b""
-                self._remaining -= 1
-                size = self._chunk_size if amt < 0 else min(amt, self._chunk_size)
-                self.bytes_read += size
-                return b"A" * size
-
-            def geturl(self) -> str:
-                return "http://93.184.215.14/huge.gif"
-
-        resp = OversizedResponse()
+        with pytest.raises(ValueError):
+            chat_router._fetch_gif_bytes(
+                "http://93.184.215.14/huge.gif", "93.184.215.14",
+                max_bytes=1024 * 100, transport=transport,
+            )
+        assert stream.bytes_sent <= 2 * 1024 * 1024, (
+            f"Download must stop once size cap is exceeded; sent {stream.bytes_sent} bytes"
+        )
 
         with (
             patch.object(chat_router, "_MAX_GIF_BYTES", 1024 * 100),
-            patch("urllib.request.urlopen", return_value=resp),
+            patch.object(
+                chat_router,
+                "_fetch_gif_bytes",
+                side_effect=ValueError("GIF exceeds maximum size"),
+            ),
         ):
             blocks = chat_router._extract_gif_frames("http://93.184.215.14/huge.gif", max_frames=2)
-
         assert blocks == [], f"Oversized GIF must return [], got {blocks}"
-        assert resp.bytes_read <= 1024 * 100 + 65536, (
-            f"Download must stop once size cap is exceeded; read {resp.bytes_read} bytes"
-        )
 
 
 # ---------------------------------------------------------------------------
