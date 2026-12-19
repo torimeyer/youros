@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from config import AGENTS_DIR, PROJECT_ROOT
 import services.ostk as _ostk_mod
-from services.agentfile_parser import agentfile_to_form, form_to_agentfile
+from services.agentfile_parser import agentfile_to_form, form_to_agentfile, unescape_quoted
 from services.ostk import OstkError, ostk
 from services.youros_paths import youros_home
 
@@ -132,8 +132,8 @@ def _parse_agentfile(path: Path) -> dict:
         elif stripped.startswith("PROMPT "):
             # Remove surrounding quotes
             prompt_val = stripped[7:].strip()
-            if prompt_val.startswith('"') and prompt_val.endswith('"'):
-                prompt_val = prompt_val[1:-1]
+            if len(prompt_val) >= 2 and prompt_val.startswith('"') and prompt_val.endswith('"'):
+                prompt_val = unescape_quoted(prompt_val[1:-1])
             result["prompt"] = prompt_val
         elif stripped.startswith("TOOL "):
             result["tools"].append(stripped[5:].strip())
