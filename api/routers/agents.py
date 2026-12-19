@@ -9380,12 +9380,47 @@ def _parse_safe_ac_command(ac_cmd: str) -> list[str]:
     return tokens
 
 
+def _parse_ac_invocation(ac_cmd: str, base_cwd: str) -> tuple[list[str], str]:
+    """Parse an AC command into (argv, cwd) without a shell.
+
+    Supports one safe chaining form: a leading ``cd <dir> &&`` before the
+    command. The directory is resolved (following symlinks) against
+    ``base_cwd`` and must stay inside it. No other shell operator is allowed,
+    and the remainder is parsed by ``_parse_safe_ac_command``.
+    """
+    import os
+    import re
+    import shlex
+
+    if not isinstance(ac_cmd, str) or not ac_cmd.strip():
+        raise ValueError("AC command is empty")
+    match = re.match(r"^\s*cd\s+(\S+)\s*&&\s*(.*)$", ac_cmd, re.DOTALL)
+    if not match:
+        return _parse_safe_ac_command(ac_cmd), base_cwd
+    target, rest = match.group(1), match.group(2)
+    # The directory token may not hide operators or expansions.
+    for meta in _AC_FORBIDDEN_METACHARS + ("$", "~", "*", "?", "\\"):
+        if meta in target:
+            raise ValueError(f"AC cd directory contains forbidden character {meta!r}")
+    try:
+        dir_tokens = shlex.split(target)
+    except ValueError as exc:
+        raise ValueError(f"AC cd directory is unparseable ({exc})") from exc
+    if len(dir_tokens) != 1 or not dir_tokens[0]:
+        raise ValueError("AC cd needs exactly one directory")
+    base = os.path.realpath(base_cwd)
+    resolved = os.path.realpath(os.path.join(base, dir_tokens[0]))
+    if resolved != base and not resolved.startswith(base + os.sep):
+        raise ValueError("AC cd directory must stay inside the project")
+    return _parse_safe_ac_command(rest), resolved
+
+
 async def _run_ac_command(ac_cmd: str, cwd: str) -> Optional[str]:
     """Run one AC command in a thread with shell=False; return failure string or None."""
     import subprocess
 
     try:
-        argv = _parse_safe_ac_command(ac_cmd)
+        argv, run_cwd = _parse_ac_invocation(ac_cmd, cwd)
     except ValueError as exc:
         return f"AC rejected: `{ac_cmd}` ({exc})"
 
@@ -9397,7 +9432,7 @@ async def _run_ac_command(ac_cmd: str, cwd: str) -> Optional[str]:
                 shell=False,
                 capture_output=True,
                 text=True,
-                cwd=cwd,
+                cwd=run_cwd,
                 timeout=20,
             ),
             timeout=22.0,

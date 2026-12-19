@@ -342,10 +342,24 @@ def get_template_aliases() -> dict[str, str]:
     return merged
 
 
+_ESCAPED_RE = re.compile(r'\\(["\\])')
+
+
+def unescape_quoted(value: str) -> str:
+    """Undo the writer's escaping of backslash and double quote in one pass."""
+    return _ESCAPED_RE.sub(lambda m: m.group(1), value)
+
+
 def _strip_quotes(value: str) -> str:
-    """Strip a single layer of matching quotes from a value."""
+    """Strip a single layer of matching quotes from a value.
+
+    Double-quoted values are unescaped (backslash and double quote), the
+    exact inverse of what the Agentfile writers emit. Single-quoted values
+    are taken literally.
+    """
     if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-        return value[1:-1]
+        inner = value[1:-1]
+        return unescape_quoted(inner) if value[0] == '"' else inner
     return value
 
 
@@ -961,9 +975,9 @@ def serialize_agentfile(config: AgentfileConfig) -> str:
     lines: list[str] = []
 
     def _q(value: str) -> str:
-        """Wrap value in double quotes if it contains whitespace."""
-        if " " in value or "\t" in value:
-            escaped = value.replace('"', '\\"')
+        """Quote (and escape) values with whitespace, quotes, or backslashes."""
+        if any(ch in value for ch in (" ", "\t", '"', "\\")):
+            escaped = value.replace("\\", "\\\\").replace('"', '\\"')
             return f'"{escaped}"'
         return value
 

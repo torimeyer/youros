@@ -84,7 +84,7 @@
       "quality_gates": {
         "ac": [
           "python3 -m pytest api/tests/ -x -q",
-          "cd app && scripts/run-vitest.sh"
+          "scripts/run-vitest.sh"
         ],
         "standards": ".standards.md"
       }
