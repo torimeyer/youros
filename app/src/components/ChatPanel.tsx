@@ -781,6 +781,9 @@ export function ChatPanel() {
   // bubble. By tracking the last-processed reference we skip the
   // duplicate. This ref is NOT reset when a new turn starts because
   // the new turn's first real event will be a different object reference.
+  // Per-tab count of Stop presses whose server ack (done, cancelled:true)
+  // has not arrived yet.
+  const pendingCancelAcksRef = useRef<Map<string, number>>(new Map())
   const processedMessageRef = useRef<unknown>(null)
   // Tracked background agents spawned from chat via the spawn_agent
   // tool. Each entry is polled every ~30s; on a terminal transition
@@ -854,6 +857,22 @@ export function ChatPanel() {
     // first token is still ~5s away.
     if (lastMessage === processedMessageRef.current) return
     processedMessageRef.current = lastMessage
+
+    // A done frame with cancelled:true is the server's ack of a Stop the
+    // user already pressed. handleStopStreaming reset the UI at click
+    // time, so the ack must never touch state: if a newer turn has started
+    // on this tab in the meantime, honoring it would end that turn early.
+    if (
+      lastMessage.type === 'done' &&
+      (lastMessage as unknown as { cancelled?: boolean }).cancelled === true
+    ) {
+      const pending = pendingCancelAcksRef.current.get(targetTabId) ?? 0
+      if (pending > 0) {
+        if (pending === 1) pendingCancelAcksRef.current.delete(targetTabId)
+        else pendingCancelAcksRef.current.set(targetTabId, pending - 1)
+        return
+      }
+    }
 
     // The server has spoken for this turn. Drop the instant-dots gate so
     // the render falls back to the normal isStreaming driven indicator.
@@ -2421,7 +2440,13 @@ export function ChatPanel() {
   }
 
   const handleStopStreaming = () => {
-    send({ type: 'cancel' })
+    // Scope the stop to this tab so the server only cancels this tab's turn,
+    // and remember that one cancelled-done ack is still on its way.
+    send({ type: 'cancel', tab_id: activeTabId })
+    pendingCancelAcksRef.current.set(
+      activeTabId,
+      (pendingCancelAcksRef.current.get(activeTabId) ?? 0) + 1,
+    )
     setIsStreaming(false)
     setPlaceholderAwaitingServer(false)
     setMultiAiStatus(null)

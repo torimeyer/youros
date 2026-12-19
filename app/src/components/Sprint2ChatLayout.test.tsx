@@ -136,7 +136,7 @@ describe('Sprint 2 Track 2A: ChatPanel ergonomics, Stop button, contrast, and ac
     expect(screen.getByTestId('spec-wizard-inner')).toBeInTheDocument()
   })
 
-  it('shows Stop button while streaming, sends { type: "cancel" }, and exits streaming state', () => {
+  it('shows Stop button while streaming, sends { type: "cancel", tab_id }, and exits streaming state', () => {
     render(
       <MemoryRouter>
         <ChatPanel />
@@ -154,7 +154,10 @@ describe('Sprint 2 Track 2A: ChatPanel ergonomics, Stop button, contrast, and ac
 
     fireEvent.click(stopBtn)
 
-    expect(mockWsSend).toHaveBeenCalledWith({ type: 'cancel' })
+    // The cancel is scoped to the tab whose turn is streaming (Track C item 10).
+    const sentTurn = mockWsSend.mock.calls.find(c => c[0]?.messages)?.[0]
+    expect(sentTurn?.tab_id).toBeTruthy()
+    expect(mockWsSend).toHaveBeenCalledWith({ type: 'cancel', tab_id: sentTurn.tab_id })
     expect(screen.queryByTestId('chat-stop-btn')).toBeNull()
     expect(screen.getByRole('button', { name: 'Send message' })).toBeInTheDocument()
   })

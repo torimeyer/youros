@@ -1293,6 +1293,9 @@ class _TerminalTrackingWS:
         self._inner = inner
         self.terminal_sent: bool = False
         self._tab_id = tab_id
+        # Set when the client disconnected mid-turn. The turn keeps running
+        # to completion; failed sends are swallowed instead of raising.
+        self.client_gone: bool = False
 
     async def send_json(self, data: dict) -> None:
         # Inject tab_id into every streaming frame so the frontend can filter by tab
@@ -1310,7 +1313,15 @@ class _TerminalTrackingWS:
         # backup done because it thought the client got one. The client
         # then saw the socket close with no terminal frame and surfaced
         # "Connection dropped before the response finished" (→1290).
-        await self._inner.send_json(data)
+        if self.client_gone:
+            # Client already went away: still try (a half-open socket may
+            # deliver), but never let a failed send kill the running turn.
+            try:
+                await self._inner.send_json(data)
+            except Exception:
+                return
+        else:
+            await self._inner.send_json(data)
         if is_terminal:
             self.terminal_sent = True
 
@@ -1328,7 +1339,15 @@ class _TerminalTrackingWS:
         # Same ordering rule as send_json: flip terminal_sent only after
         # the inner send returns successfully so a failed send does not
         # falsely advertise that the client received a terminal frame.
-        await self._inner.send_text(data)
+        if self.client_gone:
+            # Client already went away: still try (a half-open socket may
+            # deliver), but never let a failed send kill the running turn.
+            try:
+                await self._inner.send_text(data)
+            except Exception:
+                return
+        else:
+            await self._inner.send_text(data)
         if is_terminal:
             self.terminal_sent = True
 
@@ -1541,18 +1560,19 @@ async def chat_websocket(websocket: WebSocket):
                     try:
                         incoming = recv_task.result()
                     except WebSocketDisconnect:
+                        # The client went away (drawer closed, network
+                        # drop, page reload). That is not a Stop: only an
+                        # explicit {"type": "cancel"} frame cancels a turn.
+                        # Let the turn run to completion so the provider
+                        # finishes cleanly (no half-killed warm process, no
+                        # half-written transcript); sends that fail from
+                        # here on are swallowed instead of raising.
                         ws_disconnected = True
-                        if getattr(websocket, "client_state", None) == WebSocketState.DISCONNECTED:
-                            turn_task.cancel()
-                            try:
-                                await turn_task
-                            except (asyncio.CancelledError, WebSocketDisconnect):
-                                pass
-                            raise WebSocketDisconnect()
-                        # Non-Starlette test double whose queue ended; let turn finish.
+                        tracked_ws.client_gone = True
                         continue
                     except Exception:
                         ws_disconnected = True
+                        tracked_ws.client_gone = True
                         continue
 
                     if isinstance(incoming, dict) and incoming.get("type") == "cancel":
@@ -1570,11 +1590,17 @@ async def chat_websocket(websocket: WebSocket):
                                 except Exception:
                                     pass
                             return True
+                        # A cancel for another tab: that tab has no turn
+                        # running on this socket. Queue it so the main loop
+                        # acks it with frames tagged for that tab only.
+                        queued_messages.append(incoming)
                         continue
 
                     queued_messages.append(incoming)
 
             await turn_task
+            if ws_disconnected and getattr(websocket, "client_state", None) == WebSocketState.DISCONNECTED:
+                raise WebSocketDisconnect()
             return False
         except asyncio.CancelledError:
             if not turn_task.done():

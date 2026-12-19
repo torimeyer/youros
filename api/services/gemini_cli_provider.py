@@ -35,6 +35,10 @@ _detection_lock: asyncio.Lock | None = None
 
 # Per-tab Gemini CLI session registry mapping tab_id -> session_id.
 _gemini_tab_sessions: dict[str, str] = {}
+# tab_id -> (session_id, transcript length the session has seen, counting
+# Gemini's own reply). Used to resume only when nothing but Gemini turns
+# were added since the session was stored.
+_gemini_tab_session_lengths: dict[str, tuple[str, int]] = {}
 
 _GEMINI_MODEL_REMAP: dict[str, str] = {
     "gemini-3.1-pro": "gemini-3.1-pro-preview",
@@ -101,6 +105,27 @@ def get_gemini_session_id(tab_id: str) -> Optional[str]:
 def clear_gemini_session(tab_id: str) -> None:
     """Remove any stored Gemini CLI session UUID for tab_id."""
     _gemini_tab_sessions.pop(tab_id, None)
+    _gemini_tab_session_lengths.pop(tab_id, None)
+
+
+def _can_resume_session(tab_id: str, stored_sid: str, messages: list[dict]) -> bool:
+    """True when the stored CLI session already holds every prior turn.
+
+    --resume sends only the newest user message, so it is safe only when
+    the transcript is exactly what the session saw plus one new user
+    message, and the turn before it is Gemini's own reply. A turn from
+    another model (rewritten as user-role "[Model]: ..." context) or any
+    extra turns mean the session is missing context, so the caller must
+    send the flattened transcript instead.
+    """
+    if len(messages) < 2:
+        return False
+    if messages[-1].get("role") != "user" or messages[-2].get("role") != "assistant":
+        return False
+    seen = _gemini_tab_session_lengths.get(tab_id)
+    if seen is not None and seen[0] == stored_sid:
+        return len(messages) == seen[1] + 1
+    return True
 
 
 def get_adhoc_agentfile_path() -> Path:
@@ -781,13 +806,20 @@ async def stream_chat(
     resolved_model: Optional[str] = resolve_gemini_cli_model(kwargs.get("model"))
 
     stored_sid = get_gemini_session_id(tab_id) if tab_id else None
-    is_resume = bool(tab_id and stored_sid and len(messages) > 1)
+    is_resume = bool(
+        tab_id and stored_sid and _can_resume_session(tab_id, stored_sid, messages)
+    )
     active_sid: Optional[str] = None
 
     if is_resume and stored_sid:
         active_sid = stored_sid
         session_args = ["--resume", stored_sid]
-        prompt = _extract_last_user_content(messages)
+        last_user = _extract_last_user_content(messages)
+        # The CLI session does not keep standing instructions between
+        # invocations, so resend the system prompt on every resumed turn.
+        prompt = (
+            f"System: {system_prompt}\n\nUser: {last_user}" if system_prompt else last_user
+        )
     elif tab_id:
         active_sid = str(uuid.uuid4())
         session_args = ["--session-id", active_sid]
@@ -1075,6 +1107,7 @@ async def stream_chat(
         final_sid = outcome["init_session_id"] or active_sid
         if final_sid:
             _gemini_tab_sessions[tab_id] = final_sid
+            _gemini_tab_session_lengths[tab_id] = (final_sid, len(messages) + 1)
 
     await websocket.send_json({"type": "done", "usage": outcome["usage"]})
 
