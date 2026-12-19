@@ -34,6 +34,10 @@ export default function TopBar() {
   const displayOsName = useAppStore((s) => s.displayOsName())
   const chatOpen = useAppStore((s) => s.chatOpen)
   const chatWidth = useAppStore((s) => s.chatWidth)
+  const sidebarWidth = useAppStore((s) => s.sidebarWidth)
+  const sidebarPosition = useAppStore((s) => s.sidebarPosition)
+  const isResizing = useAppStore((s) => s.isResizing)
+  const isSidebarResizing = useAppStore((s) => s.isSidebarResizing)
   const tourComplete = useAppStore((s) => s.tourComplete)
   const setShowTour = useAppStore((s) => s.setShowTour)
   const [isDesktop, setIsDesktop] = useState(() =>
@@ -121,8 +125,19 @@ export default function TopBar() {
         the TopBar offset. This spacer is the single source of truth. */}
     <div className="h-14 sm:h-16 shrink-0" aria-hidden="true" data-testid="topbar-spacer" />
     <header
-      className="fixed top-0 left-0 lg:left-56 h-14 sm:h-16 bg-white dark:bg-slate-950/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/50 flex items-center justify-between px-4 sm:px-8 z-40 transition-[right] duration-200"
-      style={{ right: chatOpen && isDesktop ? chatWidth : 0 }}
+      className={`fixed top-0 h-14 sm:h-16 bg-white dark:bg-slate-950/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/50 flex items-center justify-between z-40 ${
+        sidebarPosition === 'right'
+          ? 'pl-4 sm:pl-8 pr-16 lg:pr-8'
+          : 'pl-16 pr-4 sm:pr-8 lg:pl-8'
+      } ${isResizing || isSidebarResizing ? '' : 'transition-[left,right] duration-200'}`}
+      style={{
+        left: isDesktop
+          ? (sidebarPosition === 'right' ? (chatOpen ? chatWidth : 0) : sidebarWidth)
+          : 0,
+        right: isDesktop
+          ? (sidebarPosition === 'right' ? sidebarWidth : (chatOpen ? chatWidth : 0))
+          : 0,
+      }}
     >
       <div data-tour="search" className="flex-1 max-w-md mx-2 sm:mx-8 hidden sm:block">
         <button

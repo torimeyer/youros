@@ -599,7 +599,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ onboarded })
     patchServer({ onboarded })
   },
-  chatOpen: true,
+  chatOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
   toggleChat: () => set((s) => ({ chatOpen: !s.chatOpen })),
   setChatOpen: (chatOpen) => set({ chatOpen }),
   chatWidth: readInitialChatWidth(),

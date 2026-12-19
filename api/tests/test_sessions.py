@@ -292,7 +292,7 @@ async def test_gemini_cli_sessions_recognized_alongside_claude_code(client, tmp_
             "runtime": "gemini",
             "kind": "interactive",
             "pid": None,
-            "cwd": "/Users/torimeyer/claude/torios",
+            "cwd": "/Users/alex/projects/youros",
             "external": True,
         }
     ]

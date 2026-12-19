@@ -9,7 +9,7 @@
   The watchdog runs in KILL_ONLY mode and handles deadlocked event loops;
   launchd does the actual restart.
 
-  MYOS_FORCE_RESTART=1 lets launchd-managed restarts bypass the agent-guard
+  YOUROS_FORCE_RESTART=1 lets launchd-managed restarts bypass the agent-guard
   in dev-backend.sh that would otherwise refuse restart while spawn agents
   are still in flight.
 -->
@@ -29,10 +29,12 @@
 
     <key>EnvironmentVariables</key>
     <dict>
-        <key>MYOS_NO_WATCHDOG</key>
+        <key>YOUROS_NO_WATCHDOG</key>
         <string>1</string>
-        <key>MYOS_FORCE_RESTART</key>
+        <key>YOUROS_FORCE_RESTART</key>
         <string>1</string>
+        <key>MYOS_ENV</key>
+        <string>production</string>
         <key>RELEASE_MODE</key>
         <string>1</string>
         <key>PORT</key>

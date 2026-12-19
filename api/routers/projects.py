@@ -150,6 +150,27 @@ def _projects_root() -> Path:
     return TORIOS_DIR
 
 
+_SENSITIVE_DIR_PARTS = {".git", ".ostk", ".ssh"}
+
+
+def _is_sensitive_path(resolved: Path) -> bool:
+    """Return True when a resolved path points to a secret, credential, or VCS file."""
+    parts_lower = [part.lower() for part in resolved.parts]
+    if any(part in _SENSITIVE_DIR_PARTS for part in parts_lower):
+        return True
+
+    name_lower = resolved.name.lower()
+    if name_lower == ".env" or name_lower.startswith(".env.") or name_lower.endswith(".env"):
+        return True
+    if name_lower.endswith(".key") or name_lower.endswith(".pem"):
+        return True
+    if name_lower == "settings.json":
+        return True
+    if name_lower.endswith(".json") and ("token" in name_lower or "credentials" in name_lower):
+        return True
+    return False
+
+
 def _resolve_safe_path(relative_path: str) -> Path:
     """Resolve a path and ensure it stays within the projects root.
 
@@ -159,7 +180,7 @@ def _resolve_safe_path(relative_path: str) -> Path:
     projects_root = _projects_root()
     workspace_root = projects_root.resolve()
     resolved = (projects_root / relative_path).resolve()
-    if not str(resolved).startswith(str(workspace_root)):
+    if not resolved.is_relative_to(workspace_root):
         raise HTTPException(status_code=403, detail="Path is outside the workspace.")
     if not resolved.exists():
         raise HTTPException(status_code=404, detail="Path not found.")
@@ -180,9 +201,10 @@ def _resolve_readable_path(path_str: str) -> Path:
     Recent Documents legitimately lists .md files from both locations,
     and every path that endpoint emits must be previewable.
 
-    Raises HTTPException 403 if the resolved path escapes both roots
-    (traversal via ``..`` still trips this check because we resolve
-    before comparing). Raises 404 if the path does not exist.
+    Raises HTTPException 403 if the resolved path escapes both roots or
+    matches the sensitive-path denylist (traversal via ``..`` still trips
+    this check because we resolve before comparing). Raises 404 if the
+    path does not exist.
     """
     if not path_str:
         raise HTTPException(status_code=400, detail="Path is required.")
@@ -210,14 +232,16 @@ def _resolve_readable_path(path_str: str) -> Path:
         myos_projects_root,
         myos_root,
     ]
-    in_allowed_root = any(
-        resolved == root or str(resolved).startswith(str(root) + os.sep)
-        for root in allowed_roots
-    )
+    in_allowed_root = any(resolved.is_relative_to(root) for root in allowed_roots)
     if not in_allowed_root:
         raise HTTPException(
             status_code=403,
             detail="Path must live inside the workspace or ~/myos.",
+        )
+    if _is_sensitive_path(resolved):
+        raise HTTPException(
+            status_code=403,
+            detail="Access to sensitive files is forbidden.",
         )
     if not resolved.exists():
         raise HTTPException(status_code=404, detail="Path not found.")
@@ -670,7 +694,7 @@ async def open_file(request: OpenFileRequest):
 _TEXT_EXTENSIONS = {
     ".ts", ".tsx", ".js", ".jsx", ".py", ".md", ".json", ".html", ".css",
     ".toml", ".yaml", ".yml", ".txt", ".sh", ".zsh", ".bash", ".rs", ".go",
-    ".cfg", ".ini", ".env", ".sql", ".xml", ".csv", ".lock", ".gitignore",
+    ".cfg", ".ini", ".sql", ".xml", ".csv", ".lock", ".gitignore",
     ".dockerignore", ".editorconfig", ".prettierrc",
 }
 

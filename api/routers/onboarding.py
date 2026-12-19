@@ -194,18 +194,18 @@ class EnableHooksRequest(BaseModel):
 
 @router.post("/onboarding/enable-myos-hooks")
 async def enable_myos_hooks(body: EnableHooksRequest = EnableHooksRequest()):
-    """Run myos-track.sh to wire myOS hooks into Claude Code.
+    """Run youros-track.sh to configure yourOS hooks in Claude Code.
 
     scope='everywhere': install machine-wide hook at ~/.claude/settings.json
-    scope='repo': run myos-track.sh against the provided path
+    scope='repo': run youros-track.sh against the provided directory path
     scope='myos-only': no-op, return success without changes
-    No scope: keep existing behavior (run myos-track.sh in repo root).
+    No scope: keep existing behavior (run youros-track.sh in repo root).
     """
     if body.scope == 'myos-only':
         return {"enabled": True, "method": "myos-only"}
 
     repo_root = Path(__file__).resolve().parents[2]
-    script = repo_root / "myos-track.sh"
+    script = repo_root / "youros-track.sh"
 
     cmd: list[str] = [str(script)]
     cwd = str(repo_root)
@@ -213,10 +213,21 @@ async def enable_myos_hooks(body: EnableHooksRequest = EnableHooksRequest()):
     if body.scope == 'everywhere':
         cmd.append('--global')
     elif body.scope == 'repo':
-        if body.path:
-            cmd.append(body.path)
-        else:
+        if not body.path or not body.path.strip():
             return {"enabled": False, "error": "path is required when scope is 'repo'"}
+        raw_path = body.path.strip()
+        if raw_path.startswith("-"):
+            return {"enabled": False, "error": "Invalid path: path must not start with '-'"}
+        try:
+            resolved = Path(raw_path).expanduser().resolve()
+        except Exception as exc:
+            return {"enabled": False, "error": f"Invalid path: {exc}"}
+        if not resolved.is_dir():
+            return {
+                "enabled": False,
+                "error": f"Path does not exist or is not a directory: {raw_path}",
+            }
+        cmd.append(str(resolved))
 
     try:
         result = await asyncio.to_thread(

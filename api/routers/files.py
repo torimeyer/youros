@@ -23,7 +23,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 
-from routers.projects import _resolve_readable_path
+from routers.projects import _is_sensitive_path, _resolve_readable_path
 from services import recent_deletes
 from services.youros_paths import youros_home
 
@@ -329,7 +329,11 @@ async def raw_file(path: str = Query(..., description="Relative path to the file
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not read file: {exc}")
 
-    return Response(content=data, media_type=mime)
+    headers: dict[str, str] = {"X-Content-Type-Options": "nosniff"}
+    if mime == "image/svg+xml":
+        headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+
+    return Response(content=data, media_type=mime, headers=headers)
 
 
 # Small helper exposed for tests: encode bytes to a data URL.
@@ -480,14 +484,68 @@ async def open_file_native(path: str = Query(..., description="Relative or absol
     return {"ok": True, "path": str(resolved)}
 
 
-@router.delete("/files/delete")
-async def delete_file(path: str = Query(..., description="Relative path to the file to delete")):
-    """Delete a file from the workspace.
+def _resolve_deletable_path(path_str: str) -> Path:
+    """Resolve a path strictly inside user-owned files, sources, or uploads directories.
 
-    Uses the same safe-path resolution as other file endpoints, so path
-    traversal outside the project root is blocked.
+    Refuses repository files, sensitive files, and any path escaping those
+    user-owned directories with HTTP 403.
     """
-    resolved = _resolve_readable_path(path)
+    if not path_str or "\x00" in path_str:
+        raise HTTPException(status_code=400, detail="Path is required.")
+
+    home = youros_home()
+    files_root = (home / "files").resolve()
+    allowed_roots = [
+        files_root,
+        (home / "sources").resolve(),
+        (home / "uploads").resolve(),
+    ]
+
+    incoming = Path(path_str)
+    if incoming.is_absolute():
+        resolved = incoming.resolve()
+    else:
+        candidate = (files_root / incoming).resolve()
+        if not candidate.is_relative_to(files_root):
+            raise HTTPException(
+                status_code=403,
+                detail="Path escapes the user files directory.",
+            )
+        if not candidate.exists():
+            from config import get_active_repo_path
+            from routers.projects import TORIOS_DIR
+
+            for repo_root in (TORIOS_DIR.resolve(), get_active_repo_path().resolve()):
+                repo_candidate = (repo_root / incoming).resolve()
+                if repo_candidate.is_relative_to(repo_root) and repo_candidate.exists():
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Repository files cannot be deleted through this endpoint.",
+                    )
+        resolved = candidate
+
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        raise HTTPException(
+            status_code=403,
+            detail="Only files in user-owned files, sources, or uploads directories can be deleted.",
+        )
+    if _is_sensitive_path(resolved):
+        raise HTTPException(
+            status_code=403,
+            detail="Sensitive files cannot be deleted.",
+        )
+    if not resolved.exists():
+        raise HTTPException(status_code=404, detail="Path not found.")
+    return resolved
+
+
+@router.delete("/files/delete")
+async def delete_file(path: str = Query(..., description="Path to the user-owned file to delete")):
+    """Delete a user-owned file from ~/.youros/files, ~/.youros/sources, or ~/.youros/uploads.
+
+    Refuses repository source code, sensitive files, and path traversal with HTTP 403.
+    """
+    resolved = _resolve_deletable_path(path)
 
     if not resolved.is_file():
         raise HTTPException(status_code=400, detail="Path is not a file.")

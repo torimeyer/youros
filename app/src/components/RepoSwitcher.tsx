@@ -36,11 +36,11 @@ interface OstkInitResponse {
 }
 
 export function deriveRepoBasename(repoPath: string | null | undefined): string {
-  if (!repoPath) return 'torios'
+  if (!repoPath) return 'workspace'
   const trimmed = repoPath.replace(/\/+$/, '')
-  if (!trimmed) return 'torios'
+  if (!trimmed) return 'workspace'
   const parts = trimmed.split('/')
-  return parts[parts.length - 1] || 'torios'
+  return parts[parts.length - 1] || 'workspace'
 }
 
 interface RepoSwitcherProps {

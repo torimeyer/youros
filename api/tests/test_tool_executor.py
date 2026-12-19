@@ -68,7 +68,6 @@ class TestToolDefinitions:
             "get_calendar_events",
             "create_calendar_event",
             "send_email",
-            "send_imessage",
             "delete_emails",
             "upload_to_drive",
             "create_tasks_from_spec",
@@ -81,7 +80,6 @@ class TestToolDefinitions:
             "search_slack",
             "search_jira",
             "search_github",
-            "search_imessage",
             "search_contacts",
             "search_drive",
         }
@@ -142,16 +140,18 @@ class TestReadFile:
         assert "FastAPI" in result
 
     @pytest.mark.asyncio
-    async def test_read_missing_file(self):
+    async def test_read_missing_file(self, monkeypatch):
+        monkeypatch.setattr("config.PROJECT_ROOT", WORKSPACE)
         result = await execute_tool("read_file", {"path": str(WORKSPACE / "nonexistent_file_xyz.py")})
         assert "not found" in result.lower()
 
     @pytest.mark.asyncio
     async def test_read_outside_workspace(self):
-        # Absolute paths are allowed (user-supplied paths are trusted for drag-and-drop).
-        # /etc/hosts exists on this system so this should read successfully.
+        # Paths outside the workspace and allowed ~/.youros subdirs are rejected.
         result = await execute_tool("read_file", {"path": "/etc/hosts"})
-        assert "localhost" in result or "not found" in result.lower() or "Error" in result
+        assert "Error" in result
+        assert "outside the workspace" in result.lower()
+        assert "localhost" not in result
 
 
 # ---- execute_tool: write_file ----

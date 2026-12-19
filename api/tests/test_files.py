@@ -17,13 +17,15 @@ import pytest
 
 @pytest.mark.asyncio
 async def test_delete_file_success(client):
-    """Deleting a real file returns ok=true and removes it from disk."""
+    """Deleting a user-owned file returns ok=true and removes it from disk."""
     with tempfile.TemporaryDirectory() as tmpdir:
-        tmppath = Path(tmpdir)
-        target = tmppath / "notes.txt"
+        youros_dir = Path(tmpdir) / ".youros"
+        files_dir = youros_dir / "files"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        target = files_dir / "notes.txt"
         target.write_text("hello")
 
-        with patch("routers.projects.TORIOS_DIR", tmppath):
+        with patch.dict(os.environ, {"YOUROS_HOME": str(youros_dir)}):
             resp = await client.delete(
                 f"/api/files/delete?path={target.name}"
             )
@@ -40,9 +42,10 @@ async def test_delete_file_success(client):
 async def test_delete_file_not_found(client):
     """Deleting a path that does not exist returns 404."""
     with tempfile.TemporaryDirectory() as tmpdir:
-        tmppath = Path(tmpdir)
+        youros_dir = Path(tmpdir) / ".youros"
+        (youros_dir / "files").mkdir(parents=True, exist_ok=True)
 
-        with patch("routers.projects.TORIOS_DIR", tmppath):
+        with patch.dict(os.environ, {"YOUROS_HOME": str(youros_dir)}):
             resp = await client.delete("/api/files/delete?path=ghost.txt")
 
     assert resp.status_code == 404
@@ -50,7 +53,7 @@ async def test_delete_file_not_found(client):
 
 @pytest.mark.asyncio
 async def test_delete_rejects_path_traversal(client):
-    """A path that escapes the workspace root must be blocked with 403."""
+    """A path that escapes the user files root must be blocked with 403."""
     resp = await client.delete("/api/files/delete?path=../../etc/passwd")
     assert resp.status_code == 403
 
@@ -59,11 +62,12 @@ async def test_delete_rejects_path_traversal(client):
 async def test_delete_rejects_directory(client):
     """Attempting to delete a directory (not a file) returns 400."""
     with tempfile.TemporaryDirectory() as tmpdir:
-        tmppath = Path(tmpdir)
-        subdir = tmppath / "mydir"
-        subdir.mkdir(exist_ok=True)
+        youros_dir = Path(tmpdir) / ".youros"
+        files_dir = youros_dir / "files"
+        subdir = files_dir / "mydir"
+        subdir.mkdir(parents=True, exist_ok=True)
 
-        with patch("routers.projects.TORIOS_DIR", tmppath):
+        with patch.dict(os.environ, {"YOUROS_HOME": str(youros_dir)}):
             resp = await client.delete("/api/files/delete?path=mydir")
 
     assert resp.status_code == 400

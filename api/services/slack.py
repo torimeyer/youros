@@ -9,6 +9,7 @@ migrated to the workspaces directory on first use.
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Optional
@@ -53,6 +54,26 @@ def _breaker_record_success() -> None:
     _breaker_tripped_at = 0.0
 
 
+_TEAM_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _validate_team_id(team_id: str) -> str:
+    """Validate that a Slack team_id contains only safe identifier characters."""
+    if not isinstance(team_id, str) or not _TEAM_ID_RE.fullmatch(team_id):
+        raise ValueError(f"Invalid Slack team_id: {team_id!r}")
+    return team_id
+
+
+def _workspace_token_path(team_id: str) -> Path:
+    """Return the resolved token file path for a validated team_id inside WORKSPACES_DIR."""
+    clean_id = _validate_team_id(team_id)
+    workspaces_root = WORKSPACES_DIR.resolve()
+    candidate = (WORKSPACES_DIR / f"{clean_id}.json").resolve()
+    if not candidate.is_relative_to(workspaces_root):
+        raise ValueError(f"Invalid Slack team_id: {team_id!r}")
+    return candidate
+
+
 def _ensure_dirs() -> None:
     MYOS_DIR.mkdir(parents=True, exist_ok=True)
     WORKSPACES_DIR.mkdir(parents=True, exist_ok=True)
@@ -70,7 +91,7 @@ def _migrate_legacy_token() -> None:
         team_id = tokens.get("workspace_id") or team_obj.get("id", "")
         if team_id:
             _ensure_dirs()
-            workspace_path = WORKSPACES_DIR / f"{team_id}.json"
+            workspace_path = _workspace_token_path(team_id)
             if not workspace_path.exists():
                 atomic_write_json(workspace_path, tokens, mode=SECRET_FILE_MODE)
             TOKEN_PATH.unlink(missing_ok=True)
@@ -103,8 +124,8 @@ def is_connected() -> bool:
 
 
 def get_workspace_tokens(team_id: str) -> dict:
-    """Return tokens for a specific workspace. Raises RuntimeError if not found."""
-    workspace_path = WORKSPACES_DIR / f"{team_id}.json"
+    """Return tokens for a specific workspace. Raises ValueError on bad id or RuntimeError if missing."""
+    workspace_path = _workspace_token_path(team_id)
     if not workspace_path.exists():
         raise RuntimeError(f"Workspace {team_id} not connected.")
     return json.loads(workspace_path.read_text())
@@ -112,7 +133,7 @@ def get_workspace_tokens(team_id: str) -> dict:
 
 def get_tokens(team_id: Optional[str] = None) -> dict:
     """Return tokens for the given workspace, or the first available workspace."""
-    if team_id:
+    if team_id is not None:
         return get_workspace_tokens(team_id)
     workspaces = list_workspaces()
     if workspaces:
@@ -143,7 +164,7 @@ def add_workspace(tokens: dict) -> None:
     team_id = tokens.get("workspace_id") or team_obj.get("id", "")
     if team_id:
         atomic_write_json(
-            WORKSPACES_DIR / f"{team_id}.json", tokens, mode=SECRET_FILE_MODE
+            _workspace_token_path(team_id), tokens, mode=SECRET_FILE_MODE
         )
     else:
         atomic_write_json(TOKEN_PATH, tokens, mode=SECRET_FILE_MODE)
@@ -161,8 +182,8 @@ def disconnect(team_id: Optional[str] = None) -> None:
     If team_id is given, remove only that workspace. Otherwise remove all
     workspace files and the legacy TOKEN_PATH.
     """
-    if team_id:
-        workspace_path = WORKSPACES_DIR / f"{team_id}.json"
+    if team_id is not None:
+        workspace_path = _workspace_token_path(team_id)
         workspace_path.unlink(missing_ok=True)
     else:
         if WORKSPACES_DIR.exists():

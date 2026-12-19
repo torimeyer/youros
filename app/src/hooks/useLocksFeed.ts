@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'react'
-import { useWebSocket } from './useWebSocket'
+import { useEffect } from 'react'
 import { useLocksStore, type LockSnapshot } from '../stores/locksStore'
+import { subscribeSharedSocket } from '../lib/sharedSocket'
 import { api } from '../lib/api'
 
 const FALLBACK_POLL_MS = 10_000
@@ -12,67 +12,87 @@ interface LocksFrame {
 }
 
 export function useLocksFeed() {
-  const { lastMessage, isConnected } = useWebSocket('/api/ws/locks/state', true)
-  const setLocks = useLocksStore((s) => s.setLocks)
-  const setWsConnected = useLocksStore((s) => s.setWsConnected)
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const fallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  // Apply incoming WS frames to the store
   useEffect(() => {
-    if (!lastMessage) return
-    const frame = lastMessage as unknown as LocksFrame
-    if (
-      (frame.type === 'snapshot' || frame.type === 'delta') &&
-      Array.isArray(frame.locks)
-    ) {
-      setLocks(frame.locks)
-    }
-  }, [lastMessage, setLocks])
+    let pollTimer: ReturnType<typeof setTimeout> | null = null
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null
+    let cancelled = false
+    let wsUp = false
 
-  // Mirror WS connected state; start/stop HTTP fallback on disconnect
-  useEffect(() => {
-    setWsConnected(isConnected)
-
-    if (isConnected) {
-      if (fallbackTimerRef.current !== null) {
-        clearTimeout(fallbackTimerRef.current)
-        fallbackTimerRef.current = null
+    const stopPolling = () => {
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer)
+        fallbackTimer = null
       }
-      if (pollRef.current !== null) {
-        clearInterval(pollRef.current)
-        pollRef.current = null
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer)
+        pollTimer = null
       }
-      return
     }
 
-    // Socket down: start fallback poll after FALLBACK_DELAY_MS
-    fallbackTimerRef.current = setTimeout(() => {
-      fallbackTimerRef.current = null
-      if (pollRef.current !== null) return
-      pollRef.current = setInterval(async () => {
-        try {
-          const data = await api.get<{ locks?: LockSnapshot[] }>('/agents/locks')
-          setLocks(data.locks ?? [])
-        } catch {
-          // network error during fallback — ignore, retry next interval
+    const tick = async () => {
+      if (cancelled || wsUp || document.hidden) return
+      try {
+        const data = await api.get<{ locks?: LockSnapshot[] }>('/agents/locks')
+        if (!cancelled) {
+          useLocksStore.getState().setLocks(data.locks ?? [])
         }
-      }, FALLBACK_POLL_MS)
-    }, FALLBACK_DELAY_MS)
-
-    return () => {
-      if (fallbackTimerRef.current !== null) {
-        clearTimeout(fallbackTimerRef.current)
-        fallbackTimerRef.current = null
+      } catch {
+        // Network error during fallback: ignore and retry next interval.
+      }
+      if (!cancelled && !wsUp && !document.hidden) {
+        pollTimer = setTimeout(tick, FALLBACK_POLL_MS)
       }
     }
-  }, [isConnected, setWsConnected, setLocks])
 
-  // Cleanup on unmount
-  useEffect(() => {
+    const scheduleFallback = () => {
+      if (cancelled || wsUp || document.hidden || fallbackTimer !== null || pollTimer !== null) {
+        return
+      }
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null
+        if (cancelled || wsUp || document.hidden || pollTimer !== null) return
+        void tick()
+      }, FALLBACK_DELAY_MS)
+    }
+
+    const unsubscribe = subscribeSharedSocket('/api/ws/locks/state', {
+      onOpen: () => {
+        wsUp = true
+        useLocksStore.getState().setWsConnected(true)
+        stopPolling()
+      },
+      onMessage: (msg) => {
+        const frame = msg as LocksFrame
+        if (
+          (frame.type === 'snapshot' || frame.type === 'delta') &&
+          Array.isArray(frame.locks)
+        ) {
+          useLocksStore.getState().setLocks(frame.locks)
+        }
+      },
+      onClose: () => {
+        wsUp = false
+        useLocksStore.getState().setWsConnected(false)
+        scheduleFallback()
+      },
+    })
+
+    scheduleFallback()
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopPolling()
+      } else if (!wsUp) {
+        scheduleFallback()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
     return () => {
-      if (pollRef.current !== null) clearInterval(pollRef.current)
-      if (fallbackTimerRef.current !== null) clearTimeout(fallbackTimerRef.current)
+      cancelled = true
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      stopPolling()
+      unsubscribe()
     }
   }, [])
 }

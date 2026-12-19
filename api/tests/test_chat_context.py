@@ -164,51 +164,63 @@ class TestRecentActivityContext:
 
 
 class TestReadFilePathFirst:
-    """_read_file must use file:// and absolute paths directly."""
+    """_read_file strips file:// and resolves absolute paths strictly within allowed roots."""
 
     @pytest.mark.asyncio
-    async def test_file_uri_reads_directly(self, tmp_path):
-        """file:// prefix is stripped and the file is read directly."""
+    async def test_file_uri_reads_inside_workspace(self, tmp_path, monkeypatch):
+        """file:// prefix is stripped and files inside WORKSPACE are read."""
         target = tmp_path / "roadmap.html"
         target.write_text("<h1>Three Year Roadmap</h1>")
 
-        from services.tool_executor import _read_file
+        import services.tool_executor as te
+        monkeypatch.setattr(te, "WORKSPACE", tmp_path)
 
-        result = await _read_file(f"file://{target}")
+        result = await te._read_file(f"file://{target}")
         assert "<h1>Three Year Roadmap</h1>" in result
 
     @pytest.mark.asyncio
-    async def test_absolute_path_reads_directly(self, tmp_path):
-        """Absolute paths are read directly without workspace restriction."""
+    async def test_absolute_path_reads_inside_workspace(self, tmp_path, monkeypatch):
+        """Absolute paths inside WORKSPACE are read cleanly."""
         target = tmp_path / "plan.md"
         target.write_text("## Plan\nAll the things.")
 
-        from services.tool_executor import _read_file
+        import services.tool_executor as te
+        monkeypatch.setattr(te, "WORKSPACE", tmp_path)
 
-        result = await _read_file(str(target))
+        result = await te._read_file(str(target))
         assert "## Plan" in result
 
     @pytest.mark.asyncio
-    async def test_nonexistent_absolute_path_returns_not_found(self, tmp_path):
-        """When an explicit absolute path does not exist, return a clear error."""
+    async def test_nonexistent_workspace_path_returns_not_found(self, tmp_path, monkeypatch):
+        """When an explicit path inside WORKSPACE does not exist, return a clear error."""
         missing = tmp_path / "does_not_exist.md"
 
-        from services.tool_executor import _read_file
+        import services.tool_executor as te
+        monkeypatch.setattr(te, "WORKSPACE", tmp_path)
 
-        result = await _read_file(str(missing))
+        result = await te._read_file(str(missing))
         assert "not found" in result.lower() or "File not found" in result
 
     @pytest.mark.asyncio
-    async def test_file_uri_outside_workspace_is_readable(self, tmp_path):
-        """User-supplied file:// path outside the workspace boundary is readable."""
-        # The workspace is PROJECT_ROOT. tmp_path is outside it.
-        target = tmp_path / "outside.txt"
+    async def test_file_uri_outside_workspace_is_blocked(self, tmp_path):
+        """file:// paths outside the workspace boundary are rejected."""
+        # conftest sets config.PROJECT_ROOT = tmp_path, so create a sibling directory outside it.
+        outside_dir = tmp_path.parent / f"{tmp_path.name}_outside"
+        outside_dir.mkdir(exist_ok=True)
+        target = outside_dir / "outside.txt"
         target.write_text("outside workspace content")
+        try:
+            from services.tool_executor import _read_file
 
-        from services.tool_executor import _read_file
-
-        result = await _read_file(f"file://{target}")
-        assert "outside workspace content" in result
+            result = await _read_file(f"file://{target}")
+            assert "outside workspace content" not in result
+            assert "outside" in result.lower() or "denied" in result.lower() or "not allowed" in result.lower() or "cannot read" in result.lower()
+        finally:
+            target.unlink(missing_ok=True)
+            try:
+                outside_dir.rmdir()
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------------------

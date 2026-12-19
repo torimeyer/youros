@@ -184,20 +184,47 @@ def _list_agentfiles() -> list[dict]:
     return files
 
 
+def _validate_agentfile_name(name: str) -> None:
+    """Reject empty names, control characters, or path traversal characters."""
+    if (
+        not name
+        or name in {".", ".."}
+        or "/" in name
+        or "\\" in name
+        or ".." in name
+        or "\x00" in name
+        or "\r" in name
+        or "\n" in name
+    ):
+        raise HTTPException(status_code=400, detail="Invalid agentfile name")
+
+
+def _sanitize_single_line(value: str) -> str:
+    """Collapse CR/LF line breaks into spaces so values stay on one directive line."""
+    return re.sub(r"[\r\n]+", " ", value).strip()
+
+
+def _sanitize_quoted(value: str) -> str:
+    """Sanitize a string placed inside double quotes on a single directive line."""
+    single = _sanitize_single_line(value)
+    return single.replace("\\", "\\\\").replace('"', '\\"')
+
+
 def _agentfile_to_text(data: AgentfileCreate) -> str:
     """Serialize an AgentfileCreate model to the Agentfile text format."""
     lines: list[str] = []
-    safe_name = data.name.lower().replace(" ", "-")
-    safe_name = re.sub(r"[^a-z0-9\-]", "", safe_name)
-    lines.append(f"# Agentfile - {data.name}")
+    title_name = _sanitize_single_line(data.name)
+    lines.append(f"# Agentfile - {title_name}")
     if data.description:
-        lines.append(f"# {data.description}")
+        lines.append(f"# {_sanitize_single_line(data.description)}")
     lines.append("")
-    lines.append(f"FROM {data.model}")
-    lines.append(f'PROMPT "{data.prompt}"')
+    lines.append(f"FROM {_sanitize_single_line(data.model) or 'auto'}")
+    lines.append(f'PROMPT "{_sanitize_quoted(data.prompt)}"')
     for tool in data.tools:
-        lines.append(f"TOOL {tool}")
-    lines.append(f"LIMIT tokens {data.token_limit}")
+        clean_tool = _sanitize_single_line(tool)
+        if clean_tool:
+            lines.append(f"TOOL {clean_tool}")
+    lines.append(f"LIMIT tokens {int(data.token_limit)}")
     lines.append("BOOT ostk boot")
     lines.append("PIN default")
     lines.append("")
@@ -215,10 +242,11 @@ async def list_agentfiles():
 @router.get("/agentfiles/{name}")
 async def get_agentfile(name: str):
     """Read a specific Agentfile's parsed config and raw text."""
+    _validate_agentfile_name(name)
     # Search built-in first, then user directory
     for directory in [AGENTS_DIR, USER_AGENTFILES_DIR]:
         path = directory / f"{name}.agent"
-        if path.exists():
+        if path.resolve().parent == directory.resolve() and path.is_file():
             parsed = _parse_agentfile(path)
             parsed["raw"] = path.read_text()
             return parsed
@@ -229,9 +257,10 @@ async def get_agentfile(name: str):
 @router.get("/agentfiles/{name}/form")
 async def get_agentfile_form(name: str):
     """Return parsed form fields for an agentfile."""
+    _validate_agentfile_name(name)
     for directory in [AGENTS_DIR, USER_AGENTFILES_DIR]:
         path = directory / f"{name}.agent"
-        if path.exists():
+        if path.resolve().parent == directory.resolve() and path.is_file():
             form = agentfile_to_form(path.read_text())
             form["name"] = name  # always use the file stem as the canonical name
             form["source"] = "builtin" if str(path).startswith(str(AGENTS_DIR)) else "user"
@@ -243,18 +272,29 @@ async def get_agentfile_form(name: str):
 @router.put("/agentfiles/{name}/form")
 async def update_agentfile_form(name: str, body: AgentfileFormData):
     """Accept form fields, convert to agentfile text, save to user directory."""
+    _validate_agentfile_name(name)
     USER_AGENTFILES_DIR.mkdir(parents=True, exist_ok=True)
 
     # Only user agentfiles are editable
     path = USER_AGENTFILES_DIR / f"{name}.agent"
+    if path.resolve().parent != USER_AGENTFILES_DIR.resolve():
+        raise HTTPException(status_code=400, detail="Invalid agentfile name")
     if not path.exists():
         # Check if it's a builtin; if so, refuse
         builtin_path = AGENTS_DIR / f"{name}.agent"
-        if builtin_path.exists():
+        if builtin_path.resolve().parent == AGENTS_DIR.resolve() and builtin_path.exists():
             raise HTTPException(status_code=403, detail="Built-in agent setups cannot be edited. Create a copy first.")
         raise HTTPException(status_code=404, detail=f"Agentfile '{name}' not found")
 
-    text = form_to_agentfile(body.model_dump())
+    sanitized_form = {
+        "name": _sanitize_single_line(body.name),
+        "description": _sanitize_single_line(body.description),
+        "model": _sanitize_single_line(body.model) or "auto",
+        "tools": [t for t in (_sanitize_single_line(item) for item in body.tools) if t],
+        "instructions": _sanitize_single_line(body.instructions),
+        "tags": [t for t in (_sanitize_single_line(item) for item in body.tags) if t],
+    }
+    text = form_to_agentfile(sanitized_form)
     path.write_text(text)
     return {"updated": name, "path": str(path)}
 
@@ -276,19 +316,6 @@ async def create_agentfile(body: AgentfileCreate):
     path.write_text(_agentfile_to_text(body))
 
     return {"created": safe_name, "path": str(path)}
-
-
-def _validate_agentfile_name(name: str) -> None:
-    """Reject empty names or path traversal characters."""
-    if (
-        not name
-        or name in {".", ".."}
-        or "/" in name
-        or "\\" in name
-        or ".." in name
-        or "\x00" in name
-    ):
-        raise HTTPException(status_code=400, detail="Invalid agentfile name")
 
 
 @router.post("/agentfiles/{name}/validate")
@@ -361,13 +388,14 @@ async def run_agentfile(name: str, body: Optional[AgentfileRunRequest] = None):
     itself with the ToriOS API on boot (via the BOOT directive), so it
     will appear in the Active tab automatically.
     """
+    _validate_agentfile_name(name)
     body = body or AgentfileRunRequest()
 
     # Find the Agentfile
     agentfile_path: Path | None = None
     for directory in [AGENTS_DIR, USER_AGENTFILES_DIR]:
         candidate = directory / f"{name}.agent"
-        if candidate.exists():
+        if candidate.resolve().parent == directory.resolve() and candidate.is_file():
             agentfile_path = candidate
             break
 

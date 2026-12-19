@@ -83,22 +83,43 @@ echo "Checking requirements..."
 
 need git    "git"
 need curl   "curl"
-need python3 "python3 (3.11 or newer)"
 need node   "node (18 or newer)"
 need npm    "npm (ships with node)"
 
-# Version checks for things that are present but too old.
-if command -v python3 &> /dev/null; then
-    PYTHON_VERSION=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
-    PYTHON_MAJOR=$(echo "$PYTHON_VERSION" | cut -d. -f1)
-    PYTHON_MINOR=$(echo "$PYTHON_VERSION" | cut -d. -f2)
-    if [ "$PYTHON_MAJOR" -lt 3 ] || ([ "$PYTHON_MAJOR" -eq 3 ] && [ "$PYTHON_MINOR" -lt 11 ]); then
-        MISSING+=("python3 3.11 or newer (found $PYTHON_VERSION)")
+# Resolve a single Python 3.11+ interpreter with the venv module once here
+# and reuse it later when building api/.venv.
+PYTHON_BIN=""
+PYTHON_FOUND_ANY=0
+PYTHON_OLDEST_VER=""
+PYTHON_MISSING_VENV=0
+for cand in python3.14 python3.13 python3.12 python3.11 python3; do
+    if command -v "$cand" &> /dev/null; then
+        PYTHON_FOUND_ANY=1
+        cand_ver=$("$cand" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || echo "0.0")
+        cand_maj=$(echo "$cand_ver" | cut -d. -f1)
+        cand_min=$(echo "$cand_ver" | cut -d. -f2)
+        if [ "$cand_maj" -gt 3 ] || ([ "$cand_maj" -eq 3 ] && [ "$cand_min" -ge 11 ]); then
+            # On Debian/Ubuntu, python3-venv is a separate package. Detect and report,
+            # do not install.
+            if "$cand" -c "import venv" &> /dev/null; then
+                PYTHON_BIN="$(command -v "$cand")"
+                break
+            else
+                PYTHON_MISSING_VENV=1
+            fi
+        else
+            [ -z "$PYTHON_OLDEST_VER" ] && PYTHON_OLDEST_VER="$cand_ver"
+        fi
     fi
-    # On Debian/Ubuntu, python3-venv is a separate package. Detect and report,
-    # do not install.
-    if ! python3 -c "import venv" &> /dev/null; then
+done
+
+if [ -z "$PYTHON_BIN" ]; then
+    if [ "$PYTHON_FOUND_ANY" -eq 0 ]; then
+        need python3 "python3 (3.11 or newer)"
+    elif [ "$PYTHON_MISSING_VENV" -eq 1 ]; then
         MISSING+=("python3 venv module (the 'venv' standard library package)")
+    else
+        MISSING+=("python3 3.11 or newer (found ${PYTHON_OLDEST_VER:-unknown})")
     fi
 fi
 
@@ -227,17 +248,6 @@ fi
 
 echo "Setting up the backend..."
 cd "$INSTALL_DIR/api"
-PYTHON_BIN=""
-for cand in python3.13 python3.12 python3.11; do
-    if command -v "$cand" >/dev/null 2>&1; then
-        PYTHON_BIN="$(command -v "$cand")"
-        break
-    fi
-done
-if [ -z "$PYTHON_BIN" ]; then
-    echo "Error: need Python 3.11 or newer. Install it with your system package manager or via pyenv, then re-run ./install.sh."
-    exit 1
-fi
 "$PYTHON_BIN" -m venv .venv
 source .venv/bin/activate
 pip install -q --upgrade pip
@@ -258,8 +268,8 @@ echo ""
 # --- Set up default settings if none exist ---
 
 YOUROS_CONFIG_DIR="$HOME/.youros"
+mkdir -p "$YOUROS_CONFIG_DIR" "$YOUROS_CONFIG_DIR/specs" "$YOUROS_CONFIG_DIR/drafts"
 if [ ! -f "$YOUROS_CONFIG_DIR/settings.json" ]; then
-    mkdir -p "$YOUROS_CONFIG_DIR"
     cp "$INSTALL_DIR/settings.default.json" "$YOUROS_CONFIG_DIR/settings.json"
     echo -e "${GREEN}Default settings created at $YOUROS_CONFIG_DIR/settings.json${NC}"
 else

@@ -865,109 +865,33 @@ async def test_tool_upload_to_drive_no_write_scope(tmp_path):
 
 
 def test_tool_definitions_include_new_tools():
-    """Verify the new Google integration tools are in TOOL_DEFINITIONS."""
+    """Verify the new Google integration tools are in TOOL_DEFINITIONS and iMessage tools are removed."""
     from services.tool_executor import TOOL_DEFINITIONS
 
     names = {t["name"] for t in TOOL_DEFINITIONS}
     assert "create_calendar_event" in names
     assert "send_email" in names
     assert "upload_to_drive" in names
-    assert "send_imessage" in names
+    assert "send_imessage" not in names
+    assert "search_imessage" not in names
 
 
 # ---------------------------------------------------------------------------
-# Tool executor: send_imessage
+# Tool executor: send_imessage removed
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_tool_send_imessage_not_available():
-    """send_imessage returns a plain message when iMessage is unavailable."""
+async def test_tool_send_imessage_removed():
+    """send_imessage is no longer exposed or executable through chat tools."""
     from services.tool_executor import execute_tool
 
-    with patch("services.imessage.is_available", return_value={"available": False, "reason": "iMessage database not found. This feature only works on macOS."}):
-        result = await execute_tool("send_imessage", {
-            "recipient": "+15551234567",
-            "text": "Running 5 minutes late!",
-        })
+    result = await execute_tool("send_imessage", {
+        "recipient": "+15551234567",
+        "text": "Running 5 minutes late!",
+    })
 
-    assert "not found" in result.lower() or "macos" in result.lower() or "not available" in result.lower()
-
-
-@pytest.mark.asyncio
-async def test_tool_send_imessage_success():
-    """send_imessage returns a confirmation string on success."""
-    from services.tool_executor import execute_tool
-
-    with (
-        patch("services.imessage.is_available", return_value={"available": True, "reason": None}),
-        patch("services.imessage.send_message", new_callable=AsyncMock),
-    ):
-        result = await execute_tool("send_imessage", {
-            "recipient": "+15551234567",
-            "text": "Running 5 minutes late!",
-        })
-
-    assert "+15551234567" in result
-    assert "Running 5 minutes late!" in result
-
-
-@pytest.mark.asyncio
-async def test_tool_send_imessage_resolves_name():
-    """send_imessage resolves a contact name to an identifier and sends."""
-    from services.tool_executor import execute_tool
-
-    contact = {"name": "Sarah Kim", "phone": "+15559876543", "email": None, "identifier": "+15559876543"}
-    with (
-        patch("services.imessage.is_available", return_value={"available": True, "reason": None}),
-        patch("services.imessage_contacts.search_by_prefix", return_value=[contact]),
-        patch("services.imessage.send_message", new_callable=AsyncMock),
-    ):
-        result = await execute_tool("send_imessage", {
-            "recipient": "Sarah",
-            "text": "Running 5 minutes late!",
-        })
-
-    assert "Sarah Kim" in result
-    assert "Running 5 minutes late!" in result
-
-
-@pytest.mark.asyncio
-async def test_tool_send_imessage_name_not_found():
-    """send_imessage returns a helpful message when the contact name is not found."""
-    from services.tool_executor import execute_tool
-
-    with (
-        patch("services.imessage.is_available", return_value={"available": True, "reason": None}),
-        patch("services.imessage_contacts.search_by_prefix", return_value=[]),
-    ):
-        result = await execute_tool("send_imessage", {
-            "recipient": "Zorp",
-            "text": "Hello",
-        })
-
-    assert "could not find" in result.lower() or "no contact" in result.lower()
-
-
-@pytest.mark.asyncio
-async def test_tool_send_imessage_ambiguous_name():
-    """send_imessage asks for clarification when multiple contacts match."""
-    from services.tool_executor import execute_tool
-
-    matches = [
-        {"name": "Sarah Kim", "phone": "+1555001", "email": None, "identifier": "+1555001"},
-        {"name": "Sarah Lee", "phone": "+1555002", "email": None, "identifier": "+1555002"},
-    ]
-    with (
-        patch("services.imessage.is_available", return_value={"available": True, "reason": None}),
-        patch("services.imessage_contacts.search_by_prefix", return_value=matches),
-    ):
-        result = await execute_tool("send_imessage", {
-            "recipient": "Sarah",
-            "text": "Hello",
-        })
-
-    assert "sarah kim" in result.lower() and "sarah lee" in result.lower()
+    assert "unknown tool" in result.lower() or "not available" in result.lower() or "removed" in result.lower()
 
 
 # ---------------------------------------------------------------------------

@@ -514,6 +514,8 @@ export function ChatPanel() {
   const setSideBySideEnabled = useAppStore((s) => s.setSideBySideEnabled)
   const chatPrefill = useAppStore((s) => s.chatPrefill)
   const setChatPrefill = useAppStore((s) => s.setChatPrefill)
+  const sidebarPosition = useAppStore((s) => s.sidebarPosition)
+  const useOstkTerms = useAppStore((s) => s.useOstkTerms)
   const displayOsName = useAppStore((s) => s.displayOsName())
 
   // One-time "New" pulse on the All pill after a Build-it feature lands.
@@ -1902,7 +1904,7 @@ export function ChatPanel() {
     }
 
     const handleMouseMove = (e: MouseEvent) => {
-      pendingWidth = window.innerWidth - e.clientX
+      pendingWidth = sidebarPosition === 'right' ? e.clientX : window.innerWidth - e.clientX
       if (rafId === null) {
         rafId = typeof requestAnimationFrame !== 'undefined'
           ? requestAnimationFrame(flush)
@@ -1936,7 +1938,7 @@ export function ChatPanel() {
         }
       }
     }
-  }, [isResizing, setChatWidth, setIsResizing])
+  }, [isResizing, setChatWidth, setIsResizing, sidebarPosition])
 
   // Re-clamp the chat width when the viewport shrinks. Without this a
   // user could resize the chat to 1200px on a wide monitor, unplug the
@@ -2661,14 +2663,18 @@ export function ChatPanel() {
   return (
     <div
       data-tour="chat"
-      className="fixed inset-0 lg:inset-auto lg:top-0 lg:right-0 lg:h-dvh bg-white dark:bg-slate-950 lg:border-l border-slate-200 dark:border-slate-800 z-50 flex flex-col"
+      className={`fixed inset-0 lg:inset-auto lg:top-0 lg:h-dvh bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 z-50 flex flex-col ${
+        sidebarPosition === 'right'
+          ? 'lg:left-0 lg:right-auto lg:border-r lg:border-l-0'
+          : 'lg:right-0 lg:border-l'
+      }`}
       style={{ ['--chat-w' as string]: `${chatWidth}px` }}
     >
       <style>{`@media (min-width: 1024px) { [data-tour="chat"] { width: var(--chat-w) !important; } }`}</style>
       {/* Resize handle (hidden on mobile where chat is full-screen) */}
       <div
         onMouseDown={handleMouseDown}
-        className="hidden lg:block absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/30 transition-colors z-10"
+        className={`hidden lg:block absolute ${sidebarPosition === 'right' ? 'right-0' : 'left-0'} top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/30 transition-colors z-10`}
       />
 
       <div className="flex items-center justify-between p-4 border-b border-slate-200 dark:border-slate-800">
@@ -2688,7 +2694,11 @@ export function ChatPanel() {
           >
             <Icon name="delete_sweep" />
           </button>
-          <button onClick={toggleChat} className="p-1 text-slate-600 dark:text-slate-400 hover:text-white transition-colors">
+          <button
+            onClick={toggleChat}
+            aria-label="Close chat"
+            className="p-1 text-slate-600 dark:text-slate-400 hover:text-white transition-colors"
+          >
             <Icon name="close" />
           </button>
         </div>
@@ -2749,7 +2759,14 @@ export function ChatPanel() {
               {[
                 { icon: 'calendar_month', text: "What's on my calendar today?", send: true },
                 { icon: 'checklist', text: 'Help me plan my week', send: true },
-                { icon: 'bolt', text: 'Break this into needles', send: false, label: 'What project or goal?', placeholder: 'e.g. Launch the new onboarding flow', prefix: 'Break this into needles: ' },
+                {
+                  icon: 'bolt',
+                  text: useOstkTerms ? 'Break this into needles' : 'Break this into tasks',
+                  send: false,
+                  label: 'What project or goal?',
+                  placeholder: 'e.g. Launch the new onboarding flow',
+                  prefix: useOstkTerms ? 'Break this into needles: ' : 'Break this into tasks: ',
+                },
                 { icon: 'summarize', text: 'Write a status update', send: false, label: 'About what?', placeholder: 'e.g. last week\'s sprint', prefix: 'Write a status update about ' },
               ].map((s) => (
                 <button

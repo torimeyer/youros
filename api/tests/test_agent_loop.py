@@ -386,9 +386,8 @@ class TestAgentLoop:
 
     @pytest.mark.asyncio
     async def test_tools_included_in_api_call(self, websocket):
-        """Tool definitions are sent with every API call."""
+        """Allowed tool definitions are sent with every API call."""
         from services.chat_providers import ChatService
-        from services.tool_executor import TOOL_DEFINITIONS
 
         service = ChatService()
         mock_client = MagicMock()
@@ -398,6 +397,7 @@ class TestAgentLoop:
 
         with patch("services.chat_providers.settings_store") as mock_settings:
             mock_settings.get.return_value = "fake-api-key"
+            expected_tools = service._get_allowed_tool_definitions()
             with patch("services.chat_providers.anthropic.AsyncAnthropic", return_value=mock_client):
                 await service.agent_anthropic(
                     [{"role": "user", "content": "Hi"}],
@@ -405,7 +405,8 @@ class TestAgentLoop:
                 )
 
         call_kwargs = mock_client.messages.create.call_args.kwargs
-        assert call_kwargs["tools"] == TOOL_DEFINITIONS
+        assert call_kwargs["tools"] == expected_tools
+        assert any(t["name"] == "read_file" for t in call_kwargs["tools"])
 
     @pytest.mark.asyncio
     async def test_parallel_tools_run_concurrently(self, websocket):

@@ -198,7 +198,7 @@ export function Layout() {
         <div className="flex-1">
           <Outlet />
         </div>
-        <div className="sticky bottom-0 bg-slate-950/95 dark:bg-slate-950/95 backdrop-blur">
+        <div className="sticky bottom-0 bg-white/95 dark:bg-slate-950/95 backdrop-blur">
           <Footer />
         </div>
       </main>

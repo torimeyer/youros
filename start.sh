@@ -215,6 +215,8 @@ if [ -f "$YDATA/.env" ]; then
     set +a
 fi
 
+export MYOS_ENV="${MYOS_ENV:-production}"
+
 # Reload watch is scoped to the api/ runtime code only.
 # Test files, pytest cache, and pyc files must NOT trigger a reload, because
 # background agents edit them frequently and a reload mid-stream kills any

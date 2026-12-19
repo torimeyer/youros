@@ -523,7 +523,7 @@ async def test_get_sessions_merges_external_claude_and_gemini_when_include_exter
             "runtime": "claude",
             "kind": "interactive",
             "pid": 14165,
-            "cwd": "/Users/torimeyer/claude/torios",
+            "cwd": "/Users/alex/projects/torios",
             "external": True,
         },
         {
@@ -539,7 +539,7 @@ async def test_get_sessions_merges_external_claude_and_gemini_when_include_exter
             "runtime": "claude",
             "kind": "background",
             "pid": 24100,
-            "cwd": "/Users/torimeyer/claude/torios",
+            "cwd": "/Users/alex/projects/torios",
             "external": True,
         },
         {
@@ -555,7 +555,7 @@ async def test_get_sessions_merges_external_claude_and_gemini_when_include_exter
             "runtime": "gemini",
             "kind": "interactive",
             "pid": None,
-            "cwd": "/Users/torimeyer/work/youros-core",
+            "cwd": "/Users/alex/work/youros-core",
             "project_slug": "youros-core",
             "external": True,
         },
@@ -611,7 +611,7 @@ async def test_get_sessions_deduplicates_and_enriches_matching_ostk_sessions(cli
             "runtime": "claude",
             "kind": "interactive",
             "pid": 14165,
-            "cwd": "/Users/torimeyer/claude/torios",
+            "cwd": "/Users/alex/projects/torios",
             "external": True,
         },
         {
@@ -626,7 +626,7 @@ async def test_get_sessions_deduplicates_and_enriches_matching_ostk_sessions(cli
             "runtime": "claude",
             "kind": "background",
             "pid": 55100,
-            "cwd": "/Users/torimeyer/claude/torios",
+            "cwd": "/Users/alex/projects/torios",
             "external": True,
         },
         {
@@ -641,7 +641,7 @@ async def test_get_sessions_deduplicates_and_enriches_matching_ostk_sessions(cli
             "runtime": "gemini",
             "kind": "interactive",
             "pid": 77200,
-            "cwd": "/Users/torimeyer/work/repo",
+            "cwd": "/Users/alex/work/repo",
             "external": True,
         },
     ]
@@ -694,7 +694,7 @@ async def test_active_and_coordination_merge_external_when_patched_or_requested(
             "runtime": "gemini",
             "kind": "interactive",
             "pid": None,
-            "cwd": "/Users/torimeyer/claude/torios",
+            "cwd": "/Users/alex/projects/torios",
             "external": True,
         }
     ]
@@ -796,7 +796,7 @@ async def test_coord_cache_keyed_on_sessions_dir_and_external_discovery_flag(cli
             "runtime": "claude",
             "kind": "interactive",
             "pid": 42424,
-            "cwd": "/Users/torimeyer/claude/torios",
+            "cwd": "/Users/alex/projects/torios",
             "external": True,
         }
     ]
@@ -835,13 +835,13 @@ def test_claude_code_transcript_sessions_encodes_dots_for_worktree_paths(tmp_pat
     import routers.sessions as sessions_mod
 
     fake_home = tmp_path / "home"
-    worktree_root = Path("/Users/torimeyer/claude/torios/.claude/worktrees/agent-v4.1-fix")
+    worktree_root = Path("/Users/alex/projects/torios/.claude/worktrees/agent-v4.1-fix")
     # Claude Code replaces '/', '.', etc. with '-' -> '--claude-worktrees-agent-v4-1-fix'
     sanitized_dir = (
         fake_home
         / ".claude"
         / "projects"
-        / "-Users-torimeyer-claude-torios--claude-worktrees-agent-v4-1-fix"
+        / "-Users-alex-projects-torios--claude-worktrees-agent-v4-1-fix"
     )
     sanitized_dir.mkdir(parents=True)
     transcript = sanitized_dir / "abcdef1234567890.jsonl"
@@ -877,7 +877,7 @@ async def test_merge_external_sessions_suppresses_duplicate_active_gemini_agent_
         "gemini-helper-1": {
             "status": "running",
             "runtime": "gemini",
-            "repo_path": "/Users/torimeyer/claude/torios",
+            "repo_path": "/Users/alex/projects/torios",
             "worktree_path": None,
             "spawned_at": recent,
             "last_heartbeat_at": recent,
@@ -898,7 +898,7 @@ async def test_merge_external_sessions_suppresses_duplicate_active_gemini_agent_
             "runtime": "gemini",
             "kind": "interactive",
             "pid": None,
-            "cwd": "/Users/torimeyer/claude/torios",
+            "cwd": "/Users/alex/projects/torios",
             "project_slug": "torios",
             "external": True,
         },
@@ -914,8 +914,8 @@ async def test_merge_external_sessions_suppresses_duplicate_active_gemini_agent_
             "runtime": "gemini",
             "kind": "interactive",
             "pid": None,
-            "cwd": "/Users/torimeyer/claude/pepper-runway",
-            "project_slug": "pepper-runway",
+            "cwd": "/Users/alex/projects/demo-app",
+            "project_slug": "demo-app",
             "external": True,
         },
     ]

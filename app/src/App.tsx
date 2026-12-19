@@ -1,4 +1,4 @@
-import { useEffect, lazy, Suspense } from 'react'
+import { useEffect, lazy, Suspense, memo } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, Link } from 'react-router-dom'
 import { useNotificationStore } from './stores/notifications'
 import { Layout } from './components/Layout'
@@ -73,16 +73,20 @@ function RouteNotFound() {
   )
 }
 
-export default function App() {
+const AppFeeds = memo(function AppFeeds() {
   useRunningAgentsFeed()
   useSessionsFeed()
   useDashboardFeed()
   useNotificationsFeed()
-  // →3191: the Agents page reads grantsStore and locksStore; these two
+  // ->3191: the Agents page reads grantsStore and locksStore; these two
   // feeds are what fill them. Mounted once here so every page shares them.
   useGrantsFeed()
   useLocksFeed()
   useTaskFinishedSound()
+  return null
+})
+
+export default function App() {
   const hydrated = useAppStore((s) => s.hydrated)
   const onboarded = useAppStore((s) => s.onboarded)
   const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled)
@@ -166,44 +170,54 @@ export default function App() {
   }
 
   // Post-hydration: server truth now in the store. Show the wizard if
-  // onboarded is still false after the fetch landed.
+  // onboarded is still false after the fetch landed, while still letting
+  // /privacy and /about render directly when clicked from the wizard.
   if (!onboarded) {
     // Wrapped so a wizard render crash shows a recoverable error card
     // instead of blanking the whole app (the wizard renders above the
     // route-level boundary, so without this a throw = white screen).
     return (
-      <ErrorBoundary>
-        <Suspense fallback={null}>
-          <OnboardingWizard />
-        </Suspense>
-      </ErrorBoundary>
+      <BrowserRouter key="pre-onboard">
+        <ErrorBoundary>
+          <Suspense fallback={null}>
+            <Routes>
+              <Route path="/privacy" element={<PrivacyPolicy />} />
+              <Route path="/about" element={<AboutYourOS />} />
+              <Route path="*" element={<OnboardingWizard />} />
+            </Routes>
+          </Suspense>
+        </ErrorBoundary>
+      </BrowserRouter>
     )
   }
 
   return (
-    <BrowserRouter>
-      <Suspense fallback={
-        <div
-          style={{
-            position: 'fixed', inset: 0,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            background: '#0b0d10', color: '#9ca3af',
-            fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-            fontSize: 14,
-          }}
-        >
-          Loading...
-        </div>
-      }>
-      <Routes>
-        {enterpriseEnabled && (
-          <>
-            <Route path="share/:token" element={<ShareView />} />
-            <Route path="invite/:token" element={<InviteAccept />} />
-          </>
-        )}
-        <Route element={<Layout />}>
-          <Route index element={<Dashboard />} />
+    <>
+      <AppFeeds />
+      <BrowserRouter key="main-app">
+        <Suspense fallback={
+          <div
+            style={{
+              position: 'fixed', inset: 0,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              background: '#0b0d10', color: '#9ca3af',
+              fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+              fontSize: 14,
+            }}
+          >
+            Loading...
+          </div>
+        }>
+        <Routes>
+          {enterpriseEnabled && (
+            <>
+              <Route path="share/:token" element={<ShareView />} />
+              <Route path="invite/:token" element={<InviteAccept />} />
+            </>
+          )}
+          <Route element={<Layout />}>
+            <Route index element={<Dashboard />} />
+            <Route path="dashboard" element={<Navigate to="/" replace />} />
           <Route path="tasks" element={<Tasks />} />
           <Route path="timeline" element={<Timeline />} />
           <Route path="activity" element={<Activity />} />
@@ -252,8 +266,9 @@ export default function App() {
           )}
           <Route path="*" element={<RouteNotFound />} />
         </Route>
-      </Routes>
-      </Suspense>
-    </BrowserRouter>
+        </Routes>
+        </Suspense>
+      </BrowserRouter>
+    </>
   )
 }

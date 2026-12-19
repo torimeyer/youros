@@ -91,13 +91,13 @@ Atlassian (Jira and Confluence) is connected through yourOS. Server endpoints ar
 # one contiguous paragraph, followed by a --- rule, then the real prompt.
 WORKTREE_PREAMBLE = (
     "[WORKTREE CWD →1240] Your git worktree is: "
-    "/Users/torimeyer/claude/torios/.claude/worktrees/agent-fix-thing\n"
+    "/Users/alex/projects/torios/.claude/worktrees/agent-fix-thing\n"
     "REQUIRED — every mcp__ostk__bash call MUST include "
-    'cwd="/Users/torimeyer/claude/torios/.claude/worktrees/agent-fix-thing". '
+    'cwd="/Users/alex/projects/torios/.claude/worktrees/agent-fix-thing". '
     "Without it, bash runs in the MAIN repo and commits land on main "
     "instead of your branch.\n"
     "REQUIRED — every mcp__ostk__fs_ops call MUST use absolute paths "
-    "starting with /Users/torimeyer/claude/torios/.claude/worktrees/"
+    "starting with /Users/alex/projects/torios/.claude/worktrees/"
     "agent-fix-thing/ (paths in this prompt are already remapped).\n"
     "[WORKTREE COMMIT →2503] Your work only counts once it is committed on "
     "your worktree branch. NEVER end your session or POST /complete while "
@@ -290,7 +290,7 @@ async def test_backfill_clears_all_four_family_titles(client, tmp_path, monkeypa
     cache_file = tmp_path / "titles.json"
     cache_file.write_text(json.dumps({
         "sess-primitives": "Use these primitives to share state, signal progress, and le",
-        "sess-worktree": "[WORKTREE CWD →2503] Your git worktree is: /Users/torimeyer/",
+        "sess-worktree": "[WORKTREE CWD →2503] Your git worktree is: /Users/alex/",
         "sess-bridge": "User: You are Claude. You are having a real back and forth w",
         "sess-bash": "The `Bash` tool is blocked globally. `mcp__ostk__bash` is yo",
         "sess-good": "Fix sidebar collapse button",

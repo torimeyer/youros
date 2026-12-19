@@ -193,6 +193,7 @@ export default function Dashboard() {
   const setDashboardWidgetSizes = useAppStore((s) => s.setDashboardWidgetSizes);
   const dashboardLayout = useAppStore((s) => s.dashboardLayout);
   const greetingStyle = useAppStore((s) => s.greetingStyle);
+  const useOstkTerms = useAppStore((s) => s.useOstkTerms);
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [summaryBullets, setSummaryBullets] = useState<string[]>([]);
@@ -702,7 +703,9 @@ export default function Dashboard() {
             </div>
           </div>
           <p className="text-sm text-slate-600 dark:text-slate-400 ml-[52px]">
-            When a needle blocks several others, it will show up here so you know to finish it first.
+            {useOstkTerms
+              ? 'When a needle blocks several others, it will show up here so you know to finish it first.'
+              : 'When a task blocks several others, it will show up here so you know to finish it first.'}
           </p>
         </div>
       );
@@ -730,7 +733,10 @@ export default function Dashboard() {
           </div>
         </div>
         <p className="text-sm text-slate-600 dark:text-slate-400 ml-[52px]">
-          Finishing this unblocks {compounds.top.blocks_count} other {compounds.top.blocks_count === 1 ? 'needle' : 'needles'}.
+          Finishing this unblocks {compounds.top.blocks_count} other{' '}
+          {useOstkTerms
+            ? (compounds.top.blocks_count === 1 ? 'needle' : 'needles')
+            : (compounds.top.blocks_count === 1 ? 'task' : 'tasks')}.
           Getting it done first lets everything else move forward.
         </p>
         {compounds.all.length > 1 && (

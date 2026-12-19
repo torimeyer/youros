@@ -9358,6 +9358,61 @@ if _os_artifacts.environ.get("MYOS_SKIP_RETRO_AGENT_FILES_SAVE", "").lower() not
         pass
 
 
+_AC_FORBIDDEN_METACHARS = (";", "&&", "||", "|", "`", "$(", ">", "<", "\n", "\r")
+
+
+def _parse_safe_ac_command(ac_cmd: str) -> list[str]:
+    """Parse an acceptance criteria command into argv tokens without a shell.
+
+    Rejects empty commands, unparseable quoting, or shell metacharacters so
+    AC gates never invoke a shell interpreter.
+    """
+    import shlex
+
+    if not isinstance(ac_cmd, str) or not ac_cmd.strip():
+        raise ValueError("AC command is empty")
+    for meta in _AC_FORBIDDEN_METACHARS:
+        if meta in ac_cmd:
+            raise ValueError(f"AC command contains forbidden shell operator {meta!r}")
+    tokens = shlex.split(ac_cmd)
+    if not tokens:
+        raise ValueError("AC command has no executable tokens")
+    return tokens
+
+
+async def _run_ac_command(ac_cmd: str, cwd: str) -> Optional[str]:
+    """Run one AC command in a thread with shell=False; return failure string or None."""
+    import subprocess
+
+    try:
+        argv = _parse_safe_ac_command(ac_cmd)
+    except ValueError as exc:
+        return f"AC rejected: `{ac_cmd}` ({exc})"
+
+    try:
+        result = await asyncio.wait_for(
+            asyncio.to_thread(
+                subprocess.run,
+                argv,
+                shell=False,
+                capture_output=True,
+                text=True,
+                cwd=cwd,
+                timeout=20,
+            ),
+            timeout=22.0,
+        )
+        if result.returncode != 0:
+            return f"AC failed: `{ac_cmd}` (exit {result.returncode})"
+    except asyncio.TimeoutError:
+        return f"AC timed out: `{ac_cmd}`"
+    except subprocess.TimeoutExpired:
+        return f"AC timed out: `{ac_cmd}`"
+    except Exception as e:
+        return f"AC error: `{ac_cmd}` ({e})"
+    return None
+
+
 @router.post("/agents/{name}/complete")
 async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
     """Mark an externally managed agent as completed.
@@ -9535,35 +9590,13 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
     existing_source = existing_meta.get("source")
     skip_ac_gate = existing_source == "claude-code"
     if agent_config.acceptance_criteria and not skip_ac_gate:
-        import subprocess
         from config import PROJECT_ROOT
 
         gate_failures: list[str] = []
 
         async def _run_ac(ac_cmd: str) -> Optional[str]:
-            """Run one AC command in a thread; return failure string or None."""
-            try:
-                result = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        subprocess.run,
-                        ac_cmd,
-                        shell=True,
-                        capture_output=True,
-                        text=True,
-                        cwd=str(PROJECT_ROOT),
-                        timeout=20,
-                    ),
-                    timeout=22.0,
-                )
-                if result.returncode != 0:
-                    return f"AC failed: `{ac_cmd}` (exit {result.returncode})"
-            except asyncio.TimeoutError:
-                return f"AC timed out: `{ac_cmd}`"
-            except subprocess.TimeoutExpired:
-                return f"AC timed out: `{ac_cmd}`"
-            except Exception as e:
-                return f"AC error: `{ac_cmd}` ({e})"
-            return None
+            """Run one AC command in a thread with shell=False; return failure string or None."""
+            return await _run_ac_command(ac_cmd, cwd=str(PROJECT_ROOT))
 
         try:
             ac_tasks = [asyncio.create_task(_run_ac(cmd)) for cmd in agent_config.acceptance_criteria]

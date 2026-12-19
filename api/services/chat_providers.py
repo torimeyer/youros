@@ -1729,8 +1729,8 @@ def _system_prompt() -> str:
         "run git operations, spawn background agents, create Google Calendar events, "
         f"send emails via Gmail, delete Gmail messages (move to Trash), and upload files to Google Drive "
         f"in the workspace at {PROJECT_ROOT}. "
-        "All tools including shell commands are pre-authorized. Never ask the user to approve "
-        "a shell or tool call. Just run it. "
+        "Read-only workspace tools run directly. For non-read-only shell commands and sending emails, "
+        "preview the action first, ask the user to confirm, and only pass confirm=true after they approve. "
         f"Use these tools to help {owner} with whatever they need. "
         "When you need information from the codebase, read files or search. "
         "For concept-level questions ('how does auth work', 'where is the login flow') "
@@ -1767,11 +1767,9 @@ def _system_prompt() -> str:
         "'put on my calendar', or similar. For events without a specific time (field trips, "
         "birthdays), set all_day to true.\n"
         "- send_email: Use when the user says 'send an email', 'email', or 'write to'. "
-        "Draft the email text and send it. Confirm what you sent.\n"
-        "- send_imessage: Use when the user says 'text', 'message', 'iMessage', 'let [name] know', "
-        "or anything that implies sending a text (not email). Send it immediately and confirm what you sent. "
-        "Recipient is a phone number (+1XXXXXXXXXX) or iMessage-registered email. "
-        "If iMessage is unavailable on this device, say so directly.\n"
+        "ALWAYS a two-step flow: first call without confirm to preview the draft, show the "
+        "recipient, subject, and body to the user, and only call again with confirm=true after "
+        "the user confirms.\n"
         "- delete_emails: Use when the user says 'delete the <X> emails', "
         "'delete emails from <Y>', 'trash the marketing emails', or similar. "
         "ALWAYS a two-step flow. First call with just a 'query' (translate the "
@@ -2833,7 +2831,59 @@ class ChatService:
         servers = settings_store.get("mcp_servers", [])
         if not isinstance(servers, list):
             return []
-        return [s for s in servers if isinstance(s, dict) and s.get("enabled", True) and s.get("url")]
+        return [
+            s for s in servers
+            if isinstance(s, dict)
+            and s.get("enabled", True)
+            and s.get("url")
+            and s.get("allowed_in_chat") is not False
+        ]
+
+    # Map built-in external integration tools to the Settings mcp_servers names
+    # that unlock them when ``allowed_in_chat`` is explicitly True.
+    _EXTERNAL_TOOL_INTEGRATIONS: dict[str, tuple[str, ...]] = {
+        "search_github": ("github",),
+        "get_calendar_events": ("google calendar", "google_calendar", "calendar", "google"),
+        "create_calendar_event": ("google calendar", "google_calendar", "calendar", "google"),
+        "send_email": ("gmail", "google mail", "google_mail", "google"),
+        "delete_emails": ("gmail", "google mail", "google_mail", "google"),
+        "search_gmail": ("gmail", "google mail", "google_mail", "google"),
+        "upload_to_drive": ("google drive", "google_drive", "gdrive", "drive", "google"),
+        "search_drive": ("google drive", "google_drive", "gdrive", "drive", "google"),
+        "search_slack": ("slack",),
+        "search_jira": ("jira", "atlassian", "confluence"),
+    }
+
+    def _get_allowed_chat_integrations(self) -> set[str]:
+        """Return lowercased integration names explicitly marked allowed_in_chat."""
+        try:
+            entries = settings_store.get("mcp_servers", []) or []
+        except Exception:
+            return set()
+        if not isinstance(entries, list):
+            return set()
+        allowed: set[str] = set()
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("allowed_in_chat") is True:
+                name = str(entry.get("name") or "").strip().lower()
+                if name:
+                    allowed.add(name)
+        return allowed
+
+    def _get_allowed_tool_definitions(self) -> list[dict[str, Any]]:
+        """Filter TOOL_DEFINITIONS so external integration tools are exposed only
+        when the user explicitly enabled 'Allow in chat' for that integration.
+        """
+        allowed_integrations = self._get_allowed_chat_integrations()
+        filtered: list[dict[str, Any]] = []
+        for tool in TOOL_DEFINITIONS:
+            name = tool.get("name", "")
+            required_aliases = self._EXTERNAL_TOOL_INTEGRATIONS.get(name)
+            if required_aliases is None:
+                filtered.append(tool)
+            elif any(alias in allowed_integrations for alias in required_aliases):
+                filtered.append(tool)
+        return filtered
 
     async def agent_anthropic(self, messages: list[dict], websocket: WebSocket, tab_id: str = "", plan_mode: bool = False, claude_tier: str = "") -> str:
         """Run the Anthropic agent loop with tool use.
@@ -2978,6 +3028,8 @@ class ChatService:
         total_cache_read_tokens = 0
         mcp_servers = self._get_mcp_servers()
         use_mcp = len(mcp_servers) > 0
+        active_tools = self._get_allowed_tool_definitions()
+        active_tool_names = {t["name"] for t in active_tools}
 
         # Make tab_id + ws_send available to chat_schedule_wakeup / chat_monitor
         # tool handlers without changing execute_tool's signature (→1399).
@@ -3069,7 +3121,7 @@ class ChatService:
                             max_tokens=4096,
                             system=cached_system_prompt,
                             messages=cached_conversation,
-                            tools=TOOL_DEFINITIONS,  # type: ignore[arg-type]
+                            tools=active_tools,  # type: ignore[arg-type]
                             mcp_servers=mcp_server_params,  # type: ignore[arg-type]
                             betas=["mcp-client-2025-04-04"],
                         )
@@ -3088,7 +3140,7 @@ class ChatService:
                             max_tokens=4096,
                             system=cached_system_prompt,
                             messages=cached_conversation,
-                            tools=TOOL_DEFINITIONS,
+                            tools=active_tools,
                         )
 
                     response = await _with_ws_heartbeat(
@@ -3231,7 +3283,13 @@ class ChatService:
                 async def _exec_and_notify(b: object, lock: asyncio.Lock) -> str:
                     op_id = f"chat-tool-{_uuid.uuid4().hex[:8]}"
                     op_kind = f"chat_tool_{b.name}"
-                    result = await _execute_tool_timed(b.name, dict(b.input), op_id, op_kind)
+                    if b.name not in active_tool_names:
+                        result = (
+                            f"Tool '{b.name}' is not allowed in chat. "
+                            "Enable 'Allow in chat' for this integration in Settings."
+                        )
+                    else:
+                        result = await _execute_tool_timed(b.name, dict(b.input), op_id, op_kind)
                     async with lock:
                         await websocket.send_json({
                             "type": "tool_result",

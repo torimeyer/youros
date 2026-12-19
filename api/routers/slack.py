@@ -12,9 +12,20 @@ from models.schemas import TaskCreate
 from routers.tasks import create_task
 from services import connections_cache, recent_deletes
 from services import slack as slack_service
+from services.slack import _validate_team_id
 from services import slack_reply as slack_reply_service
 
 router = APIRouter(tags=["slack"])
+
+
+def _require_valid_team_id(team_id: Optional[str]) -> Optional[str]:
+    """Validate optional team_id query/body parameters before hitting disk."""
+    if team_id is None:
+        return None
+    try:
+        return _validate_team_id(team_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid Slack team_id.") from exc
 
 
 def _frontend_url(request: Request) -> str:
@@ -122,11 +133,14 @@ async def slack_workspaces():
 @router.get("/slack/channels")
 async def slack_channels(team_id: Optional[str] = None):
     """List available Slack channels. Pass team_id to target a specific workspace."""
+    team_id = _require_valid_team_id(team_id)
     if not slack_service.is_connected():
         raise HTTPException(status_code=401, detail="Not connected to Slack.")
 
     try:
         channels = await slack_service.list_channels(team_id=team_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -136,11 +150,14 @@ async def slack_channels(team_id: Optional[str] = None):
 @router.get("/slack/messages/{channel_id}")
 async def slack_messages(channel_id: str, limit: int = 50, team_id: Optional[str] = None):
     """Fetch recent messages from a Slack channel."""
+    team_id = _require_valid_team_id(team_id)
     if not slack_service.is_connected():
         raise HTTPException(status_code=401, detail="Not connected to Slack.")
 
     try:
         messages = await slack_service.fetch_messages(channel_id, limit=limit, team_id=team_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -156,6 +173,7 @@ class SlackSendRequest(BaseModel):
 @router.post("/slack/send")
 async def slack_send(req: SlackSendRequest):
     """Send a message to a Slack channel."""
+    validated_team_id = _require_valid_team_id(req.team_id)
     if not slack_service.is_connected():
         raise HTTPException(status_code=401, detail="Not connected to Slack.")
 
@@ -163,7 +181,9 @@ async def slack_send(req: SlackSendRequest):
         raise HTTPException(status_code=400, detail="Message text cannot be empty.")
 
     try:
-        result = await slack_service.post_message(req.channel_id, req.text, team_id=req.team_id)
+        result = await slack_service.post_message(req.channel_id, req.text, team_id=validated_team_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -213,7 +233,11 @@ async def slack_connect_token(body: SlackTokenConnect):
 @router.delete("/slack/disconnect")
 async def slack_disconnect(team_id: Optional[str] = None):
     """Remove Slack tokens and disconnect. Pass team_id to disconnect a specific workspace."""
-    slack_service.disconnect(team_id=team_id)
+    team_id = _require_valid_team_id(team_id)
+    try:
+        slack_service.disconnect(team_id=team_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     recent_deletes.record_id("slack-connection")
     return {"ok": True}
 

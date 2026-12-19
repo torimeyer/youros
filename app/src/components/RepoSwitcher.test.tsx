@@ -36,11 +36,11 @@ describe('RepoSwitcher', () => {
     useAppStore.setState({ activeRepoPath: null })
   })
 
-  it('renders repo-switcher trigger with default torios basename when activeRepoPath is null', () => {
+  it('renders repo-switcher trigger with default workspace basename when activeRepoPath is null', () => {
     renderSwitcher()
     const trigger = screen.getByTestId('repo-switcher')
     expect(trigger).toBeInTheDocument()
-    expect(trigger.textContent).toContain('torios')
+    expect(trigger.textContent).toContain('workspace')
     expect(mockedGet).not.toHaveBeenCalled()
   })
 

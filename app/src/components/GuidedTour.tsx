@@ -14,49 +14,52 @@ interface TourStep {
   position: 'right' | 'bottom' | 'left' | 'top'
 }
 
-const TOUR_STEPS: TourStep[] = [
-  {
-    selector: '[data-tour="dashboard"]',
-    title: 'Dashboard',
-    description: 'Your home screen. It shows what needs your attention, a focus card for what to work on first, and a summary of what changed.',
-    route: '/',
-    position: 'bottom',
-  },
-  {
-    selector: '[data-tour="tasks"]',
-    title: 'Needles',
-    description: 'Keep track of what you need to do. Add needles, set priorities, link them together, and organize with labels and groups.',
-    route: '/tasks',
-    position: 'bottom',
-  },
-  {
-    selector: '[data-tour="specs"]',
-    title: 'Specs',
-    description: 'Turn an idea into a spec, then hit Build-it to have an agent write the code and open a pull request for you.',
-    route: '/specs',
-    position: 'bottom',
-  },
-  {
-    selector: '[data-tour="chat"]',
-    title: 'Chat',
-    description: 'Talk to your AI assistant from any screen. Mention a model by name to switch, like @claude or @gemini.',
-    position: 'left',
-  },
-  {
-    selector: '[data-tour="agents"]',
-    title: 'Agents',
-    description: 'Send background AI agents to work on needles for you. See what they can do, hand off work, and track their progress.',
-    route: '/agents',
-    position: 'bottom',
-  },
-  {
-    selector: '[data-tour="search"]',
-    title: 'Search',
-    description: 'Press Cmd+K to search across all your needles and jump anywhere fast. That is the tour. Try asking the chat a question next.',
-    route: '/',
-    position: 'bottom',
-  },
-]
+function getTourSteps(useOstkTerms: boolean): TourStep[] {
+  const itemPlural = useOstkTerms ? 'needles' : 'tasks'
+  return [
+    {
+      selector: '[data-tour="dashboard"]',
+      title: 'Dashboard',
+      description: 'Your home screen. It shows what needs your attention, a focus card for what to work on first, and a summary of what changed.',
+      route: '/',
+      position: 'bottom',
+    },
+    {
+      selector: '[data-tour="tasks"]',
+      title: useOstkTerms ? 'Needles' : 'Tasks',
+      description: `Keep track of what you need to do. Add ${itemPlural}, set priorities, link them together, and organize with labels and groups.`,
+      route: '/tasks',
+      position: 'bottom',
+    },
+    {
+      selector: '[data-tour="specs"]',
+      title: 'Specs',
+      description: 'Turn an idea into a spec, then hit Build-it to have an agent write the code and open a pull request for you.',
+      route: '/specs',
+      position: 'bottom',
+    },
+    {
+      selector: '[data-tour="chat"]',
+      title: 'Chat',
+      description: 'Talk to your AI assistant from any screen. Mention a model by name to switch, like @claude or @gemini.',
+      position: 'left',
+    },
+    {
+      selector: '[data-tour="agents"]',
+      title: 'Agents',
+      description: `Send background AI agents to work on ${itemPlural} for you. See what they can do, hand off work, and track their progress.`,
+      route: '/agents',
+      position: 'bottom',
+    },
+    {
+      selector: '[data-tour="search"]',
+      title: 'Search',
+      description: `Press Cmd+K to search across all your ${itemPlural} and jump anywhere fast. That is the tour. Try asking the chat a question next.`,
+      route: '/',
+      position: 'bottom',
+    },
+  ]
+}
 
 export default function GuidedTour({ onComplete }: GuidedTourProps) {
   const [step, setStep] = useState(0)
@@ -70,9 +73,11 @@ export default function GuidedTour({ onComplete }: GuidedTourProps) {
   const tooltipRef = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
   const setTourComplete = useAppStore((s) => s.setTourComplete)
+  const useOstkTerms = useAppStore((s) => s.useOstkTerms)
 
-  const total = TOUR_STEPS.length
-  const current = TOUR_STEPS[step]
+  const tourSteps = getTourSteps(Boolean(useOstkTerms))
+  const total = tourSteps.length
+  const current = tourSteps[step]
 
   const findTarget = useCallback(() => {
     const el = document.querySelector(current.selector)
@@ -371,7 +376,7 @@ export default function GuidedTour({ onComplete }: GuidedTourProps) {
 
         {/* Progress dots */}
         <div className="flex items-center gap-1 mb-4">
-          {TOUR_STEPS.map((_, i) => (
+          {tourSteps.map((_, i) => (
             <div
               key={i}
               className={`h-1 rounded-full transition-all duration-300 ${

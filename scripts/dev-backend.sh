@@ -39,9 +39,23 @@ UVICORN_PORT="${PORT:-${UVICORN_PORT:-8000}}"
 # FRONTEND_URL after connecting. In dev the frontend is the vite server on
 # :3010 while this backend listens on :8000, so without this the callback
 # falls back to the backend's own URL and the browser lands on :8000/<page>,
-# which 404s ({"detail":"Not Found"}). Respect an explicit override; otherwise
-# point at the dev frontend so connect flows return to the app.
-export FRONTEND_URL="${FRONTEND_URL:-https://localhost:3010}"
+# which 404s ({"detail":"Not Found"}). In RELEASE_MODE=1 (e.g. launchd
+# production), the backend serves the built frontend directly on UVICORN_PORT,
+# so default FRONTEND_URL to localhost:UVICORN_PORT instead of :3010.
+if [ -z "${FRONTEND_URL:-}" ]; then
+    if [ "${RELEASE_MODE:-0}" = "1" ]; then
+        _YOUROS_CERT_DIR="${YOUROS_HOME:-$HOME/.youros}"
+        if [ -f "$_YOUROS_CERT_DIR/localhost.key" ] && [ -f "$_YOUROS_CERT_DIR/localhost.crt" ]; then
+            export FRONTEND_URL="https://localhost:${UVICORN_PORT}"
+        else
+            export FRONTEND_URL="http://localhost:${UVICORN_PORT}"
+        fi
+    else
+        export FRONTEND_URL="https://localhost:3010"
+    fi
+else
+    export FRONTEND_URL
+fi
 
 # Pidfile + launcher lock live in /tmp and are scoped by port so parallel
 # ports (e.g. :8001 in tests, :8000 in dev) do not clobber each other.
@@ -198,8 +212,8 @@ if [ -n "$existing_pids" ]; then
         # backend can still answer /api/agents AND reports running/queued agents.
         # If the backend is wedged or down, the curl fails, _agents_json is empty,
         # and the guard falls through so watchdog recovery still works. Override
-        # with YOUROS_FORCE_RESTART=1 to bounce anyway.
-        if [ "${YOUROS_FORCE_RESTART:-0}" != "1" ]; then
+        # Override with YOUROS_FORCE_RESTART=1 (or legacy MYOS_FORCE_RESTART=1) to bounce anyway.
+        if [ "${YOUROS_FORCE_RESTART:-${MYOS_FORCE_RESTART:-0}}" != "1" ]; then
             _agents_json=$(curl -sf --connect-timeout 3 -m 5 -k "https://127.0.0.1:$UVICORN_PORT/api/agents" 2>/dev/null \
                 || curl -sf --connect-timeout 3 -m 5 "http://127.0.0.1:$UVICORN_PORT/api/agents" 2>/dev/null \
                 || true)
@@ -312,10 +326,11 @@ source .venv/bin/activate
 
 # Auto-recovery watchdog: launch a sibling process that polls /api/health
 # every 30 seconds and re-runs this script if the backend goes unreachable.
-# Disable by setting YOUROS_NO_WATCHDOG=1 (e.g. inside test harnesses or when
-# running under a process supervisor that already restarts on exit).
+# Disable by setting YOUROS_NO_WATCHDOG=1 (or legacy MYOS_NO_WATCHDOG=1)
+# (e.g. inside test harnesses or when running under a process supervisor that
+# already restarts on exit).
 WATCHDOG_SCRIPT="$SCRIPT_DIR/backend_watchdog.sh"
-if [ "${YOUROS_NO_WATCHDOG:-0}" != "1" ] && [ -x "$WATCHDOG_SCRIPT" ]; then
+if [ "${YOUROS_NO_WATCHDOG:-${MYOS_NO_WATCHDOG:-0}}" != "1" ] && [ -x "$WATCHDOG_SCRIPT" ]; then
     # Only start the watchdog if one is not already running. The watchdog
     # writes its pid to /tmp/youros-backend-watchdog.pid; if that file exists
     # and the pid is still alive, leave it alone.

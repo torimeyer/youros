@@ -75,7 +75,9 @@ export default function Settings() {
     instanceMode,
     compactMode, setCompactMode,
     greetingStyle, setGreetingStyle,
+    displayOsName,
   } = useAppStore();
+  const osLabel = displayOsName() || 'yourOS';
 
   const { confirm, confirmProps } = useConfirm();
 
@@ -838,12 +840,12 @@ export default function Settings() {
       {/* Main content */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
 
-          {/* ── How torios works ─────────────────── */}
+          {/* How yourOS works */}
           <div className={`lg:col-span-2 ${activeSection !== 'section-preferences' ? 'hidden' : ''}`}>
           <div className={cardClass}>
-            <h2 className="text-lg font-semibold mb-4">How torios works</h2>
+            <h2 className="text-lg font-semibold mb-4">How {osLabel} works</h2>
             <div className="space-y-4">
-              {/* Plans → specs toggle */}
+              {/* Plans -> specs toggle */}
               <div className="flex items-center justify-between">
                 <div className="pr-3">
                   <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Turn plans into specs automatically</p>
@@ -858,7 +860,7 @@ export default function Settings() {
               {/* Files location */}
               <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
                 <p className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-1">Where files are saved</p>
-                <p className="text-xs text-slate-500 mb-2">torios saves documents, exports, and attachments here.</p>
+                <p className="text-xs text-slate-500 mb-2">{osLabel} saves documents, exports, and attachments here.</p>
                 <div className="flex gap-2">
                   <input
                     type="text"
@@ -881,7 +883,7 @@ export default function Settings() {
               {/* Projects location */}
               <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
                 <p className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-1">Where projects are saved</p>
-                <p className="text-xs text-slate-500 mb-2">torios looks here for your project docs and recent files.</p>
+                <p className="text-xs text-slate-500 mb-2">{osLabel} looks here for your project docs and recent files.</p>
                 <div className="flex gap-2">
                   <input
                     type="text"

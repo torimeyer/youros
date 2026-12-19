@@ -1891,7 +1891,7 @@ describe('Sidebar RepoSwitcher (Phase 2A)', () => {
     renderSidebar()
     const switcher = screen.getByTestId('repo-switcher')
     expect(switcher).toBeInTheDocument()
-    expect(switcher.textContent).toContain('torios')
+    expect(switcher.textContent).toContain('workspace')
 
     act(() => {
       useAppStore.setState({ activeRepoPath: '/Users/dev/claude/platform-core' })

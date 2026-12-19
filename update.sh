@@ -48,6 +48,9 @@ git fetch 2>/dev/null || {
 }
 
 LOCAL=$(git rev-parse HEAD 2>/dev/null)
+# Preserve the pre-pull commit so rollback on smoke failure returns to the
+# version that was actually running before this update.
+LOCAL_BEFORE="$LOCAL"
 REMOTE=$(git rev-parse @{u} 2>/dev/null || echo "")
 
 if [ -z "$REMOTE" ]; then
@@ -95,6 +98,52 @@ if ! git diff-index --quiet HEAD -- 2>/dev/null; then
     echo ""
 fi
 
+restore_stash_safely() {
+    echo "Restoring your tucked-away changes..."
+    if git stash pop 2>/dev/null; then
+        echo -e "${GREEN}Your changes have been restored.${NC}"
+        return 0
+    fi
+
+    # The pop conflicted (for example, the update changed or added a file that
+    # overlaps with your stashed changes or untracked files). Save a patch first
+    # and check whether the stash holds untracked files in stash@{0}^3.
+    local BACKUP UNTRACKED_IN_STASH
+    BACKUP="$HOME/youros-stash-backup-$(date +%Y-%m-%d_%H:%M:%S).patch"
+    git stash show -p --include-untracked > "$BACKUP" 2>/dev/null || git stash show -p > "$BACKUP" 2>/dev/null || true
+    UNTRACKED_IN_STASH=$(git ls-tree -r --name-only 'stash@{0}^3' 2>/dev/null || true)
+    git checkout HEAD -- . 2>/dev/null || true
+
+    if [ -n "$UNTRACKED_IN_STASH" ]; then
+        # Never drop a stash that holds untracked files, because a plain patch
+        # backup does not safely restore binary or new untracked files.
+        echo -e "${YELLOW}Your tucked-away changes could not be restored cleanly${NC}"
+        echo "because some of them overlap with files the update changed or added."
+        echo ""
+        echo "Your stash contains untracked files, so it was kept intact (not dropped):"
+        echo "$UNTRACKED_IN_STASH" | sed 's/^/  /'
+        echo ""
+        echo "A patch copy was also saved to:"
+        echo "  $BACKUP"
+        echo ""
+        echo "To inspect or recover your files:"
+        echo "  git stash list"
+        echo "  git stash show --include-untracked"
+        echo "  git checkout 'stash@{0}^3' -- <file>"
+        echo "  git stash apply"
+    else
+        git stash drop 2>/dev/null || true
+        echo -e "${YELLOW}Your tucked-away changes could not be restored cleanly${NC}"
+        echo "because some of them overlap with files the update changed or removed."
+        echo ""
+        echo "The update is complete and the repo is back to a clean state."
+        echo ""
+        echo "Your original changes were saved to:"
+        echo "  $BACKUP"
+        echo "Inspect that file to recover any work you want to keep."
+    fi
+}
+
 # --- Pull the latest version ---
 
 if [ "$NEED_PULL" -eq 1 ]; then
@@ -103,17 +152,7 @@ if [ "$NEED_PULL" -eq 1 ]; then
     if [[ $REPLY =~ ^[Nn]$ ]]; then
         echo "Update cancelled. Your files are unchanged."
         if [ "$STASHED" -eq 1 ]; then
-            echo "Restoring your tucked-away changes..."
-            if git stash pop 2>/dev/null; then
-                echo -e "${GREEN}Your changes have been restored.${NC}"
-            else
-                BACKUP="$HOME/youros-stash-backup-$(date +%Y-%m-%d_%H:%M:%S).patch"
-                git stash show -p > "$BACKUP" 2>/dev/null || true
-                git checkout HEAD -- . 2>/dev/null || true
-                git stash drop 2>/dev/null || true
-                echo -e "${YELLOW}Could not restore your changes cleanly. They were saved to:${NC}"
-                echo "  $BACKUP"
-            fi
+            restore_stash_safely
         fi
         exit 0
     fi
@@ -248,9 +287,6 @@ echo ""
 
 # --- Re-run the installer to refresh dependencies ---
 
-# Capture the commit we started from so we can roll back on smoke failure.
-LOCAL_BEFORE=$(git rev-parse HEAD 2>/dev/null || echo "")
-
 echo "Refreshing the program (this will not touch your settings)..."
 echo ""
 if bash "$SCRIPT_DIR/install.sh"; then
@@ -295,27 +331,7 @@ echo -e "${GREEN}=== Update complete! ===${NC}"
 
 if [ "$STASHED" -eq 1 ]; then
     echo ""
-    echo "Restoring your tucked-away changes..."
-    if git stash pop 2>/dev/null; then
-        echo -e "${GREEN}Your changes have been restored.${NC}"
-    else
-        # The pop conflicted (e.g. the update deleted files that were in the
-        # stash). Save the stash content first so the user can recover it,
-        # then clean up the conflict state so the repo is not left wedged.
-        BACKUP="$HOME/youros-stash-backup-$(date +%Y-%m-%d_%H:%M:%S).patch"
-        git stash show -p > "$BACKUP" 2>/dev/null || true
-        git checkout HEAD -- . 2>/dev/null || true
-        git stash drop 2>/dev/null || true
-
-        echo -e "${YELLOW}Your tucked-away changes could not be restored cleanly${NC}"
-        echo "because some of them overlap with files the update changed or removed."
-        echo ""
-        echo "The update is complete and the repo is back to a clean state."
-        echo ""
-        echo "Your original changes were saved to:"
-        echo "  $BACKUP"
-        echo "Inspect that file to recover any work you want to keep."
-    fi
+    restore_stash_safely
 fi
 
 # --- Confirm the user's data is still there ---

@@ -38,6 +38,19 @@ type Channel = {
 
 const RECONNECT_MS = 5000
 
+// Fallback constants guard against test WebSocket stubs that omit static OPEN/CONNECTING.
+function wsOpenState(): number {
+  return typeof WebSocket !== 'undefined' && typeof WebSocket.OPEN === 'number'
+    ? WebSocket.OPEN
+    : 1
+}
+
+function wsConnectingState(): number {
+  return typeof WebSocket !== 'undefined' && typeof WebSocket.CONNECTING === 'number'
+    ? WebSocket.CONNECTING
+    : 0
+}
+
 // One entry per channel path. A channel exists only while it has at least
 // one listener; it is deleted from the map when the final listener leaves.
 const channels = new Map<string, Channel>()
@@ -53,8 +66,8 @@ function openSocket(channel: Channel) {
   // a non-closed state, reuse it.
   if (
     channel.ws &&
-    (channel.ws.readyState === WebSocket.OPEN ||
-      channel.ws.readyState === WebSocket.CONNECTING)
+    (channel.ws.readyState === wsOpenState() ||
+      channel.ws.readyState === wsConnectingState())
   ) {
     return
   }
@@ -134,8 +147,9 @@ function teardownChannel(channel: Channel) {
     ws.onerror = null
     ws.onclose = null
     if (
-      ws.readyState === WebSocket.OPEN ||
-      ws.readyState === WebSocket.CONNECTING
+      ws.readyState === undefined ||
+      ws.readyState === wsOpenState() ||
+      ws.readyState === wsConnectingState()
     ) {
       try {
         ws.close()
@@ -172,6 +186,9 @@ export function subscribeSharedSocket(path: string, listener: Listener): () => v
     // subscriber arrived, make sure the socket is (re)opened.
     channel.closing = false
     openSocket(channel)
+    if (channel.ws?.readyState === wsOpenState()) {
+      listener.onOpen?.()
+    }
   }
 
   let unsubscribed = false

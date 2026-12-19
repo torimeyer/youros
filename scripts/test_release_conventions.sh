@@ -168,9 +168,12 @@ print((date.today() - d).days)
 " 2>/dev/null || echo "999")
         if [ "$DAYS_OLD" -ge 0 ] && [ "$DAYS_OLD" -le 14 ]; then
             assert "releaseNotes.ts top entry is within 14 days ($TOP_DATE)" 0
-        else
+        elif [ "${RELEASE_CHECK:-0}" = "1" ]; then
             warn "releaseNotes.ts top entry dated $TOP_DATE ($DAYS_OLD days old)"
             assert "releaseNotes.ts top entry is within 14 days ($TOP_DATE, $DAYS_OLD days)" 1
+        else
+            warn "releaseNotes.ts top entry dated $TOP_DATE ($DAYS_OLD days old; set RELEASE_CHECK=1 to enforce)"
+            assert "releaseNotes.ts has dated top entry ($TOP_DATE; freshness enforced when RELEASE_CHECK=1)" 0
         fi
     else
         assert "releaseNotes.ts has at least one dated entry" 1

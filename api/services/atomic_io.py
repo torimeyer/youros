@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -23,14 +25,27 @@ from typing import Any, Optional, Union
 # (OAuth tokens, personal access tokens, client credentials).
 SECRET_FILE_MODE = 0o600
 
+# Serializes the process-global umask read when mode=None so concurrent
+# writers never race on os.umask().
+_UMASK_LOCK = threading.Lock()
+
+
+def _current_umask() -> int:
+    with _UMASK_LOCK:
+        val = os.umask(0o022)
+        os.umask(val)
+        return val
+
 
 def atomic_write_bytes(
     path: Union[str, Path], content: bytes, *, mode: Optional[int] = None
 ) -> None:
     """Write ``content`` to ``path`` atomically.
 
-    Creates parent dirs if missing, writes to ``<path>.tmp``, flushes +
-    fsyncs the temp file, then ``os.replace``s it onto the target path.
+    Creates parent dirs if missing, writes to a unique sibling temp file
+    via ``tempfile.mkstemp``, flushes and fsyncs it, then ``os.replace``s
+    it onto the target path. Using a unique temp file per call ensures
+    concurrent writers never truncate each other's in-flight temp file.
     If any step fails the temp file is removed and the original path is
     untouched.
 
@@ -40,18 +55,22 @@ def atomic_write_bytes(
     """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
+    fd, tmp_str = tempfile.mkstemp(
+        dir=str(p.parent), prefix=f".{p.name}.", suffix=".tmp"
+    )
+    tmp = Path(tmp_str)
     try:
-        # Open, write, flush, fsync. fsync forces the bytes to disk
-        # before the rename so a crash right after os.replace cannot
-        # resurrect the old content with a half-flushed buffer.
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-        fd = os.open(tmp, flags, 0o666 if mode is None else mode)
         if mode is not None:
-            # O_CREAT's mode is filtered by the umask and ignored when a
-            # leftover temp file already exists, so set it explicitly.
+            # mkstemp creates files with 0o600; set the requested mode explicitly.
             os.fchmod(fd, mode)
+        else:
+            # Preserve standard umask-filtered permissions for non-secret files.
+            os.fchmod(fd, 0o666 & ~_current_umask())
+        # Write, flush, fsync. fsync forces the bytes to disk before the
+        # rename so a crash right after os.replace cannot resurrect the old
+        # content with a half-flushed buffer.
         with os.fdopen(fd, "wb") as f:
+            fd = -1  # Ownership transferred to the file object.
             f.write(content)
             f.flush()
             try:
@@ -63,6 +82,11 @@ def atomic_write_bytes(
                 pass
         os.replace(tmp, p)
     except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             if tmp.exists():
                 tmp.unlink()

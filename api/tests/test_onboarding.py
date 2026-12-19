@@ -361,7 +361,10 @@ async def test_first_runs_default_intent_is_writing(client):
 
 @pytest.mark.asyncio
 async def test_enable_myos_hooks_success(client):
-    """enable-myos-hooks runs myos-track.sh and returns enabled:True on success."""
+    """enable-myos-hooks runs youros-track.sh and returns enabled:True on success."""
+    import os
+    from pathlib import Path
+
     with patch("routers.onboarding.subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(returncode=0, stderr="")
         resp = await client.post("/api/onboarding/enable-myos-hooks")
@@ -369,11 +372,15 @@ async def test_enable_myos_hooks_success(client):
     data = resp.json()
     assert data["enabled"] is True
     assert data["method"] == "track"
+    script_path = Path(mock_run.call_args[0][0][0])
+    assert script_path.name == "youros-track.sh"
+    assert script_path.is_file(), f"Referenced hook script does not exist: {script_path}"
+    assert os.access(script_path, os.X_OK), f"Referenced hook script is not executable: {script_path}"
 
 
 @pytest.mark.asyncio
 async def test_enable_myos_hooks_scope_everywhere(client):
-    """scope=everywhere passes --global to myos-track.sh."""
+    """scope=everywhere passes --global to youros-track.sh."""
     with patch("routers.onboarding.subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(returncode=0, stderr="")
         resp = await client.post("/api/onboarding/enable-myos-hooks", json={"scope": "everywhere"})
@@ -386,20 +393,56 @@ async def test_enable_myos_hooks_scope_everywhere(client):
 
 
 @pytest.mark.asyncio
-async def test_enable_myos_hooks_scope_repo_with_path(client):
-    """scope=repo passes the provided path to myos-track.sh."""
+async def test_enable_myos_hooks_scope_repo_with_path(client, tmp_path):
+    """scope=repo passes the resolved existing directory path to youros-track.sh."""
+    repo_dir = tmp_path / "myproject"
+    repo_dir.mkdir()
     with patch("routers.onboarding.subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(returncode=0, stderr="")
         resp = await client.post(
             "/api/onboarding/enable-myos-hooks",
-            json={"scope": "repo", "path": "/home/user/myproject"},
+            json={"scope": "repo", "path": str(repo_dir)},
         )
     assert resp.status_code == 200
     data = resp.json()
     assert data["enabled"] is True
     assert data["method"] == "repo"
     args = mock_run.call_args[0][0]
-    assert "/home/user/myproject" in args
+    assert str(repo_dir.resolve()) in args
+
+
+@pytest.mark.asyncio
+async def test_enable_myos_hooks_scope_repo_rejects_flag_injection(client):
+    """scope=repo rejects paths starting with '-' so flags cannot be injected."""
+    with patch("routers.onboarding.subprocess.run") as mock_run:
+        for bad_path in ("--global", "--remove", "-h"):
+            resp = await client.post(
+                "/api/onboarding/enable-myos-hooks",
+                json={"scope": "repo", "path": bad_path},
+            )
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["enabled"] is False
+            assert data.get("error")
+    mock_run.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_enable_myos_hooks_scope_repo_rejects_nonexistent_or_file_path(client, tmp_path):
+    """scope=repo rejects paths that do not resolve to an existing directory."""
+    regular_file = tmp_path / "not_a_dir.txt"
+    regular_file.write_text("hi")
+    with patch("routers.onboarding.subprocess.run") as mock_run:
+        for bad_path in (str(tmp_path / "missing_dir"), str(regular_file)):
+            resp = await client.post(
+                "/api/onboarding/enable-myos-hooks",
+                json={"scope": "repo", "path": bad_path},
+            )
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["enabled"] is False
+            assert data.get("error")
+    mock_run.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -414,7 +457,7 @@ async def test_enable_myos_hooks_scope_repo_missing_path(client):
 
 @pytest.mark.asyncio
 async def test_enable_myos_hooks_scope_myos_only(client):
-    """scope=myos-only returns success without calling myos-track.sh."""
+    """scope=myos-only returns success without calling youros-track.sh."""
     with patch("routers.onboarding.subprocess.run") as mock_run:
         resp = await client.post("/api/onboarding/enable-myos-hooks", json={"scope": "myos-only"})
     assert resp.status_code == 200

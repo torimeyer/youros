@@ -5,12 +5,15 @@ etc.) and executes them safely within the workspace boundary.
 """
 
 import asyncio
+import ipaddress
 import json
 import os
+import shlex
+import socket
 import subprocess
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urljoin, urlparse
 
 import httpx
 
@@ -22,6 +25,40 @@ from services.youros_paths import youros_home
 WORKSPACE = PROJECT_ROOT
 COMMAND_TIMEOUT = 120  # seconds
 
+# Directories containing secrets or private user data that chat tools must never read.
+_SECRET_DIR_PARTS = frozenset({".ssh", ".aws", ".gnupg"})
+_SECRET_EXACT_FILENAMES = frozenset({"settings.json"})
+_SECRET_SUFFIXES = (".key", ".pem")
+
+# Shell metacharacters that can chain, redirect, or expand commands.
+_SHELL_META_TOKENS = (";", "&&", "||", "|", "`", "$(", "$", ">", "<", "\n", "\r", "&")
+_SAFE_READONLY_EXECUTABLES = frozenset({"pwd", "whoami", "date", "uname", "which", "echo"})
+_SAFE_GIT_READONLY_SUBCOMMANDS = frozenset({"status", "diff", "log", "show", "rev-parse"})
+_UNSAFE_GIT_FLAGS = ("--output", "-o", "--ext-diff", "--exec", "--upload-pack", "-c")
+
+# Private, loopback, link-local, CGNAT, and IPv6 ULA networks blocked for SSRF protection.
+_SSRF_BLOCKED_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+_SSRF_BLOCKED_HOSTNAMES = frozenset({
+    "localhost",
+    "ip6-localhost",
+    "ip6-loopback",
+    "0.0.0.0",
+    "::",
+})
+_MAX_FETCH_REDIRECTS = 5
+
 
 def _safe_path(raw_path: str) -> Path:
     """Resolve a path and ensure it stays within the workspace.
@@ -30,11 +67,175 @@ def _safe_path(raw_path: str) -> Path:
     Uses config.PROJECT_ROOT at call time so monkeypatching in tests works.
     """
     import config as _cfg
-    resolved = Path(raw_path).expanduser().resolve()
     workspace_resolved = Path(_cfg.PROJECT_ROOT).resolve()
-    if not (resolved == workspace_resolved or str(resolved).startswith(str(workspace_resolved) + os.sep)):
+    candidate = Path(raw_path).expanduser()
+    if candidate.is_absolute():
+        resolved = candidate.resolve()
+    else:
+        resolved = (workspace_resolved / candidate).resolve()
+    if not resolved.is_relative_to(workspace_resolved):
         raise ValueError(f"Path is outside the workspace: {raw_path}")
     return resolved
+
+
+def _is_secret_path(path: Path) -> bool:
+    """Return True if path points to a denied secret or sensitive location."""
+    parts_lower = [part.lower() for part in path.parts]
+    name_lower = path.name.lower()
+
+    if name_lower == ".env" or name_lower.startswith(".env."):
+        return True
+    if any(part in _SECRET_DIR_PARTS for part in parts_lower):
+        return True
+    if name_lower in _SECRET_EXACT_FILENAMES:
+        return True
+    if name_lower.endswith(".json") and ("token" in name_lower or "credentials" in name_lower):
+        return True
+    if any(name_lower.endswith(suffix) for suffix in _SECRET_SUFFIXES):
+        return True
+    for i in range(len(parts_lower) - 1):
+        pair = (parts_lower[i], parts_lower[i + 1])
+        if pair == (".git", "config") or pair == ("library", "messages"):
+            return True
+    return False
+
+
+def _allowed_read_roots() -> list[Path]:
+    """Return all resolved directory roots that read_file is allowed to access."""
+    import config as _cfg
+    home_dir = youros_home().resolve()
+    return [
+        Path(_cfg.PROJECT_ROOT).resolve(),
+        (home_dir / "specs").resolve(),
+        (home_dir / "drafts").resolve(),
+        (home_dir / "files").resolve(),
+    ]
+
+
+def _safe_read_path(raw_path: str) -> Path:
+    """Resolve a path for read_file, enforcing allowed roots and secret denylist."""
+    import config as _cfg
+
+    stripped = (raw_path or "").strip()
+    if stripped.startswith("file://"):
+        stripped = stripped[len("file://"):]
+    if not stripped:
+        raise ValueError("Path cannot be empty")
+
+    workspace_resolved = Path(_cfg.PROJECT_ROOT).resolve()
+    raw_candidate = Path(stripped).expanduser()
+    resolved = (
+        raw_candidate.resolve()
+        if raw_candidate.is_absolute()
+        else (workspace_resolved / raw_candidate).resolve()
+    )
+
+    if _is_secret_path(raw_candidate) or _is_secret_path(resolved):
+        raise ValueError(f"Reading sensitive or secret files is not allowed: {raw_path}")
+
+    for root in _allowed_read_roots():
+        if resolved.is_relative_to(root):
+            return resolved
+
+    raise ValueError(f"Path is outside the workspace: {raw_path}")
+
+
+def _is_safe_readonly_command(command: str) -> bool:
+    """Return True only for simple, non-chained read-only shell commands."""
+    if not command or not command.strip():
+        return False
+    if any(meta in command for meta in _SHELL_META_TOKENS):
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    if not tokens:
+        return False
+
+    exe = tokens[0]
+    args = tokens[1:]
+    if "/" in exe or "\\" in exe:
+        return False
+
+    if exe in _SAFE_READONLY_EXECUTABLES:
+        return True
+
+    if exe == "ls":
+        for arg in args:
+            if _is_secret_path(Path(arg)):
+                return False
+        return True
+
+    if exe == "git":
+        if not args or args[0].startswith("-"):
+            return False
+        if args[0] not in _SAFE_GIT_READONLY_SUBCOMMANDS:
+            return False
+        for arg in args[1:]:
+            if any(arg == flag or arg.startswith(flag + "=") for flag in _UNSAFE_GIT_FLAGS):
+                return False
+        return True
+
+    return False
+
+
+def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True if an IP address is private, loopback, link-local, or otherwise non-public."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        if _is_blocked_ip(ip_obj.ipv4_mapped):
+            return True
+    if (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    ):
+        return True
+    return any(ip_obj in net for net in _SSRF_BLOCKED_NETWORKS)
+
+
+async def _validate_fetch_url(url: str) -> str:
+    """Validate that a URL targets a public HTTP(S) host, blocking SSRF targets."""
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Blocked URL scheme '{parsed.scheme}': only http and https are allowed.")
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        raise ValueError("Blocked URL: missing hostname.")
+    if hostname in _SSRF_BLOCKED_HOSTNAMES or hostname.endswith(".localhost"):
+        raise ValueError(f"Blocked private or loopback host: {hostname}")
+
+    # Direct IP literal check first (covers IPv4, IPv6, and IPv4-mapped IPv6).
+    try:
+        ip_literal = ipaddress.ip_address(hostname)
+    except ValueError:
+        ip_literal = None
+
+    if ip_literal is not None:
+        if _is_blocked_ip(ip_literal):
+            raise ValueError(f"Blocked private, loopback, or link-local IP address: {hostname}")
+        return parsed.geturl()
+
+    # Resolve DNS and ensure every returned IP address is public.
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    loop = asyncio.get_running_loop()
+    infos = await loop.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    if not infos:
+        raise ValueError(f"Could not resolve hostname: {hostname}")
+    for info in infos:
+        sockaddr = info[4]
+        raw_ip = sockaddr[0]
+        # Strip IPv6 zone index (e.g. fe80::1%lo0) before parsing.
+        clean_ip = raw_ip.split("%", 1)[0]
+        resolved_ip = ipaddress.ip_address(clean_ip)
+        if _is_blocked_ip(resolved_ip):
+            raise ValueError(
+                f"Blocked private, loopback, or link-local IP address ({resolved_ip}) for host {hostname}"
+            )
+    return parsed.geturl()
 
 
 # ---- Anthropic tool definitions (sent to the API) ----
@@ -96,13 +297,22 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "run_command",
-        "description": "Run a shell command in the workspace directory. Returns stdout and stderr.",
+        "description": (
+            "Run a shell command in the workspace directory. Returns stdout and stderr. "
+            "Simple read-only commands (such as ls, pwd, echo without shell variables, git status/diff/log) run directly. "
+            "All other shell commands follow a two-step confirmation flow: first call without confirm to get a preview, "
+            "show the exact command to the user, and only call again with confirm=true after the user confirms."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
                 "command": {
                     "type": "string",
                     "description": "The shell command to execute.",
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "description": "Must be true to execute non-read-only commands after user confirmation.",
                 },
             },
             "required": ["command"],
@@ -408,8 +618,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "description": (
             "Send a new email via the user's connected Gmail account. "
             "Use this when the user asks to send, email, or write to someone. "
-            "The email is sent immediately. If the user's Gmail is not connected or "
-            "send permission is missing, returns an error with instructions."
+            "Two-step confirmation flow: first call without confirm to preview the draft. "
+            "Show the recipient, subject, and body to the user and ask for confirmation. "
+            "Only after the user confirms, call again with confirm=true to actually send it. "
+            "If the user's Gmail is not connected or send permission is missing, returns an error with instructions."
         ),
         "input_schema": {
             "type": "object",
@@ -426,33 +638,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Plain text email body.",
                 },
+                "confirm": {
+                    "type": "boolean",
+                    "description": "Must be true to actually send the email. False or omitted returns a preview.",
+                },
             },
             "required": ["to", "subject", "body"],
-        },
-    },
-    {
-        "name": "send_imessage",
-        "description": (
-            "Send an iMessage or SMS text to someone. "
-            "Use this when the user says 'text', 'message', 'iMessage', 'let [name] know via text', "
-            "or anything that implies sending a text message (not email). "
-            "Sends immediately from the user's Mac Messages app. "
-            "Recipient should be a phone number (e.g. +15551234567) or email address registered with iMessage. "
-            "Only works on macOS with the Messages app available."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "recipient": {
-                    "type": "string",
-                    "description": "Phone number (+1XXXXXXXXXX) or iMessage-registered email address of the recipient.",
-                },
-                "text": {
-                    "type": "string",
-                    "description": "The message text to send.",
-                },
-            },
-            "required": ["recipient", "text"],
         },
     },
     {
@@ -678,18 +869,6 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "search_imessage",
-        "description": "Search iMessage conversation history by text content. Only available on macOS with access granted.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Text to search for in messages."},
-                "limit": {"type": "integer", "description": "Max messages to return (default 10)."},
-            },
-            "required": ["query"],
-        },
-    },
-    {
         "name": "search_contacts",
         "description": "Search macOS Contacts by name prefix. Returns name, phone, and email.",
         "input_schema": {
@@ -726,7 +905,10 @@ async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
         elif name == "edit_file":
             return await _edit_file(input_data["path"], input_data["old_text"], input_data["new_text"])
         elif name == "run_command":
-            return await _run_command(input_data["command"])
+            return await _run_command(
+                input_data["command"],
+                confirm=bool(input_data.get("confirm", False)),
+            )
         elif name == "list_directory":
             return await _list_directory(input_data.get("path", ""))
         elif name == "search_files":
@@ -782,11 +964,7 @@ async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
                 to=input_data["to"],
                 subject=input_data["subject"],
                 body=input_data["body"],
-            )
-        elif name == "send_imessage":
-            return await _send_imessage(
-                recipient=input_data["recipient"],
-                text=input_data["text"],
+                confirm=bool(input_data.get("confirm", False)),
             )
         elif name == "delete_emails":
             return await _delete_emails(
@@ -849,14 +1027,6 @@ async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
                 state=input_data.get("state", "open"), per_page=int(input_data.get("per_page", 10))
             )
             return json.dumps(issues, default=str)
-        elif name == "search_imessage":
-            from services import imessage as _imessage
-            if not _imessage.is_available().get("available", False):
-                return "iMessage is not available on this machine."
-            messages = await _imessage.search_messages(
-                input_data.get("query", ""), limit=int(input_data.get("limit", 10))
-            )
-            return json.dumps(messages, default=str)
         elif name == "search_contacts":
             from services import imessage_contacts as _contacts
             contacts = await asyncio.get_event_loop().run_in_executor(
@@ -872,29 +1042,10 @@ async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
 
 
 async def _read_file(path: str) -> str:
-    # Bug 2 fix: strip file:// prefix so drag-and-drop paths work directly.
-    # The user explicitly provided this path, so we honor it even if it falls
-    # outside the workspace boundary (user-supplied absolute paths are trusted).
-    stripped = path.strip()
-    if stripped.startswith("file://"):
-        stripped = stripped[len("file://"):]
-    # Try user-supplied path first (absolute or file:// converted)
-    if stripped.startswith("/") or stripped.startswith("~"):
-        direct = Path(stripped).expanduser().resolve()
-        if direct.exists() and direct.is_file():
-            content = direct.read_text(errors="replace")
-            if len(content) > 50_000:
-                return content[:50_000] + f"\n\n... (truncated, file is {len(content)} characters)"
-            return content
-        # Path was given explicitly but not found - return informative error
-        # rather than silently trying workspace-relative fallback.
-        if stripped.startswith("/"):
-            return f"File not found: {stripped}"
-    # Fall back to workspace-scoped path resolution
     try:
-        safe = _safe_path(path)
+        safe = _safe_read_path(path)
     except ValueError as e:
-        return str(e)
+        return f"Error: {e}"
     if not safe.exists():
         return f"File not found: {path}"
     if not safe.is_file():
@@ -928,7 +1079,13 @@ async def _edit_file(path: str, old_text: str, new_text: str) -> str:
     return f"Edited {safe}"
 
 
-async def _run_command(command: str) -> str:
+async def _run_command(command: str, confirm: bool = False) -> str:
+    if not confirm and not _is_safe_readonly_command(command):
+        return (
+            f"Confirmation required before running shell command: `{command}`\n"
+            "Show this exact command to the user and ask for confirmation. "
+            "Only after the user confirms, call run_command again with confirm=true."
+        )
     try:
         proc = await asyncio.create_subprocess_shell(
             command,
@@ -1538,10 +1695,32 @@ async def _web_search(query: str) -> str:
 
 
 async def _web_fetch(url: str) -> str:
-    """Fetch a web page and return its text content."""
+    """Fetch a public web page and return its text content, blocking SSRF targets."""
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=15) as client:
-            resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
+        current_url = await _validate_fetch_url(url)
+    except ValueError as e:
+        return f"Fetch blocked: {e}"
+    except Exception as e:
+        return f"Fetch failed: {e}"
+
+    try:
+        async with httpx.AsyncClient(follow_redirects=False, timeout=15) as client:
+            resp = None
+            for _ in range(_MAX_FETCH_REDIRECTS + 1):
+                resp = await client.get(current_url, headers={"User-Agent": "Mozilla/5.0"})
+                is_redirect = getattr(resp, "is_redirect", False) or resp.status_code in (301, 302, 303, 307, 308)
+                location = resp.headers.get("location") if is_redirect else None
+                if location:
+                    next_url = urljoin(current_url, location)
+                    try:
+                        current_url = await _validate_fetch_url(next_url)
+                    except ValueError as e:
+                        return f"Fetch blocked on redirect: {e}"
+                    continue
+                break
+            else:
+                return f"Fetch failed: too many redirects (limit {_MAX_FETCH_REDIRECTS})."
+
             import re
             # Strip HTML tags for a text-only view
             text = re.sub(r'<script[^>]*>.*?</script>', '', resp.text, flags=re.DOTALL)
@@ -1757,8 +1936,8 @@ async def _create_calendar_event(
         return f"Could not create the calendar event: {exc}"
 
 
-async def _send_email(to: str, subject: str, body: str) -> str:
-    """Send a new email via the user's connected Gmail account."""
+async def _send_email(to: str, subject: str, body: str, confirm: bool = False) -> str:
+    """Preview or send a new email via the user's connected Gmail account."""
     try:
         from services.google_auth import is_authenticated, get_email
         if not is_authenticated():
@@ -1772,6 +1951,17 @@ async def _send_email(to: str, subject: str, body: str) -> str:
             return (
                 "Gmail send access has not been granted. "
                 "Reconnect your Google account in Settings to enable sending emails."
+            )
+
+        if not confirm:
+            preview_body = body if len(body) <= 500 else body[:500] + "... (truncated)"
+            return (
+                "Confirmation required before sending email:\n"
+                f"To: {to}\n"
+                f"Subject: {subject}\n"
+                f"Body:\n{preview_body}\n\n"
+                "Show this draft to the user and ask for confirmation. "
+                "Only after the user confirms, call send_email again with confirm=true."
             )
 
         import base64
@@ -1809,46 +1999,6 @@ async def _send_email(to: str, subject: str, body: str) -> str:
         return f"Email sent to {to} with subject \"{subject}\"."
     except Exception as exc:
         return f"Could not send email: {exc}"
-
-
-async def _send_imessage(recipient: str, text: str) -> str:
-    """Send an iMessage via the Mac Messages app.
-
-    If recipient looks like a name (no @ and no digits), tries to resolve it
-    via the local Contacts book before sending.
-    """
-    import re
-    try:
-        from services import imessage as imessage_svc
-        status = imessage_svc.is_available()
-        if not status.get("available"):
-            return status.get("reason", "iMessage is not available on this device.")
-
-        resolved = recipient.strip()
-        looks_like_name = "@" not in resolved and not re.search(r"\d", resolved)
-        if looks_like_name:
-            from services import imessage_contacts as contacts_svc
-            matches = contacts_svc.search_by_prefix(resolved, limit=5)
-            if not matches:
-                return (
-                    f"Could not find a contact named \"{resolved}\". "
-                    "Try again with their phone number or email address."
-                )
-            if len(matches) > 1:
-                names = ", ".join(m["name"] for m in matches)
-                return (
-                    f"Found multiple contacts matching \"{resolved}\": {names}. "
-                    "Please be more specific or use a phone number."
-                )
-            resolved = matches[0]["identifier"]
-            display_name = matches[0]["name"]
-        else:
-            display_name = resolved
-
-        await imessage_svc.send_message(recipient=resolved, text=text)
-        return f'Sent to {display_name}: "{text}"'
-    except Exception as exc:
-        return f"Could not send the message: {exc}"
 
 
 async def _delete_emails(

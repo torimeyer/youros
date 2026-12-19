@@ -42,7 +42,7 @@ async def test_claude_discovery_verifies_pid_liveness_and_normalizes_shape():
     sample = [
         {
             "pid": 14165,
-            "cwd": "/Users/torimeyer/claude/torios",
+            "cwd": "/Users/alex/projects/torios",
             "kind": "interactive",
             "startedAt": 1794502911862,
             "sessionId": "6b60ca12-6edc-46a2-9529-1edf91b1a73b",
@@ -51,7 +51,7 @@ async def test_claude_discovery_verifies_pid_liveness_and_normalizes_shape():
         },
         {
             "pid": 22010,
-            "cwd": "/Users/torimeyer/work/core",
+            "cwd": "/Users/alex/work/core",
             "kind": "background",
             "startedAt": 1794502990000,
             "sessionId": "bg-sess-999",
@@ -60,7 +60,7 @@ async def test_claude_discovery_verifies_pid_liveness_and_normalizes_shape():
         },
         {
             "pid": 99999,
-            "cwd": "/Users/torimeyer/claude/torios",
+            "cwd": "/Users/alex/projects/torios",
             "kind": "interactive",
             "startedAt": 1794502900000,
             "sessionId": "ghost-dead-session",
@@ -100,7 +100,7 @@ async def test_claude_discovery_verifies_pid_liveness_and_normalizes_shape():
     assert interactive["runtime"] == "claude"
     assert interactive["kind"] == "interactive"
     assert interactive["pid"] == 14165
-    assert interactive["cwd"] == "/Users/torimeyer/claude/torios"
+    assert interactive["cwd"] == "/Users/alex/projects/torios"
     assert interactive["status"] == "idle"
     assert interactive["external"] is True
     assert interactive["name"] == "torios-17"
@@ -156,7 +156,7 @@ async def test_gemini_local_jsonl_discovery_active_idle_stale_and_tail_cap(tmp_p
     # 1. Active session (<5 min) with .project_root and sessionId in JSONL
     active_proj = gemini_tmp / "torios-slug"
     (active_proj / "chats").mkdir(parents=True)
-    (active_proj / ".project_root").write_text("/Users/torimeyer/claude/torios\n", encoding="utf-8")
+    (active_proj / ".project_root").write_text("/Users/alex/projects/torios\n", encoding="utf-8")
     active_file = active_proj / "chats" / "session-2026-11-14T01-02-ad8a3b58.jsonl"
     active_lines = [
         json.dumps({"sessionId": "ad8a3b58-3a45-48e0-a0a5-4dba32d9b910", "kind": "main"}),
@@ -211,7 +211,7 @@ async def test_gemini_local_jsonl_discovery_active_idle_stale_and_tail_cap(tmp_p
     assert active_row["kind"] == "interactive"
     assert active_row["status"] == "active"
     assert active_row["pid"] is None
-    assert active_row["cwd"] == "/Users/torimeyer/claude/torios"
+    assert active_row["cwd"] == "/Users/alex/projects/torios"
     assert active_row["external"] is True
     assert "Inspecting session router" in active_row["activity"]
     assert active_row["recent_files"] == []
@@ -310,7 +310,7 @@ async def test_claude_discovery_uses_transcript_mtime_for_last_active_including_
     projects_dir = tmp_path / "claude_projects"
 
     # 1. Standard repo session: startedAt is 4h ago, transcript touched 45s ago
-    repo_proj = projects_dir / "-Users-torimeyer-claude-torios"
+    repo_proj = projects_dir / "-Users-alex-projects-torios"
     repo_proj.mkdir(parents=True)
     repo_jsonl = repo_proj / "6b60ca12-6edc-46a2-9529-1edf91b1a73b.jsonl"
     repo_jsonl.write_text('{"type":"assistant"}\n', encoding="utf-8")
@@ -318,7 +318,7 @@ async def test_claude_discovery_uses_transcript_mtime_for_last_active_including_
     os.utime(repo_jsonl, (repo_mtime, repo_mtime))
 
     # 2. Worktree session with dots in /.claude/worktrees/ and branch name: touched 90s ago
-    wt_proj = projects_dir / "-Users-torimeyer-claude-torios--claude-worktrees-agent-v4-1-fix"
+    wt_proj = projects_dir / "-Users-alex-projects-torios--claude-worktrees-agent-v4-1-fix"
     wt_proj.mkdir(parents=True)
     wt_jsonl = wt_proj / "wt-sess-abc123.jsonl"
     wt_jsonl.write_text('{"type":"assistant"}\n', encoding="utf-8")
@@ -328,7 +328,7 @@ async def test_claude_discovery_uses_transcript_mtime_for_last_active_including_
     sample = [
         {
             "pid": 14165,
-            "cwd": "/Users/torimeyer/claude/torios",
+            "cwd": "/Users/alex/projects/torios",
             "kind": "interactive",
             "startedAt": four_hours_ago_ms,
             "sessionId": "6b60ca12-6edc-46a2-9529-1edf91b1a73b",
@@ -337,7 +337,7 @@ async def test_claude_discovery_uses_transcript_mtime_for_last_active_including_
         },
         {
             "pid": 14166,
-            "cwd": "/Users/torimeyer/claude/torios/.claude/worktrees/agent-v4.1-fix",
+            "cwd": "/Users/alex/projects/torios/.claude/worktrees/agent-v4.1-fix",
             "kind": "background",
             "startedAt": four_hours_ago_ms,
             "sessionId": "wt-sess-abc123",
@@ -346,7 +346,7 @@ async def test_claude_discovery_uses_transcript_mtime_for_last_active_including_
         },
         {
             "pid": 14167,
-            "cwd": "/Users/torimeyer/claude/no-transcript-repo",
+            "cwd": "/Users/alex/projects/no-transcript-repo",
             "kind": "interactive",
             "startedAt": four_hours_ago_ms,
             "sessionId": "missing-transcript-id",
@@ -403,19 +403,19 @@ async def test_gemini_discovery_suppresses_worktrees_api_and_active_helpers_but_
     _seed_gemini(
         "agent-claude-wt",
         "gem-wt-claude-1",
-        "/Users/torimeyer/claude/torios/.claude/worktrees/agent-claude-wt",
+        "/Users/alex/projects/torios/.claude/worktrees/agent-claude-wt",
     )
     # 2. Backend-supervised yourOS worktree -> MUST BE SUPPRESSED
     _seed_gemini(
         "agent-youros-wt",
         "gem-wt-youros-2",
-        "/Users/torimeyer/claude/torios/.youros/worktrees/agent-youros-wt",
+        "/Users/alex/projects/torios/.youros/worktrees/agent-youros-wt",
     )
     # 3. api/ one-shot with .project_root -> MUST BE SUPPRESSED
     _seed_gemini(
         "api",
         "gem-api-oneshot-3",
-        "/Users/torimeyer/claude/torios/api",
+        "/Users/alex/projects/torios/api",
     )
     # 4. api-N one-shot without .project_root -> MUST BE SUPPRESSED
     _seed_gemini(
@@ -427,45 +427,45 @@ async def test_gemini_discovery_suppresses_worktrees_api_and_active_helpers_but_
     _seed_gemini(
         "helper-repo",
         "gem-active-helper-5",
-        "/Users/torimeyer/work/helper-repo",
+        "/Users/alex/work/helper-repo",
     )
     # 6. Interactive human Gemini CLI in torios (running Gemini helper is in a WORKTREE,
     #    completed Gemini helper was in torios, running Claude helper is in torios) -> MUST BE KEPT
     _seed_gemini(
         "torios",
         "gem-human-torios-6",
-        "/Users/torimeyer/claude/torios",
+        "/Users/alex/projects/torios",
     )
-    # 7. Interactive human Gemini CLI in pepper-runway -> MUST BE KEPT
+    # 7. Interactive human Gemini CLI in demo-app -> MUST BE KEPT
     _seed_gemini(
-        "pepper-runway",
-        "gem-human-pepper-7",
-        "/Users/torimeyer/claude/pepper-runway",
+        "demo-app",
+        "gem-human-demo-7",
+        "/Users/alex/projects/demo-app",
     )
 
     fake_agent_metadata = {
         "gemini-helper-direct": {
             "status": "running",
             "runtime": "gemini",
-            "repo_path": "/Users/torimeyer/work/helper-repo",
+            "repo_path": "/Users/alex/work/helper-repo",
             "worktree_path": None,
         },
         "gemini-helper-in-worktree": {
             "status": "running",
             "runtime": "gemini",
-            "repo_path": "/Users/torimeyer/claude/torios",
-            "worktree_path": "/Users/torimeyer/claude/torios/.youros/worktrees/agent-youros-wt",
+            "repo_path": "/Users/alex/projects/torios",
+            "worktree_path": "/Users/alex/projects/torios/.youros/worktrees/agent-youros-wt",
         },
         "gemini-helper-completed": {
             "status": "completed",
             "runtime": "gemini",
-            "repo_path": "/Users/torimeyer/claude/torios",
+            "repo_path": "/Users/alex/projects/torios",
             "worktree_path": None,
         },
         "claude-helper-running": {
             "status": "running",
             "runtime": "claude",
-            "repo_path": "/Users/torimeyer/claude/torios",
+            "repo_path": "/Users/alex/projects/torios",
             "worktree_path": None,
         },
     }
@@ -477,7 +477,7 @@ async def test_gemini_discovery_suppresses_worktrees_api_and_active_helpers_but_
         results = await runtime_sessions.discover_gemini_sessions(now=now)
 
     found_ids = {r["id"] for r in results}
-    assert found_ids == {"gem-human-torios-6", "gem-human-pepper-7"}
+    assert found_ids == {"gem-human-torios-6", "gem-human-demo-7"}
 
 
 def test_find_claude_binary_uses_injected_fallback_dirs_without_mock_detection(tmp_path):

@@ -307,7 +307,7 @@ async def _upgrade_ostk() -> str:
             if not version:
                 return "Error updating ostk: could not determine latest version"
 
-            tarball_name = f"ostk-v{version}-{platform_str}.tar.gz"
+            tarball_name = f"ostk-{version}-{platform_str}.tar.gz"
             download_url = (
                 f"https://github.com/{OSTK_REPO}/releases/download/"
                 f"v{version}/{tarball_name}"

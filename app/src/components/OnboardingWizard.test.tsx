@@ -56,6 +56,7 @@ describe('OnboardingWizard (3-step personal flow: Connect -> Tracking -> Persona
     localStorageMock.clear()
     useAppStore.setState({
       onboarded: false,
+      enterpriseEnabled: false,
       osName: 'yourOS',
       darkMode: true,
       defaultChatModel: 'claude',
@@ -244,12 +245,12 @@ describe('OnboardingWizard (3-step personal flow: Connect -> Tracking -> Persona
     expect(screen.getByTestId('vertex-signed-in-no-project')).toHaveTextContent(/Pick a project/i)
   })
 
-  it('Connect step sections show Anthropic, Google, Atlassian, GitHub headings', async () => {
+  it('Connect step sections show Anthropic, Google, GitHub headings (and Atlassian only when enterpriseEnabled)', async () => {
     render(<OnboardingWizard />)
     const connectEl = screen.getByTestId('step-connect')
     expect(connectEl).toHaveTextContent(/Anthropic/i)
     expect(connectEl).toHaveTextContent(/Google/i)
-    expect(connectEl).toHaveTextContent(/Atlassian/i)
+    expect(connectEl).not.toHaveTextContent(/Atlassian/i)
     await waitFor(() => {
       expect(connectEl).toHaveTextContent(/GitHub/i)
     })
@@ -348,7 +349,7 @@ describe('OnboardingWizard - ostk kernel and HUMANFILE trust posture (→3061)',
     vi.clearAllMocks()
     localStorageMock.clear()
     window.history.replaceState({}, '', '/')
-    useAppStore.setState({ onboarded: false, osName: '', darkMode: false })
+    useAppStore.setState({ onboarded: false, enterpriseEnabled: false, osName: '', darkMode: false })
   })
 
   it('renders humanfile-trust-warning with ostk trust sign recovery instructions when humanfile_valid is false', async () => {
@@ -358,7 +359,7 @@ describe('OnboardingWizard - ostk kernel and HUMANFILE trust posture (→3061)',
           claude_code: true,
           ostk_available: true,
           humanfile_valid: false,
-          humanfile_warning: 'HUMANFILE at /Users/torimeyer/.HUMANFILE has been modified since signing. Run ostk trust sign ~/.HUMANFILE to re-sign.',
+          humanfile_warning: 'HUMANFILE at /Users/alex/projects/demo-app/.HUMANFILE has been modified since signing. Run ostk trust sign ~/.HUMANFILE to re-sign.',
         })
       }
       return Promise.resolve({})
@@ -424,6 +425,7 @@ describe('OnboardingWizard - Enter key advances steps', () => {
     vi.mocked(api.patch).mockResolvedValue({})
     useAppStore.setState({
       onboarded: false,
+      enterpriseEnabled: false,
       osName: 'yourOS',
       darkMode: false,
     })
@@ -683,7 +685,7 @@ describe('OnboardingWizard - Atlassian and GitHub setup cards', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorageMock.clear()
-    useAppStore.setState({ onboarded: false, osName: '', darkMode: false })
+    useAppStore.setState({ onboarded: false, enterpriseEnabled: true, osName: '', darkMode: false })
     vi.mocked(api.get).mockImplementation((path: string) => {
       if (path === '/providers/detect') return Promise.resolve({})
       if (path === '/atlassian/status') return Promise.resolve({ connected: false })
@@ -832,6 +834,7 @@ describe('OnboardingWizard - TrackingStep repo path (→1520)', () => {
     localStorageMock.clear()
     useAppStore.setState({
       onboarded: false,
+      enterpriseEnabled: false,
       osName: 'yourOS',
       darkMode: true,
       defaultChatModel: 'claude',
@@ -1045,6 +1048,7 @@ describe('OnboardingWizard - provider detection UI bugs (Bug 1, 3, 4)', () => {
   })
 
   it('shows Jira already-connected badge when /atlassian/status returns connected (Bug 4)', async () => {
+    useAppStore.setState({ enterpriseEnabled: true })
     vi.mocked(api.get).mockImplementation((path: string) => {
       if (path === '/providers/detect') return Promise.resolve({})
       if (path === '/secrets/key-status') return Promise.resolve({})
@@ -1057,6 +1061,7 @@ describe('OnboardingWizard - provider detection UI bugs (Bug 1, 3, 4)', () => {
   })
 
   it('does not crash when /atlassian/status errors (Bug 4)', async () => {
+    useAppStore.setState({ enterpriseEnabled: true })
     vi.mocked(api.get).mockImplementation((path: string) => {
       if (path === '/providers/detect') return Promise.resolve({})
       if (path === '/secrets/key-status') return Promise.resolve({})
@@ -1150,7 +1155,7 @@ describe('OnboardingWizard - Atlassian per-product detection (→2611)', () => {
     vi.clearAllMocks()
     localStorageMock.clear()
     window.history.replaceState({}, '', '/')
-    useAppStore.setState({ onboarded: false, osName: '', darkMode: false })
+    useAppStore.setState({ onboarded: false, enterpriseEnabled: true, osName: '', darkMode: false })
   })
 
   it('shows per-product lines when only Jira is connected', async () => {
@@ -1213,7 +1218,7 @@ describe('OnboardingWizard - one-click HUMANFILE trust signing (->3115)', () => 
     vi.clearAllMocks()
     localStorageMock.clear()
     window.history.replaceState({}, '', '/')
-    useAppStore.setState({ onboarded: false, osName: '', darkMode: false })
+    useAppStore.setState({ onboarded: false, enterpriseEnabled: false, osName: '', darkMode: false })
   })
 
   afterEach(() => {

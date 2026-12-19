@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'react'
-import { useWebSocket } from './useWebSocket'
+import { useEffect } from 'react'
 import { useGrantsStore, type GrantRequest } from '../stores/grantsStore'
+import { subscribeSharedSocket } from '../lib/sharedSocket'
 import { api } from '../lib/api'
 
 const FALLBACK_POLL_MS = 5000
@@ -12,60 +12,84 @@ interface GrantsFrame {
 }
 
 export function useGrantsFeed() {
-  const { lastMessage, isConnected } = useWebSocket('/api/ws/grants/state', true)
-  const setGrants = useGrantsStore((s) => s.setGrants)
-  const setConnected = useGrantsStore((s) => s.setConnected)
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const fallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
   useEffect(() => {
-    if (!lastMessage) return
-    const frame = lastMessage as unknown as GrantsFrame
-    if ((frame.type === 'snapshot' || frame.type === 'delta') && Array.isArray(frame.grants)) {
-      setGrants(frame.grants)
-    }
-  }, [lastMessage, setGrants])
+    let pollTimer: ReturnType<typeof setTimeout> | null = null
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null
+    let cancelled = false
+    let wsUp = false
 
-  useEffect(() => {
-    setConnected(isConnected)
-
-    if (isConnected) {
-      if (fallbackTimerRef.current !== null) {
-        clearTimeout(fallbackTimerRef.current)
-        fallbackTimerRef.current = null
+    const stopPolling = () => {
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer)
+        fallbackTimer = null
       }
-      if (pollRef.current !== null) {
-        clearInterval(pollRef.current)
-        pollRef.current = null
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer)
+        pollTimer = null
       }
-      return
     }
 
-    fallbackTimerRef.current = setTimeout(() => {
-      fallbackTimerRef.current = null
-      if (pollRef.current !== null) return
-      pollRef.current = setInterval(async () => {
-        try {
-          const data = await api.get<{ grants?: GrantRequest[] }>('/agents/grants?status=pending')
-          setGrants(data.grants ?? [])
-        } catch {
-          // network error during fallback — ignore, retry next interval
+    const tick = async () => {
+      if (cancelled || wsUp || document.hidden) return
+      try {
+        const data = await api.get<{ grants?: GrantRequest[] }>('/agents/grants?status=pending')
+        if (!cancelled) {
+          useGrantsStore.getState().setGrants(data.grants ?? [])
         }
-      }, FALLBACK_POLL_MS)
-    }, FALLBACK_DELAY_MS)
-
-    return () => {
-      if (fallbackTimerRef.current !== null) {
-        clearTimeout(fallbackTimerRef.current)
-        fallbackTimerRef.current = null
+      } catch {
+        // Network error during fallback: ignore and retry next interval.
+      }
+      if (!cancelled && !wsUp && !document.hidden) {
+        pollTimer = setTimeout(tick, FALLBACK_POLL_MS)
       }
     }
-  }, [isConnected, setConnected, setGrants])
 
-  useEffect(() => {
+    const scheduleFallback = () => {
+      if (cancelled || wsUp || document.hidden || fallbackTimer !== null || pollTimer !== null) {
+        return
+      }
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null
+        if (cancelled || wsUp || document.hidden || pollTimer !== null) return
+        void tick()
+      }, FALLBACK_DELAY_MS)
+    }
+
+    const unsubscribe = subscribeSharedSocket('/api/ws/grants/state', {
+      onOpen: () => {
+        wsUp = true
+        useGrantsStore.getState().setConnected(true)
+        stopPolling()
+      },
+      onMessage: (msg) => {
+        const frame = msg as GrantsFrame
+        if ((frame.type === 'snapshot' || frame.type === 'delta') && Array.isArray(frame.grants)) {
+          useGrantsStore.getState().setGrants(frame.grants)
+        }
+      },
+      onClose: () => {
+        wsUp = false
+        useGrantsStore.getState().setConnected(false)
+        scheduleFallback()
+      },
+    })
+
+    scheduleFallback()
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopPolling()
+      } else if (!wsUp) {
+        scheduleFallback()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
     return () => {
-      if (pollRef.current !== null) clearInterval(pollRef.current)
-      if (fallbackTimerRef.current !== null) clearTimeout(fallbackTimerRef.current)
+      cancelled = true
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      stopPolling()
+      unsubscribe()
     }
   }, [])
 }

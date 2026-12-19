@@ -41,7 +41,7 @@ from services.origin_guard import OriginGuardMiddleware
 from services.security_headers import SecurityHeadersMiddleware
 from services.slow_call_middleware import SlowCallMiddleware
 
-from routers import tasks, dashboard, settings, agents, chat, status, projects, transcripts, costs, auth, onboarding, onboarding_pack, search, threads, secrets, activity, specs, guesswho, files, beautify, drive, notifications, upgrade, sync, calendar, gmail, gmail_reply, gmail_triage, meeting_prep, meeting_tasks as meeting_tasks_router, workspace, briefing, workflows, export, task_suggestions as task_suggestions_router, recurring_tasks as recurring_tasks_router, agent_patterns, agentfiles, indexing, knowledge, predictions, growth, task_audit, github, push, decisions, sessions, dogwalk, prototypes, models as models_router, probes, trace, providers, adoption, since_you_last_looked, agent_undo, mcp_catalog, my_setup, gemini as gemini_router, inbox as inbox_router, spec_drive, meeting_tasks
+from routers import tasks, dashboard, settings, agents, chat, status, projects, transcripts, costs, auth, onboarding, onboarding_pack, search, threads, secrets, activity, specs, guesswho, files, beautify, drive, notifications, upgrade, sync, calendar, gmail, gmail_reply, gmail_triage, meeting_prep, meeting_tasks as meeting_tasks_router, workspace, briefing, workflows, export, task_suggestions as task_suggestions_router, recurring_tasks as recurring_tasks_router, agent_patterns, agentfiles, indexing, knowledge, predictions, growth, task_audit, github, push, decisions, sessions, prototypes, models as models_router, probes, trace, providers, adoption, since_you_last_looked, agent_undo, mcp_catalog, my_setup, gemini as gemini_router, inbox as inbox_router, spec_drive
 from routers import theme_rollup
 from routers import tack as tack_router
 from routers import patterns as patterns_router
@@ -204,6 +204,11 @@ async def lifespan(app: FastAPI):
         await _start_autonomous_background_work(app)
     yield
     await notify_chat_clients_on_shutdown()
+    try:
+        from services import claude_code_provider
+        claude_code_provider.evict_all_warm_procs()
+    except Exception:
+        pass
     # →1569: cancel background tasks started via _keep() so async tests using
     # AsyncClient(ASGITransport(app=app)) do not leak tasks across event loops.
     for t in list(_STARTUP_TASKS):
@@ -394,7 +399,6 @@ app.include_router(gmail_reply.router, prefix="/api")
 app.include_router(gmail_triage.router, prefix="/api")
 app.include_router(meeting_prep.router, prefix="/api")
 app.include_router(meeting_tasks_router.router, prefix="/api")
-app.include_router(meeting_tasks.router, prefix="/api")
 app.include_router(workspace.router, prefix="/api")
 app.include_router(briefing.router, prefix="/api")
 app.include_router(workflows.router, prefix="/api")
@@ -419,7 +423,6 @@ app.include_router(time_router.router, prefix="/api")
 app.include_router(primitives_router.router, prefix="/api")
 app.include_router(parked_tasks_router.router)
 app.include_router(turn_audit_router.router, prefix="/api")
-app.include_router(dogwalk.router, prefix="/api")
 app.include_router(prototypes.router, prefix="/api")
 app.include_router(models_router.router, prefix="/api")
 app.include_router(probes.router, prefix="/api")
@@ -558,8 +561,8 @@ async def schedule_upgrade_check():
                 return
 
             result = await check_all()
-            myos = result.get("myos", {})
-            ostk = result.get("ostk", {})
+            myos = result.get("youros") or result.get("myos") or {}
+            ostk = result.get("ostk") or {}
 
             behind_parts = []
             if myos.get("behind"):
@@ -1269,25 +1272,49 @@ async def install_signal_shutdown_hook():
 
     # Strong-ref set so the notify task is not GC'd before it finishes.
     _shutdown_tasks: set = set()
+    previous_handlers: dict[int, object] = {}
+
+    async def _finish_shutdown(signum):
+        try:
+            await asyncio.wait_for(_notify_and_continue(), timeout=0.5)
+        except Exception:
+            pass
+        prev = previous_handlers.get(signum)
+        if callable(prev):
+            try:
+                prev(signum, None)
+            except Exception:
+                pass
+        elif prev == signal.SIG_IGN:
+            return
+        else:
+            try:
+                signal.signal(signum, signal.SIG_DFL)
+            except Exception:
+                pass
+            signal.raise_signal(signum)
 
     def _handler(signum):
-        # Schedule the notifier and then re-raise the default signal
-        # behavior so uvicorn's own shutdown still proceeds.
-        t = asyncio.create_task(_notify_and_continue())
-        _shutdown_tasks.add(t)
-        t.add_done_callback(_shutdown_tasks.discard)
-        # Remove our handler so a second signal hits the default.
+        # Remove our asyncio signal handler and restore any prior Python
+        # handler (such as uvicorn's Server.handle_exit) right away so a
+        # second signal reaches uvicorn's force-exit path immediately.
         try:
             loop.remove_signal_handler(signum)
         except Exception:
             pass
-        # Re-deliver to the default handler by raising it through
-        # python's signal module.
-        import os
-        os.kill(os.getpid(), signum)
+        prev = previous_handlers.get(signum)
+        if callable(prev):
+            try:
+                signal.signal(signum, prev)
+            except Exception:
+                pass
+        t = asyncio.create_task(_finish_shutdown(signum))
+        _shutdown_tasks.add(t)
+        t.add_done_callback(_shutdown_tasks.discard)
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
+            previous_handlers[sig] = signal.getsignal(sig)
             loop.add_signal_handler(sig, lambda s=sig: _handler(s))
         except (NotImplementedError, RuntimeError):
             # add_signal_handler is unavailable on Windows and some

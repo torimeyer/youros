@@ -58,7 +58,6 @@ STORE_PATH_CONSTANTS = {
     "routers.knowledge": "KNOWLEDGE_PATH",
     "routers.growth": "GROWTH_PATH",
     "services.imessage": "IMESSAGE_CACHE_DIR",
-    "services.dogwalk_store": "DOGWALK_LEADS_PATH",
     "services.prototypes_store": "PROTOTYPES_PATH",
     "services.task_source_store": "TASK_SOURCE_PATH",
     "services.gemini_captures_store": "GEMINI_CAPTURES_PATH",

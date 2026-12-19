@@ -43,12 +43,18 @@ export default function OnboardingWizard() {
   const setInstanceMode = useAppStore((s) => s.setInstanceMode)
   const setOrgName = useAppStore((s) => s.setOrgName)
   const setAgentsLastViewed = useAppStore((s) => s.setAgentsLastViewed)
+  const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled)
 
   // Local state
   const [selectedProvider, setSelectedProvider] = useState('Anthropic')
   const [apiKey, setApiKey] = useState('')
   const [keySaved, setKeySaved] = useState(false)
-  const [detectedProvider, setDetectedProvider] = useState<string | null>(null)
+  const [detectedAnthropic, setDetectedAnthropic] = useState<string | null>(null)
+  const [detectedGemini, setDetectedGemini] = useState<string | null>(null)
+  const [detectedBedrock, setDetectedBedrock] = useState(false)
+  const userPickedProviderRef = useRef(false)
+  const [finishing, setFinishing] = useState(false)
+  const finishingRef = useRef(false)
   const [vertexAiSignedIn, setVertexAiSignedIn] = useState(false)
   const [humanfileValid, setHumanfileValid] = useState<boolean | null>(null)
   const [humanfileWarning, setHumanfileWarning] = useState<string | null>(null)
@@ -96,13 +102,16 @@ export default function OnboardingWizard() {
       humanfile_warning?: string | null
     }>('/providers/detect')
       .then((data) => {
-        if (data.claude_code) setDetectedProvider('Claude Code')
-        else if (data.anthropic_key) setDetectedProvider('Anthropic')
-        else if (data.gemini_key) setDetectedProvider('Gemini')
-        else if (data.gemini_cli) setDetectedProvider('Gemini')
-        else if (data.vertex_ai) setDetectedProvider('Vertex AI')
-        else if (data.bedrock) setDetectedProvider('AWS Bedrock')
-        else setDetectedProvider(null)
+        const anthropicLabel = data.claude_code ? 'Claude Code' : data.anthropic_key ? 'Anthropic' : null
+        const geminiLabel = data.gemini_key ? 'Gemini' : data.gemini_cli ? 'Gemini' : data.vertex_ai ? 'Vertex AI' : null
+        const bedrockFlag = Boolean(data.bedrock)
+        setDetectedAnthropic(anthropicLabel)
+        setDetectedGemini(geminiLabel)
+        setDetectedBedrock(bedrockFlag)
+        if (!anthropicLabel && geminiLabel && !userPickedProviderRef.current) {
+          setSelectedProvider('Google Gemini')
+          setDefaultChatModel('gemini')
+        }
         setVertexAiSignedIn(data.vertex_ai_signed_in ?? false)
         setHumanfileValid(typeof data.humanfile_valid === 'boolean' ? data.humanfile_valid : null)
         setHumanfileWarning(data.humanfile_warning ?? null)
@@ -210,16 +219,16 @@ export default function OnboardingWizard() {
 
   const dismissWizard = () => {
     localStorage.setItem('myos.onboarding.dismissed', 'true')
-    try { window.history.replaceState({}, '', '/dashboard') } catch { /* test env */ }
+    goHome()
     setOnboarded(true)
   }
 
   // Always land the user on the homepage ("/") after onboarding, regardless
   // of the URL they arrived at (deep-link, /settings, /onboarding, etc.).
-  // The wizard renders outside of BrowserRouter (see App.tsx), so we cannot
+  // The wizard renders outside of the main router (see App.tsx), so we cannot
   // use useNavigate here. Rewrite the URL via history API before flipping
-  // onboarded=true so when App.tsx swaps the wizard out for BrowserRouter,
-  // the Router reads "/" and mounts the Dashboard.
+  // onboarded=true so when App.tsx swaps the wizard out for the main router,
+  // it reads "/" and mounts the Dashboard.
   const goHome = () => {
     try {
       window.history.replaceState({}, '', '/')
@@ -230,21 +239,46 @@ export default function OnboardingWizard() {
   }
 
   const finish = async () => {
-    if (onboardingMode === 'team') {
-      // Team finish: create org, invite members, set policies
-      const data: TeamOnboardingData = {
-        orgName: teamOrgName,
-        adminEmail: teamAdminEmail,
-        inviteEmails: teamInviteEmails,
-        isolationLevel: teamIsolationLevel,
+    if (finishingRef.current) return
+    finishingRef.current = true
+    setFinishing(true)
+    try {
+      if (onboardingMode === 'team') {
+        // Team finish: create org, invite members, set policies
+        const data: TeamOnboardingData = {
+          orgName: teamOrgName,
+          adminEmail: teamAdminEmail,
+          inviteEmails: teamInviteEmails,
+          isolationLevel: teamIsolationLevel,
+        }
+        await finishTeamOnboarding(data)
+        setOrgName(teamOrgName)
+        setInstanceMode('team')
+        const settings: Record<string, unknown> = {
+          dark_mode: pickedDarkRef.current,
+          provider: selectedProvider,
+          instance_mode: 'team',
+        }
+        // Sync the store with what the user picked in the wizard
+        if (pickedDarkRef.current !== darkMode) toggleDarkMode()
+        api.patch('/settings', settings).catch((e) => reportError('settings patch failed', e))
+        // Reset the "Finished" baseline so agents from before onboarding
+        // do not immediately show a stale count in the sidebar.
+        setAgentsLastViewed(new Date().toISOString())
+        localStorage.removeItem('myos.onboarding.state')
+        // Navigate home BEFORE flipping onboarded. Once onboarded=true the
+        // wizard unmounts and BrowserRouter mounts at whatever URL is current.
+        goHome()
+        setOnboarded(true)
+        return
       }
-      await finishTeamOnboarding(data)
-      setOrgName(teamOrgName)
-      setInstanceMode('team')
+      // Personal finish
       const settings: Record<string, unknown> = {
+        os_name: osName,
+        instance_name: instanceName || 'yourOS',
         dark_mode: pickedDarkRef.current,
         provider: selectedProvider,
-        instance_mode: 'team',
+        instance_mode: 'personal',
       }
       // Sync the store with what the user picked in the wizard
       if (pickedDarkRef.current !== darkMode) toggleDarkMode()
@@ -252,39 +286,24 @@ export default function OnboardingWizard() {
       // Reset the "Finished" baseline so agents from before onboarding
       // do not immediately show a stale count in the sidebar.
       setAgentsLastViewed(new Date().toISOString())
+      if (trackingOption) {
+        const trackBody: Record<string, unknown> = { scope: trackingOption }
+        if (trackingOption === 'repo' && trackingRepoPath) trackBody.path = trackingRepoPath
+        await api.post('/onboarding/enable-myos-hooks', trackBody).catch((e) => reportError('tracking setup failed', e))
+      }
+      // Navigate home BEFORE flipping onboarded (see goHome comment above).
       localStorage.removeItem('myos.onboarding.state')
-      // Navigate home BEFORE flipping onboarded. Once onboarded=true the
-      // wizard unmounts and BrowserRouter mounts at whatever URL is current.
       goHome()
       setOnboarded(true)
-      return
+    } catch (e) {
+      reportError('onboarding finish failed', e)
+      finishingRef.current = false
+      setFinishing(false)
     }
-    // Personal finish
-    const settings: Record<string, unknown> = {
-      os_name: osName,
-      instance_name: instanceName || 'yourOS',
-      dark_mode: pickedDarkRef.current,
-      provider: selectedProvider,
-      instance_mode: 'personal',
-    }
-    // Sync the store with what the user picked in the wizard
-    if (pickedDarkRef.current !== darkMode) toggleDarkMode()
-    api.patch('/settings', settings).catch((e) => reportError('settings patch failed', e))
-    // Reset the "Finished" baseline so agents from before onboarding
-    // do not immediately show a stale count in the sidebar.
-    setAgentsLastViewed(new Date().toISOString())
-    if (trackingOption) {
-      const trackBody: Record<string, unknown> = { scope: trackingOption }
-      if (trackingOption === 'repo' && trackingRepoPath) trackBody.path = trackingRepoPath
-      await api.post('/onboarding/enable-myos-hooks', trackBody).catch((e) => reportError('tracking setup failed', e))
-    }
-    // Navigate home BEFORE flipping onboarded (see goHome comment above).
-    localStorage.removeItem('myos.onboarding.state')
-    goHome()
-    setOnboarded(true)
   }
 
   const handleProviderSelect = (name: string) => {
+    userPickedProviderRef.current = true
     setSelectedProvider(name)
     setApiKey('')
     setKeySaved(false)
@@ -314,7 +333,10 @@ export default function OnboardingWizard() {
     // Fork step: no action (user must click a card)
     if (step === 'Fork') return
     // TeamReady and Personalize both finish.
-    if (step === 'TeamReady' || step === 'Personalize') { finish(); return }
+    if (step === 'TeamReady' || step === 'Personalize') {
+      if (!finishingRef.current) finish()
+      return
+    }
     next()
   }
   useEffect(() => {
@@ -355,9 +377,15 @@ export default function OnboardingWizard() {
     ? 'text-slate-400 hover:text-white'
     : 'text-slate-500 hover:text-slate-900'
 
+  // Summary label for the top badge and Personalize summary card
+  const detectedProvider =
+    selectedProvider === 'Google Gemini'
+      ? (detectedGemini ?? detectedAnthropic ?? (detectedBedrock ? 'AWS Bedrock' : null))
+      : (detectedAnthropic ?? detectedGemini ?? (detectedBedrock ? 'AWS Bedrock' : null))
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto py-8"
+      className="fixed inset-0 z-50 flex flex-col overflow-y-auto py-8 px-4 pb-14"
       style={{
         backgroundColor: effectiveDark ? '#020617' : '#f8fafc',
         backgroundImage: effectiveDark ? 'none' : 'linear-gradient(to bottom, #f8fafc 0%, #ffffff 100%)',
@@ -402,7 +430,7 @@ export default function OnboardingWizard() {
         <Icon name="close" size={20} />
       </button>
 
-      <div className="w-full max-w-lg px-8">
+      <div className="w-full max-w-lg my-auto mx-auto px-4 sm:px-8">
         {/* Progress dots */}
         <div className="flex justify-center gap-2 mb-10" data-testid="progress-dots">
           {STEPS.map((s, i) => (
@@ -443,6 +471,9 @@ export default function OnboardingWizard() {
               subtextCls={subtextCls}
               stepIndex={stepIndex}
               detectedProvider={detectedProvider}
+              detectedAnthropic={detectedAnthropic}
+              detectedGemini={detectedGemini}
+              enterpriseEnabled={enterpriseEnabled}
               detectLoading={detectLoading}
               detectError={detectError}
               vertexAiSignedIn={vertexAiSignedIn}
@@ -535,10 +566,11 @@ export default function OnboardingWizard() {
             {step === 'Fork' ? null : (step === 'TeamReady' || step === 'Personalize') ? (
               <button
                 onClick={finish}
-                className="px-6 py-2.5 bg-blue-600 hover:bg-blue-500 rounded-lg text-sm font-medium text-white transition-colors"
+                disabled={finishing}
+                className="px-6 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg text-sm font-medium text-white transition-colors"
                 data-testid="finish-button"
               >
-                Get started
+                {finishing ? 'Starting...' : 'Get started'}
               </button>
             ) : (
               <button
@@ -553,7 +585,7 @@ export default function OnboardingWizard() {
         </div>
       </div>
       {/* Privacy footer: fixed to bottom of viewport, visible on every step */}
-      <div className="fixed bottom-0 left-0 right-0 text-center text-xs text-slate-500 dark:text-slate-400 py-2 pointer-events-none">
+      <div className="fixed bottom-0 left-0 right-0 text-center text-xs text-slate-500 dark:text-slate-400 py-2 bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur pointer-events-none">
         <span className="pointer-events-auto">
           Your data stays on your device. Read our{' '}
           <a
@@ -603,7 +635,7 @@ function ForkStep({
           </div>
           <div>
             <p className={`font-bold text-lg ${darkMode ? 'text-white' : 'text-slate-900'}`}>Just me</p>
-            <p className={`text-sm ${subtextCls}`}>A personal OS for managing your needles, agents, and tools.</p>
+            <p className={`text-sm ${subtextCls}`}>A personal OS for managing your tasks, agents, and tools.</p>
           </div>
         </button>
         <button
@@ -1101,6 +1133,9 @@ function ConnectStep({
   subtextCls,
   stepIndex,
   detectedProvider,
+  detectedAnthropic,
+  detectedGemini,
+  enterpriseEnabled,
   detectLoading,
   detectError,
   vertexAiSignedIn,
@@ -1121,6 +1156,9 @@ function ConnectStep({
   subtextCls: string
   stepIndex: number
   detectedProvider?: string | null
+  detectedAnthropic?: string | null
+  detectedGemini?: string | null
+  enterpriseEnabled?: boolean
   detectLoading?: boolean
   detectError?: boolean
   vertexAiSignedIn?: boolean
@@ -1166,13 +1204,14 @@ function ConnectStep({
   }, [])
 
   useEffect(() => {
+    if (!enterpriseEnabled) return
     api.get<{ connected?: boolean; products?: AtlassianProducts }>('/atlassian/status')
       .then((data) => {
         setAtlassianConnected(data.connected ?? false)
         setAtlassianProducts(data.products ?? null)
       })
       .catch(() => setAtlassianConnected(false))
-  }, [])
+  }, [enterpriseEnabled])
 
   const providers = [
     { name: 'Anthropic', label: 'Anthropic (Claude)' },
@@ -1223,13 +1262,13 @@ function ConnectStep({
             <Icon name="warning" size={18} className="text-amber-500 shrink-0 mt-0.5" />
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-amber-600 dark:text-amber-400 mb-1">
-                HUMANFILE signature needs refresh
+                Security file needs your approval again
               </p>
               <p className={`text-xs mb-2 ${subtextCls}`}>
-                {humanfileWarning || 'Your HUMANFILE has been modified since signing, so ostk has paused secret injection until you re-sign it.'}
+                {humanfileWarning || 'Your permissions file changed since you last approved it, so saved keys are paused until you approve it again.'}
               </p>
               <p className={`text-xs font-mono mb-2 ${subtextCls}`}>
-                ostk trust sign --humanfile
+                Or run in your terminal: ostk trust sign --humanfile
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1326,16 +1365,16 @@ function ConnectStep({
           })}
         </div>
 
-        {selectedProvider === 'Anthropic' && detectedProvider && (
+        {selectedProvider === 'Anthropic' && detectedAnthropic && (
           <div
             data-testid="anthropic-connected-status"
             className="flex items-center gap-2 px-3 py-2 rounded-lg bg-green-500/10 border border-green-500/30 text-green-400 text-sm"
           >
             <Icon name="check_circle" size={16} />
-            <span>Connected via {detectedProvider}. No key needed.</span>
+            <span>Connected via {detectedAnthropic}. No key needed.</span>
           </div>
         )}
-        {selectedProvider === 'Anthropic' && detectLoading && !detectedProvider && (
+        {selectedProvider === 'Anthropic' && detectLoading && !detectedAnthropic && (
           <p
             data-testid="anthropic-detect-loading"
             className={`text-xs ${subtextCls}`}
@@ -1343,7 +1382,7 @@ function ConnectStep({
             Checking for a detected provider...
           </p>
         )}
-        {selectedProvider === 'Anthropic' && detectError && !detectedProvider && !detectLoading && (
+        {selectedProvider === 'Anthropic' && detectError && !detectedAnthropic && !detectLoading && (
           <p
             data-testid="anthropic-detect-error"
             className="text-xs text-red-400"
@@ -1351,7 +1390,7 @@ function ConnectStep({
             Could not check for a connected provider. You can paste a key below or skip and connect later.
           </p>
         )}
-        {selectedProvider === 'Anthropic' && !detectLoading && !detectedProvider && (
+        {selectedProvider === 'Anthropic' && !detectLoading && !detectedAnthropic && (
           <>
             {/* Primary: the Claude plan they already pay for, no key */}
             <div
@@ -1381,7 +1420,7 @@ function ConnectStep({
                 className="w-full px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-sm font-medium text-white transition-colors"
                 data-testid="recheck-subscription"
               >
-                I've signed in — check again
+                I've signed in, check again
               </button>
             </div>
 
@@ -1439,7 +1478,7 @@ function ConnectStep({
               <p className={`text-xs font-semibold mb-2 ${subtextCls}`} data-testid="gemini-aistudio-heading">
                 AI Studio key <span className="font-normal opacity-70">(personal, chat only)</span>
               </p>
-              {detectedProvider === 'Gemini' ? (
+              {detectedGemini === 'Gemini' ? (
                 <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-medium bg-green-500/15 text-green-400 border border-green-500/30" data-testid="aistudio-key-saved">
                   <span>Key already saved</span>
                 </div>
@@ -1486,7 +1525,7 @@ function ConnectStep({
                 <p className={`text-xs font-semibold mb-2 ${subtextCls}`} data-testid="gemini-vertex-heading">
                   Google Cloud (Vertex AI)
                 </p>
-                {vertexAiSignedIn && detectedProvider !== 'Vertex AI' && (
+                {vertexAiSignedIn && detectedGemini !== 'Vertex AI' && (
                   <div data-testid="vertex-signed-in-no-project" className={`mb-2 text-xs p-2 rounded ${darkMode ? 'bg-slate-700' : 'bg-amber-50 border border-amber-100'}`}>
                     <p className="font-medium mb-1">Signed in to Google Cloud. Pick a project to finish.</p>
                     <p className="mb-1">In your terminal, run:</p>
@@ -1495,8 +1534,8 @@ function ConnectStep({
                   </div>
                 )}
                 <button
-                  onClick={() => {
-                    api.patch('/settings', { onboarding_step: stepIndex }).catch(() => {})
+                  onClick={async () => {
+                    await api.patch('/settings', { onboarding_step: stepIndex }).catch(() => {})
                     window.open('/api/auth/google', '_self')
                   }}
                   className={`w-full mb-2 px-4 py-2.5 border rounded-lg text-sm font-medium transition-colors flex items-center gap-2 ${
@@ -1583,45 +1622,47 @@ function ConnectStep({
         )}
       </div>
 
-      {/* ── Confluence ────────────────────────────────────── */}
-      <div className="mb-2">
-        <p className={sectionDivider}>Atlassian</p>
-        {atlassianConnected === null ? (
-          <p className={`text-xs ${subtextCls} mt-2`}>Checking connection…</p>
-        ) : atlassianShowPerProduct ? (
-          <div data-testid="atlassian-product-status" className="mt-2 space-y-1.5">
-            {([['jira', 'Jira'], ['confluence', 'Confluence']] as const).map(([key, label]) => {
-              const product = key === 'jira' ? atlassianJira : atlassianConfluence
-              return product?.connected ? (
-                <div
-                  key={key}
-                  data-testid={`atlassian-product-${key}`}
-                  className="flex items-center gap-1.5 w-fit px-3 py-1.5 rounded-full text-sm font-medium bg-green-500/15 text-green-400 border border-green-500/30"
-                >
-                  <span>Connected: {label}{product.site ? ` (${product.site})` : ''}</span>
-                </div>
-              ) : (
-                <div
-                  key={key}
-                  data-testid={`atlassian-product-${key}`}
-                  className={`flex items-center gap-1.5 w-fit px-3 py-1.5 rounded-full text-sm font-medium border ${darkMode ? 'border-slate-700 text-slate-400' : 'border-gray-300 text-slate-500'}`}
-                >
-                  <span>{label}: not connected yet{product?.site ? ` (${product.site})` : ''}</span>
-                </div>
-              )
-            })}
-          </div>
-        ) : atlassianConnected ? (
-          <div
-            data-testid="atlassian-already-connected"
-            className="inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-full text-sm font-medium bg-green-500/15 text-green-400 border border-green-500/30"
-          >
-            <span>Already connected: Atlassian</span>
-          </div>
-        ) : (
-          <AtlassianSetupCard darkMode={darkMode} inputCls={inputCls} subtextCls={subtextCls} stepIndex={stepIndex} />
-        )}
-      </div>
+      {/* Enterprise only: Atlassian (Jira and Confluence) */}
+      {enterpriseEnabled && (
+        <div className="mb-2">
+          <p className={sectionDivider}>Atlassian</p>
+          {atlassianConnected === null ? (
+            <p className={`text-xs ${subtextCls} mt-2`}>Checking connection…</p>
+          ) : atlassianShowPerProduct ? (
+            <div data-testid="atlassian-product-status" className="mt-2 space-y-1.5">
+              {([['jira', 'Jira'], ['confluence', 'Confluence']] as const).map(([key, label]) => {
+                const product = key === 'jira' ? atlassianJira : atlassianConfluence
+                return product?.connected ? (
+                  <div
+                    key={key}
+                    data-testid={`atlassian-product-${key}`}
+                    className="flex items-center gap-1.5 w-fit px-3 py-1.5 rounded-full text-sm font-medium bg-green-500/15 text-green-400 border border-green-500/30"
+                  >
+                    <span>Connected: {label}{product.site ? ` (${product.site})` : ''}</span>
+                  </div>
+                ) : (
+                  <div
+                    key={key}
+                    data-testid={`atlassian-product-${key}`}
+                    className={`flex items-center gap-1.5 w-fit px-3 py-1.5 rounded-full text-sm font-medium border ${darkMode ? 'border-slate-700 text-slate-400' : 'border-gray-300 text-slate-500'}`}
+                  >
+                    <span>{label}: not connected yet{product?.site ? ` (${product.site})` : ''}</span>
+                  </div>
+                )
+              })}
+            </div>
+          ) : atlassianConnected ? (
+            <div
+              data-testid="atlassian-already-connected"
+              className="inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-full text-sm font-medium bg-green-500/15 text-green-400 border border-green-500/30"
+            >
+              <span>Already connected: Atlassian</span>
+            </div>
+          ) : (
+            <AtlassianSetupCard darkMode={darkMode} inputCls={inputCls} subtextCls={subtextCls} stepIndex={stepIndex} />
+          )}
+        </div>
+      )}
 
       {/* ── GitHub ────────────────────────────────────────── */}
       <GithubSetupCard darkMode={darkMode} inputCls={inputCls} subtextCls={subtextCls} stepIndex={stepIndex} sectionDivider={sectionDivider} />
@@ -1748,8 +1789,10 @@ export function AtlassianSetupCard({
         </p>
         <div className="flex items-center gap-3">
           <button
-            onClick={() => {
-              if (stepIndex !== undefined) api.patch('/settings', { onboarding_step: stepIndex }).catch(() => {})
+            onClick={async () => {
+              if (stepIndex !== undefined) {
+                await api.patch('/settings', { onboarding_step: stepIndex }).catch(() => {})
+              }
               const params = new URLSearchParams()
               if (site) params.set('jira_site', site)
               if (separateConfluence && confluenceSite) params.set('confluence_site', confluenceSite)
@@ -1956,8 +1999,10 @@ export function GithubSetupCard({
         </p>
         <div className="flex items-center gap-3">
           <button
-            onClick={() => {
-              if (stepIndex !== undefined) api.patch('/settings', { onboarding_step: stepIndex }).catch(() => {})
+            onClick={async () => {
+              if (stepIndex !== undefined) {
+                await api.patch('/settings', { onboarding_step: stepIndex }).catch(() => {})
+              }
               window.location.href = '/api/github/auth'
             }}
             className="px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-sm font-medium text-white transition-colors"

@@ -40,10 +40,15 @@ if [ -f "$SETTINGS" ]; then
     HAD_SETTINGS=1
 fi
 
+_CLEANED_UP=0
 cleanup() {
     # Restore whatever was there before. This fires on any exit:
     # normal completion, Ctrl+C, SIGTERM, shell death. set -u above
     # means we need default-value syntax for unset vars.
+    if [ "${_CLEANED_UP:-0}" = "1" ]; then
+        return
+    fi
+    _CLEANED_UP=1
     if [ "${HAD_SETTINGS:-0}" = "1" ]; then
         cp -f "$SETTINGS_BACKUP" "$SETTINGS" 2>/dev/null || true
     else
@@ -86,4 +91,6 @@ PYEOF
 
 echo "youros-claude: tracking active for this session only"
 echo ""
-exec claude "$@"
+claude "$@"
+exit_code=$?
+exit "$exit_code"

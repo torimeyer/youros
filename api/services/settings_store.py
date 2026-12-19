@@ -1,10 +1,19 @@
 import json
+import logging
 import os
+import threading
+import time
 from pathlib import Path
 
 from models.schemas import Settings
 from services.atomic_io import SECRET_FILE_MODE, atomic_write_json
 from services.youros_paths import youros_home
+
+logger = logging.getLogger(__name__)
+
+# Re-entrant lock shared across SettingsStore instances so read-modify-write
+# sequences in update() and load()/save() remain atomic across threads.
+_SETTINGS_LOCK = threading.RLock()
 
 # Allow test suites and e2e launchers to redirect all settings I/O to an
 # isolated directory by setting YOUROS_HOME in the environment before this
@@ -139,56 +148,97 @@ def _deep_update(base: dict, incoming: dict) -> dict:
 
 class SettingsStore:
     def __init__(self):
+        self._lock = _SETTINGS_LOCK
         self._ensure_exists()
 
     def _ensure_exists(self):
-        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        if not SETTINGS_PATH.exists():
-            self.save(Settings().model_dump())
+        with self._lock:
+            SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            if not SETTINGS_PATH.exists():
+                self.save(Settings().model_dump())
+
+    def _quarantine_corrupt_file(self) -> None:
+        """Move a corrupt settings.json aside to settings.json.corrupt.<timestamp>."""
+        ts = int(time.time())
+        dest = SETTINGS_PATH.with_name(f"{SETTINGS_PATH.name}.corrupt.{ts}")
+        if dest.exists():
+            dest = SETTINGS_PATH.with_name(
+                f"{SETTINGS_PATH.name}.corrupt.{ts}.{time.time_ns() % 1_000_000}"
+            )
+        try:
+            os.replace(SETTINGS_PATH, dest)
+            logger.warning(
+                "Quarantined corrupt settings file from %s to %s; falling back to defaults.",
+                SETTINGS_PATH,
+                dest,
+            )
+        except OSError as exc:
+            logger.warning(
+                "Failed to quarantine corrupt settings file %s: %s; falling back to defaults.",
+                SETTINGS_PATH,
+                exc,
+            )
 
     def load(self) -> dict:
-        data = json.loads(SETTINGS_PATH.read_text())
-        if "features" in data and isinstance(data["features"], dict):
-            data["features"] = _normalize_features(data["features"])
-        # One-shot migration: the setting used to be called
-        # ``morning_briefing_enabled`` and the dashboard widget id used
-        # to be ``morning_briefing``. Carry the old user values over to
-        # the new keys, drop the old ones, and rewrite the file in place
-        # so future loads skip this branch.
-        data, migrated = _migrate_briefing_keys(data)
-        # One-shot migration: promote any historically default-False
-        # feature (Automations, etc.) to True so every system feature
-        # is on by default for existing users. Subsequent user toggles
-        # are preserved via the ``features_default_on_migrated`` flag.
-        data, features_migrated = _migrate_feature_defaults_all_true(data)
-        if migrated or features_migrated:
-            atomic_write_json(SETTINGS_PATH, data, mode=SECRET_FILE_MODE)
-        # Backfill any fields missing from an older settings.json with the
-        # pydantic schema defaults. This is how new server-backed settings
-        # like ``tour_complete`` show up for users who were onboarded before
-        # the field existed, without rewriting their file on disk. New
-        # writes (``save`` / ``update``) still carry only what the caller
-        # passed plus what was already on disk.
-        defaults = Settings().model_dump()
-        for key, default_value in defaults.items():
-            if key not in data:
-                data[key] = default_value
-        return data
+        with self._lock:
+            try:
+                raw_text = SETTINGS_PATH.read_text()
+                data = json.loads(raw_text)
+                if not isinstance(data, dict):
+                    raise json.JSONDecodeError("settings root must be a JSON object", raw_text, 0)
+            except json.JSONDecodeError:
+                self._quarantine_corrupt_file()
+                defaults = Settings().model_dump()
+                atomic_write_json(SETTINGS_PATH, defaults, mode=SECRET_FILE_MODE)
+                return defaults
+            except FileNotFoundError:
+                defaults = Settings().model_dump()
+                atomic_write_json(SETTINGS_PATH, defaults, mode=SECRET_FILE_MODE)
+                return defaults
+
+            if "features" in data and isinstance(data["features"], dict):
+                data["features"] = _normalize_features(data["features"])
+            # One-shot migration: the setting used to be called
+            # ``morning_briefing_enabled`` and the dashboard widget id used
+            # to be ``morning_briefing``. Carry the old user values over to
+            # the new keys, drop the old ones, and rewrite the file in place
+            # so future loads skip this branch.
+            data, migrated = _migrate_briefing_keys(data)
+            # One-shot migration: promote any historically default-False
+            # feature (Automations, etc.) to True so every system feature
+            # is on by default for existing users. Subsequent user toggles
+            # are preserved via the ``features_default_on_migrated`` flag.
+            data, features_migrated = _migrate_feature_defaults_all_true(data)
+            if migrated or features_migrated:
+                atomic_write_json(SETTINGS_PATH, data, mode=SECRET_FILE_MODE)
+            # Backfill any fields missing from an older settings.json with the
+            # pydantic schema defaults. This is how new server-backed settings
+            # like ``tour_complete`` show up for users who were onboarded before
+            # the field existed, without rewriting their file on disk. New
+            # writes (``save`` / ``update``) still carry only what the caller
+            # passed plus what was already on disk.
+            defaults = Settings().model_dump()
+            for key, default_value in defaults.items():
+                if key not in data:
+                    data[key] = default_value
+            return data
 
     def save(self, data: dict):
-        if "features" in data and isinstance(data["features"], dict):
-            data["features"] = _normalize_features(data["features"])
-        atomic_write_json(SETTINGS_PATH, data, mode=SECRET_FILE_MODE)
+        with self._lock:
+            if "features" in data and isinstance(data["features"], dict):
+                data["features"] = _normalize_features(data["features"])
+            atomic_write_json(SETTINGS_PATH, data, mode=SECRET_FILE_MODE)
 
     def get(self, key: str, default=None):
         return self.load().get(key, default)
 
     def update(self, partial: dict):
-        current = self.load()
-        if "features" in partial and isinstance(partial["features"], dict):
-            partial["features"] = _normalize_features(partial["features"])
-        _deep_update(current, partial)
-        self.save(current)
+        with self._lock:
+            current = self.load()
+            if "features" in partial and isinstance(partial["features"], dict):
+                partial["features"] = _normalize_features(partial["features"])
+            _deep_update(current, partial)
+            self.save(current)
 
     def load_settings(self) -> dict:
         return self.load()

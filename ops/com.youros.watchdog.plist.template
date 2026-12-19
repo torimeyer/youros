@@ -26,11 +26,11 @@
 
     <key>EnvironmentVariables</key>
     <dict>
-        <key>MYOS_WATCHDOG_KILL_ONLY</key>
+        <key>YOUROS_WATCHDOG_KILL_ONLY</key>
         <string>1</string>
-        <key>MYOS_WATCHDOG_INTERVAL</key>
+        <key>YOUROS_WATCHDOG_INTERVAL</key>
         <string>5</string>
-        <key>MYOS_WATCHDOG_HEALTH_URL</key>
+        <key>YOUROS_WATCHDOG_HEALTH_URL</key>
         <string>__HEALTH_URL__</string>
     </dict>
 

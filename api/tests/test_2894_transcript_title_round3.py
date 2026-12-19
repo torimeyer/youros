@@ -316,7 +316,7 @@ async def test_backfill_clears_all_three_new_families(client, tmp_path, monkeypa
         "sess-paraphrase3": "Progress Signaling in Agent Sessions",
         # Existing families still cleared
         "sess-old-primitives": "Use these primitives to share state, signal progress, and le",
-        "sess-old-worktree": "[WORKTREE CWD →2503] Your git worktree is: /Users/torimeyer/",
+        "sess-old-worktree": "[WORKTREE CWD →2503] Your git worktree is: /Users/alex/",
         # Good titles must survive
         "sess-good1": "Fix Sidebar Collapse Button",
         "sess-good2": "ostk boot",

@@ -842,6 +842,7 @@ async def chat_create_tasks_from_roadmap(body: Optional[dict] = None):
     ``reply`` is a plain-language suggestion. The caller renders the
     reply as an assistant message in the current chat tab.
     """
+    from routers.projects import _resolve_readable_path
     from services import automation_outputs as _auto
 
     body = body or {}
@@ -849,9 +850,14 @@ async def chat_create_tasks_from_roadmap(body: Optional[dict] = None):
     agent_name = str(body.get("agent_name") or "").strip()
     roadmap_path: Optional[Path]
     if explicit_path:
-        roadmap_path = Path(explicit_path).expanduser()
-        if not roadmap_path.exists():
-            roadmap_path = None
+        expanded = (
+            str(Path(explicit_path).expanduser())
+            if explicit_path.startswith("~")
+            else explicit_path
+        )
+        roadmap_path = _resolve_readable_path(expanded)
+        if not roadmap_path.is_file():
+            raise HTTPException(status_code=400, detail="Roadmap path is not a file.")
     else:
         roadmap_path = _latest_roadmap_path()
 
