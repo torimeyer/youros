@@ -97,3 +97,18 @@ def test_atomic_write_text_truncates_longer_previous_content(tmp_path: Path) -> 
     target.write_text("this is a long original line" * 10)
     atomic_write_text(target, "short")
     assert target.read_text() == "short"
+
+
+def test_default_mode_write_never_changes_process_umask(tmp_path, monkeypatch):
+    """Writing with mode=None must not call os.umask (process-wide, racy)."""
+    import os
+
+    from services import atomic_io
+
+    def boom(*_a, **_k):
+        raise AssertionError("os.umask must not be called during a write")
+
+    monkeypatch.setattr(os, "umask", boom)
+    target = tmp_path / "plain.json"
+    atomic_io.atomic_write_text(target, "{}")
+    assert target.read_text() == "{}"
