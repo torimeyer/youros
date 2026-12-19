@@ -13,6 +13,7 @@ import { renderMarkdown, renderTextWithMarkdown } from '../lib/markdown'
 import { PRReviewCard, type PRReviewData } from './PRReviewCard'
 import { formatTime, formatElapsed, formatTokenCount } from '../lib/time'
 import { api } from '../lib/api'
+import { ToolApprovalCard, parseApprovalRequest, type ApprovalRequest } from './ToolApprovalCard'
 import { bumpAgents, bumpCalendar } from '../lib/sidebarBus'
 import {
   isRoadmapToTasksRequest,
@@ -285,10 +286,30 @@ function ToolCallBlock({ call }: { call: ToolCall }) {
   )
 }
 
-function ToolCallGroup({ calls, msgId }: { calls: ToolCall[]; msgId: string }) {
+function ToolCallGroup({
+  calls,
+  msgId,
+  onApprovalDecided,
+}: {
+  calls: ToolCall[]
+  msgId: string
+  onApprovalDecided?: (decision: 'approve' | 'deny', request: ApprovalRequest, call: ToolCall) => void
+}) {
   const [open, setOpen] = useState(false)
   return (
     <div className="mb-2">
+      {onApprovalDecided && calls.map((tc) => {
+        const request = parseApprovalRequest(tc.result)
+        if (!request) return null
+        return (
+          <ToolApprovalCard
+            key={`approval-${tc.id}`}
+            request={request}
+            input={resolveToolInput(tc)}
+            onDecided={(decision, req) => onApprovalDecided(decision, req, tc)}
+          />
+        )
+      })}
       <button
         onClick={() => setOpen(!open)}
         aria-expanded={open}
@@ -2246,6 +2267,19 @@ export function ChatPanel() {
     })
   }
 
+  // After the user decides on a risky tool call, tell the model in a normal
+  // chat message so it retries the tool with the approval id (or stops). If a
+  // turn is still running, sendMessage queues this until it finishes.
+  const handleApprovalDecided = (decision: 'approve' | 'deny', request: ApprovalRequest) => {
+    if (decision === 'approve') {
+      sendMessage(
+        `I approved it in the app. Go ahead and call ${request.tool} again now with the same arguments and approval_id=${request.approvalId}.`,
+      )
+    } else {
+      sendMessage(`I denied it in the app. Do not run ${request.tool}. Tell me what you would like to do instead.`)
+    }
+  }
+
   // Keep ref pointing at the latest closure so the done-handler drain
   // can call sendMessage after state has settled from the done event.
   sendMessageRef.current = sendMessage
@@ -3000,7 +3034,7 @@ export function ChatPanel() {
                     ) : (
                       <>
                         {msg.toolCalls && msg.toolCalls.length > 0 && (
-                          <ToolCallGroup calls={msg.toolCalls} msgId={msg.id} />
+                          <ToolCallGroup calls={msg.toolCalls} msgId={msg.id} onApprovalDecided={handleApprovalDecided} />
                         )}
                         {msg.prReview && <PRReviewCard data={msg.prReview} />}
                         {msg.content?.trim() && !msg.prReview && (

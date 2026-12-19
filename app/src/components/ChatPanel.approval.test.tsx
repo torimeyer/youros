@@ -1,0 +1,182 @@
+/**
+ * In-app approval UI for risky chat tools (run_command, send_email).
+ *
+ * The backend replies to a risky tool call with a preview containing
+ * `[approval_required tool=<name> approval_id=<id>]`. ChatPanel must show the
+ * exact command or email with Approve and Deny buttons (never a native
+ * browser dialog), call the approval endpoint, and then automatically send a
+ * follow-up chat message so the model retries the tool with the approval id.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { ChatPanel } from './ChatPanel'
+import { useAppStore } from '../stores/app'
+
+const { mockPost } = vi.hoisted(() => ({ mockPost: vi.fn() }))
+
+vi.mock('../lib/api', () => ({
+  api: {
+    get: vi.fn().mockResolvedValue({ tabs: [], active_tab_id: '' }),
+    post: mockPost,
+    put: vi.fn().mockResolvedValue({}),
+    patch: vi.fn().mockResolvedValue({}),
+    delete: vi.fn().mockResolvedValue({}),
+  },
+}))
+
+vi.mock('./MemoryPill', () => ({ default: () => null }))
+
+Element.prototype.scrollIntoView = vi.fn()
+
+const mockConnect = vi.fn()
+const mockSend = vi.fn()
+let mockLastMessage: { type: string; data?: unknown } | null = null
+
+vi.mock('../hooks/useWebSocket', () => ({
+  useWebSocket: () => ({
+    connect: mockConnect,
+    send: mockSend,
+    get lastMessage() {
+      return mockLastMessage
+    },
+    isConnected: true,
+  }),
+}))
+
+let uuidCounter = 0
+vi.stubGlobal('crypto', { randomUUID: () => `test-uuid-${++uuidCounter}` })
+
+function previewFor(tool: string, id: string): string {
+  return (
+    'Approval required before running shell command: `rm -rf build`\n' +
+    `approval_id: ${id}\n` +
+    `[approval_required tool=${tool} approval_id=${id}]\n` +
+    'The app is showing the user an Approve button for this exact action.'
+  )
+}
+
+function runTurn(
+  rerender: (ui: React.ReactElement) => void,
+  tool: string,
+  input: Record<string, unknown>,
+  approvalId: string,
+) {
+  const box = screen.getByTestId('chat-input')
+  fireEvent.change(box, { target: { value: 'do the thing' } })
+  fireEvent.keyDown(box, { key: 'Enter' })
+  mockLastMessage = { type: 'token', data: 'Asking for approval.' }
+  rerender(<ChatPanel />)
+  mockLastMessage = { type: 'tool_use', data: { tool, id: 'tu_1', input } }
+  rerender(<ChatPanel />)
+  mockLastMessage = { type: 'tool_result', data: { id: 'tu_1', result: previewFor(tool, approvalId) } }
+  rerender(<ChatPanel />)
+  mockLastMessage = { type: 'done' }
+  rerender(<ChatPanel />)
+}
+
+describe('ChatPanel tool approval card', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockPost.mockResolvedValue({ ok: true })
+    uuidCounter = 0
+    mockLastMessage = null
+    localStorage.clear()
+    useAppStore.setState({ chatOpen: true, chatWidth: 380, isResizing: false, defaultChatModel: 'claude' })
+  })
+
+  it('shows the command with Approve and Deny buttons, outside the collapsed tool list', () => {
+    const { rerender } = render(<ChatPanel />)
+    runTurn(rerender, 'run_command', { command: 'rm -rf build' }, 'abc123')
+
+    const card = screen.getByTestId('tool-approval-card')
+    expect(card.textContent).toContain('rm -rf build')
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeTruthy()
+  })
+
+  it('shows the recipient, subject and body for an email', () => {
+    const { rerender } = render(<ChatPanel />)
+    runTurn(
+      rerender,
+      'send_email',
+      { to: 'sam@example.com', subject: 'Lunch', body: 'Noon works for me.' },
+      'mail1',
+    )
+    const card = screen.getByTestId('tool-approval-card')
+    expect(card.textContent).toContain('sam@example.com')
+    expect(card.textContent).toContain('Lunch')
+    expect(card.textContent).toContain('Noon works for me.')
+  })
+
+  it('Approve calls the approve endpoint, then auto-sends a follow-up carrying the approval id', async () => {
+    const { rerender } = render(<ChatPanel />)
+    runTurn(rerender, 'run_command', { command: 'rm -rf build' }, 'abc123')
+    mockSend.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+
+    await waitFor(() => expect(mockSend).toHaveBeenCalledTimes(1))
+    expect(mockPost).toHaveBeenCalledWith('/chat/tool-approvals/abc123/approve')
+    const payload = mockSend.mock.calls[0][0] as { messages: { role: string; content: string }[] }
+    const last = payload.messages[payload.messages.length - 1]
+    expect(last.role).toBe('user')
+    expect(last.content).toContain('run_command')
+    expect(last.content).toContain('approval_id=abc123')
+    // Buttons are gone once decided.
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+    expect(screen.getByTestId('tool-approval-card').textContent).toContain('Approved')
+  })
+
+  it('Deny calls the deny endpoint and tells the model not to run it', async () => {
+    const { rerender } = render(<ChatPanel />)
+    runTurn(rerender, 'run_command', { command: 'rm -rf build' }, 'abc123')
+    mockSend.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }))
+
+    await waitFor(() => expect(mockSend).toHaveBeenCalledTimes(1))
+    expect(mockPost).toHaveBeenCalledWith('/chat/tool-approvals/abc123/deny')
+    const payload = mockSend.mock.calls[0][0] as { messages: { role: string; content: string }[] }
+    const last = payload.messages[payload.messages.length - 1]
+    expect(last.content.toLowerCase()).toContain('do not run')
+    expect(last.content).not.toContain('approval_id=abc123')
+    expect(screen.getByTestId('tool-approval-card').textContent).toContain('Denied')
+  })
+
+  it('shows an error and sends nothing when the approval has expired', async () => {
+    mockPost.mockRejectedValue(new Error('That approval request has expired or does not exist.'))
+    const { rerender } = render(<ChatPanel />)
+    runTurn(rerender, 'run_command', { command: 'rm -rf build' }, 'abc123')
+    mockSend.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('tool-approval-card').textContent).toContain('expired'),
+    )
+    expect(mockSend).not.toHaveBeenCalled()
+  })
+
+  it('does not use native browser dialogs', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm')
+    const alertSpy = vi.spyOn(window, 'alert')
+    const { rerender } = render(<ChatPanel />)
+    runTurn(rerender, 'run_command', { command: 'ls' }, 'x1')
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(mockPost).toHaveBeenCalled())
+    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(alertSpy).not.toHaveBeenCalled()
+  })
+
+  it('shows no card for ordinary tool results', () => {
+    const { rerender } = render(<ChatPanel />)
+    const box = screen.getByTestId('chat-input')
+    fireEvent.change(box, { target: { value: 'hi' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    mockLastMessage = { type: 'tool_use', data: { tool: 'read_file', id: 'tu_2', input: { path: '/a' } } }
+    rerender(<ChatPanel />)
+    mockLastMessage = { type: 'tool_result', data: { id: 'tu_2', result: 'ok' } }
+    rerender(<ChatPanel />)
+    expect(screen.queryByTestId('tool-approval-card')).toBeNull()
+  })
+})
