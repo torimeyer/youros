@@ -209,55 +209,16 @@ else
     assert "start.sh uses platform detection for browser open" 1
 fi
 
-# --- uvicorn reload watch is scoped ---
+# --- production start.sh does not run uvicorn --reload ---
 # Background agents edit test files and state files all the time. If the
-# uvicorn reload watcher reloads on any of those, it kills in-flight chat
-# WebSocket responses mid-stream. The reload watch must be scoped to the
-# api/ runtime code only, with explicit excludes for tests, pytest cache,
-# and pyc files.
+# end-user production launcher ran uvicorn --reload, any edit would kill
+# in-flight chat WebSocket responses mid-stream. Hot reload belongs only
+# in scripts/dev-backend.sh, never in start.sh.
 
-if grep -q 'reload-dir' "$DIR/start.sh"; then
-    assert "start.sh scopes uvicorn reload to a directory (--reload-dir)" 0
+if grep -qE 'uvicorn[[:space:]].*--reload' "$DIR/start.sh"; then
+    assert "start.sh does not pass --reload to uvicorn in production" 1
 else
-    assert "start.sh scopes uvicorn reload to a directory (--reload-dir)" 1
-fi
-
-if grep -qE 'reload-dir[^\\]*api' "$DIR/start.sh"; then
-    assert "start.sh reload watch points at api/" 0
-else
-    assert "start.sh reload watch points at api/" 1
-fi
-
-if grep -qE "reload-exclude[^\\\\]*'?api/tests" "$DIR/start.sh" || grep -qE "reload-exclude[^\\\\]*'?tests/" "$DIR/start.sh"; then
-    assert "start.sh excludes test files from uvicorn reload" 0
-else
-    assert "start.sh excludes test files from uvicorn reload" 1
-fi
-
-if grep -q '__pycache__' "$DIR/start.sh"; then
-    assert "start.sh excludes __pycache__ from uvicorn reload" 0
-else
-    assert "start.sh excludes __pycache__ from uvicorn reload" 1
-fi
-
-if grep -q '.pytest_cache' "$DIR/start.sh"; then
-    assert "start.sh excludes .pytest_cache from uvicorn reload" 0
-else
-    assert "start.sh excludes .pytest_cache from uvicorn reload" 1
-fi
-
-# routers and services must NOT be excluded from reload, otherwise legitimate
-# code changes would be ignored.
-if grep -qE "reload-exclude[^\\\\]*routers" "$DIR/start.sh"; then
-    assert "start.sh does not exclude api/routers from reload" 1
-else
-    assert "start.sh does not exclude api/routers from reload" 0
-fi
-
-if grep -qE "reload-exclude[^\\\\]*services" "$DIR/start.sh"; then
-    assert "start.sh does not exclude api/services from reload" 1
-else
-    assert "start.sh does not exclude api/services from reload" 0
+    assert "start.sh does not pass --reload to uvicorn in production" 0
 fi
 
 # --- Newlines before appended lines in .zshrc/.bashrc ---

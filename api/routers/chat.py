@@ -201,7 +201,7 @@ def _latest_roadmap_path() -> Optional[Path]:
     candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     return candidates[0]
 
-GIPHY_API_KEY = os.environ.get("GIPHY_API_KEY", "uac5bYV974kGSu3Pe0B92ChNrIQypZ0Y")
+GIPHY_API_KEY = os.environ.get("GIPHY_API_KEY", "").strip()
 
 
 
@@ -496,20 +496,90 @@ async def build_memory_context(current_tab_id: str = "") -> list[dict]:
 GIF_RE = re.compile(r"\[gif:(https?://[^\]]+)\]")
 
 
+_MAX_GIF_BYTES = 15 * 1024 * 1024  # 15 MB max download size
+
+
+def _validate_gif_url(url: str) -> str:
+    """Validate GIF URL against SSRF targets (private/loopback/link-local hosts)."""
+    from services.tool_executor import _validate_fetch_url
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(_validate_fetch_url(url))
+
+    import concurrent.futures
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, _validate_fetch_url(url)).result()
+
+
+def _read_bounded(resp, max_bytes: int = _MAX_GIF_BYTES) -> bytes:
+    """Read at most max_bytes from a response object, raising ValueError if exceeded."""
+    headers = getattr(resp, "headers", None)
+    if headers is not None:
+        raw_len = headers.get("Content-Length") if hasattr(headers, "get") else None
+        if raw_len is not None:
+            try:
+                parsed_len = int(raw_len)
+            except (TypeError, ValueError):
+                parsed_len = 0
+            if parsed_len > max_bytes:
+                raise ValueError(f"GIF exceeds maximum size of {max_bytes} bytes")
+
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        while True:
+            chunk = resp.read(min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"GIF exceeds maximum size of {max_bytes} bytes")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except TypeError:
+        # Support simple test doubles whose read() accepts no size argument.
+        data = resp.read()
+        if len(data) > max_bytes:
+            raise ValueError(f"GIF exceeds maximum size of {max_bytes} bytes")
+        return data
+
+
 def _extract_gif_frames(url: str, max_frames: int = 4) -> list[dict]:
     """Download a GIF and extract evenly spaced frames as base64 PNG blocks.
 
-    Returns a list of Anthropic image blocks. If the URL cannot be fetched
-    or decoded, returns a single URL-based image block as a fallback so
-    Claude at least sees the first frame.
+    Blocks private, loopback, and link-local URLs via _validate_fetch_url and
+    enforces a strict response download size cap (_MAX_GIF_BYTES).
+    Returns a list of Anthropic image blocks. Blocked or oversized URLs return
+    an empty list; transient network or decode failures fall back to a single
+    URL-based image block.
     """
     import base64
     import io
     import urllib.request
 
     try:
-        with urllib.request.urlopen(url, timeout=10) as resp:
-            data = resp.read()
+        validated_url = _validate_gif_url(url)
+    except ValueError:
+        return []
+    except Exception:
+        # Transient DNS or resolution error on a non-blocked hostname.
+        return [{"type": "image", "source": {"type": "url", "url": url}}]
+
+    try:
+        with urllib.request.urlopen(validated_url, timeout=10) as resp:
+            final_url = resp.geturl() if hasattr(resp, "geturl") else validated_url
+            if final_url and final_url != validated_url:
+                try:
+                    _validate_gif_url(final_url)
+                except ValueError:
+                    return []
+            try:
+                data = _read_bounded(resp, max_bytes=_MAX_GIF_BYTES)
+            except ValueError:
+                return []
         from PIL import Image
         img = Image.open(io.BytesIO(data))
         n_frames = getattr(img, "n_frames", 1)
@@ -727,15 +797,13 @@ async def call_model(provider: str, messages: list[dict], websocket: WebSocket, 
             else:
                 full_text = await chat_service.stream_anthropic(messages, websocket, tab_id=tab_id, claude_tier=claude_tier)
         elif provider == "gemini":
-            if use_tools:
-                # Gemini has no tool loop and an explicit no-action system prompt.
-                # Redirect to Claude so spawn_agent and other tools are reachable.
-                full_text = await chat_service.agent_anthropic(messages, websocket, tab_id=tab_id, plan_mode=plan_mode, claude_tier=claude_tier)
-            else:
-                full_text = await chat_service.stream_gemini(messages, websocket)
+            full_text = await chat_service.stream_gemini(messages, websocket, tab_id=tab_id)
         else:
             await websocket.send_json({"type": "error", "data": f"Unknown model: {provider}"})
             status = "failed"
+    except asyncio.CancelledError:
+        status = "cancelled"
+        raise
     except Exception:
         status = "failed"
         raise
@@ -784,7 +852,7 @@ async def _spawn_roadmap_agent() -> Optional[str]:
             timeout=CHAT_ASGI_TIMEOUT_S,
         ) as client:
             resp = await client.post(
-                "/agents/spawn",
+                "/api/agents/spawn",
                 json={"name": name, "template": "Roadmap", "prompt": ""},
             )
             if resp.status_code < 300:
@@ -962,10 +1030,13 @@ async def start_peer_chat(body: dict):
 @router.get("/api/giphy/search")
 async def search_giphy(q: str = Query(...), limit: int = Query(default=12, le=25)):
     """Search Giphy for GIFs."""
+    api_key = os.environ.get("GIPHY_API_KEY", "").strip()
+    if not api_key:
+        return []
     async with httpx.AsyncClient() as client:
         resp = await client.get(
             "https://api.giphy.com/v1/gifs/search",
-            params={"api_key": GIPHY_API_KEY, "q": q, "limit": limit, "rating": "g"},
+            params={"api_key": api_key, "q": q, "limit": limit, "rating": "g"},
         )
         data = resp.json()
         return [
@@ -1078,7 +1149,7 @@ async def _handle_slash_command(text: str, websocket: WebSocket, tab_id: str = "
                 from routers.specs import _ClaimBody, claim_spec
 
                 _user_specs = _Path(_os.environ.get("MYOS_USER_SPECS_DIR", str(youros_home() / "specs")))
-                _project_root = _Path(__file__).resolve().parent.parent
+                _project_root = _Path(__file__).resolve().parents[2]
                 _resolved: Optional[str] = None
 
                 for _candidate in [
@@ -1099,7 +1170,7 @@ async def _handle_slash_command(text: str, websocket: WebSocket, tab_id: str = "
                     _resp = await claim_spec(_resolved, _ClaimBody(agent=_agent, source="slash"))
                     _n = len(_resp.get("task_ids", []))
                     result = (
-                        f"Spec '{slug}' claimed — {_n} task{'s' if _n != 1 else ''} queued. "
+                        f"Spec '{slug}' claimed: {_n} task{'s' if _n != 1 else ''} queued. "
                         "Status is now Building."
                     )
             except Exception as exc:
@@ -1419,13 +1490,104 @@ async def _handle_remind_me(text: str, websocket: WebSocket, tab_id: str = "", d
 
 @router.websocket("/ws/chat")
 async def chat_websocket(websocket: WebSocket):
+    from collections import deque
+    from starlette.websockets import WebSocketState
+
     await websocket.accept()
     # Register this socket in the process-wide active set so the shutdown
     # hook can notify every live client before uvicorn tears them down.
     _register_active_ws(websocket)
+
+    queued_messages: deque[dict] = deque()
+    pending_recv: Optional[asyncio.Task] = None
+    ws_disconnected = False
+
+    async def _next_message() -> dict:
+        nonlocal pending_recv, ws_disconnected
+        if queued_messages:
+            return queued_messages.popleft()
+        if ws_disconnected:
+            raise WebSocketDisconnect()
+        if pending_recv is not None:
+            task = pending_recv
+            pending_recv = None
+            return await task
+        return await websocket.receive_json()
+
+    async def _run_cancellable_turn(
+        coro,
+        tracked_ws: _TerminalTrackingWS,
+        active_tab_id: str,
+    ) -> bool:
+        """Run a streaming turn coroutine while listening for client cancel frames.
+
+        Returns True if cancelled by a client {"type": "cancel"} frame, False otherwise.
+        """
+        nonlocal pending_recv, ws_disconnected
+        turn_task = asyncio.create_task(coro)
+        try:
+            while not turn_task.done():
+                if pending_recv is None and not ws_disconnected:
+                    pending_recv = asyncio.create_task(websocket.receive_json())
+                wait_set: set[asyncio.Task] = {turn_task}
+                if pending_recv is not None:
+                    wait_set.add(pending_recv)
+                done, _ = await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
+                if turn_task in done:
+                    break
+                if pending_recv is not None and pending_recv in done:
+                    recv_task = pending_recv
+                    pending_recv = None
+                    try:
+                        incoming = recv_task.result()
+                    except WebSocketDisconnect:
+                        ws_disconnected = True
+                        if getattr(websocket, "client_state", None) == WebSocketState.DISCONNECTED:
+                            turn_task.cancel()
+                            try:
+                                await turn_task
+                            except (asyncio.CancelledError, WebSocketDisconnect):
+                                pass
+                            raise WebSocketDisconnect()
+                        # Non-Starlette test double whose queue ended; let turn finish.
+                        continue
+                    except Exception:
+                        ws_disconnected = True
+                        continue
+
+                    if isinstance(incoming, dict) and incoming.get("type") == "cancel":
+                        cancel_tab = incoming.get("tab_id", "")
+                        if not cancel_tab or not active_tab_id or cancel_tab == active_tab_id:
+                            turn_task.cancel()
+                            try:
+                                await turn_task
+                            except asyncio.CancelledError:
+                                pass
+                            if not tracked_ws.terminal_sent:
+                                try:
+                                    await tracked_ws.send_json({"type": "cancelled"})
+                                    await tracked_ws.send_json({"type": "done", "cancelled": True})
+                                except Exception:
+                                    pass
+                            return True
+                        continue
+
+                    queued_messages.append(incoming)
+
+            await turn_task
+            return False
+        except asyncio.CancelledError:
+            if not turn_task.done():
+                turn_task.cancel()
+                try:
+                    await turn_task
+                except BaseException:
+                    pass
+            raise
+
     try:
         while True:
-            data = await websocket.receive_json()
+            data = await _next_message()
             fallback_model = data.get("model", "@claude").lstrip("@")
             messages = data.get("messages", [])
             # Thread-scoped reply support. When replyToId is provided, the
@@ -1435,10 +1597,17 @@ async def chat_websocket(websocket: WebSocket):
             reply_to_id: Optional[str] = data.get("replyToId")
             payload_thread_id: Optional[str] = data.get("thread_id")
 
+            _msg_type = data.get("type")
+            if _msg_type == "cancel":
+                _cancel_tab = data.get("tab_id", "")
+                _cancel_tracked = _TerminalTrackingWS(websocket, tab_id=_cancel_tab)
+                await _cancel_tracked.send_json({"type": "cancelled"})
+                await _cancel_tracked.send_json({"type": "done", "cancelled": True})
+                continue
+
             # --- Plan confirmation intercept (→1533) ---
             # plan_confirm / plan_cancel / plan_revise arrive as bare
             # WebSocket messages without the normal ``messages`` payload.
-            _msg_type = data.get("type")
             if _msg_type in ("plan_confirm", "plan_cancel", "plan_revise"):
                 from services.plan_mode_store import plan_mode_store as _pms
                 _plan_id = data.get("id", "")
@@ -1455,13 +1624,17 @@ async def chat_websocket(websocket: WebSocket):
                     _resume_tab = _pending.get("tab_id", tab_id if "tab_id" in dir() else "")
                     _tracked = _TerminalTrackingWS(websocket, tab_id=_resume_tab)
                     try:
-                        await call_model(
-                            "claude",
-                            _resume_messages,
+                        await _run_cancellable_turn(
+                            call_model(
+                                "claude",
+                                _resume_messages,
+                                _tracked,
+                                use_tools=True,
+                                tab_id=_resume_tab,
+                                plan_mode=False,
+                            ),
                             _tracked,
-                            use_tools=True,
-                            tab_id=_resume_tab,
-                            plan_mode=False,
+                            _resume_tab,
                         )
                     finally:
                         if not _tracked.terminal_sent:
@@ -1475,20 +1648,24 @@ async def chat_websocket(websocket: WebSocket):
                     _revise_tab = _pending.get("tab_id", "")
                     _tracked = _TerminalTrackingWS(websocket, tab_id=_revise_tab)
                     try:
-                        await call_model(
-                            "claude",
-                            _revise_messages,
+                        await _run_cancellable_turn(
+                            call_model(
+                                "claude",
+                                _revise_messages,
+                                _tracked,
+                                use_tools=True,
+                                tab_id=_revise_tab,
+                                plan_mode=True,
+                            ),
                             _tracked,
-                            use_tools=True,
-                            tab_id=_revise_tab,
-                            plan_mode=True,
+                            _revise_tab,
                         )
                     finally:
                         if not _tracked.terminal_sent:
                             await websocket.send_json({"type": "done"})
 
                 else:
-                    # Plan not found (expired or double-clicked) — just ack
+                    # Plan not found (expired or double-clicked): just ack
                     await websocket.send_json({"type": "done"})
 
                 continue
@@ -1766,7 +1943,7 @@ async def chat_websocket(websocket: WebSocket):
             # can route them to the correct tab.
             tracked_ws = _TerminalTrackingWS(websocket, tab_id=tab_id)
 
-            try:
+            async def _execute_turn() -> None:
                 if trigger_multi_ai:
                     clean_text = strip_mentions(last_text)
                     _pending_id = str(uuid.uuid4())
@@ -1902,6 +2079,9 @@ async def chat_websocket(websocket: WebSocket):
                         )
                     except Exception:
                         pass
+
+            try:
+                await _run_cancellable_turn(_execute_turn(), tracked_ws, tab_id)
             except WebSocketDisconnect:
                 raise
             except BaseException as exc:
@@ -1933,6 +2113,12 @@ async def chat_websocket(websocket: WebSocket):
     except WebSocketDisconnect:
         pass
     finally:
+        if pending_recv is not None and not pending_recv.done():
+            pending_recv.cancel()
+            try:
+                await pending_recv
+            except BaseException:
+                pass
         _unregister_active_ws(websocket)
         # Close the WebSocket so the WS close-frame handshake completes
         # cleanly. Without this, if the handler exits due to an unhandled
@@ -1940,11 +2126,10 @@ async def chat_websocket(websocket: WebSocket):
         # stream), the TCP connection is dropped without a WS CLOSE frame
         # and the client raises "no close frame received or sent". Guard
         # on client_state so we do not call close() on a socket that the
-        # client has already torn down — that would block until the
+        # client has already torn down, which would block until the
         # starlette TestClient's internal channel times out.
         try:
-            from starlette.websockets import WebSocketState
-            if websocket.client_state != WebSocketState.DISCONNECTED:
+            if getattr(websocket, "client_state", None) != WebSocketState.DISCONNECTED:
                 await websocket.close()
         except BaseException:
             # BaseException covers CancelledError (not caught by

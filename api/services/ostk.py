@@ -1241,11 +1241,12 @@ class OstkService:
                     for eid in seen_order:
                         if self._normalize_task_id(eid) == norm_target:
                             entries[eid]["closed_reason"] = closed_reason
-                issues_path.write_text(
+                atomic_write_text(
+                    issues_path,
                     "\n".join(
                         json.dumps(entries[eid], ensure_ascii=False)
                         for eid in seen_order
-                    ) + "\n"
+                    ) + "\n",
                 )
 
             # Two-file consistency: a close must leave NO open record in the
@@ -1279,7 +1280,7 @@ class OstkService:
                         rot_changed = True
                     rot_updated.append(json.dumps(entry, ensure_ascii=False))
                 if rot_changed:
-                    rotated_path.write_text("\n".join(rot_updated) + "\n")
+                    atomic_write_text(rotated_path, "\n".join(rot_updated) + "\n")
             return result
 
     async def reopen_task(self, task_id: str) -> str:
@@ -1305,7 +1306,7 @@ class OstkService:
         if not found:
             raise OstkError(f"task '{task_id}' not found")
 
-        issues_path.write_text("\n".join(updated) + "\n")
+        atomic_write_text(issues_path, "\n".join(updated) + "\n")
         return f"reopened {task_id}"
 
     async def set_task_in_progress(self, needle_id: str) -> bool:
@@ -1354,7 +1355,7 @@ class OstkService:
             if not found or not changed:
                 return False
 
-            issues_path.write_text("\n".join(updated) + "\n")
+            atomic_write_text(issues_path, "\n".join(updated) + "\n")
             return True
 
         return await asyncio.to_thread(_sync_update)
@@ -1403,7 +1404,7 @@ class OstkService:
         if not found or not changed:
             return False
 
-        issues_path.write_text("\n".join(updated) + "\n")
+        atomic_write_text(issues_path, "\n".join(updated) + "\n")
         return True
 
     async def release_needle(self, needle_id: str) -> bool:
@@ -1467,7 +1468,7 @@ class OstkService:
                 if entry.get("id") != task_id:
                     updated.append(json.dumps(entry, ensure_ascii=False))
 
-            issues_path.write_text("\n".join(updated) + ("\n" if updated else ""))
+            atomic_write_text(issues_path, "\n".join(updated) + ("\n" if updated else ""))
 
             # →1694 resurrection fix: also remove from issues.jsonl.1 (rotated
             # archive).  Without this, the entry survives in the rotated file
@@ -1485,8 +1486,9 @@ class OstkService:
                         continue
                     if entry.get("id") != task_id:
                         rot_updated.append(json.dumps(entry, ensure_ascii=False))
-                rotated_path.write_text(
-                    "\n".join(rot_updated) + ("\n" if rot_updated else "")
+                atomic_write_text(
+                    rotated_path,
+                    "\n".join(rot_updated) + ("\n" if rot_updated else ""),
                 )
 
         return f"deleted {task_id}"
@@ -1531,7 +1533,7 @@ class OstkService:
         if not found:
             raise OstkError(f"task '{task_id}' not found")
 
-        issues_path.write_text("\n".join(updated) + "\n")
+        atomic_write_text(issues_path, "\n".join(updated) + "\n")
         return f"updated {task_id} priority to {priority}"
 
     async def update_task_fields(
@@ -1573,7 +1575,7 @@ class OstkService:
         if not found:
             raise OstkError(f"task '{task_id}' not found")
 
-        issues_path.write_text("\n".join(updated) + "\n")
+        atomic_write_text(issues_path, "\n".join(updated) + "\n")
         fields = []
         if title is not None:
             fields.append("title")
@@ -1622,7 +1624,7 @@ class OstkService:
         if not found:
             raise OstkError(f"task '{task_id}' not found")
 
-        issues_path.write_text("\n".join(updated) + "\n")
+        atomic_write_text(issues_path, "\n".join(updated) + "\n")
         return f"updated {task_id} status to {status}"
 
     async def shelve_task(self, task_id: str) -> str:
@@ -1651,7 +1653,7 @@ class OstkService:
         if not found:
             raise OstkError(f"task '{task_id}' not found")
 
-        issues_path.write_text("\n".join(updated) + "\n")
+        atomic_write_text(issues_path, "\n".join(updated) + "\n")
         # →2018: this writer bypasses _run (writes issues.jsonl directly),
         # so invalidate the cached task list here too.
         invalidate_ttl_cache("list_tasks")
@@ -1684,7 +1686,7 @@ class OstkService:
         if not found:
             raise OstkError(f"task '{task_id}' not found")
 
-        issues_path.write_text("\n".join(updated) + "\n")
+        atomic_write_text(issues_path, "\n".join(updated) + "\n")
         # →2018: bypasses _run; invalidate cached task list.
         invalidate_ttl_cache("list_tasks")
         return f"unshelved {task_id}"
@@ -1764,7 +1766,7 @@ class OstkService:
         if not found:
             raise OstkError(f"link not found: {source} {relation} {target}")
 
-        issues_path.write_text("\n".join(updated) + "\n")
+        atomic_write_text(issues_path, "\n".join(updated) + "\n")
         return f"unlinked {source} {relation} {target}"
 
     async def next_task(self) -> str:

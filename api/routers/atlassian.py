@@ -46,18 +46,47 @@ def _frontend_url(request: Request) -> str:
 def _validate_return_to(return_to: str, default: str, request: Request) -> str:
     """Return a validated post-OAuth redirect target.
 
-    Only accepts same-origin paths (starting with /) or URLs that start with
-    the configured FRONTEND_URL. Falls back to ``default`` to prevent open
-    redirects.
+    Accepts only exact same-origin URLs matching FRONTEND_URL or safe relative
+    paths starting with a single slash (blocking protocol-relative URLs,
+    backslashes, and authority spoofs). Anything else falls back to ``default``.
     """
-    if not return_to:
+    if not return_to or return_to != return_to.strip():
         return default
-    frontend = _frontend_url(request)
-    if return_to.startswith("/") or return_to.startswith(frontend):
-        if return_to.startswith("/"):
-            return f"{frontend}{return_to}"
-        return return_to
-    return default
+    if any(ch in return_to for ch in ("\r", "\n", "\x00", "\\")):
+        return default
+
+    frontend = _frontend_url(request).rstrip("/")
+    parsed_frontend = urllib.parse.urlparse(frontend)
+    expected_origin = (parsed_frontend.scheme.lower(), parsed_frontend.netloc.lower())
+
+    if return_to.startswith("/"):
+        if return_to.startswith("//") or return_to.startswith("/\\"):
+            return default
+        parsed_rel = urllib.parse.urlparse(return_to)
+        if parsed_rel.scheme or parsed_rel.netloc or "@" in parsed_rel.path:
+            return default
+        candidate = f"{frontend}{return_to}"
+        parsed_cand = urllib.parse.urlparse(candidate)
+        if (
+            (parsed_cand.scheme.lower(), parsed_cand.netloc.lower()) != expected_origin
+            or parsed_cand.username is not None
+            or parsed_cand.password is not None
+            or "@" in parsed_cand.netloc
+        ):
+            return default
+        return candidate
+
+    parsed = urllib.parse.urlparse(return_to)
+    if (
+        parsed.scheme.lower() not in ("http", "https")
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+        or (parsed.scheme.lower(), parsed.netloc.lower()) != expected_origin
+    ):
+        return default
+    return return_to
 
 
 class AtlassianConnectRequest(BaseModel):

@@ -63,7 +63,11 @@ async def test_snapshot_survives_concurrent_registration():
             patch.object(agents_router, "_recover_bulk_cancelled_agents", return_value=False),
             patch.object(agents_router, "_reconcile_workflow_step_agents", return_value=False),
             patch.object(agents_router, "_save_agent_state_async", new=AsyncMock()),
-            patch.object(agents_router, "_run_enrich_pipeline", return_value=[]),
+            patch.object(
+                agents_router,
+                "_run_enrich_pipeline",
+                side_effect=lambda all_agents, *args, **kwargs: list(all_agents),
+            ),
             patch.object(agents_router.ostk, "audit_agents", new=AsyncMock(return_value=[])),
             patch(
                 "services.registry_reader.read_registry_for_snapshot",
@@ -73,10 +77,23 @@ async def test_snapshot_survives_concurrent_registration():
             # With the buggy code (agent_metadata.items() inside an awaiting loop)
             # this raises RuntimeError: dictionary changed size during iteration.
             # After the fix (list(agent_metadata.items())), it must complete cleanly.
-            await asyncio.gather(
+            snapshot, _ = await asyncio.gather(
                 agents_router._compute_agents_snapshot_async(),
                 concurrent_mutator(),
             )
+
+        assert isinstance(snapshot, dict)
+        assert "agents" in snapshot
+        assert "daemon_running" in snapshot
+        assert agents_router._scan_agents_processed >= 15
+        returned_names = [a["name"] for a in snapshot["agents"]]
+        assert len(returned_names) == len(set(returned_names)), (
+            f"Duplicate agent rows in snapshot: {returned_names}"
+        )
+        expected_seeded = {f"snap-test-{i:03d}" for i in range(15)}
+        assert expected_seeded.issubset(set(returned_names)), (
+            f"Missing seeded agents: {expected_seeded - set(returned_names)}"
+        )
     finally:
         agents_router.agent_metadata.clear()
         agents_router.agent_metadata.update(saved_metadata)

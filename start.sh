@@ -132,10 +132,32 @@ else
     echo "ostk not installed. Skipping."
 fi
 
+# Run a command with a wall-clock timeout (seconds) portably across Linux and stock macOS.
+_run_with_timeout() {
+    local secs="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$secs" "$@"
+    elif command -v gtimeout >/dev/null 2>&1; then
+        gtimeout "$secs" "$@"
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c '
+import subprocess, sys
+secs = float(sys.argv[1])
+try:
+    sys.exit(subprocess.call(sys.argv[2:], timeout=secs))
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+' "$secs" "$@"
+    else
+        "$@"
+    fi
+}
+
 # Update Claude Code if a newer version is available (best-effort, 15s timeout)
 if command -v claude &> /dev/null; then
     echo "Checking Claude Code..."
-    timeout 15 npm update -g @anthropic-ai/claude-code --silent 2>/dev/null \
+    _run_with_timeout 15 npm update -g @anthropic-ai/claude-code --silent 2>/dev/null \
         && echo -e "${GREEN}Claude Code is up to date.${NC}" \
         || echo -e "${YELLOW}Could not check Claude Code updates. Continuing.${NC}"
 else
@@ -145,7 +167,7 @@ fi
 # Update Gemini CLI if a newer version is available (best-effort, 15s timeout)
 if command -v gemini &> /dev/null; then
     echo "Checking Gemini CLI..."
-    timeout 15 npm update -g @google/gemini-cli --silent 2>/dev/null \
+    _run_with_timeout 15 npm update -g @google/gemini-cli --silent 2>/dev/null \
         && echo -e "${GREEN}Gemini CLI is up to date.${NC}" \
         || echo -e "${YELLOW}Could not check Gemini CLI updates. Continuing.${NC}"
 else
@@ -217,12 +239,9 @@ fi
 
 export MYOS_ENV="${MYOS_ENV:-production}"
 
-# Reload watch is scoped to the api/ runtime code only.
-# Test files, pytest cache, and pyc files must NOT trigger a reload, because
-# background agents edit them frequently and a reload mid-stream kills any
-# in-flight chat WebSocket. Routers and services SHOULD still reload so real
-# code changes are picked up. Reload-delay batches back-to-back writes into
-# a single reload instead of many.
+# Production server runs without --reload so macOS indexers, test runs, and
+# background agent edits never restart the live process mid-request. For dev
+# hot-reload, use scripts/dev-backend.sh.
 
 # Pass SSL args to uvicorn when self-signed certs are present, so the
 # https://localhost:8000 launch URL above actually serves TLS. Mirrors
@@ -237,22 +256,6 @@ fi
 exec uvicorn main:app \
     --host 127.0.0.1 \
     --port 8000 \
-    --reload \
-    --reload-dir "$DIR/api" \
-    --reload-exclude 'api/tests/*' \
-    --reload-exclude 'api/tests/**/*' \
-    --reload-exclude 'tests/*' \
-    --reload-exclude 'tests/**/*' \
-    --reload-exclude '**/.pytest_cache/*' \
-    --reload-exclude '**/__pycache__/*' \
-    --reload-exclude '**/*.pyc' \
-    --reload-exclude '**/*.tmp' \
-    --reload-exclude '**/.DS_Store' \
-    --reload-exclude '**/*.swp' \
-    --reload-exclude '**/*.swo' \
-    --reload-exclude '**/*~' \
-    --reload-exclude '.git/*' \
-    --reload-exclude '.git/**/*' \
-    --reload-delay 10.0 \
+    --workers 1 \
     --no-access-log \
     $SSL_ARGS

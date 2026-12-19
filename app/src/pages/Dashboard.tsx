@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, type MouseEvent, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useRef, type MouseEvent, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Icon from '../components/Icon';
 import PageShell from '../components/PageShell';
@@ -126,13 +126,6 @@ interface CalendarEvent {
   colorId?: string
 }
 
-interface SessionDiff {
-  files_changed: string[];
-  needles_filed: { id: string; priority: string; title: string }[];
-  audit_events: { count: number; event: string }[];
-  audit_total: number;
-}
-
 
 
 
@@ -182,6 +175,7 @@ function readCalendarRange(): CalendarRange {
 export default function Dashboard() {
   useDashboardFeed();
   const navigate = useNavigate();
+  const chatOpen = useAppStore((s) => s.chatOpen);
   const toggleChat = useAppStore((s) => s.toggleChat);
   const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled);
   const liveAgentsCount = useDashboardStore((s) => s.agentsCount);
@@ -199,7 +193,8 @@ export default function Dashboard() {
   const [summaryBullets, setSummaryBullets] = useState<string[]>([]);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [compounds, setCompounds] = useState<CompoundsData | null>(null);
-  const [, setSessionDiff] = useState<SessionDiff | null>(null);
+  const showBriefingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
   // Seed from localStorage so the Briefing card paints within the 300ms
   // primary-rows budget, before any network fetch completes. The fresh
   // fetch runs in the effect below and replaces this seed once it lands.
@@ -226,6 +221,8 @@ export default function Dashboard() {
   const [customizeOpen, setCustomizeOpen] = useState(false);
 
 
+  const hasTodaysFocusWidget = dashboardWidgets.includes('todays_focus');
+
   const fetchSummary = useCallback(async () => {
     setSummaryLoading(true);
     try {
@@ -241,26 +238,28 @@ export default function Dashboard() {
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const [dashRes, compoundsRes, diffRes] = await Promise.all([
+      const [dashRes, compoundsRes] = await Promise.all([
         api.get<DashboardData>('/dashboard'),
         api.get<CompoundsData>('/dashboard/compounds').catch(() => null),
-        api.get<SessionDiff>('/dashboard/diff').catch(() => null),
       ]);
       setData(dashRes);
       if (compoundsRes) setCompounds(compoundsRes);
-      if (diffRes) setSessionDiff(diffRes);
     } catch (e) {
       reportError('Failed to fetch dashboard', e);
     } finally {
       setLoading(false);
     }
-    fetchSummary();
-  }, [fetchSummary]);
+    if (hasTodaysFocusWidget && !document.hidden) {
+      fetchSummary();
+    }
+  }, [fetchSummary, hasTodaysFocusWidget]);
 
   useEffect(() => {
     fetchData();
-    // Auto-refresh every 15s so 'Today's Focus' stays current without a refresh button.
-    const interval = setInterval(fetchData, 15000);
+    // Auto-refresh every 15s while the tab is visible so 'Today's Focus' stays current.
+    const interval = setInterval(() => {
+      if (!document.hidden) fetchData();
+    }, 15000);
     return () => clearInterval(interval);
   }, [fetchData]);
 
@@ -416,26 +415,56 @@ export default function Dashboard() {
     return () => { if (pollTimer) clearTimeout(pollTimer); };
   }, []);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (showBriefingTimerRef.current) {
+        clearTimeout(showBriefingTimerRef.current);
+        showBriefingTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const handleDismissBriefing = () => {
+    if (showBriefingTimerRef.current) {
+      clearTimeout(showBriefingTimerRef.current);
+      showBriefingTimerRef.current = null;
+    }
     api.post('/briefing/dismiss', {}).catch(() => {});
     setBriefing({ show: false, briefing: null });
   };
 
   const handleShowBriefing = () => {
+    if (showBriefingTimerRef.current) {
+      clearTimeout(showBriefingTimerRef.current);
+      showBriefingTimerRef.current = null;
+    }
     api.post('/briefing/undismiss', {}).catch(() => {});
     setBriefingLoading(true);
+    let attempts = 0;
+    const MAX_POLL_ATTEMPTS = 30;
     const poll = () => {
+      if (!mountedRef.current) return;
+      attempts += 1;
       api.get<BriefingData>('/briefing')
         .then((res) => {
+          if (!mountedRef.current) return;
           if (res.show && !res.briefing) {
-            setTimeout(poll, 2000);
+            if (attempts < MAX_POLL_ATTEMPTS) {
+              showBriefingTimerRef.current = setTimeout(poll, 2000);
+            } else {
+              setBriefingLoading(false);
+            }
           } else {
             setBriefing(res);
             setBriefingLoading(false);
             writeBriefingSeed(res);
           }
         })
-        .catch(() => setBriefingLoading(false));
+        .catch(() => {
+          if (mountedRef.current) setBriefingLoading(false);
+        });
     };
     poll();
   };
@@ -1141,13 +1170,17 @@ export default function Dashboard() {
             </div>
           ))}
         </div>
-      {/* Floating Action Button - Open Chat */}
-      <button
-        onClick={() => useAppStore.getState().toggleChat()}
-        className="fixed bottom-4 right-4 sm:bottom-8 sm:right-8 w-14 h-14 bg-blue-500 hover:bg-blue-600 rounded-2xl flex items-center justify-center shadow-lg shadow-blue-500/25 transition-colors"
-      >
-        <Icon name="chat" className="text-white" size={28} />
-      </button>
+      {/* Floating Action Button: Open Chat (hidden while chat drawer is already open) */}
+      {!chatOpen && (
+        <button
+          type="button"
+          aria-label="Open chat"
+          onClick={() => useAppStore.getState().toggleChat()}
+          className="fixed bottom-4 right-4 sm:bottom-8 sm:right-8 w-14 h-14 bg-blue-500 hover:bg-blue-600 rounded-2xl flex items-center justify-center shadow-lg shadow-blue-500/25 transition-colors"
+        >
+          <Icon name="chat" className="text-white" size={28} />
+        </button>
+      )}
 
       <QuickAddTaskModal
         open={quickAddTaskOpen}

@@ -379,13 +379,13 @@ describe('Settings', () => {
   })
 
   describe('AI Provider selector', () => {
-    it('renders the AI Provider section with Claude and Gemini Enterprise options', () => {
+    it('renders the AI Provider section with Claude and Gemini options', () => {
       renderSettings()
       expect(screen.getByTestId('ai-provider-section')).toBeInTheDocument()
       expect(screen.getByTestId('provider-card-claude')).toBeInTheDocument()
       expect(screen.getByTestId('provider-card-gemini')).toBeInTheDocument()
       expect(screen.getByText('Claude')).toBeInTheDocument()
-      expect(screen.getByText('Gemini Enterprise')).toBeInTheDocument()
+      expect(screen.getByText('Gemini')).toBeInTheDocument()
     })
 
     it('shows api_error text when gemini status returns api_reachable=false with an error', async () => {

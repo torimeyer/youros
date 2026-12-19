@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import secrets
+import time
+import urllib.parse
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
@@ -54,6 +57,41 @@ def _get_slack_redirect_uri() -> str:
 SLACK_BOT_SCOPES = "channels:read,channels:history,chat:write,groups:read,groups:history,users:read"
 SLACK_USER_SCOPES = "search:read"
 
+# Bounded TTL store for Slack OAuth CSRF state tokens (state -> expiry epoch).
+_SLACK_STATE_TTL_SECONDS = 600
+_SLACK_STATE_MAX_ENTRIES = 256
+_SLACK_OAUTH_STATES: dict[str, float] = {}
+
+
+def _prune_slack_oauth_states(now: Optional[float] = None) -> None:
+    """Drop expired OAuth state entries and enforce the upper bound."""
+    ts = time.time() if now is None else now
+    expired = [token for token, exp in _SLACK_OAUTH_STATES.items() if exp <= ts]
+    for token in expired:
+        _SLACK_OAUTH_STATES.pop(token, None)
+    while len(_SLACK_OAUTH_STATES) >= _SLACK_STATE_MAX_ENTRIES:
+        oldest = next(iter(_SLACK_OAUTH_STATES))
+        _SLACK_OAUTH_STATES.pop(oldest, None)
+
+
+def _mint_slack_oauth_state() -> str:
+    """Create and record a one-time cryptographic OAuth state token."""
+    now = time.time()
+    _prune_slack_oauth_states(now)
+    state = secrets.token_urlsafe(32)
+    _SLACK_OAUTH_STATES[state] = now + _SLACK_STATE_TTL_SECONDS
+    return state
+
+
+def _consume_slack_oauth_state(state: str) -> bool:
+    """Validate and consume a non-empty OAuth state token. Returns True once."""
+    if not state:
+        return False
+    now = time.time()
+    _prune_slack_oauth_states(now)
+    expires = _SLACK_OAUTH_STATES.pop(state, None)
+    return expires is not None and expires > now
+
 
 @router.get("/slack/auth")
 async def slack_auth():
@@ -64,22 +102,25 @@ async def slack_auth():
             detail="Slack is not configured. Add your Slack Client ID and Secret in Settings.",
         )
 
-    import urllib.parse
+    state = _mint_slack_oauth_state()
     params = {
         "client_id": _get_slack_client_id(),
         "scope": SLACK_BOT_SCOPES,
         "user_scope": SLACK_USER_SCOPES,
         "redirect_uri": _get_slack_redirect_uri(),
+        "state": state,
     }
     url = "https://slack.com/oauth/v2/authorize?" + urllib.parse.urlencode(params)
     return {"url": url}
 
 
 @router.get("/slack/callback")
-async def slack_callback(request: Request, code: str = ""):
+async def slack_callback(request: Request, code: str = "", state: str = ""):
     """Handle the OAuth callback from Slack."""
     if not code:
         raise HTTPException(status_code=400, detail="No authorization code received.")
+    if not _consume_slack_oauth_state(state):
+        raise HTTPException(status_code=400, detail="Invalid or missing OAuth state.")
     if not _get_slack_client_id() or not _get_slack_client_secret():
         raise HTTPException(status_code=500, detail="Slack OAuth not configured.")
 

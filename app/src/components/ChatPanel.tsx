@@ -54,7 +54,7 @@ interface ChatHistoryPayload {
 
 const MODEL_COLORS: Record<string, string> = {
   claude: 'text-blue-600 dark:text-blue-400',
-  gemini: 'text-emerald-400',
+  gemini: 'text-emerald-700 dark:text-emerald-400',
 }
 
 type ClaudeTier = 'haiku' | 'sonnet' | 'opus'
@@ -743,7 +743,7 @@ export function ChatPanel() {
   const lastEscRef = useRef(0)
   const lastUpRef = useRef(0)
   const messagesEndRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   // Grace-window state for the "Done." fallback.
   // When `done` arrives we do not immediately show "Done." because some
   // providers (notably Gemini) send a `done` event before the last text
@@ -1833,6 +1833,28 @@ export function ChatPanel() {
     if (replyingTo) inputRef.current?.focus()
   }, [replyingTo])
 
+  // Auto-resize the chat composer textarea up to 160px max height
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    if (el.scrollHeight > 0) {
+      el.style.height = `${Math.min(el.scrollHeight, 160)}px`
+    }
+  }, [input])
+
+  // Close the SpecWizard dialog on Escape
+  useEffect(() => {
+    if (!showSpecWizard) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowSpecWizard(false)
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [showSpecWizard])
+
   // Push-driven banner cleanup: when a tracked agent disappears from the
   // global running set (delivered by the WebSocket feed via
   // useRunningAgentsStore), drop it from trackedAgents so the
@@ -2398,6 +2420,22 @@ export function ChatPanel() {
     setInput('')
   }
 
+  const handleStopStreaming = () => {
+    send({ type: 'cancel' })
+    setIsStreaming(false)
+    setPlaceholderAwaitingServer(false)
+    setMultiAiStatus(null)
+    setEtaMs(null)
+    setStepProgress(null)
+    setActiveStreamingBubbleIds(new Set())
+    currentBubbleIdRef.current = null
+    bubbleIdByModelRef.current.clear()
+    turnInFlightRef.current = false
+    turnQueueRef.current = []
+    setQueuedMessages([])
+    clearAllDoneGraceTimers()
+  }
+
   // →1593: Ask the active running agent what it's currently doing.
   // Fetches the last ~20 lines of the agent's transcript and surfaces
   // them as a system bubble in the chat so you never have to leave the conversation.
@@ -2465,7 +2503,8 @@ export function ChatPanel() {
       return
     }
 
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
       handleSend()
       return
     }
@@ -2687,14 +2726,17 @@ export function ChatPanel() {
         </div>
         <div className="flex items-center gap-2">
           <button
+            type="button"
             onClick={handleClearHistory}
             className="p-1 text-slate-500 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+            aria-label="Clear chat history"
             title="Clear all chat history"
             data-testid="clear-history-button"
           >
             <Icon name="delete_sweep" />
           </button>
           <button
+            type="button"
             onClick={toggleChat}
             aria-label="Close chat"
             className="p-1 text-slate-600 dark:text-slate-400 hover:text-white transition-colors"
@@ -2711,35 +2753,54 @@ export function ChatPanel() {
 
       {/* Tab bar */}
       <div className="flex items-center gap-0.5 px-2 pt-1 pb-0 border-b border-slate-200 dark:border-slate-800 overflow-x-auto" data-testid="tab-bar">
-        {tabs.map(tab => (
-          <button
-            key={tab.id}
-            onClick={() => handleSwitchTab(tab.id)}
-            className={`group/tab flex items-center gap-1 px-3 py-1.5 text-xs rounded-t-lg transition-colors max-w-[160px] ${
-              tab.id === activeTabId
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white border-t border-x border-slate-200 dark:border-slate-700'
-                : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-white dark:hover:bg-slate-900/50'
-            }`}
-            title={tab.name}
-            data-testid={`tab-${tab.id}`}
-          >
-            <span className="truncate">{tab.name}</span>
-            {tabs.length > 1 && (
-              <span
-                role="button"
-                onClick={(e) => { e.stopPropagation(); handleCloseTab(tab.id) }}
-                className="ml-0.5 p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 opacity-0 group-hover/tab:opacity-100 transition-opacity"
-                data-testid={`close-tab-${tab.id}`}
-                title="Close tab"
+        {tabs.map(tab => {
+          const isActive = tab.id === activeTabId
+          return (
+            <div
+              key={tab.id}
+              className={`group/tab flex items-center gap-0.5 rounded-t-lg transition-colors max-w-[160px] ${
+                isActive
+                  ? 'bg-white dark:bg-slate-900 border-t border-x border-slate-200 dark:border-slate-700'
+                  : 'hover:bg-white dark:hover:bg-slate-900/50'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => handleSwitchTab(tab.id)}
+                className={`flex items-center min-w-0 flex-1 pl-3 ${tabs.length > 1 ? 'pr-1' : 'pr-3'} py-1.5 text-xs transition-colors ${
+                  isActive
+                    ? 'text-slate-900 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                }`}
+                title={tab.name}
+                data-testid={`tab-${tab.id}`}
               >
-                <Icon name="close" className="text-[10px]" />
-              </span>
-            )}
-          </button>
-        ))}
+                <span className="truncate">{tab.name}</span>
+              </button>
+              {tabs.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => handleCloseTab(tab.id)}
+                  className={`mr-1 p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 transition-opacity ${
+                    isActive
+                      ? 'opacity-100 text-slate-600 dark:text-slate-300'
+                      : 'opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 text-slate-500'
+                  }`}
+                  data-testid={`close-tab-${tab.id}`}
+                  aria-label={`Close tab ${tab.name}`}
+                  title="Close tab"
+                >
+                  <Icon name="close" className="text-[10px]" />
+                </button>
+              )}
+            </div>
+          )
+        })}
         <button
+          type="button"
           onClick={handleNewConversation}
           className="p-1 text-slate-500 hover:text-white transition-colors ml-0.5"
+          aria-label="New conversation"
           title="New conversation"
           data-testid="new-tab-button"
         >
@@ -3325,7 +3386,9 @@ export function ChatPanel() {
           <div className="mb-2 relative inline-block">
             <img src={pendingImage} alt="Pasted" className="max-h-32 rounded-lg border border-slate-200 dark:border-slate-700" />
             <button
+              type="button"
               onClick={() => setPendingImage(null)}
+              aria-label="Remove image"
               className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-slate-200 dark:bg-slate-700 hover:bg-red-500 rounded-full flex items-center justify-center transition-colors"
             >
               <Icon name="close" className="text-xs text-white" />
@@ -3339,6 +3402,7 @@ export function ChatPanel() {
             <Icon name="attach_file" className="text-slate-600 dark:text-slate-400 text-sm" />
             <span className="text-xs text-slate-700 dark:text-slate-300 truncate max-w-[200px]">{pendingAttachment.name}</span>
             <button
+              type="button"
               onClick={() => setPendingAttachment(null)}
               className="p-0.5 text-slate-500 hover:text-white transition-colors"
               aria-label="Remove attachment"
@@ -3351,8 +3415,9 @@ export function ChatPanel() {
         {/* NEEDLE: removed gray box container around input */}
         <div className="flex flex-col gap-1.5">
           {/* Row 1: provider + model selectors + memory pill */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
+              type="button"
               onClick={() => { setSideBySideEnabled(false); setDefaultChatModel('claude'); }}
               className={`shrink-0 px-3 py-1.5 rounded-full border text-xs font-medium transition-all cursor-pointer hover:scale-105 ${
                 !sideBySideEnabled && defaultChatModel === 'claude'
@@ -3365,10 +3430,11 @@ export function ChatPanel() {
               Claude
             </button>
             <button
+              type="button"
               onClick={() => { setSideBySideEnabled(false); setDefaultChatModel('gemini'); }}
               className={`shrink-0 px-3 py-1.5 rounded-full border text-xs font-medium transition-all cursor-pointer hover:scale-105 ${
                 !sideBySideEnabled && defaultChatModel === 'gemini'
-                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
                   : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
               }`}
               title="Chat with Gemini only"
@@ -3377,6 +3443,7 @@ export function ChatPanel() {
               Gemini
             </button>
             <button
+              type="button"
               onClick={() => setSideBySideEnabled(true)}
               className={`shrink-0 relative px-3 py-1.5 rounded-full border text-xs font-medium transition-all cursor-pointer hover:scale-105 ${
                 sideBySideEnabled
@@ -3397,12 +3464,13 @@ export function ChatPanel() {
                 </span>
               )}
             </button>
-            {/* Claude tier switcher (→1065) — only visible when Claude is active */}
+            {/* Claude tier switcher (→1065): only visible when Claude is active */}
             {!sideBySideEnabled && defaultChatModel === 'claude' && (
               <div className="flex items-center gap-0.5 shrink-0" data-testid="claude-tier-switcher">
                 {(Object.entries(CLAUDE_TIER_LABELS) as [ClaudeTier, string][]).map(([tier, label]) => (
                   <button
                     key={tier}
+                    type="button"
                     onClick={() => handleSetClaudeTier(tier)}
                     data-testid={`claude-tier-${tier}`}
                     className={`px-2 py-1 rounded text-xs font-medium transition-colors ${
@@ -3442,7 +3510,7 @@ export function ChatPanel() {
             </div>
           )}
           {/* Row 2: input + action buttons */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-end gap-2">
             <div className="relative flex-1">
               <TackAutocomplete inputValue={input} onSelect={(s) => setInput(s)} keyHandlerRef={tackKeyHandlerRef} />
               {slashQuery !== null && visibleSlashCommands.length > 0 && (
@@ -3455,27 +3523,32 @@ export function ChatPanel() {
                   }}
                 />
               )}
-              <input
+              <textarea
                 ref={inputRef}
+                rows={1}
                 data-testid="chat-input"
                 value={input}
                 onChange={(e) => handleInputChange(e.target.value)}
                 onKeyDown={handleInputKeyDown}
                 onPaste={handlePaste}
-                className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-4 py-3 min-h-[48px] text-sm text-slate-700 dark:text-slate-300 outline-none focus:ring-2 focus:ring-blue-500/50"
+                className="w-full block bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-4 py-3 min-h-[48px] max-h-[160px] overflow-y-auto resize-none leading-5 text-sm text-slate-700 dark:text-slate-300 outline-none focus:ring-2 focus:ring-blue-500/50"
                 placeholder={replyingTo ? 'Type your reply...' : 'Type / for commands, or just start chatting.'}
               />
             </div>
             <button
+              type="button"
               onClick={() => { setShowGiphy(!showGiphy); setGiphyInitialSearch('') }}
               className={`hidden sm:block p-2 transition-colors rounded-lg ${showGiphy ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+              aria-label="Search GIFs"
               title="Search GIFs"
             >
               <Icon name="gif_box" className="text-lg" />
             </button>
             <button
+              type="button"
               onClick={() => setShowAttachmentPicker(true)}
               className={`p-2 transition-colors rounded-lg ${pendingAttachment ? 'text-pink-600 dark:text-pink-400 bg-pink-500/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+              aria-label="Attach a file"
               title="Attach a file"
               data-testid="attach-btn"
             >
@@ -3483,8 +3556,10 @@ export function ChatPanel() {
             </button>
             {speechSupported && (
               <button
+                type="button"
                 onClick={toggleSpeech}
                 className={`p-2 transition-colors rounded-lg ${isListening ? 'text-red-600 dark:text-red-400 bg-red-500/10 animate-pulse' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                aria-label={isListening ? 'Stop voice input' : 'Voice input'}
                 title={isListening ? 'Stop listening' : 'Voice input'}
               >
                 <Icon name="mic" className="text-lg" />
@@ -3493,25 +3568,41 @@ export function ChatPanel() {
             {/* →1454: Ask running agent for status update */}
             {runningAgentsList.length > 0 && (
               <button
+                type="button"
                 data-testid="status-check-btn"
                 onClick={handleStatusCheck}
-                className="p-2 transition-colors rounded-lg text-slate-500 hover:text-emerald-400 hover:bg-emerald-500/10"
+                className="p-2 transition-colors rounded-lg text-slate-500 hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-emerald-500/10"
+                aria-label="Ask running agent for status update"
                 title="Ask running agent for status update"
               >
                 <Icon name="forum" className="text-lg" />
               </button>
             )}
-            <button
-              onClick={handleSend}
-              disabled={!input.trim() && !pendingImage && !pendingAttachment}
-              className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center bg-blue-500 hover:bg-blue-600 text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {isStreaming ? (
-                <span className="inline-block w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-              ) : (
+            {isStreaming ? (
+              <button
+                type="button"
+                onClick={handleStopStreaming}
+                aria-label="Stop response"
+                title="Stop response"
+                data-testid="chat-stop-btn"
+                className="px-3 py-2 min-w-[44px] min-h-[44px] flex items-center justify-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer shrink-0"
+              >
+                <Icon name="stop_circle" className="text-base" />
+                <span>Stop</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSend}
+                disabled={!input.trim() && !pendingImage && !pendingAttachment}
+                aria-label="Send message"
+                title="Send message"
+                data-testid="chat-send-btn"
+                className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center bg-blue-500 hover:bg-blue-600 text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+              >
                 <Icon name="send" className="text-lg" />
-              )}
-            </button>
+              </button>
+            )}
           </div>
         </div>
         {/* →1733 Live status: elapsed time + running token count while streaming */}
@@ -3552,7 +3643,16 @@ export function ChatPanel() {
       <QuickAddTaskModal open={showNeedleModal} onClose={() => setShowNeedleModal(false)} />
       {/* Spec wizard modal triggered by /spec slash command */}
       {showSpecWizard && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Create spec wizard"
+          data-testid="spec-wizard-dialog"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowSpecWizard(false)
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+        >
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl w-full max-w-2xl shadow-2xl overflow-y-auto max-h-[90vh]">
             <SpecWizard
               onComplete={(path) => {
@@ -3567,3 +3667,5 @@ export function ChatPanel() {
     </div>
   )
 }
+
+export default ChatPanel

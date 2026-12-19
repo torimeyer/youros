@@ -19,6 +19,10 @@ from services.workflows import (
 
 router = APIRouter(tags=["workflows"])
 
+# Keep strong references to running workflow tasks until they finish so the
+# garbage collector cannot destroy an in-flight task mid-run.
+_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
+
 
 # ---------------------------------------------------------------------------
 # Request models
@@ -92,8 +96,10 @@ async def start_workflow(workflow_id: str) -> dict[str, Any]:
             workflow_id = materialised_id
             wf = get_workflow_status(workflow_id)
 
-    # Fire and forget -- the execution loop updates the file as it progresses
-    asyncio.create_task(run_workflow(workflow_id))
+    # Track the background task so it is never garbage-collected mid-run.
+    task = asyncio.create_task(run_workflow(workflow_id))
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
 
     return {"result": f"Workflow '{workflow_id}' started", "workflow": wf}
 

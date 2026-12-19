@@ -21,6 +21,8 @@ from services.youros_paths import youros_home
 
 logger = logging.getLogger(__name__)
 
+SECRET_DIR_MODE = 0o700
+
 SECRET_FILE_NAMES: tuple[str, ...] = (
     "github_token.json",
     "google_token.json",
@@ -31,29 +33,54 @@ SECRET_FILE_NAMES: tuple[str, ...] = (
 )
 
 
-def tighten_secret_file_modes(home: Optional[Path] = None) -> list[str]:
-    """Set every existing secret file under ``home`` to 0600.
+def _tighten_mode(path: Path, target_mode: int) -> bool:
+    """Tighten permissions on ``path`` to ``target_mode``. Returns True if changed."""
+    try:
+        current = stat.S_IMODE(os.stat(path).st_mode)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        logger.warning("could not check permissions on %s: %s", path, exc)
+        return False
+    if current == target_mode:
+        return False
+    try:
+        os.chmod(path, target_mode)
+        return True
+    except OSError as exc:
+        logger.warning("could not tighten permissions on %s: %s", path, exc)
+        return False
 
-    Returns the names that were changed. Missing files are skipped, and
-    a file that cannot be changed is logged, never raised, so startup
-    always continues.
+
+def tighten_secret_file_modes(home: Optional[Path] = None) -> list[str]:
+    """Tighten ``home`` (~/.youros) to 0700 and every existing secret file to 0600.
+
+    Also tightens ``slack_workspaces/`` (0700) and every ``slack_workspaces/*.json``
+    workspace token file (0600). Returns the secret file names that were changed.
+    Missing paths are skipped, and paths that cannot be changed are logged, never
+    raised, so startup always continues.
     """
     root = home if home is not None else youros_home()
     changed: list[str] = []
+
+    if root.is_dir():
+        _tighten_mode(root, SECRET_DIR_MODE)
+
     for name in SECRET_FILE_NAMES:
-        path = root / name
-        try:
-            current = stat.S_IMODE(os.stat(path).st_mode)
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            logger.warning("could not check permissions on %s: %s", path, exc)
-            continue
-        if current == SECRET_FILE_MODE:
-            continue
-        try:
-            os.chmod(path, SECRET_FILE_MODE)
+        if _tighten_mode(root / name, SECRET_FILE_MODE):
             changed.append(name)
+
+    ws_dir = root / "slack_workspaces"
+    if ws_dir.is_dir():
+        _tighten_mode(ws_dir, SECRET_DIR_MODE)
+        try:
+            ws_files = sorted(ws_dir.glob("*.json"))
         except OSError as exc:
-            logger.warning("could not make %s owner-only: %s", path, exc)
+            logger.warning("could not list %s: %s", ws_dir, exc)
+            ws_files = []
+        for ws_file in ws_files:
+            if ws_file.is_file() and not ws_file.is_symlink():
+                if _tighten_mode(ws_file, SECRET_FILE_MODE):
+                    changed.append(f"slack_workspaces/{ws_file.name}")
+
     return changed

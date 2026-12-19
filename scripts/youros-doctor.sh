@@ -8,18 +8,16 @@
 #   scripts/youros-doctor.sh
 #
 # Overridable env vars (for tests):
-#   DOCTOR_BACKEND_URL   — defaults to https://127.0.0.1:8000
-#   DOCTOR_FRONTEND_URL  — defaults to http://127.0.0.1:3010
-#   DOCTOR_YOUROS_DIR    — defaults to $HOME/.youros
-#   DOCTOR_SOCK_PATH     — defaults to <repo_root>/.ostk/ostk.sock
+#   DOCTOR_BACKEND_URL   : auto-detected on :8000 (HTTPS or HTTP) if unset
+#   DOCTOR_FRONTEND_URL  : auto-detected (:3010 dev Vite or :8000 single-port, HTTPS or HTTP) if unset
+#   DOCTOR_YOUROS_DIR    : defaults to $HOME/.youros
+#   DOCTOR_SOCK_PATH     : defaults to <repo_root>/.ostk/ostk.sock
 
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-DOCTOR_BACKEND_URL="${DOCTOR_BACKEND_URL:-https://127.0.0.1:8000}"
-DOCTOR_FRONTEND_URL="${DOCTOR_FRONTEND_URL:-http://127.0.0.1:3010}"
 DOCTOR_YOUROS_DIR="${DOCTOR_YOUROS_DIR:-$HOME/.youros}"
 DOCTOR_SOCK_PATH="${DOCTOR_SOCK_PATH:-$REPO_DIR/.ostk/ostk.sock}"
 
@@ -35,27 +33,72 @@ _pass() { echo -e "${GREEN}✓${NC} $1"; }
 _fail() { echo -e "${RED}✗${NC} $1"; echo "  fix: $2"; FAILED=1; }
 _warn() { echo -e "${YELLOW}⚠${NC} $1"; }
 
-# ── 1. Backend reachable ──────────────────────────────────────────────────────
 _http() {
     curl -sk --connect-timeout 3 -m 5 -o /dev/null -w "%{http_code}" "$1" 2>/dev/null \
         || true
 }
 
+_has_local_certs() {
+    [[ -f "$DOCTOR_YOUROS_DIR/localhost.key" && -f "$DOCTOR_YOUROS_DIR/localhost.crt" ]]
+}
+
+if [[ -z "${DOCTOR_BACKEND_URL:-}" ]]; then
+    if [[ "$(_http "https://127.0.0.1:8000/api/status")" == "200" ]]; then
+        DOCTOR_BACKEND_URL="https://127.0.0.1:8000"
+    elif [[ "$(_http "http://127.0.0.1:8000/api/status")" == "200" ]]; then
+        DOCTOR_BACKEND_URL="http://127.0.0.1:8000"
+    elif _has_local_certs; then
+        DOCTOR_BACKEND_URL="https://127.0.0.1:8000"
+    else
+        DOCTOR_BACKEND_URL="http://127.0.0.1:8000"
+    fi
+fi
+
+if [[ -z "${DOCTOR_FRONTEND_URL:-}" ]]; then
+    if [[ "$(_http "https://127.0.0.1:3010")" =~ ^2 ]]; then
+        DOCTOR_FRONTEND_URL="https://127.0.0.1:3010"
+    elif [[ "$(_http "http://127.0.0.1:3010")" =~ ^2 ]]; then
+        DOCTOR_FRONTEND_URL="http://127.0.0.1:3010"
+    elif [[ "$(_http "$DOCTOR_BACKEND_URL")" =~ ^2 ]]; then
+        DOCTOR_FRONTEND_URL="$DOCTOR_BACKEND_URL"
+    elif [[ "$(_http "https://127.0.0.1:8000")" =~ ^2 ]]; then
+        DOCTOR_FRONTEND_URL="https://127.0.0.1:8000"
+    elif [[ "$(_http "http://127.0.0.1:8000")" =~ ^2 ]]; then
+        DOCTOR_FRONTEND_URL="http://127.0.0.1:8000"
+    elif [[ -f "$REPO_DIR/app/dist/index.html" ]]; then
+        DOCTOR_FRONTEND_URL="$DOCTOR_BACKEND_URL"
+    elif _has_local_certs; then
+        DOCTOR_FRONTEND_URL="https://127.0.0.1:3010"
+    else
+        DOCTOR_FRONTEND_URL="http://127.0.0.1:3010"
+    fi
+fi
+
+# -- 1. Backend reachable --
 backend_code="$(_http "$DOCTOR_BACKEND_URL/api/status")"
 if [[ "$backend_code" == "200" ]]; then
     _pass "Backend reachable ($DOCTOR_BACKEND_URL)"
     BACKEND_UP=1
 else
+    if [[ "$(uname)" == "Darwin" ]]; then
+        _backend_fix="launchctl kickstart -k gui/\$(id -u)/com.youros.backend"
+    else
+        _backend_fix="./start.sh"
+    fi
     _fail "Backend not reachable ($DOCTOR_BACKEND_URL, got $backend_code)" \
-          "launchctl kickstart -k gui/\$(id -u)/com.youros.backend"
+          "$_backend_fix"
 fi
 
-# ── 2. Frontend reachable (soft check — warn only) ────────────────────────────
+# -- 2. Frontend reachable (soft check, warn only) --
 frontend_code="$(_http "$DOCTOR_FRONTEND_URL")"
 if [[ "$frontend_code" =~ ^2 ]]; then
     _pass "Frontend reachable ($DOCTOR_FRONTEND_URL)"
 else
-    _warn "Frontend not reachable ($DOCTOR_FRONTEND_URL). Run scripts/dev-frontend.sh to start it"
+    if [[ "$DOCTOR_FRONTEND_URL" == *":8000"* ]]; then
+        _warn "Frontend not reachable ($DOCTOR_FRONTEND_URL). Run ./start.sh (or scripts/dev-frontend.sh for dev)"
+    else
+        _warn "Frontend not reachable ($DOCTOR_FRONTEND_URL). Run scripts/dev-frontend.sh to start it"
+    fi
 fi
 
 # ── 3. Settings file ──────────────────────────────────────────────────────────
@@ -118,11 +161,13 @@ if [[ $BACKEND_UP -eq 1 ]]; then
     done
 fi
 
-# ── 6. ~/.youros/ expected directories ───────────────────────────────────────
+# -- 6. ~/.youros/ expected directories --
 for dir in specs drafts; do
     full_dir="$DOCTOR_YOUROS_DIR/$dir"
     if [[ -d "$full_dir" ]]; then
         _pass "~/.youros/$dir directory present"
+    elif [[ -f "$settings_file" ]]; then
+        _warn "~/.youros/$dir not created yet ($full_dir). Run mkdir -p \"$full_dir\" or create one in the app"
     else
         _fail "~/.youros/$dir directory missing ($full_dir)" \
               "mkdir -p \"$full_dir\""

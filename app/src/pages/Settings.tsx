@@ -65,19 +65,25 @@ function Toggle({ checked, onChange, testId, disabled, label }: { checked: boole
 
 // --- Enterprise Setup Wizard ---
 export default function Settings() {
-  const {
-    osName, setOsName,
-    darkMode,
-    accentColor, setAccentColor,
-    features, setFeatures,
-    powerUserMode, setPowerUserMode,
-    enterpriseEnabled, setEnterpriseEnabled,
-    instanceMode,
-    compactMode, setCompactMode,
-    greetingStyle, setGreetingStyle,
-    displayOsName,
-  } = useAppStore();
-  const osLabel = displayOsName() || 'yourOS';
+  const osName = useAppStore((s) => s.osName);
+  const setOsName = useAppStore((s) => s.setOsName);
+  const darkMode = useAppStore((s) => s.darkMode);
+  const accentColor = useAppStore((s) => s.accentColor);
+  const setAccentColor = useAppStore((s) => s.setAccentColor);
+  const features = useAppStore((s) => s.features);
+  const setFeatures = useAppStore((s) => s.setFeatures);
+  const hideFeature = useAppStore((s) => s.hideFeature);
+  const showFeature = useAppStore((s) => s.showFeature);
+  const powerUserMode = useAppStore((s) => s.powerUserMode);
+  const setPowerUserMode = useAppStore((s) => s.setPowerUserMode);
+  const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled);
+  const setEnterpriseEnabled = useAppStore((s) => s.setEnterpriseEnabled);
+  const instanceMode = useAppStore((s) => s.instanceMode);
+  const compactMode = useAppStore((s) => s.compactMode);
+  const setCompactMode = useAppStore((s) => s.setCompactMode);
+  const greetingStyle = useAppStore((s) => s.greetingStyle);
+  const setGreetingStyle = useAppStore((s) => s.setGreetingStyle);
+  const osLabel = useAppStore((s) => s.displayOsName()) || 'yourOS';
 
   const { confirm, confirmProps } = useConfirm();
 
@@ -167,6 +173,7 @@ export default function Settings() {
     Drive: { loading: true, connected: false, label: '' },
     Slack: { loading: true, connected: false, label: '' },
     GitHub: { loading: true, connected: false, label: '' },
+    Atlassian: { loading: true, connected: false, label: '' },
   });
 
   // Push notification state
@@ -388,22 +395,28 @@ export default function Settings() {
       type CalStatus = { authenticated: boolean; email: string | null };
       type DriveStatus = { authenticated: boolean; email: string | null };
       type SlackStat = { connected: boolean; team_name: string };
-      type GitHubStat = { connected: boolean };
-      const [gmail, cal, drive, slack, github] = await Promise.all([
+      type GitHubStat = { connected: boolean; username?: string; login?: string };
+      type AtlassianStat = { connected: boolean; email?: string; site?: string };
+      const isEnterprise = useAppStore.getState().enterpriseEnabled;
+      const [gmail, cal, drive, slack, github, atlassian] = await Promise.all([
         api.get<GmailStatus>('/gmail/auth/status').catch(() => ({ authenticated: false, email: null })),
         api.get<CalStatus>('/calendar/auth/status').catch(() => ({ authenticated: false, email: null })),
         api.get<DriveStatus>('/drive/auth/status').catch(() => ({ authenticated: false, email: null })),
-        useAppStore.getState().enterpriseEnabled
+        isEnterprise
           ? api.get<SlackStat>('/slack/status').catch(() => ({ connected: false, team_name: '' }))
           : Promise.resolve({ connected: false, team_name: '' }),
-        api.get<GitHubStat>('/github/status').catch(() => ({ connected: false })),
+        api.get<GitHubStat>('/github/status').catch((): GitHubStat => ({ connected: false })),
+        isEnterprise
+          ? api.get<AtlassianStat>('/atlassian/status').catch((): AtlassianStat => ({ connected: false }))
+          : Promise.resolve<AtlassianStat>({ connected: false }),
       ]);
       setConnectionStatus({
         Gmail: { loading: false, connected: !!gmail.authenticated, label: gmail.email || '' },
         Calendar: { loading: false, connected: !!cal.authenticated, label: cal.email || '' },
         Drive: { loading: false, connected: !!drive.authenticated, label: drive.email || '' },
         Slack: { loading: false, connected: !!slack.connected, label: slack.team_name || '' },
-        GitHub: { loading: false, connected: !!github.connected, label: '' },
+        GitHub: { loading: false, connected: !!github.connected, label: github.username || github.login || '' },
+        Atlassian: { loading: false, connected: !!atlassian.connected, label: atlassian.email || atlassian.site || '' },
       });
     })();
     api.get<{ configured?: boolean; remote_url?: string | null; last_synced?: string | null }>('/sync/status')
@@ -855,14 +868,15 @@ export default function Settings() {
                   const next = !plansBecomesSpecs;
                   setPlansBecomesSpecs(next);
                   api.patch('/settings', { plans_become_specs: next }).catch(notifySettingsSaveError);
-                }} testId="plans-become-specs-toggle" />
+                }} testId="plans-become-specs-toggle" label="Turn plans into specs automatically" />
               </div>
               {/* Files location */}
               <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
-                <p className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-1">Where files are saved</p>
+                <label htmlFor="files-dir-input" className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-1 block">Where files are saved</label>
                 <p className="text-xs text-slate-500 mb-2">{osLabel} saves documents, exports, and attachments here.</p>
                 <div className="flex gap-2">
                   <input
+                    id="files-dir-input"
                     type="text"
                     value={filesDir}
                     onChange={(e) => setFilesDir(e.target.value)}
@@ -882,10 +896,11 @@ export default function Settings() {
               </div>
               {/* Projects location */}
               <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
-                <p className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-1">Where projects are saved</p>
+                <label htmlFor="projects-dir-input" className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-1 block">Where projects are saved</label>
                 <p className="text-xs text-slate-500 mb-2">{osLabel} looks here for your project docs and recent files.</p>
                 <div className="flex gap-2">
                   <input
+                    id="projects-dir-input"
                     type="text"
                     value={projectsDir}
                     onChange={(e) => setProjectsDir(e.target.value)}
@@ -959,6 +974,7 @@ export default function Settings() {
                 >
                   <input
                     type="checkbox"
+                    aria-label={`Include suggestion ${i + 1}`}
                     checked={s.checked}
                     onChange={(e) => {
                       const next = [...suggestions];
@@ -970,6 +986,7 @@ export default function Settings() {
                   />
                   <input
                     type="text"
+                    aria-label={`Edit suggestion ${i + 1}`}
                     value={s.text}
                     onChange={(e) => {
                       const next = [...suggestions];
@@ -1002,6 +1019,7 @@ export default function Settings() {
             </div>
           )}
           <textarea
+            aria-label="Your standing instructions"
             value={standingInstructions}
             onChange={(e) => setStandingInstructions(e.target.value)}
             rows={6}
@@ -1059,6 +1077,9 @@ export default function Settings() {
                 {accentColors.map((c) => (
                   <button
                     key={c.name}
+                    type="button"
+                    aria-label={`Accent color ${c.name}`}
+                    aria-pressed={accentColor === c.name}
                     onClick={() => handleAccentColor(c.name)}
                     className={`w-8 h-8 rounded-full ${c.color} flex items-center justify-center transition-transform hover:scale-110`}
                   >
@@ -1072,8 +1093,9 @@ export default function Settings() {
 
             {/* OS Identifier */}
             <div className="mb-5">
-              <label className="text-sm text-slate-600 dark:text-slate-400 mb-2 block">OS Identifier</label>
+              <label htmlFor="os-identifier-input" className="text-sm text-slate-600 dark:text-slate-400 mb-2 block">OS Identifier</label>
               <input
+                id="os-identifier-input"
                 type="text"
                 value={osName}
                 onChange={(e) => { setOsName(e.target.value); lastQueuedOsName = e.target.value; }}
@@ -1152,7 +1174,7 @@ export default function Settings() {
                   </div>
                 </div>
               </div>
-              <Toggle checked={powerUserMode} onChange={() => setPowerUserMode(!powerUserMode)} testId="power-user-toggle" />
+              <Toggle checked={powerUserMode} onChange={() => setPowerUserMode(!powerUserMode)} testId="power-user-toggle" label="Power user mode" />
             </div>
             <p className="text-xs text-slate-500">Shows advanced agent tabs (Delegate, Shared Workspace) and the ostk browser in the sidebar.</p>
           </div>
@@ -1164,6 +1186,7 @@ export default function Settings() {
                 checked={enterpriseEnabled}
                 onChange={() => setEnterpriseEnabled(!enterpriseEnabled)}
                 testId="enterprise-extension-toggle"
+                label="Enterprise and Work extension"
               />
             </div>
             <p className="text-xs text-slate-500">
@@ -1172,11 +1195,114 @@ export default function Settings() {
           </div>
           </div>
 
-          {/* ── AI Provider and Chat Settings (shown in Connections tab) ────────────────────────── */}
+          {/* AI Provider and Chat Settings (shown in Connections tab) */}
           <div id="section-ai-chat" className={activeSection !== 'section-connections' ? 'hidden' : 'space-y-6'}>
-          <div className={cardClass} data-testid="api-key-setup-section">
-            <h2 className="text-lg font-semibold mb-5">AI Provider</h2>
+          <div className={cardClass} data-testid="ai-provider-section">
+            <h2 className="text-lg font-semibold mb-1">AI Provider</h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mb-5">
+              Choose which AI answers your messages and manage your provider keys.
+            </p>
 
+            {/* Default provider selection */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
+              {/* Claude card */}
+              <button
+                type="button"
+                data-testid="provider-card-claude"
+                onClick={() => handleDefaultProviderChange('claude')}
+                className={`flex items-start gap-3 p-3.5 rounded-lg border text-left transition-colors ${
+                  defaultProvider === 'claude'
+                    ? 'accent-border accent-highlight'
+                    : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/50 hover:border-slate-600'
+                }`}
+              >
+                <span
+                  className={`mt-1 w-2.5 h-2.5 rounded-full flex-shrink-0 ${
+                    claudeCodeReady || keyAvailable.Anthropic
+                      ? 'bg-emerald-500 claude-provider-dot'
+                      : 'bg-slate-500'
+                  }`}
+                />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Claude</p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {claudeCodeReady
+                      ? 'Claude subscription ready'
+                      : keyAvailable.Anthropic
+                      ? 'API key saved'
+                      : claudeCodeReady === null && keyStatusLoading
+                      ? 'Checking...'
+                      : 'Not connected yet'}
+                  </p>
+                  {defaultProvider === 'claude' && (
+                    <p className="text-xs accent-text mt-1 font-medium">Default</p>
+                  )}
+                </div>
+              </button>
+
+              {/* Gemini card */}
+              <button
+                type="button"
+                data-testid="provider-card-gemini"
+                onClick={() => geminiStatus.available && handleDefaultProviderChange('gemini')}
+                disabled={!geminiStatus.available}
+                className={`flex items-start gap-3 p-3.5 rounded-lg border text-left transition-colors ${
+                  defaultProvider === 'gemini' && geminiStatus.available
+                    ? 'accent-border accent-highlight'
+                    : geminiStatus.available
+                    ? 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/50 hover:border-slate-600'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/30 opacity-60 cursor-not-allowed'
+                }`}
+              >
+                <span
+                  data-testid="gemini-status-dot"
+                  className={`mt-1 w-2.5 h-2.5 rounded-full flex-shrink-0 ${
+                    geminiStatus.loading
+                      ? 'bg-slate-500'
+                      : geminiStatus.available
+                      ? 'bg-emerald-500'
+                      : 'bg-slate-500'
+                  }`}
+                />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                    {enterpriseEnabled ? 'Gemini Enterprise' : 'Gemini'}
+                  </p>
+                  {geminiStatus.loading ? (
+                    <p className="text-xs text-slate-500 mt-0.5">Checking...</p>
+                  ) : geminiStatus.available ? (
+                    <>
+                      {geminiStatus.email && (
+                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 truncate">{geminiStatus.email}</p>
+                      )}
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {enterpriseEnabled ? 'Google Workspace · Slack · Jira · Confluence' : 'Google AI connected'}
+                      </p>
+                      {defaultProvider === 'gemini' && (
+                        <p className="text-xs accent-text mt-1 font-medium">Default</p>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Run <code className="text-green-600 dark:text-green-400 font-mono">gcloud auth application-default login</code> or the Gemini CLI to connect
+                      </p>
+                      {geminiStatus.api_error && (
+                        <p
+                          data-testid="gemini-api-error"
+                          aria-label="Gemini API error"
+                          className="text-xs text-red-600 dark:text-red-400 mt-1 break-words"
+                        >
+                          {geminiStatus.api_error}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+              </button>
+            </div>
+
+            <div data-testid="api-key-setup-section" className="pt-5 border-t border-slate-200 dark:border-slate-800">
             {/* Provider for API Key setup */}
             <div className="mb-5">
               <label className="text-sm text-slate-600 dark:text-slate-400 mb-2 block">Set Up Provider</label>
@@ -1205,9 +1331,9 @@ export default function Settings() {
               {keyStatusLoading ? (
                 <div data-testid="key-status-skeleton" className="h-8 bg-slate-50/60 dark:bg-slate-800/60 rounded-lg animate-pulse mb-3" />
               ) : keyAvailable[selectedProvider] ? (
-                <div className="flex items-center gap-2 mb-3 px-3 py-2 bg-white border border-green-300 rounded-lg">
-                  <Icon name="check_circle" size={16} className="text-green-600" />
-                  <span className="text-sm text-green-700">
+                <div className="flex items-center gap-2 mb-3 px-3 py-2 bg-white dark:bg-slate-800/80 border border-green-300 dark:border-green-700/60 rounded-lg">
+                  <Icon name="check_circle" size={16} className="text-green-600 dark:text-green-400" />
+                  <span className="text-sm text-green-700 dark:text-green-400">
                     Key available (stored in {keySource[selectedProvider] === 'keychain' ? 'system keychain' : keySource[selectedProvider] === 'env' ? 'environment' : 'settings'})
                   </span>
                 </div>
@@ -1221,9 +1347,9 @@ export default function Settings() {
               {/* Option 1: Sign in (Gemini OAuth or Anthropic console link) */}
               {selectedProvider === 'Google Gemini' ? (
                 googleConnected ? (
-                  <div className="mb-3 px-4 py-3 bg-white border border-green-300 rounded-lg flex items-center gap-2">
-                    <Icon name="check_circle" size={18} className="text-green-600" />
-                    <span className="text-sm text-green-700 font-medium">Connected with Google</span>
+                  <div className="mb-3 px-4 py-3 bg-white dark:bg-slate-800/80 border border-green-300 dark:border-green-700/60 rounded-lg flex items-center gap-2">
+                    <Icon name="check_circle" size={18} className="text-green-600 dark:text-green-400" />
+                    <span className="text-sm text-green-700 dark:text-green-400 font-medium">Connected with Google</span>
                   </div>
                 ) : googleOAuthAvailable ? (
                   <button
@@ -1337,7 +1463,7 @@ export default function Settings() {
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-medium text-slate-800 dark:text-slate-200">Use Gemini CLI</span>
                     </div>
-                    <Toggle checked={useGeminiCli} onChange={() => handleUseGeminiCliToggle(!useGeminiCli)} testId="gemini-cli-toggle" />
+                    <Toggle checked={useGeminiCli} onChange={() => handleUseGeminiCliToggle(!useGeminiCli)} testId="gemini-cli-toggle" label="Use Gemini CLI" />
                   </div>
                   <p className="text-xs text-slate-500 mb-4">
                     Routes chat through your local <code>gemini</code> command. Uses your Google One AI Ultra subscription instead of API credits.
@@ -1381,6 +1507,7 @@ export default function Settings() {
                 <div className="relative flex-1">
                   <input
                     type={apiKeyVisible ? 'text' : 'password'}
+                    aria-label={`${selectedProvider} API key`}
                     value={apiKeys[selectedProvider] || ''}
                     onChange={(e) => setApiKeys(prev => ({ ...prev, [selectedProvider]: e.target.value }))}
                     onKeyDown={(e) => e.key === 'Enter' && handleApiKeySave()}
@@ -1390,6 +1517,8 @@ export default function Settings() {
                     className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 pr-10 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors"
                   />
                   <button
+                    type="button"
+                    aria-label={apiKeyVisible ? 'Hide API key' : 'Show API key'}
                     onClick={() => setApiKeyVisible(!apiKeyVisible)}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-600 dark:text-slate-400 hover:text-white transition-colors"
                   >
@@ -1425,8 +1554,9 @@ export default function Settings() {
                 Claude model list while Gemini is selected is confusing. */}
             {selectedProvider === 'Anthropic' && (
               <div data-testid="anthropic-model-dropdown">
-                <label className="text-sm text-slate-600 dark:text-slate-400 mb-2 block">Model</label>
+                <label htmlFor="anthropic-model-select" className="text-sm text-slate-600 dark:text-slate-400 mb-2 block">Model</label>
                 <select
+                  id="anthropic-model-select"
                   value={selectedModel}
                   onChange={(e) => handleModelChange(e.target.value)}
                   className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors appearance-none cursor-pointer"
@@ -1440,6 +1570,7 @@ export default function Settings() {
               </div>
             )}
 
+            </div>
           </div>
           </div>
 
@@ -1520,93 +1651,6 @@ export default function Settings() {
                 <p className="mt-2 text-slate-600 dark:text-slate-400 text-xs">Already inside a Claude session? Type <code className="font-mono">/login</code> instead.</p>
               </div>
             )}
-          </div>
-          </div>
-
-          {/* ── 4. AI Provider (shown with AI & Chat tab) ── */}
-          <div id="section-ai-provider" className="space-y-6">
-          <div className={cardClass} data-testid="ai-provider-section">
-            <h2 className="text-lg font-semibold mb-1">AI Provider</h2>
-            <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">
-              Choose which AI answers your messages. Claude is always available. Connect your Google account to use Gemini Enterprise.
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {/* Claude card */}
-              <button
-                data-testid="provider-card-claude"
-                onClick={() => handleDefaultProviderChange('claude')}
-                className={`flex items-start gap-3 p-3.5 rounded-lg border text-left transition-colors ${
-                  defaultProvider === 'claude'
-                    ? 'accent-border accent-highlight'
-                    : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/50 hover:border-slate-600'
-                }`}
-              >
-                <span className="mt-1 w-2.5 h-2.5 rounded-full bg-emerald-400 claude-provider-dot flex-shrink-0" />
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Claude</p>
-                  <p className="text-xs text-slate-500 mt-0.5">Always connected</p>
-                  {defaultProvider === 'claude' && (
-                    <p className="text-xs accent-text mt-1 font-medium">Default</p>
-                  )}
-                </div>
-              </button>
-
-              {/* Gemini Enterprise card */}
-              <button
-                data-testid="provider-card-gemini"
-                onClick={() => geminiStatus.available && handleDefaultProviderChange('gemini')}
-                disabled={!geminiStatus.available}
-                className={`flex items-start gap-3 p-3.5 rounded-lg border text-left transition-colors ${
-                  defaultProvider === 'gemini' && geminiStatus.available
-                    ? 'accent-border accent-highlight'
-                    : geminiStatus.available
-                    ? 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/50 hover:border-slate-600'
-                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/30 opacity-60 cursor-not-allowed'
-                }`}
-              >
-                <span
-                  data-testid="gemini-status-dot"
-                  className={`mt-1 w-2.5 h-2.5 rounded-full flex-shrink-0 ${
-                    geminiStatus.loading
-                      ? 'bg-slate-600'
-                      : geminiStatus.available
-                      ? 'bg-emerald-400'
-                      : 'bg-slate-600'
-                  }`}
-                />
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Gemini Enterprise</p>
-                  {geminiStatus.loading ? (
-                    <p className="text-xs text-slate-500 mt-0.5">Checking...</p>
-                  ) : geminiStatus.available ? (
-                    <>
-                      {geminiStatus.email && (
-                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 truncate">{geminiStatus.email}</p>
-                      )}
-                      <p className="text-xs text-slate-500 mt-0.5">Google Workspace · Slack · Jira · Confluence</p>
-                      {defaultProvider === 'gemini' && (
-                        <p className="text-xs accent-text mt-1 font-medium">Default</p>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Run <code className="text-green-600 dark:text-green-400 font-mono">gcloud auth application-default login</code> or the Gemini CLI to connect
-                      </p>
-                      {geminiStatus.api_error && (
-                        <p
-                          data-testid="gemini-api-error"
-                          aria-label="Gemini API error"
-                          className="text-xs text-red-600 dark:text-red-400 mt-1 break-words"
-                        >
-                          {geminiStatus.api_error}
-                        </p>
-                      )}
-                    </>
-                  )}
-                </div>
-              </button>
-            </div>
           </div>
           </div>
           </div>
@@ -1730,10 +1774,23 @@ export default function Settings() {
               className="w-full flex items-center gap-3 px-4 py-3 bg-slate-100 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/50 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors text-left"
               data-testid="pill-github"
             >
-              <span className="w-2.5 h-2.5 rounded-full bg-slate-600 flex-shrink-0" />
+              <span
+                data-testid="github-status-dot"
+                className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
+                  connectionStatus.GitHub.loading
+                    ? 'bg-slate-500 animate-pulse'
+                    : connectionStatus.GitHub.connected
+                    ? 'bg-emerald-500'
+                    : 'bg-slate-500'
+                }`}
+              />
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-medium text-slate-800 dark:text-slate-200">GitHub</p>
-                <p className="text-xs text-slate-600 dark:text-slate-400">Sign in to access your repos</p>
+                <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                  {connectionStatus.GitHub.connected
+                    ? connectionStatus.GitHub.label || 'Connected'
+                    : 'Sign in to access your repos'}
+                </p>
               </div>
               <Icon name={expandedConnection === 'github' ? 'expand_less' : 'expand_more'} size={18} className="text-slate-600 dark:text-slate-400 flex-shrink-0" />
             </button>
@@ -1746,7 +1803,7 @@ export default function Settings() {
                 {connectionStatus.GitHub.connected ? (
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 flex-shrink-0" />
+                      <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 flex-shrink-0" />
                       <p className="text-sm text-slate-800 dark:text-slate-200 font-medium">Connected</p>
                     </div>
                     <button
@@ -1770,7 +1827,7 @@ export default function Settings() {
                   </div>
                 ) : (
                   <GithubSetupCard
-                    darkMode={true}
+                    darkMode={darkMode}
                     inputCls="bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                     subtextCls="text-slate-600 dark:text-slate-400"
                   />
@@ -1786,10 +1843,23 @@ export default function Settings() {
                   className="w-full flex items-center gap-3 px-4 py-3 bg-slate-100 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/50 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors text-left"
                   data-testid="pill-atlassian"
                 >
-                  <span className="w-2.5 h-2.5 rounded-full bg-slate-600 flex-shrink-0" />
+                  <span
+                    data-testid="atlassian-status-dot"
+                    className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
+                      connectionStatus.Atlassian.loading
+                        ? 'bg-slate-500 animate-pulse'
+                        : connectionStatus.Atlassian.connected
+                        ? 'bg-emerald-500'
+                        : 'bg-slate-500'
+                    }`}
+                  />
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Atlassian</p>
-                    <p className="text-xs text-slate-600 dark:text-slate-400">Connect Jira & Confluence</p>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                      {connectionStatus.Atlassian.connected
+                        ? connectionStatus.Atlassian.label || 'Connected'
+                        : 'Connect Jira & Confluence'}
+                    </p>
                   </div>
                   <Icon name={expandedConnection === 'atlassian' ? 'expand_less' : 'expand_more'} size={18} className="text-slate-600 dark:text-slate-400 flex-shrink-0" />
                 </button>
@@ -1914,6 +1984,7 @@ export default function Settings() {
               <div className="flex gap-2">
                 <input
                   type="text"
+                  aria-label="Sync git repository URL"
                   value={syncRepoInput}
                   onChange={(e) => setSyncRepoInput(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && handleSetupSync()}
@@ -1971,7 +2042,7 @@ export default function Settings() {
                     <p className="text-sm text-slate-700 dark:text-slate-300">Desktop notifications</p>
                     <p className="text-xs text-slate-500">Get alerts even when the browser tab is closed</p>
                   </div>
-                  <Toggle checked={settingsPushEnabled} onChange={handlePushToggle} testId="push-toggle" disabled={pushToggling} />
+                  <Toggle checked={settingsPushEnabled} onChange={handlePushToggle} testId="push-toggle" disabled={pushToggling} label="Desktop notifications" />
                 </div>
               )}
               {pushMessage && (
@@ -1985,7 +2056,7 @@ export default function Settings() {
                   {notifications.map((n, index) => (
                     <div key={n.label} className="flex items-center justify-between py-1">
                       <span className="text-sm text-slate-700 dark:text-slate-300">{n.label}</span>
-                      <Toggle checked={n.enabled} onChange={() => handleNotificationToggle(index)} />
+                      <Toggle checked={n.enabled} onChange={() => handleNotificationToggle(index)} label={n.label} />
                     </div>
                   ))}
                 </div>
@@ -1993,52 +2064,99 @@ export default function Settings() {
               <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
                 <div>
                   <p className="text-sm text-slate-700 dark:text-slate-300">Quiet Hours</p>
-                  <p className="text-xs text-slate-500">10pm – 7am</p>
+                  <p className="text-xs text-slate-500">10pm - 7am</p>
                 </div>
-                <Toggle checked={quietHours} onChange={handleQuietHoursToggle} testId="quiet-hours-toggle" />
+                <Toggle checked={quietHours} onChange={handleQuietHoursToggle} testId="quiet-hours-toggle" label="Quiet Hours" />
               </div>
             </div>
           </div>
 
-          {/* AI behavior */}
+          {/* Sidebar Features */}
+          <div className={activeSection !== 'section-preferences' ? 'hidden' : ''}>
+            <div className={cardClass} data-testid="sidebar-features-section">
+              <h2 className="text-lg font-semibold mb-1">Sidebar Features</h2>
+              <p className="text-xs text-slate-500 mb-4">
+                Choose which pages appear in your sidebar. Turn back on any item you hid.
+              </p>
+              <div className="space-y-3">
+                {[
+                  { featureLabel: 'Specs', displayLabel: 'Specs' },
+                  { featureLabel: 'Tasks', displayLabel: 'Tasks' },
+                  { featureLabel: 'Agents', displayLabel: 'Agents' },
+                  { featureLabel: 'Recall', displayLabel: 'Recall' },
+                  { featureLabel: 'Projects', displayLabel: 'Projects' },
+                  { featureLabel: 'Activity', displayLabel: 'Activity' },
+                  { featureLabel: 'The Arcade', displayLabel: 'The Arcade' },
+                  { featureLabel: 'Cost Tracking', displayLabel: 'Usage' },
+                  ...(powerUserMode ? [{ featureLabel: 'ostk', displayLabel: 'ostk' }] : []),
+                  ...(enterpriseEnabled
+                    ? [
+                        { featureLabel: 'Portfolio', displayLabel: 'Portfolio' },
+                        { featureLabel: 'Executive Summary', displayLabel: 'Executive Summary' },
+                        { featureLabel: 'Slack', displayLabel: 'Slack' },
+                        { featureLabel: 'Jira', displayLabel: 'Jira' },
+                        { featureLabel: 'Confluence', displayLabel: 'Confluence' },
+                      ]
+                    : []),
+                ].map((item) => {
+                  const feature = features.find((f) => f.label === item.featureLabel);
+                  const enabled = feature ? feature.enabled : true;
+                  const slug = item.featureLabel.toLowerCase().replace(/\s+/g, '-');
+                  return (
+                    <div key={item.featureLabel} className="flex items-center justify-between py-1">
+                      <span className="text-sm text-slate-700 dark:text-slate-300">{item.displayLabel}</span>
+                      <Toggle
+                        checked={enabled}
+                        onChange={() => (enabled ? hideFeature(item.featureLabel) : showFeature(item.featureLabel))}
+                        testId={`feature-toggle-${slug}`}
+                        label={`Show ${item.displayLabel} in sidebar`}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Assistant features */}
           <div className={`${activeSection !== 'section-preferences' ? 'hidden' : ''}`}>
             <div className={cardClass}>
-              <h2 className="text-lg font-semibold mb-5">AI behavior</h2>
+              <h2 className="text-lg font-semibold mb-5">Assistant features</h2>
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <div className="pr-3">
                     <p className="text-sm text-slate-700 dark:text-slate-300">Pick the right agent automatically</p>
                     <p className="text-xs text-slate-500">When you ask a question, yourOS chooses the best built-in or saved agent for the job.</p>
                   </div>
-                  <Toggle checked={autoTemplateMatching} onChange={handleAutoTemplateMatchingToggle} testId="auto-template-toggle" />
+                  <Toggle checked={autoTemplateMatching} onChange={handleAutoTemplateMatchingToggle} testId="auto-template-toggle" label="Pick the right agent automatically" />
                 </div>
                 <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
                   <div className="pr-3">
                     <p className="text-sm text-slate-700 dark:text-slate-300">Daily briefing</p>
                     <p className="text-xs text-slate-500">Show a short summary of your day on the dashboard.</p>
                   </div>
-                  <Toggle checked={briefingEnabled} onChange={handleBriefingToggle} testId="briefing-toggle" />
+                  <Toggle checked={briefingEnabled} onChange={handleBriefingToggle} testId="briefing-toggle" label="Daily briefing" />
                 </div>
                 <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
                   <div className="pr-3">
                     <p className="text-sm text-slate-700 dark:text-slate-300">Chat memory</p>
                     <p className="text-xs text-slate-500">Let the AI remember what you talked about in your previous chat.</p>
                   </div>
-                  <Toggle checked={chatMemoryEnabled} onChange={handleChatMemoryToggle} testId="chat-memory-toggle" />
+                  <Toggle checked={chatMemoryEnabled} onChange={handleChatMemoryToggle} testId="chat-memory-toggle" label="Chat memory" />
                 </div>
                 <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
                   <div className="pr-3">
                     <p className="text-sm text-slate-700 dark:text-slate-300">Warn when the model claims done without evidence</p>
                     <p className="text-xs text-slate-500">Shows a pill on messages that say "done" or "fixed" without a commit hash, test output, or file reference.</p>
                   </div>
-                  <Toggle checked={chatReceiptsGateEnabled} onChange={handleReceiptsGateToggle} testId="receipts-gate-toggle" />
+                  <Toggle checked={chatReceiptsGateEnabled} onChange={handleReceiptsGateToggle} testId="receipts-gate-toggle" label="Warn when the model claims done without evidence" />
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Memory editor: content merged into AI behavior section above */}
-          <div className="hidden">
+          {/* Memory editor */}
+          <div id="memory" className={activeSection !== 'section-preferences' ? 'hidden' : ''}>
             <div className={cardClass}>
               <h2 className="text-lg font-semibold mb-1">Memory</h2>
               <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">
@@ -2087,6 +2205,7 @@ export default function Settings() {
                                 <li key={bullet} className="flex items-start gap-2 group">
                                   <input
                                     type="checkbox"
+                                    aria-label={`Select memory bullet: ${bullet}`}
                                     checked={selected.includes(bullet)}
                                     onChange={() => toggleSplitBullet(bullet, topic)}
                                     className="mt-0.5 rounded border-amber-700 bg-transparent text-amber-600 focus:ring-amber-500"
@@ -2131,6 +2250,7 @@ export default function Settings() {
                 return null;
               })()}
               <textarea
+                aria-label="Saved memory"
                 data-testid="memory-editor"
                 value={memoryContent}
                 onChange={(e) => setMemoryContent(e.target.value)}
@@ -2158,15 +2278,17 @@ export default function Settings() {
             <div className={cardClass}>
               <div className="flex items-center gap-3 mb-2">
                 <h2 className="text-lg font-semibold">ADHD mode</h2>
-                <Toggle checked={adhdEnabled} onChange={handleAdhdToggle} testId="adhd-toggle" />
+                <Toggle checked={adhdEnabled} onChange={handleAdhdToggle} testId="adhd-toggle" label="ADHD mode" />
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-400 mb-5">Get regular check-ins while agents work, see where you left off when you come back, and get one clear recommendation instead of a list.</p>
               <div className={`space-y-5 ${adhdEnabled ? '' : 'opacity-40 pointer-events-none'}`}>
                 <div>
-                  <p className="text-sm text-slate-700 dark:text-slate-300 mb-1">Check-in interval</p>
+                  <label htmlFor="adhd-interval-slider" className="text-sm text-slate-700 dark:text-slate-300 mb-1 block">Check-in interval</label>
                   <p className="text-xs text-slate-500 mb-3">How often to show you what your agents are doing</p>
                   <div className="flex items-center gap-4">
                     <input
+                      id="adhd-interval-slider"
+                      aria-label="Check-in interval in seconds"
                       type="range"
                       min={10}
                       max={120}
@@ -2191,7 +2313,7 @@ export default function Settings() {
                     <p className="text-sm text-slate-700 dark:text-slate-300">Reduce choices</p>
                     <p className="text-xs text-slate-500">Show one recommendation instead of a list. Less deciding, more doing.</p>
                   </div>
-                  <Toggle checked={adhdFocusMode} onChange={handleAdhdFocusModeToggle} testId="adhd-focus-toggle" />
+                  <Toggle checked={adhdFocusMode} onChange={handleAdhdFocusModeToggle} testId="adhd-focus-toggle" label="Reduce choices" />
                 </div>
               </div>
             </div>

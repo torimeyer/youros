@@ -81,7 +81,7 @@ class _FakeStream:
         self.call_count = 0
         self.received_prompts: list[str] = []
 
-    async def __call__(self, messages, websocket):
+    async def __call__(self, messages, websocket, **_kwargs):
         self.call_count += 1
         # Record the rendered prompt text so the test can assert
         # transcript threading across turns.

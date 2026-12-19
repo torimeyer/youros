@@ -1,7 +1,6 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, lazy, Suspense } from 'react'
 import { Outlet, useNavigate } from 'react-router-dom'
 import { Sidebar } from './Sidebar'
-import { ChatPanel } from './ChatPanel'
 import { UniversalSearch } from './UniversalSearch'
 import GuidedTour from './GuidedTour'
 import NotificationToasts from './NotificationToast'
@@ -14,15 +13,19 @@ import AdhdCheckin from './AdhdCheckin'
 import WelcomeBack from './WelcomeBack'
 import { Footer } from './Footer'
 
+const ChatPanel = lazy(() =>
+  import('./ChatPanel').then((m) => ({ default: m.ChatPanel }))
+)
+
 // Sidebar page order for Cmd+1 through Cmd+8
 const NAV_ROUTES = [
   '/',            // Cmd+1: Home
-  '/tasks',       // Cmd+2: Tasks
-  '/timeline',    // Cmd+3: Timeline
-  '/activity',    // Cmd+4: Activity
-  '/agents',      // Cmd+5: Agents
-  '/specs',       // Cmd+6: Specs
-  '/transcripts', // Cmd+7: Transcripts
+  '/specs',       // Cmd+2: Specs
+  '/tasks',       // Cmd+3: Tasks
+  '/agents',      // Cmd+4: Agents
+  '/transcripts', // Cmd+5: Recall
+  '/activity',    // Cmd+6: Activity
+  '/costs',       // Cmd+7: Usage
   '/settings',    // Cmd+8: Settings
 ]
 
@@ -62,6 +65,13 @@ export function Layout() {
 
   useUserActivity()
   const { config: adhdConfig, checkIn, showWelcomeBack, contextRebuild, dismissWelcomeBack } = useAdhdMode()
+
+  // Lazy-mount ChatPanel on first open so initial closed/mobile boot stays
+  // lightweight while preserving tabs across subsequent close/open toggles.
+  const [chatEverOpened, setChatEverOpened] = useState(() => chatOpen)
+  useEffect(() => {
+    if (chatOpen) setChatEverOpened(true)
+  }, [chatOpen])
 
   // Track whether the viewport is at desktop width so we can decide
   // whether the chat panel should push main content or overlay it.
@@ -170,8 +180,18 @@ export function Layout() {
 
   return (
     <div data-theme={darkMode ? 'dark' : 'light'}>
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[100] focus:px-3 focus:py-2 focus:rounded-lg focus:bg-blue-600 focus:text-white focus:font-semibold"
+      >
+        Skip to main content
+      </a>
       <Sidebar />
-      <ChatPanel />
+      {chatEverOpened && (
+        <Suspense fallback={null}>
+          <ChatPanel />
+        </Suspense>
+      )}
       <UniversalSearch open={commandPaletteOpen} onClose={closeCommandPalette} />
       {showTour && <GuidedTour onComplete={() => setShowTour(false)} />}
       <NotificationToasts />
@@ -188,6 +208,7 @@ export function Layout() {
         <WelcomeBack context={contextRebuild} onDismiss={dismissWelcomeBack} />
       )}
       <main
+        id="main-content"
         data-testid="main-content"
         className={`min-h-dvh min-w-0 overflow-x-hidden flex flex-col ${isResizing || isSidebarResizing ? '' : 'transition-[margin] duration-200'}`}
         style={{

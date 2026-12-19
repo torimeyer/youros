@@ -170,6 +170,9 @@ async def _gather_briefing_facts() -> dict:
         "p0p1_count": 0,
     }
 
+    if not settings_store.get("briefing_enabled", True):
+        return facts
+
     # Calendar events
     try:
         from services.google_auth import is_authenticated
@@ -382,6 +385,9 @@ async def generate_briefing() -> str:
     Kept the function name and cache shape so callers and tests that
     import generate_briefing do not break.
     """
+    if not settings_store.get("briefing_enabled", True):
+        return ""
+
     facts = await _gather_briefing_facts()
     briefing = _render_briefing_from_facts(facts)
 
@@ -802,6 +808,9 @@ async def generate_action_items() -> list[dict]:
     label, not a raw failure.
     """
     import asyncio as _aio
+
+    if not settings_store.get("briefing_enabled", True):
+        return []
 
     items: list[dict] = []
 

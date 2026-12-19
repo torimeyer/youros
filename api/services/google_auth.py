@@ -184,7 +184,7 @@ def exchange_code(code: str, redirect_uri: str) -> None:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req) as resp:
+        with urllib.request.urlopen(req, timeout=15) as resp:
             tokens = json.loads(resp.read())
     except urllib.error.HTTPError as exc:
         # Read the error body to surface Google's error name (e.g.
@@ -262,7 +262,7 @@ def _refresh_if_needed(tokens: dict) -> dict:
             data=payload,
             method="POST",
         )
-        with urllib.request.urlopen(req) as resp:
+        with urllib.request.urlopen(req, timeout=15) as resp:
             new_tokens = json.loads(resp.read())
 
         # Successful refresh clears any previous revoked marker.
@@ -438,7 +438,7 @@ def revoke() -> None:
                 )
                 req = urllib.request.Request(url, method="POST")
                 try:
-                    urllib.request.urlopen(req)
+                    urllib.request.urlopen(req, timeout=15)
                 except Exception:
                     pass
         except Exception:

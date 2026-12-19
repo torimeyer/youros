@@ -21,7 +21,7 @@ import io
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 
 from routers.projects import _is_sensitive_path, _resolve_readable_path
 from services import recent_deletes
@@ -289,14 +289,14 @@ async def preview_file(path: str = Query(..., description="Relative path to the 
             detail=f"No rich preview available for {ext or 'this file type'}.",
         )
 
-    if ext == ".pdf":
-        data = await asyncio.to_thread(handler, resolved)
-    else:
-        data = handler(resolved)
+    data = await asyncio.to_thread(handler, resolved)
     data["name"] = resolved.name
     data["size"] = resolved.stat().st_size
     return data
 
+
+# Maximum file size served directly through /files/raw (50 MB).
+MAX_RAW_FILE_BYTES = 50 * 1024 * 1024
 
 # MIME types for raw byte responses (images, PDFs).
 _RAW_MIME = {
@@ -321,19 +321,25 @@ async def raw_file(path: str = Query(..., description="Relative path to the file
     if not resolved.is_file():
         raise HTTPException(status_code=400, detail="Path is not a file.")
 
-    ext = resolved.suffix.lower()
-    mime = _RAW_MIME.get(ext, "application/octet-stream")
-
     try:
-        data = resolved.read_bytes()
+        size = resolved.stat().st_size
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not read file: {exc}")
+
+    if size > MAX_RAW_FILE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="File is too large to preview directly (max 50 MB).",
+        )
+
+    ext = resolved.suffix.lower()
+    mime = _RAW_MIME.get(ext, "application/octet-stream")
 
     headers: dict[str, str] = {"X-Content-Type-Options": "nosniff"}
     if mime == "image/svg+xml":
         headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
 
-    return Response(content=data, media_type=mime, headers=headers)
+    return FileResponse(path=resolved, media_type=mime, headers=headers)
 
 
 # Small helper exposed for tests: encode bytes to a data URL.

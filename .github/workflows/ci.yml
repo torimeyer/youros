@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  frontend:
+    name: Frontend Typecheck and Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: app
+
+      - name: Typecheck app
+        run: npx tsc -p tsconfig.app.json --noEmit
+        working-directory: app
+
+      - name: Typecheck node config
+        run: npx tsc -p tsconfig.node.json --noEmit
+        working-directory: app
+
+      - name: Run frontend unit tests
+        run: npx vitest run
+        working-directory: app
+
+  backend:
+    name: Backend Core, Security, and Migration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: api/requirements.txt
+
+      - name: Install Python dependencies
+        run: pip install -r api/requirements.txt pytest pytest-asyncio httpx
+
+      - name: Create yourOS data directory
+        run: mkdir -p ~/.youros
+
+      - name: Run core, security, durability, and migration tests
+        working-directory: api
+        run: |
+          python -m pytest \
+            tests/test_zero_nr_guard.py \
+            tests/test_security_sprint1.py \
+            tests/test_chat_tool_guardrails.py \
+            tests/test_loopback_ws_guard.py \
+            tests/test_sprint1_durability_install.py \
+            tests/test_data_migrations.py \
+            tests/test_onboarding.py \
+            tests/test_settings.py \
+            tests/test_health.py \
+            tests/test_youros_doctor.py \
+            tests/test_agents_snapshot_concurrent.py \
+            -q
+
+  install-and-hygiene:
+    name: Install and Repo Hygiene Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run install and start script checks
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash tests/test_install.sh

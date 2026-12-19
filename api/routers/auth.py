@@ -1,5 +1,6 @@
 """OAuth routes for Google Gemini and Slack sign-in."""
 
+import asyncio
 import logging
 import os
 import secrets
@@ -94,7 +95,7 @@ async def google_callback(request: Request, code: str = "", state: str = "", err
     # --- Drive/Calendar/Gmail path ---
     # Reload persisted states in case this is a fresh server process.
     _drive_oauth_states.update(load_drive_oauth_states())
-    if state in _drive_oauth_states:
+    if state and state in _drive_oauth_states:
         state_data = _drive_oauth_states.pop(state)
         save_drive_oauth_states(_drive_oauth_states)
         if not code:
@@ -105,19 +106,9 @@ async def google_callback(request: Request, code: str = "", state: str = "", err
             # Recomputing from request.base_url risks a mismatch if the proxy or
             # host header differs between the auth-URL request and this callback.
             redirect_uri = state_data.get("redirect_uri") or _google_redirect_uri(request)
-            _drive_exchange_code(code, redirect_uri)
+            await asyncio.to_thread(_drive_exchange_code, code, redirect_uri)
         except Exception as exc:
             logger.exception("Google OAuth token exchange failed for Drive/Calendar/Gmail: %s", exc)
-            # Write the real Google error and the redirect_uri used to a temp
-            # file so it can be inspected on the next Reconnect attempt.
-            # Remove once the root cause is confirmed resolved.
-            try:
-                import pathlib as _pathlib
-                _pathlib.Path("/tmp/gmail-oauth-debug.log").write_text(
-                    f"redirect_uri={redirect_uri!r}\nerror={exc}\n"
-                )
-            except Exception:
-                pass
             sep = "&" if "?" in return_to else "?"
             return RedirectResponse(f"{return_to}{sep}error=token_exchange_failed", status_code=302)
         try:
@@ -128,7 +119,7 @@ async def google_callback(request: Request, code: str = "", state: str = "", err
         return RedirectResponse(f"{return_to}{sep}connected=true", status_code=302)
 
     # --- Gemini AI path ---
-    if state not in _oauth_states:
+    if not state or state not in _oauth_states:
         return RedirectResponse(f"{frontend_url}/?auth_error=invalid_state", status_code=302)
     del _oauth_states[state]
 
@@ -214,10 +205,9 @@ async def slack_callback(request: Request, code: str = "", state: str = "", erro
     if error:
         return RedirectResponse(f"{frontend_url}/?auth_error=" + error)
 
-    if state and state not in _oauth_states:
+    if not state or state not in _oauth_states:
         return RedirectResponse(f"{frontend_url}/?auth_error=invalid_state")
-    if state:
-        del _oauth_states[state]
+    del _oauth_states[state]
 
     if not code:
         return RedirectResponse(f"{frontend_url}/?auth_error=no_code")

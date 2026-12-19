@@ -274,15 +274,21 @@ describe('Layout', () => {
       expect(mockNavigate).toHaveBeenCalledWith('/')
     })
 
-    it('Cmd+2 navigates to Tasks', () => {
+    it('Cmd+2 navigates to Specs', () => {
       renderLayout()
       pressKey('2')
+      expect(mockNavigate).toHaveBeenCalledWith('/specs')
+    })
+
+    it('Cmd+3 navigates to Tasks', () => {
+      renderLayout()
+      pressKey('3')
       expect(mockNavigate).toHaveBeenCalledWith('/tasks')
     })
 
-    it('Cmd+5 navigates to Agents', () => {
+    it('Cmd+4 navigates to Agents', () => {
       renderLayout()
-      pressKey('5')
+      pressKey('4')
       expect(mockNavigate).toHaveBeenCalledWith('/agents')
     })
 

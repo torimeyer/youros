@@ -339,10 +339,10 @@ body {
 ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 10px; }
 ::-webkit-scrollbar-thumb:hover { background: #334155; }
 
-/* Font size setting: applied via --app-font-size on :root */
-[data-font-size="small"] body { font-size: 14px; }
-[data-font-size="medium"] body { font-size: 16px; }
-[data-font-size="large"] body { font-size: 18px; }
+/* Font size setting: scale the root html element so Tailwind rem text scales */
+html[data-font-size="small"] { font-size: 12px; }
+html[data-font-size="medium"] { font-size: 13px; }
+html[data-font-size="large"] { font-size: 15px; }
 
 /* Compact mode: tighter spacing across the app */
 [data-compact="true"] .p-4 { padding: 0.75rem; }

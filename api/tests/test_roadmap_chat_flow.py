@@ -600,7 +600,11 @@ async def test_chat_create_tasks_from_roadmap_no_roadmap_returns_hint(tmp_path):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        with patch.object(chat_module, "MYOS_FILES_DIR", files_dir), patch(
+        with patch.object(chat_module, "MYOS_FILES_DIR", files_dir), patch.object(
+            chat_module,
+            "_spawn_roadmap_agent",
+            new=AsyncMock(return_value=None),
+        ), patch(
             "services.automation_outputs.auto_create_tasks",
             side_effect=_never_called,
         ):

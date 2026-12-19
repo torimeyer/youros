@@ -419,7 +419,6 @@ export function Sidebar() {
   const [healthState, setHealthState] = useState<'healthy' | 'checking' | 'down' | 'starting' | null>(null)
   const [lastHealthyAt, setLastHealthyAt] = useState<number | null>(null)
   const [ostkKernel, setOstkKernel] = useState('')
-  const [, setSessionCount] = useState(0)
 
   // Collapsed state per group. Initialized from localStorage; active group
   // is forced open if it would otherwise be collapsed.
@@ -534,9 +533,11 @@ export function Sidebar() {
       }
     }
     fetchTaskCounts()
-    // Poll every 2 seconds as a safety net. Any write to /tasks/* in this
+    // Poll every 2 seconds while visible as a safety net. Any write to /tasks/* in this
     // tab also triggers an immediate refetch via the sidebar bus.
-    const interval = setInterval(fetchTaskCounts, 2000)
+    const interval = setInterval(() => {
+      if (!document.hidden) fetchTaskCounts()
+    }, 2000)
     const unsubscribe = onTasksChange(() => { fetchTaskCounts() })
     return () => {
       clearInterval(interval)
@@ -580,39 +581,17 @@ export function Sidebar() {
       }
     }
     fetchSpecCounts()
-    // Poll every 2 seconds to match the Agents and Tasks badges so all
+    // Poll every 2 seconds while visible to match the Agents and Tasks badges so all
     // three refresh on the same cadence. Any write to /specs/* in this
     // tab also bumps the bus for immediate refresh.
-    const interval = setInterval(fetchSpecCounts, 2000)
+    const interval = setInterval(() => {
+      if (!document.hidden) fetchSpecCounts()
+    }, 2000)
     const unsubscribe = onSpecsChange(() => { fetchSpecCounts() })
     return () => {
       clearInterval(interval)
       unsubscribe()
     }
-  }, [])
-
-  useEffect(() => {
-    const fetchSessions = async () => {
-      try {
-        // Read `count`, not `active_count`. `active_count` only
-        // includes sessions that wrote an event in the last 5 minutes,
-        // so a Claude Code tab (or chat tab, or any other session)
-        // that has been sitting idle without a tool call briefly falls
-        // out and the sidebar lies "No sessions" while the user is
-        // clearly still there. `count` includes every session alive
-        // inside the 30-minute idle window. Fallback keeps working
-        // against older backends that only expose `active_count`.
-        const res = await api.get<{ count?: number; active_count?: number }>(
-          '/sessions/active',
-        )
-        setSessionCount(res.count ?? res.active_count ?? 0)
-      } catch {
-        // ignore
-      }
-    }
-    fetchSessions()
-    const interval = setInterval(fetchSessions, 10000)
-    return () => clearInterval(interval)
   }, [])
 
   useEffect(() => {
@@ -1033,7 +1012,7 @@ export function Sidebar() {
           data-testid="theme-toggle"
           aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
           onClick={toggleDarkMode}
-          className="relative flex items-center w-full h-10 rounded-full bg-slate-100 hover:bg-slate-200 dark:hover:bg-slate-800 dark:hover:bg-slate-700 transition-colors duration-200 cursor-pointer border border-slate-300 dark:border-slate-700 p-1"
+          className="relative flex items-center w-full h-10 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors duration-200 cursor-pointer border border-slate-300 dark:border-slate-700 p-1"
         >
           {/* Sun icon (light) */}
           <span className={`w-1/2 flex items-center justify-center z-10 transition-colors duration-200 ${!darkMode ? 'text-amber-500' : 'text-slate-500 hover:text-slate-400'}`}>

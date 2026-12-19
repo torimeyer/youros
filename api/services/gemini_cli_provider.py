@@ -353,7 +353,8 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
             isolation_mode = "worktree"
             branch_name = extra.get("reuse_branch_name") or extra.get("branch_name")
             if not branch_name and worktree_path.is_dir():
-                br = _sp.run(
+                br = await asyncio.to_thread(
+                    _sp.run,
                     ["git", "-C", str(worktree_path), "rev-parse", "--abbrev-ref", "HEAD"],
                     capture_output=True,
                     text=True,
@@ -363,7 +364,8 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
                 if br.returncode == 0 and br.stdout.strip():
                     branch_name = br.stdout.strip()
             if not base_sha and repo_root.is_dir():
-                bs = _sp.run(
+                bs = await asyncio.to_thread(
+                    _sp.run,
                     ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
                     capture_output=True,
                     text=True,
@@ -389,7 +391,8 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
             isolation_mode = "none"
             if not base_sha and repo_root.is_dir():
                 try:
-                    bs = _sp.run(
+                    bs = await asyncio.to_thread(
+                        _sp.run,
                         ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
                         capture_output=True,
                         text=True,
@@ -935,14 +938,36 @@ async def stream_chat(
                     msg = event.get("message") or event.get("data") or "Gemini CLI error"
                     pending_error = str(msg)
 
+        async def _heartbeat_loop() -> None:
+            while True:
+                await asyncio.sleep(_WS_HEARTBEAT_INTERVAL_S)
+                try:
+                    await websocket.send_json({"type": "heartbeat"})
+                except Exception:
+                    return
+
+        _heartbeat_task = asyncio.create_task(_heartbeat_loop())
         try:
-            await asyncio.wait_for(_read_stdout(), timeout=_STREAM_TIMEOUT_SECONDS)
-        except asyncio.TimeoutError:
             try:
-                proc.kill()
-            except Exception:
+                await asyncio.wait_for(_read_stdout(), timeout=_STREAM_TIMEOUT_SECONDS)
+            except asyncio.TimeoutError:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                timed_out = True
+            except asyncio.CancelledError:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                raise
+        finally:
+            _heartbeat_task.cancel()
+            try:
+                await _heartbeat_task
+            except (asyncio.CancelledError, Exception):
                 pass
-            timed_out = True
 
         rc = await proc.wait()
         stderr_text = ""

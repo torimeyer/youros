@@ -122,7 +122,107 @@ def test_backend_down_shows_red_with_fix(tmp_path):
 
     assert result.returncode == 1, "Expected exit 1 when backend is down"
     assert "Backend not reachable" in result.stdout
-    assert "launchctl kickstart" in result.stdout
+    import platform
+    if platform.system() == "Darwin":
+        assert "launchctl kickstart" in result.stdout
+    else:
+        assert "./start.sh" in result.stdout
+
+
+def test_backend_down_on_linux_suggests_start_sh(tmp_path):
+    youros_dir, sock_path = _make_fixtures(tmp_path)
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_uname = fake_bin / "uname"
+    fake_uname.write_text("#!/usr/bin/env sh\necho Linux\n")
+    fake_uname.chmod(0o755)
+
+    result = run_doctor(
+        PATH=f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        DOCTOR_BACKEND_URL="http://127.0.0.1:19743",
+        DOCTOR_FRONTEND_URL="http://127.0.0.1:19744",
+        DOCTOR_YOUROS_DIR=str(youros_dir),
+        DOCTOR_SOCK_PATH=str(sock_path),
+    )
+
+    assert result.returncode == 1
+    assert "Backend not reachable" in result.stdout
+    assert "./start.sh" in result.stdout
+    assert "launchctl kickstart" not in result.stdout
+
+
+def test_fresh_install_missing_specs_and_drafts_warns_not_fails(tmp_path):
+    server, port = _make_mock_server()
+    try:
+        youros_dir = tmp_path / "youros"
+        youros_dir.mkdir()
+        (youros_dir / "settings.json").write_text('{"theme": "dark"}')
+        sock_path = tmp_path / "ostk.sock"
+        sock_path.touch()
+
+        result = run_doctor(
+            DOCTOR_BACKEND_URL=f"http://127.0.0.1:{port}",
+            DOCTOR_FRONTEND_URL=f"http://127.0.0.1:{port}",
+            DOCTOR_YOUROS_DIR=str(youros_dir),
+            DOCTOR_SOCK_PATH=str(sock_path),
+        )
+    finally:
+        server.shutdown()
+
+    assert result.returncode == 0, (
+        f"Fresh install with settings.json should not fail on missing specs/drafts.\n"
+        f"stdout:\n{result.stdout}"
+    )
+    assert "~/.youros/specs not created yet" in result.stdout
+    assert "~/.youros/drafts not created yet" in result.stdout
+
+
+def test_missing_settings_and_dirs_fails(tmp_path):
+    server, port = _make_mock_server()
+    try:
+        youros_dir = tmp_path / "empty_youros"
+        youros_dir.mkdir()
+        sock_path = tmp_path / "ostk.sock"
+        sock_path.touch()
+
+        result = run_doctor(
+            DOCTOR_BACKEND_URL=f"http://127.0.0.1:{port}",
+            DOCTOR_FRONTEND_URL=f"http://127.0.0.1:{port}",
+            DOCTOR_YOUROS_DIR=str(youros_dir),
+            DOCTOR_SOCK_PATH=str(sock_path),
+        )
+    finally:
+        server.shutdown()
+
+    assert result.returncode == 1
+    assert "settings.json not found" in result.stdout
+    assert "~/.youros/specs directory missing" in result.stdout
+    assert "~/.youros/drafts directory missing" in result.stdout
+
+
+def test_auto_detects_single_port_frontend_when_frontend_url_unset(tmp_path):
+    """When DOCTOR_FRONTEND_URL is unset and DOCTOR_BACKEND_URL serves 200 on /,
+    doctor auto-detects the single-port frontend URL without failing."""
+    server, port = _make_mock_server()
+    try:
+        youros_dir, sock_path = _make_fixtures(tmp_path)
+        env = {k: v for k, v in os.environ.items() if k != "DOCTOR_FRONTEND_URL"}
+        env.update(
+            DOCTOR_BACKEND_URL=f"http://127.0.0.1:{port}",
+            DOCTOR_YOUROS_DIR=str(youros_dir),
+            DOCTOR_SOCK_PATH=str(sock_path),
+        )
+        result = subprocess.run(
+            ["bash", str(SCRIPT)],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+    finally:
+        server.shutdown()
+
+    assert result.returncode == 0
+    assert "Frontend reachable" in result.stdout
 
 
 def test_invalid_settings_json_shows_red(tmp_path):

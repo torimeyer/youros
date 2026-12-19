@@ -964,7 +964,7 @@ export default function CostTracking() {
   // discarded the same way stale cost fetches are.
   const savingsIdRef = useRef(0)
 
-  const { showBudgetCaps } = useAppStore()
+  const showBudgetCaps = useAppStore((s) => s.showBudgetCaps)
 
   const fetchData = useCallback(async (opts?: { initial?: boolean }) => {
     const myId = ++fetchIdRef.current

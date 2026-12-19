@@ -6,7 +6,7 @@ yourOS runs entirely on your own computer.
 
 ## 1. What lives on your laptop
 
-All user data is stored in `~/.youros/` and never committed to the repo. The files and what they contain:
+All user data is stored in `~/.youros/` (owner-only `0700` directory; credential and token files are owner-only `0600`) and never committed to the repo. The files and what they contain:
 
 | File or folder | What it holds |
 |---|---|
@@ -20,9 +20,9 @@ All user data is stored in `~/.youros/` and never committed to the repo. The fil
 | `~/.youros/drafts/` | Draft documents |
 | `~/.youros/upgrade_cache.json` | Cached version-check result (1-hour TTL) |
 
-The repo directory holds code, configuration, and ostk state in `.ostk/`. It holds no user data. The pre-commit hook in this repo blocks any accidental commit of session content.
+The repo directory holds code, configuration, and ostk state in `.ostk/`. Local fleet metrics (agent run history, token counts, and savings summaries) stay strictly on disk in `~/.youros/` and `.ostk/` with zero outbound telemetry. The pre-commit hook in this repo blocks any accidental commit of session content.
 
-Code references: `api/services/youros_paths.py:30`, `api/services/settings_store.py:14`, `api/services/github.py:17`, `api/services/google_auth.py:26`, `api/services/slack.py:22`, `api/services/atlassian.py:32`.
+Code references: `api/services/youros_paths.py`, `api/services/secret_files.py`, `api/services/settings_store.py`, `api/services/github.py`, `api/services/google_auth.py`, `api/services/slack.py`, `api/services/atlassian.py`.
 
 ---
 
@@ -39,6 +39,14 @@ When you send a message, the text goes to whichever model provider you picked in
 
 yourOS does not see or store the content of your conversations beyond the local chat history in `~/.youros/`.
 
+### Web search in chat
+
+When chat runs a web search tool call, yourOS sends the search query to DuckDuckGo (`https://html.duckduckgo.com/html/`). No API key or account token is sent with the query. This only happens when chat actively runs a web search.
+
+### Optional GIF search (Giphy)
+
+GIF search in chat is optional and only contacts Giphy (`api.giphy.com`) when you explicitly configure your own `GIPHY_API_KEY` environment variable and search for a GIF. When `GIPHY_API_KEY` is not set, no requests are sent to Giphy.
+
 ### Connected tools
 
 When you ask yourOS to do something that requires a connected tool (read a GitHub issue, check your calendar, search Slack), the request goes to that tool's own API:
@@ -48,21 +56,21 @@ When you ask yourOS to do something that requires a connected tool (read a GitHu
 - Slack: Slack's API
 - Atlassian: `api.atlassian.com` or your own Atlassian site
 
-These calls happen only when you actively use those tools. yourOS does not poll or sync in the background on its own schedule.
+When daily briefings are enabled in Settings (the default), startup pre-generation may read today's Google Calendar events if Google is connected. Turning briefings off in Settings disables that startup fetch.
 
 Chat cannot use any of these tools until you switch on "Allow in chat" for a tool in Settings; once allowed, chat can send requests to that tool's service, and those requests leave your laptop the same way.
 
-### Version check
+### Automatic startup upgrade check
 
-When you open the Settings upgrade panel, yourOS checks `api.github.com/repos/os-tack/ostk.ai/releases/latest` to see if a newer version of ostk is available. The result is cached in `~/.youros/upgrade_cache.json` for one hour. No information about your installation is sent outbound in that request.
+On backend startup (and when you open the Settings upgrade panel), yourOS runs an automatic upgrade check for `ostk` and `yourOS` releases (querying `api.github.com/repos/os-tack/ostk.ai/releases/latest` and git remote tags). The result is cached in `~/.youros/upgrade_cache.json` for one hour. No personal data or installation details are sent outbound in that request.
 
 ### UI fonts
 
 The app loads Material Symbols icons from `fonts.googleapis.com` at startup. This is a standard font CDN request and carries no user data.
 
-### Telemetry
+### Telemetry and local fleet metrics
 
-**There is no telemetry.** No usage analytics, no crash reports, no error tracking. The codebase was searched for posthog, mixpanel, segment, amplitude, sentry, and datadog. None are present. The app's own in-app Privacy Policy page (`app/src/pages/PrivacyPolicy.tsx`) states the same.
+**There is no telemetry.** No usage analytics, no crash reports, no error tracking. Local fleet metrics (agent run counts, token usage, and cost savings) are calculated and stored strictly on disk on your laptop and are never sent off your machine. The codebase was searched for posthog, mixpanel, segment, amplitude, sentry, and datadog. None are present. The app's own in-app Privacy Policy page (`app/src/pages/PrivacyPolicy.tsx`) states the same.
 
 ---
 
@@ -97,23 +105,28 @@ yourOS backend (localhost:8000)
      |
      +---> model provider API (chat text only, when you send a message)
      |
+     +---> html.duckduckgo.com (only when chat runs a web search)
+     |
+     +---> api.giphy.com (only when GIPHY_API_KEY is configured and you search GIFs)
+     |
      +---> connected tool APIs (when you use that tool)
      |       GitHub: api.github.com
      |       Google: *.googleapis.com
      |       Slack:  slack.com
      |       Jira:   api.atlassian.com / your-site.atlassian.net
      |
-     +---> api.github.com/repos/os-tack/ostk.ai (version check only, hourly cache)
+     +---> api.github.com/repos/os-tack/ostk.ai (automatic startup upgrade check, hourly cache)
      |
      +---> fonts.googleapis.com (icon font, no user data)
      |
      x    (nowhere else)
 
-Credentials: ~/.youros/          Disconnecting: file deleted + memory cleared
-User data:   ~/.youros/          Telemetry: none
-Repo:        code only
+Credentials:   ~/.youros/ (0700 dir, 0600 secret files)
+Fleet metrics: ~/.youros/ and .ostk/ (strictly local on disk)
+Telemetry:     none
+Repo:          code only
 ```
 
 ---
 
-*Verified 2026-11-13 against the source. Checked files: `api/services/github.py`, `api/services/google_auth.py`, `api/services/slack.py`, `api/services/atlassian.py`, `api/services/settings_store.py`, `api/routers/secrets.py`, `api/services/upgrade_check.py`, `api/services/chat_providers.py`, `api/services/gemini_cli_provider.py`. Telemetry search covered all `.py`, `.ts`, `.tsx`, `.js` files.*
+*Verified against the source. Checked files: `api/services/github.py`, `api/services/google_auth.py`, `api/services/slack.py`, `api/services/atlassian.py`, `api/services/settings_store.py`, `api/services/secret_files.py`, `api/routers/secrets.py`, `api/services/upgrade_check.py`, `api/services/tool_executor.py`, `api/services/briefing.py`, `api/routers/chat.py`, `api/services/chat_providers.py`, `api/services/gemini_cli_provider.py`.*

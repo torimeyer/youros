@@ -2351,13 +2351,25 @@ export default function Agents() {
   // which needs terminal-status rows.
   const _storeAgents = useRunningAgentsStore((s) => s.agents)
   const feedConnected = useRunningAgentsStore((s) => s.connected)
+  const feedLastUpdatedAt = useRunningAgentsStore((s) => s.lastUpdatedAt)
   const runningAgentNames = useMemo(() => new Set(_storeAgents.map((a) => a.name)), [_storeAgents])
+  const prevStoreNamesRef = useRef<Set<string>>(new Set())
 
   // Real-time fast path: merge WS store updates into allAgents so the
-  // Active tab reflects new running agents within milliseconds of a WS
-  // event rather than waiting up to 30s for the safety-net poll above.
+  // Active tab reflects both new running agents and finished agents
+  // (including when the very last running agent finishes and _storeAgents
+  // empties to []) immediately instead of waiting 30s for the safety-net poll.
   useEffect(() => {
-    if (_storeAgents.length === 0) return;
+    const liveNames = new Set(_storeAgents.map((a) => a.name));
+    const prevStoreNames = prevStoreNamesRef.current;
+    prevStoreNamesRef.current = liveNames;
+    const hasAuthoritativeEmpty =
+      feedConnected && feedLastUpdatedAt !== null && _storeAgents.length === 0;
+
+    if (_storeAgents.length === 0 && prevStoreNames.size === 0 && !hasAuthoritativeEmpty) {
+      return;
+    }
+
     setAllAgents((prev) => {
       const byName = new Map(prev.map((a) => [a.name, a]));
       let changed = false;
@@ -2380,9 +2392,36 @@ export default function Agents() {
           changed = true;
         }
       }
+      // Transition agents that were previously running in the WS store and
+      // just disappeared (including the last running agent) out of Active immediately.
+      for (const droppedName of prevStoreNames) {
+        if (!liveNames.has(droppedName)) {
+          const existing = byName.get(droppedName);
+          if (existing && isAgentActive(existing)) {
+            byName.set(droppedName, { ...existing, status: "completed" });
+            changed = true;
+          }
+        }
+      }
+      // If the WS feed delivered an authoritative empty snapshot, clear stale
+      // running entries outside the 30s optimistic spawn grace window.
+      if (hasAuthoritativeEmpty) {
+        const now = Date.now();
+        for (const [name, existing] of byName) {
+          if (
+            !liveNames.has(name) &&
+            isAgentActive(existing) &&
+            existing.status !== "spawned" &&
+            !(existing.spawned_at && now - Date.parse(existing.spawned_at) < 30_000)
+          ) {
+            byName.set(name, { ...existing, status: "completed" });
+            changed = true;
+          }
+        }
+      }
       return changed ? Array.from(byName.values()) : prev;
     });
-  }, [_storeAgents]);
+  }, [_storeAgents, feedConnected, feedLastUpdatedAt]);
 
   const [connectionStatus, setConnectionStatus] = useState("Connecting...");
   const hasCachedRows = allAgents.length > 0 || _storeAgents.length > 0;
@@ -3682,25 +3721,29 @@ export default function Agents() {
     }
   }, [activeTab, locksWsConnected, fetchLocks]);
 
+  // Stable sorted key of currently running agent names so context-pressure
+  // polling does not tear down and refire on unrelated allAgents object changes.
+  const runningPressureKey = useMemo(() => {
+    const names =
+      runningAgentNames.size > 0
+        ? allAgents.filter((a) => runningAgentNames.has(a.name)).map((a) => a.name)
+        : allAgents.filter((a) => isAgentActive(a)).map((a) => a.name);
+    return [...new Set(names)].sort().join('\0');
+  }, [allAgents, runningAgentNames]);
+
   // Fetch context pressure for running agents (needle 337)
   useEffect(() => {
-    if (activeTab === "Active") {
-      const hasSummary = runningAgentNames.size > 0;
-      const pickRunning = () =>
-        hasSummary
-          ? allAgents.filter((a) => runningAgentNames.has(a.name))
-          : allAgents.filter((a) => isAgentActive(a));
-      for (const agent of pickRunning()) {
-        fetchContextPressure(agent.name);
+    if (activeTab !== "Active" || !runningPressureKey) return;
+    const names = runningPressureKey.split('\0');
+    const poll = () => {
+      for (const name of names) {
+        fetchContextPressure(name);
       }
-      const interval = setInterval(() => {
-        for (const agent of pickRunning()) {
-          fetchContextPressure(agent.name);
-        }
-      }, 30000); // Check every 30 seconds
-      return () => clearInterval(interval);
-    }
-  }, [activeTab, allAgents, runningAgentNames, fetchContextPressure]);
+    };
+    poll();
+    const interval = setInterval(poll, 30000); // Check every 30 seconds
+    return () => clearInterval(interval);
+  }, [activeTab, runningPressureKey, fetchContextPressure]);
 
   // Fetch roadmap content for completed roadmap agents so RoadmapCards renders
   useEffect(() => {

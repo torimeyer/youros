@@ -49,7 +49,6 @@ export default function TopBar() {
     mql.addEventListener('change', handler)
     return () => mql.removeEventListener('change', handler)
   }, [])
-  const [, setTick] = useState(0)
   const [isOffline, setIsOffline] = useState(!navigator.onLine)
 
   const addPersistentToast = useNotificationStore((s) => s.addPersistentToast)
@@ -93,12 +92,6 @@ export default function TopBar() {
     }
   }, [wsNotifications, addPersistentToast, snapshotReceived])
 
-  // Re-render every minute so "X min ago" stays fresh
-  useEffect(() => {
-    const interval = setInterval(() => setTick((t) => t + 1), 60_000)
-    return () => clearInterval(interval)
-  }, [])
-
   // Check push subscription state on mount
   useEffect(() => {
     if (isPushSupported()) {
@@ -141,6 +134,7 @@ export default function TopBar() {
     >
       <div data-tour="search" className="flex-1 max-w-md mx-2 sm:mx-8 hidden sm:block">
         <button
+          type="button"
           onClick={() => setCommandPaletteOpen(true)}
           className="w-full relative group flex items-center bg-white dark:bg-slate-900 rounded-lg pl-10 pr-4 py-2 text-sm text-slate-500 hover:text-slate-600 dark:hover:text-slate-400 transition-all cursor-pointer border border-transparent hover:border-slate-200 dark:hover:border-slate-700"
         >
@@ -152,11 +146,23 @@ export default function TopBar() {
         </button>
       </div>
 
-      <div className="flex items-center gap-2 sm:gap-4">
+      <div className="flex items-center gap-2 sm:gap-4 ml-auto sm:ml-0">
+        <button
+          type="button"
+          onClick={() => setCommandPaletteOpen(true)}
+          className="sm:hidden p-2.5 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-all"
+          aria-label={`Search ${displayOsName}`}
+          title={`Search ${displayOsName} (${modKey}K)`}
+          data-testid="topbar-mobile-search-btn"
+        >
+          <Icon name="search" />
+        </button>
         {!tourComplete && (
           <button
+            type="button"
             onClick={() => setShowTour(true)}
             className="flex items-center gap-1.5 px-2 py-1 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-all text-xs"
+            aria-label="Start tour"
             title="Start tour"
             data-testid="start-tour-btn"
           >
@@ -165,19 +171,22 @@ export default function TopBar() {
           </button>
         )}
         <button
-          onClick={() => {
-            navigate('/tasks')
-            setTimeout(() => window.dispatchEvent(new CustomEvent('myos-quick-add-task')), 100)
-          }}
+          type="button"
+          onClick={() => navigate('/tasks?new=1')}
           className="p-2.5 sm:p-2 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-all"
+          aria-label="Add task"
           title="Add Task"
+          data-testid="topbar-add-task-btn"
         >
           <Icon name="add_task" />
         </button>
         <button
+          type="button"
           onClick={toggleChat}
           className="p-2.5 sm:p-2 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-all"
+          aria-label="Toggle chat"
           title={`Toggle Chat (${modKey}L)`}
+          data-testid="topbar-toggle-chat-btn"
         >
           <Icon name="chat" />
         </button>

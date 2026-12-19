@@ -89,9 +89,12 @@ const AppFeeds = memo(function AppFeeds() {
 export default function App() {
   const hydrated = useAppStore((s) => s.hydrated)
   const onboarded = useAppStore((s) => s.onboarded)
+  const darkMode = useAppStore((s) => s.darkMode)
   const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled)
   const hydrateFromServer = useAppStore((s) => s.hydrateFromServer)
   const instanceName = useAppStore((s) => s.instanceName)
+  const bootBg = darkMode ? '#0b0d10' : '#f8fafc'
+  const bootText = darkMode ? '#9ca3af' : '#475569'
 
   // Pull the latest settings from the server once at app boot so the
   // server is the source of truth. localStorage is only used for the
@@ -156,8 +159,8 @@ export default function App() {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          background: '#0b0d10',
-          color: '#9ca3af',
+          background: bootBg,
+          color: bootText,
           fontFamily:
             '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
           fontSize: 14,
@@ -200,7 +203,7 @@ export default function App() {
             style={{
               position: 'fixed', inset: 0,
               display: 'flex', alignItems: 'center', justifyContent: 'center',
-              background: '#0b0d10', color: '#9ca3af',
+              background: bootBg, color: bootText,
               fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
               fontSize: 14,
             }}

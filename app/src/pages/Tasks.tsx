@@ -2229,7 +2229,7 @@ export default function Tasks() {
                           <>
                             <span
                               data-testid={`task-title-${task.id}`}
-                              className={`text-sm line-clamp-2 cursor-text ${task.status === "closed" ? "line-through text-slate-500" : ""} ${task.status === "shelved" ? "text-slate-500" : ""}`}
+                              className={`text-sm line-clamp-2 break-words min-w-0 cursor-text ${task.status === "closed" ? "line-through text-slate-500" : ""} ${task.status === "shelved" ? "text-slate-500" : ""}`}
                               title={task.title}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -2374,16 +2374,6 @@ export default function Tasks() {
                         )}
                       </button>
                     )}
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        deleteTask(task.id);
-                      }}
-                      className="p-1 text-slate-700 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-                      title="Delete needle permanently"
-                    >
-                      <Icon name="delete" className="text-sm" />
-                    </button>
                     {/* Action menu (plan / implement / break down) */}
                     <div className="relative">
                       <button
@@ -2574,6 +2564,24 @@ export default function Tasks() {
                         </div>
                       )}
                     </div>
+                    <span
+                      aria-hidden="true"
+                      data-testid={`task-delete-divider-${task.id}`}
+                      className="h-4 w-px bg-slate-200 dark:bg-slate-700/80 mx-1 shrink-0"
+                    />
+                    <button
+                      type="button"
+                      data-testid={`delete-task-btn-${task.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteTask(task.id);
+                      }}
+                      className="p-1 rounded text-slate-500 opacity-60 hover:opacity-100 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors shrink-0"
+                      title="Delete needle permanently"
+                      aria-label={`Delete task ${task.title}`}
+                    >
+                      <Icon name="delete" className="text-sm" />
+                    </button>
                   </div>
 
                   {/* Detail panel (Context + Changelog tabs) */}

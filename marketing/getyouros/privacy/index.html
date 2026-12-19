@@ -95,7 +95,7 @@
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>1. What lives on your laptop</h2>
-      <p>All user data stays outside the git repository in <code>~/.youros/</code> and is never committed to source control. Here is every file and folder stored there:</p>
+      <p>All user data stays outside the git repository in <code>~/.youros/</code> (owner-only <code>0700</code> directory, with credential and token files locked to owner-only <code>0600</code>) and is never committed to source control. Here is every file and folder stored there:</p>
 
       <div class="data-table-wrap">
         <table>
@@ -146,7 +146,7 @@
         </table>
       </div>
 
-      <p>The repository directory holds code, configuration, and ostk state in <code>.ostk/</code>. It holds no user data, and the pre-commit hook blocks any accidental commit of session content.</p>
+      <p>The repository directory holds code, configuration, and ostk state in <code>.ostk/</code>. Local fleet metrics (agent run history, token counts, and cost savings) stay strictly on disk in <code>~/.youros/</code> and <code>.ostk/</code> with zero outbound telemetry. The pre-commit hook blocks any accidental commit of session content.</p>
     </div>
   </section>
 
@@ -164,6 +164,12 @@
       </ul>
       <p>yourOS does not see or store the content of your conversations beyond the local chat history in <code>~/.youros/</code>.</p>
 
+      <h3>Web search in chat</h3>
+      <p>When chat runs a web search tool call, yourOS sends the search query to DuckDuckGo (<code>https://html.duckduckgo.com/html/</code>). No API key or account token is sent with the query, and this only happens when chat actively runs a web search.</p>
+
+      <h3>Optional GIF search (Giphy)</h3>
+      <p>GIF search in chat is optional and only contacts Giphy (<code>api.giphy.com</code>) when you explicitly set your own <code>GIPHY_API_KEY</code> environment variable and search for a GIF. When <code>GIPHY_API_KEY</code> is not set, no requests are sent to Giphy.</p>
+
       <h3>Connected tools</h3>
       <p>When you ask yourOS to read a GitHub issue, check your calendar, or search Slack, the request goes straight to that tool's own API:</p>
       <ul>
@@ -172,16 +178,16 @@
         <li><strong>Slack:</strong> Slack's API</li>
         <li><strong>Atlassian:</strong> <code>api.atlassian.com</code> or your own Atlassian site</li>
       </ul>
-      <p>These calls happen only when you actively use those tools. yourOS does not poll or sync in the background on its own schedule. Chat cannot use any of these tools until you switch on "Allow in chat" for a tool in Settings; once allowed, chat can send requests to that tool's service, and those requests leave your laptop the same way.</p>
+      <p>When daily briefings are enabled in Settings (the default), startup pre-generation may read today's Google Calendar events if Google is connected; turning briefings off in Settings disables that startup fetch. Chat cannot use any of these tools until you switch on "Allow in chat" for a tool in Settings; once allowed, chat can send requests to that tool's service, and those requests leave your laptop the same way.</p>
 
-      <h3>Version check</h3>
-      <p>When you open the Settings upgrade panel, yourOS checks <code>api.github.com/repos/os-tack/ostk.ai/releases/latest</code> to see if a newer version of ostk is available. The result is cached in <code>~/.youros/upgrade_cache.json</code> for one hour, with zero user information sent outbound in that request.</p>
+      <h3>Automatic startup upgrade check</h3>
+      <p>On backend startup (and when you open the Settings upgrade panel), yourOS checks <code>api.github.com/repos/os-tack/ostk.ai/releases/latest</code> and git remote tags to see if a newer version of ostk or yourOS is available. The result is cached in <code>~/.youros/upgrade_cache.json</code> for one hour, with zero personal data or installation details sent outbound in that request.</p>
 
       <h3>UI fonts</h3>
       <p>The app loads Material Symbols icons from <code>fonts.googleapis.com</code> at startup. This is a standard font CDN request and carries no user data.</p>
 
       <div class="callout" role="note" aria-label="Telemetry policy">
-        <strong>Zero telemetry: no usage analytics, no crash reports, no error tracking.</strong> The codebase has zero tracking libraries (checked across PostHog, Mixpanel, Segment, Amplitude, Sentry, and Datadog), and the in-app Privacy Policy states the same.
+        <strong>There is no telemetry: no usage analytics, no crash reports, no error tracking.</strong> Local fleet metrics (agent run counts, token usage, and cost savings) are calculated and stored strictly on disk on your laptop and never leave your machine. The codebase has zero tracking libraries (checked across PostHog, Mixpanel, Segment, Amplitude, Sentry, and Datadog), and the in-app Privacy Policy states the same.
       </div>
     </div>
   </section>
@@ -220,21 +226,26 @@ yourOS backend (localhost:8000)
      |
      +---&gt; model provider API (chat text only, when you send a message)
      |
+     +---&gt; html.duckduckgo.com (only when chat runs a web search)
+     |
+     +---&gt; api.giphy.com (only when GIPHY_API_KEY is set and you search GIFs)
+     |
      +---&gt; connected tool APIs (when you use that tool)
      |       GitHub: api.github.com
      |       Google: *.googleapis.com
      |       Slack:  slack.com
      |       Jira:   api.atlassian.com / your-site.atlassian.net
      |
-     +---&gt; api.github.com/repos/os-tack/ostk.ai (version check only, hourly cache)
+     +---&gt; api.github.com/repos/os-tack/ostk.ai (automatic startup upgrade check, hourly cache)
      |
      +---&gt; fonts.googleapis.com (icon font, no user data)
      |
      x    (nowhere else)
 
-Credentials: ~/.youros/          Disconnecting: file deleted + memory cleared
-User data:   ~/.youros/          Telemetry: none
-Repo:        code only</code></pre>
+Credentials:   ~/.youros/ (0700 dir, 0600 secret files)
+Fleet metrics: ~/.youros/ and .ostk/ (strictly local on disk)
+Telemetry:     none
+Repo:          code only</code></pre>
       </div>
 
       <p>Every detail on this page is verified directly against the open-source codebase. You can <a href="https://github.com/torimeyer/youros/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer">inspect the full PRIVACY.md on GitHub</a> to check the exact file paths and functions yourself.</p>

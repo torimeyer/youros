@@ -111,49 +111,70 @@ _warm_procs: dict[str, Any] = {}
 _warm_proc_locks: dict[str, asyncio.Lock] = {}
 _warm_proc_reap_handles: dict[str, Any] = {}
 
-# Approved-servers fingerprint per warm process (→2650). Records the
-# --mcp-config JSON (or "" when nothing is approved) that each warm
-# worker was built with. When the user changes the approved list in
-# Settings, the next turn sees a different fingerprint and the stale
-# worker is discarded and rebuilt, so no turn ever runs with more or
-# fewer tools than settings say.
+# Worker configuration fingerprint per warm process (→2650). Records the
+# --mcp-config JSON, disable_tools, model, and effort that each warm worker
+# was built with. When any of those change, the next turn sees a different
+# fingerprint and the stale worker is discarded and rebuilt, so no turn ever
+# runs with stale permissions, model, or effort settings.
 _warm_proc_fingerprints: dict[str, str] = {}
 
 _WARM_PROC_IDLE_REAP_SECONDS: float = 1800.0
+
+
+def _build_warm_proc_fingerprint(
+    *,
+    mcp_config: Optional[str],
+    disable_tools: bool,
+    model: str,
+    effort: str,
+) -> str:
+    """Build a deterministic fingerprint covering every flag baked into a warm worker."""
+    return json.dumps(
+        {
+            "mcp_config": mcp_config or "",
+            "disable_tools": bool(disable_tools),
+            "model": model,
+            "effort": effort,
+        },
+        sort_keys=True,
+    )
 
 
 async def _get_or_start_warm_proc(
     tab_id: str,
     warm_args: list[str],
     config_fingerprint: str = "",
+    *,
+    _lock_held: bool = False,
 ) -> Optional[Any]:
     """Return the live warm process for tab_id, starting one if needed.
 
     warm_args is the full argv for ``claude -p --input-format stream-json ...``
     without a prompt positional arg (each turn's message goes to stdin as JSON).
 
-    config_fingerprint identifies the approved-servers config baked into
-    warm_args (→2650). A live process whose stored fingerprint differs is
-    killed and rebuilt so a stale warm worker never serves a turn with an
-    outdated tool set.
+    config_fingerprint identifies the config baked into warm_args (approved MCP
+    servers, disable_tools, model, effort). A live process whose stored
+    fingerprint differs is killed and rebuilt so a stale warm worker never
+    serves a turn with outdated permissions or model settings.
+
+    When called from stream_chat, the caller already holds _warm_proc_locks[tab_id]
+    across the entire turn and passes _lock_held=True to avoid re-acquiring the
+    non-reentrant asyncio.Lock.
 
     Returns None only when create_subprocess_exec raises.
     """
-    if tab_id not in _warm_proc_locks:
-        _warm_proc_locks[tab_id] = asyncio.Lock()
-
-    async with _warm_proc_locks[tab_id]:
+    async def _inner() -> Optional[Any]:
         existing = _warm_procs.get(tab_id)
         if existing is not None and existing.returncode is None:
             if _warm_proc_fingerprints.get(tab_id, "") == config_fingerprint:
                 return existing
-            # The approved-servers list changed since this worker started.
-            # Discard it so the new tool set takes effect on this turn.
+            # The worker configuration changed since this worker started.
+            # Discard it so the new flags/tools take effect on this turn.
             try:
                 existing.kill()
             except (AttributeError, ProcessLookupError, OSError):
                 pass
-        # Dead, missing, or stale config — start fresh.
+        # Dead, missing, or stale config: start fresh.
         _warm_procs.pop(tab_id, None)
         proc = await asyncio.create_subprocess_exec(
             *warm_args,
@@ -164,7 +185,7 @@ async def _get_or_start_warm_proc(
             # Use home dir, NOT _REPO_ROOT. With cwd=_REPO_ROOT the CLI
             # auto-loads CLAUDE.md as authoritative project instructions and
             # runs the full boot protocol (ostk boot + file write + ostk
-            # version + ToolSearch) before answering — adding ~19 s to the
+            # version + ToolSearch) before answering, adding ~19 s to the
             # first cold turn. The boot protocol instructions also appear in
             # the --append-system-prompt (via _project_claude_md_context)
             # but there they are framed by "already run, do not run again",
@@ -179,6 +200,15 @@ async def _get_or_start_warm_proc(
         _warm_procs[tab_id] = proc
         _warm_proc_fingerprints[tab_id] = config_fingerprint
         return proc
+
+    if _lock_held:
+        return await _inner()
+
+    if tab_id not in _warm_proc_locks:
+        _warm_proc_locks[tab_id] = asyncio.Lock()
+
+    async with _warm_proc_locks[tab_id]:
+        return await _inner()
 
 
 def _reap_warm_proc(tab_id: str) -> None:
@@ -1076,7 +1106,19 @@ async def stream_chat(
     # --model the CLI inherits the user's coding-session default from
     # ~/.claude/settings.json (claude-fable-5, effort xhigh), whose TTFT
     # alone was 4.4-6 s per warm turn even with a fully cached prompt.
-    args.extend(_chat_model_args())
+    _model_args = _chat_model_args()
+    args.extend(_model_args)
+    _effective_model = ""
+    _effective_effort = ""
+    for _idx in range(0, len(_model_args) - 1, 2):
+        if _model_args[_idx] == "--model":
+            _effective_model = _model_args[_idx + 1]
+        elif _model_args[_idx] == "--effort":
+            _effective_effort = _model_args[_idx + 1]
+    if kwargs.get("model"):
+        _effective_model = str(kwargs.get("model")).strip()
+    if kwargs.get("effort"):
+        _effective_effort = str(kwargs.get("effort")).strip()
     # Disable every tool for plain-text chat turns (e.g. All pill
     # broadcast). Without this, the CLI runs its full agent loop even
     # for casual questions because --dangerously-skip-permissions gives
@@ -1173,235 +1215,279 @@ async def stream_chat(
     _was_reused_warm_proc = False
     _t_spawn: Optional[float] = None
     proc = None
-    if tab_id:
-        # warm_args: same option flags as cold spawn with --input-format
-        # stream-json inserted, no trailing positional prompt (each turn's
-        # prompt goes to stdin as a JSON event), and --strict-mcp-config
-        # added to suppress MCP server loading on warm turns.
-        _warm_args = _flag_args[:2] + ["--input-format", "stream-json"] + _flag_args[2:]
-        if "--strict-mcp-config" not in _warm_args:
-            _warm_args.append("--strict-mcp-config")
-        try:
-            _existing_wp = _warm_procs.get(tab_id)
-            _was_reused_warm_proc = bool(
-                _existing_wp is not None
-                and _existing_wp.returncode is None
-                and _warm_proc_fingerprints.get(tab_id, "") == (_mcp_allowlist_cfg or "")
-            )
-            _wproc = await _get_or_start_warm_proc(
-                tab_id, _warm_args, config_fingerprint=_mcp_allowlist_cfg or ""
-            )
-            _msg_json = (
-                json.dumps({
-                    "type": "user",
-                    "message": {
-                        "role": "user",
-                        "content": [{"type": "text", "text": prompt}],
-                    },
-                }) + "\n"
-            )
-            _wproc.stdin.write(_msg_json.encode())
-            await _wproc.stdin.drain()
-            proc = _wproc
-            _is_warm_turn = True
-            _t_spawn = time.perf_counter()
-            _claude_log.info(
-                "claude_phase=warm_turn_start ms=%.0f tab=%s",
-                (_t_spawn - _t_entry) * 1000,
-                tab_id,
-            )
-            _reset_warm_proc_reap_timer(tab_id)
-        except Exception as _warm_e:
-            _was_reused_warm_proc = False
-            _claude_log.warning(
-                "warm_proc: start/write failed tab=%s: %s; falling back to cold spawn",
-                tab_id,
-                _warm_e,
-            )
-            evict_warm_proc(tab_id)
+    _warm_lock: Optional[asyncio.Lock] = None
+    _warm_lock_acquired = False
 
-    if not _is_warm_turn:
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *args,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=env,
-                # Run from the repo root so the Claude Code CLI picks up
-                # .claude/settings.json (PreToolUse hooks including
-                # ostk-first.sh) and .mcp.json (ostk MCP server) from
-                # the project root. Without this the CWD is the api/
-                # directory inherited from uvicorn and neither file is
-                # found directly, so hooks never fire and ostk MCP tools
-                # are unavailable, causing the model to fall back to
-                # native Grep/Read.
-                cwd=str(_REPO_ROOT),
-                # A single Claude Code stream event (e.g. a tool_result
-                # containing a large Read or Grep output) can be much
-                # larger than asyncio's default 64 KiB StreamReader limit.
-                # When that happens, proc.stdout.readline() raises
-                # LimitOverrunError("Separator is found, but chunk is
-                # longer than limit") and the whole chat turn dies with
-                # that message surfaced to the UI. 32 MiB comfortably
-                # absorbs anything the CLI emits on one line.
-                limit=32 * 1024 * 1024,
-            )
-            _t_spawn = time.perf_counter()
-            _claude_log.info(
-                "claude_phase=spawned ms=%.0f resume=%s",
-                (_t_spawn - _t_entry) * 1000,
-                bool(session_uuid and is_resume),
-            )
-        except (OSError, FileNotFoundError):
-            await _send_safe(
-                websocket,
-                {
-                    "type": "error",
-                    "data": "Your Claude subscription is not responding right now.",
-                },
-            )
-            try:
-                from routers.agents import complete_chat_session
-                await complete_chat_session(chat_agent_name, status="failed")
-            except Exception:
-                pass
-            return ""
+    def _release_warm_lock() -> None:
+        nonlocal _warm_lock_acquired
+        if _warm_lock_acquired and _warm_lock is not None:
+            _warm_lock_acquired = False
+            _warm_lock.release()
 
-    full_text = ""
-    final_usage: Optional[dict] = None
-    _first_token_logged = False
-    _init_ms: Optional[float] = None
-    _first_token_ms: Optional[float] = None
-
-    # Maps Anthropic content-block index → tool_use id for the current
-    # stream so input_json_delta fragments can be routed back to the
-    # owning tool_use block. Scoped to this turn; reset on each spawn.
-    tool_index_map: dict[int, str] = {}
-
-    async def _read_stdout() -> None:
-        nonlocal full_text, final_usage, saw_deltas, _first_token_logged, _init_ms, _first_token_ms
-        assert proc.stdout is not None
-        # Track text-block boundaries so we can inject \n\n when a new text
-        # block starts after a non-text block (e.g. tool_use). Mirrors the
-        # same logic in chat_providers.py stream_anthropic(). Without this
-        # the first token of the new block appends directly onto the last
-        # character of the previous block: "world.Now" instead of
-        # "world.\n\nNow". →1737
-        _in_text_block = False
-        _had_text_block = False
-        while True:
-            line = await proc.stdout.readline()
-            if not line:
-                break
-            try:
-                event = json.loads(line.decode("utf-8", errors="replace"))
-            except json.JSONDecodeError:
-                continue
-
-            etype = event.get("type", "")
-            if etype in ("system", "init") and _init_ms is None:
-                _init_ms = (time.perf_counter() - _t_entry) * 1000.0
-            if etype == "stream_event":
-                inner = event.get("event", {})
-                inner_type = inner.get("type", "")
-                if inner_type == "content_block_start":
-                    block = inner.get("content_block", {})
-                    if block.get("type") == "text":
-                        if _had_text_block and not _in_text_block:
-                            sep = "\n\n"
-                            full_text += sep
-                            await _send_safe(websocket, {"type": "token", "data": sep})
-                        _in_text_block = True
-                elif inner_type == "content_block_stop":
-                    if _in_text_block:
-                        _had_text_block = True
-                        _in_text_block = False
-
-            text, done, usage, extra_msg = _handle_stream_event(event, tool_index_map)
-            if text:
-                if not _first_token_logged:
-                    _first_token_ms = (time.perf_counter() - _t_entry) * 1000.0
-                    _claude_log.info(
-                        "claude_phase=first_token ms=%.0f",
-                        _first_token_ms,
-                    )
-                    _first_token_logged = True
-                if etype == "stream_event":
-                    saw_deltas = True
-                # The "assistant" event carries the complete response text.
-                # When streaming deltas already forwarded it chunk-by-chunk,
-                # sending it again would duplicate the entire response.
-                if etype == "assistant" and saw_deltas:
-                    # Deltas already delivered this text chunk-by-chunk; skip
-                    # both accumulation (would double-count) and WebSocket send
-                    # (would duplicate the entire response to the frontend).
-                    pass
-                else:
-                    # Always accumulate regardless of saw_partial. The old
-                    # `if not saw_partial` guard prevented full_text from being
-                    # built in session mode (saw_partial=True), making
-                    # stream_chat always return "" → empty bubble regression.
-                    full_text += text
-                    await _send_safe(websocket, {"type": "token", "data": text})
-            if extra_msg:
-                await _send_safe(websocket, extra_msg)
-            # Intercept TodoWrite calls to push live todo-list WS messages.
-            # The full input is only available in the "assistant" event (not
-            # streaming deltas), so we inspect there after the main handler.
-            if etype == "assistant":
-                _blocks = (event.get("message") or {}).get("content") or []
-                for _blk in _blocks:
-                    if (
-                        isinstance(_blk, dict)
-                        and _blk.get("type") == "tool_use"
-                        and _blk.get("name") == "TodoWrite"
-                    ):
-                        _todos = (_blk.get("input") or {}).get("todos", [])
-                        if isinstance(_todos, list):
-                            await _send_safe(
-                                websocket, {"type": "todo-list", "todos": _todos}
-                            )
-            if done:
-                if usage:
-                    final_usage = usage
-                if _is_warm_turn:
-                    break
-
-    # Run a heartbeat loop alongside _read_stdout() so the WebSocket stays
-    # warm during silent phases (thinking, tool-use planning). Without this,
-    # the vite dev proxy closes the idle socket and the UI shows "Connection
-    # dropped before the response finished" (→1122).
-    async def _heartbeat_loop() -> None:
-        while True:
-            await asyncio.sleep(_WS_HEARTBEAT_INTERVAL_S)
-            try:
-                await _send_safe(websocket, {"type": "heartbeat"})
-            except Exception:
-                return
-
-    _heartbeat_task = asyncio.create_task(_heartbeat_loop())
     try:
-        try:
-            await asyncio.wait_for(_read_stdout(), timeout=_STREAM_TIMEOUT_SECONDS)
-        except asyncio.TimeoutError:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            await _send_safe(
-                websocket,
-                {
-                    "type": "error",
-                    "data": "Your Claude subscription took too long to respond. Try again.",
-                },
+        if tab_id:
+            # Hold _warm_proc_locks[tab_id] across the entire warm turn (worker
+            # lookup/start + stdin write + stdout read until turn completion) so
+            # overlapping messages on the same tab serialize cleanly instead of
+            # interleaving on the shared pipe.
+            _warm_lock = _warm_proc_locks.setdefault(tab_id, asyncio.Lock())
+            await _warm_lock.acquire()
+            _warm_lock_acquired = True
+
+            # warm_args: same option flags as cold spawn with --input-format
+            # stream-json inserted, no trailing positional prompt (each turn's
+            # prompt goes to stdin as a JSON event), and --strict-mcp-config
+            # added to suppress MCP server loading on warm turns.
+            _warm_args = _flag_args[:2] + ["--input-format", "stream-json"] + _flag_args[2:]
+            if "--strict-mcp-config" not in _warm_args:
+                _warm_args.append("--strict-mcp-config")
+            _warm_fingerprint = _build_warm_proc_fingerprint(
+                mcp_config=_mcp_allowlist_cfg,
+                disable_tools=bool(kwargs.get("disable_tools")),
+                model=_effective_model,
+                effort=_effective_effort,
             )
-            return full_text
-    finally:
-        _heartbeat_task.cancel()
+            try:
+                _existing_wp = _warm_procs.get(tab_id)
+                _was_reused_warm_proc = bool(
+                    _existing_wp is not None
+                    and _existing_wp.returncode is None
+                    and _warm_proc_fingerprints.get(tab_id, "") == _warm_fingerprint
+                )
+                _wproc = await _get_or_start_warm_proc(
+                    tab_id,
+                    _warm_args,
+                    config_fingerprint=_warm_fingerprint,
+                    _lock_held=True,
+                )
+                _msg_json = (
+                    json.dumps({
+                        "type": "user",
+                        "message": {
+                            "role": "user",
+                            "content": [{"type": "text", "text": prompt}],
+                        },
+                    }) + "\n"
+                )
+                _wproc.stdin.write(_msg_json.encode())
+                await _wproc.stdin.drain()
+                proc = _wproc
+                _is_warm_turn = True
+                _t_spawn = time.perf_counter()
+                _claude_log.info(
+                    "claude_phase=warm_turn_start ms=%.0f tab=%s",
+                    (_t_spawn - _t_entry) * 1000,
+                    tab_id,
+                )
+                _reset_warm_proc_reap_timer(tab_id)
+            except Exception as _warm_e:
+                _was_reused_warm_proc = False
+                _claude_log.warning(
+                    "warm_proc: start/write failed tab=%s: %s; falling back to cold spawn",
+                    tab_id,
+                    _warm_e,
+                )
+                evict_warm_proc(tab_id)
+                _release_warm_lock()
+
+        if not _is_warm_turn:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *args,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=env,
+                    # Run from the repo root so the Claude Code CLI picks up
+                    # .claude/settings.json (PreToolUse hooks including
+                    # ostk-first.sh) and .mcp.json (ostk MCP server) from
+                    # the project root. Without this the CWD is the api/
+                    # directory inherited from uvicorn and neither file is
+                    # found directly, so hooks never fire and ostk MCP tools
+                    # are unavailable, causing the model to fall back to
+                    # native Grep/Read.
+                    cwd=str(_REPO_ROOT),
+                    # A single Claude Code stream event (e.g. a tool_result
+                    # containing a large Read or Grep output) can be much
+                    # larger than asyncio's default 64 KiB StreamReader limit.
+                    # When that happens, proc.stdout.readline() raises
+                    # LimitOverrunError("Separator is found, but chunk is
+                    # longer than limit") and the whole chat turn dies with
+                    # that message surfaced to the UI. 32 MiB comfortably
+                    # absorbs anything the CLI emits on one line.
+                    limit=32 * 1024 * 1024,
+                )
+                _t_spawn = time.perf_counter()
+                _claude_log.info(
+                    "claude_phase=spawned ms=%.0f resume=%s",
+                    (_t_spawn - _t_entry) * 1000,
+                    bool(session_uuid and is_resume),
+                )
+            except (OSError, FileNotFoundError):
+                await _send_safe(
+                    websocket,
+                    {
+                        "type": "error",
+                        "data": "Your Claude subscription is not responding right now.",
+                    },
+                )
+                try:
+                    from routers.agents import complete_chat_session
+                    await complete_chat_session(chat_agent_name, status="failed")
+                except Exception:
+                    pass
+                return ""
+
+        full_text = ""
+        final_usage: Optional[dict] = None
+        _first_token_logged = False
+        _init_ms: Optional[float] = None
+        _first_token_ms: Optional[float] = None
+
+        # Maps Anthropic content-block index → tool_use id for the current
+        # stream so input_json_delta fragments can be routed back to the
+        # owning tool_use block. Scoped to this turn; reset on each spawn.
+        tool_index_map: dict[int, str] = {}
+
+        async def _read_stdout() -> None:
+            nonlocal full_text, final_usage, saw_deltas, _first_token_logged, _init_ms, _first_token_ms
+            assert proc.stdout is not None
+            # Track text-block boundaries so we can inject \n\n when a new text
+            # block starts after a non-text block (e.g. tool_use). Mirrors the
+            # same logic in chat_providers.py stream_anthropic(). Without this
+            # the first token of the new block appends directly onto the last
+            # character of the previous block: "world.Now" instead of
+            # "world.\n\nNow". →1737
+            _in_text_block = False
+            _had_text_block = False
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                try:
+                    event = json.loads(line.decode("utf-8", errors="replace"))
+                except json.JSONDecodeError:
+                    continue
+
+                etype = event.get("type", "")
+                if etype in ("system", "init") and _init_ms is None:
+                    _init_ms = (time.perf_counter() - _t_entry) * 1000.0
+                if etype == "stream_event":
+                    inner = event.get("event", {})
+                    inner_type = inner.get("type", "")
+                    if inner_type == "content_block_start":
+                        block = inner.get("content_block", {})
+                        if block.get("type") == "text":
+                            if _had_text_block and not _in_text_block:
+                                sep = "\n\n"
+                                full_text += sep
+                                await _send_safe(websocket, {"type": "token", "data": sep})
+                            _in_text_block = True
+                    elif inner_type == "content_block_stop":
+                        if _in_text_block:
+                            _had_text_block = True
+                            _in_text_block = False
+
+                text, done, usage, extra_msg = _handle_stream_event(event, tool_index_map)
+                if text:
+                    if not _first_token_logged:
+                        _first_token_ms = (time.perf_counter() - _t_entry) * 1000.0
+                        _claude_log.info(
+                            "claude_phase=first_token ms=%.0f",
+                            _first_token_ms,
+                        )
+                        _first_token_logged = True
+                    if etype == "stream_event":
+                        saw_deltas = True
+                    # The "assistant" event carries the complete response text.
+                    # When streaming deltas already forwarded it chunk-by-chunk,
+                    # sending it again would duplicate the entire response.
+                    if etype == "assistant" and saw_deltas:
+                        # Deltas already delivered this text chunk-by-chunk; skip
+                        # both accumulation (would double-count) and WebSocket send
+                        # (would duplicate the entire response to the frontend).
+                        pass
+                    else:
+                        # Always accumulate regardless of saw_partial. The old
+                        # `if not saw_partial` guard prevented full_text from being
+                        # built in session mode (saw_partial=True), making
+                        # stream_chat always return "" → empty bubble regression.
+                        full_text += text
+                        await _send_safe(websocket, {"type": "token", "data": text})
+                if extra_msg:
+                    await _send_safe(websocket, extra_msg)
+                # Intercept TodoWrite calls to push live todo-list WS messages.
+                # The full input is only available in the "assistant" event (not
+                # streaming deltas), so we inspect there after the main handler.
+                if etype == "assistant":
+                    _blocks = (event.get("message") or {}).get("content") or []
+                    for _blk in _blocks:
+                        if (
+                            isinstance(_blk, dict)
+                            and _blk.get("type") == "tool_use"
+                            and _blk.get("name") == "TodoWrite"
+                        ):
+                            _todos = (_blk.get("input") or {}).get("todos", [])
+                            if isinstance(_todos, list):
+                                await _send_safe(
+                                    websocket, {"type": "todo-list", "todos": _todos}
+                                )
+                if done:
+                    if usage:
+                        final_usage = usage
+                    if _is_warm_turn:
+                        break
+
+        # Run a heartbeat loop alongside _read_stdout() so the WebSocket stays
+        # warm during silent phases (thinking, tool-use planning). Without this,
+        # the vite dev proxy closes the idle socket and the UI shows "Connection
+        # dropped before the response finished" (→1122).
+        async def _heartbeat_loop() -> None:
+            while True:
+                await asyncio.sleep(_WS_HEARTBEAT_INTERVAL_S)
+                try:
+                    await _send_safe(websocket, {"type": "heartbeat"})
+                except Exception:
+                    return
+
+        _heartbeat_task = asyncio.create_task(_heartbeat_loop())
         try:
-            await _heartbeat_task
-        except (asyncio.CancelledError, Exception):
-            pass
+            try:
+                await asyncio.wait_for(_read_stdout(), timeout=_STREAM_TIMEOUT_SECONDS)
+            except asyncio.TimeoutError:
+                if _is_warm_turn and tab_id:
+                    evict_warm_proc(tab_id)
+                else:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                await _send_safe(
+                    websocket,
+                    {
+                        "type": "error",
+                        "data": "Your Claude subscription took too long to respond. Try again.",
+                    },
+                )
+                return full_text
+            except asyncio.CancelledError:
+                if _is_warm_turn and tab_id:
+                    # Evict the warm worker so unread output from the cancelled
+                    # turn cannot leak into the next turn on this tab.
+                    evict_warm_proc(tab_id)
+                else:
+                    try:
+                        proc.kill()
+                    except (AttributeError, ProcessLookupError, OSError):
+                        pass
+                raise
+        finally:
+            _heartbeat_task.cancel()
+            try:
+                await _heartbeat_task
+            except (asyncio.CancelledError, Exception):
+                pass
+    finally:
+        _release_warm_lock()
 
     def _record_claude_turn_latency(warm_flag: bool) -> None:
         try:

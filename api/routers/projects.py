@@ -773,17 +773,8 @@ async def read_file(path: str = Query(..., description="Relative path to the fil
     return {"content": None, "type": "binary", "size": size}
 
 
-@router.get("/docs/recent")
-async def recent_docs(limit: int = Query(10, ge=1, le=50, description="Max files to return")):
-    """Return the most recently modified .md files across the workspace.
-
-    Walks the workspace recursively, skipping hidden dirs and known clutter.
-    Also includes .md files living under ``~/.youros/files/`` (agent-output
-    artifacts and the Roadmap template's roadmap.md) and the legacy
-    ``~/.youros/projects/`` location so template and agent outputs appear
-    alongside repo docs. Returns files sorted
-    newest-first with a short preview snippet.
-    """
+def _scan_recent_docs(limit: int) -> list[dict]:
+    """Synchronously walk workspace and user doc roots for recent .md files."""
     workspace = TORIOS_DIR.resolve()
     md_files = []
 
@@ -913,10 +904,25 @@ async def recent_docs(limit: int = Query(10, ge=1, le=50, description="Max files
             _collect(secondary, lambda p: str(p))
 
     md_files.sort(key=lambda f: f["mtime"], reverse=True)
-    for f in md_files[:limit]:
+    result = md_files[:limit]
+    for f in result:
         del f["mtime"]
+    return result
 
-    return {"files": md_files[:limit]}
+
+@router.get("/docs/recent")
+async def recent_docs(limit: int = Query(10, ge=1, le=50, description="Max files to return")):
+    """Return the most recently modified .md files across the workspace.
+
+    Walks the workspace recursively, skipping hidden dirs and known clutter.
+    Also includes .md files living under ``~/.youros/files/`` (agent-output
+    artifacts and the Roadmap template's roadmap.md) and the legacy
+    ``~/.youros/projects/`` location so template and agent outputs appear
+    alongside repo docs. Returns files sorted
+    newest-first with a short preview snippet.
+    """
+    files = await asyncio.to_thread(_scan_recent_docs, limit)
+    return {"files": files}
 
 
 @router.delete("/docs/recent")

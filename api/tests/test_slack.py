@@ -12,13 +12,20 @@ pytestmark = pytest.mark.enterprise
 @pytest.mark.asyncio
 async def test_slack_callback_redirects_to_frontend(client):
     """OAuth callback must redirect to the frontend, not a backend-relative URL."""
+    from routers import slack as slack_router
+
+    state = slack_router._mint_slack_oauth_state()
     with patch("routers.slack._get_slack_client_id", return_value="client-id"), \
          patch("routers.slack._get_slack_client_secret", return_value="client-secret"), \
          patch("routers.slack._get_slack_redirect_uri", return_value="https://localhost:8000/api/slack/callback"), \
          patch("routers.slack.slack_service") as mock_svc, \
          patch.dict("os.environ", {"FRONTEND_URL": "https://localhost:3010"}):
         mock_svc.exchange_code = AsyncMock()
-        resp = await client.get("/api/slack/callback", params={"code": "test-code"}, follow_redirects=False)
+        resp = await client.get(
+            "/api/slack/callback",
+            params={"code": "test-code", "state": state},
+            follow_redirects=False,
+        )
 
     assert resp.status_code in (302, 307)
     location = resp.headers["location"]
@@ -31,6 +38,9 @@ async def test_slack_callback_redirects_to_frontend(client):
 @pytest.mark.asyncio
 async def test_slack_callback_uses_default_frontend_url_when_env_unset(client):
     """When FRONTEND_URL is unset, the callback redirects to request.base_url, not https://localhost:3010."""
+    from routers import slack as slack_router
+
+    state = slack_router._mint_slack_oauth_state()
     with patch("routers.slack._get_slack_client_id", return_value="client-id"), \
          patch("routers.slack._get_slack_client_secret", return_value="client-secret"), \
          patch("routers.slack._get_slack_redirect_uri", return_value="https://localhost:8000/api/slack/callback"), \
@@ -39,7 +49,11 @@ async def test_slack_callback_uses_default_frontend_url_when_env_unset(client):
         import os
         os.environ.pop("FRONTEND_URL", None)
         mock_svc.exchange_code = AsyncMock()
-        resp = await client.get("/api/slack/callback", params={"code": "test-code"}, follow_redirects=False)
+        resp = await client.get(
+            "/api/slack/callback",
+            params={"code": "test-code", "state": state},
+            follow_redirects=False,
+        )
 
     assert resp.status_code in (302, 307)
     location = resp.headers["location"]
@@ -60,11 +74,14 @@ async def test_slack_callback_no_code_returns_400(client):
 @pytest.mark.asyncio
 async def test_slack_callback_no_credentials_returns_500(client):
     """Callback with code but no Slack credentials configured must return 500."""
+    from routers import slack as slack_router
+
+    state = slack_router._mint_slack_oauth_state()
     with patch("routers.slack._get_slack_client_id", return_value=""), \
          patch("routers.slack._get_slack_client_secret", return_value=""):
         resp = await client.get(
             "/api/slack/callback",
-            params={"code": "test-code"},
+            params={"code": "test-code", "state": state},
             follow_redirects=False,
         )
     assert resp.status_code == 500

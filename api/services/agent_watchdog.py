@@ -110,46 +110,53 @@ class AgentWatchdog:
         """
         Return True only when the agent is confirmed stalled:
           - pid is alive (agent did not exit)
-          - transcript bytes have not grown since the first snapshot
-          - progress log has not been updated since the first snapshot
-            (only checked when a log path was provided)
-          - at least stall_threshold_seconds have elapsed since snapshot[0]
+          - neither transcript bytes nor progress log mtime (when configured)
+            have advanced for at least stall_threshold_seconds
 
-        If transcript bytes are advancing, the agent is alive — log
-        silence is acceptable (conflict resolution, heavy reads, etc.).
+        Tracks the timestamp of the most recent progress across the snapshot
+        history (sliding window) so an agent that works early and later freezes
+        is still detected as stalled once stall_threshold_seconds elapse after
+        its last progress.
         If we have fewer than 2 snapshots we cannot determine stall.
         """
         if len(self._states) < 2:
             return False
 
-        first = self._states[0]
         latest = self._states[-1]
-        elapsed = latest.taken_at - first.taken_at
-        if elapsed < self.stall_threshold_seconds:
-            return False
 
-        # pid gone → agent finished or crashed, not a stall
+        # pid gone -> agent finished or crashed, not a stall
         if latest.pid_alive is False:
             return False
 
-        # transcript advancing → agent is issuing tool calls, not stalled
-        if (
-            first.transcript_bytes is not None
-            and latest.transcript_bytes is not None
-            and latest.transcript_bytes > first.transcript_bytes
-        ):
-            return False
+        first = self._states[0]
+        last_progress_at = first.taken_at
+        max_transcript_bytes = first.transcript_bytes
+        max_log_mtime = first.log_mtime
 
-        # progress log advancing → agent is writing, not stalled
-        if (
-            self.progress_log_path is not None
-            and first.log_mtime is not None
-            and latest.log_mtime is not None
-            and latest.log_mtime > first.log_mtime
-        ):
-            return False
+        for state in self._states[1:]:
+            progressed = False
 
-        return True
+            if state.transcript_bytes is not None:
+                if max_transcript_bytes is None:
+                    if state.transcript_bytes > 0:
+                        progressed = True
+                    max_transcript_bytes = state.transcript_bytes
+                elif state.transcript_bytes > max_transcript_bytes:
+                    progressed = True
+                    max_transcript_bytes = state.transcript_bytes
+
+            if self.progress_log_path is not None and state.log_mtime is not None:
+                if max_log_mtime is None:
+                    progressed = True
+                    max_log_mtime = state.log_mtime
+                elif state.log_mtime > max_log_mtime:
+                    progressed = True
+                    max_log_mtime = state.log_mtime
+
+            if progressed:
+                last_progress_at = state.taken_at
+
+        return (latest.taken_at - last_progress_at) >= self.stall_threshold_seconds
 
     def last_state(self) -> Optional[WatchdogState]:
         return self._states[-1] if self._states else None

@@ -11,6 +11,7 @@ in ``~/.youros/agentfiles/`` so they survive git pulls.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 from pathlib import Path
 from typing import Optional
@@ -28,6 +29,19 @@ router = APIRouter(tags=["agentfiles"])
 
 # User-created Agentfiles live outside the repo so git pull never clobbers them.
 USER_AGENTFILES_DIR = youros_home() / "agentfiles"
+
+# Track background child-reaping tasks so detached subprocesses never become zombies.
+_REAP_TASKS: set[asyncio.Task] = set()
+
+
+async def _reap_subprocess(proc: asyncio.subprocess.Process) -> None:
+    """Wait for a detached subprocess to exit so the OS reaps its exit status."""
+    try:
+        wait_result = proc.wait()
+        if inspect.isawaitable(wait_result):
+            await wait_result
+    except Exception:
+        pass
 
 
 class AgentfileCreate(BaseModel):
@@ -413,9 +427,13 @@ async def run_agentfile(name: str, body: Optional[AgentfileRunRequest] = None):
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
         )
+        reap_task = asyncio.create_task(_reap_subprocess(proc))
+        _REAP_TASKS.add(reap_task)
+        reap_task.add_done_callback(_REAP_TASKS.discard)
         # Do not await completion. The agent runs in the background.
         # Give it a moment to start, then return.
         await asyncio.sleep(0.5)
