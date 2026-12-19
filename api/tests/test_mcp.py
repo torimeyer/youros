@@ -96,9 +96,10 @@ def test_get_mcp_servers_returns_enabled_with_url():
     from services.chat_providers import ChatService
     svc = ChatService()
     servers = [
-        {"name": "stitch", "url": "https://stitch.example.com", "enabled": True},
-        {"name": "disabled", "url": "https://example.com", "enabled": False},
-        {"name": "no_url", "url": "", "enabled": True},
+        {"name": "stitch", "url": "https://stitch.example.com", "enabled": True, "allowed_in_chat": True},
+        {"name": "disabled", "url": "https://example.com", "enabled": False, "allowed_in_chat": True},
+        {"name": "no_url", "url": "", "enabled": True, "allowed_in_chat": True},
+        {"name": "not_for_chat", "url": "https://other.example.com", "enabled": True},
     ]
     with patch("services.chat_providers.settings_store") as mock_store:
         mock_store.get.return_value = servers
@@ -120,7 +121,7 @@ def test_get_mcp_servers_empty_when_none_configured():
 def test_get_mcp_servers_treats_missing_enabled_as_true():
     from services.chat_providers import ChatService
     svc = ChatService()
-    servers = [{"name": "stitch", "url": "https://stitch.example.com"}]
+    servers = [{"name": "stitch", "url": "https://stitch.example.com", "allowed_in_chat": True}]
     with patch("services.chat_providers.settings_store") as mock_store:
         mock_store.get.return_value = servers
         result = svc._get_mcp_servers()
@@ -153,7 +154,7 @@ async def test_agent_anthropic_uses_beta_when_mcp_configured():
     fake_client.beta.messages.create = beta_create
     fake_client.messages.create = regular_create
 
-    mcp_servers = [{"name": "stitch", "url": "https://stitch.example.com", "auth_token": "", "enabled": True}]
+    mcp_servers = [{"name": "stitch", "url": "https://stitch.example.com", "auth_token": "", "enabled": True, "allowed_in_chat": True}]
 
     with patch("services.chat_providers.settings_store") as mock_store, \
          patch("services.chat_providers._resolve_chat_backend", new=AsyncMock(return_value="anthropic_api")), \
@@ -242,7 +243,7 @@ async def test_agent_anthropic_emits_mcp_tool_use_event():
     fake_client = MagicMock()
     fake_client.beta.messages.create = AsyncMock(return_value=fake_response)
 
-    mcp_servers = [{"name": "stitch", "url": "https://stitch.example.com", "enabled": True}]
+    mcp_servers = [{"name": "stitch", "url": "https://stitch.example.com", "enabled": True, "allowed_in_chat": True}]
 
     with patch("services.chat_providers.settings_store") as mock_store, \
          patch("services.chat_providers._resolve_chat_backend", new=AsyncMock(return_value="anthropic_api")), \
