@@ -131,6 +131,15 @@ try {
         pass(`[${vp.name}] ${route} no horizontal overflow (${overflow.scrollWidth}/${overflow.innerWidth})`);
       }
 
+      // The page hides sideways overflow, so a clipped headline would pass the
+      // check above. Measure the words themselves.
+      const clipped = await page.evaluate(() => {
+        const range = document.createRange();
+        range.selectNodeContents(document.querySelector('h1'));
+        return Array.from(range.getClientRects()).some((r) => r.left < 0 || r.right > window.innerWidth);
+      });
+      if (clipped) fail(`[${vp.name}] ${route} headline runs off the screen`);
+
       // Check visible images loaded
       const brokenImgs = await page.evaluate(() => {
         return Array.from(document.querySelectorAll('img'))
