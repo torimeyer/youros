@@ -1,16 +1,18 @@
 # Privacy: what stays on your laptop and what leaves
 
-yourOS runs entirely on your own computer.
+yourOS is a local-first workspace that runs on your own computer with no hosted yourOS server, no yourOS account, and zero telemetry. AI requests go only to the providers you connect.
 
 ---
 
 ## 1. What lives on your laptop
 
-All user data is stored in `~/.youros/` (owner-only `0700` directory; credential and token files are owner-only `0600`) and never committed to the repo. The files and what they contain:
+All user data is stored in `~/.youros/` (owner-only `0700` directory; credential and token files are owner-only `0600`) and never committed to the repo. Local credential files rely on operating-system owner-only file permissions (`0600`) rather than a separate local encryption layer, except Atlassian tokens which are stored in the macOS keychain. The files and what they contain:
 
 | File or folder | What it holds |
 |---|---|
 | `~/.youros/settings.json` | Theme, model preference, API keys, Gemini OAuth tokens |
+| `~/.youros/chatgpt_sign_in.json` | ChatGPT OAuth tokens for Codex chat (owner-only `0600`; yourOS keeps its own sign-in and never reads Codex CLI's credentials) |
+| `~/.youros/codex-home/` | Isolated `CODEX_HOME` folder (`0700`) used when running Codex chat with tools disabled |
 | `~/.youros/github_token.json` | Your GitHub personal access token |
 | `~/.youros/google_token.json` | Google Drive/Calendar/Gmail OAuth tokens |
 | `~/.youros/google_credentials.json` | Google OAuth app credentials |
@@ -22,7 +24,12 @@ All user data is stored in `~/.youros/` (owner-only `0700` directory; credential
 
 The repo directory holds code, configuration, and ostk state in `.ostk/`. Local fleet metrics (agent run history, token counts, and savings summaries) stay strictly on disk in `~/.youros/` and `.ostk/` with zero outbound telemetry. The pre-commit hook in this repo blocks any accidental commit of session content.
 
-Code references: `api/services/youros_paths.py`, `api/services/secret_files.py`, `api/services/settings_store.py`, `api/services/github.py`, `api/services/google_auth.py`, `api/services/slack.py`, `api/services/atlassian.py`.
+### Local security boundaries
+
+- **Host-header protection:** The local backend validates the HTTP `Host` header on every HTTP request and WebSocket handshake (`api/services/host_guard.py`) to block cross-origin DNS rebinding requests against `localhost`.
+- **Separate git worktrees:** Parallel background agents run in separate git worktrees to prevent branch collisions. Git worktrees keep branches and working directories separate; they are a git isolation mechanism, not OS-level containment.
+
+Code references: `api/services/youros_paths.py`, `api/services/secret_files.py`, `api/services/host_guard.py`, `api/services/settings_store.py`, `api/services/codex_provider.py`, `api/services/chatgpt_sign_in.py`, `api/services/github.py`, `api/services/google_auth.py`, `api/services/slack.py`, `api/services/atlassian.py`.
 
 ---
 
@@ -35,12 +42,13 @@ When you send a message, the text goes to whichever model provider you picked in
 - **Claude via Claude Code** (default): message is sent to the local Claude Code process, which uses your existing Claude subscription. No API key is stored by yourOS.
 - **Gemini via Antigravity**: message is sent to Google's own Antigravity program on your computer, which uses your existing Google plan. yourOS never reads its sign-in. In chat, Antigravity runs with every tool turned off, so it cannot open files, run commands, or browse.
 - **Gemini via Gemini CLI**: message is sent to the local Gemini CLI process using your existing Google login. No API key is stored by yourOS.
+- **Codex via Codex CLI / ChatGPT plan**: message is sent to your locally installed `codex` CLI (`codex app-server`) authenticated with your ChatGPT plan sign-in (`~/.youros/chatgpt_sign_in.json`, `0600`) and goes to OpenAI (`api.openai.com`) only when you pick Codex. In chat, Codex runs inside its own `0700` settings folder (`~/.youros/codex-home/`) with command, file, and browser tools turned off. Codex is chat-only; parallel background agents run on Claude Code.
 - **Anthropic API key**: message is sent to `api.anthropic.com` using the key you pasted.
 - **Gemini API key or OAuth**: message is sent to Google's Gemini API.
 
 When you switch models in a chat, the new model receives the conversation so far, including what the other model said. yourOS tells you this the first time.
 
-yourOS stores your conversations only in the local chat history in `~/.youros/`. Claude Code, Antigravity, and Gemini CLI also keep their own history on your computer and with their companies. Deleting a chat in yourOS does not delete those copies.
+yourOS stores your conversations only in the local chat history in `~/.youros/`. Claude Code, Antigravity, Gemini CLI, and Codex also keep their own history on your computer and with their companies. Deleting a chat in yourOS does not delete those copies.
 
 **API keys are never used by surprise.** If your plan can't answer, yourOS says so and stops, unless you turn on "Use my API key if my plan can't answer" in Settings.
 
@@ -105,6 +113,8 @@ Disconnecting a tool removes the stored credential immediately. Here is what act
 
 **Google AI (Gemini OAuth)** (`api/routers/secrets.py:disconnect_google`): clears `gemini_oauth_access_token`, `gemini_oauth_refresh_token`, and `gemini_auth_method` to empty strings in `~/.youros/settings.json`.
 
+**Codex / ChatGPT plan** (`api/services/chatgpt_sign_in.py:sign_out`): calls `https://auth.openai.com/api/accounts/oauth/revoke` to revoke the refresh token at OpenAI and removes the OAuth tokens and account email from `~/.youros/chatgpt_sign_in.json` (keeping only an anonymous random installation ID).
+
 Mid-session behavior: the credential is removed from disk immediately when you disconnect. The in-memory cache is also cleared at the same time. Any in-flight request that started before you disconnected may still complete (it already has the token in memory for that request), but no new requests will be made with the old credential.
 
 ---
@@ -118,9 +128,12 @@ Your keyboard
 yourOS frontend (localhost:8000, or localhost:3010 in dev)
      |
      v
-yourOS backend (localhost:8000)
+yourOS backend (localhost:8000; Host-header validated against DNS rebinding)
      |
      +---> model provider API (chat text only, when you send a message)
+     |       Claude: Anthropic (via local Claude Code CLI or API key)
+     |       Gemini: Google (via Antigravity, Gemini CLI, OAuth, or API key)
+     |       Codex:  OpenAI (api.openai.com via local Codex CLI + ChatGPT plan, when you pick Codex)
      |
      +---> html.duckduckgo.com (only when chat runs a web search)
      |
@@ -140,7 +153,9 @@ yourOS backend (localhost:8000)
      |
      x    (nowhere else)
 
-Credentials:   ~/.youros/ (0700 dir, 0600 secret files)
+Credentials:   ~/.youros/ (0700 dir, 0600 secret files; owner-only permissions)
+Local guard:   Host-header validation blocks cross-origin DNS rebinding on localhost
+Worktrees:     separate git worktrees prevent branch collisions
 Fleet metrics: ~/.youros/ and .ostk/ (strictly local on disk)
 Fonts & icons: bundled locally in the app (zero Google Fonts requests)
 Telemetry:     none
@@ -149,4 +164,4 @@ Repo:          code only
 
 ---
 
-*Verified against the source. Checked files: `api/services/github.py`, `api/services/google_auth.py`, `api/services/slack.py`, `api/services/atlassian.py`, `api/services/settings_store.py`, `api/services/secret_files.py`, `api/routers/secrets.py`, `api/services/upgrade_check.py`, `api/services/tool_executor.py`, `api/services/briefing.py`, `api/routers/chat.py`, `api/services/chat_providers.py`, `api/services/gemini_cli_provider.py`.*
+*Verified against the source. Checked files: `api/services/github.py`, `api/services/google_auth.py`, `api/services/slack.py`, `api/services/atlassian.py`, `api/services/settings_store.py`, `api/services/secret_files.py`, `api/services/host_guard.py`, `api/services/codex_provider.py`, `api/services/chatgpt_sign_in.py`, `api/routers/secrets.py`, `api/services/upgrade_check.py`, `api/services/tool_executor.py`, `api/services/briefing.py`, `api/routers/chat.py`, `api/services/chat_providers.py`, `api/services/gemini_cli_provider.py`.*

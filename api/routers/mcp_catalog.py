@@ -1,73 +1,513 @@
 import asyncio
 import logging
+import os
+import re
 import subprocess
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter
+
+from services import github as github_service
+from services import google_auth
+from services import slack as slack_service
+from services.cli_paths import augmented_subprocess_env, resolve_cli_binary
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["mcp_catalog"])
 
 CATALOG: list[dict] = [
-    {"name": "Filesystem", "description": "Access local files and folders on your machine", "icon": "folder_open", "npm_package": "@modelcontextprotocol/server-filesystem", "requires_auth": False},
-    {"name": "GitHub", "description": "Access repos, issues, and pull requests", "icon": "code", "npm_package": "@modelcontextprotocol/server-github", "requires_auth": True, "auth_hint": "Needs a GitHub access key. Create one at github.com/settings/tokens."},
-    {"name": "Postgres", "description": "Query and manage your databases", "icon": "database", "npm_package": "@modelcontextprotocol/server-postgres", "requires_auth": False},
-    {"name": "Brave Search", "description": "Search the web using Brave", "icon": "travel_explore", "npm_package": "@modelcontextprotocol/server-brave-search", "requires_auth": True, "auth_hint": "Needs a Brave Search API key (set BRAVE_API_KEY)"},
-    {"name": "Puppeteer", "description": "Automate a web browser for scraping or testing", "icon": "web", "npm_package": "@modelcontextprotocol/server-puppeteer", "requires_auth": False},
-    {"name": "Memory", "description": "Persistent notes and memory that last across sessions", "icon": "psychology", "npm_package": "@modelcontextprotocol/server-memory", "requires_auth": False},
-    {"name": "Google Calendar", "description": "View and manage your calendar events", "icon": "calendar_month", "npm_package": "mcp-server-google-calendar", "requires_auth": True, "auth_hint": "Needs Google OAuth credentials (client ID and secret)"},
-    {"name": "Slack", "description": "Send messages and read channels", "icon": "forum", "npm_package": "@modelcontextprotocol/server-slack", "requires_auth": True, "auth_hint": "Needs a Slack bot key from your Slack app settings."},
-    {"name": "Figma", "description": "Access and inspect design files", "icon": "palette", "npm_package": "figma-mcp", "requires_auth": True, "auth_hint": "Needs a Figma access key from figma.com/developers."},
-    {"name": "Google Drive", "description": "Access Google Docs, Sheets, and Drive files", "icon": "folder_shared", "npm_package": "@modelcontextprotocol/server-gdrive", "requires_auth": True, "auth_hint": "Needs Google OAuth credentials (client ID and secret)"},
-    {"name": "Linear", "description": "Manage issues, projects, and teams in Linear", "icon": "track_changes", "npm_package": "@linear/mcp-server", "requires_auth": True, "auth_hint": "Needs a Linear API key from linear.app/settings/api."},
-    {"name": "Notion", "description": "Read and write pages, databases, and blocks in Notion", "icon": "article", "npm_package": "@notionhq/mcp", "requires_auth": True, "auth_hint": "Needs a Notion integration token from notion.so/my-integrations."},
-    {"name": "Jira", "description": "Search, create, and update Jira issues and projects", "icon": "bug_report", "npm_package": "mcp-server-jira", "requires_auth": True, "auth_hint": "Needs a Jira API token and your Atlassian account email."},
-    {"name": "Sentry", "description": "Query errors, issues, and performance data from Sentry", "icon": "error_outline", "npm_package": "@sentry/mcp-server", "requires_auth": True, "auth_hint": "Needs a Sentry auth token from sentry.io/settings/account/api/auth-tokens."},
-    {"name": "Stripe", "description": "Look up customers, payments, and subscriptions", "icon": "credit_card", "npm_package": "@stripe/mcp", "requires_auth": True, "auth_hint": "Needs a Stripe secret key (set STRIPE_SECRET_KEY)."},
-    {"name": "Airtable", "description": "Read and write Airtable bases, tables, and records", "icon": "table_chart", "npm_package": "airtable-mcp-server", "requires_auth": True, "auth_hint": "Needs an Airtable personal access token from airtable.com/create/tokens."},
+    {
+        "name": "Filesystem",
+        "slug": "filesystem",
+        "description": "Access local files and folders on your machine",
+        "icon": "folder_open",
+        "npm_package": "@modelcontextprotocol/server-filesystem",
+        "requires_auth": False,
+        "env_var": None,
+        "input_kind": "path",
+        "input_label": "Folder path",
+        "input_placeholder": "/Users/you/Documents",
+    },
+    {
+        "name": "GitHub",
+        "slug": "github",
+        "description": "Access repos, issues, and pull requests",
+        "icon": "code",
+        "npm_package": "@modelcontextprotocol/server-github",
+        "requires_auth": True,
+        "auth_hint": "Needs a GitHub access key. Create one at github.com/settings/tokens.",
+        "auth_ready_hint": "Using your connected GitHub account",
+        "env_var": "GITHUB_PERSONAL_ACCESS_TOKEN",
+        "input_kind": "secret",
+        "input_label": "GitHub access key",
+        "input_placeholder": "ghp_...",
+    },
+    {
+        "name": "Postgres",
+        "slug": "postgres",
+        "description": "Query and manage your databases",
+        "icon": "database",
+        "npm_package": "@modelcontextprotocol/server-postgres",
+        "requires_auth": False,
+        "env_var": None,
+        "input_kind": "url",
+        "input_label": "Postgres connection URL",
+        "input_placeholder": "postgresql://user:pass@localhost:5432/mydb",
+    },
+    {
+        "name": "Brave Search",
+        "slug": "brave-search",
+        "description": "Search the web using Brave",
+        "icon": "travel_explore",
+        "npm_package": "@modelcontextprotocol/server-brave-search",
+        "requires_auth": True,
+        "auth_hint": "Needs a Brave Search API key (set BRAVE_API_KEY).",
+        "env_var": "BRAVE_API_KEY",
+        "input_kind": "secret",
+        "input_label": "Brave Search API key",
+        "input_placeholder": "BSA...",
+    },
+    {
+        "name": "Puppeteer",
+        "slug": "puppeteer",
+        "description": "Automate a web browser for scraping or testing",
+        "icon": "web",
+        "npm_package": "@modelcontextprotocol/server-puppeteer",
+        "requires_auth": False,
+        "env_var": None,
+        "input_kind": None,
+        "input_label": None,
+        "input_placeholder": None,
+    },
+    {
+        "name": "Memory",
+        "slug": "memory",
+        "description": "Persistent notes and memory that last across sessions",
+        "icon": "psychology",
+        "npm_package": "@modelcontextprotocol/server-memory",
+        "requires_auth": False,
+        "env_var": None,
+        "input_kind": None,
+        "input_label": None,
+        "input_placeholder": None,
+    },
+    {
+        "name": "Google Calendar",
+        "slug": "google-calendar",
+        "description": "View and manage your calendar events",
+        "icon": "calendar_month",
+        "npm_package": "mcp-server-google-calendar",
+        "requires_auth": True,
+        "auth_hint": "Needs Google OAuth credentials (client ID and secret).",
+        "auth_ready_hint": "Using your connected Google account",
+        "env_var": "GOOGLE_OAUTH_CREDENTIALS",
+        "input_kind": "secret",
+        "input_label": "Google OAuth credentials path",
+        "input_placeholder": "/Users/you/.youros/google_credentials.json",
+    },
+    {
+        "name": "Slack",
+        "slug": "slack",
+        "description": "Send messages and read channels",
+        "icon": "forum",
+        "npm_package": "@modelcontextprotocol/server-slack",
+        "requires_auth": True,
+        "auth_hint": "Needs a Slack bot key from your Slack app settings.",
+        "auth_ready_hint": "Using your connected Slack workspace",
+        "env_var": "SLACK_BOT_TOKEN",
+        "input_kind": "secret",
+        "input_label": "Slack bot token",
+        "input_placeholder": "xoxb-...",
+    },
+    {
+        "name": "Figma",
+        "slug": "figma",
+        "description": "Access and inspect design files",
+        "icon": "palette",
+        "npm_package": "figma-mcp",
+        "requires_auth": True,
+        "auth_hint": "Needs a Figma access key from figma.com/developers.",
+        "env_var": "FIGMA_API_KEY",
+        "input_kind": "secret",
+        "input_label": "Figma access key",
+        "input_placeholder": "figd_...",
+    },
+    {
+        "name": "Google Drive",
+        "slug": "google-drive",
+        "description": "Access Google Docs, Sheets, and Drive files",
+        "icon": "folder_shared",
+        "npm_package": "@modelcontextprotocol/server-gdrive",
+        "requires_auth": True,
+        "auth_hint": "Needs Google OAuth credentials (client ID and secret).",
+        "auth_ready_hint": "Using your connected Google account",
+        "env_var": "GDRIVE_CREDENTIALS_PATH",
+        "input_kind": "secret",
+        "input_label": "Google OAuth credentials path",
+        "input_placeholder": "/Users/you/.youros/google_credentials.json",
+    },
+    {
+        "name": "Linear",
+        "slug": "linear",
+        "description": "Manage issues, projects, and teams in Linear",
+        "icon": "track_changes",
+        "npm_package": "@linear/mcp-server",
+        "requires_auth": True,
+        "auth_hint": "Needs a Linear API key from linear.app/settings/api.",
+        "env_var": "LINEAR_API_KEY",
+        "input_kind": "secret",
+        "input_label": "Linear API key",
+        "input_placeholder": "lin_api_...",
+    },
+    {
+        "name": "Notion",
+        "slug": "notion",
+        "description": "Read and write pages, databases, and blocks in Notion",
+        "icon": "article",
+        "npm_package": "@notionhq/mcp",
+        "requires_auth": True,
+        "auth_hint": "Needs a Notion integration token from notion.so/my-integrations.",
+        "env_var": "NOTION_TOKEN",
+        "input_kind": "secret",
+        "input_label": "Notion integration token",
+        "input_placeholder": "ntn_...",
+    },
+    {
+        "name": "Jira",
+        "slug": "jira",
+        "description": "Search, create, and update Jira issues and projects",
+        "icon": "bug_report",
+        "npm_package": "mcp-server-jira",
+        "requires_auth": True,
+        "auth_hint": "Needs a Jira API token and your Atlassian account email.",
+        "env_var": "JIRA_API_TOKEN",
+        "extra_env_var": "JIRA_EMAIL",
+        "input_kind": "secret",
+        "input_label": "Jira API token",
+        "input_placeholder": "ATATT...",
+        "extra_input_label": "Atlassian account email",
+        "extra_input_placeholder": "you@company.com",
+    },
+    {
+        "name": "Sentry",
+        "slug": "sentry",
+        "description": "Query errors, issues, and performance data from Sentry",
+        "icon": "error_outline",
+        "npm_package": "@sentry/mcp-server",
+        "requires_auth": True,
+        "auth_hint": "Needs a Sentry auth token from sentry.io/settings/account/api/auth-tokens.",
+        "env_var": "SENTRY_AUTH_TOKEN",
+        "input_kind": "secret",
+        "input_label": "Sentry auth token",
+        "input_placeholder": "sntrys_...",
+    },
+    {
+        "name": "Stripe",
+        "slug": "stripe",
+        "description": "Look up customers, payments, and subscriptions",
+        "icon": "credit_card",
+        "npm_package": "@stripe/mcp",
+        "requires_auth": True,
+        "auth_hint": "Needs a Stripe secret key (set STRIPE_SECRET_KEY).",
+        "env_var": "STRIPE_SECRET_KEY",
+        "input_kind": "secret",
+        "input_label": "Stripe secret key",
+        "input_placeholder": "sk_live_...",
+    },
+    {
+        "name": "Airtable",
+        "slug": "airtable",
+        "description": "Read and write Airtable bases, tables, and records",
+        "icon": "table_chart",
+        "npm_package": "airtable-mcp-server",
+        "requires_auth": True,
+        "auth_hint": "Needs an Airtable personal access token from airtable.com/create/tokens.",
+        "env_var": "AIRTABLE_API_KEY",
+        "input_kind": "secret",
+        "input_label": "Airtable personal access token",
+        "input_placeholder": "pat...",
+    },
 ]
 
 # Org-curated MCPs: empty stub, populated by enterprise config (E1) later.
 ORG_CATALOG: list[dict] = []
 
 
+def _all_catalog_entries() -> list[dict]:
+    return CATALOG + ORG_CATALOG
+
+
+def _find_catalog_entry(name: str) -> Optional[dict]:
+    for entry in _all_catalog_entries():
+        if entry.get("name") == name:
+            return entry
+    return None
+
+
+def _detect_github_token() -> Optional[str]:
+    for var in ("GITHUB_PERSONAL_ACCESS_TOKEN", "GITHUB_TOKEN"):
+        val = os.environ.get(var, "").strip()
+        if val:
+            return val
+
+    try:
+        if github_service.is_connected():
+            saved = github_service.get_config()
+            token = str(saved.get("token", "")).strip()
+            if token:
+                return token
+    except Exception:
+        pass
+
+    gh_bin = resolve_cli_binary("gh")
+    if gh_bin:
+        try:
+            result = subprocess.run(
+                [gh_bin, "auth", "token"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                env=augmented_subprocess_env(),
+            )
+            if result.returncode == 0:
+                token = result.stdout.strip()
+                if token:
+                    return token
+        except (subprocess.TimeoutExpired, OSError, Exception):
+            pass
+
+    return None
+
+
+def _detect_existing_credential(entry: dict) -> Optional[str]:
+    """Return an existing credential for a catalog entry, or None if unavailable.
+
+    The returned value is strictly for backend subprocess configuration and must
+    never be serialized into API responses or logs.
+    """
+    if not entry.get("requires_auth"):
+        return None
+
+    slug = (entry.get("slug") or "").lower()
+    env_var = entry.get("env_var")
+
+    if slug == "github":
+        return _detect_github_token()
+
+    if env_var:
+        direct = os.environ.get(env_var, "").strip()
+        if direct:
+            return direct
+
+    if slug == "notion":
+        alt = os.environ.get("NOTION_API_KEY", "").strip()
+        if alt:
+            return alt
+
+    if slug == "slack":
+        try:
+            if slack_service.is_connected():
+                tokens = slack_service.get_tokens()
+                token = str(tokens.get("access_token") or tokens.get("bot_access_token") or "").strip()
+                if token:
+                    return token
+        except Exception:
+            pass
+
+    if slug in ("google-calendar", "google-drive"):
+        try:
+            if google_auth.CREDENTIALS_PATH.exists():
+                return str(google_auth.CREDENTIALS_PATH)
+        except Exception:
+            pass
+
+    return None
+
+
+def _sanitize_error_text(text: str, secrets_to_redact: list[str], env_vars: list[str]) -> str:
+    sanitized = text
+    for secret in secrets_to_redact:
+        if secret:
+            sanitized = sanitized.replace(secret, "[REDACTED]")
+    for var in env_vars:
+        if var:
+            sanitized = re.sub(rf"{re.escape(var)}=\S+", f"{var}=[REDACTED]", sanitized)
+    return sanitized
+
+
+def _build_catalog_response() -> list[dict]:
+    home_dir = str(Path.home())
+    items: list[dict] = []
+    for entry in _all_catalog_entries():
+        auth_ready = bool(_detect_existing_credential(entry))
+        item = dict(entry)
+        item["auth_ready"] = auth_ready
+        if item.get("input_kind") == "path" and not item.get("default_value"):
+            item["default_value"] = home_dir
+        items.append(item)
+    return items
+
+
 def _run_mcp_list() -> list[str]:
-    result = subprocess.run(
-        ["claude", "mcp", "list"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
+    claude_bin = resolve_cli_binary("claude")
+    if not claude_bin:
+        return []
+
+    try:
+        result = subprocess.run(
+            [claude_bin, "mcp", "list"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=augmented_subprocess_env(),
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        logger.warning("claude mcp list failed to run: %s", exc)
+        return []
+
     if result.returncode != 0:
         logger.warning("claude mcp list failed: %s", result.stderr)
         return []
-    installed = []
-    for line in result.stdout.splitlines():
-        line = line.strip()
-        if line:
-            name = line.split()[0]
-            installed.append(name)
+
+    entries = _all_catalog_entries()
+    slug_to_name = {
+        str(e.get("slug", "")).lower(): str(e["name"])
+        for e in entries
+        if e.get("slug") and e.get("name")
+    }
+    name_to_name = {
+        str(e["name"]).lower(): str(e["name"])
+        for e in entries
+        if e.get("name")
+    }
+
+    installed: list[str] = []
+    seen: set[str] = set()
+    for raw_line in result.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        first_token = parts[0]
+        cleaned = first_token.rstrip(":").strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        mapped: Optional[str] = None
+        if key in slug_to_name:
+            mapped = slug_to_name[key]
+        elif key in name_to_name:
+            mapped = name_to_name[key]
+        elif first_token.endswith(":") or len(parts) == 1:
+            mapped = cleaned
+        if mapped and mapped not in seen:
+            seen.add(mapped)
+            installed.append(mapped)
     return installed
 
 
-def _run_mcp_add(name: str) -> tuple[bool, str]:
-    result = subprocess.run(
-        ["claude", "mcp", "add", name],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+def _run_mcp_add(
+    entry: dict,
+    config_value: Optional[str] = None,
+    extra_config_value: Optional[str] = None,
+) -> tuple[bool, str]:
+    claude_bin = resolve_cli_binary("claude")
+    if not claude_bin:
+        return False, "Claude Code CLI is not installed yet. Install it first to add tools."
+
+    npx_bin = resolve_cli_binary("npx")
+    if not npx_bin:
+        return False, "Node.js (npx) is not installed yet. Install Node.js first to add tools."
+
+    name = str(entry["name"])
+    slug = str(entry.get("slug") or name.lower().replace(" ", "-"))
+    npm_package = str(entry["npm_package"])
+    input_kind = entry.get("input_kind")
+    env_var = entry.get("env_var")
+    extra_env_var = entry.get("extra_env_var")
+
+    env_flags: list[str] = []
+    positional_args: list[str] = []
+    secrets_to_redact: list[str] = []
+    env_vars_used: list[str] = []
+
+    if input_kind == "secret" or (entry.get("requires_auth") and env_var):
+        secret = (config_value or "").strip()
+        if not secret:
+            secret = (_detect_existing_credential(entry) or "").strip()
+        if not secret:
+            return False, f"{name} needs credentials before it can be added."
+        secrets_to_redact.append(secret)
+        if env_var:
+            env_vars_used.append(env_var)
+            env_flags.extend(["-e", f"{env_var}={secret}"])
+        if extra_env_var:
+            extra_val = (extra_config_value or "").strip()
+            if extra_val:
+                secrets_to_redact.append(extra_val)
+                env_vars_used.append(extra_env_var)
+                env_flags.extend(["-e", f"{extra_env_var}={extra_val}"])
+    elif input_kind == "path":
+        folder = (config_value or "").strip() or str(entry.get("default_value") or Path.home())
+        positional_args.append(str(Path(folder).expanduser()))
+    elif input_kind == "url":
+        url = (config_value or "").strip()
+        if not url:
+            label = entry.get("input_label") or "connection URL"
+            return False, f"Please enter a {label} for {name}."
+        secrets_to_redact.append(url)
+        positional_args.append(url)
+
+    cmd = [
+        claude_bin,
+        "mcp",
+        "add",
+        "--transport",
+        "stdio",
+        slug,
+        *env_flags,
+        "--",
+        npx_bin,
+        "-y",
+        npm_package,
+        *positional_args,
+    ]
+
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=augmented_subprocess_env(),
+        )
+    except subprocess.TimeoutExpired:
+        logger.warning("claude mcp add %s timed out", slug)
+        return False, f"Adding {name} timed out. Please try again."
+    except OSError as exc:
+        logger.warning("claude mcp add %s failed to launch: %s", slug, exc)
+        return False, f"Could not run Claude Code CLI to add {name}."
+
     if result.returncode == 0:
         return True, f"{name} was added successfully."
-    stderr = result.stderr.strip() or result.stdout.strip()
-    logger.warning("claude mcp add %s failed: %s", name, stderr)
-    return False, "Something went wrong while adding this tool. Please try again."
+
+    raw_err = (result.stderr or result.stdout or "").strip()
+    safe_err = _sanitize_error_text(raw_err, secrets_to_redact, env_vars_used)
+    logger.warning("claude mcp add %s failed: %s", slug, safe_err)
+    if safe_err:
+        first_line = safe_err.splitlines()[0].strip()
+        if len(first_line) > 160:
+            first_line = first_line[:157] + "..."
+        return False, f"Could not add {name}: {first_line}"
+    return False, f"Something went wrong while adding {name}. Please try again."
 
 
 @router.get("/mcp/catalog")
 async def get_catalog():
-    return {"catalog": CATALOG + ORG_CATALOG}
+    catalog = await asyncio.to_thread(_build_catalog_response)
+    return {"catalog": catalog}
 
 
 @router.get("/mcp/installed")
@@ -79,7 +519,18 @@ async def get_installed():
 @router.post("/mcp/install")
 async def install_mcp(body: dict):
     name: Optional[str] = body.get("name")
-    if not name:
+    if not name or not isinstance(name, str):
         return {"ok": False, "message": "No tool name provided."}
-    ok, message = await asyncio.to_thread(_run_mcp_add, name)
+    entry = _find_catalog_entry(name)
+    if entry is None:
+        return {"ok": False, "message": "Unknown tool."}
+    config_value = body.get("config_value")
+    extra_config_value = body.get("extra_config_value")
+    if config_value is not None and not isinstance(config_value, str):
+        return {"ok": False, "message": "Invalid setup value provided."}
+    if extra_config_value is not None and not isinstance(extra_config_value, str):
+        return {"ok": False, "message": "Invalid setup value provided."}
+    ok, message = await asyncio.to_thread(
+        _run_mcp_add, entry, config_value, extra_config_value
+    )
     return {"ok": ok, "message": message}

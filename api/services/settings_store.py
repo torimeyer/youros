@@ -162,6 +162,33 @@ def _deep_update(base: dict, incoming: dict) -> dict:
     return base
 
 
+# Personal agent permission mode setting.
+# Default "autonomous" preserves full hands-off behavior for existing users.
+# "ask_before_edits" switches Claude chat, handoff, and agent spawns to
+# ask before modifying files or running shell commands.
+DEFAULT_AGENT_PERMISSION_MODE = "autonomous"
+VALID_AGENT_PERMISSION_MODES: frozenset[str] = frozenset({
+    "autonomous",
+    "ask_before_edits",
+})
+
+
+def normalize_agent_permission_mode(value) -> str:
+    """Return a valid agent_permission_mode, falling back to the default."""
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned in VALID_AGENT_PERMISSION_MODES:
+            return cleaned
+    return DEFAULT_AGENT_PERMISSION_MODE
+
+
+def _default_settings_dict() -> dict:
+    """Return schema defaults merged with store-level personal defaults."""
+    defaults = Settings().model_dump()
+    defaults.setdefault("agent_permission_mode", DEFAULT_AGENT_PERMISSION_MODE)
+    return defaults
+
+
 class SettingsStore:
     def __init__(self):
         self._lock = _SETTINGS_LOCK
@@ -171,7 +198,7 @@ class SettingsStore:
         with self._lock:
             SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
             if not SETTINGS_PATH.exists():
-                self.save(Settings().model_dump())
+                self.save(_default_settings_dict())
 
     def _quarantine_corrupt_file(self) -> None:
         """Move a corrupt settings.json aside to settings.json.corrupt.<timestamp>."""
@@ -204,11 +231,11 @@ class SettingsStore:
                     raise json.JSONDecodeError("settings root must be a JSON object", raw_text, 0)
             except json.JSONDecodeError:
                 self._quarantine_corrupt_file()
-                defaults = Settings().model_dump()
+                defaults = _default_settings_dict()
                 atomic_write_json(SETTINGS_PATH, defaults, mode=SECRET_FILE_MODE)
                 return defaults
             except FileNotFoundError:
-                defaults = Settings().model_dump()
+                defaults = _default_settings_dict()
                 atomic_write_json(SETTINGS_PATH, defaults, mode=SECRET_FILE_MODE)
                 return defaults
 
@@ -234,10 +261,13 @@ class SettingsStore:
             # the field existed, without rewriting their file on disk. New
             # writes (``save`` / ``update``) still carry only what the caller
             # passed plus what was already on disk.
-            defaults = Settings().model_dump()
+            defaults = _default_settings_dict()
             for key, default_value in defaults.items():
                 if key not in data:
                     data[key] = default_value
+            data["agent_permission_mode"] = normalize_agent_permission_mode(
+                data.get("agent_permission_mode")
+            )
             return data
 
     def save(self, data: dict):
@@ -263,6 +293,13 @@ class SettingsStore:
                 legacy_qh = patch_data.pop("quiet_hours", None)
                 if "quiet_hours_enabled" not in patch_data and isinstance(legacy_qh, bool):
                     patch_data["quiet_hours_enabled"] = legacy_qh
+            if "agent_permission_mode" in patch_data:
+                raw_mode = patch_data["agent_permission_mode"]
+                if not isinstance(raw_mode, str) or raw_mode.strip() not in VALID_AGENT_PERMISSION_MODES:
+                    raise ValueError(
+                        "agent_permission_mode must be 'autonomous' or 'ask_before_edits'"
+                    )
+                patch_data["agent_permission_mode"] = raw_mode.strip()
             current.pop("quiet_hours", None)
             _deep_update(current, patch_data)
             self.save(current)
@@ -311,3 +348,12 @@ def is_enterprise_enabled() -> bool:
         return bool(settings_store.get("enterprise_enabled", False))
     except Exception:
         return False
+
+
+def get_agent_permission_mode() -> str:
+    """Return the normalized personal agent_permission_mode setting."""
+    try:
+        raw = settings_store.get("agent_permission_mode", DEFAULT_AGENT_PERMISSION_MODE)
+    except Exception:
+        return DEFAULT_AGENT_PERMISSION_MODE
+    return normalize_agent_permission_mode(raw)

@@ -140,7 +140,7 @@ export default function TopBar() {
         >
           <Icon name="search" className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 group-hover:text-blue-500" />
           <span>Search {displayOsName}</span>
-          <kbd className="ml-auto text-[10px] font-mono text-slate-600 bg-slate-100 dark:bg-slate-800 rounded px-1.5 py-0.5 border border-slate-200 dark:border-slate-700">
+          <kbd className="ml-auto text-xs font-mono text-slate-600 bg-slate-100 dark:bg-slate-800 rounded px-1.5 py-0.5 border border-slate-200 dark:border-slate-700">
             {`${modKey}K`}
           </kbd>
         </button>

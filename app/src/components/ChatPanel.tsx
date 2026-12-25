@@ -5,7 +5,7 @@ import Icon from './Icon'
 import ConfirmModal from './ConfirmModal'
 import { useConfirm } from '../hooks/useConfirm'
 import { SwitchNotice } from './SwitchNotice'
-import { describeModel, isChatModel, modelsForAll, useChatModels } from '../lib/chatModels'
+import { describeModel, isChatModel, modelsForAll, useChatModels, type ChatModel } from '../lib/chatModels'
 import { useAppStore } from '../stores/app'
 import { useNotificationStore } from '../stores/notifications'
 import { useRunningAgentsStore } from '../stores/runningAgents'
@@ -184,6 +184,45 @@ function deriveTabName(messages: Message[]): string {
   if (!firstUserMsg) return 'New Chat'
   const text = firstUserMsg.content.trim()
   return text.length > 24 ? text.slice(0, 24) + '...' : text
+}
+
+/** Trim message text for a cross-model handoff and strip @model tags so
+ *  the backend routes strictly to the chosen target model. */
+function trimForHandoff(text: string, maxChars: number): string {
+  const cleaned = text
+    .replace(/@(claude|gemini|codex|anthropic|openai)\b/gi, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (cleaned.length <= maxChars) return cleaned
+  return `${cleaned.slice(0, maxChars - 3).trimEnd()}...`
+}
+
+/** Build a short, readable handoff prompt summarizing the latest turn so the
+ *  next model can review it, spot gaps, and pick up cleanly. */
+function buildHandoffSummary(
+  messages: Message[],
+  sourceModelKey: string,
+  targetLabel: string,
+): string {
+  const sourceLabel = describeModel(sourceModelKey)?.label ?? sourceModelKey
+  const completedAssistant = [...messages]
+    .reverse()
+    .find((m) => m.role === 'assistant' && !m.isError && Boolean(m.content?.trim()))
+  const recentUser = [...messages]
+    .reverse()
+    .find((m) => m.role === 'user' && Boolean(m.content?.trim()))
+
+  const parts: string[] = [`Handoff from ${sourceLabel} to ${targetLabel}:`]
+  if (recentUser?.content?.trim()) {
+    parts.push(`Last ask: ${trimForHandoff(recentUser.content, 240)}`)
+  }
+  if (completedAssistant?.content?.trim()) {
+    parts.push(`${sourceLabel} replied: ${trimForHandoff(completedAssistant.content, 500)}`)
+  }
+  parts.push(
+    `Please review what ${sourceLabel} shared, catch any gaps or mistakes, and continue from here.`,
+  )
+  return parts.join('\n\n')
 }
 
 /** Resolve a tool call's best-known input object.
@@ -2160,7 +2199,10 @@ export function ChatPanel() {
     return hist.reduce((a, b) => a + b, 0) / hist.length
   }
 
-  const sendMessage = (text: string) => {
+  const sendMessage = (
+    text: string,
+    options?: { modelOverride?: string; forceSingleModel?: boolean },
+  ) => {
     setCurrentTodos([])
     // Handle /giphy command
     if (text.trim().toLowerCase().startsWith('/giphy')) {
@@ -2189,15 +2231,17 @@ export function ChatPanel() {
     turnInFlightRef.current = true
     // Clear any prior template badge so the next response shows its own.
     setActiveTemplate(null)
-    // Clear the previous-turn cache ratio — a new turn starts now.
+    // Clear the previous-turn cache ratio so a new turn starts fresh.
     setLastCacheRatio(null)
+
+    const effectiveReplyingTo = options?.modelOverride ? null : replyingTo
 
     // Determine thread_id for this message. If replying to something that
     // already belongs to a thread, inherit that thread_id. If replying to a
     // root message (no thread_id), start a new thread rooted at that message.
     let replyThreadId: string | null = null
-    if (replyingTo) {
-      const parentMsg = messages.find(m => m.id === replyingTo)
+    if (effectiveReplyingTo) {
+      const parentMsg = messages.find(m => m.id === effectiveReplyingTo)
       if (parentMsg) {
         replyThreadId = parentMsg.thread_id ?? parentMsg.id
       }
@@ -2206,7 +2250,7 @@ export function ChatPanel() {
     let msgContent = text.trim()
     if (pendingAttachment) {
       const ref = pendingAttachment.path
-        ? `[Attached: ${pendingAttachment.name} — ${pendingAttachment.path}]`
+        ? `[Attached: ${pendingAttachment.name} - ${pendingAttachment.path}]`
         : `[Attached: ${pendingAttachment.name}]`
       msgContent = msgContent ? `${msgContent}\n${ref}` : ref
     }
@@ -2217,14 +2261,15 @@ export function ChatPanel() {
       id: userMsgId,
       role: 'user',
       content: msgContent,
-      replyTo: replyingTo || undefined,
+      replyTo: effectiveReplyingTo || undefined,
       thread_id: replyThreadId,
       imageUrl: pendingImage || undefined,
       timestamp: nowIso,
     }
 
-    const mentionMatch = text.match(/@(\w+)/i)
-    const detectedModel = mentionMatch ? mentionMatch[1].toLowerCase() : defaultChatModel
+    const targetModel = options?.modelOverride ?? defaultChatModel
+    const mentionMatch = options?.modelOverride ? null : text.match(/@(\w+)/i)
+    const detectedModel = mentionMatch ? mentionMatch[1].toLowerCase() : targetModel
 
     const updatedMessages = [...messages, userMessage]
     const assistantMessage: Message = {
@@ -2283,30 +2328,62 @@ export function ChatPanel() {
     }
 
     // When replying to a specific model's message, route to that provider
-    // only — don't broadcast to both. Broadcasting a reply to Claude's
-    // answer to Gemini as well is semantically wrong (→1579).
-    const repliedToMsg = replyingTo ? messages.find(m => m.id === replyingTo) : undefined
+    // only instead of broadcasting to every model (→1579).
+    const repliedToMsg = effectiveReplyingTo ? messages.find(m => m.id === effectiveReplyingTo) : undefined
     const replyTargetModel = repliedToMsg && isChatModel(repliedToMsg.model)
       ? repliedToMsg.model
       : null
-    const effectiveSideBySide = sideBySideEnabled && !replyTargetModel
+    const effectiveSideBySide = options?.forceSingleModel
+      ? false
+      : (sideBySideEnabled && !replyTargetModel)
+    const wsModel = options?.modelOverride
+      ? `@${options.modelOverride}`
+      : (replyTargetModel ? `@${replyTargetModel}` : `@${defaultChatModel}`)
 
     send({
-      model: replyTargetModel ? `@${replyTargetModel}` : `@${defaultChatModel}`,
+      model: wsModel,
       messages: apiMessages,
       tools: true,
       tab_id: activeTabId,
-      replyToId: replyingTo || undefined,
+      replyToId: effectiveReplyingTo || undefined,
       thread_id: replyThreadId || undefined,
       // All pill: when sideBySideEnabled is on, fan out to Claude
       // AND Gemini in parallel on the backend. Disabled when replying
-      // to a specific provider's message (→1579).
+      // to a specific provider's message (→1579) or handing off.
       side_by_side: effectiveSideBySide,
       // Claude tier selection (→1065): haiku / sonnet / opus
       claude_tier: claudeTier,
       // Plan mode: when on, backend asks model to write a plan first.
       plan_mode: localStorage.getItem('plan_mode') === '1',
     })
+  }
+
+  const allModeLabels = modelsForAll(chatModels).map((k) => describeModel(k)?.label ?? k)
+
+  const completedAssistantMessages = messages.filter(
+    (m) => m.role === 'assistant' && !m.isError && Boolean(m.content?.trim()),
+  )
+  const latestModelAssistantMsg = [...completedAssistantMessages]
+    .reverse()
+    .find((m) => isChatModel(m.model))
+  const handoffSourceModel =
+    latestModelAssistantMsg?.model ?? (isChatModel(defaultChatModel) ? defaultChatModel : 'claude')
+  const handoffTargets = chatModels.filter(
+    (m) => m.state === 'ready' && m.key !== handoffSourceModel,
+  )
+  const showHandoffBar =
+    !isStreaming &&
+    !placeholderAwaitingServer &&
+    completedAssistantMessages.length > 0 &&
+    handoffTargets.length > 0
+
+  const handleHandoff = (target: ChatModel) => {
+    if (isStreaming || placeholderAwaitingServer) return
+    const summary = buildHandoffSummary(messages, handoffSourceModel, target.label)
+    setSideBySideEnabled(false)
+    setDefaultChatModel(target.key)
+    setReplyingTo(null)
+    sendMessage(summary, { modelOverride: target.key, forceSingleModel: true })
   }
 
   // After the user decides on a risky tool call, tell the model in a normal
@@ -3596,6 +3673,14 @@ export function ChatPanel() {
                 </span>
               )}
             </button>
+            {sideBySideEnabled && (
+              <span
+                data-testid="chat-all-mode-hint"
+                className="text-xs text-purple-700 dark:text-purple-300"
+              >
+                Asking {allModeLabels.join(', ')} side by side
+              </span>
+            )}
             {!sideBySideEnabled && defaultChatModel === 'codex' && (
               <span className="text-xs text-slate-500 dark:text-slate-400" data-testid="chatgpt-plan-in-use">
                 Using ChatGPT plan ·{' '}
@@ -3627,6 +3712,26 @@ export function ChatPanel() {
               <MemoryPill />
             </div>
           </div>
+          {showHandoffBar && (
+            <div
+              data-testid="chat-handoff-bar"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {handoffTargets.map((target) => (
+                <button
+                  key={target.key}
+                  type="button"
+                  onClick={() => handleHandoff(target)}
+                  data-testid={`chat-handoff-${target.key}`}
+                  title={`Switch to ${target.label} and send a summary of the conversation so far`}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
+                >
+                  <Icon name="swap_horiz" className="text-sm text-slate-500 dark:text-slate-400" />
+                  <span>Hand off to {target.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
           {/* UAT item 11: messages typed while a turn is streaming queue up and
               send in order when it finishes. Show them so it feels like Claude
               Code / Gemini CLI rather than silently swallowing the input. */}
@@ -3647,9 +3752,12 @@ export function ChatPanel() {
               ))}
             </div>
           )}
-          {/* Row 2: input + action buttons */}
-          <div className="flex items-end gap-2">
-            <div className="relative flex-1">
+          {/* Row 2: stacked composer card (full-width input above action toolbar) */}
+          <div
+            data-testid="chat-composer"
+            className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 focus-within:ring-2 focus-within:ring-blue-500/50 transition-shadow"
+          >
+            <div className="relative w-full">
               <TackAutocomplete inputValue={input} onSelect={(s) => setInput(s)} keyHandlerRef={tackKeyHandlerRef} />
               {slashQuery !== null && visibleSlashCommands.length > 0 && (
                 <SlashCommandPopover
@@ -3669,78 +3777,93 @@ export function ChatPanel() {
                 onChange={(e) => handleInputChange(e.target.value)}
                 onKeyDown={handleInputKeyDown}
                 onPaste={handlePaste}
-                className="w-full block bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-4 py-3 min-h-[48px] max-h-[160px] overflow-y-auto resize-none leading-5 text-sm text-slate-700 dark:text-slate-300 outline-none focus:ring-2 focus:ring-blue-500/50"
-                placeholder={replyingTo ? 'Type your reply...' : 'Type / for commands, or just start chatting.'}
+                className="w-full block bg-transparent px-3.5 pt-3 pb-1.5 min-h-[56px] max-h-[160px] overflow-y-auto resize-none leading-5 text-sm text-slate-700 dark:text-slate-300 placeholder:text-slate-400 outline-none"
+                placeholder={
+                  replyingTo
+                    ? 'Type your reply...'
+                    : sideBySideEnabled
+                      ? `Ask ${allModeLabels.join(', ')} side by side...`
+                      : 'Type / for commands, or just start chatting.'
+                }
               />
             </div>
-            <button
-              type="button"
-              onClick={() => { setShowGiphy(!showGiphy); setGiphyInitialSearch('') }}
-              className={`hidden sm:block p-2 transition-colors rounded-lg ${showGiphy ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
-              aria-label="Search GIFs"
-              title="Search GIFs"
+            <div
+              data-testid="chat-composer-toolbar"
+              className="flex items-center justify-between gap-2 px-2 pb-2 pt-1"
             >
-              <Icon name="gif_box" className="text-lg" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowAttachmentPicker(true)}
-              className={`p-2 transition-colors rounded-lg ${pendingAttachment ? 'text-pink-600 dark:text-pink-400 bg-pink-500/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
-              aria-label="Attach a file"
-              title="Attach a file"
-              data-testid="attach-btn"
-            >
-              <Icon name="attach_file" className="text-lg" />
-            </button>
-            {speechSupported && (
-              <button
-                type="button"
-                onClick={toggleSpeech}
-                className={`p-2 transition-colors rounded-lg ${isListening ? 'text-red-600 dark:text-red-400 bg-red-500/10 animate-pulse' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
-                aria-label={isListening ? 'Stop voice input' : 'Voice input'}
-                title={isListening ? 'Stop listening' : 'Voice input'}
-              >
-                <Icon name="mic" className="text-lg" />
-              </button>
-            )}
-            {/* →1454: Ask running agent for status update */}
-            {runningAgentsList.length > 0 && (
-              <button
-                type="button"
-                data-testid="status-check-btn"
-                onClick={handleStatusCheck}
-                className="p-2 transition-colors rounded-lg text-slate-500 hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-emerald-500/10"
-                aria-label="Ask running agent for status update"
-                title="Ask running agent for status update"
-              >
-                <Icon name="forum" className="text-lg" />
-              </button>
-            )}
-            {isStreaming ? (
-              <button
-                type="button"
-                onClick={handleStopStreaming}
-                aria-label="Stop response"
-                title="Stop response"
-                data-testid="chat-stop-btn"
-                className="px-3 py-2 min-w-[44px] min-h-[44px] flex items-center justify-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer shrink-0"
-              >
-                <Icon name="stop_circle" className="text-base" />
-                <span>Stop</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleSend}
-                disabled={!input.trim() && !pendingImage && !pendingAttachment}
-                aria-label="Send message"
-                title="Send message"
-                data-testid="chat-send-btn"
-                className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center bg-blue-500 hover:bg-blue-600 text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
-              >
-                <Icon name="send" className="text-lg" />
-              </button>
-            )}
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => { setShowGiphy(!showGiphy); setGiphyInitialSearch('') }}
+                  className={`p-1.5 transition-colors rounded-lg ${showGiphy ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                  aria-label="Search GIFs"
+                  title="Search GIFs"
+                >
+                  <Icon name="gif_box" className="text-lg" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAttachmentPicker(true)}
+                  className={`p-1.5 transition-colors rounded-lg ${pendingAttachment ? 'text-pink-600 dark:text-pink-400 bg-pink-500/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                  aria-label="Attach a file"
+                  title="Attach a file"
+                  data-testid="attach-btn"
+                >
+                  <Icon name="attach_file" className="text-lg" />
+                </button>
+                {speechSupported && (
+                  <button
+                    type="button"
+                    onClick={toggleSpeech}
+                    className={`p-1.5 transition-colors rounded-lg ${isListening ? 'text-red-600 dark:text-red-400 bg-red-500/10 animate-pulse' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                    aria-label={isListening ? 'Stop voice input' : 'Voice input'}
+                    title={isListening ? 'Stop listening' : 'Voice input'}
+                  >
+                    <Icon name="mic" className="text-lg" />
+                  </button>
+                )}
+                {/* →1454: Ask running agent for status update */}
+                {runningAgentsList.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="status-check-btn"
+                    onClick={handleStatusCheck}
+                    className="p-1.5 transition-colors rounded-lg text-slate-500 hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-emerald-500/10"
+                    aria-label="Ask running agent for status update"
+                    title="Ask running agent for status update"
+                  >
+                    <Icon name="forum" className="text-lg" />
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center">
+                {isStreaming ? (
+                  <button
+                    type="button"
+                    onClick={handleStopStreaming}
+                    aria-label="Stop response"
+                    title="Stop response"
+                    data-testid="chat-stop-btn"
+                    className="h-8 px-3 flex items-center justify-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer shrink-0"
+                  >
+                    <Icon name="stop_circle" className="text-base" />
+                    <span>Stop</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSend}
+                    disabled={!input.trim() && !pendingImage && !pendingAttachment}
+                    aria-label="Send message"
+                    title="Send message"
+                    data-testid="chat-send-btn"
+                    className="w-9 h-8 flex items-center justify-center bg-blue-500 hover:bg-blue-600 text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                  >
+                    <Icon name="send" className="text-base" />
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </div>
         {/* →1733 Live status: elapsed time + running token count while streaming */}

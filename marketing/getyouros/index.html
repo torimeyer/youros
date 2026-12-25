@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>yourOS: a local workspace for Claude Code and AI agents</title>
-<meta name="description" content="A free, open source workspace for Claude Code. Keep plans, tasks, and agents on your own computer, and switch between Claude and Gemini mid-conversation.">
+<meta name="description" content="A free, open source local workspace for Claude Code. Keep plans, tasks, and agents on your own computer, and switch between Claude, Gemini, and Codex mid-conversation.">
 <link rel="canonical" href="https://getyouros.com/">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta name="theme-color" content="#020617">
 <meta property="og:title" content="yourOS: close the terminal, keep the plan">
-<meta property="og:description" content="A free, open source workspace for Claude Code. Keep plans, tasks, and agents on your own computer, and switch between Claude and Gemini mid-conversation.">
+<meta property="og:description" content="A free, open source local workspace for Claude Code. Keep plans, tasks, and agents on your own computer, and switch between Claude, Gemini, and Codex mid-conversation.">
 <meta property="og:url" content="https://getyouros.com/">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://getyouros.com/assets/share-card.png">
@@ -103,7 +103,7 @@
       <p class="hero-tagline">Close the terminal. Keep the plan.</p>
 
       <p class="hero-lead">
-        yourOS keeps your plans, tasks, memory, and agents together on your own computer. Switch between Claude and Gemini mid-conversation without starting over.
+        yourOS keeps your plans, tasks, memory, and agents together on your own computer. Switch between Claude, Gemini, and Codex mid-conversation without starting over (Codex is chat today; parallel background agents run on Claude Code).
       </p>
 
       <div class="hero-actions">
@@ -123,7 +123,7 @@
         </a>
       </div>
 
-      <p class="hero-meta">Free and open source. Works with the Claude subscription you already have. Gemini uses your Google plan through Antigravity.</p>
+      <p class="hero-meta">Free and open source (MIT). Works with your existing Claude Code, Gemini (Antigravity or Gemini CLI), and optional Codex (ChatGPT plan) sign-ins. API keys are optional and never used as a silent fallback.</p>
 
       <div class="quick-install">
         <div class="quick-install-header">
@@ -240,7 +240,7 @@ cd ~/youros
             </svg>
           </div>
           <h3>See every agent in one place</h3>
-          <p>Each agent works in its own copy of your project. See what it is doing, approve or deny risky actions, and check the results before you keep them.</p>
+          <p>Parallel background agents run on Claude Code in separate git worktrees to prevent branch collisions. Watch progress, review permissions, and check commit and test receipts before merging.</p>
         </article>
 
         <article class="card card-accent">
@@ -251,8 +251,8 @@ cd ~/youros
               <line x1="15" y1="12" x2="3" y2="12"/>
             </svg>
           </div>
-          <h3>Use the Claude plan you already pay for</h3>
-          <p>yourOS finds your Claude Code sign-in and uses it, so there is no separate bill from us. You can also add an Anthropic or Gemini API key.</p>
+          <h3>Use the plans you already pay for</h3>
+          <p>yourOS runs your installed Claude Code, Gemini (Antigravity or CLI), and optional Codex (ChatGPT plan) sign-ins with no separate bill from us. Optional Anthropic or Gemini API keys are never used as a silent fallback.</p>
         </article>
       </div>
     </div>
@@ -269,7 +269,7 @@ cd ~/youros
       <div class="grid-4">
         <article class="feature-card">
           <h3>Switch models, keep the conversation</h3>
-          <p>Start with Claude, ask Gemini for a second opinion, and go back. Each one can see what the other said.</p>
+          <p>Start with Claude, ask Gemini or Codex for a second opinion, and switch back. Each model sees the conversation so far (Codex is chat today; parallel background agents run on Claude Code).</p>
         </article>
         <article class="feature-card">
           <h3>Ideas to tasks</h3>
@@ -280,8 +280,8 @@ cd ~/youros
           <p>Find past plans, tasks, and decisions from one search box.</p>
         </article>
         <article class="feature-card">
-          <h3>Usage</h3>
-          <p>See token use by model and by agent, so nothing surprises you.</p>
+          <h3>Honest usage</h3>
+          <p>Clear 4-bucket usage and billing visibility by model and agent run, so nothing surprises you.</p>
         </article>
       </div>
     </div>
@@ -293,7 +293,7 @@ cd ~/youros
         <div class="banner-copy">
           <span class="section-eyebrow">Privacy by design</span>
           <h2 id="privacy-title">Your data lives in <code>~/.youros/</code> on your machine</h2>
-          <p>Your settings, chat history, specs, drafts, and local task state live outside the app folder, so pulling updates never touches your data. There is zero telemetry and zero login wall. Your chats go to the AI provider you choose, and to tools you connect. Fonts and icons are bundled locally inside the app, and the privacy page lists every connection the app makes, such as startup update checks.</p>
+          <p>Your settings, chat history, specs, drafts, and local task state live outside the app folder in owner-only permissions (<code>0700</code>/<code>0600</code>), so pulling updates never touches your data. There is no hosted yourOS server, zero telemetry, and zero login wall. Localhost requests are protected by Host-header validation against DNS rebinding, fonts and icons are bundled locally (zero Google Fonts requests), and the privacy page lists every connection the app makes.</p>
         </div>
         <a class="btn btn-secondary btn-lg" href="/privacy">Read how privacy works</a>
       </div>
@@ -356,8 +356,7 @@ cd ~/youros
   "@type": "SoftwareApplication",
   "name": "yourOS",
   "alternateName": [
-    "youros",
-    "toriOS"
+    "youros"
   ],
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS, Linux",
@@ -386,7 +385,7 @@ cd ~/youros
     "price": "0",
     "priceCurrency": "USD"
   },
-  "description": "A free, open source workspace for Claude Code. Keep plans, tasks, and agents on your own computer, and switch between Claude and Gemini mid-conversation."
+  "description": "A free, open source local workspace for Claude Code. Keep plans, tasks, and agents on your own computer, and switch between Claude, Gemini, and Codex mid-conversation."
 }
 </script>
 <script type="application/ld+json">

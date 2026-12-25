@@ -584,23 +584,42 @@ export default function MissionControlFleetStrip() {
     return Object.entries(dogfoodTelemetry.by_repo)
   }, [dogfoodTelemetry])
 
+  const hasSecondaryMetrics = Boolean(rosterSummary || dogfoodTelemetry)
+  const hasBodyContent = Boolean(
+    hasSecondaryMetrics ||
+      (trustSignFeedback && humanfileInvalid) ||
+      conflicts.length > 0 ||
+      seats.length > 0 ||
+      digestOpen,
+  )
+
   return (
     <section
       data-testid="mission-control-strip"
-      className="mb-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/60 p-4"
+      className="mb-6 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 p-4 shadow-sm"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-1.5">
+      <div
+        data-testid="mission-control-header"
+        className={`flex flex-wrap items-center justify-between gap-3 ${
+          hasBodyContent ? 'pb-3 border-b border-slate-200/80 dark:border-slate-800' : ''
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 mr-0.5">
             <Icon name="radar" className="text-blue-600 dark:text-blue-400" size={18} />
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-800 dark:text-slate-100">
               Mission Control
             </span>
           </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+          <span
+            data-testid="mission-control-active-seats-pill"
+            className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-700 dark:text-slate-300"
+          >
             <span
               className={`inline-block h-2 w-2 rounded-full ${
-                activeSeats.length > 0 ? 'bg-emerald-400' : 'bg-slate-500'
+                activeSeats.length > 0
+                  ? 'bg-emerald-500 dark:bg-emerald-400'
+                  : 'bg-slate-400 dark:bg-slate-500'
               }`}
             />
             {activeSeats.length} active {activeSeats.length === 1 ? 'seat' : 'seats'}
@@ -610,8 +629,8 @@ export default function MissionControlFleetStrip() {
             title={trustTooltip}
             className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
               trustInvalid
-                ? 'border-amber-500/30 bg-amber-500/15 text-amber-500 dark:text-amber-400'
-                : 'border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
             }`}
           >
             <Icon name={trustInvalid ? 'warning' : 'verified_user'} size={13} />
@@ -623,21 +642,45 @@ export default function MissionControlFleetStrip() {
               onClick={() => setTrustModalOpen(true)}
               data-testid="mission-control-resign-btn"
               style={{ backgroundColor: 'var(--color-accent)' }}
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium text-white hover:opacity-90 transition-opacity"
+              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 transition-opacity"
             >
               <Icon name="key" size={12} />
               Re-sign HUMANFILE
             </button>
           )}
+          {rosterSummary && rosterSummary.impostor > 0 && (
+            <span
+              data-testid="mission-control-impostor-badge"
+              className="inline-flex items-center gap-1 rounded-full border border-rose-500/50 bg-rose-500/15 px-2.5 py-0.5 text-xs font-bold uppercase tracking-wide text-rose-700 dark:text-rose-300"
+            >
+              <Icon name="gpp_bad" size={13} />
+              IMPOSTOR SEAT DETECTED
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          data-testid="toggle-today-digest"
+          aria-expanded={digestOpen}
+          onClick={handleToggleDigest}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+        >
+          <Icon name="history" size={14} />
+          Today across sessions
+        </button>
+      </div>
+
+      {hasSecondaryMetrics && (
+        <div
+          data-testid="mission-control-metrics-bar"
+          className="mt-3 flex flex-wrap items-center gap-2"
+        >
           {rosterSummary && (
             <span
               data-testid="mission-control-roster-pill"
-              style={{
-                backgroundColor: 'var(--color-surface, var(--theme-surface))',
-                borderColor: 'var(--color-border, var(--theme-border))',
-              }}
               title={`ostk roster: ${rosterSummary.total} total, ${rosterSummary.attested} attested, ${rosterSummary.consistencyValid} consistency-checked, ${rosterSummary.impostor} impostor`}
-              className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium text-slate-700 dark:text-slate-200"
+              className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/80 dark:bg-slate-800/50 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300"
             >
               <Icon
                 name={rosterSummary.attested > 0 ? 'verified' : 'shield'}
@@ -667,15 +710,6 @@ export default function MissionControlFleetStrip() {
               <span>{rosterSummary.activeCount} active</span>
             </span>
           )}
-          {rosterSummary && rosterSummary.impostor > 0 && (
-            <span
-              data-testid="mission-control-impostor-badge"
-              className="inline-flex items-center gap-1 rounded-full border border-rose-500/50 bg-rose-500/20 px-2.5 py-0.5 text-xs font-bold uppercase tracking-wide text-rose-600 dark:text-rose-300"
-            >
-              <Icon name="gpp_bad" size={13} />
-              IMPOSTOR SEAT DETECTED
-            </span>
-          )}
           {dogfoodTelemetry && (
             <button
               type="button"
@@ -683,11 +717,19 @@ export default function MissionControlFleetStrip() {
               aria-expanded={dogfoodOpen}
               onClick={() => setDogfoodOpen((prev) => !prev)}
               title={`${dogfoodWindowDays}d Fleet Supervision: tracked fleet spawns vs untracked raw terminal sessions`}
-              className="inline-flex flex-wrap items-center gap-1.5 rounded-full border border-blue-500/30 bg-blue-500/10 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-500/20 transition-colors"
+              className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/80 dark:bg-slate-800/50 px-2.5 py-1 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100/90 dark:hover:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600 transition-colors"
             >
-              <Icon name="monitoring" size={13} />
-              <span className="font-semibold">{dogfoodWindowDays}d Fleet Supervision:</span>
-              <span>{supervisedPct}% supervised</span>
+              <Icon
+                name="monitoring"
+                size={13}
+                className="text-blue-600 dark:text-blue-400 shrink-0"
+              />
+              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                {dogfoodWindowDays}d Fleet Supervision:
+              </span>
+              <span className="font-medium text-blue-700 dark:text-blue-300">
+                {supervisedPct}% supervised
+              </span>
               <span aria-hidden="true" className="opacity-50">
                 ·
               </span>
@@ -704,21 +746,15 @@ export default function MissionControlFleetStrip() {
                 ·
               </span>
               <span>{dogfoodTelemetry.untracked_terminal_sessions} raw terminal sessions</span>
+              <Icon
+                name={dogfoodOpen ? 'expand_less' : 'expand_more'}
+                size={14}
+                className="text-slate-400 dark:text-slate-500 ml-0.5"
+              />
             </button>
           )}
         </div>
-
-        <button
-          type="button"
-          data-testid="toggle-today-digest"
-          aria-expanded={digestOpen}
-          onClick={handleToggleDigest}
-          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-        >
-          <Icon name="history" size={14} />
-          Today across sessions
-        </button>
-      </div>
+      )}
 
       {trustSignFeedback && humanfileInvalid && (
         <div
@@ -739,7 +775,7 @@ export default function MissionControlFleetStrip() {
       {dogfoodTelemetry && dogfoodOpen && (
         <div
           data-testid="mission-control-dogfood-drawer"
-          className="mt-3 rounded-lg border border-blue-500/25 bg-blue-500/5 px-3.5 py-2.5 text-xs"
+          className="mt-3 rounded-xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/40 px-3.5 py-3 text-xs"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
             <span className="font-semibold">
@@ -756,7 +792,7 @@ export default function MissionControlFleetStrip() {
               {dogfoodRepos.map(([repoKey, repoStats]) => (
                 <div
                   key={repoKey}
-                  className="flex flex-wrap items-center justify-between gap-1.5 rounded border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 px-2.5 py-1.5"
+                  className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700/70 bg-white/90 dark:bg-slate-900/70 px-3 py-2"
                 >
                   <span className="font-mono font-medium text-slate-800 dark:text-slate-200">
                     {repoStats.name || repoKey}
@@ -839,121 +875,132 @@ export default function MissionControlFleetStrip() {
       )}
 
       {seats.length > 0 && (
-        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+        <div className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {seats.map((seat) => {
             const matchedRoster = rosterData ? matchRosterSeat(seat, rosterData.seats) : null
             const verdictBadgeCls =
               matchedRoster?.verdict_category === 'impostor'
-                ? 'border border-rose-500/40 bg-rose-500/20 text-rose-600 dark:text-rose-300 font-semibold'
+                ? 'border border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300 font-semibold'
                 : matchedRoster?.verdict_category === 'attested'
-                  ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold'
+                  ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold'
                   : matchedRoster?.verdict_category === 'valid'
-                    ? 'border border-sky-500/30 bg-sky-500/15 text-sky-600 dark:text-sky-400 font-medium'
-                    : 'border border-amber-500/30 bg-amber-500/15 text-amber-600 dark:text-amber-400 font-medium'
+                    ? 'border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 font-medium'
+                    : 'border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 font-medium'
+            const hasMetaBadges = Boolean(
+              seat.kind === 'background' ||
+                seat.external ||
+                matchedRoster ||
+                seat.repoBasename ||
+                seat.quiet,
+            )
             return (
-            <div
-              key={seat.key}
-              data-testid={`mission-control-seat-${seat.key}`}
-              className={`rounded-lg border px-3 py-2 text-xs ${
-                matchedRoster?.verdict_category === 'impostor'
-                  ? 'border-rose-500/50 bg-rose-500/5'
-                  : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-1.5 flex-wrap">
-                <div className="flex items-center gap-1.5 min-w-0">
+              <div
+                key={seat.key}
+                data-testid={`mission-control-seat-${seat.key}`}
+                className={`rounded-xl border p-3 text-xs transition-colors ${
+                  matchedRoster?.verdict_category === 'impostor'
+                    ? 'border-rose-500/50 bg-rose-500/5 hover:border-rose-500/70'
+                    : 'border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/40 hover:border-slate-300 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`inline-block h-2 w-2 rounded-full shrink-0 ${
+                        seat.active
+                          ? 'bg-emerald-500 dark:bg-emerald-400'
+                          : 'bg-slate-400 dark:bg-slate-500'
+                      }`}
+                    />
+                    <span
+                      title={seat.displayName}
+                      className="font-medium text-slate-800 dark:text-slate-100 truncate"
+                    >
+                      {seat.displayName}
+                    </span>
+                  </div>
                   <span
-                    className={`inline-block h-2 w-2 rounded-full shrink-0 ${
-                      seat.active ? 'bg-emerald-400' : 'bg-slate-500'
-                    }`}
-                  />
-                  <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                    {seat.displayName}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1 shrink-0 flex-wrap">
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                    className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
                       seat.runtime === 'Gemini'
-                        ? 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-400'
-                        : 'bg-purple-500/15 text-purple-600 dark:text-purple-400'
+                        ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                        : 'bg-purple-500/15 text-purple-700 dark:text-purple-300'
                     }`}
                   >
                     {seat.runtime}
                   </span>
-                  {seat.kind === 'background' ? (
-                    <span
-                      data-testid="seat-bg-badge"
-                      title="Background runtime session (claude --bg)"
-                      style={{
-                        borderColor: 'var(--color-accent)',
-                      }}
-                      className="rounded border bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-300"
-                    >
-                      bg
-                    </span>
-                  ) : (
-                    seat.external && (
+                </div>
+
+                {hasMetaBadges && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    {seat.kind === 'background' ? (
                       <span
-                        data-testid="seat-terminal-badge"
-                        title="Standalone external terminal session"
+                        data-testid="seat-bg-badge"
+                        title="Background runtime session (claude --bg)"
                         style={{
-                          backgroundColor: 'var(--color-surface, var(--theme-surface))',
-                          borderColor: 'var(--color-border, var(--theme-border))',
+                          borderColor: 'var(--color-accent)',
                         }}
-                        className="rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 dark:text-slate-300"
+                        className="rounded-md border bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 dark:text-indigo-300"
                       >
-                        terminal
+                        bg
                       </span>
-                    )
-                  )}
-                  {matchedRoster && (
-                    <span
-                      data-testid="seat-verdict-badge"
-                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${verdictBadgeCls}`}
-                    >
-                      {matchedRoster.verdict}
-                    </span>
-                  )}
-                  {seat.repoBasename && (
-                    <span
-                      data-testid="seat-repo-badge"
-                      className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:text-slate-400"
-                    >
-                      {seat.repoBasename}
-                    </span>
-                  )}
-                  {seat.quiet && (
-                    <span
-                      data-testid="seat-quiet-badge"
-                      className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500"
-                    >
-                      quiet
-                    </span>
-                  )}
-                </div>
+                    ) : (
+                      seat.external && (
+                        <span
+                          data-testid="seat-terminal-badge"
+                          title="Standalone external terminal session"
+                          className="rounded-md border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/60 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 dark:text-slate-300"
+                        >
+                          terminal
+                        </span>
+                      )
+                    )}
+                    {matchedRoster && (
+                      <span
+                        data-testid="seat-verdict-badge"
+                        className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] ${verdictBadgeCls}`}
+                      >
+                        {matchedRoster.verdict}
+                      </span>
+                    )}
+                    {seat.repoBasename && (
+                      <span
+                        data-testid="seat-repo-badge"
+                        className="rounded-md border border-slate-200/80 dark:border-slate-700/70 bg-white/80 dark:bg-slate-900/60 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:text-slate-400"
+                      >
+                        {seat.repoBasename}
+                      </span>
+                    )}
+                    {seat.quiet && (
+                      <span
+                        data-testid="seat-quiet-badge"
+                        className="rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                      >
+                        quiet
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {seat.activity && (
+                  <div className="mt-2 truncate text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {seat.activity}
+                  </div>
+                )}
+
+                {seat.touchedFiles.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {seat.touchedFiles.slice(0, 3).map((file) => (
+                      <span
+                        key={file}
+                        title={file}
+                        className="rounded-md border border-slate-200/70 dark:border-slate-700/60 bg-white/80 dark:bg-slate-900/60 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:text-slate-400 truncate max-w-[160px]"
+                      >
+                        {file.split('/').pop() || file}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
-
-              {seat.activity && (
-                <div className="mt-1 truncate text-slate-600 dark:text-slate-400">
-                  {seat.activity}
-                </div>
-              )}
-
-              {seat.touchedFiles.length > 0 && (
-                <div className="mt-1.5 flex flex-wrap gap-1">
-                  {seat.touchedFiles.slice(0, 3).map((file) => (
-                    <span
-                      key={file}
-                      title={file}
-                      className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[150px]"
-                    >
-                      {file.split('/').pop() || file}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
             )
           })}
         </div>

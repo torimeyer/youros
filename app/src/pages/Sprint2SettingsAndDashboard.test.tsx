@@ -290,9 +290,9 @@ describe('Sprint 2 Track B: Font size CSS, Sidebar dark pill & polling, App ligh
 
   it('scales root html font-size for data-font-size small/medium/large in index.css', () => {
     const css = fs.readFileSync(path.resolve(__dirname, '../index.css'), 'utf-8')
-    expect(css).toMatch(/html\[data-font-size="small"\]\s*\{\s*font-size:\s*12px;\s*\}/)
-    expect(css).toMatch(/html\[data-font-size="medium"\]\s*\{\s*font-size:\s*13px;\s*\}/)
-    expect(css).toMatch(/html\[data-font-size="large"\]\s*\{\s*font-size:\s*15px;\s*\}/)
+    expect(css).toMatch(/html\[data-font-size="small"\]\s*\{\s*font-size:\s*14px;\s*\}/)
+    expect(css).toMatch(/html\[data-font-size="medium"\]\s*\{\s*font-size:\s*15px;\s*\}/)
+    expect(css).toMatch(/html\[data-font-size="large"\]\s*\{\s*font-size:\s*17px;\s*\}/)
     expect(css).not.toMatch(/\[data-font-size="small"\]\s+body/)
   })
 

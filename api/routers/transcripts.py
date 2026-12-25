@@ -124,6 +124,240 @@ def _strip_speaker_label(text: str) -> str:
         return ""
     return remainder
 
+
+# Internal orchestration prefixes that can leak into transcript openings:
+# bracketed lock lists ("Locks: [/tmp/foo.log]"), repo labels ("Repo: /path"
+# or "Repo: ProjectName"), leading XML wrapper blocks ("<system>...</system>",
+# "<command-message>...</command-message>"), and bracket markers ("[MAILBOX]").
+_LEADING_XML_WRAPPER_RE = re.compile(
+    r"^\s*<(system|system-reminder|command-message|command-name|command-args|"
+    r"local-command-[a-z-]+|task-notification|context)\b[^>]*>.*?</\1>\s*",
+    re.DOTALL | re.IGNORECASE,
+)
+_LEADING_XML_ORPHAN_RE = re.compile(
+    r"^\s*</?(system|system-reminder|command-message|command-name|command-args|"
+    r"local-command-[a-z-]+|task-notification|context)\b[^>]*>\s*",
+    re.IGNORECASE,
+)
+_LEADING_BRACKET_TAG_RE = re.compile(
+    r"^\s*\[(?:MAILBOX|SYSTEM|SYSTEM_MESSAGE|AUTO)\]\s*",
+    re.IGNORECASE,
+)
+_LEADING_LOCKS_RE = re.compile(r"^\s*locks\s*:\s*\[[^\]]*\]\s*", re.IGNORECASE)
+_LEADING_LOCKS_TRUNCATED_RE = re.compile(r"^\s*locks\s*:\s*\[[^\]]*$", re.IGNORECASE)
+_LEADING_REPO_LINE_RE = re.compile(r"^\s*repo\s*:\s*([^\n]+?)\s*\n+", re.IGNORECASE)
+_LEADING_REPO_PATH_RE = re.compile(
+    r"^\s*repo\s*:\s*((?:~/|/|\./)[^\s,;]+)(?:\s*[-:|.]\s*|\s+)",
+    re.IGNORECASE,
+)
+_LEADING_REPO_SEP_RE = re.compile(
+    r"^\s*repo\s*:\s*([^\n]{1,60}?)\s*(?:-\s+|\|\s+|:\s+|\.\s+)",
+    re.IGNORECASE,
+)
+_LEADING_REPO_TOKEN_RE = re.compile(
+    r"^\s*repo\s*:\s*([A-Za-z0-9._-]+)\s+(?=\S)",
+    re.IGNORECASE,
+)
+_LEADING_REPO_ONLY_RE = re.compile(r"^\s*repo\s*:\s*(.+?)\s*$", re.IGNORECASE)
+_ORCHESTRATION_PREFIX_DETECT_RE = re.compile(
+    r"^\s*(?:locks\s*:\s*\[|repo\s*:|\[(?:MAILBOX|SYSTEM|SYSTEM_MESSAGE|AUTO)\]|"
+    r"<(?:system|system-reminder|command-message|command-name|command-args|"
+    r"local-command-[a-z-]+|task-notification|context)\b)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_repo_label(raw_repo: str) -> str:
+    """Turn a Repo header value (path or project name) into a clean short label."""
+    cleaned = raw_repo.strip().strip("\"'")
+    if not cleaned:
+        return ""
+    if cleaned.startswith(("/", "~/", "./")):
+        base = Path(cleaned.rstrip("/")).name
+        return base or cleaned
+    return cleaned
+
+
+def _has_orchestration_prefix(text: str) -> bool:
+    """Return True if text starts with an internal Locks/Repo/XML/tag prefix."""
+    return bool(text and _ORCHESTRATION_PREFIX_DETECT_RE.match(text))
+
+
+def _strip_orchestration_prefixes(text: str) -> tuple[str, Optional[str]]:
+    """Strip leading Locks, Repo, XML wrapper, and bracket tag prefixes.
+
+    Preserves internal newlines while stripping so multi-line Repo headers
+    know where they end. Returns (remaining_text, extracted_repo_or_none).
+    """
+    current = text.lstrip()
+    repo: Optional[str] = None
+
+    while current:
+        changed = False
+
+        m = _LEADING_XML_WRAPPER_RE.match(current)
+        if m:
+            current = current[m.end():]
+            changed = True
+            continue
+
+        m = _LEADING_XML_ORPHAN_RE.match(current)
+        if m:
+            current = current[m.end():]
+            changed = True
+            continue
+
+        m = _LEADING_BRACKET_TAG_RE.match(current)
+        if m:
+            current = current[m.end():]
+            changed = True
+            continue
+
+        m = _LEADING_LOCKS_RE.match(current)
+        if m:
+            current = current[m.end():]
+            changed = True
+            continue
+
+        m = _LEADING_LOCKS_TRUNCATED_RE.match(current)
+        if m:
+            current = ""
+            changed = True
+            continue
+
+        for repo_re in (
+            _LEADING_REPO_LINE_RE,
+            _LEADING_REPO_PATH_RE,
+            _LEADING_REPO_SEP_RE,
+            _LEADING_REPO_TOKEN_RE,
+            _LEADING_REPO_ONLY_RE,
+        ):
+            m = repo_re.match(current)
+            if m:
+                label = _normalize_repo_label(m.group(1))
+                if label and not repo:
+                    repo = label
+                current = current[m.end():]
+                changed = True
+                break
+
+        if not changed:
+            break
+
+    return current.strip(), repo
+
+
+def _collapse_whitespace(text: str) -> str:
+    """Replace runs of whitespace and newlines with single spaces."""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _trim_at_word_boundary(text: str, max_len: int) -> tuple[str, str]:
+    """Trim text cleanly at a word boundary within max_len characters.
+
+    Returns (head, tail) where tail is the remaining text after the cut.
+    Falls back to a hard slice only when no whitespace exists in range.
+    """
+    collapsed = _collapse_whitespace(text)
+    if len(collapsed) <= max_len:
+        return collapsed, ""
+
+    cut = collapsed.rfind(" ", 0, max_len + 1)
+    if cut >= max(1, max_len // 3):
+        head = collapsed[:cut].rstrip(" ,;:-")
+        tail = collapsed[cut:].strip()
+        return head, tail
+
+    return collapsed[:max_len], collapsed[max_len:].strip()
+
+
+def _find_sentence_end(text: str, max_len: int, min_len: int = 15) -> Optional[int]:
+    """Return index right after the first sentence boundary within [min_len, max_len]."""
+    for m in re.finditer(r"[.!?](?:\s+|$)", text):
+        end = m.start() + 1
+        if min_len <= end <= max_len and m.end() < len(text):
+            return end
+    return None
+
+
+def _dedupe_preview_against_title(title: str, preview: str) -> str:
+    """Ensure preview never repeats the title verbatim at its start."""
+    if not preview:
+        return ""
+    norm_title = title.strip().rstrip(".").lower()
+    norm_preview = preview.strip().lower()
+    if not norm_title:
+        return preview.strip()
+    if norm_preview == norm_title or norm_preview == title.strip().lower():
+        return ""
+    if norm_preview.startswith(title.strip().lower()):
+        remainder = preview.strip()[len(title.strip()):].lstrip(" .,:;-")
+        return remainder
+    if norm_preview.startswith(norm_title):
+        remainder = preview.strip()[len(norm_title):].lstrip(" .,:;-")
+        return remainder
+    return preview.strip()
+
+
+def clean_transcript_text(
+    raw: str,
+    max_title_len: int = 80,
+    max_preview_len: int = 180,
+) -> dict[str, Optional[str]]:
+    """Strip internal boilerplate from a transcript opener and build a clean title and preview.
+
+    Removes leading Locks lists, Repo headers, XML wrapper tags, and bracket
+    markers. Trims titles at sentence or word boundaries (never mid-word) and
+    ensures preview contains only non-duplicative continuation text.
+    """
+    if not raw or not raw.strip():
+        return {"title": "", "preview": "", "repo": None}
+
+    stripped, repo = _strip_orchestration_prefixes(raw)
+    if stripped:
+        speaker_cleaned = _strip_speaker_label(stripped)
+        if speaker_cleaned:
+            stripped = speaker_cleaned
+
+    if not stripped:
+        if repo and raw.strip().lower().startswith(("locks:", "repo:")):
+            # If only a Repo label remained without task prose, keep the raw
+            # fallback only when no clean repo label was found.
+            fallback_title, _ = _trim_at_word_boundary(repo, max_title_len)
+            return {"title": fallback_title, "preview": "", "repo": repo}
+        fallback_title, _ = _trim_at_word_boundary(raw, max_title_len)
+        return {"title": fallback_title, "preview": "", "repo": repo}
+
+    lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
+    if not lines:
+        fallback_title, _ = _trim_at_word_boundary(raw, max_title_len)
+        return {"title": fallback_title, "preview": "", "repo": repo}
+
+    first_line = _collapse_whitespace(lines[0])
+    rest = _collapse_whitespace(" ".join(lines[1:])) if len(lines) > 1 else ""
+
+    if len(first_line) <= max_title_len:
+        sentence_end = _find_sentence_end(first_line, max_title_len)
+        if not rest and sentence_end is not None:
+            title = first_line[:sentence_end].strip()
+            tail = first_line[sentence_end:].strip()
+            preview, _ = _trim_at_word_boundary(tail, max_preview_len)
+        else:
+            title = first_line
+            preview, _ = _trim_at_word_boundary(rest, max_preview_len) if rest else ("", "")
+    else:
+        sentence_end = _find_sentence_end(first_line, max_title_len)
+        if sentence_end is not None:
+            title = first_line[:sentence_end].strip()
+            tail = _collapse_whitespace(f"{first_line[sentence_end:].strip()} {rest}")
+        else:
+            title, overflow = _trim_at_word_boundary(first_line, max_title_len)
+            tail = _collapse_whitespace(f"{overflow} {rest}")
+        preview, _ = _trim_at_word_boundary(tail, max_preview_len) if tail else ("", "")
+
+    preview = _dedupe_preview_against_title(title, preview)
+    return {"title": title, "preview": preview, "repo": repo}
+
 # →2894 family 7: titles generated by the AI while it was fed junk context
 # (the old instruction sheet). They look like real titles but paraphrase
 # "Coordination primitives / Use these primitives to share state, signal
@@ -482,6 +716,10 @@ def _extract_context(jsonl_path: Path, max_messages: int = 5) -> str:
                             break
                 text = _skip_mailbox_boilerplate(text)
                 if text:
+                    stripped, _ = _strip_orchestration_prefixes(text)
+                    if stripped:
+                        text = stripped
+                if text:
                     text = _strip_speaker_label(text)
                 if text:
                     parts.append(text[:300])
@@ -601,12 +839,22 @@ def _format_timestamp(ts_ms: Optional[int] = None, ts_iso: Optional[str] = None)
     return ""
 
 
-def _extract_first_user_message(jsonl_path: Path) -> str:
-    """Read the JSONL and return the first meaningful user message text (truncated).
+def _format_iso_timestamp(ts_ms: Optional[int] = None) -> str:
+    """Convert epoch milliseconds to a UTC ISO-8601 string ending in Z."""
+    if not ts_ms:
+        return ""
+    try:
+        dt = datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc)
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, OSError):
+        return ""
 
-    Skips mailbox/registration boilerplate. If the first user message is entirely
-    boilerplate, reads subsequent messages until a meaningful line is found.
-    Caps output at 200 characters.
+
+def _extract_first_user_message_with_meta(jsonl_path: Path) -> tuple[str, Optional[str]]:
+    """Read the JSONL and return the full first meaningful user message and optional repo.
+
+    Skips mailbox/registration boilerplate and strips leading orchestration
+    prefixes (Locks, Repo, XML wrapper tags) before applying speaker label rules.
     """
     try:
         with open(jsonl_path, "r") as f:
@@ -644,18 +892,35 @@ def _extract_first_user_message(jsonl_path: Path) -> str:
                     # If the entire first message was boilerplate, skip to next message
                     if not cleaned:
                         continue
+
+                    stripped, repo = _strip_orchestration_prefixes(cleaned)
+                    effective = stripped if stripped else cleaned
+
                     # A bare speaker label ("Assistant:", "User: ok") is
                     # never task prose; a label with real content after it
                     # titles from the content, minus the label (→2894
                     # family 6).
-                    cleaned = _strip_speaker_label(cleaned)
-                    if not cleaned:
+                    effective = _strip_speaker_label(effective)
+                    if not effective:
                         continue
 
-                    return cleaned[:200] if len(cleaned) > 200 else cleaned
+                    return effective, repo
     except OSError:
         pass
-    return ""
+    return "", None
+
+
+def _extract_first_user_message(jsonl_path: Path) -> str:
+    """Read the JSONL and return the first meaningful user message text (truncated).
+
+    Skips mailbox/registration boilerplate. If the first user message is entirely
+    boilerplate, reads subsequent messages until a meaningful line is found.
+    Caps output at 200 characters.
+    """
+    effective, _ = _extract_first_user_message_with_meta(jsonl_path)
+    if not effective:
+        return ""
+    return effective[:200] if len(effective) > 200 else effective
 
 
 def _derive_title(jsonl_path: Path, spawn_task: str = "") -> str:
@@ -844,7 +1109,8 @@ async def list_transcripts(
             if kind and session_kind != kind:
                 continue
 
-            started_at = _format_timestamp(ts_ms=meta.get("startedAt"))
+            started_at_ms = meta.get("startedAt")
+            started_at = _format_timestamp(ts_ms=started_at_ms)
 
             # Date range filter: check early before expensive operations
             if date_range and date_range != "all":
@@ -856,44 +1122,105 @@ async def list_transcripts(
                 if not _transcript_contains_text(jsonl_file, search):
                     continue
 
-            first_message = _extract_first_user_message(jsonl_file)
+            full_first_message, extracted_repo = _extract_first_user_message_with_meta(jsonl_file)
+            cleaned_msg = clean_transcript_text(full_first_message, max_title_len=80)
+            extracted_repo = extracted_repo or cleaned_msg["repo"]
+
             try:
-                file_size = jsonl_file.stat().st_size
+                st = jsonl_file.stat()
+                file_size = st.st_size
+                mtime_ms = int(st.st_mtime * 1000)
             except OSError:
                 file_size = 0
+                mtime_ms = 0
+
+            effective_ts_ms = started_at_ms or mtime_ms
+            if not started_at and effective_ts_ms:
+                started_at = _format_timestamp(ts_ms=effective_ts_ms)
+            started_at_iso = _format_iso_timestamp(ts_ms=effective_ts_ms)
+
             counts = _count_messages(jsonl_file)
 
-            # Use cached AI title > session name > derived title (boilerplate-skipped) > session ID
-            name = title_cache.get(session_id, "")
-            if _looks_like_refusal(name):
-                # Junk cached by the pre-→2888 generator: hide it now; the
+            # Use cached AI title > session name > cleaned first message > session ID.
+            # Strip internal Locks/Repo/XML prefixes from cached or stored names too.
+            cached_title = title_cache.get(session_id)
+            name = cached_title or ""
+            cached_had_prefix = _has_orchestration_prefix(name)
+            if _looks_like_refusal(name) or _looks_like_stale_generated_title(name):
+                # Junk cached by older title generators: hide it now; the
                 # background pass below replaces the cache entry.
                 name = ""
+            elif cached_had_prefix:
+                stripped_cached, cached_repo = _strip_orchestration_prefixes(name)
+                if cached_repo and not extracted_repo:
+                    extracted_repo = cached_repo
+                # If stripping left nothing or only a truncated prefix of the real
+                # cleaned message title, prefer the full cleaned message title.
+                if not stripped_cached or (
+                    cleaned_msg["title"]
+                    and cleaned_msg["title"].lower().startswith(stripped_cached.lower())
+                ):
+                    name = ""
+                else:
+                    name = clean_transcript_text(stripped_cached, max_title_len=80)["title"] or ""
+
             if not name:
-                name = meta.get("name", "")
-            if not name:
-                # Derive from first meaningful message, skipping mailbox boilerplate
-                name = _derive_title(jsonl_file)
-            if not name and first_message:
-                name = first_message[:60]
+                meta_name = meta.get("name", "")
+                if meta_name:
+                    if _has_orchestration_prefix(meta_name):
+                        stripped_meta, meta_repo = _strip_orchestration_prefixes(meta_name)
+                        if meta_repo and not extracted_repo:
+                            extracted_repo = meta_repo
+                        if stripped_meta and not (
+                            cleaned_msg["title"]
+                            and cleaned_msg["title"].lower().startswith(stripped_meta.lower())
+                        ):
+                            name = clean_transcript_text(stripped_meta, max_title_len=80)["title"] or ""
+                    else:
+                        name = meta_name
+
+            derived_from_message = False
+            if not name and cleaned_msg["title"]:
+                name = cleaned_msg["title"]
+                derived_from_message = True
+            if not name and extracted_repo:
+                name = extracted_repo
             if not name:
                 name = f"Session {session_id[:8]}"
-            # Always cap at 60 chars
-            name = name[:60]
 
-            cached_title = title_cache.get(session_id)
-            if cached_title is None or _looks_like_refusal(cached_title):
+            # Trim cleanly at a word boundary (up to 80 chars) rather than cutting mid-word
+            name, _ = _trim_at_word_boundary(name, 80)
+
+            # Build a non-duplicative preview line so the card never repeats the title verbatim
+            if not full_first_message:
+                friendly_preview = ""
+            elif derived_from_message or name.lower() == (cleaned_msg["title"] or "").lower():
+                friendly_preview = cleaned_msg["preview"] or ""
+            else:
+                full_single, _ = _trim_at_word_boundary(full_first_message, 180)
+                friendly_preview = _dedupe_preview_against_title(name, full_single)
+
+            if (
+                cached_title is None
+                or _looks_like_refusal(cached_title)
+                or _looks_like_stale_generated_title(cached_title)
+                or cached_had_prefix
+            ):
                 needs_title.append((session_id, jsonl_file))
 
             transcripts.append({
                 "session_id": session_id,
                 "name": name,
+                "friendly_title": name,
+                "friendly_preview": friendly_preview,
+                "repo": extracted_repo or "",
                 "project": project_label,
                 "cwd": meta.get("cwd", ""),
                 "started_at": started_at,
+                "started_at_iso": started_at_iso,
                 "kind": session_kind,
                 "entrypoint": meta.get("entrypoint", ""),
-                "first_message": first_message,
+                "first_message": friendly_preview,
                 "message_counts": counts,
                 "file_size_bytes": file_size,
             })

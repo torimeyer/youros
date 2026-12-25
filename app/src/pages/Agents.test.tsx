@@ -4237,9 +4237,9 @@ describe('agent filtering (only user-spawned agents on Agents tab)', () => {
       expect(screen.queryByTestId('main-session-strip')).not.toBeInTheDocument()
       // no "You" chip
       expect(screen.queryByTestId('you-chip')).not.toBeInTheDocument()
-      // spawn CTA empty state must be shown
+      // start-agent CTA empty state must be shown
       expect(screen.getByText(/No agents running right now/i)).toBeInTheDocument()
-      expect(screen.getByText(/Spawn your first agent/i)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /Start an agent/i })).toBeInTheDocument()
     })
   })
 
@@ -5566,14 +5566,14 @@ describe('Agents page - Phase 2 enterprise consistency', () => {
     mockedApiPost.mockResolvedValue({ ok: true })
   })
 
-  it('empty state shows "Spawn your first agent" CTA when no agents are running', async () => {
+  it('empty state shows "Start an agent" CTA when no agents are running', async () => {
     renderAgents()
 
     await waitFor(() => {
       expect(screen.getByTestId('empty-state')).toBeInTheDocument()
     })
 
-    expect(screen.getByText('Spawn your first agent')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start an agent' })).toBeInTheDocument()
   })
 
   it('primary Spawn Agent button renders with Button variant=primary', async () => {
