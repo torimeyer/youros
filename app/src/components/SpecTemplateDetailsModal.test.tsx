@@ -93,4 +93,82 @@ describe('SpecTemplateDetailsModal', () => {
     fireEvent.click(applyButton)
     expect(onSubmit).not.toHaveBeenCalled()
   })
+
+  it('gates submission on required user_inputs and submits structured inputs with title and note', async () => {
+    const onSubmit = vi.fn()
+    const onClose = vi.fn()
+    const templateWithInputs = {
+      id: 'new-feature',
+      name: 'New Feature',
+      description: 'Define, build, and verify a new product capability.',
+      icon: 'auto_awesome',
+      acceptance_criteria: ['Feature works end to end.'],
+      tasks: ['Implement the feature', 'Add tests'],
+      user_inputs: [
+        {
+          key: 'goal',
+          label: 'What should this feature do?',
+          placeholder: 'Describe the core capability',
+          type: 'textarea' as const,
+          required: true,
+        },
+        {
+          key: 'audience',
+          label: 'Who is this for?',
+          placeholder: 'Target user group',
+          type: 'text' as const,
+          required: false,
+        },
+        {
+          key: 'deadline',
+          label: 'Target date',
+          placeholder: 'Optional date',
+          type: 'text' as const,
+          required: false,
+        },
+      ],
+    }
+
+    render(
+      <SpecTemplateDetailsModal
+        open={true}
+        template={templateWithInputs}
+        onClose={onClose}
+        onSubmit={onSubmit}
+      />,
+    )
+
+    const applyButton = screen.getByTestId('spec-template-apply') as HTMLButtonElement
+    // Required input is empty, so Create spec stays disabled.
+    expect(applyButton.disabled).toBe(true)
+    fireEvent.click(applyButton)
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    // Whitespace-only still keeps it disabled.
+    const goalInput = screen.getByPlaceholderText('Describe the core capability') as HTMLTextAreaElement
+    fireEvent.change(goalInput, { target: { value: '   ' } })
+    expect(applyButton.disabled).toBe(true)
+
+    // Filling the required input enables submission. Leave deadline blank/whitespace.
+    fireEvent.change(goalInput, { target: { value: '  Add keyboard shortcuts  ' } })
+    const audienceInput = screen.getByPlaceholderText('Target user group') as HTMLInputElement
+    fireEvent.change(audienceInput, { target: { value: '  Power users  ' } })
+    const deadlineInput = screen.getByPlaceholderText('Optional date') as HTMLInputElement
+    fireEvent.change(deadlineInput, { target: { value: '   ' } })
+
+    expect(applyButton.disabled).toBe(false)
+    fireEvent.click(applyButton)
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    })
+    expect(onSubmit).toHaveBeenCalledWith({
+      title: 'New Feature',
+      note: 'What should this feature do?: Add keyboard shortcuts\nWho is this for?: Power users',
+      inputs: {
+        goal: 'Add keyboard shortcuts',
+        audience: 'Power users',
+      },
+    })
+  })
 })

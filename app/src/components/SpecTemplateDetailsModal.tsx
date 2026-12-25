@@ -27,6 +27,7 @@ export interface SpecTemplateDetails {
 export interface SpecTemplateDetailsValues {
   title: string;
   note: string;
+  inputs?: Record<string, string>;
 }
 
 interface Props {
@@ -93,10 +94,19 @@ export default function SpecTemplateDetailsModal({
 
   const handleSubmit = () => {
     if (!canSubmit) return;
-    const builtNote = hasUserInputs
-      ? buildSpecMessage(template!.user_inputs!, fieldValues)
-      : note.trim();
-    onSubmit({ title: trimmedTitle, note: builtNote });
+    if (hasUserInputs) {
+      const cleanedInputs: Record<string, string> = {};
+      for (const inp of template.user_inputs!) {
+        const trimmed = fieldValues[inp.key]?.trim();
+        if (trimmed) {
+          cleanedInputs[inp.key] = trimmed;
+        }
+      }
+      const builtNote = buildSpecMessage(template.user_inputs!, fieldValues);
+      onSubmit({ title: trimmedTitle, note: builtNote, inputs: cleanedInputs });
+      return;
+    }
+    onSubmit({ title: trimmedTitle, note: note.trim() });
   };
 
   const handleTitleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -131,19 +141,19 @@ export default function SpecTemplateDetailsModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
     >
       <div
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl w-full max-w-lg p-6 shadow-2xl"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 shadow-2xl"
         data-testid="spec-template-details-modal"
       >
         <div className="flex items-start justify-between mb-4">
           <div className="flex items-center gap-2">
             <Icon name={template.icon || "description"} className="text-blue-600 dark:text-blue-400" size={22} />
-            <h2 className="text-white font-semibold text-lg">
+            <h2 className="text-slate-900 dark:text-white font-semibold text-lg">
               {template.name}
             </h2>
           </div>
           <button
             onClick={onClose}
-            className="text-slate-500 hover:text-white transition-colors"
+            className="text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
             aria-label="Close"
           >
             <Icon name="close" size={20} />
@@ -170,7 +180,7 @@ export default function SpecTemplateDetailsModal({
               onKeyDown={handleTitleKeyDown}
               placeholder="Name this spec"
               data-testid="spec-template-title-input"
-              className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+              className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
             />
           </div>
 
@@ -186,7 +196,7 @@ export default function SpecTemplateDetailsModal({
                     onChange={(e) => setFieldValues((prev) => ({ ...prev, [inp.key]: e.target.value }))}
                     placeholder={inp.placeholder}
                     rows={3}
-                    className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
+                    className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
                   />
                 ) : (
                   <input
@@ -195,7 +205,7 @@ export default function SpecTemplateDetailsModal({
                     onChange={(e) => setFieldValues((prev) => ({ ...prev, [inp.key]: e.target.value }))}
                     onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); handleSubmit(); } }}
                     placeholder={inp.placeholder}
-                    className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                    className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
                   />
                 )}
               </div>
@@ -213,7 +223,7 @@ export default function SpecTemplateDetailsModal({
                 placeholder="Add audience, deadline, or anything else that matters."
                 rows={3}
                 data-testid="spec-template-note-input"
-                className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
+                className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
               />
             </div>
           )}
@@ -259,7 +269,7 @@ export default function SpecTemplateDetailsModal({
         <div className="flex items-center justify-end gap-2 mt-6">
           <button
             onClick={onClose}
-            className="px-4 py-2 text-slate-600 dark:text-slate-400 hover:text-white text-sm rounded-lg transition-colors"
+            className="px-4 py-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-sm rounded-lg transition-colors"
             data-testid="spec-template-cancel"
           >
             Cancel

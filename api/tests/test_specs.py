@@ -554,62 +554,86 @@ async def test_unlock_rejects_non_spec_paths(client, tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_templates_endpoint_returns_migrated_fleets(client):
-    """GET /api/specs/templates returns the starter plan templates.
-
-    The migration covers every fleet that used to live on the Agents
-    page. The endpoint must include "Build a Website" plus the
-    non-fleet templates we added to prove the service stands on its own.
-    """
+async def test_templates_endpoint_returns_curated_spec_templates(client):
+    """GET /api/specs/templates returns the 8 curated starter spec templates."""
     resp = await client.get("/api/specs/templates")
     assert resp.status_code == 200
     data = resp.json()
     templates = data["templates"]
     ids = [t["id"] for t in templates]
-    # Migrated fleet templates.
-    assert "build-a-website" in ids
-    assert "product-launch" in ids
-    assert "research-report" in ids
-    # At least two new templates that were never fleets.
-    assert "weekly-review-writeup" in ids
-    assert "launch-announcement" in ids
-    # Each template carries the fields the Plans page grid needs.
+    expected_ids = [
+        "new-feature",
+        "bug-fix",
+        "ui-ux-redesign",
+        "refactor-cleanup",
+        "code-review",
+        "api-design",
+        "product-launch",
+        "research-decision",
+    ]
+    assert ids == expected_ids
+
+    required_fields = {
+        "id",
+        "name",
+        "description",
+        "icon",
+        "produces_doc",
+        "goal_markdown",
+        "problem_starter",
+        "goals",
+        "non_goals",
+        "approach",
+        "edge_cases",
+        "verification",
+        "acceptance_criteria",
+        "tasks",
+        "user_inputs",
+    }
     for t in templates:
-        assert {"id", "name", "description", "icon"}.issubset(t.keys())
-        assert isinstance(t.get("acceptance_criteria", []), list)
-        assert isinstance(t.get("tasks", []), list)
+        assert required_fields.issubset(t.keys()), f"Missing fields in {t['id']}"
+        assert t["produces_doc"] is True
+        assert isinstance(t["goals"], list) and 3 <= len(t["goals"]) <= 4
+        assert isinstance(t["non_goals"], list) and 2 <= len(t["non_goals"]) <= 3
+        assert isinstance(t["approach"], list) and 3 <= len(t["approach"]) <= 4
+        assert isinstance(t["edge_cases"], list) and 3 <= len(t["edge_cases"]) <= 4
+        assert isinstance(t["verification"], list) and 2 <= len(t["verification"]) <= 3
+        assert isinstance(t["acceptance_criteria"], list) and 4 <= len(t["acceptance_criteria"]) <= 5
+        assert isinstance(t["tasks"], list) and 4 <= len(t["tasks"]) <= 5
+        assert isinstance(t["user_inputs"], list) and len(t["user_inputs"]) == 2
+        assert t["user_inputs"][0]["required"] is True
+        assert t["user_inputs"][1]["required"] is False
+        # No generic fleet fluff or em-dashes anywhere in template definitions.
+        blob = repr(t).lower()
+        assert "shared workspace" not in blob
+        assert "mock data" not in blob
+        assert "\u2014" not in repr(t)
 
 
 @pytest.mark.asyncio
 async def test_from_template_creates_ready_plan(
     client, tmp_path, monkeypatch
 ):
-    """POST /specs/from-template drafts, appends, and auto-promotes.
+    """POST /specs/from-template renders one clean spec and auto-promotes.
 
-    The resulting plan lands in ready state with the template's goal
-    body and acceptance criteria checklist on disk. Decompose is NOT
-    fired by this endpoint; it runs later inside the Build it flow.
+    The resulting plan lands in ready state with all structured sections,
+    exactly one Acceptance criteria heading, woven user inputs, and no
+    eager decompose call.
     """
     from services import ostk as ostk_module
-    from routers import specs as specs_router
 
-    (tmp_path / "docs" / "draft").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "docs" / "spec").mkdir(parents=True, exist_ok=True)
+    drafts_dir = tmp_path / "docs" / "draft"
+    specs_dir = tmp_path / "docs" / "spec"
+    drafts_dir.mkdir(parents=True, exist_ok=True)
+    specs_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(ostk_module.ostk, "cwd", str(tmp_path))
     monkeypatch.setattr("config.PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(ostk_module, "USER_SPECS_DIR", tmp_path / "docs" / "spec")
-
-    draft_file = tmp_path / "docs" / "draft" / "build-a-website.md"
-    spec_file = tmp_path / "docs" / "spec" / "build-a-website.md"
+    monkeypatch.setattr(ostk_module, "USER_DRAFTS_DIR", drafts_dir)
+    monkeypatch.setattr(ostk_module, "USER_SPECS_DIR", specs_dir)
 
     decompose_calls = {"count": 0}
 
     async def fake_run(*args, **kwargs):
-        if args[:2] == ("doc", "draft"):
-            draft_file.write_text(
-                "---\ntitle: Build a Website\nstatus: draft\n---\n\n"
-            )
-            return str(draft_file.relative_to(tmp_path))
         if args[:2] == ("doc", "decompose") and kwargs.get("timeout") == 45:
             decompose_calls["count"] += 1
             return ""
@@ -619,27 +643,179 @@ async def test_from_template_creates_ready_plan(
 
     resp = await client.post(
         "/api/specs/from-template",
-        json={"template_id": "build-a-website", "kind": "spec"},
+        json={
+            "template_id": "new-feature",
+            "title": "Keyboard Shortcuts",
+            "kind": "spec",
+            "inputs": {
+                "feature": "Global command palette and keyboard shortcuts",
+                "audience": "Power users navigating plans and tasks daily",
+            },
+        },
     )
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["status"] == "ready"
     assert data["promoted_path"] is not None
-    assert data["template_id"] == "build-a-website"
+    assert data["template_id"] == "new-feature"
 
-    # File moved draft -> spec, and the body contains the template's
-    # goal plus the acceptance criteria checklist.
+    draft_file = drafts_dir / "keyboard-shortcuts.md"
+    spec_file = specs_dir / "keyboard-shortcuts.md"
     assert spec_file.exists()
     assert not draft_file.exists()
     body = spec_file.read_text()
-    assert "What we want" in body
-    # Checklist items are written as unchecked boxes so the ready plan
-    # displays them in the acceptance criteria section.
+
+    assert "template: new-feature" in body
+    assert "Global command palette and keyboard shortcuts" in body
+    assert "Power users navigating plans and tasks daily" in body
+    assert body.count("## Acceptance criteria") == 1
     assert "- [ ]" in body
 
-    # Decompose no longer fires at promote (→2938). Progress comes from
-    # the spec file's own checkboxes, not from ledger rows.
+    expected_headings = [
+        "## Problem",
+        "## Goals",
+        "## Non-goals",
+        "## Solution",
+        "## Edge cases & risks",
+        "## Planned tasks",
+        "## Acceptance criteria",
+        "## Verification",
+        "## USER FEEDBACK",
+        "## DECISION",
+        "## References",
+    ]
+    positions = [body.index(h) for h in expected_headings]
+    assert positions == sorted(positions), "Sections must appear in exact canonical order"
+    assert "1. " in body
     assert decompose_calls["count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_from_template_defaults_to_spec_without_explicit_kind(
+    client, tmp_path, monkeypatch
+):
+    """POST /api/specs/from-template without kind creates a Spec, not a Task."""
+    from services import ostk as ostk_module
+
+    drafts_dir = tmp_path / "docs" / "draft"
+    specs_dir = tmp_path / "docs" / "spec"
+    drafts_dir.mkdir(parents=True, exist_ok=True)
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ostk_module.ostk, "cwd", str(tmp_path))
+    monkeypatch.setattr("config.PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(ostk_module, "USER_DRAFTS_DIR", drafts_dir)
+    monkeypatch.setattr(ostk_module, "USER_SPECS_DIR", specs_dir)
+
+    resp = await client.post(
+        "/api/specs/from-template",
+        json={"template_id": "bug-fix"},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["status"] == "ready"
+    assert data["template_id"] == "bug-fix"
+    assert data["promoted_path"] is not None
+    assert "task_id" not in data
+
+    spec_file = Path(data["promoted_path"])
+    assert spec_file.exists()
+    assert spec_file.parent == specs_dir
+    body = spec_file.read_text()
+    assert body.count("## Acceptance criteria") == 1
+    assert "## Non-goals" in body
+    assert "## Edge cases & risks" in body
+    assert "## Planned tasks" in body
+    assert "## Verification" in body
+
+
+@pytest.mark.asyncio
+async def test_from_template_note_and_inputs_no_duplication(
+    client, tmp_path, monkeypatch
+):
+    """Note-only calls place note cleanly once; extra note with inputs lands in Solution."""
+    from services import ostk as ostk_module
+
+    drafts_dir = tmp_path / "docs" / "draft"
+    specs_dir = tmp_path / "docs" / "spec"
+    drafts_dir.mkdir(parents=True, exist_ok=True)
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ostk_module.ostk, "cwd", str(tmp_path))
+    monkeypatch.setattr("config.PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(ostk_module, "USER_DRAFTS_DIR", drafts_dir)
+    monkeypatch.setattr(ostk_module, "USER_SPECS_DIR", specs_dir)
+
+    # Case 1: note only (no inputs dict)
+    resp1 = await client.post(
+        "/api/specs/from-template",
+        json={
+            "template_id": "refactor-cleanup",
+            "title": "Split Billing Helpers",
+            "note": "Keep public function signatures unchanged during the split.",
+        },
+    )
+    assert resp1.status_code == 200, resp1.text
+    body1 = Path(resp1.json()["promoted_path"]).read_text()
+    assert body1.count("Keep public function signatures unchanged during the split.") == 1
+    assert body1.index("Keep public function signatures unchanged during the split.") < body1.index("## Goals")
+
+    # Case 2: both inputs and a distinct extra note
+    resp2 = await client.post(
+        "/api/specs/from-template",
+        json={
+            "template_id": "api-design",
+            "title": "Webhooks API",
+            "inputs": {
+                "api": "Outbound event webhooks for plan status updates",
+                "consumers": "External partner integrations",
+            },
+            "note": "Sign payloads with HMAC-SHA256 headers.",
+        },
+    )
+    assert resp2.status_code == 200, resp2.text
+    body2 = Path(resp2.json()["promoted_path"]).read_text()
+    assert "Outbound event webhooks for plan status updates" in body2
+    assert "External partner integrations" in body2
+    assert body2.count("Sign payloads with HMAC-SHA256 headers.") == 1
+    assert body2.index("## Solution") < body2.index("Sign payloads with HMAC-SHA256 headers.") < body2.index("## Edge cases & risks")
+
+
+@pytest.mark.asyncio
+async def test_from_template_avoids_overwriting_existing_spec(
+    client, tmp_path, monkeypatch
+):
+    """Creating two specs with the same default title produces -2.md instead of overwriting."""
+    from services import ostk as ostk_module
+
+    drafts_dir = tmp_path / "docs" / "draft"
+    specs_dir = tmp_path / "docs" / "spec"
+    drafts_dir.mkdir(parents=True, exist_ok=True)
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ostk_module.ostk, "cwd", str(tmp_path))
+    monkeypatch.setattr("config.PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(ostk_module, "USER_DRAFTS_DIR", drafts_dir)
+    monkeypatch.setattr(ostk_module, "USER_SPECS_DIR", specs_dir)
+
+    resp1 = await client.post(
+        "/api/specs/from-template",
+        json={"template_id": "new-feature", "note": "First feature context"},
+    )
+    assert resp1.status_code == 200, resp1.text
+    path1 = Path(resp1.json()["promoted_path"])
+    assert path1.name == "new-feature.md"
+
+    resp2 = await client.post(
+        "/api/specs/from-template",
+        json={"template_id": "new-feature", "note": "Second feature context"},
+    )
+    assert resp2.status_code == 200, resp2.text
+    path2 = Path(resp2.json()["promoted_path"])
+    assert path2.name == "new-feature-2.md"
+
+    assert path1.exists()
+    assert path2.exists()
+    assert "First feature context" in path1.read_text()
+    assert "Second feature context" not in path1.read_text()
+    assert "Second feature context" in path2.read_text()
 
 
 @pytest.mark.asyncio

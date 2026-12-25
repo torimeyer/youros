@@ -921,15 +921,26 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     setTemplateLoading(template.id);
     setTemplateError("");
     try {
+      const payload: {
+        template_id: string;
+        title: string;
+        note: string;
+        kind: "spec";
+        inputs?: Record<string, string>;
+      } = {
+        template_id: template.id,
+        title: values.title,
+        note: values.note,
+        kind: "spec",
+      };
+      if (values.inputs !== undefined) {
+        payload.inputs = values.inputs;
+      }
       const res = await api.post<{
         result: string;
         status?: string;
         promoted_path?: string | null;
-      }>("/specs/from-template", {
-        template_id: template.id,
-        title: values.title,
-        note: values.note,
-      });
+      }>("/specs/from-template", payload);
       await fetchDocs();
       // Open the new plan expanded so the user can see the pre-written
       // goal and acceptance criteria right away.
@@ -2161,7 +2172,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
             <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-3">
               Start from a template
             </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
               {templates.map((t) => {
                 const loading = templateLoading === t.id;
                 return (
@@ -2178,7 +2189,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                       className="text-2xl text-blue-600 dark:text-blue-400 mt-0.5 shrink-0"
                     />
                     <div className="flex-1 min-w-0">
-                      <p className="text-white text-sm font-medium">{t.name}</p>
+                      <p className="text-slate-900 dark:text-white text-sm font-medium">{t.name}</p>
                       <p className="text-slate-600 dark:text-slate-400 text-xs mt-0.5 line-clamp-2">
                         {t.description}
                       </p>

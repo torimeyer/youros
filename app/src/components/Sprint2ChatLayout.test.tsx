@@ -337,18 +337,27 @@ describe('Sprint 2 Track 2A: TopBar stability, accessibility, and mobile search'
     vi.restoreAllMocks()
   })
 
-  it('navigates directly to /tasks?new=1 on Add Task click and has aria-labels on icon buttons', () => {
+  it('renders Quick capture instead of Add task and shows Open chat only while chat is closed', () => {
+    useAppStore.setState({ chatOpen: false })
     render(
       <MemoryRouter>
         <TopBar />
       </MemoryRouter>
     )
 
-    const addTaskBtn = screen.getByRole('button', { name: 'Add task' })
-    fireEvent.click(addTaskBtn)
-    expect(mockNavigate).toHaveBeenCalledWith('/tasks?new=1')
+    const quickCaptureBtn = screen.getByRole('button', { name: 'Quick capture' })
+    expect(quickCaptureBtn).toHaveAttribute('aria-label', 'Quick capture')
+    expect(screen.queryByTestId('topbar-add-task-btn')).toBeNull()
+    expect(screen.queryByRole('button', { name: /add task/i })).toBeNull()
 
-    expect(screen.getByRole('button', { name: /toggle chat/i })).toBeInTheDocument()
+    const openChatBtn = screen.getByRole('button', { name: 'Toggle chat' })
+    expect(openChatBtn).toBeInTheDocument()
+
+    act(() => {
+      useAppStore.setState({ chatOpen: true })
+    })
+    expect(screen.queryByRole('button', { name: 'Toggle chat' })).toBeNull()
+    expect(screen.queryByTestId('topbar-toggle-chat-btn')).toBeNull()
   })
 
   it('renders a compact mobile search icon button that opens universal search', () => {

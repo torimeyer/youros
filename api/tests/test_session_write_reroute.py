@@ -101,13 +101,8 @@ async def test_create_from_template_writes_to_user_drafts_not_repo(
 
     resp = await client.post(
         "/api/specs/from-template",
-        json={"template_id": "build-website", "title": "Audit Test Plan", "kind": "spec"},
+        json={"template_id": "new-feature", "title": "Audit Test Plan", "kind": "spec"},
     )
-    # 200 or 404 (template not found) are both acceptable — what we care about
-    # is where the file was written if it was written at all.
-    if resp.status_code == 404:
-        pytest.skip("build-website template not registered in test env — skipping write check")
-
     assert resp.status_code == 200, resp.text
     data = resp.json()
     result_path = str(data.get("result") or data.get("path") or "")

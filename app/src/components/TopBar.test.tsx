@@ -381,6 +381,41 @@ describe('TopBar persistent-notification toast', () => {
   })
 })
 
+describe('TopBar Quick Capture and Chat pill controls', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useNotificationStore.setState({ notifications: [], toastIds: [] })
+    useNotificationsStore.setState({ notifications: [], wsConnected: false })
+    useAppStore.setState({ osName: 'yourOS', chatOpen: false, chatWidth: 400 })
+  })
+
+  it('does not render topbar-add-task-btn and keeps quick-capture-btn', () => {
+    renderTopBar()
+    expect(screen.queryByTestId('topbar-add-task-btn')).toBeNull()
+    expect(screen.getByTestId('quick-capture-btn')).toBeInTheDocument()
+  })
+
+  it('renders topbar-toggle-chat-btn showing Chat when chatOpen is false and opens chat on click', () => {
+    useAppStore.setState({ chatOpen: false })
+    renderTopBar()
+
+    const chatBtn = screen.getByTestId('topbar-toggle-chat-btn')
+    expect(chatBtn).toBeInTheDocument()
+    expect(chatBtn).toHaveAttribute('aria-label', 'Toggle chat')
+    expect(chatBtn).toHaveTextContent('Chat')
+
+    fireEvent.click(chatBtn)
+    expect(useAppStore.getState().chatOpen).toBe(true)
+  })
+
+  it('does not render topbar-toggle-chat-btn when chatOpen is true', () => {
+    useAppStore.setState({ chatOpen: true })
+    renderTopBar()
+
+    expect(screen.queryByTestId('topbar-toggle-chat-btn')).toBeNull()
+  })
+})
+
 // Regression guard: TopBar must render a flow spacer so pages don't need
 // per-page top padding that can be forgotten (→1731).
 describe('TopBar flow spacer', () => {

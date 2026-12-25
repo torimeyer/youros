@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
 import Icon from './Icon'
 import FocusDigestModal from './FocusDigestModal'
 import type { FocusDigestData } from './FocusDigestModal'
@@ -104,7 +103,6 @@ const TOAST_WORTHY_PERSISTENT_TYPES = new Set<string>([
 ])
 
 export default function TopBar() {
-  const navigate = useNavigate()
   const toggleChat = useAppStore((s) => s.toggleChat)
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen)
   const displayOsName = useAppStore((s) => s.displayOsName())
@@ -545,26 +543,19 @@ export default function TopBar() {
         >
           <Icon name="add" size={16} />
         </button>
-        <button
-          type="button"
-          onClick={() => navigate('/tasks?new=1')}
-          className="p-2.5 sm:p-2 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-all"
-          aria-label="Add task"
-          title="Add Task"
-          data-testid="topbar-add-task-btn"
-        >
-          <Icon name="add_task" />
-        </button>
-        <button
-          type="button"
-          onClick={toggleChat}
-          className="p-2.5 sm:p-2 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-all"
-          aria-label="Toggle chat"
-          title={`Toggle Chat (${modKey}L)`}
-          data-testid="topbar-toggle-chat-btn"
-        >
-          <Icon name="chat" />
-        </button>
+        {!chatOpen && (
+          <button
+            type="button"
+            onClick={toggleChat}
+            className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100/80 dark:bg-slate-800/80 hover:bg-blue-50 dark:hover:bg-blue-950/60 hover:text-blue-600 dark:hover:text-blue-400 border border-slate-200/80 dark:border-slate-700/80 transition-colors cursor-pointer"
+            aria-label="Toggle chat"
+            title={`Open Chat (${modKey}L)`}
+            data-testid="topbar-toggle-chat-btn"
+          >
+            <Icon name="chat" size={16} />
+            <span className="hidden sm:inline">Chat</span>
+          </button>
+        )}
         {isOffline && (
           <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-amber-900/50 border border-amber-700/50">
             <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />

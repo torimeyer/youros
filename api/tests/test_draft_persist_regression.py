@@ -106,7 +106,7 @@ async def test_create_from_template_result_file_exists():
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
             "/api/specs/from-template",
-            json={"template_id": "build-a-website", "title": "Regression Template Test", "kind": "spec"},
+            json={"template_id": "new-feature", "title": "Regression Template Test", "kind": "spec"},
         )
     assert resp.status_code == 200, resp.text
     data = resp.json()

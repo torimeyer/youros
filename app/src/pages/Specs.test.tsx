@@ -1280,22 +1280,31 @@ describe('Specs page', () => {
   it('Plans page shows the Start from a template grid and clicking a template creates a ready plan', async () => {
     const templates = [
       {
-        id: 'build-a-website',
-        name: 'Build a Website',
-        description: 'Plan, design, build, and review a new website end to end.',
-        icon: 'web',
+        id: 'new-feature',
+        name: 'New Feature',
+        description: 'Scope, build, and verify a new user-facing feature end to end.',
+        icon: 'auto_awesome',
         goal_markdown: 'body',
         acceptance_criteria: ['ac1', 'ac2'],
-        tasks: ['Write the PRD', 'Build the frontend'],
+        tasks: ['Design the feature', 'Build and verify'],
       },
       {
-        id: 'launch-announcement',
-        name: 'Launch announcement',
-        description: 'Write an announcement that explains what shipped and why it matters.',
-        icon: 'campaign',
+        id: 'bug-fix',
+        name: 'Bug Fix',
+        description: 'Reproduce a bug, fix the root cause, and add a regression test.',
+        icon: 'bug_report',
         goal_markdown: 'body',
         acceptance_criteria: ['ac1'],
-        tasks: ['Draft the announcement'],
+        tasks: ['Reproduce and fix'],
+        user_inputs: [
+          {
+            key: 'symptom',
+            label: 'What is broken?',
+            placeholder: 'Describe the failure',
+            type: 'textarea',
+            required: true,
+          },
+        ],
       },
     ]
 
@@ -1313,9 +1322,9 @@ describe('Specs page', () => {
           docs: [
             ...mockDocsResponse.docs,
             {
-              path: 'docs/spec/build-a-website.md',
-              filename: 'build-a-website.md',
-              title: 'Build a Website',
+              path: 'docs/spec/new-feature.md',
+              filename: 'new-feature.md',
+              title: 'New Feature',
               status: 'spec',
               created_at: '2026-04-17T00:00:00Z',
               promoted_at: '2026-04-17T00:00:00Z',
@@ -1329,10 +1338,10 @@ describe('Specs page', () => {
     })
 
     mockedApiPost.mockResolvedValue({
-      result: 'docs/spec/build-a-website.md',
+      result: 'docs/spec/new-feature.md',
       status: 'ready',
-      promoted_path: 'docs/spec/build-a-website.md',
-      template_id: 'build-a-website',
+      promoted_path: 'docs/spec/new-feature.md',
+      template_id: 'new-feature',
     })
 
     renderSpecs()
@@ -1341,35 +1350,58 @@ describe('Specs page', () => {
     await waitFor(() => {
       expect(screen.getByTestId('plan-templates')).toBeInTheDocument()
     })
-    expect(screen.getByTestId('plan-template-build-a-website')).toBeInTheDocument()
-    expect(screen.getByTestId('plan-template-launch-announcement')).toBeInTheDocument()
+    expect(screen.getByTestId('plan-template-new-feature')).toBeInTheDocument()
+    expect(screen.getByTestId('plan-template-bug-fix')).toBeInTheDocument()
 
     // Clicking a template card opens the details modal instead of
-    // applying the template directly. The user can adjust the plan
-    // name, add an optional note, and then click Create plan.
-    fireEvent.click(screen.getByTestId('plan-template-build-a-website'))
+    // applying the template directly. The user can adjust the spec
+    // name, add an optional note, and then click Create spec.
+    fireEvent.click(screen.getByTestId('plan-template-new-feature'))
 
     await waitFor(() => {
       expect(screen.getByTestId('spec-template-details-modal')).toBeInTheDocument()
     })
 
-    // Submit with the pre-filled plan name unchanged.
+    // Submit with the pre-filled spec name unchanged.
     fireEvent.click(screen.getByTestId('spec-template-apply'))
 
     await waitFor(() => {
       expect(mockedApiPost).toHaveBeenCalledWith('/specs/from-template', {
-        template_id: 'build-a-website',
-        title: 'Build a Website',
+        template_id: 'new-feature',
+        title: 'New Feature',
         note: '',
+        kind: 'spec',
       })
     })
 
-    // New plan appears in the list. Use getAllByText because the
-    // template card also renders the text "Build a Website".
+    // New spec appears in the list. Use getAllByText because the
+    // template card also renders the text "New Feature".
     await waitFor(() => {
-      const matches = screen.getAllByText('Build a Website')
-      // Expect at least two matches: the template card and the new plan row.
+      const matches = screen.getAllByText('New Feature')
+      // Expect at least two matches: the template card and the new spec row.
       expect(matches.length).toBeGreaterThanOrEqual(2)
+    })
+
+    // Also verify structured user_inputs are sent with kind: "spec".
+    fireEvent.click(screen.getByTestId('plan-template-bug-fix'))
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText('Describe the failure')).toBeInTheDocument()
+    })
+    fireEvent.change(screen.getByPlaceholderText('Describe the failure'), {
+      target: { value: 'Template saves as draft instead of spec' },
+    })
+    fireEvent.click(screen.getByTestId('spec-template-apply'))
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/specs/from-template', {
+        template_id: 'bug-fix',
+        title: 'Bug Fix',
+        note: 'What is broken?: Template saves as draft instead of spec',
+        kind: 'spec',
+        inputs: {
+          symptom: 'Template saves as draft instead of spec',
+        },
+      })
     })
   })
 

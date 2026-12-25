@@ -1120,20 +1120,20 @@ async def create_draft(body: SpecDraft):
 class SpecFromTemplate(BaseModel):
     template_id: str
     title: Optional[str] = None
+    # Structured prompt answers keyed by template user_inputs[].key.
+    inputs: Optional[dict[str, str]] = None
     # Optional free-text note the user typed when applying the template.
-    # When set, it is prepended to the template's goal body so the new
-    # plan captures any extra context the user wanted to carry forward.
+    # Captured cleanly without duplicating any structured input answers.
     note: Optional[str] = None
-    kind: str = "task"  # "task" (default) or "spec"
+    kind: str = "spec"  # "spec" (default) or "task"
 
 
 @router.get("/specs/templates")
 async def list_spec_templates_endpoint():
-    """Return the starter plan templates shown on the Plans page grid.
+    """Return the starter spec templates shown on the Specs page grid.
 
-    Each entry carries an id, name, short description, icon, pre-written
-    goal_markdown, acceptance_criteria list, and tasks list. Frontend
-    uses this to render the "Start from a template" cards.
+    Each entry carries an id, name, short description, icon, structured
+    sections, acceptance_criteria list, tasks list, and user_inputs prompts.
     """
     from services.spec_templates import list_spec_templates
 
@@ -1142,19 +1142,20 @@ async def list_spec_templates_endpoint():
 
 @router.post("/specs/from-template")
 async def create_from_template(body: SpecFromTemplate):
-    """Create a plan from a starter template, or a task when kind='task'.
+    """Create a spec from a starter template, or a task when kind='task'.
 
-    When kind='task' (default): creates a task using the template title
-    and the user's note as description.
+    When kind='spec' (default): renders one clean spec markdown document
+    with structured sections and acceptance criteria, avoids overwriting
+    any existing file with the same slug, and auto-promotes to ready.
 
-    When kind='spec': creates a ready plan from the template's pre-written
-    goal body and acceptance criteria checklist.
+    When kind='task': creates a task using the template title and the
+    user's note (or joined inputs) as description.
 
     Returns ``{"result": path, "status": "ready", "promoted_path": path,
     "template_id": id}``. A 404 is returned when the template id is not
     known.
     """
-    from services.spec_templates import get_spec_template
+    from services.spec_templates import get_spec_template, render_spec_from_template
 
     template = get_spec_template(body.template_id)
     if template is None:
@@ -1163,12 +1164,18 @@ async def create_from_template(body: SpecFromTemplate):
             detail=f"Plan template '{body.template_id}' not found",
         )
 
-    title = (body.title or template["name"]).strip()
-    if not title:
-        title = template["name"]
+    raw_title = (body.title or template["name"]).strip()
+    title = " ".join(raw_title.splitlines()).strip() or template["name"]
 
     if body.kind == "task":
         description = (body.note or "").strip()
+        if not description and body.inputs:
+            parts = [
+                v.strip()
+                for v in body.inputs.values()
+                if isinstance(v, str) and v.strip()
+            ]
+            description = "\n".join(parts)
         try:
             payload = await _create_needle(title, description=description)
         except OstkError as e:
@@ -1177,56 +1184,41 @@ async def create_from_template(body: SpecFromTemplate):
         return {**payload, "template_id": body.template_id}
 
     # Create the draft directly in ostk_module.USER_DRAFTS_DIR (→2104 pattern; avoids
-    # the CLI binary that writes to docs/draft/ in the repo).
-    from services.spec_templates import canonical_spec_template_body as _tmpl_body
+    # the CLI binary that writes to docs/draft/ in the repo) and pick the first
+    # unused filename across drafts and specs so existing files are never overwritten.
     _slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:80] or "untitled"
     ostk_module.USER_DRAFTS_DIR.mkdir(parents=True, exist_ok=True)
-    _draft_file = ostk_module.USER_DRAFTS_DIR / f"{_slug}.md"
-    _draft_file.write_text(
-        f"---\ntitle: {title}\nstatus: draft\n---\n\n" + _tmpl_body()
+    candidate_name = f"{_slug}.md"
+    suffix = 2
+    while (
+        (ostk_module.USER_DRAFTS_DIR / candidate_name).exists()
+        or (ostk_module.USER_SPECS_DIR / candidate_name).exists()
+    ):
+        candidate_name = f"{_slug}-{suffix}.md"
+        suffix += 1
+
+    rendered_body = render_spec_from_template(
+        template,
+        title,
+        inputs=body.inputs,
+        note=body.note,
     )
+    frontmatter = (
+        f"---\n"
+        f"title: {title}\n"
+        f"status: draft\n"
+        f"template: {template['id']}\n"
+        f"---\n\n"
+    )
+    _draft_file = ostk_module.USER_DRAFTS_DIR / candidate_name
+    _draft_file.write_text(frontmatter + rendered_body)
     draft_path = str(_draft_file)
 
-    # Append the template's goal body and acceptance criteria checklist
-    # to the drafted file. The file already has its front matter and
-    # title from doc_draft; we add the pre-written content underneath.
-    goal_body = template.get("goal_markdown", "").rstrip()
     criteria: list[str] = template.get("acceptance_criteria", []) or []
-    checklist_lines = [f"- [ ] {item}" for item in criteria]
-    ac_block = ""
-    if checklist_lines:
-        ac_block = "## Acceptance criteria\n" + "\n".join(checklist_lines) + "\n"
+    ac_written = bool(criteria)
 
-    # The user may have entered a short note while applying the template.
-    # Prepend it so the plan captures their intent (e.g. audience,
-    # deadline, constraints) alongside the template's pre-written body.
-    note_block = ""
-    note_text = (body.note or "").strip()
-    if note_text:
-        note_block = "## Your notes\n" + note_text + "\n\n"
-
-    appended_body = ""
-    if note_block:
-        appended_body += note_block
-    if goal_body:
-        appended_body += goal_body + "\n\n"
-    if ac_block:
-        appended_body += ac_block
-
-    full_path = Path(draft_path)  # already absolute path in ostk_module.USER_DRAFTS_DIR
-    ac_written = False
-    if appended_body and full_path.exists():
-        content = full_path.read_text()
-        if content.endswith("\n"):
-            content += "\n" + appended_body
-        else:
-            content += "\n\n" + appended_body
-        full_path.write_text(content)
-        ac_written = bool(checklist_lines)
-
-    # Auto-promote so the new plan lands in ready, the same path the
-    # Wave 2 create_draft uses. If promote fails, fall back to draft so
-    # the user can still edit by hand.
+    # Auto-promote when acceptance criteria are present so the new spec
+    # lands in ready state. If promote fails, fall back to draft.
     status = "draft"
     promoted_path: str | None = None
     if ac_written:
@@ -1237,7 +1229,7 @@ async def create_from_template(body: SpecFromTemplate):
             pass
 
     return {
-        "result": promoted_path or str(full_path),
+        "result": promoted_path or draft_path,
         "status": status,
         "promoted_path": promoted_path,
         "template_id": body.template_id,

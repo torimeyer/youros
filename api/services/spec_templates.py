@@ -1,13 +1,9 @@
-"""Plan templates: starter plans with pre-written goal, acceptance criteria, and tasks.
+"""Spec templates: curated starter specs with structured sections and checklists.
 
-A plan template is a starting point for a new Plan on the Plans page.
-Each template carries a pre-written goal (markdown body), an acceptance
-criteria checklist, and a list of task titles ready for decompose.
-
-Templates seeded here include migrations of the fleet team templates
-(so "Build a Website" still works as a one-click starter) plus a few
-templates that do not correspond to a fleet (weekly review writeup,
-launch announcement). The Plans page uses this module exclusively.
+Each template provides plain-English framing, scope boundaries, approach steps,
+edge cases, concrete milestones, verifiable acceptance criteria, and two
+tailored prompts. Applying a template renders one clean markdown spec ready
+for review and execution.
 """
 
 from typing import Any, Optional
@@ -15,328 +11,754 @@ from typing import Any, Optional
 
 BUILTIN_SPEC_TEMPLATES: list[dict[str, Any]] = [
     {
-        "id": "build-a-website",
-        "name": "Build a Website",
-        "description": "Plan, design, build, and review a new website end to end.",
-        "icon": "web",
+        "id": "new-feature",
+        "name": "New Feature",
+        "description": "Scope a new feature from user problem through edge cases and verification.",
+        "icon": "add_box",
         "produces_doc": True,
         "goal_markdown": (
-            "## What we want\n"
-            "Plan and ship a new website. A product manager writes a short PRD, "
-            "a frontend developer builds the landing page, a backend developer "
-            "stubs the supporting API, and a security engineer reviews the risks. "
-            "Everyone works from the same plan.\n"
+            "Scope and ship a new user-facing capability with clear boundaries, "
+            "predictable edge-case handling, and automated verification before release."
         ),
+        "problem_starter": (
+            "Describe the user pain point this feature solves, what users do today "
+            "without it, and why solving it now matters."
+        ),
+        "goals": [
+            "Deliver a clear end-to-end flow that solves the core user problem with minimal friction.",
+            "Keep data contracts, state transitions, and UI feedback consistent with the rest of the app.",
+            "Cover empty, loading, error, and permission-denied states before shipping.",
+            "Ship with automated tests that prove the happy path and key failure modes.",
+        ],
+        "non_goals": [
+            "Unrelated refactors or visual redesigns outside the feature's direct touchpoints.",
+            "Speculative settings, plugins, or extensibility hooks not needed by the first release.",
+            "Migrating legacy workflows that are not affected by this change.",
+        ],
+        "approach": [
+            "Confirm the user flow, data shape, and touched files before writing production code.",
+            "Implement backend or state logic with explicit validation and clean error responses.",
+            "Build the interface states (empty, loading, success, error) and wire them to real data.",
+            "Add unit and integration tests covering core behavior and boundary cases.",
+        ],
+        "edge_cases": [
+            "Missing, empty, or malformed user input at submission time.",
+            "Slow network responses, duplicate clicks, or partial failures mid-action.",
+            "Reloading the page or switching views midway through the workflow.",
+            "Narrow mobile viewports and keyboard-only navigation.",
+        ],
+        "verification": [
+            "Run the unit and integration test suites covering all new and modified modules.",
+            "Walk through the end-to-end flow manually on desktop and mobile sizes in both light and dark themes.",
+            "Verify zero console errors, broken layouts, or unexpected server log warnings.",
+        ],
         "acceptance_criteria": [
-            "A short PRD exists with audience, pages, features, and success criteria.",
-            "The landing page renders with at least three key sections.",
-            "A small backend API returns mock data for the landing page.",
-            "A security review lists the top risks and one mitigation each.",
-            "All four artifacts are saved in the shared workspace.",
+            "The primary user flow works end to end against real persisted state.",
+            "Empty, loading, and error states display clear, actionable plain-language messages.",
+            "Invalid inputs are rejected cleanly without corrupting saved data.",
+            "Automated tests cover the happy path and at least two real edge cases.",
+            "Existing tests and type checks pass with no regressions.",
         ],
         "tasks": [
-            "Write the PRD",
-            "Build the frontend landing page",
-            "Build the backend API stub",
-            "Run a security review",
+            "Confirm scope, data model, and touched files",
+            "Implement backend or core logic with validation",
+            "Build the user interface across all view states",
+            "Add automated tests for happy paths and edge cases",
+            "Run full verification and review the live flow",
         ],
         "user_inputs": [
-            {"key": "purpose", "label": "What is the website for?", "placeholder": "e.g. portfolio, SaaS product, marketing site", "type": "text", "required": True},
-            {"key": "audience", "label": "Who is the audience?", "placeholder": "e.g. small business owners, developers", "type": "text", "required": False},
+            {
+                "key": "feature",
+                "label": "What are you building?",
+                "placeholder": "e.g. keyboard shortcuts, saved filters, team invites",
+                "type": "text",
+                "required": True,
+            },
+            {
+                "key": "audience",
+                "label": "Who is it for and what constraints matter?",
+                "placeholder": "e.g. daily users on mobile, must work offline",
+                "type": "text",
+                "required": False,
+            },
+        ],
+    },
+    {
+        "id": "bug-fix",
+        "name": "Bug Investigation & Fix",
+        "description": "Reproduce a bug, prove the root cause before editing code, and add a regression test.",
+        "icon": "bug_report",
+        "produces_doc": True,
+        "goal_markdown": (
+            "Reproduce the failure reliably, trace it to the real root cause before "
+            "changing production code, ship a minimal durable fix, and lock it down "
+            "with a regression test."
+        ),
+        "problem_starter": (
+            "Document the exact observed behavior, the expected behavior, and the "
+            "concrete reproduction steps so anyone can trigger the failure on demand."
+        ),
+        "goals": [
+            "Reproduce the bug deterministically in a test or local run before editing code.",
+            "Identify and document the true root cause rather than masking symptoms.",
+            "Fix the defect cleanly without introducing regressions in adjacent paths.",
+            "Add a regression test that fails before the fix and passes after it.",
+        ],
+        "non_goals": [
+            "Broad rewrites or cleanup of unrelated code in the same file.",
+            "Workarounds, retries, or silent fallbacks that hide the underlying fault.",
+        ],
+        "approach": [
+            "Reproduce the exact failure and capture logs, stack traces, or failing assertions.",
+            "Trace data flow and state changes back to the exact line or contract causing the bug.",
+            "Write a focused failing regression test that proves the bug exists.",
+            "Implement the minimal root-cause fix and check for twin call sites with the same flaw.",
+        ],
+        "edge_cases": [
+            "Concurrent requests, stale cached state, or race conditions that trigger the bug intermittently.",
+            "Existing saved records or persisted state created while the bug was live.",
+            "Boundary inputs such as empty strings, null fields, duplicates, or special characters.",
+            "Secondary callers relying on the same helper or endpoint.",
+        ],
+        "verification": [
+            "Confirm the new regression test fails on the unpatched code and passes with the fix.",
+            "Run the full test suite for the affected subsystem to verify zero regressions.",
+            "Re-run the original manual reproduction steps and confirm the expected outcome.",
+        ],
+        "acceptance_criteria": [
+            "Exact reproduction steps and root cause are documented in the spec.",
+            "A failing regression test was written first and now passes with the fix.",
+            "All twin call sites or related code paths have been checked for the same defect.",
+            "Existing saved data or active sessions recover cleanly without manual repair.",
+            "Full relevant test suite and type checks pass.",
+        ],
+        "tasks": [
+            "Reproduce the failure and capture exact evidence",
+            "Trace and confirm the root cause across related call sites",
+            "Write a failing regression test locking in the bug",
+            "Implement the root-cause fix",
+            "Run verification checks and confirm manual reproduction is resolved",
+        ],
+        "user_inputs": [
+            {
+                "key": "symptom",
+                "label": "What is broken and how do you reproduce it?",
+                "placeholder": "e.g. saving a draft returns 404 after page reload",
+                "type": "textarea",
+                "required": True,
+            },
+            {
+                "key": "impact",
+                "label": "Where does it happen or who is affected?",
+                "placeholder": "e.g. Safari on iOS, all users with more than 10 items",
+                "type": "text",
+                "required": False,
+            },
+        ],
+    },
+    {
+        "id": "ui-ux-redesign",
+        "name": "UI & UX Redesign",
+        "description": "Redesign a screen or flow with clear layout states, mobile checks, and light/dark polish.",
+        "icon": "design_services",
+        "produces_doc": True,
+        "goal_markdown": (
+            "Improve clarity, hierarchy, and responsiveness for an existing screen or "
+            "flow while keeping every existing capability intact across desktop, "
+            "mobile, light mode, and dark mode."
+        ),
+        "problem_starter": (
+            "Explain where users hesitate, get lost, or fight layout clutter today, "
+            "and define what a calmer, clearer experience looks like."
+        ),
+        "goals": [
+            "Establish clear visual hierarchy so the primary action is obvious on first glance.",
+            "Design and implement all real states: empty, loading, populated, error, and confirmation.",
+            "Ensure crisp layout, touch targets, and readability across mobile and desktop viewports.",
+            "Maintain strong contrast and visual polish in both light and dark themes.",
+        ],
+        "non_goals": [
+            "Changing underlying backend APIs unless a missing field directly blocks the UI.",
+            "Introducing a brand-new design system or diverging from existing app tokens.",
+            "Removing power-user actions without a clear, discoverable replacement.",
+        ],
+        "approach": [
+            "Audit the current screen across desktop, narrow mobile, light mode, and dark mode.",
+            "Define the updated layout hierarchy, copy, spacing, and interactive states.",
+            "Implement the redesign using existing theme tokens and responsive layout rules.",
+            "Verify keyboard navigation, focus states, and visual screenshots at key breakpoints.",
+        ],
+        "edge_cases": [
+            "Very long titles, descriptions, or user-generated text overflowing containers.",
+            "Zero items (first-time empty state) versus dozens of items (scrolling and density).",
+            "Compact mobile widths where toolbars, buttons, or modals can clip or overlap.",
+            "Keyboard focus order, Escape-to-close dialogs, and screen-reader labels.",
+        ],
+        "verification": [
+            "Inspect real rendered views at desktop and mobile widths in both light and dark themes.",
+            "Exercise every interactive state including keyboard navigation and error handling.",
+            "Run component tests, browser checks, and TypeScript compilation with zero errors.",
+        ],
+        "acceptance_criteria": [
+            "The redesigned screen preserves all existing actions with clearer visual hierarchy.",
+            "Empty, loading, populated, and error states render cleanly with no clipped text.",
+            "Layout fits without horizontal overflow or overlapping controls at mobile and desktop sizes.",
+            "Both light and dark themes pass contrast checks and use consistent design tokens.",
+            "Interactive keyboard and click flows are covered by automated UI tests.",
+        ],
+        "tasks": [
+            "Audit current layout states, breakpoints, and usability friction",
+            "Define updated hierarchy, copy, and state transitions",
+            "Implement responsive layout and theme styling updates",
+            "Update or add UI tests for updated controls and states",
+            "Verify desktop, mobile, light, and dark visual polish",
+        ],
+        "user_inputs": [
+            {
+                "key": "surface",
+                "label": "Which screen or flow are you redesigning?",
+                "placeholder": "e.g. template picker, onboarding modal, settings page",
+                "type": "text",
+                "required": True,
+            },
+            {
+                "key": "pain_point",
+                "label": "What feels clunky or confusing today?",
+                "placeholder": "e.g. crowded header, unclear next step on mobile",
+                "type": "text",
+                "required": False,
+            },
+        ],
+    },
+    {
+        "id": "refactor-cleanup",
+        "name": "Refactor & Cleanup",
+        "description": "Clean up technical debt or restructure code while keeping existing behavior intact.",
+        "icon": "cleaning_services",
+        "produces_doc": True,
+        "goal_markdown": (
+            "Simplify complex or duplicated code into clean, cohesive modules while "
+            "proving that observable behavior and external contracts stay identical."
+        ),
+        "problem_starter": (
+            "Explain why the current structure slows changes down or causes bugs, "
+            "including concrete files, duplication, or tight coupling to unwind."
+        ),
+        "goals": [
+            "Reduce duplication and clarify module boundaries so future edits are safer and faster.",
+            "Preserve 100 percent of existing observable behavior and public contracts.",
+            "Delete dead code, unused branches, and obsolete helpers cleanly.",
+            "Keep changes incremental so each step can be verified independently.",
+        ],
+        "non_goals": [
+            "Bundling new user-facing features or behavior changes into the same pass.",
+            "Renaming public endpoints, storage keys, or config formats without a migration plan.",
+        ],
+        "approach": [
+            "Inventory all call sites, tests, and subtle behavior guarantees of the target code.",
+            "Add characterization tests for any uncovered behavior before moving or splitting code.",
+            "Restructure code in small, readable steps while keeping tests green after each step.",
+            "Remove dead code and update imports, comments, and references to match the new shape.",
+        ],
+        "edge_cases": [
+            "Implicit side effects, import-order dependencies, or circular imports when splitting files.",
+            "External callers or tests monkeypatching internal module attributes directly.",
+            "Subtle error-handling differences such as status codes or fallback return values.",
+            "Performance regressions from extra allocations or repeated lookups in hot paths.",
+        ],
+        "verification": [
+            "Run the full existing test suite and characterization tests before and after the refactor.",
+            "Run static type checks and confirm no unused imports or orphaned files remain.",
+            "Diff external contracts and confirm zero unintended behavior changes.",
+        ],
+        "acceptance_criteria": [
+            "Characterization tests cover existing behavior before structural edits begin.",
+            "Duplicated or tangled logic is consolidated into clear, single-purpose units.",
+            "No dead code, orphaned helpers, or stale references remain in the touched area.",
+            "All existing tests, new characterization tests, and type checks pass cleanly.",
+        ],
+        "tasks": [
+            "Audit all call sites and hidden dependencies",
+            "Add missing characterization tests for current behavior",
+            "Extract and simplify modules in incremental steps",
+            "Remove dead code and update remaining references",
+            "Run full test suite and type checks to confirm parity",
+        ],
+        "user_inputs": [
+            {
+                "key": "target",
+                "label": "What module, helper, or area needs cleanup?",
+                "placeholder": "e.g. duplicate date parsers, oversized specs router",
+                "type": "text",
+                "required": True,
+            },
+            {
+                "key": "boundary",
+                "label": "What behavior or contract must stay unchanged?",
+                "placeholder": "e.g. keep all REST response shapes and existing tests green",
+                "type": "text",
+                "required": False,
+            },
+        ],
+    },
+    {
+        "id": "code-review",
+        "name": "Code & Security Review",
+        "description": "Review a branch or module for correctness, security, and performance with concrete fixes.",
+        "icon": "rate_review",
+        "produces_doc": True,
+        "goal_markdown": (
+            "Inspect a branch, pull request, or critical module for logic bugs, "
+            "security exposures, and performance bottlenecks, then turn high-impact "
+            "findings into concrete verified fixes."
+        ),
+        "problem_starter": (
+            "Name the branch, pull request, or module under review, summarize what "
+            "changed, and note the highest-risk assumptions to challenge."
+        ),
+        "goals": [
+            "Catch correctness bugs, race conditions, and missing edge-case handling before merge.",
+            "Audit authentication, authorization, input validation, path handling, and secret hygiene.",
+            "Identify avoidable latency, N+1 queries, blocking I/O, or memory leaks in hot paths.",
+            "Produce prioritized findings with exact file paths, severity, and concrete remedies.",
+        ],
+        "non_goals": [
+            "Stylistic nitpicks or formatting debates that do not affect correctness or clarity.",
+            "Unbounded audits of unrelated modules outside the requested review scope.",
+        ],
+        "approach": [
+            "Read the full diff and surrounding module context rather than isolated snippets.",
+            "Walk through correctness and state-transition paths with adversarial inputs.",
+            "Inspect security boundaries: auth checks, injection vectors, file paths, and error leaks.",
+            "Profile or trace hot loops, database calls, and network timeouts, then apply approved fixes.",
+        ],
+        "edge_cases": [
+            "Untrusted input bypassing client-side validation and hitting endpoints directly.",
+            "Unbounded payloads, missing request timeouts, or unclosed file and socket handles.",
+            "Privilege escalation or cross-tenant data exposure on indirect object references.",
+            "Silent failure modes where errors are swallowed instead of surfaced clearly.",
+        ],
+        "verification": [
+            "Add targeted tests proving every resolved security or correctness finding.",
+            "Re-run the full relevant test suite and static analysis checks after fixes land.",
+            "Confirm zero high-severity findings remain unresolved before sign-off.",
+        ],
+        "acceptance_criteria": [
+            "Findings are ranked by severity with exact file paths and reproduction reasoning.",
+            "Auth, input validation, file path safety, and secret handling have been explicitly checked.",
+            "Performance and resource-handling risks in modified paths have been evaluated.",
+            "All critical and high-severity issues are fixed and covered by regression tests.",
+            "A clear ship or hold recommendation is recorded with remaining low-risk follow-ups.",
+        ],
+        "tasks": [
+            "Read full diff and map affected execution paths",
+            "Audit correctness, error handling, and edge cases",
+            "Audit security boundaries, input validation, and data exposure",
+            "Check performance, timeouts, and resource cleanup",
+            "Apply fixes for blocking findings and verify with tests",
+        ],
+        "user_inputs": [
+            {
+                "key": "scope",
+                "label": "What branch, pull request, or module are you reviewing?",
+                "placeholder": "e.g. PR #142, auth middleware, billing webhook handler",
+                "type": "text",
+                "required": True,
+            },
+            {
+                "key": "focus",
+                "label": "Any high-risk areas to prioritize?",
+                "placeholder": "e.g. permission checks, path traversal, slow queries",
+                "type": "text",
+                "required": False,
+            },
+        ],
+    },
+    {
+        "id": "api-design",
+        "name": "API & Integration Design",
+        "description": "Design endpoints, auth boundaries, error handling, and backwards-compatible contracts.",
+        "icon": "api",
+        "produces_doc": True,
+        "goal_markdown": (
+            "Define a clear, durable API or integration contract covering endpoints, "
+            "payload schemas, auth boundaries, error responses, and safe rollout "
+            "without breaking existing callers."
+        ),
+        "problem_starter": (
+            "Describe the integration need, the systems communicating across the "
+            "boundary, and what fails or is awkward with the current interface."
+        ),
+        "goals": [
+            "Specify unambiguous endpoints, request and response shapes, and field semantics.",
+            "Define explicit authentication, authorization, rate-limit, and idempotency rules.",
+            "Standardize validation errors and status codes so callers can handle failures cleanly.",
+            "Preserve backwards compatibility or define a clear versioned migration path.",
+        ],
+        "non_goals": [
+            "Exposing internal database models directly as external API contracts.",
+            "Designing speculative endpoints with no concrete caller or use case.",
+        ],
+        "approach": [
+            "Map caller workflows and define resource shapes, verbs, and status codes.",
+            "Specify auth rules, rate limits, pagination, timeouts, and idempotency keys.",
+            "Document backwards-compatibility guarantees and deprecation steps for existing clients.",
+            "Validate the contract with contract tests covering success, validation, and failure paths.",
+        ],
+        "edge_cases": [
+            "Duplicate retries on timeouts causing double writes when idempotency is missing.",
+            "Older clients sending omitted fields or receiving newly added optional response fields.",
+            "Partial upstream outages, slow third-party responses, and rate-limit backoff.",
+            "Invalid payloads, oversized requests, and expired or under-scoped credentials.",
+        ],
+        "verification": [
+            "Run contract tests covering valid requests, schema validation errors, and auth rejections.",
+            "Verify backwards compatibility against sample payloads from existing callers.",
+            "Confirm API docs or schema definitions match the implemented routes.",
+        ],
+        "acceptance_criteria": [
+            "Every endpoint defines HTTP method, path, request schema, response schema, and status codes.",
+            "Authentication, authorization, and rate-limiting boundaries are explicitly specified.",
+            "Error payloads use a consistent structure without leaking internal stack traces.",
+            "Backwards compatibility and retry/idempotency behavior are documented and tested.",
+            "Automated tests verify both happy-path contracts and malformed/unauthorized calls.",
+        ],
+        "tasks": [
+            "Map caller use cases and resource models",
+            "Specify endpoints, schemas, pagination, and error codes",
+            "Define auth, rate-limit, timeout, and idempotency rules",
+            "Check backwards compatibility and rollout sequence",
+            "Add automated contract and error-handling tests",
+        ],
+        "user_inputs": [
+            {
+                "key": "api",
+                "label": "What API or integration are you designing?",
+                "placeholder": "e.g. outbound webhooks API, billing sync, export endpoint",
+                "type": "text",
+                "required": True,
+            },
+            {
+                "key": "consumers",
+                "label": "Who calls it and what compatibility rules apply?",
+                "placeholder": "e.g. web and iOS clients, existing v1 callers must keep working",
+                "type": "text",
+                "required": False,
+            },
         ],
     },
     {
         "id": "product-launch",
         "name": "Product Launch",
-        "description": "Plan and prepare everything needed to launch a product or feature.",
+        "description": "Plan launch readiness across messaging, release checklist, docs, and rollout.",
         "icon": "rocket_launch",
         "produces_doc": True,
         "goal_markdown": (
-            "## What we want\n"
-            "Get a product or feature ready to launch. The plan covers the launch "
-            "story, the customer-facing docs, and a test plan so nothing slips "
-            "through the cracks on launch day.\n"
+            "Coordinate everything required for a smooth release: crisp user-facing "
+            "messaging, updated documentation, pre-launch verification, staged "
+            "rollout, and rollback readiness."
         ),
+        "problem_starter": (
+            "Summarize what is launching, who benefits most, and what would cause "
+            "confusion or downtime if launch details were missed."
+        ),
+        "goals": [
+            "Align product messaging, release notes, and help docs around clear user value.",
+            "Complete technical readiness checks, migrations, and smoke tests before opening access.",
+            "Define a clear rollout sequence with monitoring signals and a fast rollback path.",
+            "Ensure support and internal teams know what changed and how to troubleshoot issues.",
+        ],
+        "non_goals": [
+            "Sneaking unreviewed last-minute feature changes into the launch window.",
+            "Broad brand campaigns or channel experiments unrelated to this release.",
+        ],
+        "approach": [
+            "Write the core positioning, release notes, and user-facing documentation updates.",
+            "Build the pre-launch technical checklist: migrations, flags, env config, and smoke tests.",
+            "Define rollout stages, health metrics to watch, and explicit rollback triggers.",
+            "Run a dry-run end-to-end check on staging or production preview before announcing.",
+        ],
+        "edge_cases": [
+            "Users on stale cached clients or older app versions hitting updated endpoints.",
+            "Feature flags or environment variables missing in production.",
+            "Traffic spikes, quota limits, or broken links in launch announcements.",
+            "Needing to roll back cleanly after users have already created new data.",
+        ],
+        "verification": [
+            "Complete an end-to-end smoke test on the live or staging deployment before public rollout.",
+            "Proofread all user-facing docs, release notes, and screenshots against the shipped UI.",
+            "Confirm monitoring, alerts, and rollback steps work as documented.",
+        ],
         "acceptance_criteria": [
-            "A one-page launch plan exists with audience, messaging, and timeline.",
-            "User-facing docs cover the help article, release notes, and FAQ.",
-            "A test plan lists happy paths, edge cases, and error scenarios.",
-            "All artifacts are saved in the shared workspace.",
+            "User-facing messaging, release notes, and help docs accurately reflect shipped behavior.",
+            "Pre-launch technical checklist (config, migrations, smoke tests) is verified green.",
+            "Rollout plan names target cohorts, key health signals, and rollback triggers.",
+            "Support FAQ covers likely user questions and known limitations.",
+            "Post-launch check-in owner and timing are scheduled.",
         ],
         "tasks": [
-            "Write the launch plan",
-            "Write the user-facing documentation",
-            "Write the test plan",
+            "Draft launch messaging, release notes, and call to action",
+            "Update user-facing documentation and FAQ",
+            "Complete technical readiness and pre-flight smoke tests",
+            "Confirm rollout sequence, monitoring, and rollback plan",
+            "Execute launch and verify live production health",
         ],
         "user_inputs": [
-            {"key": "product", "label": "What product or feature is launching?", "placeholder": "e.g. new checkout flow, mobile app v2", "type": "text", "required": True},
-            {"key": "date", "label": "What's the target launch date?", "placeholder": "e.g. May 15, end of Q2", "type": "text", "required": False},
+            {
+                "key": "product",
+                "label": "What product or release are you launching?",
+                "placeholder": "e.g. v2.0 workspace redesign, self-serve billing",
+                "type": "text",
+                "required": True,
+            },
+            {
+                "key": "timeline",
+                "label": "Target launch date and rollout audience?",
+                "placeholder": "e.g. June 15, beta cohort first then general availability",
+                "type": "text",
+                "required": False,
+            },
         ],
     },
     {
-        "id": "research-report",
-        "name": "Research Report",
-        "description": "Investigate a topic from several angles and pull the findings together.",
+        "id": "research-decision",
+        "name": "Research & Decision Brief",
+        "description": "Compare options across technical, product, and skeptic angles to make a clear call.",
         "icon": "science",
         "produces_doc": True,
         "goal_markdown": (
-            "## What we want\n"
-            "Answer a research question with a synthesis that pulls together "
-            "market context, technical feasibility, and any other relevant angles. "
-            "The lead researcher frames the questions, specialists dig in, and the "
-            "final output is a clear recommendation.\n"
+            "Evaluate realistic options with concrete evidence across product fit, "
+            "technical effort, and downside risks so the team can commit to one "
+            "clear decision and next step."
         ),
+        "problem_starter": (
+            "Frame the decision that needs to be made, why it cannot wait, and what "
+            "happens if we pick the wrong option or do nothing."
+        ),
+        "goals": [
+            "Compare two to four concrete options against the same explicit criteria.",
+            "Ground technical feasibility, effort, and operational cost in real evidence.",
+            "Pressure-test the leading option with a candid skeptic review of failure modes.",
+            "End with one clear recommendation, reversible vs. irreversible tradeoffs, and next actions.",
+        ],
+        "non_goals": [
+            "Building a full production implementation before the decision is approved.",
+            "Exhaustive academic surveys that do not inform the immediate choice.",
+        ],
+        "approach": [
+            "Define the decision question, non-negotiable constraints, and evaluation criteria.",
+            "Gather concrete evidence on each option: user impact, engineering effort, and cost.",
+            "Run a skeptic pass that challenges key assumptions and names what could go wrong.",
+            "Synthesize the comparison into a crisp recommendation and concrete first milestone.",
+        ],
+        "edge_cases": [
+            "Hidden vendor lock-in, pricing cliffs, or maintenance overhead after month one.",
+            "Missing data or unverified assumptions treated as facts.",
+            "Status quo (doing nothing) being omitted as a baseline option.",
+            "Two-way door decisions delayed by over-analysis, or one-way doors rushed without spikes.",
+        ],
+        "verification": [
+            "Cross-check every technical claim against live code, docs, or a quick time-boxed spike.",
+            "Confirm every option was scored against the same criteria and constraints.",
+            "Review the recommendation with stakeholders and record the final call under DECISION.",
+        ],
         "acceptance_criteria": [
-            "The research question is broken into three or four sub-questions.",
-            "A market angle is covered: competitors, pricing, and trends.",
-            "A technical angle is covered: feasibility, architecture, and risks.",
-            "A synthesis ties everything together with a clear recommendation.",
+            "At least two viable options plus the status quo are compared on the same criteria.",
+            "Technical feasibility, effort, and maintenance tradeoffs are backed by concrete evidence.",
+            "A skeptic section explicitly challenges top assumptions and lists key risks.",
+            "One clear recommended path is chosen with concrete next steps and rollback notes.",
         ],
         "tasks": [
-            "Frame the research questions",
-            "Run the market analysis",
-            "Run the technical analysis",
-            "Write the synthesis and recommendation",
+            "Frame decision question, constraints, and scoring criteria",
+            "Evaluate product and user impact across candidate options",
+            "Assess technical feasibility, effort, and maintenance cost",
+            "Run a skeptic review challenging key assumptions and risks",
+            "Write final recommendation and next-step proposal",
         ],
         "user_inputs": [
-            {"key": "question", "label": "What's the research question?", "placeholder": "e.g. Should we build a mobile app?", "type": "text", "required": True},
-            {"key": "angles", "label": "Any specific angles to cover?", "placeholder": "e.g. focus on competitor pricing", "type": "text", "required": False},
-        ],
-    },
-    {
-        "id": "code-review",
-        "name": "Code Review",
-        "description": "Review code from architecture, security, and performance angles.",
-        "icon": "rate_review",
-        "produces_doc": True,
-        "goal_markdown": (
-            "## What we want\n"
-            "Run a thorough code review that covers more than one angle. Each "
-            "reviewer focuses on their lane and flags problems before they ship.\n"
-        ),
-        "acceptance_criteria": [
-            "An architecture review flags design and scalability issues.",
-            "A security review flags injection, auth, and data handling risks.",
-            "A performance review flags slow operations and missing optimizations.",
-            "All findings are saved together in the shared workspace.",
-        ],
-        "tasks": [
-            "Run the architecture review",
-            "Run the security review",
-            "Run the performance review",
-        ],
-        "user_inputs": [
-            {"key": "codebase", "label": "What codebase or PR is being reviewed?", "placeholder": "e.g. PR #123, the auth module", "type": "text", "required": True},
-            {"key": "focus", "label": "Any specific focus areas?", "placeholder": "e.g. focus on the database layer", "type": "text", "required": False},
-        ],
-    },
-    {
-        "id": "content-creation",
-        "name": "Content Creation",
-        "description": "Research, write, edit, and polish a blog post or article.",
-        "icon": "article",
-        "produces_doc": True,
-        "goal_markdown": (
-            "## What we want\n"
-            "Produce a clear, engaging article. The plan covers background "
-            "research, a clean draft, and a polished edit so the piece is ready "
-            "to publish.\n"
-        ),
-        "acceptance_criteria": [
-            "A research brief lists the key facts, stats, and examples.",
-            "A draft is written in plain language with short paragraphs.",
-            "An editor pass cleans up grammar, clarity, and tone.",
-            "The final version is saved in the shared workspace.",
-        ],
-        "tasks": [
-            "Research the topic",
-            "Write the draft",
-            "Edit and polish",
-        ],
-        "user_inputs": [
-            {"key": "topic", "label": "What's the topic?", "placeholder": "e.g. why remote work is here to stay", "type": "text", "required": True},
-            {"key": "audience", "label": "Who is the target audience?", "placeholder": "e.g. startup founders, engineers", "type": "text", "required": False},
-        ],
-    },
-    {
-        "id": "incident-response",
-        "name": "Incident Response",
-        "description": "Diagnose, fix, communicate, and document an incident.",
-        "icon": "warning",
-        "produces_doc": True,
-        "goal_markdown": (
-            "## What we want\n"
-            "Respond to an incident with a clear commander, a diagnosis, a fix, "
-            "and honest customer communication. Nothing falls through the cracks.\n"
-        ),
-        "acceptance_criteria": [
-            "Severity is assessed and a status update is written for stakeholders.",
-            "The root cause is found and written up.",
-            "A fix is implemented with a regression test.",
-            "A customer-facing update explains what happened and the next steps.",
-        ],
-        "tasks": [
-            "Assess severity and write the status update",
-            "Diagnose the root cause",
-            "Implement and test the fix",
-            "Write the customer communication",
-        ],
-        "user_inputs": [
-            {"key": "incident", "label": "Describe the incident and symptoms", "placeholder": "e.g. login is failing for all users since 2pm", "type": "textarea", "required": True},
-        ],
-    },
-    {
-        "id": "api-design",
-        "name": "API Design",
-        "description": "Design an API with input from design, developer experience, and security.",
-        "icon": "api",
-        "produces_doc": True,
-        "goal_markdown": (
-            "## What we want\n"
-            "Design an API that is clean to use, safe to call, and easy to consume. "
-            "The plan covers the spec itself, a developer experience review, and a "
-            "security review.\n"
-        ),
-        "acceptance_criteria": [
-            "An API spec exists with endpoints, request and response shapes, auth, and error handling.",
-            "A developer experience review confirms the API is intuitive and well named.",
-            "A security review flags login, data exposure, and rate limiting gaps.",
-        ],
-        "tasks": [
-            "Draft the API spec",
-            "Run the developer experience review",
-            "Run the security review",
-        ],
-        "user_inputs": [
-            {"key": "api", "label": "What API are you designing?", "placeholder": "e.g. payments API, user profile API", "type": "text", "required": True},
-            {"key": "consumers", "label": "Who will use it?", "placeholder": "e.g. mobile apps, third-party developers", "type": "text", "required": False},
-        ],
-    },
-    {
-        "id": "strategy-planning",
-        "name": "Strategy Planning",
-        "description": "Develop a strategy with product, technical, business, and skeptic angles.",
-        "icon": "strategy",
-        "produces_doc": True,
-        "goal_markdown": (
-            "## What we want\n"
-            "Work out whether and how to pursue an opportunity. The plan includes "
-            "a product brief, a technical feasibility read, a business case, and a "
-            "devil's advocate challenge so we do not miss the downside.\n"
-        ),
-        "acceptance_criteria": [
-            "An opportunity brief defines the problem, audience, and urgency.",
-            "A technical assessment covers feasibility, effort, and risks.",
-            "A business case covers market size, revenue potential, and go-to-market.",
-            "A contrarian brief challenges every key assumption.",
-        ],
-        "tasks": [
-            "Write the opportunity brief",
-            "Write the technical assessment",
-            "Write the business case",
-            "Write the contrarian brief",
-        ],
-        "user_inputs": [
-            {"key": "opportunity", "label": "What opportunity or decision are you evaluating?", "placeholder": "e.g. build a native mobile app vs. improve the web app", "type": "text", "required": True},
-            {"key": "constraints", "label": "Any key constraints or context?", "placeholder": "e.g. 3-person team, 6-month runway", "type": "text", "required": False},
-        ],
-    },
-    {
-        "id": "ia-review",
-        "name": "IA Review",
-        "description": "Review an app's information architecture from several UX angles.",
-        "icon": "account_tree",
-        "produces_doc": True,
-        "goal_markdown": (
-            "## What we want\n"
-            "Look at the app's navigation, labels, and discoverability through "
-            "multiple lenses. The goal is a concrete set of recommendations that "
-            "reduce cognitive load.\n"
-        ),
-        "acceptance_criteria": [
-            "An IA analysis maps the page hierarchy and flags where users get lost.",
-            "A first-time-user walkthrough captures confusion in the first five minutes.",
-            "A naming audit lists inconsistent labels and jargon to fix.",
-            "A consolidation proposal recommends a simpler navigation structure.",
-        ],
-        "tasks": [
-            "Map the information architecture",
-            "Do the first-time-user walkthrough",
-            "Run the naming audit",
-            "Write the consolidation proposal",
-        ],
-        "user_inputs": [
-            {"key": "product", "label": "What app or product are you reviewing?", "placeholder": "e.g. the onboarding flow, the settings page", "type": "text", "required": True},
-            {"key": "concern", "label": "What's the main concern?", "placeholder": "e.g. users keep getting lost in navigation", "type": "text", "required": False},
-        ],
-    },
-    {
-        "id": "weekly-review-writeup",
-        "name": "Weekly review writeup",
-        "description": "Turn the week's work into a short, honest writeup.",
-        "icon": "event_note",
-        "produces_doc": True,
-        "goal_markdown": (
-            "## What we want\n"
-            "A short writeup that captures what shipped this week, what got stuck, "
-            "and the top priorities for next week. Plain language, no spin.\n"
-        ),
-        "acceptance_criteria": [
-            "A list of what shipped this week is included.",
-            "A list of what got stuck or slipped is included.",
-            "The top two or three priorities for next week are named.",
-        ],
-        "tasks": [
-            "Collect what shipped this week",
-            "Collect what got stuck",
-            "Name next week's priorities",
-        ],
-        "user_inputs": [
-            {"key": "notes", "label": "Paste your raw notes from the week", "placeholder": "What shipped, what got stuck, what's coming up...", "type": "textarea", "required": True},
-        ],
-    },
-    {
-        "id": "launch-announcement",
-        "name": "Launch announcement",
-        "description": "Write an announcement that explains what shipped and why it matters.",
-        "icon": "campaign",
-        "produces_doc": True,
-        "goal_markdown": (
-            "## What we want\n"
-            "A short announcement that tells customers what just shipped, who it "
-            "helps, and how to try it. Plain language, no jargon, one clear call "
-            "to action.\n"
-        ),
-        "acceptance_criteria": [
-            "The announcement names what shipped in one sentence.",
-            "The audience and the benefit are clearly stated.",
-            "A single call to action is included.",
-            "The tone is plain language and friendly.",
-        ],
-        "tasks": [
-            "Draft the announcement",
-            "Add the call to action",
-            "Proofread and polish",
-        ],
-        "user_inputs": [
-            {"key": "what", "label": "What shipped?", "placeholder": "e.g. dark mode, new billing page", "type": "text", "required": True},
-            {"key": "audience", "label": "Who is the announcement for?", "placeholder": "e.g. customers, internal team, press", "type": "text", "required": False},
+            {
+                "key": "question",
+                "label": "What decision or question are you evaluating?",
+                "placeholder": "e.g. build sync in-house vs. adopt a hosted provider",
+                "type": "text",
+                "required": True,
+            },
+            {
+                "key": "constraints",
+                "label": "What constraints or decision criteria matter most?",
+                "placeholder": "e.g. 2-week budget, offline support, low ongoing maintenance",
+                "type": "text",
+                "required": False,
+            },
         ],
     },
 ]
 
 
 def list_spec_templates() -> list[dict[str, Any]]:
-    """Return the built-in plan templates."""
+    """Return the built-in spec templates."""
     return BUILTIN_SPEC_TEMPLATES
 
 
 def get_spec_template(template_id: str) -> Optional[dict[str, Any]]:
-    """Return a single plan template by id, or None if not found."""
+    """Return a single spec template by id, or None if not found."""
     for t in BUILTIN_SPEC_TEMPLATES:
         if t["id"] == template_id:
             return t
     return None
+
+
+def _note_is_captured_by_inputs(note_text: str, clean_inputs: dict[str, str]) -> bool:
+    """Return True if note_text only repeats text already present in clean_inputs."""
+    if not clean_inputs:
+        return False
+    values = list(clean_inputs.values())
+    if note_text in values:
+        return True
+    combined = "\n".join(values)
+    lines = [line.strip() for line in note_text.splitlines() if line.strip()]
+    if lines and all(line in combined for line in lines):
+        return True
+    return False
+
+
+def render_spec_from_template(
+    template: dict[str, Any],
+    title: str,
+    *,
+    inputs: Optional[dict[str, str]] = None,
+    note: Optional[str] = None,
+) -> str:
+    """Render one clean markdown spec body (without YAML frontmatter) from a template.
+
+    Sections are emitted in exact order:
+    Problem, Goals, Non-goals, Solution, Edge cases & risks, Planned tasks,
+    Acceptance criteria, Verification, USER FEEDBACK, DECISION, References.
+    """
+    _ = title  # Frontmatter carries the title; kept in signature for caller clarity.
+    clean_inputs: dict[str, str] = {}
+    if inputs:
+        for key, raw in inputs.items():
+            if isinstance(raw, str):
+                val = raw.strip()
+                if val:
+                    clean_inputs[key] = val
+
+    input_defs: list[dict[str, Any]] = list(template.get("user_inputs") or [])
+    primary_def = input_defs[0] if len(input_defs) >= 1 else None
+    secondary_def = input_defs[1] if len(input_defs) >= 2 else None
+
+    used_keys: set[str] = set()
+    primary_val = ""
+    if primary_def and primary_def["key"] in clean_inputs:
+        primary_val = clean_inputs[primary_def["key"]]
+        used_keys.add(primary_def["key"])
+
+    secondary_val = ""
+    if secondary_def and secondary_def["key"] in clean_inputs:
+        secondary_val = clean_inputs[secondary_def["key"]]
+        used_keys.add(secondary_def["key"])
+
+    extra_inputs = [
+        (k, v) for k, v in clean_inputs.items() if k not in used_keys
+    ]
+
+    note_text = (note or "").strip()
+    note_in_problem = bool(note_text and not clean_inputs)
+    note_in_solution = bool(
+        note_text
+        and clean_inputs
+        and not _note_is_captured_by_inputs(note_text, clean_inputs)
+    )
+
+    sections: list[str] = []
+
+    # 1. Problem
+    problem_parts: list[str] = []
+    if primary_val and primary_def is not None:
+        problem_parts.append(f"**{primary_def['label']}** {primary_val}")
+    elif note_in_problem:
+        problem_parts.append(note_text)
+    problem_starter = (
+        template.get("problem_starter") or template.get("goal_markdown") or ""
+    ).strip()
+    if problem_starter:
+        problem_parts.append(problem_starter)
+    sections.append("## Problem\n\n" + "\n\n".join(problem_parts))
+
+    # 2. Goals
+    goals_parts: list[str] = []
+    if secondary_val and secondary_def is not None:
+        goals_parts.append(f"**{secondary_def['label']}** {secondary_val}")
+    goals_list = [g.strip() for g in (template.get("goals") or []) if g and g.strip()]
+    if goals_list:
+        goals_parts.append("\n".join(f"- {item}" for item in goals_list))
+    sections.append("## Goals\n\n" + "\n\n".join(goals_parts))
+
+    # 3. Non-goals
+    non_goals_list = [
+        item.strip() for item in (template.get("non_goals") or []) if item and item.strip()
+    ]
+    non_goals_body = "\n".join(f"- {item}" for item in non_goals_list)
+    sections.append("## Non-goals\n\n" + non_goals_body)
+
+    # 4. Solution
+    solution_parts: list[str] = []
+    approach_list = [
+        step.strip() for step in (template.get("approach") or []) if step and step.strip()
+    ]
+    if approach_list:
+        solution_parts.append("\n".join(f"- {step}" for step in approach_list))
+    if extra_inputs:
+        solution_parts.append(
+            "\n".join(f"- **{k}:** {v}" for k, v in extra_inputs)
+        )
+    if note_in_solution:
+        solution_parts.append(f"**Additional notes:** {note_text}")
+    sections.append("## Solution\n\n" + "\n\n".join(solution_parts))
+
+    # 5. Edge cases & risks
+    edge_cases_list = [
+        item.strip() for item in (template.get("edge_cases") or []) if item and item.strip()
+    ]
+    edge_cases_body = "\n".join(f"- {item}" for item in edge_cases_list)
+    sections.append("## Edge cases & risks\n\n" + edge_cases_body)
+
+    # 6. Planned tasks
+    tasks_list = [
+        task.strip() for task in (template.get("tasks") or []) if task and task.strip()
+    ]
+    tasks_body = "\n".join(f"{idx}. {task}" for idx, task in enumerate(tasks_list, 1))
+    sections.append("## Planned tasks\n\n" + tasks_body)
+
+    # 7. Acceptance criteria (single checklist, never duplicated)
+    criteria_list = [
+        item.strip()
+        for item in (template.get("acceptance_criteria") or [])
+        if item and item.strip()
+    ]
+    ac_body = "\n".join(f"- [ ] {item}" for item in criteria_list) if criteria_list else "- [ ] "
+    sections.append("## Acceptance criteria\n\n" + ac_body)
+
+    # 8. Verification
+    verification_list = [
+        item.strip()
+        for item in (template.get("verification") or [])
+        if item and item.strip()
+    ]
+    verification_body = "\n".join(f"- {item}" for item in verification_list)
+    sections.append("## Verification\n\n" + verification_body)
+
+    # 9. USER FEEDBACK
+    sections.append("## USER FEEDBACK\n\n*(Reserved for your overrides and decisions.)*")
+
+    # 10. DECISION
+    sections.append("## DECISION\n\n*(Final calls on open questions will be recorded here.)*")
+
+    # 11. References
+    sections.append("## References\n\n<!-- Related specs, tasks, or files -->")
+
+    return "\n\n".join(sections) + "\n"
 
 
 def canonical_spec_template_body() -> str:
