@@ -3,6 +3,7 @@ import type { Logger } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import fs from 'node:fs'
+import http from 'node:http'
 import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
@@ -36,6 +37,11 @@ const httpsConfig = fs.existsSync(keyPath) && fs.existsSync(certPath)
   ? { key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) }
   : undefined
 
+// The backend serves https only when this certificate exists, so talk to it the
+// same way. A fresh checkout has none and gets plain http on both sides.
+const backendScheme = httpsConfig ? 'https' : 'http'
+const backendTarget = () => resolveActiveBackendTarget({ scheme: backendScheme })
+
 // →1431 Vite 8 uses http2.createSecureServer which enables HTTP/2 multiplexing.
 // The browser can open 50+ concurrent streams over one connection; each becomes
 // a separate proxied HTTP/1.1 request. http-proxy-3 defaults to agent:false (no
@@ -53,7 +59,7 @@ const httpsConfig = fs.existsSync(keyPath) && fs.existsSync(certPath)
 // Needle 287 (dead-socket hangs after backend restart) is still covered: when the
 // backend restarts the OS closes the socket, ECONNRESET fires immediately, and the
 // existing proxy error handler returns a fast 502. Connection:close is no longer needed.
-const backendAgent = new https.Agent({
+const backendAgent = new (httpsConfig ? https : http).Agent({
   keepAlive: true,
   keepAliveMsecs: 5_000,
   // →2777: 24, up from 10. The pool used to be shared with the app's 8
@@ -69,7 +75,7 @@ const backendAgent = new https.Agent({
 // is one long-lived connection; pooling buys nothing and lets streams pin
 // pool slots that HTTP saves need. No keepAlive: one handshake per stream
 // open is cheap, and stream sockets never enter a reuse pool to go stale.
-const wsAgent = new https.Agent({
+const wsAgent = new (httpsConfig ? https : http).Agent({
   keepAlive: false,
   rejectUnauthorized: false,
 })
@@ -255,13 +261,13 @@ export default defineConfig({
       // must sit ABOVE '/api' because vite picks the first matching key in
       // insertion order.
       '^/api/.+/suggest(\\?|$)': {
-        target: resolveActiveBackendTarget(),
+        target: backendTarget(),
         secure: false,
         changeOrigin: true,
         proxyTimeout: 120_000,
         agent: backendAgent,
         configure: (proxy, opts) => {
-          bindDynamicProxyTarget(proxy, opts)
+          bindDynamicProxyTarget(proxy, opts, backendTarget)
           proxy.on('error', (err, _req, res) => {
             // Dead sockets (backend restart) still fail fast: ECONNRESET
             // fires immediately regardless of proxyTimeout.
@@ -282,13 +288,13 @@ export default defineConfig({
       // so the 8 per-tab /api/ws streams never occupy the pooled HTTP
       // agent's slots. proxyTimeout stays unset: streams are idle by design.
       '^/api/ws/': {
-        target: resolveActiveBackendTarget(),
+        target: backendTarget(),
         secure: false,
         changeOrigin: true,
         ws: true,
         agent: wsAgent,
         configure: (proxy, opts) => {
-          bindDynamicProxyTarget(proxy, opts)
+          bindDynamicProxyTarget(proxy, opts, backendTarget)
           proxy.on('error', (err) => {
             proxyErrLog('[vite proxy /api/ws] error:', err)
           })
@@ -300,7 +306,7 @@ export default defineConfig({
         // Uvicorn binds IPv4 only, so every proxy request starts with
         // a refused IPv6 attempt that poisons the connection pool and
         // causes intermittent ETIMEDOUT on the IPv4 fallback. Needle 315.
-        target: resolveActiveBackendTarget(),
+        target: backendTarget(),
         secure: false,  // accept self-signed cert (backendAgent also sets rejectUnauthorized:false)
         changeOrigin: true,
         proxyTimeout: 5000,
@@ -311,7 +317,7 @@ export default defineConfig({
         // Pooled TLS agent — see backendAgent comment above (→1431).
         agent: backendAgent,
         configure: (proxy, opts) => {
-          bindDynamicProxyTarget(proxy, opts)
+          bindDynamicProxyTarget(proxy, opts, backendTarget)
           proxy.on('error', (err, _req, res) => {
             // Make upstream failures a fast 502 instead of a hung
             // socket so the frontend fetch fails quickly and the
@@ -338,14 +344,14 @@ export default defineConfig({
       // and all three WS connections fail. changeOrigin fixes the Host header
       // sent to uvicorn (was localhost:3010, must be localhost:8000).
       '/ws': {
-        target: resolveActiveBackendTarget(),
+        target: backendTarget(),
         ws: true,
         secure: false,
         changeOrigin: true,
         proxyTimeout: 5000,
         agent: backendAgent,
         configure: (proxy, opts) => {
-          bindDynamicProxyTarget(proxy, opts)
+          bindDynamicProxyTarget(proxy, opts, backendTarget)
           proxy.on('error', (err, _req, res) => {
             proxyErrLog('[vite proxy /ws] error:', err)
             try {
