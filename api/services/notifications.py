@@ -6,6 +6,7 @@ app restarts and git pulls without ever touching the repo.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -15,6 +16,19 @@ from services.youros_paths import youros_home
 
 MYOS_DIR = youros_home()
 NOTIFICATIONS_FILE = MYOS_DIR / "notifications.json"
+_active_event_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def _capture_running_loop() -> Optional[asyncio.AbstractEventLoop]:
+    """Record and return the currently running asyncio loop when present."""
+    global _active_event_loop
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    if not loop.is_closed():
+        _active_event_loop = loop
+    return loop
 
 # Hard cap on the persistent notification store. When we hit the cap we
 # drop the oldest entries so the bell never shows hundreds of unread items
@@ -93,6 +107,7 @@ class Notification:
 
 class NotificationsService:
     def _load(self) -> list[Notification]:
+        _capture_running_loop()
         MYOS_DIR.mkdir(parents=True, exist_ok=True)
         if not NOTIFICATIONS_FILE.exists():
             return []
@@ -224,12 +239,13 @@ class NotificationsService:
                     "count": prev_count + 1,
                 }
                 self._save(notifications)
+                self._publish_live_event("notification_updated", existing)
                 return existing
 
         # Dedup: if a notification with the same (type, target) already
         # exists, refresh its timestamp and bump a count instead of inserting
         # a new row. For one-shot types like spec_complete the dedup applies
-        # even after the user has read it — a spec that shipped once never
+        # even after the user has read it: a spec that shipped once never
         # needs to announce itself again. For other types the dedup only
         # applies while unread, so re-triggerable events (agent completion,
         # etc.) still show up after the user clears the tray.
@@ -256,6 +272,7 @@ class NotificationsService:
                         "count": prev_count + 1,
                     }
                     self._save(notifications)
+                    self._publish_live_event("notification_updated", existing)
                     return existing
 
         notifications.insert(0, n)
@@ -270,8 +287,32 @@ class NotificationsService:
         # Fire a web push notification so the user sees it even when
         # the browser tab is in the background or closed.
         self._send_push(n)
+        self._publish_live_event("notification_added", n)
 
         return n
+
+    def _publish_live_event(self, event_type: str, notification: "Notification") -> None:
+        """Best-effort non-blocking publish to the live notifications WebSocket bus."""
+        try:
+            from services.notifications_events import bus
+
+            payload = {"notification": notification.to_dict()}
+            running_loop = _capture_running_loop()
+            if running_loop is not None:
+                running_loop.create_task(bus.publish(event_type, payload))
+                return
+            target_loop = _active_event_loop
+            if (
+                target_loop is not None
+                and not target_loop.is_closed()
+                and target_loop.is_running()
+            ):
+                asyncio.run_coroutine_threadsafe(
+                    bus.publish(event_type, payload),
+                    target_loop,
+                )
+        except Exception:
+            pass
 
     _URGENT_NOTIFICATION_TYPES = frozenset({
         "approval_needed",
@@ -302,9 +343,11 @@ class NotificationsService:
             pass
 
     def list_all(self) -> list[Notification]:
+        _capture_running_loop()
         return self._load()
 
     def list_unread(self) -> list[Notification]:
+        _capture_running_loop()
         return [n for n in self._load() if not n.read]
 
     def mark_read(self, notification_id: str) -> bool:

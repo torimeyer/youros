@@ -7,29 +7,54 @@ from pathlib import Path
 from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel, field_validator
 from services import ostk_context_pages, recent_deletes
+from services.app_paths import (
+    get_app_assets_dir,
+    get_custom_verbs_path,
+    is_bundled_app,
+)
 
 router = APIRouter(tags=["ostk"])
 
 _VERB_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]*$")
 
-_VERBS_FILE = Path(__file__).resolve().parents[2] / "config" / "custom_verbs.jsonl"
+_DEFAULT_VERBS_FILE = get_custom_verbs_path()
+_VERBS_FILE = _DEFAULT_VERBS_FILE
 
 
-def _read_verbs() -> list[dict]:
-    if not _VERBS_FILE.exists():
-        return []
-    verbs = []
-    for line in _VERBS_FILE.read_text().splitlines():
+def _effective_verbs_path() -> Path:
+    """Return monkeypatched _VERBS_FILE in tests, otherwise bundle-aware path."""
+    if _VERBS_FILE != _DEFAULT_VERBS_FILE:
+        return Path(_VERBS_FILE)
+    return get_custom_verbs_path()
+
+
+def _parse_verbs_file(path: Path) -> list[dict]:
+    verbs: list[dict] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line:
             verbs.append(json.loads(line))
     return verbs
 
 
+def _read_verbs() -> list[dict]:
+    target = _effective_verbs_path()
+    if target.exists():
+        return _parse_verbs_file(target)
+
+    if _VERBS_FILE == _DEFAULT_VERBS_FILE and is_bundled_app():
+        bundled_seed = get_app_assets_dir() / "config" / "custom_verbs.jsonl"
+        if bundled_seed.is_file():
+            return _parse_verbs_file(bundled_seed)
+    return []
+
+
 def _write_verbs(verbs: list[dict]) -> None:
-    _VERBS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    _VERBS_FILE.write_text(
-        "\n".join(json.dumps(v) for v in verbs) + ("\n" if verbs else "")
+    target = _effective_verbs_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "\n".join(json.dumps(v) for v in verbs) + ("\n" if verbs else ""),
+        encoding="utf-8",
     )
 
 
@@ -46,6 +71,7 @@ class VerbCreate(BaseModel):
 
 
 @router.post("/ostk/language/verb")
+@router.post("/ostk/verbs")
 def register_verb(body: VerbCreate):
     verbs = _read_verbs()
     verbs.append({"name": body.name, "description": body.description})
@@ -54,6 +80,7 @@ def register_verb(body: VerbCreate):
 
 
 @router.get("/ostk/language/verbs")
+@router.get("/ostk/verbs")
 def list_verbs():
     return {"verbs": _read_verbs()}
 

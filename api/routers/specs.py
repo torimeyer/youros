@@ -3002,9 +3002,9 @@ async def _build_artifact_agent(
         "Ground your work in any attached Library sources (KNOWLEDGE directive). "
         "Return the output file path in your final message.\n"
         "When the artifact file is written, register it so the artifact "
-        "registry links it to this spec's journey (→2532): "
+        "registry links it to this spec's journey (->2532): "
         f"`curl -sSk --connect-timeout 3 -m 5 -X POST "
-        f"https://127.0.0.1:8000/api/specs/{spec_path}/artifacts "
+        f"{__import__('config').get_local_api_base_url()}/api/specs/{spec_path}/artifacts "
         "-H 'Content-Type: application/json' "
         '-d \'{"artifact_path": "<path/to/artifact>"}\'`\n'
     )
@@ -3047,9 +3047,11 @@ def build_recheck_preamble(spawn_lock: list) -> str:
     before making any file edits, so a late-arriving duplicate spawn
     aborts cleanly instead of clobbering in-progress work.
     """
+    from config import get_local_api_base_url
+
     return (
         "## Conflict recheck (do this FIRST, before any other step)\n\n"
-        "Call `curl -sSk --connect-timeout 3 -m 5 https://127.0.0.1:8000/api/agents` "
+        f"Call `curl -sSk --connect-timeout 3 -m 5 {get_local_api_base_url()}/api/agents` "
         "to list active agents. If any agent OTHER THAN YOURSELF holds any path in your "
         f"spawn locks ({spawn_lock!r}), exit immediately with a message naming the "
         "conflicting agent. Do NOT proceed with any file edits.\n\n"
@@ -3378,13 +3380,15 @@ async def build_spec(spec_path: str, model: Optional[str] = None, preview: bool 
         # Use a task-specific lock so parallel builder spawns for different
         # tasks never conflict with each other, while preventing the same
         # task from being spawned twice (same lock key → 409 if still held).
+        from config import get_local_api_base_url as _get_local_api_base_url
+
         spawn_lock = [f"tasks/{task_id}"] if task_id else [f"specs/{spec_path}"]
         prompt_with_close = (
             build_recheck_preamble(spawn_lock)
             + prompt
             + "\n\n## When done\n\n"
             + f"Delete task {task_id} via `curl -sSk --connect-timeout 3 -m 5 "
-            + f"-X DELETE https://127.0.0.1:8000/api/tasks/{task_id}` so "
+            + f"-X DELETE {_get_local_api_base_url()}/api/tasks/{task_id}` so "
             + "the spec's progress bar updates and the Tasks page does not "
             + "keep the spec-build row around after the work is done.\n"
         )

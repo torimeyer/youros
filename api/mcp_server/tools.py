@@ -117,6 +117,7 @@ async def handle_spec_list(_args: dict) -> Any:
 
 async def handle_agent_spawn(args: dict) -> Any:
     import httpx
+    from config import get_local_api_base_url
     payload = {
         "name": args["name"],
         "prompt": args["prompt"],
@@ -124,7 +125,7 @@ async def handle_agent_spawn(args: dict) -> Any:
         "description": args.get("description", args["prompt"][:80]),
     }
     async with httpx.AsyncClient(verify=False, timeout=10) as client:
-        resp = await client.post("https://127.0.0.1:8000/api/agents", json=payload)
+        resp = await client.post(f"{get_local_api_base_url()}/api/agents", json=payload)
         resp.raise_for_status()
         return resp.json()
 

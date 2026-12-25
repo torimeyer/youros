@@ -8,14 +8,19 @@ All functions are wrapped in try/except and will never raise.
 """
 import json
 import logging
+import os
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import config as _config
 from config import PROJECT_ROOT
+from services.app_paths import get_engine_ostk_dir, is_bundled_app
 
 logger = logging.getLogger(__name__)
+
+_DEFAULT_PROJECT_ROOT = PROJECT_ROOT
 
 # Per-request trace ID. Set by TraceMiddleware for each HTTP request.
 # Default is empty string so callers never receive None.
@@ -25,6 +30,19 @@ _trace_id_var: ContextVar[str] = ContextVar("_trace_id_var", default="")
 def get_trace_id() -> str:
     """Return the trace ID for the current request context."""
     return _trace_id_var.get()
+
+
+def _resolve_audit_ostk_dir() -> Path:
+    """Resolve the mutable .ostk directory for audit.jsonl."""
+    if is_bundled_app() or os.environ.get("YOUROS_OSTK_STATE_DIR", "").strip():
+        return get_engine_ostk_dir(_config.PROJECT_ROOT)
+    if PROJECT_ROOT != _DEFAULT_PROJECT_ROOT:
+        patched = Path(PROJECT_ROOT)
+        legacy_parent = patched.parent / ".ostk"
+        if legacy_parent.is_dir() and not patched.exists():
+            return legacy_parent
+        return get_engine_ostk_dir(patched)
+    return Path(_config.OSTK_DIR)
 
 
 def trace_event(name: str, **kwargs: Any) -> None:
@@ -53,7 +71,7 @@ def trace_event(name: str, **kwargs: Any) -> None:
 
         # Tier A: durable append to audit.jsonl
         try:
-            ostk_dir = Path(PROJECT_ROOT).parent / ".ostk"
+            ostk_dir = _resolve_audit_ostk_dir()
             audit_path = ostk_dir / "audit.jsonl"
             audit_path.parent.mkdir(parents=True, exist_ok=True)
             with audit_path.open("a", encoding="utf-8") as fh:

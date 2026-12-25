@@ -97,6 +97,22 @@ When you spawn Claude Code subagents, yourOS can register them on its **Agents**
 
 All three options point at `~/.youros/hooks/register-agent.sh`, which `install.sh` stages automatically.
 
+### Building the native macOS desktop app locally (Apple Silicon, developer preview)
+
+Public notarized `.dmg` downloads are not live yet while clean-Mac VM verification and release sign-off gates are in progress, so `./install.sh` remains the recommended way to install today. Contributors on Apple Silicon (`arm64`) running macOS 14 or newer with Xcode (or the Swift 5.10+ command line toolchain), Node 18+, and [`uv`](https://docs.astral.sh/uv/) can assemble and test the standalone `.app` and `.dmg` locally:
+
+```bash
+# Isolated development build (com.getyouros.desktop.dev on port 18765;
+# stores state under ~/Library/Application Support/yourOS-Dev/ and never
+# touches a live ~/.youros/ workspace or port 8000)
+bash scripts/build-mac-app.sh --mode dev --skip-dmg --out /tmp/youros-mac-dev
+
+# Internal QA .app + .dmg package (reusing an existing assembled runtime for fast iteration)
+bash scripts/build-mac-app.sh --mode internal --out /tmp/youros-mac-internal
+```
+
+`scripts/build-mac-app.sh` compiles `app/dist` and the native Swift shell, bundles a relocatable Python 3.13 runtime without Homebrew dynamic library links, enforces a secret-file exclusion check, and signs every embedded Mach-O binary under Hardened Runtime. Public release builds (`--mode public-release`) enforce hard release gates requiring explicit `ostk` redistribution approval, a `Developer ID Application` certificate, and Apple notarization.
+
 ## Start, Stop, Update, and Uninstall
 
 ### Start

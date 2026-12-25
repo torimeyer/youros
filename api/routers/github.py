@@ -298,10 +298,13 @@ def _github_redirect_uri() -> str:
     this from ``request.base_url``, which arrives through the vite dev proxy
     as ``http://`` and produced a scheme mismatch with the registered app
     (the callback came back as http://localhost:8000/...). Prefer an explicit
-    override, else default to the https backend callback so the auth request
-    and the token-exchange callback always agree.
+    override, else derive from the active loopback base URL (defaulting to
+    https on legacy port 8000 when YOUROS_PROTOCOL is unset).
     """
-    return os.environ.get("GITHUB_REDIRECT_URI") or "https://localhost:8000/api/github/callback"
+    from config import get_local_api_base_url
+
+    base = get_local_api_base_url(host="localhost", default_protocol="https")
+    return os.environ.get("GITHUB_REDIRECT_URI") or f"{base}/api/github/callback"
 
 
 def _build_github_auth_url(request: Request, return_to: str) -> str | None:

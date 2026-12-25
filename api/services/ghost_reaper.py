@@ -364,8 +364,9 @@ async def run_forever() -> None:
     event handler. Never raises; logs warnings and continues.
     """
     from config import PROJECT_ROOT
+    from services.app_paths import get_transcripts_dir
 
-    transcripts_dir = PROJECT_ROOT / "transcripts"
+    transcripts_dir = get_transcripts_dir(PROJECT_ROOT)
 
     # Boot-time cleanup: run immediately so leftover ghosts from prior
     # sessions are removed before the first user interaction.

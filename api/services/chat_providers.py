@@ -1952,7 +1952,7 @@ def _system_prompt() -> str:
         "(e.g. 'docs/spec/...' or 'docs/draft/...'), call that instead to create all tasks at once. "
         "If you do NOT have a create_task tool (e.g. you only have Bash), use the Bash tool to POST "
         "each task to the yourOS API: "
-        "curl -sk -X POST https://127.0.0.1:8000/api/tasks "
+        f"curl -sk -X POST {__import__('config').get_local_api_base_url()}/api/tasks "
         "-H 'Content-Type: application/json' "
         "-d '{\"title\": \"<title>\", \"priority\": \"P1\", \"description\": \"<desc>\"}' "
         "Run one curl per task, then report the task IDs from the JSON responses. "

@@ -211,6 +211,7 @@ async def lifespan(app: FastAPI):
     # local account. Make them owner-only once per start.
     from services.secret_files import tighten_secret_file_modes
     await asyncio.to_thread(tighten_secret_file_modes)
+    power_controller = None
     if not _running_under_pytest():
         try:
             from services.engine_ownership import write_engine_owner_record
@@ -226,7 +227,18 @@ async def lifespan(app: FastAPI):
         )
     else:
         await _start_autonomous_background_work(app)
+        if not _running_under_pytest():
+            try:
+                from services.mac_power_assertion import start_mac_power_assertion_monitor
+                power_controller = start_mac_power_assertion_monitor()
+            except Exception:
+                power_controller = None
     yield
+    if power_controller is not None:
+        try:
+            await power_controller.stop()
+        except Exception:
+            pass
     await notify_chat_clients_on_shutdown()
     try:
         from services import claude_code_provider
@@ -568,7 +580,8 @@ async def prune_stale_agent_state():
 async def fix_audit_watermark():
     """Auto-fix audit.jsonl watermark if it drifted from the actual file size."""
     import os
-    ostk_dir = Path(__file__).resolve().parent.parent / ".ostk"
+    import config
+    ostk_dir = Path(config.OSTK_DIR)
     audit_file = ostk_dir / "audit.jsonl"
     size_file = ostk_dir / "audit.size"
     if audit_file.exists() and size_file.exists():

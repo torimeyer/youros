@@ -31,12 +31,24 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-# Repo root — two parents up from api/services/claude_code_provider.py.
-# Passed as cwd to every claude subprocess so the Claude Code CLI finds
-# .claude/settings.json (with PreToolUse hooks) and .mcp.json (with the
-# ostk MCP server) at the project root rather than inheriting the
-# uvicorn worker's api/ directory where neither file exists directly.
+# Repo root: two parents up from api/services/claude_code_provider.py.
+# Passed as cwd to every claude subprocess in git checkouts, or resolved via
+# config.get_active_repo_path() when running from a signed .app bundle.
 _REPO_ROOT: Path = Path(__file__).parent.parent.parent
+_DEFAULT_REPO_ROOT: Path = _REPO_ROOT
+
+
+def _effective_workspace_cwd() -> Path:
+    """Return the workspace working directory for Claude CLI subprocesses."""
+    from services.app_paths import is_bundled_app, is_inside_app_bundle
+
+    if _REPO_ROOT != _DEFAULT_REPO_ROOT and not is_inside_app_bundle(_REPO_ROOT):
+        return Path(_REPO_ROOT)
+    if is_bundled_app() or is_inside_app_bundle(_REPO_ROOT):
+        import config as _cfg
+
+        return _cfg.get_active_repo_path()
+    return Path(_REPO_ROOT)
 
 from fastapi import WebSocket
 
@@ -908,7 +920,7 @@ async def complete(
                 capture_output=True,
                 timeout=30,
                 env=env,
-                cwd=str(_REPO_ROOT),
+                cwd=str(_effective_workspace_cwd()),
             )
         )
         if result.returncode != 0:
@@ -998,7 +1010,7 @@ class ClaudeCodeRuntimeProvider(DefaultRuntimeProvider):
             env.pop(key, None)
         env = augmented_subprocess_env(env)
 
-        _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+        workspace_cwd = _effective_workspace_cwd()
         cmd = [claude_bin, "--print", claude_arg]
         logger.info("skills.run: spawning job=%s skill=%s cmd=%s", job_id, skill_id, " ".join(cmd))
         try:
@@ -1007,7 +1019,7 @@ class ClaudeCodeRuntimeProvider(DefaultRuntimeProvider):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
-                cwd=str(_REPO_ROOT),
+                cwd=str(workspace_cwd),
             )
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
             if proc.returncode != 0:
@@ -1347,7 +1359,7 @@ async def stream_chat(
                     # found directly, so hooks never fire and ostk MCP tools
                     # are unavailable, causing the model to fall back to
                     # native Grep/Read.
-                    cwd=str(_REPO_ROOT),
+                    cwd=str(_effective_workspace_cwd()),
                     # A single Claude Code stream event (e.g. a tool_result
                     # containing a large Read or Grep output) can be much
                     # larger than asyncio's default 64 KiB StreamReader limit.

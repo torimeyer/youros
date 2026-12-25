@@ -1285,10 +1285,11 @@ async def _handle_slash_command(text: str, websocket: WebSocket, tab_id: str = "
             try:
                 import os as _os
                 from pathlib import Path as _Path
+                from config import get_active_repo_path
                 from routers.specs import _ClaimBody, claim_spec
 
                 _user_specs = _Path(_os.environ.get("MYOS_USER_SPECS_DIR", str(youros_home() / "specs")))
-                _project_root = _Path(__file__).resolve().parents[2]
+                _project_root = get_active_repo_path()
                 _resolved: Optional[str] = None
 
                 for _candidate in [
@@ -2351,8 +2352,9 @@ async def chat_websocket(websocket: WebSocket):
                             pass
                     label = model.capitalize() if len(mentioned_models) > 0 else ""
                     try:
+                        from config import get_active_repo_path
                         from services.turn_audit_store import turn_audit_store as _turn_audit_store
-                        _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+                        _REPO_ROOT = get_active_repo_path()
                         _turn_id = _turn_audit_store.begin_turn(tab_id=tab_id, repo_root=_REPO_ROOT)
                     except Exception:
                         _turn_id = None
@@ -2377,8 +2379,9 @@ async def chat_websocket(websocket: WebSocket):
                     _persist_server_turn(cancelled=False)
                     if _turn_id:
                         try:
+                            from config import get_active_repo_path
                             from services.turn_audit_store import turn_audit_store as _turn_audit_store
-                            _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+                            _REPO_ROOT = get_active_repo_path()
                             _turn_audit_store.end_turn(_turn_id, repo_root=_REPO_ROOT)
                             _fc = _turn_audit_store.get_file_changes(_turn_id)
                             if _fc:
