@@ -1561,6 +1561,84 @@ async def _handle_remind_me(text: str, websocket: WebSocket, tab_id: str = "", d
         return False
 
 
+MAX_HISTORY_MESSAGES = 20
+MAX_HISTORY_CHARS = 60_000
+_IMAGE_PLACEHOLDER_CHARS = len("[image]")
+
+
+def _measure_message_chars(message: dict) -> int:
+    """Estimate text size of one chat message without counting raw base64 payloads."""
+    if not isinstance(message, dict):
+        return 0
+    content = message.get("content", "")
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        total = 0
+        for block in content:
+            if isinstance(block, str):
+                total += len(block)
+            elif isinstance(block, dict):
+                block_type = block.get("type", "")
+                if block_type == "text":
+                    text = block.get("text")
+                    if isinstance(text, str):
+                        total += len(text)
+                elif block_type in ("image", "image_url"):
+                    total += _IMAGE_PLACEHOLDER_CHARS
+                elif isinstance(block.get("text"), str):
+                    total += len(block["text"])
+                elif isinstance(block.get("content"), str):
+                    total += len(block["content"])
+        return total
+    return 0
+
+
+def _trim_chat_history(
+    messages: list[dict],
+    max_messages: int = MAX_HISTORY_MESSAGES,
+    max_chars: int = MAX_HISTORY_CHARS,
+) -> tuple[list[dict], int, str]:
+    """Keep the newest messages within count and character limits.
+
+    Always preserves the most recent message (the current user prompt) even
+    when it alone exceeds ``max_chars``. Returns ``(kept, omitted_count, reason)``
+    where ``reason`` is ``""``, ``"count"``, ``"size"``, or ``"both"``.
+    """
+    if not messages:
+        return [], 0, ""
+
+    limit = max(1, max_messages)
+    kept_rev: list[dict] = [messages[-1]]
+    total_chars = _measure_message_chars(messages[-1])
+    hit_size = False
+
+    for msg in reversed(messages[:-1]):
+        if len(kept_rev) >= limit:
+            break
+        msg_chars = _measure_message_chars(msg)
+        if total_chars + msg_chars > max_chars:
+            hit_size = True
+            break
+        kept_rev.append(msg)
+        total_chars += msg_chars
+
+    kept_rev.reverse()
+    omitted_count = len(messages) - len(kept_rev)
+    hit_count = len(messages) > limit
+
+    if omitted_count == 0:
+        reason = ""
+    elif hit_size and hit_count:
+        reason = "both"
+    elif hit_size:
+        reason = "size"
+    else:
+        reason = "count"
+
+    return kept_rev, omitted_count, reason
+
+
 @router.websocket("/ws/chat")
 async def chat_websocket(websocket: WebSocket):
     from collections import deque
@@ -1919,7 +1997,6 @@ async def chat_websocket(websocket: WebSocket):
             # list contains dozens of tool_use/tool_result blocks that bloat
             # context and confuse the model on new requests. Strip them down
             # to just the final assistant text from each turn.
-            MAX_HISTORY_MESSAGES = 20  # keep last 20 messages max
             cleaned: list[dict] = []
             for m in messages:
                 content = m.get("content", "")
@@ -1949,10 +2026,27 @@ async def chat_websocket(websocket: WebSocket):
                     continue
                 # Keep system/other messages
                 cleaned.append(m)
-            # Only keep the last N messages to bound context size
-            if len(cleaned) > MAX_HISTORY_MESSAGES:
-                cleaned = cleaned[-MAX_HISTORY_MESSAGES:]
-            messages = cleaned
+            # Bound context by both message count and total text size.
+            messages, omitted_count, trim_reason = _trim_chat_history(
+                cleaned,
+                max_messages=MAX_HISTORY_MESSAGES,
+                max_chars=MAX_HISTORY_CHARS,
+            )
+            if omitted_count > 0:
+                try:
+                    await websocket.send_json({
+                        "type": "history_trimmed",
+                        "tab_id": tab_id,
+                        "omitted_count": omitted_count,
+                        "reason": trim_reason,
+                        "message": (
+                            f"Left out {omitted_count} older message"
+                            f"{'s' if omitted_count != 1 else ''} "
+                            "to keep this chat within size limits."
+                        ),
+                    })
+                except Exception:
+                    pass
 
             # Convert [gif:URL] markers to image content blocks for vision.
             # transform_image_messages calls urllib.request.urlopen and PIL

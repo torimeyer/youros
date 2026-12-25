@@ -597,6 +597,10 @@ export function ChatPanel() {
 
   const activeTab = tabs.find(t => t.id === activeTabId) ?? tabs[0]
   const messages = activeTab?.messages ?? []
+  const activeTabIdRef = useRef(activeTabId)
+  activeTabIdRef.current = activeTabId
+  const [historyTrimNoticeByTab, setHistoryTrimNoticeByTab] = useState<Record<string, string>>({})
+  const activeHistoryTrimNotice = historyTrimNoticeByTab[activeTabId] ?? null
 
   const setMessages = useCallback((updater: Message[] | ((prev: Message[]) => Message[])) => {
     setTabs(prev => prev.map(tab => {
@@ -925,6 +929,24 @@ export function ChatPanel() {
     // the ThinkingDots display; that uses isStreaming/placeholderAwaitingServer.
     if (isForActiveTab && lastMessage.type !== 'done') {
       receivedAnyServerEventRef.current = true
+    }
+
+    if (lastMessage.type === 'history_trimmed') {
+      const trimFrame = lastMessage as unknown as {
+        message?: string
+        omitted_count?: number
+      }
+      const omitted = typeof trimFrame.omitted_count === 'number' ? trimFrame.omitted_count : 0
+      const fallbackText =
+        omitted > 0
+          ? `Left out ${omitted} older message${omitted === 1 ? '' : 's'} to keep this chat within size limits.`
+          : ''
+      const noticeText =
+        (typeof trimFrame.message === 'string' && trimFrame.message.trim()) || fallbackText
+      if (noticeText && targetTabId) {
+        setHistoryTrimNoticeByTab(prev => ({ ...prev, [targetTabId]: noticeText }))
+      }
+      return
     }
 
     if (isForActiveTab) {
@@ -2069,6 +2091,13 @@ export function ChatPanel() {
     },
     clearChat: () => {
       setMessages([])
+      const currentTab = activeTabIdRef.current
+      setHistoryTrimNoticeByTab(prev => {
+        if (!(currentTab in prev)) return prev
+        const next = { ...prev }
+        delete next[currentTab]
+        return next
+      })
     },
     openNeedleModal: () => setShowNeedleModal(true),
     openSpecModal: () => setShowSpecWizard(true),
@@ -2654,6 +2683,7 @@ export function ChatPanel() {
     const freshTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
     setTabs([freshTab])
     setActiveTabId(freshTab.id)
+    setHistoryTrimNoticeByTab({})
     setIsStreaming(false)
     setCurrentModel(null)
     setReplyingTo(null)
@@ -2679,6 +2709,12 @@ export function ChatPanel() {
         setActiveTabId(newActive.id)
       }
       return remaining
+    })
+    setHistoryTrimNoticeByTab(prev => {
+      if (!(tabId in prev)) return prev
+      const next = { ...prev }
+      delete next[tabId]
+      return next
     })
     setIsStreaming(false)
     setCurrentModel(null)
@@ -2879,6 +2915,35 @@ export function ChatPanel() {
           <Icon name="add" className="text-sm" />
         </button>
       </div>
+
+      {activeHistoryTrimNotice && (
+        <div
+          role="status"
+          data-testid="history-trimmed-notice"
+          className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-900 dark:text-amber-200"
+        >
+          <span className="flex items-center gap-1.5 min-w-0">
+            <Icon name="info" className="text-sm shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>{activeHistoryTrimNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              setHistoryTrimNoticeByTab(prev => {
+                if (!(activeTabId in prev)) return prev
+                const next = { ...prev }
+                delete next[activeTabId]
+                return next
+              })
+            }
+            aria-label="Dismiss notice"
+            title="Dismiss notice"
+            className="shrink-0 p-0.5 rounded text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 transition-colors"
+          >
+            <Icon name="close" className="text-sm" />
+          </button>
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto px-4 lg:px-10 py-4 space-y-4">
         {messages.length === 0 && (

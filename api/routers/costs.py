@@ -41,12 +41,135 @@ _MODEL_PRICES: dict[str, tuple[float, float, float, float]] = {
     "claude-opus-3":        (15.00, 75.00, 18.75, 1.50),
     # Gemini (approximate)
     "gemini":               (0.35,   1.05,  0.35, 0.04),
+    # OpenAI / Codex API rates (approximate per million tokens when billed via API key)
+    "gpt-5-codex":          (1.25,  10.00,  1.25, 0.125),
+    "gpt-5":                (1.25,  10.00,  1.25, 0.125),
+    "gpt-4.1":              (2.00,   8.00,  2.00, 0.50),
+    "gpt-4o":               (2.50,  10.00,  2.50, 1.25),
+    "codex-mini":           (1.50,   6.00,  1.50, 0.375),
+    "o4-mini":              (1.10,   4.40,  1.10, 0.275),
+    "o3":                   (2.00,   8.00,  2.00, 0.50),
+    "o1":                   (15.00, 60.00, 15.00, 7.50),
 }
 
-# Subscription sources: these sessions are covered by a flat-rate plan and
-# do NOT incur per-token API charges.  Any agent whose model starts with one
-# of these prefixes should NOT be counted in token-based actual spend.
-_SUBSCRIPTION_MODEL_PREFIXES = ("claude-code-subscription",)
+# Subscription sources: these sessions are covered by a flat-rate plan across
+# Claude, Google/Antigravity, and ChatGPT/Codex and do NOT incur per-token API
+# charges. Any run whose model starts with one of these prefixes contributes
+# $0.00 to real API spend and is tracked in the "plan" bucket.
+_SUBSCRIPTION_MODEL_PREFIXES = (
+    "claude-code-subscription",
+    "antigravity",
+    "gemini-cli-subscription",
+    "google-plan",
+    "codex-subscription",
+    "chatgpt-plan",
+    "codex-cli",
+)
+
+_PLAN_AUTH_MODES = {
+    "subscription",
+    "plan",
+    "claude_subscription",
+    "claude-code-subscription",
+    "claude-code-cli",
+    "google_plan",
+    "google-plan",
+    "antigravity",
+    "gemini_cli",
+    "gemini-cli",
+    "gemini-cli-subscription",
+    "codex_subscription",
+    "codex-subscription",
+    "codex_cli",
+    "codex-cli",
+    "chatgpt_plan",
+    "chatgpt-plan",
+    "oauth",
+}
+
+_API_AUTH_MODES = {
+    "api",
+    "api_key",
+    "api-key",
+    "metered",
+    "billed",
+}
+
+_BILLING_KIND_PRIORITY = {
+    "api": 3,
+    "estimate": 2,
+    "plan": 1,
+    "unavailable": 0,
+}
+
+
+def _is_subscription_model(model: str) -> bool:
+    """Return True when the model ID belongs to a flat-rate plan."""
+    if not model:
+        return False
+    norm = model.strip().lower()
+    return any(norm.startswith(prefix) for prefix in _SUBSCRIPTION_MODEL_PREFIXES)
+
+
+def _has_known_price(model: str) -> bool:
+    """Return True when the model matches an entry in the API pricing table."""
+    if not model:
+        return False
+    norm = model.strip().lower()
+    for family in _MODEL_PRICES:
+        if norm.startswith(family) or family in norm:
+            return True
+    return False
+
+
+def classify_billing_bucket(
+    model: str,
+    auth_mode: Optional[str] = None,
+    *,
+    actual_cost_usd: Optional[float] = None,
+    has_tokens: Optional[bool] = None,
+    source: Optional[str] = None,
+) -> str:
+    """Classify a usage event into one of four honest billing buckets.
+
+    Returns one of:
+      - "plan": covered by a flat-rate subscription or plan ($0.00 API spend).
+      - "api": real metered API charge (API key billing or provider-reported cost).
+      - "estimate": dollar estimate computed from token counts and pricing tables.
+      - "unavailable": neither billing data nor token counts and pricing exist.
+    """
+    norm_auth = (auth_mode or "").strip().lower()
+    norm_source = (source or "").strip().lower()
+
+    if _is_subscription_model(model):
+        return "plan"
+    if norm_auth in _PLAN_AUTH_MODES or norm_source in _PLAN_AUTH_MODES:
+        return "plan"
+
+    if actual_cost_usd is not None and actual_cost_usd >= 0:
+        return "api"
+    if norm_auth in _API_AUTH_MODES:
+        if has_tokens is False:
+            return "unavailable"
+        if _has_known_price(model):
+            return "api"
+        return "unavailable"
+
+    if has_tokens is False:
+        return "unavailable"
+    if _has_known_price(model):
+        return "estimate"
+
+    return "unavailable"
+
+
+def _merge_billing_kind(current: Optional[str], incoming: str) -> str:
+    """Choose the clearest summary billing kind when aggregating multiple events."""
+    if current is None:
+        return incoming
+    if _BILLING_KIND_PRIORITY.get(incoming, 0) > _BILLING_KIND_PRIORITY.get(current, 0):
+        return incoming
+    return current
 
 
 def _enrich_timestamps(events: list[dict], ts_field: str = "timestamp") -> None:
@@ -87,14 +210,14 @@ def _token_cost_usd(model: str, input_tok: int, output_tok: int,
     """
     if not model:
         return 0.0
+    norm = model.strip().lower()
     # Subscription models are zero-cost per token
-    for prefix in _SUBSCRIPTION_MODEL_PREFIXES:
-        if model.startswith(prefix):
-            return 0.0
+    if _is_subscription_model(norm):
+        return 0.0
     # Match model family by checking prefixes longest-first
     prices = None
     for family, p in sorted(_MODEL_PRICES.items(), key=lambda x: -len(x[0])):
-        if model.startswith(family) or family in model:
+        if norm.startswith(family) or family in norm:
             prices = p
             break
     if prices is None:
@@ -102,6 +225,19 @@ def _token_cost_usd(model: str, input_tok: int, output_tok: int,
     pi, po, pcc, pcr = prices
     return (input_tok * pi + output_tok * po +
             cache_create * pcc + cache_read * pcr) / 1_000_000
+
+
+def _parse_optional_cost_usd(ev: dict) -> Optional[float]:
+    """Extract an explicit provider-reported dollar cost from an event if present."""
+    for key in ("cost_usd", "actual_cost_usd"):
+        if key in ev and ev[key] is not None:
+            try:
+                val = float(ev[key])
+                if val >= 0:
+                    return val
+            except (ValueError, TypeError):
+                continue
+    return None
 
 AUDIT_PATH = OSTK_DIR / "audit.jsonl"
 
@@ -356,6 +492,13 @@ def _aggregate(events: list[dict]) -> dict:
     total_output_tokens = 0
     total_cache_read_tokens = 0
     total_cache_creation_tokens = 0
+    plan_tokens = 0
+    plan_runs = 0
+    api_spend_usd = 0.0
+    api_runs = 0
+    estimated_api_equivalent_usd = 0.0
+    estimated_runs = 0
+    unavailable_runs = 0
     event_count = len(events)
     by_model: dict[str, dict] = {}
     by_date: dict[str, dict] = {}
@@ -393,10 +536,36 @@ def _aggregate(events: list[dict]) -> dict:
         if ev.get("event") == "agent.spawned":
             total_budget += budget
 
-        # Token-based cost uses actual usage from transcripts/completions
-        model = ev.get("model", "")
-        total_cost_usd += _token_cost_usd(model, input_tok, output_tok,
-                                           cache_create_tok, cache_read_tok)
+        # Honest 4-bucket billing classification: plan use never counts as money spent.
+        raw_model = ev.get("model", "")
+        ev_total_tokens = input_tok + output_tok + cache_create_tok + cache_read_tok
+        actual_cost_usd = _parse_optional_cost_usd(ev)
+        billing_kind = classify_billing_bucket(
+            raw_model,
+            auth_mode=ev.get("auth_mode") or ev.get("auth_source"),
+            actual_cost_usd=actual_cost_usd,
+            has_tokens=ev_total_tokens > 0,
+            source=ev.get("source"),
+        )
+        if billing_kind == "plan":
+            plan_tokens += ev_total_tokens
+            plan_runs += 1
+        elif billing_kind == "api":
+            ev_cost = (
+                actual_cost_usd
+                if actual_cost_usd is not None
+                else _token_cost_usd(raw_model, input_tok, output_tok, cache_create_tok, cache_read_tok)
+            )
+            api_spend_usd += ev_cost
+            api_runs += 1
+            total_cost_usd += ev_cost
+        elif billing_kind == "estimate":
+            ev_cost = _token_cost_usd(raw_model, input_tok, output_tok, cache_create_tok, cache_read_tok)
+            estimated_api_equivalent_usd += ev_cost
+            estimated_runs += 1
+            total_cost_usd += ev_cost
+        else:
+            unavailable_runs += 1
 
         total_input_tokens += input_tok
         total_output_tokens += output_tok
@@ -413,7 +582,12 @@ def _aggregate(events: list[dict]) -> dict:
                 "output_tokens": 0,
                 "cache_creation_input_tokens": 0,
                 "cache_read_input_tokens": 0,
+                "billing_kind": billing_kind,
             }
+        else:
+            by_model[model]["billing_kind"] = _merge_billing_kind(
+                by_model[model].get("billing_kind"), billing_kind
+            )
         # Only accumulate budget cap on agent.spawned rows (not chat completions)
         spawned_budget = budget if ev.get("event") == "agent.spawned" else 0.0
         by_model[model]["count"] += 1
@@ -501,6 +675,23 @@ def _aggregate(events: list[dict]) -> dict:
                 output_tok = int(ev.get("output_tokens", 0) or 0)
             except (ValueError, TypeError):
                 pass
+            cache_create_tok = 0
+            cache_read_tok = 0
+            try:
+                cache_create_tok = int(ev.get("cache_creation_input_tokens", 0) or 0)
+            except (ValueError, TypeError):
+                pass
+            try:
+                cache_read_tok = int(ev.get("cache_read_input_tokens", 0) or 0)
+            except (ValueError, TypeError):
+                pass
+            item_billing_kind = classify_billing_bucket(
+                ev.get("model", ""),
+                auth_mode=ev.get("auth_mode") or ev.get("auth_source"),
+                actual_cost_usd=_parse_optional_cost_usd(ev),
+                has_tokens=(input_tok + output_tok + cache_create_tok + cache_read_tok) > 0,
+                source=ev.get("source"),
+            )
             items.append({
                 "name": ev.get("name", "unknown"),
                 "event": ev.get("event", "unknown"),
@@ -510,6 +701,7 @@ def _aggregate(events: list[dict]) -> dict:
                 "output_tokens": output_tok,
                 "timestamp": ev.get("timestamp", ""),
                 "message_count": 1,
+                "billing_kind": item_billing_kind,
             })
 
     # Group chat completions into sessions by time proximity
@@ -521,6 +713,8 @@ def _aggregate(events: list[dict]) -> dict:
 
         input_tok = 0
         output_tok = 0
+        cache_create_tok = 0
+        cache_read_tok = 0
         try:
             input_tok = int(ev.get("input_tokens", 0) or 0)
         except (ValueError, TypeError):
@@ -529,6 +723,21 @@ def _aggregate(events: list[dict]) -> dict:
             output_tok = int(ev.get("output_tokens", 0) or 0)
         except (ValueError, TypeError):
             pass
+        try:
+            cache_create_tok = int(ev.get("cache_creation_input_tokens", 0) or 0)
+        except (ValueError, TypeError):
+            pass
+        try:
+            cache_read_tok = int(ev.get("cache_read_input_tokens", 0) or 0)
+        except (ValueError, TypeError):
+            pass
+        chat_billing_kind = classify_billing_bucket(
+            ev.get("model", ""),
+            auth_mode=ev.get("auth_mode") or ev.get("auth_source"),
+            actual_cost_usd=_parse_optional_cost_usd(ev),
+            has_tokens=(input_tok + output_tok + cache_create_tok + cache_read_tok) > 0,
+            source=ev.get("source"),
+        )
 
         if session is None or ts_epoch is None or session.get("_last_epoch") is None or (ts_epoch - session["_last_epoch"]) > session_gap_secs:
             if session is not None:
@@ -543,12 +752,14 @@ def _aggregate(events: list[dict]) -> dict:
                 "output_tokens": output_tok,
                 "timestamp": ev.get("timestamp", ""),
                 "message_count": 1,
+                "billing_kind": chat_billing_kind,
                 "_last_epoch": ts_epoch,
             }
         else:
             session["input_tokens"] += input_tok
             session["output_tokens"] += output_tok
             session["message_count"] += 1
+            session["billing_kind"] = _merge_billing_kind(session.get("billing_kind"), chat_billing_kind)
             session["_last_epoch"] = ts_epoch
 
     if session is not None:
@@ -613,6 +824,17 @@ def _aggregate(events: list[dict]) -> dict:
         "by_type": list(by_type.values()),
         # Keep "agents" key for backward compat, but it now includes all events
         "agents": items,
+        # Honest 4-bucket billing summary: separates flat-rate plan usage from
+        # real metered API spend, token-based estimates, and unavailable runs.
+        "billing_buckets": {
+            "plan_tokens": plan_tokens,
+            "plan_runs": plan_runs,
+            "api_spend_usd": round(api_spend_usd, 4),
+            "api_runs": api_runs,
+            "estimated_api_equivalent_usd": round(estimated_api_equivalent_usd, 4),
+            "estimated_runs": estimated_runs,
+            "unavailable_runs": unavailable_runs,
+        },
     }
 
 

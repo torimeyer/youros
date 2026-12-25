@@ -1,11 +1,12 @@
 """
-/api/usage — combined Claude + Gemini subscription status panel.
+/api/usage: combined Claude, Gemini, and Codex usage status panel.
 
 Source strategy (no stable CLI quota API exists):
 - Claude: audit + transcript events, filtered by model prefix. Auth source is
   always "subscription" on this install (ANTHROPIC_API_KEY is stripped from
   spawn env per feedback_prefer_subscription_over_api_key.md).
-- Gemini: same audit events, filtered to gemini/* model entries.
+- Gemini: same audit events, filtered to gemini, antigravity, and google-plan entries.
+- Codex: same audit events, filtered to codex, gpt-, o1, o3, o4, and chatgpt-plan entries.
 - Daily rolling window comes from the by_date aggregation in costs.py.
 - Session-level token snapshot from `ostk profile tokens --json`.
 
@@ -24,12 +25,47 @@ from fastapi import APIRouter
 router = APIRouter(tags=["usage"])
 
 _CLAUDE_PREFIXES = ("claude",)
-_GEMINI_PREFIXES = ("gemini",)
+_GEMINI_PREFIXES = ("gemini", "antigravity", "google-plan")
+_CODEX_PREFIXES = ("codex", "gpt-", "o1", "o3", "o4", "chatgpt-plan")
+_VALID_BILLING_KINDS = {"plan", "api", "estimate", "unavailable"}
 
 
 def _is_model(model: str, prefixes: tuple[str, ...]) -> bool:
-    m = (model or "").lower()
+    m = (model or "").strip().lower()
     return any(m.startswith(p) for p in prefixes)
+
+
+def _provider_billing_kind(
+    by_model: list[dict],
+    prefixes: tuple[str, ...],
+    default_auth_source: str,
+) -> str:
+    """Resolve the billing kind for one provider across its matching model rows."""
+    from routers.costs import _merge_billing_kind, classify_billing_bucket
+
+    resolved: Optional[str] = None
+    for m in by_model:
+        model_name = m.get("model", "")
+        if not _is_model(model_name, prefixes):
+            continue
+        explicit = m.get("billing_kind")
+        if explicit in _VALID_BILLING_KINDS:
+            kind = explicit
+        else:
+            has_tokens = (
+                int(m.get("input_tokens", 0) or 0) + int(m.get("output_tokens", 0) or 0)
+            ) > 0
+            kind = classify_billing_bucket(
+                model_name,
+                auth_mode=default_auth_source,
+                has_tokens=has_tokens,
+            )
+        resolved = _merge_billing_kind(resolved, kind)
+
+    if resolved is not None:
+        return resolved
+
+    return classify_billing_bucket("", auth_mode=default_auth_source, has_tokens=False)
 
 
 def _rolling_daily(by_date: list[dict], prefixes: tuple[str, ...], days: int = 5) -> list[dict]:
@@ -80,7 +116,7 @@ async def _session_tokens() -> dict:
 
 @router.get("/usage")
 async def get_usage():
-    """Return combined Claude + Gemini subscription usage state.
+    """Return combined Claude, Gemini, and Codex usage state.
 
     Pulls from the same audit+transcript cache as /api/costs so there
     is no extra disk I/O. Session tokens come from ostk profile tokens.
@@ -94,24 +130,30 @@ async def get_usage():
 
     by_model: list[dict] = all_data.get("by_model", [])
     by_date_all: list[dict] = all_data.get("by_date", [])
-    today_str = date.today().isoformat()
-    by_date_today: Optional[dict] = next((d for d in by_date_all if d.get("date") == today_str), None)
 
     claude_totals = _model_totals(by_model, _CLAUDE_PREFIXES)
     gemini_totals = _model_totals(by_model, _GEMINI_PREFIXES)
+    codex_totals = _model_totals(by_model, _CODEX_PREFIXES)
 
     claude_daily = _rolling_daily(by_date_all, _CLAUDE_PREFIXES)
     gemini_daily = _rolling_daily(by_date_all, _GEMINI_PREFIXES)
+    codex_daily = _rolling_daily(by_date_all, _CODEX_PREFIXES)
 
     today_model_data = today_data.get("by_model", [])
     claude_today = _model_totals(today_model_data, _CLAUDE_PREFIXES)
     gemini_today = _model_totals(today_model_data, _GEMINI_PREFIXES)
+    codex_today = _model_totals(today_model_data, _CODEX_PREFIXES)
+
+    claude_billing_kind = _provider_billing_kind(by_model, _CLAUDE_PREFIXES, "subscription")
+    gemini_billing_kind = _provider_billing_kind(by_model, _GEMINI_PREFIXES, "gemini_cli")
+    codex_billing_kind = _provider_billing_kind(by_model, _CODEX_PREFIXES, "codex_cli")
 
     session_tokens = await _session_tokens()
 
     return {
         "claude": {
             "auth_source": "subscription",
+            "billing_kind": claude_billing_kind,
             "messages_today": claude_today["total_messages"],
             "tokens_today": claude_today["input_tokens"] + claude_today["output_tokens"],
             "total_messages": claude_totals["total_messages"],
@@ -122,11 +164,22 @@ async def get_usage():
         },
         "gemini": {
             "auth_source": "gemini_cli",
+            "billing_kind": gemini_billing_kind,
             "messages_today": gemini_today["total_messages"],
             "tokens_today": gemini_today["input_tokens"] + gemini_today["output_tokens"],
             "total_messages": gemini_totals["total_messages"],
             "recent_daily": gemini_daily,
             "quota_available": False,
             "quota_note": "Gemini CLI has no native quota command. Usage sourced from local audit log.",
+        },
+        "codex": {
+            "auth_source": "codex_cli",
+            "billing_kind": codex_billing_kind,
+            "messages_today": codex_today["total_messages"],
+            "tokens_today": codex_today["input_tokens"] + codex_today["output_tokens"],
+            "total_messages": codex_totals["total_messages"],
+            "recent_daily": codex_daily,
+            "quota_available": False,
+            "quota_note": "Codex CLI has no native quota command. Usage comes from your local activity log.",
         },
     }
