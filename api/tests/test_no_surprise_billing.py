@@ -1,0 +1,187 @@
+"""yourOS never moves a chat from someone's plan to a paid key on its own."""
+from __future__ import annotations
+
+import json
+import time
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from services import chat_providers as cp
+from services import claude_code_provider as cc
+
+IMAGE = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
+
+
+def _settings(**values):
+    return patch.object(cp.settings_store, "get", side_effect=lambda k, d=None: values.get(k, d))
+
+
+def _ws():
+    ws = MagicMock()
+    ws.send_json = AsyncMock()
+    return ws
+
+
+def _sent(ws):
+    return [c.args[0] for c in ws.send_json.call_args_list]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "available,unclear,seen,allow,expected",
+    [
+        (True, False, False, False, "claude_code"),
+        # The key is this person's only sign-in, so using it is no surprise.
+        (False, False, False, False, "anthropic_api"),
+        # Signed out, or the check itself failed: stay on the plan and say so.
+        (False, False, True, False, "claude_code"),
+        (False, True, False, False, "claude_code"),
+        # They said a key may step in.
+        (False, True, True, True, "anthropic_api"),
+    ],
+)
+async def test_which_claude_sign_in_is_used(available, unclear, seen, allow, expected):
+    with _settings(claude_plan_seen=seen, allow_paid_fallback=allow), patch.object(
+        cp.settings_store, "update"
+    ), patch.object(cc, "is_claude_code_available", new=AsyncMock(return_value=available)), patch.object(
+        cc, "sign_in_check_failed", return_value=unclear
+    ):
+        assert await cp._resolve_chat_backend() == expected
+
+
+@pytest.mark.asyncio
+async def test_a_working_plan_is_remembered():
+    with _settings(), patch.object(cp.settings_store, "update") as update, patch.object(
+        cc, "is_claude_code_available", new=AsyncMock(return_value=True)
+    ):
+        await cp._resolve_chat_backend()
+    update.assert_called_once_with({"claude_plan_seen": True})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "messages,kwargs",
+    [
+        ([{"role": "user", "content": "hi"}], {"force_api": True, "disable_tools": True}),
+        ([{"role": "user", "content": [IMAGE, {"type": "text", "text": "what is this"}]}], {"tab_id": "t"}),
+    ],
+    ids=["all-mode", "picture"],
+)
+async def test_all_mode_and_pictures_stay_on_the_plan(messages, kwargs):
+    stream = AsyncMock(return_value="ok")
+    with _settings(), patch.object(
+        cp, "_resolve_chat_backend", new=AsyncMock(return_value="claude_code")
+    ), patch.object(cp, "_resolve_api_key", new=AsyncMock(return_value="sk-saved")), patch.object(
+        cp, "_maybe_match_template", new=AsyncMock(return_value=None)
+    ), patch.object(cp, "_get_anthropic_client", side_effect=AssertionError("used the paid key")), patch.object(
+        cc, "stream_chat", new=stream
+    ):
+        assert await cp.chat_service.stream_anthropic(messages, _ws(), **kwargs) == "ok"
+    stream.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow", [False, True])
+async def test_gemini_plan_failure_asks_before_using_the_key(allow):
+    ws = _ws()
+    key = AsyncMock(return_value="")
+    with _settings(allow_paid_fallback=allow), patch(
+        "services.provider_detection.detect_vertex_gemini", new=AsyncMock(return_value={"available": False})
+    ), patch.object(cp.gemini_cli_provider, "is_gemini_cli_available", new=AsyncMock(return_value=True)), patch.object(
+        cp.gemini_cli_provider, "stream_chat", new=AsyncMock(side_effect=RuntimeError("UNSUPPORTED_CLIENT"))
+    ), patch.object(cp, "_resolve_api_key", new=key):
+        await cp.chat_service.stream_gemini([{"role": "user", "content": "hi"}], ws, system_instruction="x")
+    asked_for_gemini_key = any(c.args == ("gemini_api_key",) for c in key.await_args_list)
+    assert asked_for_gemini_key is allow
+    if not allow:
+        text = _sent(ws)[-1]["data"]
+        assert "Antigravity" in text and "Settings" in text
+
+
+def test_bad_key_is_not_called_a_usage_limit():
+    raw = "400 INVALID_ARGUMENT. API key not valid. request id 8c429f"
+    assert "missing or invalid" in cp._friendly_gemini_error(raw)
+
+
+@pytest.mark.parametrize("raw", ["429 RESOURCE_EXHAUSTED", "Error code: 429 Too Many Requests"])
+def test_real_usage_limits_still_say_so(raw):
+    assert "usage limit" in cp._friendly_gemini_error(raw)
+
+
+def test_429_inside_another_number_is_not_a_usage_limit():
+    assert "usage limit" not in cp._friendly_gemini_error("503 upstream, trace 94291")
+
+
+@pytest.mark.asyncio
+async def test_saving_a_key_forgets_the_old_one():
+    from routers import secrets
+
+    cp._API_KEY_CACHE["gemini_api_key"] = (time.monotonic(), "old")
+    cp._GEMINI_CLIENT_CACHE[("old", "m")] = object()
+    with patch.object(secrets.ostk, "secret_set", new=AsyncMock()):
+        await secrets.set_secret(secrets.SecretSetRequest(key="GEMINI_API_KEY", value="new"))
+    assert not cp._API_KEY_CACHE and not cp._GEMINI_CLIENT_CACHE
+
+
+# --- what Claude receives on the plan path -------------------------------------
+
+
+async def _claude_input(messages, *, resume):
+    """Return the content blocks yourOS would hand to the Claude program."""
+    captured = []
+
+    class Stop(BaseException):
+        pass
+
+    def write(raw):
+        captured.append(json.loads(raw)["message"]["content"])
+        raise Stop
+
+    proc = MagicMock(returncode=None)
+    proc.stdin.write = write
+    tab = f"billing-test-{resume}"
+    session = cc._session_id_for_tab(tab)
+    (cc._known_sessions.add if resume else cc._known_sessions.discard)(session)
+    try:
+        with patch.object(cc, "_find_claude_binary", return_value="/x/claude"), patch.object(
+            cc, "_get_or_start_warm_proc", new=AsyncMock(return_value=proc)
+        ):
+            await cc.stream_chat(cp._transform_messages_for_provider(messages, "claude"), _ws(), tab_id=tab)
+    except Stop:
+        pass
+    finally:
+        cc._known_sessions.discard(session)
+        cc._warm_proc_locks.pop(tab, None)
+    return captured[0]
+
+
+@pytest.mark.asyncio
+async def test_a_picture_reaches_claude_on_the_plan():
+    blocks = await _claude_input(
+        [{"role": "user", "content": [IMAGE, {"type": "text", "text": "what is this"}]}], resume=False
+    )
+    assert IMAGE in blocks
+    assert "what is this" in blocks[-1]["text"]
+
+
+CHAT = [
+    {"role": "user", "content": "Code one is MARZIPAN"},
+    {"role": "assistant", "content": "noted", "model": "claude"},
+    {"role": "user", "content": "Code two is LANTERN"},
+    {"role": "assistant", "content": "I have LANTERN", "model": "gemini"},
+    {"role": "user", "content": "What are both codes?"},
+]
+
+
+@pytest.mark.asyncio
+async def test_switching_back_sends_only_what_claude_missed():
+    text = (await _claude_input(CHAT, resume=True))[0]["text"]
+    assert "LANTERN" in text and "What are both codes?" in text
+    assert "MARZIPAN" not in text
+
+
+@pytest.mark.asyncio
+async def test_after_a_restart_claude_gets_the_whole_chat():
+    text = (await _claude_input(CHAT, resume=False))[0]["text"]
+    assert "MARZIPAN" in text and "LANTERN" in text and "What are both codes?" in text

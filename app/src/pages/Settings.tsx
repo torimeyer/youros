@@ -91,6 +91,9 @@ export default function Settings() {
   // Chat backend preference: "auto" picks the subscription when ready,
   // otherwise falls back to the Anthropic key. Users can force either
   // pathway from the Settings page.
+  // Off unless the person turns it on: a plan that cannot answer never moves
+  // to an API key, which can cost money.
+  const [allowPaidFallback, setAllowPaidFallback] = useState(false);
   const [chatBackendPreference, setChatBackendPreference] = useState<'auto' | 'claude_code' | 'anthropic_api'>('auto');
   const [useGeminiCli, setUseGeminiCli] = useState(false);
   const [claudeCodeReady, setClaudeCodeReady] = useState<boolean | null>(null);
@@ -324,6 +327,7 @@ export default function Settings() {
         if (prefRaw === 'auto' || prefRaw === 'claude_code' || prefRaw === 'anthropic_api') {
           setChatBackendPreference(prefRaw);
         }
+        setAllowPaidFallback((data as any).allow_paid_fallback === true);
         const providerRaw = (data as any).default_provider;
         if (providerRaw === 'claude' || providerRaw === 'gemini') {
           setDefaultProvider(providerRaw);
@@ -504,6 +508,11 @@ export default function Settings() {
   const handleChatBackendPreferenceChange = (value: 'auto' | 'claude_code' | 'anthropic_api') => {
     setChatBackendPreference(value);
     api.patch('/settings', { chat_backend_preference: value }).catch(notifySettingsSaveError);
+  };
+
+  const handlePaidFallbackToggle = (value: boolean) => {
+    setAllowPaidFallback(value);
+    api.patch('/settings', { allow_paid_fallback: value }).catch(notifySettingsSaveError);
   };
 
   const handleDefaultProviderChange = (value: 'claude' | 'gemini') => {
@@ -1466,7 +1475,7 @@ export default function Settings() {
                     <Toggle checked={useGeminiCli} onChange={() => handleUseGeminiCliToggle(!useGeminiCli)} testId="gemini-cli-toggle" label="Use Gemini CLI" />
                   </div>
                   <p className="text-xs text-slate-500 mb-4">
-                    Routes chat through your local <code>gemini</code> command. Uses your Google One AI Ultra subscription instead of API credits.
+                    Routes chat through your local <code>gemini</code> command. Needs a Gemini Code Assist license. Google moved personal plans to Antigravity in June 2026.
                   </p>
 
                   <div className="flex items-center gap-3 flex-wrap">
@@ -1605,6 +1614,16 @@ export default function Settings() {
                 <span className="text-sm text-slate-800 dark:text-slate-200">{opt.label}</span>
               </label>
             ))}
+          </div>
+
+          <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-4">
+              <span className="text-sm font-medium text-slate-800 dark:text-slate-200">Use my API key if my plan can't answer</span>
+              <Toggle checked={allowPaidFallback} onChange={() => handlePaidFallbackToggle(!allowPaidFallback)} testId="paid-fallback-toggle" label="Use my API key if my plan can't answer" />
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              API keys can cost money for each message. When this is off, yourOS tells you what went wrong and waits.
+            </p>
           </div>
 
           <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">

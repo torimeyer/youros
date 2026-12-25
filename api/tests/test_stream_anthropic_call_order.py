@@ -98,8 +98,9 @@ class TestStreamAnthropicCallOrder:
         )
 
     async def test_force_api_flip_sends_second_backend_active(self):
-        """force_api flipping claude_code → anthropic_api must produce a second backend_active."""
-        log = await self._run_stream(initial_backend="claude_code", force_api=True)
+        """When paid use is allowed, All mode moves to the API and says so."""
+        with patch("services.chat_providers._paid_fallback_allowed", return_value=True):
+            log = await self._run_stream(initial_backend="claude_code", force_api=True)
 
         ba_events = [e for e in log if e.startswith("backend_active:")]
         assert ba_events == ["backend_active:claude_code", "backend_active:anthropic_api"], (
@@ -115,11 +116,11 @@ class TestStreamAnthropicCallOrder:
             f"Expected exactly one backend_active signal; got: {ba_events}"
         )
 
-    async def test_image_flip_sends_second_backend_active(self):
-        """Inline images flipping claude_code → anthropic_api must produce a second backend_active."""
+    async def test_images_never_move_to_the_paid_api(self):
+        """Claude Code reads pictures itself, so a picture stays on the plan."""
         log = await self._run_stream(initial_backend="claude_code", has_images=True)
 
         ba_events = [e for e in log if e.startswith("backend_active:")]
-        assert ba_events == ["backend_active:claude_code", "backend_active:anthropic_api"], (
-            f"Expected two backend_active signals for image flip; got: {ba_events}"
+        assert ba_events == ["backend_active:claude_code"], (
+            f"A picture must not switch to the paid API; got: {ba_events}"
         )

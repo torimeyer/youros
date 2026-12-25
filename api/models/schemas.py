@@ -124,6 +124,11 @@ class Settings(BaseModel):
     mcp_servers: List[Dict] = []
     auto_label_tasks: bool = True
     chat_backend_preference: str = "auto"
+    # When False, a plan that cannot answer never switches to an API key.
+    allow_paid_fallback: bool = False
+    # Set the first time a Claude plan works here, so signing out later is
+    # not mistaken for "this person only has an API key".
+    claude_plan_seen: bool = False
     briefing_enabled: bool = True
     gmail_unread_at_top: bool = True
     chat_memory_enabled: bool = True
