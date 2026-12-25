@@ -1,3 +1,4 @@
+import { specPreviewLine } from "../lib/specPreview";
 import { useState, useEffect, useRef } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import TopBar from "../components/TopBar";
@@ -1759,7 +1760,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                     {/* Collapsed preview */}
                     {!isExpanded && doc.body && (
                       <p className="text-slate-600 dark:text-slate-400 text-sm mt-2 ml-8 line-clamp-1">
-                        {doc.body.split("\n").find((l) => l.trim() && !l.trim().startsWith("#") && !l.trim().startsWith("- [")) || ""}
+                        {specPreviewLine(doc.body)}
                       </p>
                     )}
                   </div>
