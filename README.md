@@ -78,6 +78,13 @@ nvm install 22
 
 For contributors who already have a GitHub SSH key set up: `git clone git@github.com:torimeyer/youros.git ~/youros`
 
+### On Windows (via WSL2)
+
+Native Windows is not supported yet, but Windows users can run yourOS inside [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) (Windows Subsystem for Linux):
+
+1. Open your WSL2 Ubuntu terminal and follow the **Ubuntu or Debian** steps under **On Linux** above.
+2. Run `youros` inside WSL2, then open `http://localhost:8000` in your Windows browser.
+
 ### Subagent tracking in other repositories (optional)
 
 When you spawn Claude Code subagents, yourOS can register them on its **Agents** page so you have one dashboard for in-flight AI work. By default, tracking only activates inside the `yourOS` repository itself. To track work in other repositories, pick whichever scope fits your workflow:

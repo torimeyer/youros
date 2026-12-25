@@ -6,7 +6,7 @@ yourOS (formerly toriOS) is an app that runs on top of Claude Code. It is not a 
 
 ## Key facts
 - Price: free, MIT license. Users pay only for the AI they use.
-- Platforms: macOS and Linux. Not Windows. No phone app.
+- Platforms: macOS and Linux (Windows via WSL2; no native Windows installer). No phone app.
 - Needs: Python 3.11 or newer, Node 18 or newer, git, and curl.
 - Claude: uses an existing Claude Code sign-in, or an Anthropic API key.
 - Gemini: uses a Google plan through Google's Antigravity program, or a Gemini API key. Organizations can use Gemini CLI with a Gemini Code Assist license.
