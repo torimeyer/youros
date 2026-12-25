@@ -11,7 +11,7 @@ import pytest
 import pytest_asyncio
 
 from services import antigravity_provider as ag
-from services import chat_revision
+from services import chat_programs, chat_revision
 
 
 class Socket:
@@ -36,7 +36,7 @@ async def agy(tmp_path, monkeypatch):
     monkeypatch.setenv("ANTIGRAVITY_CLI_PATH", str(program))
     monkeypatch.setenv("FAKE_AGY_LOG", str(log))
     monkeypatch.setenv("YOUROS_HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(ag, "STOP_TIMEOUT_S", 2.0)
+    monkeypatch.setattr(chat_programs, "STOP_TIMEOUT_S", 2.0)
     ag.forget_status()
 
     class Fake:
@@ -56,7 +56,7 @@ async def agy(tmp_path, monkeypatch):
 
     yield Fake()
     await ag.close_all()
-    ag._locks.clear()
+    ag.programs.locks.clear()
     ag.forget_status()
 
 
@@ -134,7 +134,7 @@ async def test_new_calendar_or_email_facts_are_never_skipped(agy):
 async def test_two_messages_on_one_tab_take_turns(agy):
     await asyncio.gather(say([user("a")]), say([user("b")]))
     assert len(agy.prompts()) == 2
-    assert len(ag._workers) == 1
+    assert len(ag.programs.workers) == 1
 
 
 @pytest.mark.asyncio
@@ -161,7 +161,7 @@ async def test_stop_leaves_nothing_running(agy):
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert gone(agy.starts()[0]["pid"]) and not ag._workers
+    assert gone(agy.starts()[0]["pid"]) and not ag.programs.workers
 
 
 @pytest.mark.asyncio
@@ -173,7 +173,7 @@ async def test_failures_say_what_happened_and_clean_up(agy, mode, words):
     agy.mode(mode)
     with pytest.raises(ag.AntigravityError, match=words):
         await say([user("hi")])
-    assert not ag._workers and gone(agy.starts()[0]["pid"])
+    assert not ag.programs.workers and gone(agy.starts()[0]["pid"])
     agy.mode("ok")
     assert (await say([user("hi")]))[0] == "Hello"
 
@@ -189,7 +189,7 @@ async def test_a_silent_program_is_not_waited_on_forever(agy, monkeypatch):
 @pytest.mark.asyncio
 async def test_a_call_without_a_tab_keeps_nothing_running(agy):
     await say([user("hi")], tab="")
-    assert not ag._workers and gone(agy.starts()[0]["pid"])
+    assert not ag.programs.workers and gone(agy.starts()[0]["pid"])
 
 
 @pytest.mark.asyncio

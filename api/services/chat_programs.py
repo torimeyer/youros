@@ -1,0 +1,241 @@
+"""Run other companies' chat programs safely, one per chat tab.
+
+Antigravity and Codex both stay running between messages and hold their own
+memory of the chat. This module owns what they share: starting one per tab,
+one message at a time, reusing it only while its memory still matches the
+chat, and making sure Stop, a crash, or shutdown leaves nothing running.
+Each connector supplies how to start its program and how to ask it something.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Optional
+
+from services import chat_revision
+from services.youros_paths import youros_home
+
+logger = logging.getLogger("myos.chat.programs")
+
+STOP_TIMEOUT_S = 5.0
+IDLE_CLOSE_S = 600.0
+HEARTBEAT_S = 10.0
+
+_SECRET_WORDS = ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
+
+
+class ProgramError(RuntimeError):
+    """A failure with a message that is ready to show in chat."""
+
+
+def child_env() -> dict[str, str]:
+    """This process's environment without anything that looks like a secret.
+
+    Keeps an API key from quietly replacing the person's plan, and keeps
+    other services' keys out of a program that has no use for them.
+    """
+    return {k: v for k, v in os.environ.items() if not any(w in k.upper() for w in _SECRET_WORDS)}
+
+
+def empty_folder(name: str) -> Path:
+    """A folder with nothing in it for a chat program to run in."""
+    folder = youros_home() / "cache" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def text_of(content: Any) -> str:
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return str(content or "")
+
+
+def pictures_in(messages: list[dict]) -> list[dict]:
+    """Picture blocks in the newest message."""
+    content = messages[-1].get("content") if messages else None
+    if not isinstance(content, list):
+        return []
+    return [b for b in content if isinstance(b, dict) and b.get("type") == "image"]
+
+
+def whole_chat(messages: list[dict], system_prompt: Optional[str]) -> str:
+    parts = [f"System: {system_prompt}"] if system_prompt else []
+    for m in messages:
+        text = text_of(m.get("content")).strip()
+        if text:
+            parts.append(f"{'You' if m.get('role') == 'assistant' else 'User'}: {text}")
+    return "\n\n".join(parts)
+
+
+@dataclass
+class Worker:
+    proc: Any
+    # Fingerprint of the chat this program has seen. Empty means "do not reuse".
+    seen: str = ""
+    # What it was started with (for example which sign-in). A change means a new one.
+    # Kept out of repr because it can be a token.
+    setup: str = field(default="", repr=False)
+    errors: list[str] = field(default_factory=list)
+    state: dict = field(default_factory=dict)
+    drain: Optional[asyncio.Task] = None
+    idle: Optional[asyncio.TimerHandle] = None
+
+    def last_errors(self) -> str:
+        return " ".join(self.errors[-3:])
+
+
+async def launch(args: list[str], *, cwd: Path, env: dict[str, str], setup: str = "") -> Worker:
+    proc = await asyncio.create_subprocess_exec(
+        *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE, env=env, cwd=str(cwd), limit=32 * 1024 * 1024,
+    )
+    worker = Worker(proc, setup=setup)
+
+    async def drain() -> None:
+        # Unread error output would eventually block the program.
+        while line := await proc.stderr.readline():
+            worker.errors.append(line.decode("utf-8", "replace").strip())
+            del worker.errors[:-20]
+
+    worker.drain = asyncio.create_task(drain())
+    return worker
+
+
+async def stop(worker: Worker) -> None:
+    """End the program and wait until it is really gone."""
+    if worker.idle:
+        worker.idle.cancel()
+    proc = worker.proc
+    if proc.returncode is None:
+        try:
+            proc.stdin.close()
+            proc.terminate()
+        except (OSError, ProcessLookupError):
+            pass
+        try:
+            await asyncio.wait_for(proc.wait(), STOP_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+    if worker.drain:
+        worker.drain.cancel()
+
+
+@dataclass
+class Question:
+    text: str
+    pictures: list[dict]
+
+
+Start = Callable[[str], Awaitable[Worker]]
+Ask = Callable[[Worker, Question, Any], Awaitable[tuple[str, dict]]]
+
+
+class TabPrograms:
+    """The running programs for one connector."""
+
+    def __init__(self, model_key: str, start: Start, ask: Ask) -> None:
+        self.model_key = model_key
+        self._start = start
+        self._ask = ask
+        self.workers: dict[str, Worker] = {}
+        self.locks: dict[str, asyncio.Lock] = {}
+        self._closing: set[asyncio.Task] = set()
+
+    async def close_tab(self, tab_id: str) -> None:
+        worker = self.workers.pop(tab_id, None)
+        if worker:
+            await stop(worker)
+        lock = self.locks.get(tab_id)
+        if lock and not lock.locked():
+            self.locks.pop(tab_id, None)
+
+    async def close_all(self) -> None:
+        await asyncio.gather(*(self.close_tab(t) for t in list(self.workers)), return_exceptions=True)
+
+    def _close_later(self, tab_id: str, worker: Worker) -> None:
+        def fire() -> None:
+            lock = self.locks.get(tab_id)
+            if self.workers.get(tab_id) is worker and not (lock and lock.locked()):
+                task = asyncio.get_running_loop().create_task(self.close_tab(tab_id))
+                self._closing.add(task)
+                task.add_done_callback(self._closing.discard)
+
+        if worker.idle:
+            worker.idle.cancel()
+        worker.idle = asyncio.get_running_loop().call_later(IDLE_CLOSE_S, fire)
+
+    async def answer(
+        self, messages: list[dict], websocket: Any, *, system_prompt: Optional[str], tab_id: str, setup: str = ""
+    ) -> str:
+        """Answer the newest message. Sends ``done`` on success, raises otherwise."""
+        started = time.perf_counter()
+        chat = chat_revision.current_chat.get() if tab_id else None
+        lock = self.locks.setdefault(tab_id, asyncio.Lock()) if tab_id else asyncio.Lock()
+        heartbeat = asyncio.create_task(_heartbeat(websocket))
+        worker: Optional[Worker] = None
+        keep = False
+        try:
+            async with lock:
+                try:
+                    worker = self.workers.get(tab_id) if tab_id else None
+                    fresh_facts = any(
+                        "[Context from your connected services]" in text_of(m.get("content")) for m in messages
+                    )
+                    reuse = bool(
+                        worker and worker.proc.returncode is None and worker.setup == setup and chat
+                        and not fresh_facts and worker.seen == chat_revision.before_newest(chat)
+                    )
+                    if reuse:
+                        text = text_of(chat[-1].get("content"))
+                    else:
+                        if worker:
+                            self.workers.pop(tab_id, None)
+                            await stop(worker)
+                            worker = None
+                        worker = await self._start(setup)
+                        if tab_id:
+                            self.workers[tab_id] = worker
+                        text = whole_chat(messages, system_prompt)
+                    worker.seen = ""
+                    reply, usage = await self._ask(worker, Question(text, pictures_in(messages)), websocket)
+                    if tab_id and chat:
+                        worker.seen = chat_revision.after_reply(chat, self.model_key, reply)
+                        keep = True
+                finally:
+                    # Stop, a crash, or a failed turn leaves the program in an
+                    # unknown state, so end it. Shielded: a second Stop must not
+                    # interrupt the cleanup and leave it running.
+                    if worker and not keep:
+                        if tab_id and self.workers.get(tab_id) is worker:
+                            self.workers.pop(tab_id, None)
+                        await asyncio.shield(stop(worker))
+            self._close_later(tab_id, worker) if keep else None
+        finally:
+            heartbeat.cancel()
+
+        logger.info(
+            "%s turn reused=%s total_ms=%.0f chars=%d",
+            self.model_key, reuse, (time.perf_counter() - started) * 1000, len(reply),
+        )
+        await websocket.send_json({
+            "type": "done",
+            "usage": {
+                "input_tokens": int(usage.get("input_tokens") or 0),
+                "output_tokens": int(usage.get("output_tokens") or 0),
+            },
+        })
+        return reply
+
+
+async def _heartbeat(websocket: Any) -> None:
+    while True:
+        await asyncio.sleep(HEARTBEAT_S)
+        try:
+            await websocket.send_json({"type": "heartbeat"})
+        except Exception:
+            return
