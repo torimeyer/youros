@@ -171,28 +171,77 @@ class TaskLabelsStore:
 
     def remove_label_from_all_tasks(self, label_id: str):
         """Remove a label from every task (used when deleting a label)."""
+        self.remove_labels_from_all_tasks([label_id])
+
+    def remove_labels_from_all_tasks(self, label_ids: list[str]) -> None:
+        """Remove multiple labels from assignments, auto_applied, and rejected in one atomic save."""
+        id_set = set(label_ids)
+        if not id_set:
+            return
         data = self._load_full()
-        assignments = data["assignments"]
         changed = False
-        to_delete = []
-        for task_id, label_ids in assignments.items():
-            if label_id in label_ids:
-                assignments[task_id] = [lid for lid in label_ids if lid != label_id]
-                changed = True
-                if not assignments[task_id]:
-                    to_delete.append(task_id)
-        for task_id in to_delete:
-            del assignments[task_id]
-        # Also strip from auto_applied tracking.
-        auto_map = data["auto_applied"]
-        for task_id in list(auto_map.keys()):
-            if label_id in auto_map[task_id]:
-                auto_map[task_id] = [lid for lid in auto_map[task_id] if lid != label_id]
-                changed = True
-                if not auto_map[task_id]:
-                    del auto_map[task_id]
+        for section_key in ("assignments", "auto_applied", "rejected"):
+            section = data[section_key]
+            for task_id in list(section.keys()):
+                current = section[task_id]
+                filtered = [lid for lid in current if lid not in id_set]
+                if len(filtered) != len(current):
+                    changed = True
+                    if filtered:
+                        section[task_id] = filtered
+                    else:
+                        del section[task_id]
         if changed:
             self._save_full(data)
+
+    def merge_label(self, source_id: str, target_id: str) -> int:
+        """Move all task assignments from source_id to target_id without duplicates.
+
+        Updates auto_applied similarly and drops source_id from rejected.
+        Returns the number of tasks whose assignments were updated.
+        """
+        if source_id == target_id:
+            return 0
+        data = self._load_full()
+        changed = False
+        updated_tasks: set[str] = set()
+
+        assignments = data["assignments"]
+        for task_id, label_ids in list(assignments.items()):
+            if source_id in label_ids:
+                new_ids: list[str] = []
+                for lid in label_ids:
+                    mapped = target_id if lid == source_id else lid
+                    if mapped not in new_ids:
+                        new_ids.append(mapped)
+                assignments[task_id] = new_ids
+                updated_tasks.add(task_id)
+                changed = True
+
+        auto_map = data["auto_applied"]
+        for task_id, label_ids in list(auto_map.items()):
+            if source_id in label_ids:
+                new_ids = []
+                for lid in label_ids:
+                    mapped = target_id if lid == source_id else lid
+                    if mapped not in new_ids:
+                        new_ids.append(mapped)
+                auto_map[task_id] = new_ids
+                changed = True
+
+        rejected_map = data["rejected"]
+        for task_id, label_ids in list(rejected_map.items()):
+            if source_id in label_ids:
+                filtered = [lid for lid in label_ids if lid != source_id]
+                if filtered:
+                    rejected_map[task_id] = filtered
+                else:
+                    del rejected_map[task_id]
+                changed = True
+
+        if changed:
+            self._save_full(data)
+        return len(updated_tasks)
 
     def remove_task(self, task_id: str):
         """Remove all label assignments for a task (used when deleting a task)."""

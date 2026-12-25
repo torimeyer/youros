@@ -763,6 +763,44 @@ describe('Tasks page', () => {
     expect(labelsTab).toBeInTheDocument()
   })
 
+  it('clicking a label on the Labels tab filters Tasks and clearing the chip restores all tasks', async () => {
+    renderTasks()
+
+    await waitFor(() => {
+      expect(screen.getByText('Fix login bug')).toBeInTheDocument()
+      expect(screen.getByText('Add dark mode')).toBeInTheDocument()
+      expect(screen.getByText('Write docs')).toBeInTheDocument()
+    })
+
+    // Switch to the Labels tab
+    fireEvent.click(screen.getByRole('button', { name: 'Labels' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('label-row-l2')).toBeInTheDocument()
+    })
+
+    // Click the "Docs" label (only task 3 "Write docs" has l2)
+    fireEvent.click(within(screen.getByTestId('label-row-l2')).getByText('Docs'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('active-label-filter-chip')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('active-label-filter-chip')).toHaveTextContent('Docs')
+    expect(screen.getByText('Write docs')).toBeInTheDocument()
+    expect(screen.queryByText('Fix login bug')).not.toBeInTheDocument()
+    expect(screen.queryByText('Add dark mode')).not.toBeInTheDocument()
+
+    // Clear the active label filter chip and verify all tasks return
+    fireEvent.click(screen.getByTestId('clear-label-filter'))
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('active-label-filter-chip')).not.toBeInTheDocument()
+    })
+    expect(screen.getByText('Fix login bug')).toBeInTheDocument()
+    expect(screen.getByText('Add dark mode')).toBeInTheDocument()
+    expect(screen.getByText('Write docs')).toBeInTheDocument()
+  })
+
   // --- Kanban tab ---
 
   it('shows Kanban tab that switches to a kanban view with status columns', async () => {

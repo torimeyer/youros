@@ -414,6 +414,13 @@ describe('TopBar Quick Capture and Chat pill controls', () => {
 
     expect(screen.queryByTestId('topbar-toggle-chat-btn')).toBeNull()
   })
+
+  it('keeps a visible border outline on the search bar even when not hovered', () => {
+    renderTopBar()
+    const searchBtn = screen.getByTestId('topbar-search-btn')
+    expect(searchBtn.className).toContain('border-slate-200')
+    expect(searchBtn.className).not.toContain('border-transparent')
+  })
 })
 
 // Regression guard: TopBar must render a flow spacer so pages don't need
