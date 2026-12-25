@@ -2088,7 +2088,7 @@ export default function Settings() {
               <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
                 <div>
                   <p className="text-sm text-slate-700 dark:text-slate-300">Quiet Hours</p>
-                  <p className="text-xs text-slate-500">10pm - 7am</p>
+                  <p className="text-xs text-slate-500">10pm - 7am. Pauses non-urgent push alerts (approvals and failures still come through).</p>
                 </div>
                 <Toggle checked={quietHours} onChange={handleQuietHoursToggle} testId="quiet-hours-toggle" label="Quiet Hours" />
               </div>

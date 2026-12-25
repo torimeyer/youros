@@ -406,3 +406,15 @@ def test_seed_marketplace_agentfiles_handles_readonly_bundle_without_raising(tmp
         ro_parent.chmod(0o755)
 
 
+def test_requirements_declares_google_api_client_and_poc_excludes_secrets():
+    """google-api-python-client must be declared explicitly and PoC script must block .env/.ostk."""
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    req_text = (repo_root / "api" / "requirements.txt").read_text(encoding="utf-8")
+    assert "google-api-python-client" in req_text
+
+    poc_text = (repo_root / "scripts" / "build-mac-runtime-poc.sh").read_text(encoding="utf-8")
+    assert "ls-files" in poc_text
+    assert ".env" in poc_text and ".ostk" in poc_text
+
+
+

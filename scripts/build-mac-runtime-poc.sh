@@ -107,21 +107,47 @@ uv pip install \
 
 find "$RUNTIME_DIR/site-packages" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 
-echo "Copying backend source, built frontend, and read-only assets..."
-rsync -a \
-  --exclude 'tests/' \
-  --exclude '.venv/' \
-  --exclude '__pycache__/' \
-  --exclude '*.pyc' \
-  --exclude '.pytest_cache/' \
-  "$REPO_ROOT/api/" "$RESOURCES/api/"
+echo "Copying git-tracked backend source, built frontend, and read-only assets..."
+# Copy ONLY git-tracked files under api/ (excluding tests) so untracked secrets
+# like api/.env, api/.ostk/, and api/.coverage can NEVER enter the app bundle.
+git -C "$REPO_ROOT" ls-files -z -- api | while IFS= read -r -d '' relpath; do
+  case "$relpath" in
+    api/tests/*|api/.venv/*|api/.pytest_cache/*) continue ;;
+  esac
+  src="$REPO_ROOT/$relpath"
+  [ -f "$src" ] || continue
+  dst="$RESOURCES/$relpath"
+  mkdir -p "$(dirname "$dst")"
+  cp "$src" "$dst"
+done
+
+# Hard fail if any secret, env, coverage, or runtime state file entered the bundle.
+FORBIDDEN_BUNDLE_FILES="$(find "$RESOURCES/api" \( -name '.env' -o -name '.env.*' -o -name '.ostk' -o -name '.coverage' -o -name '*.key' -o -name '*.crt' -o -name '*.pem' \) 2>/dev/null || true)"
+if [ -n "$FORBIDDEN_BUNDLE_FILES" ]; then
+  echo "ERROR: Forbidden secret or runtime files found inside bundle:" >&2
+  echo "$FORBIDDEN_BUNDLE_FILES" >&2
+  exit 1
+fi
 
 cp -R "$REPO_ROOT/app/dist/." "$RESOURCES/dist/"
 if [ -d "$REPO_ROOT/agents" ]; then
-  cp -R "$REPO_ROOT/agents" "$RESOURCES/assets/agents"
+  git -C "$REPO_ROOT" ls-files -z -- agents | while IFS= read -r -d '' relpath; do
+    src="$REPO_ROOT/$relpath"
+    [ -f "$src" ] || continue
+    dst="$RESOURCES/assets/$relpath"
+    mkdir -p "$(dirname "$dst")"
+    cp "$src" "$dst"
+  done
 fi
 if [ -d "$REPO_ROOT/api/migrations" ]; then
-  cp -R "$REPO_ROOT/api/migrations" "$RESOURCES/assets/migrations"
+  git -C "$REPO_ROOT" ls-files -z -- api/migrations | while IFS= read -r -d '' relpath; do
+    src="$REPO_ROOT/$relpath"
+    [ -f "$src" ] || continue
+    subpath="${relpath#api/}"
+    dst="$RESOURCES/assets/$subpath"
+    mkdir -p "$(dirname "$dst")"
+    cp "$src" "$dst"
+  done
 fi
 
 cat > "$CONTENTS/Info.plist" <<'PLIST'

@@ -452,3 +452,29 @@ async def test_patch_settings_http_reconciles_legacy_quiet_hours(client, tmp_pat
     assert data["quiet_hours_enabled"] is False
     assert "quiet_hours" not in data
 
+
+def test_urgent_notification_types_mark_push_urgent_during_quiet_hours(tmp_path):
+    """approval_needed and agent_failed bypass quiet hours, while routine agent_complete does not."""
+    from services.notifications import NotificationsService
+
+    svc = NotificationsService()
+    calls: list[dict] = []
+
+    def _capture_dispatch(**kwargs):
+        calls.append(kwargs)
+        return True
+
+    with (
+        patch("services.notifications.NOTIFICATIONS_FILE", tmp_path / "notifs.json"),
+        patch("services.push.push_service.dispatch_to_all", side_effect=_capture_dispatch),
+    ):
+        svc.add(type="approval_needed", title="Approve command", body="npm test")
+        svc.add(type="agent_failed", title="Agent failed", body="exit code 1")
+        svc.add(type="agent_complete", title="Done", body="Finished")
+
+    by_tag = {c["tag"]: c["urgent"] for c in calls}
+    assert by_tag["approval_needed"] is True
+    assert by_tag["agent_failed"] is True
+    assert by_tag["agent_complete"] is False
+
+

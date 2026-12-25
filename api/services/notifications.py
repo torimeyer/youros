@@ -273,12 +273,24 @@ class NotificationsService:
 
         return n
 
+    _URGENT_NOTIFICATION_TYPES = frozenset({
+        "approval_needed",
+        "approval_required",
+        "agent_failed",
+        "agent_needs_input",
+        "error",
+    })
+
     def _send_push(self, n: "Notification") -> None:
         """Best-effort non-blocking web push delivery. Never raises."""
         try:
             from services.push import push_service
 
-            urgent = bool((n.metadata or {}).get("urgent", False))
+            meta = n.metadata or {}
+            urgent = bool(
+                meta.get("urgent", False)
+                or (n.type or "").strip().lower() in self._URGENT_NOTIFICATION_TYPES
+            )
             push_service.dispatch_to_all(
                 title=n.title,
                 body=n.body,
