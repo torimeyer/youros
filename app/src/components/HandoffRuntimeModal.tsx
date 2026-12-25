@@ -25,6 +25,8 @@ export interface HandoffRuntimeModalProps {
   agentName?: string
   taskId?: string
   currentModel?: string
+  /** The agent being continued is still working; starting another does not stop it. */
+  sourceStillRunning?: boolean
   onHandedOff?: (res: unknown) => void
 }
 
@@ -82,6 +84,7 @@ export function HandoffRuntimeModal({
   agentName,
   taskId,
   currentModel,
+  sourceStillRunning = false,
   onHandedOff,
 }: HandoffRuntimeModalProps) {
   const initial = inferOppositeTarget(currentModel)
@@ -219,7 +222,7 @@ export function HandoffRuntimeModal({
   const handleConfirm = async () => {
     if (submitting) return
     if (!agentName && !taskId) {
-      setError('Missing agent or task target for handoff.')
+      setError('There is no agent or task to continue from.')
       return
     }
     setSubmitting(true)
@@ -263,7 +266,7 @@ export function HandoffRuntimeModal({
       onClose()
     } catch (err) {
       setError(
-        err instanceof Error && err.message ? err.message : 'Could not hand off runtime.'
+        err instanceof Error && err.message ? err.message : 'Could not start the new agent.'
       )
     } finally {
       setSubmitting(false)
@@ -292,26 +295,37 @@ export function HandoffRuntimeModal({
               id="handoff-runtime-modal-title"
               className="text-slate-900 dark:text-white font-semibold text-base"
             >
-              Hand Off Runtime
+              Continue with another AI
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
               {agentName
-                ? `Transfer ${agentName} to another runtime with full context.`
+                ? `Starts a new agent that picks up where ${agentName} left off.`
                 : taskId
-                  ? `Continue needle ${taskId} on another runtime.`
-                  : 'Switch runtime and model tier.'}
+                  ? `Starts a new agent on task ${taskId}.`
+                  : 'Starts a new agent on Claude or Gemini.'}{' '}
+              It gets the original request, the earlier agent&apos;s working folder if there still is one, and your note.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             disabled={submitting}
-            aria-label="Close handoff modal"
+            aria-label="Close"
             className="text-slate-500 hover:text-slate-800 dark:hover:text-white text-sm transition-colors disabled:opacity-50"
           >
             ✕
           </button>
         </div>
+
+        {sourceStillRunning && agentName && (
+          <p
+            data-testid="handoff-still-running-note"
+            className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+          >
+            {agentName} is still running and will not stop on its own. Cancel it first if you don&apos;t want two agents
+            changing the same files.
+          </p>
+        )}
 
         <div className="space-y-3">
           <div>
@@ -319,7 +333,7 @@ export function HandoffRuntimeModal({
               htmlFor="handoff-runtime-select"
               className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
             >
-              Target Runtime
+              Which AI
             </label>
             <select
               id="handoff-runtime-select"
@@ -339,7 +353,7 @@ export function HandoffRuntimeModal({
               htmlFor="handoff-model-select"
               className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
             >
-              Model Tier
+              Model
             </label>
             <select
               id="handoff-model-select"
@@ -368,7 +382,7 @@ export function HandoffRuntimeModal({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Context Pages (hot / warm / cold)
+                  Saved context to include
                 </span>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
                   {selectedPages.size} selected
@@ -450,7 +464,7 @@ export function HandoffRuntimeModal({
               htmlFor="handoff-transition-note"
               className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
             >
-              Transition Note (optional)
+              Note for the new agent (optional)
             </label>
             <textarea
               id="handoff-transition-note"
@@ -459,7 +473,7 @@ export function HandoffRuntimeModal({
               value={transitionNote}
               onChange={(e) => setTransitionNote(e.target.value)}
               disabled={submitting}
-              placeholder="Explain why the handoff is happening (for example: rate limit or retry strategy)"
+              placeholder="Anything it should know, for example: the last agent hit its usage limit"
               className="w-full rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-3 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-[var(--color-accent)] resize-none"
             />
           </div>
@@ -492,7 +506,7 @@ export function HandoffRuntimeModal({
             disabled={submitting}
             className="px-4 py-2 text-sm font-medium rounded-lg accent-bg hover:opacity-90 !text-white transition-colors disabled:opacity-50"
           >
-            {submitting ? 'Handing off...' : 'Confirm Handoff'}
+            {submitting ? 'Starting...' : 'Start new agent'}
           </button>
         </div>
       </div>

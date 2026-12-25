@@ -2335,6 +2335,7 @@ export default function Agents() {
     agentName: string;
     taskId?: string;
     currentModel?: string;
+    stillRunning?: boolean;
   } | null>(null);
   const [agentRoadmaps, setAgentRoadmaps] = useState<Record<string, RoadmapQuarter[]>>({});
   const [roadmapFilePath, setRoadmapFilePath] = useState<string>('');
@@ -4213,17 +4214,19 @@ export default function Agents() {
                           <button
                             type="button"
                             data-testid={`handoff-agent-${agent.name}`}
+                            title="Start a new Claude or Gemini agent that picks up this work"
                             onClick={() =>
                               setHandoffTarget({
                                 agentName: agent.name,
                                 taskId: resolveAgentTaskId(agent),
                                 currentModel: agent.model,
+                                stillRunning: true,
                               })
                             }
                             className="text-xs px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors flex items-center gap-1"
                           >
                             <Icon name="swap_horiz" size={14} />
-                            Hand Off Runtime
+                            Continue with another AI
                           </button>
                         )}
                         <button
@@ -4389,17 +4392,19 @@ export default function Agents() {
                             <button
                               type="button"
                               data-testid={`handoff-agent-${agent.name}`}
+                              title="Start a new Claude or Gemini agent that picks up this work"
                               onClick={() =>
                                 setHandoffTarget({
                                   agentName: agent.name,
                                   taskId: resolveAgentTaskId(agent),
                                   currentModel: agent.model,
+                                  stillRunning: true,
                                 })
                               }
                               className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors flex items-center gap-1"
                             >
                               <Icon name="swap_horiz" size={14} />
-                              Hand Off Runtime
+                              Continue with another AI
                             </button>
                             <Button
                               variant="secondary"
@@ -4544,8 +4549,8 @@ export default function Agents() {
                       <div
                         className={`bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-3${showInactive && isInactive ? " opacity-50" : ""}`}
                       >
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+                          <div className="flex items-center gap-3 min-w-0 flex-1 basis-64">
                             <span
                               className="flex flex-col min-w-0"
                               title={agentTitleParts(agent).secondary ? `${agentTitleParts(agent).primary} (${agent.name})` : agent.name}
@@ -4566,7 +4571,7 @@ export default function Agents() {
                               maxRecoveries={agent.max_recoveries ?? 3}
                             />
                           </div>
-                          <div className="flex items-center gap-4 flex-shrink-0">
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                             {agent.model && (
                               <span className="text-slate-500 text-xs">{formatModelShort(agent.model)}</span>
                             )}
@@ -4597,6 +4602,7 @@ export default function Agents() {
                             <button
                               type="button"
                               data-testid={`handoff-agent-${agent.name}`}
+                              title="Start a new Claude or Gemini agent that picks up this work"
                               onClick={() =>
                                 setHandoffTarget({
                                   agentName: agent.name,
@@ -4607,7 +4613,7 @@ export default function Agents() {
                               className="text-xs text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition-colors flex items-center gap-1"
                             >
                               <Icon name="swap_horiz" size={14} />
-                              Hand Off Runtime
+                              Continue with another AI
                             </button>
                             {(agent.transcript_bytes ?? 0) > 0 && (
                               <button
@@ -5428,6 +5434,7 @@ export default function Agents() {
         agentName={handoffTarget?.agentName}
         taskId={handoffTarget?.taskId}
         currentModel={handoffTarget?.currentModel}
+        sourceStillRunning={handoffTarget?.stillRunning}
         onHandedOff={() => {
           fetchAgents();
         }}

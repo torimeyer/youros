@@ -3098,11 +3098,12 @@ export default function Tasks() {
                         <button
                           type="button"
                           data-testid={`handoff-task-${task.id}`}
+                          title="Start a new Claude or Gemini agent that picks up this work"
                           onClick={() => setHandoffTask(task)}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-500/15 text-blue-600 dark:text-blue-400 hover:bg-blue-500/25 transition-colors"
                         >
                           <Icon name="swap_horiz" className="text-sm" />
-                          Hand Off Runtime
+                          Continue with another AI
                         </button>
                       </div>
 
