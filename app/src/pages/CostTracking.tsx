@@ -600,12 +600,56 @@ function InfoTooltip({ text }: { text: string }) {
   )
 }
 
+export type BillingKind = 'plan' | 'api' | 'estimate' | 'unavailable'
+
+interface BillingBuckets {
+  plan_tokens: number
+  plan_runs: number
+  api_spend_usd: number
+  api_runs: number
+  estimated_api_equivalent_usd: number
+  estimated_runs: number
+  unavailable_runs: number
+}
+
+const BILLING_KIND_META: Record<BillingKind, { label: string; badgeClass: string }> = {
+  plan: {
+    label: 'Included in plan',
+    badgeClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30',
+  },
+  api: {
+    label: 'API spend',
+    badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30',
+  },
+  estimate: {
+    label: 'Estimated',
+    badgeClass: 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30',
+  },
+  unavailable: {
+    label: 'Not available',
+    badgeClass: 'bg-slate-500/15 text-slate-600 dark:text-slate-400 border border-slate-500/30',
+  },
+}
+
+function BillingKindBadge({ kind }: { kind: BillingKind }) {
+  const meta = BILLING_KIND_META[kind] ?? BILLING_KIND_META.unavailable
+  return (
+    <span
+      data-testid={`billing-badge-${kind}`}
+      className={`inline-flex items-center text-[11px] px-2 py-0.5 rounded-full font-medium ${meta.badgeClass}`}
+    >
+      {meta.label}
+    </span>
+  )
+}
+
 interface ModelBreakdown {
   model: string
   count: number
   total_budget: number
   input_tokens: number
   output_tokens: number
+  billing_kind?: BillingKind
 }
 
 interface DateBreakdown {
@@ -625,6 +669,7 @@ interface CostEntry {
   output_tokens: number
   timestamp: string
   message_count?: number
+  billing_kind?: BillingKind
 }
 
 interface TypeBreakdown {
@@ -660,6 +705,7 @@ interface CostData {
   by_date: DateBreakdown[]
   by_type: TypeBreakdown[]
   agents: CostEntry[]
+  billing_buckets?: BillingBuckets
   period: string
 }
 
@@ -728,9 +774,47 @@ function getModelBadgeColor(model: string): string {
   return barColor.replace('bg-', 'bg-').replace('-500', '-500/20') + ' ' + barColor.replace('bg-', 'text-').replace('-500', '-400')
 }
 
-function shortModelName(model: string): string {
+export function shortModelName(model: string): string {
+  const trimmed = (model || '').trim()
+  if (!trimmed) return 'Unknown'
+  const lower = trimmed.toLowerCase()
+
+  // Plan-backed model IDs
+  if (lower === 'claude-code-subscription') return 'Claude Code (Plan)'
+  if (lower === 'gemini-cli-subscription') return 'Gemini CLI (Plan)'
+  if (lower === 'google-plan') return 'Google Plan'
+  if (lower === 'antigravity') return 'Antigravity (Plan)'
+  if (lower.startsWith('antigravity-')) {
+    const rest = trimmed.slice('antigravity-'.length).split('-').map(p => p.charAt(0).toUpperCase() + p.slice(1)).join(' ')
+    return `Antigravity ${rest} (Plan)`
+  }
+  if (lower === 'codex-subscription') return 'Codex (Plan)'
+  if (lower === 'chatgpt-plan') return 'ChatGPT Plan'
+  if (lower === 'codex-cli') return 'Codex CLI'
+
+  // Codex / OpenAI model IDs
+  if (lower.startsWith('codex-')) {
+    const rest = trimmed.split('-').slice(1).filter(p => p.toLowerCase() !== 'latest')
+    if (rest.length === 0) return 'Codex'
+    return 'Codex ' + rest.map(p => p.charAt(0).toUpperCase() + p.slice(1)).join(' ')
+  }
+  if (lower.startsWith('gpt-')) {
+    const parts = trimmed.split('-')
+    const version = parts[1] ?? ''
+    const rest = parts.slice(2).filter(p => !(p.length === 8 && /^\d{8}$/.test(p)) && p.toLowerCase() !== 'latest')
+    const suffix = rest.map(p => p.charAt(0).toUpperCase() + p.slice(1)).join(' ')
+    return suffix ? `GPT-${version} ${suffix}` : `GPT-${version}`
+  }
+  if (/^o[134](-|$)/.test(lower)) {
+    const parts = trimmed.split('-')
+    const base = parts[0].toLowerCase()
+    const rest = parts.slice(1).filter(p => !(p.length === 8 && /^\d{8}$/.test(p)) && p.toLowerCase() !== 'latest')
+    const suffix = rest.map(p => p.charAt(0).toUpperCase() + p.slice(1)).join(' ')
+    return suffix ? `${base} ${suffix}` : base
+  }
+
   // Turn "claude-sonnet-4-5-20250929" into "Sonnet 4.5"
-  const parts = model.split('-')
+  const parts = trimmed.split('-')
   if (parts.length >= 3 && parts[0] === 'claude') {
     const family = parts[1].charAt(0).toUpperCase() + parts[1].slice(1)
     const versionParts: string[] = []
@@ -746,7 +830,7 @@ function shortModelName(model: string): string {
     return parts.map(p => p.charAt(0).toUpperCase() + p.slice(1)).join(' ')
   }
   // Capitalize first letter of unknown models
-  return model.charAt(0).toUpperCase() + model.slice(1)
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1)
 }
 
 function formatDate(dateStr: string): string {
@@ -847,6 +931,7 @@ interface SubscriptionDailyEntry {
 
 interface SubscriptionProvider {
   auth_source: string
+  billing_kind?: BillingKind
   messages_today: number
   tokens_today: number
   total_messages: number
@@ -859,12 +944,29 @@ interface SubscriptionProvider {
 interface SubscriptionData {
   claude: SubscriptionProvider
   gemini: SubscriptionProvider
+  codex?: SubscriptionProvider
 }
 
 function fmtTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
   if (n >= 1_000) return `${(n / 1_000).toFixed(0)}K`
   return String(n)
+}
+
+const PLAN_AUTH_SOURCES = new Set([
+  'subscription',
+  'plan',
+  'gemini_cli',
+  'codex_cli',
+  'chatgpt_plan',
+  'google_plan',
+  'antigravity',
+])
+
+function resolveProviderBillingKind(data: SubscriptionProvider): BillingKind {
+  if (data.billing_kind) return data.billing_kind
+  if (PLAN_AUTH_SOURCES.has((data.auth_source || '').toLowerCase())) return 'plan'
+  return 'unavailable'
 }
 
 function ProviderUsageCard({
@@ -880,17 +982,21 @@ function ProviderUsageCard({
 }) {
   const todayTokens = data.tokens_today
   const maxMessages = Math.max(...data.recent_daily.map((d) => d.messages), 1)
+  const billingKind = resolveProviderBillingKind(data)
 
   return (
     <div data-testid={`provider-card-${name.toLowerCase()}`} className="bg-slate-100 dark:bg-slate-800/50 rounded-xl p-5 border border-slate-200 dark:border-slate-700">
-      <div className="flex items-center gap-3 mb-4">
-        <div className={`w-10 h-10 rounded-full ${color} flex items-center justify-center`}>
-          <Icon name={icon} size={20} className="text-white" />
+      <div className="flex items-start justify-between gap-2 mb-4">
+        <div className="flex items-center gap-3">
+          <div className={`w-10 h-10 rounded-full ${color} flex items-center justify-center shrink-0`}>
+            <Icon name={icon} size={20} className="text-white" />
+          </div>
+          <div>
+            <h3 className="font-semibold text-base">{name}</h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400 capitalize">{data.auth_source.replace(/_/g, ' ')}</p>
+          </div>
         </div>
-        <div>
-          <h3 className="font-semibold text-base">{name}</h3>
-          <p className="text-xs text-slate-600 dark:text-slate-400 capitalize">{data.auth_source.replace(/_/g, ' ')}</p>
-        </div>
+        <BillingKindBadge kind={billingKind} />
       </div>
 
       <div className="grid grid-cols-2 gap-3 mb-4">
@@ -900,7 +1006,7 @@ function ProviderUsageCard({
         </div>
         <div className="bg-white/60 dark:bg-slate-900/60 rounded-lg p-3">
           <p className="text-xs text-slate-600 dark:text-slate-400 mb-1">Tokens today</p>
-          <p className="text-xl font-bold">{todayTokens > 0 ? fmtTokens(todayTokens) : '—'}</p>
+          <p className="text-xl font-bold">{todayTokens > 0 ? fmtTokens(todayTokens) : '0'}</p>
         </div>
       </div>
 
@@ -1295,7 +1401,9 @@ export default function CostTracking() {
             value={period}
             onChange={(p) => { setPeriod(p); localStorage.setItem('myos_cost_period', p) }}
           />
-          <p className="text-xs text-slate-500 mt-2">These are estimates based on per-token pricing for each model.</p>
+          <p className="text-xs text-slate-500 mt-2">
+            Plan usage is shown separately from real API spend, token-based estimates, and runs with no billing data.
+          </p>
         </div>
 
         {loading && !data ? (
@@ -1444,6 +1552,87 @@ export default function CostTracking() {
               </div>
             </div>
 
+            {/* Honest 4-bucket billing breakdown: never show plan use as money spent */}
+            {data.billing_buckets && (
+              <div data-testid="billing-buckets-card" className={`${cardClass} mb-8`}>
+                <div className="flex items-center justify-between gap-2 mb-4">
+                  <div>
+                    <h2 className="text-lg font-semibold">How this usage is billed</h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      Plan usage, real API charges, token estimates, and missing billing info stay separate.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div
+                    data-testid="billing-bucket-plan"
+                    className="bg-slate-100/70 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 rounded-lg p-4"
+                  >
+                    <div className="mb-2">
+                      <BillingKindBadge kind="plan" />
+                    </div>
+                    <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                      {data.billing_buckets.plan_tokens > 0
+                        ? `${formatTokenCount(data.billing_buckets.plan_tokens)} tokens`
+                        : '0 tokens'}
+                    </p>
+                    <p className="text-xs text-slate-500 mt-1">
+                      {data.billing_buckets.plan_runs} run{data.billing_buckets.plan_runs === 1 ? '' : 's'}, covered by flat-rate plan
+                    </p>
+                  </div>
+
+                  <div
+                    data-testid="billing-bucket-api"
+                    className="bg-slate-100/70 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 rounded-lg p-4"
+                  >
+                    <div className="mb-2">
+                      <BillingKindBadge kind="api" />
+                    </div>
+                    <p className="text-2xl font-bold text-amber-600 dark:text-amber-400">
+                      ${data.billing_buckets.api_spend_usd.toFixed(2)}
+                    </p>
+                    <p className="text-xs text-slate-500 mt-1">
+                      {data.billing_buckets.api_runs > 0
+                        ? `${data.billing_buckets.api_runs} metered API run${data.billing_buckets.api_runs === 1 ? '' : 's'}`
+                        : 'No direct API key charges'}
+                    </p>
+                  </div>
+
+                  <div
+                    data-testid="billing-bucket-estimate"
+                    className="bg-slate-100/70 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 rounded-lg p-4"
+                  >
+                    <div className="mb-2">
+                      <BillingKindBadge kind="estimate" />
+                    </div>
+                    <p className="text-2xl font-bold text-blue-600 dark:text-blue-400">
+                      ~${data.billing_buckets.estimated_api_equivalent_usd.toFixed(2)}
+                    </p>
+                    <p className="text-xs text-slate-500 mt-1">
+                      {data.billing_buckets.estimated_runs > 0
+                        ? `${data.billing_buckets.estimated_runs} run${data.billing_buckets.estimated_runs === 1 ? '' : 's'} estimated from token counts`
+                        : 'No estimated runs'}
+                    </p>
+                  </div>
+
+                  <div
+                    data-testid="billing-bucket-unavailable"
+                    className="bg-slate-100/70 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 rounded-lg p-4"
+                  >
+                    <div className="mb-2">
+                      <BillingKindBadge kind="unavailable" />
+                    </div>
+                    <p className="text-2xl font-bold text-slate-600 dark:text-slate-300">
+                      {data.billing_buckets.unavailable_runs} run{data.billing_buckets.unavailable_runs === 1 ? '' : 's'}
+                    </p>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Billing or token pricing not reported
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Two Column Layout */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6 mb-8">
               {/* Spending Over Time Chart */}
@@ -1499,9 +1688,12 @@ export default function CostTracking() {
                             : String(modelTokens)
                         return (
                           <div key={m.model}>
-                            <div className="flex items-center justify-between mb-1.5">
-                              <span className="text-sm font-medium">{shortModelName(m.model)}</span>
-                              <span className="text-sm text-slate-600 dark:text-slate-400">
+                            <div className="flex items-center justify-between gap-2 mb-1.5">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-sm font-medium truncate">{shortModelName(m.model)}</span>
+                                {m.billing_kind && <BillingKindBadge kind={m.billing_kind} />}
+                              </div>
+                              <span className="text-sm text-slate-600 dark:text-slate-400 shrink-0">
                                 {formattedModelTokens} tokens ({pct}%)
                               </span>
                             </div>
@@ -1574,11 +1766,14 @@ export default function CostTracking() {
                             </span>
                           </td>
                           <td className="py-2.5 px-3">
-                            <span
-                              className={`text-xs px-2 py-0.5 rounded-full font-medium ${getModelBadgeColor(entry.model)}`}
-                            >
-                              {shortModelName(entry.model)}
-                            </span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`text-xs px-2 py-0.5 rounded-full font-medium ${getModelBadgeColor(entry.model)}`}
+                              >
+                                {shortModelName(entry.model)}
+                              </span>
+                              {entry.billing_kind && <BillingKindBadge kind={entry.billing_kind} />}
+                            </div>
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono text-slate-600 dark:text-slate-400">
                             {totalEntryTokens > 0
@@ -1624,9 +1819,11 @@ export default function CostTracking() {
               <>
                 <div className="mb-6">
                   <h2 className="text-lg font-semibold mb-1">Subscription usage</h2>
-                  <p className="text-sm text-slate-600 dark:text-slate-400">Messages and tokens sent today and over the last 5 days, from your local activity log.</p>
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    Messages and tokens sent today and over the last 5 days, from your local activity log. Plan usage is never shown as money spent.
+                  </p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className={`grid grid-cols-1 sm:grid-cols-2 ${subData.codex ? 'lg:grid-cols-3' : ''} gap-4`}>
                   <ProviderUsageCard
                     name="Claude"
                     icon="auto_awesome"
@@ -1639,6 +1836,14 @@ export default function CostTracking() {
                     color="bg-blue-500/20"
                     data={subData.gemini}
                   />
+                  {subData.codex && (
+                    <ProviderUsageCard
+                      name="Codex"
+                      icon="terminal"
+                      color="bg-emerald-500/20"
+                      data={subData.codex}
+                    />
+                  )}
                 </div>
                 {subData.claude.session_tokens && Object.keys(subData.claude.session_tokens).length > 0 && (
                   <div className={`${cardClass} mt-4`}>
