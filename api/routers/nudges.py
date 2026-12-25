@@ -25,7 +25,7 @@ from routers import patterns as patterns_router
 from services import agent_patterns as agent_patterns_service
 from services import task_suggestions
 from services.atomic_io import SECRET_FILE_MODE, atomic_write_json
-from services.ostk import OstkError
+from services.ostk import OstkError, ostk
 from services.youros_paths import youros_home
 
 _log = logging.getLogger(__name__)
@@ -127,26 +127,59 @@ async def _collect_task_suggestion_nudges() -> list[dict[str, Any]]:
         _log.debug("nudges: task_suggestions collector failed", exc_info=True)
         return []
 
+    if not items:
+        return []
+
+    task_titles: dict[str, str] = {}
+    try:
+        all_tasks = await ostk.list_tasks()
+        for t in all_tasks or []:
+            if isinstance(t, dict) and t.get("id"):
+                t_title = str(t.get("title") or "").strip()
+                if t_title:
+                    task_titles[str(t["id"])] = t_title
+    except Exception:
+        _log.debug("nudges: task title lookup failed", exc_info=True)
+        task_titles = {}
+
     out: list[dict[str, Any]] = []
     for item in items or []:
         if not isinstance(item, dict) or not item.get("id"):
             continue
         rule_type = str(item.get("type") or "")
-        score, title, action_label = _TASK_RULE_META.get(
+        score, base_title, action_label = _TASK_RULE_META.get(
             rule_type, (50.0, "Task cleanup suggestion", "Apply")
         )
+        task_id = str(item.get("task_id") or "")
+        action_payload = item.get("suggested_action_payload") or {}
+        task_title = str(item.get("task_title") or task_titles.get(task_id) or "").strip()
+        tag = (
+            str(action_payload.get("tag") or "").strip()
+            if isinstance(action_payload, dict)
+            else ""
+        )
+
+        if rule_type == "orphaned_cluster" and tag:
+            display_title = f'Link related tasks ("{tag}")'
+        elif task_title and task_title.lower() not in base_title.lower():
+            truncated = f"{task_title[:68]}{'...' if len(task_title) > 68 else ''}"
+            display_title = f"{base_title}: {truncated}"
+        else:
+            display_title = base_title
+
         out.append({
             "id": f"task:{item['id']}",
             "source": "task_suggestions",
-            "title": title,
-            "reason": str(item.get("message") or title),
+            "title": display_title,
+            "reason": str(item.get("message") or display_title),
             "action_label": action_label,
             "payload": {
                 "suggestion_id": item["id"],
-                "task_id": item.get("task_id", ""),
+                "task_id": task_id,
+                "task_title": task_title,
                 "type": rule_type,
                 "suggested_action": item.get("suggested_action"),
-                "suggested_action_payload": item.get("suggested_action_payload") or {},
+                "suggested_action_payload": action_payload,
             },
             "_score": score,
         })

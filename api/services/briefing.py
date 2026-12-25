@@ -1047,20 +1047,151 @@ async def _fetch_wrapup_tasks(today_str: str) -> tuple[list[dict], list[dict]]:
     return closed_today, carry_over_tasks
 
 
+_WRAPUP_EXCLUDED_AGENT_PREFIXES: tuple[str, ...] = (
+    "chat-",
+    "claude-code-",
+    "gemini-cli-",
+    "antigravity-client-",
+    "myos-api-",
+)
+
+_WRAPUP_EXCLUDED_AGENT_SOURCES: frozenset[str] = frozenset({
+    "chat",
+    "audit",
+    "hook",
+    "daemon",
+})
+
+_WRAPUP_EXCLUDED_SUMMARY_PREFIXES: tuple[str, ...] = (
+    "Claude Code session",
+    "Gemini session",
+)
+
+
+def _is_wrapup_user_agent(run: dict, meta: Optional[dict] = None) -> bool:
+    """Return True when a run is a real user-spawned completed background agent."""
+    if run.get("status") != "completed":
+        return False
+
+    name = str(run.get("name") or "")
+    name_lc = name.lower()
+    if any(name_lc.startswith(prefix) for prefix in _WRAPUP_EXCLUDED_AGENT_PREFIXES):
+        return False
+
+    merged: dict = {}
+    if isinstance(meta, dict):
+        merged.update(meta)
+    merged.update(run)
+
+    source = str(merged.get("source") or "").strip().lower()
+    if source in _WRAPUP_EXCLUDED_AGENT_SOURCES:
+        return False
+
+    for text in (
+        run.get("summary"),
+        merged.get("summary"),
+        merged.get("description"),
+    ):
+        text_str = str(text or "").strip()
+        if any(text_str.startswith(prefix) for prefix in _WRAPUP_EXCLUDED_SUMMARY_PREFIXES):
+            return False
+
+    try:
+        from services.agent_filters import is_user_spawned_agent
+
+        if not is_user_spawned_agent(merged):
+            return False
+    except Exception:
+        pass
+
+    return True
+
+
 def _fetch_wrapup_agent_runs_today(now_local: datetime) -> list[dict]:
-    """Return completed or failed agent runs from today, failing open to []."""
+    """Return completed user-spawned background agent runs from today, failing open to []."""
     try:
         from routers.since_you_last_looked import _get_completed_agents
 
         local_midnight = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
         since_utc = local_midnight.astimezone(timezone.utc) - timedelta(microseconds=1)
         runs = _get_completed_agents(since_utc)
+        try:
+            from routers.agents import agent_metadata
+        except Exception:
+            agent_metadata = {}
+        meta_map = agent_metadata if isinstance(agent_metadata, dict) else {}
         return [
             r for r in (runs or [])
-            if r.get("status") in ("completed", "failed")
+            if isinstance(r, dict)
+            and _is_wrapup_user_agent(r, meta_map.get(str(r.get("name") or "")))
         ]
     except Exception:
         return []
+
+
+def _fetch_wrapup_commits_today(now_local: datetime) -> list[dict]:
+    """Return today's git commits on the active repo, failing open to []."""
+    import subprocess
+
+    repo_dir: Optional[Path] = None
+    try:
+        from services.ostk import ostk
+
+        cwd_val = getattr(ostk, "cwd", None)
+        if cwd_val:
+            repo_dir = Path(str(cwd_val))
+    except Exception:
+        repo_dir = None
+
+    if repo_dir is None or not repo_dir.exists():
+        try:
+            import config as _config
+
+            repo_dir = Path(_config.PROJECT_ROOT)
+        except Exception:
+            return []
+
+    git_marker = repo_dir / ".git"
+    if not (git_marker.is_dir() or git_marker.is_file()):
+        return []
+
+    local_midnight = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+    since_iso = local_midnight.isoformat()
+
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "log",
+                f"--since={since_iso}",
+                "--format=%h%x1f%s",
+                "-n",
+                "20",
+            ],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except Exception:
+        return []
+
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+
+    commits: list[dict] = []
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\x1f", 1)
+        if len(parts) != 2:
+            continue
+        sha = parts[0].strip()
+        subject = parts[1].strip()
+        if sha and subject:
+            commits.append({"sha": sha, "message": subject})
+    return commits
 
 
 async def _fetch_tomorrow_first_event(tomorrow_str: str) -> Optional[dict]:
@@ -1152,10 +1283,15 @@ def _fetch_wrapup_reminders_remaining(now_utc: datetime, today_str: str) -> list
     return [r for _, r in remaining]
 
 
-def _build_wrapup_summary(closed_count: int, carry_over_count: int) -> str:
+def _build_wrapup_summary(
+    closed_count: int,
+    carry_over_count: int,
+    commits_count: int = 0,
+) -> str:
     """Build a concise plain-English summary line for the daily wrap-up."""
     closed_word = "task" if closed_count == 1 else "tasks"
     carry_word = "item" if carry_over_count == 1 else "items"
+    commit_word = "commit" if commits_count == 1 else "commits"
     if closed_count > 0 and carry_over_count > 0:
         return (
             f"{closed_count} {closed_word} wrapped up today, "
@@ -1164,6 +1300,16 @@ def _build_wrapup_summary(closed_count: int, carry_over_count: int) -> str:
     if closed_count > 0:
         return (
             f"{closed_count} {closed_word} wrapped up today, "
+            "with no high-priority items carrying over."
+        )
+    if commits_count > 0 and carry_over_count > 0:
+        return (
+            f"Shipped {commits_count} {commit_word} today, "
+            f"{carry_over_count} high-priority {carry_word} carrying over."
+        )
+    if commits_count > 0:
+        return (
+            f"Shipped {commits_count} {commit_word} today, "
             "with no high-priority items carrying over."
         )
     if carry_over_count > 0:
@@ -1175,8 +1321,9 @@ def _build_wrapup_summary(closed_count: int, carry_over_count: int) -> str:
 
 
 async def generate_wrapup() -> dict:
-    """Aggregate today's end-of-day wrap-up across tasks, agents, calendar,
-    and reminders. Degrades gracefully when any upstream source is unavailable.
+    """Aggregate today's end-of-day wrap-up across tasks, commits, agents,
+    calendar, and reminders. Degrades gracefully when any upstream source is
+    unavailable.
     """
     import asyncio as _aio
 
@@ -1185,9 +1332,10 @@ async def generate_wrapup() -> dict:
     today_str = now_local.strftime("%Y-%m-%d")
     tomorrow_str = (now_local + timedelta(days=1)).strftime("%Y-%m-%d")
 
-    (closed_today, carry_over_tasks), tomorrow_first_event = await _aio.gather(
+    (closed_today, carry_over_tasks), tomorrow_first_event, commits_today = await _aio.gather(
         _fetch_wrapup_tasks(today_str),
         _fetch_tomorrow_first_event(tomorrow_str),
+        _aio.to_thread(_fetch_wrapup_commits_today, now_local),
     )
     agent_runs_today = _fetch_wrapup_agent_runs_today(now_local)
     reminders_remaining = _fetch_wrapup_reminders_remaining(now_utc, today_str)
@@ -1195,10 +1343,15 @@ async def generate_wrapup() -> dict:
     return {
         "closed_today": closed_today,
         "carry_over_tasks": carry_over_tasks,
+        "commits_today": commits_today,
         "agent_runs_today": agent_runs_today,
         "tomorrow_first_event": tomorrow_first_event,
         "reminders_remaining": reminders_remaining,
-        "summary": _build_wrapup_summary(len(closed_today), len(carry_over_tasks)),
+        "summary": _build_wrapup_summary(
+            len(closed_today),
+            len(carry_over_tasks),
+            len(commits_today),
+        ),
         "generated_at": now_utc.isoformat(),
         "date": today_str,
         "dismissed": is_wrapup_dismissed(today_str),

@@ -303,7 +303,7 @@ export function SpecReview({ specPath }: { specPath: string }) {
           <button
             onClick={handleSavePr}
             disabled={savingPr}
-            className="text-xs px-2 py-1 rounded bg-slate-700/50 text-slate-400 hover:bg-slate-700 transition-colors disabled:opacity-50"
+            className="text-xs px-2 py-1 rounded bg-slate-100 dark:bg-slate-700/50 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
           >
             Save
           </button>
@@ -312,7 +312,7 @@ export function SpecReview({ specPath }: { specPath: string }) {
 
       <div
         data-testid="review-readiness"
-        className={`flex items-center gap-2 ${readiness.ready ? 'text-green-400' : 'text-amber-400'}`}
+        className={`flex items-center gap-2 ${readiness.ready ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}
       >
         <span className="font-medium">
           {readiness.ready
@@ -383,26 +383,26 @@ export function SpecReview({ specPath }: { specPath: string }) {
         )}
       </div>
 
-      <div data-testid="review-fresh-verify" className="space-y-1 pt-1 border-t border-slate-700/50">
+      <div data-testid="review-fresh-verify" className="space-y-1 pt-1 border-t border-slate-200 dark:border-slate-700/50">
         <button
           data-testid="fresh-verify-btn"
           disabled={freshBusy}
           onClick={handleFreshVerify}
-          className="text-xs px-2.5 py-1 rounded-md bg-slate-500/15 text-slate-400 hover:bg-slate-500/25 transition-colors disabled:opacity-50"
+          className="text-xs px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-500/15 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700/60 hover:bg-slate-200 dark:hover:bg-slate-500/25 transition-colors disabled:opacity-50"
         >
           {freshBusy ? 'Checking...' : 'Fresh eyes'}
         </button>
         {freshResult && (
           <p
             data-testid="fresh-verify-result"
-            className={`text-xs ${freshResult.ok ? 'text-slate-400' : 'text-amber-400'}`}
+            className={`text-xs ${freshResult.ok ? 'text-slate-600 dark:text-slate-400' : 'text-amber-700 dark:text-amber-400'}`}
           >
             {freshResult.summary}
           </p>
         )}
       </div>
 
-      <div data-testid="review-cross-critique" className="space-y-2 pt-2 border-t border-slate-700/50">
+      <div data-testid="review-cross-critique" className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-700/50">
         <div className="flex flex-wrap items-center gap-2">
           <select
             aria-label="Critique runtime"
@@ -410,7 +410,7 @@ export function SpecReview({ specPath }: { specPath: string }) {
             value={critiqueRuntime}
             onChange={(e) => setCritiqueRuntime(e.target.value as CritiqueRuntime)}
             disabled={critiqueBusy}
-            className="text-xs bg-slate-800/70 border border-slate-700/60 rounded px-2 py-1 text-slate-300 focus:outline-none focus:border-slate-500"
+            className="text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-blue-500"
           >
             <option value="gemini">Gemini 3.1 Pro</option>
             <option value="claude">Claude Opus 5.5</option>
@@ -420,24 +420,24 @@ export function SpecReview({ specPath }: { specPath: string }) {
             data-testid="cross-model-critique-btn"
             disabled={critiqueBusy}
             onClick={handleCrossCritique}
-            className="text-xs px-2.5 py-1 rounded-md bg-blue-500/15 text-blue-400 hover:bg-blue-500/25 transition-colors disabled:opacity-50"
+            className="text-xs px-2.5 py-1 rounded-md bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30 hover:bg-blue-100 dark:hover:bg-blue-500/25 transition-colors disabled:opacity-50"
           >
             {critiqueBusy ? 'Critiquing...' : 'Cross-Model Spec Critique'}
           </button>
         </div>
 
         {critiqueError && (
-          <p data-testid="cross-critique-error" className="text-xs text-amber-400">
+          <p data-testid="cross-critique-error" className="text-xs text-amber-700 dark:text-amber-400">
             {critiqueError}
           </p>
         )}
 
         {critiqueResult && (
-          <div className="space-y-2 rounded-md border border-slate-700/60 bg-slate-800/40 p-2.5 text-xs">
+          <div className="space-y-2 rounded-md border border-slate-200 dark:border-slate-700/60 bg-slate-50 dark:bg-slate-800/40 p-2.5 text-xs">
             <div
               data-testid="cross-critique-audit-status"
               className={`font-medium ${
-                critiqueResult.auditClear ? 'text-emerald-400' : 'text-amber-400'
+                critiqueResult.auditClear ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'
               }`}
             >
               {critiqueResult.auditClear

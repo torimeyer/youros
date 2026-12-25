@@ -10,7 +10,7 @@ export interface CalGridEvent {
   colorId?: string
 }
 
-export type CalGridRange = 'day' | 'week' | 'month'
+export type CalGridRange = 'agenda' | 'day' | 'week' | 'month'
 
 const DEFAULT_GCAL_COLOR_MAP: Record<string, string> = {
   '1': '#7986CB', '2': '#33B679', '3': '#8E24AA', '4': '#E67C73',
@@ -51,6 +51,165 @@ function formatHour(h: number): string {
   if (h === 0 || h === 24) return '12am'
   if (h === 12) return '12pm'
   return h < 12 ? `${h}am` : `${h - 12}pm`
+}
+
+function parseLocalDateKey(key: string): Date | null {
+  const parts = key.split('-').map(Number)
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return null
+  return new Date(parts[0], parts[1] - 1, parts[2])
+}
+
+function getEventSortTime(ev: CalGridEvent): number {
+  if (ev.start.dateTime) {
+    const t = Date.parse(ev.start.dateTime)
+    if (!Number.isNaN(t)) return t
+  }
+  if (ev.start.date) {
+    const d = parseLocalDateKey(ev.start.date.substring(0, 10))
+    if (d) return d.getTime()
+  }
+  return Number.MAX_SAFE_INTEGER
+}
+
+function formatAgendaTime(ev: CalGridEvent): string {
+  if (isAllDay(ev)) return 'All day'
+  if (!ev.start.dateTime) return ''
+  const sd = new Date(ev.start.dateTime)
+  if (Number.isNaN(sd.getTime())) return ''
+  const h24 = sd.getHours()
+  const m = sd.getMinutes()
+  const period = h24 >= 12 ? 'PM' : 'AM'
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12
+  return `${h12}:${String(m).padStart(2, '0')} ${period}`
+}
+
+function formatAgendaDayHeading(dateKey: string, todayKey: string, tomorrowKey: string): string {
+  const d = parseLocalDateKey(dateKey)
+  if (!d) return 'Upcoming'
+  const shortDate = d.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  })
+  if (dateKey === todayKey) return `Today · ${shortDate}`
+  if (dateKey === tomorrowKey) return `Tomorrow · ${shortDate}`
+  return shortDate
+}
+
+// --- Agenda view ---
+
+const AGENDA_CAP = 6
+
+function AgendaView({
+  events,
+  gcalColorMap,
+  gcalDefaultColor,
+  today,
+}: {
+  events: CalGridEvent[]
+  gcalColorMap: Record<string, string>
+  gcalDefaultColor: string
+  today: Date
+}) {
+  const [showAll, setShowAll] = useState(false)
+
+  if (events.length === 0) {
+    return (
+      <div data-testid="cal-grid-agenda">
+        <p className="text-sm text-slate-600 dark:text-slate-400" data-testid="cal-grid-empty">
+          No upcoming events.
+        </p>
+      </div>
+    )
+  }
+
+  const todayKey = toLocalDateKey(today)
+  const tomorrow = new Date(today)
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  const tomorrowKey = toLocalDateKey(tomorrow)
+
+  const sorted = [...events].sort((a, b) => {
+    const diff = getEventSortTime(a) - getEventSortTime(b)
+    if (diff !== 0) return diff
+    const aStart = a.start.dateTime || a.start.date || ''
+    const bStart = b.start.dateTime || b.start.date || ''
+    return aStart.localeCompare(bStart)
+  })
+
+  const visible = showAll ? sorted : sorted.slice(0, AGENDA_CAP)
+  const hasMore = sorted.length > AGENDA_CAP
+
+  const groups: Array<{ key: string; heading: string; items: CalGridEvent[] }> = []
+  const groupIndex = new Map<string, number>()
+
+  for (const ev of visible) {
+    const key = getEventDateKey(ev) || 'upcoming'
+    const existingIdx = groupIndex.get(key)
+    if (existingIdx !== undefined) {
+      groups[existingIdx].items.push(ev)
+    } else {
+      groupIndex.set(key, groups.length)
+      groups.push({
+        key,
+        heading: formatAgendaDayHeading(key, todayKey, tomorrowKey),
+        items: [ev],
+      })
+    }
+  }
+
+  return (
+    <div data-testid="cal-grid-agenda" className="space-y-3">
+      {groups.map(group => (
+        <div key={group.key} data-testid={`cal-agenda-day-${group.key}`}>
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1.5">
+            {group.heading}
+          </p>
+          <div className="space-y-1.5">
+            {group.items.map(ev => {
+              const color = evColor(ev, gcalColorMap, gcalDefaultColor)
+              const timeLabel = formatAgendaTime(ev)
+              return (
+                <div
+                  key={ev.id}
+                  data-testid={`cal-grid-event-${ev.id}`}
+                  className="flex items-start justify-between gap-3 rounded-lg px-2 py-1.5 bg-slate-50/70 dark:bg-slate-800/40"
+                >
+                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                    <span
+                      aria-hidden="true"
+                      className="w-2 h-2 rounded-full shrink-0 mt-1.5"
+                      style={{ backgroundColor: color }}
+                    />
+                    <span className="text-sm font-medium text-slate-900 dark:text-slate-100 leading-snug break-words">
+                      {ev.summary || 'Untitled'}
+                    </span>
+                  </div>
+                  {timeLabel && (
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400 shrink-0 tabular-nums pt-0.5">
+                      {timeLabel}
+                    </span>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      ))}
+      {hasMore && (
+        <button
+          type="button"
+          data-testid="cal-agenda-toggle"
+          onClick={e => {
+            e.stopPropagation()
+            setShowAll(prev => !prev)
+          }}
+          className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline pt-0.5"
+        >
+          {showAll ? 'Show fewer' : `View all ${sorted.length} events`}
+        </button>
+      )}
+    </div>
+  )
 }
 
 // --- Day view ---
@@ -450,6 +609,16 @@ export default function CalendarGridWidget({
     return <p className="text-sm text-slate-600 dark:text-slate-400">Loading events...</p>
   }
 
+  if (range === 'agenda') {
+    return (
+      <AgendaView
+        events={events}
+        gcalColorMap={gcalColorMap}
+        gcalDefaultColor={gcalDefaultColor}
+        today={today}
+      />
+    )
+  }
   if (range === 'day') {
     return (
       <DayView
