@@ -30,6 +30,7 @@ SECRET_FILE_NAMES: tuple[str, ...] = (
     "settings.json",
     "slack_token.json",
     "extension_token",
+    "chatgpt_sign_in.json",
 )
 
 

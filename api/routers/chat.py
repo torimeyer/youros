@@ -850,6 +850,8 @@ async def call_model(provider: str, messages: list[dict], websocket: WebSocket, 
                 full_text = await chat_service.stream_anthropic(messages, websocket, tab_id=tab_id, claude_tier=claude_tier)
         elif provider == "gemini":
             full_text = await chat_service.stream_gemini(messages, websocket, tab_id=tab_id)
+        elif provider == "codex":
+            full_text = await chat_service.stream_codex(messages, websocket, tab_id=tab_id)
         else:
             await websocket.send_json({"type": "error", "data": f"Unknown model: {provider}"})
             status = "failed"
@@ -2056,9 +2058,15 @@ async def chat_websocket(websocket: WebSocket):
                     # (text-only) instead of agent_anthropic (tool loop),
                     # which matches what Gemini does and keeps both
                     # bubbles symmetric for casual questions.
+                    answering = list(mentioned_models)
+                    if "codex" in answering and not had_explicit_mention:
+                        # Codex joins group replies only once it is connected.
+                        from services import codex_provider
+                        if (await codex_provider.status())["state"] != "ready":
+                            answering.remove("codex")
                     await stream_group_broadcast(
                         websocket=tracked_ws,
-                        models=list(mentioned_models),
+                        models=answering,
                         messages=messages,
                         use_tools=False,
                     )
