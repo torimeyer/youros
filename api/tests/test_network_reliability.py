@@ -94,3 +94,22 @@ async def test_a_failing_context_step_does_not_break_chat():
         raise RuntimeError("nope")
 
     assert await chat.gather_context_step("tasks", boom(), default="") == ""
+
+
+@pytest.mark.asyncio
+async def test_context_lookups_run_side_by_side_and_keep_their_order(monkeypatch):
+    from routers import chat
+
+    def slow(value):
+        async def run(*_a, **_k):
+            await asyncio.sleep(0.2)
+            return value
+        return run
+
+    monkeypatch.setattr(chat, "build_memory_context", slow([{"role": "user", "content": "memory"}]))
+    monkeypatch.setattr(chat.context_provider, "build", slow("services"))
+    monkeypatch.setattr(chat, "build_baseline_context", slow("workspace"))
+    start = time.monotonic()
+    out = await chat.add_chat_context([{"role": "user", "content": "hi"}], "hi", tab_id="t", use_tools=False)
+    assert time.monotonic() - start < 0.45
+    assert [m["content"] for m in out] == ["memory", "services", "workspace", "hi"]

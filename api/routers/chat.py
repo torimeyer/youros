@@ -730,6 +730,28 @@ async def gather_context_step(name: str, step, default):
     return default
 
 
+async def add_chat_context(messages: list[dict], last_text, *, tab_id: str, use_tools: bool) -> list[dict]:
+    """Put background information in front of the conversation.
+
+    The three lookups run side by side, so a reply waits for the slowest one
+    and not for all of them in turn. Order: earlier chats, connected
+    services, then the workspace summary.
+    """
+    async def no_services():
+        return ""
+
+    memory, services, workspace = await asyncio.gather(
+        gather_context_step("memory", build_memory_context(current_tab_id=tab_id), default=[]),
+        gather_context_step(
+            "services", no_services() if use_tools else context_provider.build(last_text), default=""
+        ),
+        gather_context_step("workspace", build_baseline_context(), default=""),
+    )
+    context = list(memory)
+    context += [{"role": "user", "content": text} for text in (services, workspace) if text]
+    return context + messages
+
+
 async def build_baseline_context() -> str:
     """Always-on system context injected into every chat turn."""
     lines = []
@@ -1877,24 +1899,8 @@ async def chat_websocket(websocket: WebSocket):
                 if inferred and inferred not in mentioned_models:
                     mentioned_models = [*mentioned_models, inferred]
 
-            # Always inject baseline project context (who the user is, what's in flight)
-            baseline = await gather_context_step("workspace", build_baseline_context(), default="")
-            if baseline:
-                messages = [{"role": "user", "content": baseline}] + messages
-
-            # Inject context from connected services (Gmail, Calendar, Slack, etc.)
-            # when the message intent matches. Uses ostk for work-domain routing.
-            if not use_tools:
-                injected_ctx = await gather_context_step("services", context_provider.build(last_text), default="")
-                if injected_ctx:
-                    messages = [{"role": "user", "content": injected_ctx}] + messages
-
-            # Inject prior conversation memory so the AI can reference
-            # what the user talked about in their last chat tab.
             claude_tier = data.get("claude_tier", "")
-            memory_msgs = await gather_context_step("memory", build_memory_context(current_tab_id=tab_id), default=[])
-            if memory_msgs:
-                messages = memory_msgs + messages
+            messages = await add_chat_context(messages, last_text, tab_id=tab_id, use_tools=use_tools)
 
             # --- Pattern watcher v2: inject learned-patterns context (→1835 NC-1) ---
             # Appended as a system-message segment before the user message.
