@@ -199,10 +199,12 @@ async def post_capture_commit(body: CaptureCommitRequest):
         description = "\n\n".join(desc_parts)
 
         try:
+            add_kwargs: dict = {"priority": priority, "description": description}
+            if matched_repo_path:
+                add_kwargs["repo_path"] = matched_repo_path
             result = await ostk.add_task(
                 task_title,
-                priority=priority,
-                description=description,
+                **add_kwargs,
             )
         except OstkError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
@@ -371,10 +373,12 @@ async def post_capture_context(body: CaptureContextRequest):
         source_ref = ": ".join(part for part in (clean_app, clean_window) if part)
 
     try:
+        ctx_add_kwargs: dict = {"priority": priority, "description": description}
+        if proposal.get("repo_path"):
+            ctx_add_kwargs["repo_path"] = str(proposal["repo_path"])
         result = await ostk.add_task(
             task_title,
-            priority=priority,
-            description=description,
+            **ctx_add_kwargs,
         )
     except OstkError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

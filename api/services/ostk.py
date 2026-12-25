@@ -1039,18 +1039,27 @@ class OstkService:
             ) from exc
         return _strip_kernel_trailer(output)
 
-    async def _run(self, *args: str, timeout: int = 5) -> str:
+    async def _run(self, *args: str, timeout: int = 5, cwd: Optional[str] = None) -> str:
         if args and args[0] == "lock":
             return await self._run_lock_via_daemon(*args, timeout=timeout)
 
-        # Try socket transport first (fast path). Only commands that HAVE a
-        # socket mapping are attempted: an unmapped command falling through
-        # to the subprocess is normal and must not poison the availability
-        # latch for every other command (->2887).
-        sock_result = await self._try_socket(*args, timeout=timeout)
-        if sock_result is not None:
-            _maybe_invalidate_after_write(args)
-            return sock_result
+        effective_cwd = cwd or self.cwd
+        use_foreign_cwd = False
+        if cwd is not None:
+            try:
+                use_foreign_cwd = Path(cwd).resolve() != Path(self.cwd).resolve()
+            except OSError:
+                use_foreign_cwd = str(cwd) != str(self.cwd)
+
+        # Try socket transport first (fast path) when targeting the active repo.
+        # Only commands that HAVE a socket mapping are attempted: an unmapped
+        # command falling through to the subprocess is normal and must not poison
+        # the availability latch for every other command (->2887).
+        if not use_foreign_cwd:
+            sock_result = await self._try_socket(*args, timeout=timeout)
+            if sock_result is not None:
+                _maybe_invalidate_after_write(args)
+                return sock_result
 
         # Fallback to subprocess
         import subprocess
@@ -1061,7 +1070,7 @@ class OstkService:
                 cmd,
                 capture_output=True,
                 text=True,
-                cwd=self.cwd,
+                cwd=effective_cwd,
                 timeout=timeout,
                 stdin=subprocess.DEVNULL,
             )
@@ -1152,16 +1161,21 @@ class OstkService:
         priority: str = "P1",
         description: str = "",
         ac: str = "",
+        repo_path: Optional[str] = None,
     ) -> str:
         # ostk requires --description and --ac. Fall back to sensible defaults
         # derived from the title so quick-add from the UI still works.
         desc = description.strip() or title
         acceptance = ac.strip() or "Task is complete and verified."
+        run_kwargs: dict = {}
+        if repo_path and repo_path.strip():
+            run_kwargs["cwd"] = str(Path(repo_path).expanduser().resolve())
         return await self._run(
             "work", "add", title,
             "--priority", priority,
             "--description", desc,
             "--ac", acceptance,
+            **run_kwargs,
         )
 
     async def close_task(self, task_id: str, closed_reason: Optional[str] = None) -> str:

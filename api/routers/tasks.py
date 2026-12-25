@@ -1310,6 +1310,36 @@ def _clean_task_title(title: str) -> str:
     return t
 
 
+async def _resolve_approved_repo_path(raw_repo_path: str) -> str:
+    """Validate that raw_repo_path matches a discovered git repo in /api/projects/repos."""
+    candidate = raw_repo_path.strip()
+    if not candidate or "\x00" in candidate:
+        raise HTTPException(status_code=400, detail="Invalid repository path.")
+    try:
+        resolved = Path(candidate).expanduser().resolve()
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid repository path: {exc}") from exc
+
+    from routers import projects as projects_router
+
+    data = await projects_router.list_git_repos()
+    repos = data.get("repos", []) if isinstance(data, dict) else []
+    for repo in repos:
+        rpath = str(repo.get("path") or "").strip()
+        if not rpath:
+            continue
+        try:
+            if Path(rpath).expanduser().resolve() == resolved:
+                return str(resolved)
+        except OSError:
+            continue
+
+    raise HTTPException(
+        status_code=400,
+        detail="Target folder is not one of your discovered project repositories.",
+    )
+
+
 @router.post("/tasks")
 async def create_task(body: TaskCreate, include_test_data: bool = False):
     if len(body.title) > 120:
@@ -1344,11 +1374,18 @@ async def create_task(body: TaskCreate, include_test_data: bool = False):
             ),
         )
 
+    target_repo_path: Optional[str] = None
+    if body.repo_path is not None and body.repo_path.strip():
+        target_repo_path = await _resolve_approved_repo_path(body.repo_path)
+
     try:
+        add_kwargs: dict = {"description": body.description or ""}
+        if target_repo_path is not None:
+            add_kwargs["repo_path"] = target_repo_path
         result = await ostk.add_task(
             clean_title,
             body.priority,
-            description=body.description or "",
+            **add_kwargs,
         )
     except OstkError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1399,7 +1436,10 @@ async def create_task(body: TaskCreate, include_test_data: bool = False):
     except Exception:
         pass
 
-    return {"result": result, "task_id": new_id}
+    resp_payload: dict = {"result": result, "task_id": new_id}
+    if target_repo_path is not None:
+        resp_payload["repo_path"] = target_repo_path
+    return resp_payload
 
 
 # Commit hashes are 7-40 hex characters. Anything else is rejected before

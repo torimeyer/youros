@@ -21,6 +21,9 @@ class TaskCreate(BaseModel):
     # Strategic theme this task belongs to, from the org pillars list.
     # Null means untagged, which is the default and matches today's behavior.
     pillar: Optional[str] = None
+    # Optional discovered git repository path to file this task into without
+    # changing the user's active sidebar repository.
+    repo_path: Optional[str] = None
 
 
 class TaskClose(BaseModel):

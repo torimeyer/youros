@@ -112,7 +112,7 @@ export default function FilterTabs({
       <div
         role={ariaLabel ? 'group' : undefined}
         aria-label={ariaLabel}
-        className={['flex items-center gap-1 overflow-x-auto', fullWidth ? 'w-full' : '']
+        className={['flex flex-wrap items-center gap-1 -mb-px', fullWidth ? 'w-full' : '']
           .filter(Boolean)
           .join(' ')}
       >
@@ -133,7 +133,7 @@ export default function FilterTabs({
               data-testid={item.testId}
               onClick={() => onChange(item.id)}
               className={[
-                'inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm transition-colors border-b-2 -mb-px whitespace-nowrap',
+                'inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm transition-colors border-b-2 whitespace-nowrap',
                 fullWidth ? 'flex-1' : '',
                 stateClasses,
               ]
