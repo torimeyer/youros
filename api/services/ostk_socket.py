@@ -26,14 +26,28 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from config import PROJECT_ROOT
+from config import PROJECT_ROOT, get_active_repo_path
 
 logger = logging.getLogger(__name__)
 
-SOCKET_PATH = PROJECT_ROOT / ".ostk" / "ostk.sock"
+_DEFAULT_SOCKET_PATH = PROJECT_ROOT / ".ostk" / "ostk.sock"
+SOCKET_PATH = _DEFAULT_SOCKET_PATH
 MCP_PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_TIMEOUT = 5.0
 CIRCUIT_RETRY_SECONDS = 60.0
+
+
+def get_socket_path() -> Path:
+    """Return the ostk daemon Unix socket path for the active repository.
+
+    Honors an explicit monkeypatch of module-level ``SOCKET_PATH`` for test
+    compatibility; otherwise derives dynamically from ``get_active_repo_path()``
+    so switching active repos or running from a read-only ``.app`` bundle never
+    binds to the import-time ``PROJECT_ROOT``.
+    """
+    if SOCKET_PATH != _DEFAULT_SOCKET_PATH:
+        return Path(SOCKET_PATH)
+    return get_active_repo_path() / ".ostk" / "ostk.sock"
 
 
 class OstkSocketError(Exception):
@@ -56,7 +70,9 @@ class OstkSocket:
     """
 
     def __init__(self, socket_path: Optional[Path] = None):
-        self._socket_path: Path = Path(socket_path) if socket_path is not None else SOCKET_PATH
+        self._socket_path: Path = (
+            Path(socket_path) if socket_path is not None else get_socket_path()
+        )
         self._reader: Optional[asyncio.StreamReader] = None
         self._writer: Optional[asyncio.StreamWriter] = None
         self._request_id = 0
@@ -355,27 +371,38 @@ _instance_lock = asyncio.Lock()
 
 def _resolve_socket_path(cwd: str | Path | None = None) -> Path:
     if cwd is None:
-        return SOCKET_PATH.resolve()
+        return get_socket_path().resolve()
     return (Path(cwd).expanduser().resolve() / ".ostk" / "ostk.sock").resolve()
 
 
 def get_ostk_socket(cwd: str | Path | None = None) -> OstkSocket:
     """Return a pooled OstkSocket keyed by resolved repo socket path.
 
-    When ``cwd`` is None, returns (and populates) the default ``_instance``
-    bound to ``SOCKET_PATH`` for backward compatibility with zero-arg callers.
+    When ``cwd`` is None, resolves the active repo socket dynamically via
+    ``get_socket_path()`` and keeps ``_instance`` synchronized for backward
+    compatibility with zero-arg callers.
     """
     global _instance
-    default_key = SOCKET_PATH.resolve()
+    default_path = get_socket_path()
+    default_key = default_path.resolve()
     if cwd is None:
-        if _instance is None:
-            _instance = OstkSocket(socket_path=SOCKET_PATH)
+        if _instance is not None and _instance.socket_path.resolve() == default_key:
             _pool[default_key] = _instance
+            return _instance
+        sock = _pool.get(default_key)
+        if sock is None:
+            sock = OstkSocket(socket_path=default_path)
+            _pool[default_key] = sock
+        _instance = sock
         return _instance
 
     sock_path = Path(cwd).expanduser().resolve() / ".ostk" / "ostk.sock"
     key = sock_path.resolve()
-    if key == default_key and _instance is not None:
+    if (
+        key == default_key
+        and _instance is not None
+        and _instance.socket_path.resolve() == default_key
+    ):
         _pool[key] = _instance
         return _instance
     sock = _pool.get(key)

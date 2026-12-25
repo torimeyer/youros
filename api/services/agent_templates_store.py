@@ -46,10 +46,14 @@ TEMPLATE_DESCRIPTIONS_PATH = youros_home() / "template_descriptions.json"
 # Marketplace seeds go to agents/marketplace/<stem>.agent (inside repo, tracked).
 # Custom agentfiles go to ~/.youros/agents/custom/<stem>.agent (outside repo).
 try:
-    from config import PROJECT_ROOT
-    ROOT_AGENTS_DIR = PROJECT_ROOT / "agents"
+    from services.app_paths import get_agents_bundle_dir
+    ROOT_AGENTS_DIR = get_agents_bundle_dir()
 except Exception:
-    ROOT_AGENTS_DIR = Path(__file__).resolve().parent.parent.parent / "agents"
+    try:
+        from config import PROJECT_ROOT
+        ROOT_AGENTS_DIR = PROJECT_ROOT / "agents"
+    except Exception:
+        ROOT_AGENTS_DIR = Path(__file__).resolve().parent.parent.parent / "agents"
 MARKETPLACE_AGENTS_DIR = ROOT_AGENTS_DIR / "marketplace"
 
 # Marketplace templates whose agentfile is hand-written in agents/<stem>.agent.
@@ -135,9 +139,13 @@ def _seed_marketplace_agentfiles() -> None:
     Called once at module import. Skips files whose content already matches
     what the store would generate (→1681). Overwrites when the store's
     prompt_template has changed so code updates propagate without requiring
-    a fresh install or manual file deletion.
+    a fresh install or manual file deletion. Returns cleanly without failing
+    when running inside a read-only macOS .app bundle.
     """
-    MARKETPLACE_AGENTS_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        MARKETPLACE_AGENTS_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
     for t in BUILTIN_AGENT_TEMPLATES:
         if t.get("source") != "marketplace":
             continue
@@ -177,8 +185,8 @@ def _load_agentfile_capabilities(source: str, name: str) -> Optional[dict]:
 
     if source == "builtin":
         try:
-            from config import PROJECT_ROOT
-            builtin_dir = PROJECT_ROOT / "agents"
+            from services.app_paths import get_agents_bundle_dir
+            builtin_dir = get_agents_bundle_dir()
         except Exception:
             builtin_dir = Path(__file__).resolve().parent.parent.parent / "agents"
         path = builtin_dir / f"{stem}.agent"

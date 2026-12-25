@@ -44,6 +44,7 @@ interface SettingsData {
   provider?: string;
   model?: string;
   notifications?: Record<string, boolean>;
+  quiet_hours_enabled?: boolean;
   quiet_hours?: boolean;
   [key: string]: unknown;
 }
@@ -297,7 +298,8 @@ export default function Settings() {
             }))
           );
         }
-        if (data.quiet_hours !== undefined) setQuietHours(data.quiet_hours);
+        const hydratedQuietHours = data.quiet_hours_enabled ?? data.quiet_hours;
+        if (hydratedQuietHours !== undefined) setQuietHours(hydratedQuietHours);
         if ((data as any).files_dir) setFilesDir((data as any).files_dir);
         if ((data as any).projects_dir) setProjectsDir((data as any).projects_dir);
         if ((data as any).plans_become_specs !== undefined) setPlansBecomesSpecs(!!(data as any).plans_become_specs);
@@ -591,7 +593,7 @@ export default function Settings() {
   const handleQuietHoursToggle = () => {
     const next = !quietHours;
     setQuietHours(next);
-    api.patch('/settings', { quiet_hours: next }).catch(notifySettingsSaveError);
+    api.patch('/settings', { quiet_hours_enabled: next }).catch(notifySettingsSaveError);
   };
 
   const handleAutoTemplateMatchingToggle = () => {

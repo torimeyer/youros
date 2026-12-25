@@ -129,6 +129,22 @@ def _migrate_briefing_keys(data: dict) -> tuple[dict, bool]:
     return data, changed
 
 
+def _migrate_quiet_hours_key(data: dict) -> tuple[dict, bool]:
+    """Reconcile legacy ``quiet_hours`` into canonical ``quiet_hours_enabled``.
+
+    Older UI builds wrote ``quiet_hours`` while the schema defaulted
+    ``quiet_hours_enabled`` to True, leaving two conflicting booleans on disk.
+    When ``quiet_hours`` is present, migrate its boolean value into
+    ``quiet_hours_enabled`` and drop the stale duplicate key.
+    """
+    if "quiet_hours" not in data:
+        return data, False
+    legacy_value = data.pop("quiet_hours", None)
+    if isinstance(legacy_value, bool):
+        data["quiet_hours_enabled"] = legacy_value
+    return data, True
+
+
 def _deep_update(base: dict, incoming: dict) -> dict:
     """Merge incoming into base in place, recursively for nested dicts.
 
@@ -204,12 +220,13 @@ class SettingsStore:
             # the new keys, drop the old ones, and rewrite the file in place
             # so future loads skip this branch.
             data, migrated = _migrate_briefing_keys(data)
+            data, quiet_hours_migrated = _migrate_quiet_hours_key(data)
             # One-shot migration: promote any historically default-False
             # feature (Automations, etc.) to True so every system feature
             # is on by default for existing users. Subsequent user toggles
             # are preserved via the ``features_default_on_migrated`` flag.
             data, features_migrated = _migrate_feature_defaults_all_true(data)
-            if migrated or features_migrated:
+            if migrated or features_migrated or quiet_hours_migrated:
                 atomic_write_json(SETTINGS_PATH, data, mode=SECRET_FILE_MODE)
             # Backfill any fields missing from an older settings.json with the
             # pydantic schema defaults. This is how new server-backed settings
@@ -227,6 +244,10 @@ class SettingsStore:
         with self._lock:
             if "features" in data and isinstance(data["features"], dict):
                 data["features"] = _normalize_features(data["features"])
+            if "quiet_hours" in data:
+                legacy_qh = data.pop("quiet_hours", None)
+                if "quiet_hours_enabled" not in data and isinstance(legacy_qh, bool):
+                    data["quiet_hours_enabled"] = legacy_qh
             atomic_write_json(SETTINGS_PATH, data, mode=SECRET_FILE_MODE)
 
     def get(self, key: str, default=None):
@@ -235,9 +256,15 @@ class SettingsStore:
     def update(self, partial: dict):
         with self._lock:
             current = self.load()
-            if "features" in partial and isinstance(partial["features"], dict):
-                partial["features"] = _normalize_features(partial["features"])
-            _deep_update(current, partial)
+            patch_data = dict(partial)
+            if "features" in patch_data and isinstance(patch_data["features"], dict):
+                patch_data["features"] = _normalize_features(patch_data["features"])
+            if "quiet_hours" in patch_data:
+                legacy_qh = patch_data.pop("quiet_hours", None)
+                if "quiet_hours_enabled" not in patch_data and isinstance(legacy_qh, bool):
+                    patch_data["quiet_hours_enabled"] = legacy_qh
+            current.pop("quiet_hours", None)
+            _deep_update(current, patch_data)
             self.save(current)
 
     def load_settings(self) -> dict:

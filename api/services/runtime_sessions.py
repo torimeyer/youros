@@ -23,6 +23,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, Sequence
 
+from services.cli_paths import resolve_cli_binary
+
 CLAUDE_DISCOVERY_TIMEOUT_SECONDS = 3.0
 RUNTIME_CACHE_TTL_SECONDS = 5.0
 ACTIVE_CUTOFF_MINUTES = 5
@@ -102,18 +104,7 @@ def _default_claude_fallback_dirs() -> tuple[Path, ...]:
 def _find_claude_binary(
     fallback_dirs: Optional[Sequence[Path]] = None,
 ) -> Optional[str]:
-    found = shutil.which("claude")
-    if found:
-        return found
-    dirs = _default_claude_fallback_dirs() if fallback_dirs is None else fallback_dirs
-    for directory in dirs:
-        candidate = Path(directory) / "claude"
-        try:
-            if candidate.is_file() and os.access(candidate, os.X_OK):
-                return str(candidate)
-        except OSError:
-            continue
-    return None
+    return resolve_cli_binary("claude", extra_dirs=fallback_dirs)
 
 
 def sanitize_claude_project_cwd(cwd: str) -> str:

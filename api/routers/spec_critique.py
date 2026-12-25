@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 import config
 from services import spawn_pipeline
+from services.cli_paths import resolve_cli_binary
 from services.git_receipts import verify_task_receipt
 from services.youros_paths import drafts_dir, specs_dir, youros_home
 
@@ -251,7 +252,7 @@ async def _run_optional_live_critique(
             if proc.returncode == 0 and out:
                 return out.decode("utf-8", errors="replace").strip()[:1500]
         else:
-            claude_bin = shutil.which("claude")
+            claude_bin = resolve_cli_binary("claude")
             if not claude_bin:
                 return None
             cmd = [

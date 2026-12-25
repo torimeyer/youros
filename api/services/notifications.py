@@ -274,15 +274,17 @@ class NotificationsService:
         return n
 
     def _send_push(self, n: "Notification") -> None:
-        """Best-effort web push delivery. Never raises."""
+        """Best-effort non-blocking web push delivery. Never raises."""
         try:
             from services.push import push_service
 
-            push_service.send_to_all(
+            urgent = bool((n.metadata or {}).get("urgent", False))
+            push_service.dispatch_to_all(
                 title=n.title,
                 body=n.body,
                 url=n.action_url or "/",
-                tag=n.type,
+                tag=n.type or "yourOS",
+                urgent=urgent,
             )
         except Exception:
             pass

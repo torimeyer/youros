@@ -37,9 +37,12 @@ from fastapi.staticfiles import StaticFiles
 from services.staticfiles_ws_guard import StaticFilesWSGuard, SPAStaticFiles
 from services.request_trace import TraceMiddleware
 from services.loopback_guard import LoopbackGuardMiddleware, _running_under_pytest
+from services.host_guard import HostGuardMiddleware
 from services.origin_guard import OriginGuardMiddleware
 from services.security_headers import SecurityHeadersMiddleware
 from services.slow_call_middleware import SlowCallMiddleware
+from services.app_paths import get_dist_dir
+from services.cli_paths import resolve_cli_binary
 
 from routers import tasks, dashboard, settings, agents, chat, status, projects, transcripts, costs, auth, onboarding, onboarding_pack, search, threads, secrets, activity, specs, guesswho, files, beautify, drive, notifications, upgrade, sync, calendar, gmail, gmail_reply, gmail_triage, meeting_prep, meeting_tasks as meeting_tasks_router, workspace, briefing, workflows, export, task_suggestions as task_suggestions_router, recurring_tasks as recurring_tasks_router, agent_patterns, agentfiles, indexing, knowledge, predictions, growth, task_audit, github, push, decisions, sessions, prototypes, models as models_router, probes, trace, providers, adoption, since_you_last_looked, agent_undo, mcp_catalog, my_setup, gemini as gemini_router, inbox as inbox_router, spec_drive
 from routers import theme_rollup
@@ -313,6 +316,9 @@ app.add_middleware(_StandbySpawnBlockMiddleware)
 # refuse any HTTP request or websocket handshake that carries an Origin
 # header not on this same list. No Origin (curl, agents) passes through.
 app.add_middleware(OriginGuardMiddleware, allowed_origins=_CORS_ORIGINS)
+# Defense-in-depth against DNS rebinding and unexpected proxy passthrough:
+# reject HTTP requests and websocket handshakes with unrecognized Host headers.
+app.add_middleware(HostGuardMiddleware, allowed_origins=_CORS_ORIGINS)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_CORS_ORIGINS,
@@ -1353,14 +1359,13 @@ async def notify_chat_clients_on_shutdown():
 
 @app.get("/api/health")
 async def health():
-    import shutil
     data_dir = youros_home()
     return {
         "status": "ok",
         "service": "myos-api",
         "checks": {
             "data_dir": data_dir.exists(),
-            "ostk": shutil.which("ostk") is not None,
+            "ostk": resolve_cli_binary("ostk") is not None,
         },
     }
 
@@ -1385,7 +1390,7 @@ async def promote_standby(request: Request):
 # Serve the built frontend in production mode. When the app/dist directory
 # exists (created by npm run build), serve it as static files. This lets
 # the whole app run from a single server process.
-_dist = Path(__file__).resolve().parent.parent / "app" / "dist"
+_dist = get_dist_dir()
 
 
 @app.get("/admin", include_in_schema=False)

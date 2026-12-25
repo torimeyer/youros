@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
+from services.cli_paths import resolve_cli_binary
 from services.ostk import OstkError, get_effective_root, ostk
 
 router = APIRouter(tags=["search"])
@@ -212,7 +213,7 @@ async def _run_ostk_recall_search(
         return []
 
     cli_scope = _CLI_SCOPE_MAP.get((scope or "all").strip().lower(), "all")
-    ostk_bin = shutil.which("ostk") or "ostk"
+    ostk_bin = resolve_cli_binary("ostk", env_override="MYOS_OSTK_BIN") or "ostk"
     cwd = get_effective_root()
 
     try:
