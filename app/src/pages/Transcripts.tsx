@@ -8,6 +8,7 @@ import SharePopover from "../components/SharePopover";
 import { renderMarkdown } from "../lib/markdown";
 import { EmptyState, LoadingState, ErrorBanner } from "../components/ui";
 import { useAppStore } from "../stores/app";
+import { formatDate, formatRelative } from "../lib/time";
 
 interface MessageCounts {
   user: number;
@@ -18,9 +19,13 @@ interface MessageCounts {
 interface TranscriptSummary {
   session_id: string;
   name: string;
+  friendly_title?: string;
+  friendly_preview?: string;
+  repo?: string;
   project: string;
   cwd: string;
   started_at: string;
+  started_at_iso?: string;
   kind: string;
   entrypoint: string;
   first_message: string;
@@ -45,10 +50,271 @@ interface TranscriptDetail {
   messages: TranscriptMessage[];
 }
 
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+const LEADING_XML_WRAPPER_RE =
+  /^\s*<(system|system-reminder|command-message|command-name|command-args|local-command-[a-z-]+|task-notification|context)\b[^>]*>[\s\S]*?<\/\1>\s*/i;
+const LEADING_XML_ORPHAN_RE =
+  /^\s*<\/?(system|system-reminder|command-message|command-name|command-args|local-command-[a-z-]+|task-notification|context)\b[^>]*>\s*/i;
+const LEADING_BRACKET_TAG_RE = /^\s*\[(?:MAILBOX|SYSTEM|SYSTEM_MESSAGE|AUTO)\]\s*/i;
+const LEADING_LOCKS_RE = /^\s*locks\s*:\s*\[[^\]]*\]\s*/i;
+const LEADING_LOCKS_TRUNCATED_RE = /^\s*locks\s*:\s*\[[^\]]*$/i;
+const LEADING_REPO_LINE_RE = /^\s*repo\s*:\s*([^\n]+?)\s*\n+/i;
+const LEADING_REPO_PATH_RE = /^\s*repo\s*:\s*((?:~\/|\/|\.\/)[^\s,;]+)(?:\s*[-:|.]\s*|\s+)/i;
+const LEADING_REPO_SEP_RE = /^\s*repo\s*:\s*([^\n]{1,60}?)\s*(?:-\s+|\|\s+|:\s+|\.\s+)/i;
+const LEADING_REPO_TOKEN_RE = /^\s*repo\s*:\s*([A-Za-z0-9._-]+)\s+(?=\S)/i;
+const LEADING_REPO_ONLY_RE = /^\s*repo\s*:\s*(.+?)\s*$/i;
+
+function normalizeRepoLabel(rawRepo: string): string {
+  const cleaned = rawRepo.trim().replace(/^["']|["']$/g, "");
+  if (!cleaned) return "";
+  if (cleaned.startsWith("/") || cleaned.startsWith("~/") || cleaned.startsWith("./")) {
+    const parts = cleaned.replace(/\/+$/, "").split("/");
+    return parts[parts.length - 1] || cleaned;
+  }
+  return cleaned;
+}
+
+function stripOrchestrationPrefixes(raw: string): { text: string; repo?: string } {
+  let current = raw.trimStart();
+  let repo: string | undefined;
+
+  while (current) {
+    let changed = false;
+
+    const xmlMatch = current.match(LEADING_XML_WRAPPER_RE);
+    if (xmlMatch) {
+      current = current.slice(xmlMatch[0].length);
+      changed = true;
+      continue;
+    }
+
+    const orphanMatch = current.match(LEADING_XML_ORPHAN_RE);
+    if (orphanMatch) {
+      current = current.slice(orphanMatch[0].length);
+      changed = true;
+      continue;
+    }
+
+    const bracketMatch = current.match(LEADING_BRACKET_TAG_RE);
+    if (bracketMatch) {
+      current = current.slice(bracketMatch[0].length);
+      changed = true;
+      continue;
+    }
+
+    const locksMatch = current.match(LEADING_LOCKS_RE);
+    if (locksMatch) {
+      current = current.slice(locksMatch[0].length);
+      changed = true;
+      continue;
+    }
+
+    if (LEADING_LOCKS_TRUNCATED_RE.test(current)) {
+      current = "";
+      changed = true;
+      continue;
+    }
+
+    for (const repoRe of [
+      LEADING_REPO_LINE_RE,
+      LEADING_REPO_PATH_RE,
+      LEADING_REPO_SEP_RE,
+      LEADING_REPO_TOKEN_RE,
+      LEADING_REPO_ONLY_RE,
+    ]) {
+      const repoMatch = current.match(repoRe);
+      if (repoMatch) {
+        const label = normalizeRepoLabel(repoMatch[1]);
+        if (label && !repo) repo = label;
+        current = current.slice(repoMatch[0].length);
+        changed = true;
+        break;
+      }
+    }
+
+    if (!changed) break;
+  }
+
+  return { text: current.trim(), repo };
+}
+
+function collapseSpaces(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function trimAtWordBoundary(text: string, maxLen: number): { head: string; tail: string } {
+  const collapsed = collapseSpaces(text);
+  if (collapsed.length <= maxLen) {
+    return { head: collapsed, tail: "" };
+  }
+  const cut = collapsed.lastIndexOf(" ", maxLen);
+  if (cut >= Math.max(1, Math.floor(maxLen / 3))) {
+    return {
+      head: collapsed.slice(0, cut).replace(/[ ,;:-]+$/, ""),
+      tail: collapsed.slice(cut).trim(),
+    };
+  }
+  return {
+    head: collapsed.slice(0, maxLen),
+    tail: collapsed.slice(maxLen).trim(),
+  };
+}
+
+function findSentenceEnd(text: string, maxLen: number, minLen = 15): number | null {
+  const re = /[.!?](?:\s+|$)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const end = match.index + 1;
+    if (end >= minLen && end <= maxLen && match.index + match[0].length < text.length) {
+      return end;
+    }
+  }
+  return null;
+}
+
+function splitTitleAndPreview(cleanedText: string, maxTitleLen = 80, maxPreviewLen = 180): {
+  title: string;
+  preview: string;
+} {
+  const lines = cleanedText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return { title: "", preview: "" };
+
+  const firstLine = collapseSpaces(lines[0]);
+  const rest = lines.length > 1 ? collapseSpaces(lines.slice(1).join(" ")) : "";
+
+  if (firstLine.length <= maxTitleLen) {
+    const sentenceEnd = findSentenceEnd(firstLine, maxTitleLen);
+    if (!rest && sentenceEnd !== null) {
+      const title = firstLine.slice(0, sentenceEnd).trim();
+      const tail = firstLine.slice(sentenceEnd).trim();
+      return { title, preview: trimAtWordBoundary(tail, maxPreviewLen).head };
+    }
+    return {
+      title: firstLine,
+      preview: rest ? trimAtWordBoundary(rest, maxPreviewLen).head : "",
+    };
+  }
+
+  const sentenceEnd = findSentenceEnd(firstLine, maxTitleLen);
+  if (sentenceEnd !== null) {
+    const title = firstLine.slice(0, sentenceEnd).trim();
+    const tail = collapseSpaces(`${firstLine.slice(sentenceEnd).trim()} ${rest}`);
+    return { title, preview: tail ? trimAtWordBoundary(tail, maxPreviewLen).head : "" };
+  }
+
+  const { head, tail: overflow } = trimAtWordBoundary(firstLine, maxTitleLen);
+  const tail = collapseSpaces(`${overflow} ${rest}`);
+  return { title: head, preview: tail ? trimAtWordBoundary(tail, maxPreviewLen).head : "" };
+}
+
+function dedupePreview(title: string, preview: string): string {
+  if (!preview) return "";
+  const cleanTitle = title.trim();
+  const cleanPreview = preview.trim();
+  if (!cleanTitle) return cleanPreview;
+
+  const lowerTitle = cleanTitle.toLowerCase();
+  const lowerTitleNoDot = lowerTitle.replace(/\.+$/, "");
+  const lowerPreview = cleanPreview.toLowerCase();
+
+  if (lowerPreview === lowerTitle || lowerPreview === lowerTitleNoDot) {
+    return "";
+  }
+  if (lowerPreview.startsWith(lowerTitle)) {
+    return cleanPreview.slice(cleanTitle.length).replace(/^[ .,:;-]+/, "");
+  }
+  if (lowerPreview.startsWith(lowerTitleNoDot)) {
+    return cleanPreview.slice(lowerTitleNoDot.length).replace(/^[ .,:;-]+/, "");
+  }
+  return cleanPreview;
+}
+
+export function formatFriendlyTranscript(
+  item: Partial<Pick<TranscriptSummary, "name" | "first_message" | "friendly_title" | "friendly_preview" | "repo">>
+): { title: string; preview: string; repo?: string } {
+  const rawTitle = item.friendly_title || item.name || "";
+  const rawPreview = item.friendly_preview !== undefined ? item.friendly_preview : item.first_message || "";
+
+  const strippedTitle = stripOrchestrationPrefixes(rawTitle);
+  const strippedPreview = stripOrchestrationPrefixes(rawPreview);
+  const repo = item.repo || strippedPreview.repo || strippedTitle.repo;
+
+  // When the stored title was truncated inside a Locks/Repo header or is a raw
+  // prefix of the full first message, derive both title and preview cleanly from
+  // the fuller cleaned message so nothing cuts mid-word or repeats.
+  if (!strippedTitle.text && strippedPreview.text) {
+    const split = splitTitleAndPreview(strippedPreview.text);
+    return {
+      title: split.title,
+      preview: dedupePreview(split.title, split.preview),
+      repo,
+    };
+  }
+
+  if (strippedTitle.text && strippedPreview.text) {
+    const titleCollapsed = collapseSpaces(strippedTitle.text).toLowerCase().replace(/\.+$/, "");
+    const previewCollapsed = collapseSpaces(strippedPreview.text).toLowerCase();
+    if (titleCollapsed && previewCollapsed.startsWith(titleCollapsed)) {
+      const split = splitTitleAndPreview(strippedPreview.text);
+      return {
+        title: split.title,
+        preview: dedupePreview(split.title, split.preview),
+        repo,
+      };
+    }
+  }
+
+  if (strippedTitle.text) {
+    const title = trimAtWordBoundary(strippedTitle.text, 80).head;
+    const previewCandidate = strippedPreview.text
+      ? trimAtWordBoundary(strippedPreview.text, 180).head
+      : "";
+    return {
+      title,
+      preview: dedupePreview(title, previewCandidate),
+      repo,
+    };
+  }
+
+  const fallback = trimAtWordBoundary(rawTitle || rawPreview || "Untitled session", 80).head;
+  return { title: fallback, preview: "", repo };
+}
+
+function parseTranscriptTimestamp(startedAt?: string, startedAtIso?: string): Date | null {
+  const candidates = [startedAtIso, startedAt].filter((v): v is string => Boolean(v && v.trim()));
+  for (const raw of candidates) {
+    const trimmed = raw.trim();
+    // Backend started_at strings use UTC "YYYY-MM-DD HH:MM" without a timezone suffix.
+    const isoCandidate = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(:\d{2})?$/.test(trimmed)
+      ? `${trimmed.replace(/\s+/, "T")}${trimmed.length === 16 ? ":00" : ""}Z`
+      : trimmed;
+    const parsed = new Date(isoCandidate);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+export function formatTranscriptDate(startedAt?: string, startedAtIso?: string): string {
+  const parsed = parseTranscriptTimestamp(startedAt, startedAtIso);
+  if (!parsed) return startedAt || "";
+
+  const diffMs = Date.now() - parsed.getTime();
+  if (diffMs < 0) return formatDate(parsed);
+
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return "Just now";
+
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return formatRelative(parsed);
+
+  const days = Math.floor(hours / 24);
+  if (days === 1) return "Yesterday";
+
+  return formatDate(parsed);
 }
 
 type DateRange = 'today' | 'week' | 'month' | 'all';
@@ -178,6 +444,15 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
   // Detail view: show the conversation
   if (selectedId) {
     const summary = transcripts.find((t) => t.session_id === selectedId);
+    const detailFriendlyTitle = summary
+      ? formatFriendlyTranscript(summary).title
+      : detail?.name
+        ? formatFriendlyTranscript({ name: detail.name }).title
+        : "Loading...";
+    const detailDateLabel = formatTranscriptDate(
+      detail?.started_at || summary?.started_at,
+      summary?.started_at_iso
+    );
     return (
       <>
         {!embedded && <TopBar />}
@@ -186,17 +461,19 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
           <div className="flex items-center gap-4 mb-6">
             <button
               onClick={goBack}
-              className="p-2 text-slate-600 dark:text-slate-400 hover:text-white transition-colors rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="p-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
             >
               <Icon name="arrow_back" size={20} />
             </button>
-            <div className="flex-1">
-              <h1 className="text-xl font-bold text-white">
-                {summary?.name || detail?.name || "Loading..."}
+            <div className="flex-1 min-w-0">
+              <h1 className="text-xl font-bold text-slate-900 dark:text-white truncate">
+                {detailFriendlyTitle}
               </h1>
-              <div className="flex items-center gap-4 text-sm text-slate-600 dark:text-slate-400 mt-1">
-                {(detail?.started_at || summary?.started_at) && (
-                  <span>{detail?.started_at || summary?.started_at}</span>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-600 dark:text-slate-400 mt-1">
+                {detailDateLabel && (
+                  <span title={detail?.started_at || summary?.started_at}>
+                    {detailDateLabel}
+                  </span>
                 )}
                 {detail?.total_messages !== undefined && (
                   <span>{detail.total_messages} messages</span>
@@ -209,7 +486,7 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
             <div className="relative">
               <button
                 onClick={() => setShowTranscriptShare((v) => !v)}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-sm text-slate-600 dark:text-slate-400 hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors"
+                className="flex items-center gap-1.5 px-3 py-1.5 text-sm text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors"
                 title="Share this transcript"
               >
                 <Icon name="share" size={16} />
@@ -218,8 +495,8 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
               {showTranscriptShare && (
                 <SharePopover
                   shareType="agent_output"
-                  contentIds={[summary?.name || detail?.name || selectedId || ""]}
-                  title={summary?.name || detail?.name || "Transcript"}
+                  contentIds={[detailFriendlyTitle || selectedId || ""]}
+                  title={detailFriendlyTitle || "Transcript"}
                   onClose={() => setShowTranscriptShare(false)}
                 />
               )}
@@ -307,7 +584,7 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
       <div className={embedded ? "" : "px-4 pb-4 sm:px-8 sm:pb-8"}>
         <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
           <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-white">Transcripts</h1>
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">Transcripts</h1>
             <p className="text-slate-600 dark:text-slate-400 text-sm mt-1">
               Conversation history from your AI sessions
             </p>
@@ -334,12 +611,12 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
               onChange={(e) => setSearchInput(e.target.value)}
               onKeyDown={handleSearchKeyDown}
               placeholder="Search messages..."
-              className="w-full bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-lg pl-10 pr-10 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500/50 transition-colors"
+              className="w-full bg-white/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-lg pl-10 pr-10 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500/50 transition-colors"
             />
             {searchInput && (
               <button
                 onClick={clearSearch}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white transition-colors"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
               >
                 <Icon name="close" size={16} />
               </button>
@@ -367,7 +644,7 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
             <select
               value={kindFilter}
               onChange={(e) => setKindFilter(e.target.value)}
-              className="bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500/50 transition-colors appearance-none cursor-pointer"
+              className="bg-white/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500/50 transition-colors appearance-none cursor-pointer"
             >
               <option value="all">All types</option>
               {allKnownKinds.map((k) => (
@@ -389,7 +666,7 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
                 setKindFilter("all");
                 fetchTranscripts("", "all", "all");
               }}
-              className="text-sm text-slate-600 dark:text-slate-400 hover:text-white transition-colors flex items-center gap-1"
+              className="text-sm text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors flex items-center gap-1"
             >
               <Icon name="filter_list_off" size={16} />
               Clear filters
@@ -425,49 +702,65 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
 
         {!loading && !error && transcripts.length > 0 && (
           <div className="flex flex-col gap-3">
-            {transcripts.map((t) => (
-              <button
-                key={t.session_id}
-                onClick={() => openTranscript(t.session_id)}
-                className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-5 text-left hover:border-blue-500/40 transition-colors group w-full"
-              >
-                <div className="flex items-start justify-between gap-4">
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-3 mb-2">
-                      <Icon
-                        name="description"
-                        className="text-slate-500 group-hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
-                        size={20}
-                      />
-                      <span className="text-white font-semibold truncate">{t.name}</span>
-                      {t.kind && t.kind !== "unknown" && (
-                        <span className="text-xs bg-slate-200 dark:bg-slate-700/50 text-slate-600 dark:text-slate-400 px-2 py-0.5 rounded">
-                          {t.kind === "interactive" ? "conversation" : t.kind === "task" ? "agent" : t.kind}
+            {transcripts.map((t) => {
+              const friendly = formatFriendlyTranscript(t);
+              const relativeDate = formatTranscriptDate(t.started_at, t.started_at_iso);
+              const totalMessages = t.message_counts.user + t.message_counts.assistant;
+              return (
+                <button
+                  key={t.session_id}
+                  onClick={() => openTranscript(t.session_id)}
+                  className="bg-white/80 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 text-left hover:border-blue-500/40 hover:bg-white dark:hover:bg-slate-900/60 transition-colors group w-full"
+                >
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Icon
+                          name="description"
+                          className="text-slate-500 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors shrink-0"
+                          size={20}
+                        />
+                        <span className="text-slate-900 dark:text-white font-semibold text-sm sm:text-base truncate">
+                          {friendly.title}
+                        </span>
+                        {t.kind && t.kind !== "unknown" && (
+                          <span className="text-xs bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 px-2 py-0.5 rounded shrink-0">
+                            {t.kind === "interactive" ? "conversation" : t.kind === "task" ? "agent" : t.kind}
+                          </span>
+                        )}
+                        {friendly.repo && !friendly.title.toLowerCase().includes(friendly.repo.toLowerCase()) && (
+                          <span className="hidden sm:inline text-xs bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 px-2 py-0.5 rounded shrink-0">
+                            {friendly.repo}
+                          </span>
+                        )}
+                      </div>
+                      {friendly.preview && (
+                        <p className="text-slate-600 dark:text-slate-400 text-sm truncate ml-8 mt-1.5">
+                          {friendly.preview}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-col items-end gap-1 shrink-0 text-right">
+                      {relativeDate && (
+                        <span
+                          className="text-xs font-medium text-slate-600 dark:text-slate-400"
+                          title={t.started_at || t.started_at_iso}
+                        >
+                          {relativeDate}
                         </span>
                       )}
-                    </div>
-                    {t.first_message && t.first_message !== t.name && (
-                      <p className="text-slate-600 dark:text-slate-400 text-sm truncate ml-8">{t.first_message}</p>
-                    )}
-                  </div>
-
-                  <div className="flex flex-col items-end gap-1 shrink-0 text-right">
-                    {t.started_at && (
-                      <span className="text-xs text-slate-500">{t.started_at}</span>
-                    )}
-                    <div className="flex items-center gap-3 text-xs text-slate-500">
-                      <span>
-                        {t.message_counts.user + t.message_counts.assistant} messages
-                      </span>
-                      {t.message_counts.tool_calls > 0 && (
-                        <span>{t.message_counts.tool_calls} tool calls</span>
-                      )}
-                      <span>{formatSize(t.file_size_bytes)}</span>
+                      <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+                        <span>{totalMessages} messages</span>
+                        {t.message_counts.tool_calls > 0 && (
+                          <span>{t.message_counts.tool_calls} tool calls</span>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              </button>
-            ))}
+                </button>
+              );
+            })}
           </div>
         )}
       </div>

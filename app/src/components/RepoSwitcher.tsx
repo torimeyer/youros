@@ -230,7 +230,7 @@ export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitch
         <Icon name="folder" className="text-sm accent-text shrink-0" />
         {!compact && (
           <>
-            <span className="text-xs font-mono font-medium truncate flex-1">{activeLabel}</span>
+            <span className="text-sm font-mono font-medium truncate flex-1">{activeLabel}</span>
             <Icon
               name="expand_more"
               className={`text-sm text-slate-500 transition-transform duration-150 shrink-0 ${
@@ -250,7 +250,7 @@ export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitch
           {activeRepoEntry?.ostk_initialized === false && (
             <div
               data-testid="ostk-uninitialized-banner"
-              className="border-b border-slate-700 bg-slate-900 px-3 py-2 text-[11px] text-slate-400"
+              className="border-b border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-400"
             >
               <span className="font-mono font-medium text-slate-200">{activeRepoEntry.name}</span>{' '}
               has no <span className="font-mono">.ostk</span> workspace yet.
@@ -261,7 +261,7 @@ export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitch
             <div
               role="alert"
               data-testid="ostk-init-error"
-              className="border-b border-slate-700 bg-slate-900 px-3 py-1.5 text-[11px] text-amber-400 break-words"
+              className="border-b border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-amber-400 break-words"
             >
               {initError}
             </div>
@@ -289,7 +289,7 @@ export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitch
                       onClick={() => {
                         void handleSelectRepo(repo.path)
                       }}
-                      className={`flex items-center gap-2 w-full px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                      className={`flex items-center gap-2 w-full px-3 py-2 text-left text-sm transition-colors cursor-pointer ${
                         isSelected
                           ? 'accent-highlight'
                           : 'text-slate-300 hover:text-white hover:bg-slate-700'
@@ -304,7 +304,7 @@ export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitch
                       <div className="min-w-0 flex-1">
                         <div className="font-mono font-medium truncate">{repo.name}</div>
                         {repo.branch && (
-                          <div className="text-[10px] font-mono text-slate-500 truncate">
+                          <div className="text-xs font-mono text-slate-500 truncate">
                             {repo.branch}
                           </div>
                         )}
@@ -313,7 +313,7 @@ export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitch
                         <span
                           data-testid={`ostk-badge-${repo.name}`}
                           title={repo.ostk_socket_live ? 'ostk live' : 'ostk initialized'}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border accent-border accent-highlight text-[10px] font-mono font-medium shrink-0"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border accent-border accent-highlight text-xs font-mono font-medium shrink-0"
                         >
                           {repo.ostk_socket_live && (
                             <span
@@ -329,7 +329,7 @@ export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitch
                         <span
                           data-testid={`ostk-badge-${repo.name}`}
                           title="ostk not initialized"
-                          className="inline-flex items-center px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-500 text-[10px] font-mono shrink-0"
+                          className="inline-flex items-center px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-500 text-xs font-mono shrink-0"
                         >
                           no .ostk
                         </span>
@@ -345,7 +345,7 @@ export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitch
                           onClick={() => {
                             void handleInitOstk(repo)
                           }}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 hover:bg-slate-700 hover:text-white hover:border-slate-400 text-slate-200 px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer disabled:bg-slate-700 disabled:text-slate-500 disabled:border-slate-700 disabled:cursor-not-allowed"
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 hover:bg-slate-700 hover:text-white hover:border-slate-400 text-slate-200 px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer disabled:bg-slate-700 disabled:text-slate-500 disabled:border-slate-700 disabled:cursor-not-allowed"
                         >
                           <Icon name="bolt" className="text-xs accent-text shrink-0" />
                           <span>{isInitializing ? 'Initializing...' : 'Initialize ostk'}</span>
@@ -362,7 +362,7 @@ export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitch
             <button
               type="button"
               onClick={handleManageRepos}
-              className="flex items-center gap-2 w-full px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-700 transition-colors cursor-pointer"
+              className="flex items-center gap-2 w-full px-2.5 py-1.5 rounded-lg text-sm font-medium text-slate-400 hover:text-white hover:bg-slate-700 transition-colors cursor-pointer"
             >
               <Icon name="settings" className="text-sm text-slate-500" />
               <span>Manage repos</span>

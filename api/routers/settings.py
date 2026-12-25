@@ -7,7 +7,10 @@ from services import antigravity_provider
 from services import claude_code_provider
 from services import gemini_cli_provider
 from services.ostk import ostk
-from services.settings_store import settings_store
+from services.settings_store import (
+    VALID_AGENT_PERMISSION_MODES,
+    settings_store,
+)
 from services.standing_instructions_generator import suggest_standing_instructions
 from services.youros_paths import youros_home
 
@@ -203,6 +206,16 @@ def _validate_mcp_servers(mcp_servers) -> None:
             )
 
 
+def _validate_agent_permission_mode(value) -> str:
+    """Reject unknown personal permission modes with a plain-English 400."""
+    if not isinstance(value, str) or value.strip() not in VALID_AGENT_PERMISSION_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail="agent_permission_mode must be 'autonomous' or 'ask_before_edits'",
+        )
+    return value.strip()
+
+
 @router.get("/settings")
 async def get_settings():
     data = _mask_secrets(settings_store.load(), top_level=True)
@@ -214,21 +227,31 @@ async def get_settings():
 
 @router.put("/settings")
 async def update_settings(body: dict):
+    body = dict(body)
     if "mcp_servers" in body:
         _validate_mcp_servers(body["mcp_servers"])
+    if "agent_permission_mode" in body:
+        body["agent_permission_mode"] = _validate_agent_permission_mode(
+            body["agent_permission_mode"]
+        )
     body = _scrub_incoming_secrets(body, settings_store.load())
     settings_store.update(body)
-    if "mcp_servers" in body:
-        # The approved-servers list for chat may have changed; discard warm
-        # chat workers so no turn runs with a stale tool set (→2650).
+    if "mcp_servers" in body or "agent_permission_mode" in body:
+        # Approved servers or permission flags for chat may have changed;
+        # discard warm chat workers so no turn runs with stale permissions.
         claude_code_provider.evict_all_warm_procs()
     return {"result": "saved"}
 
 
 @router.patch("/settings")
 async def patch_settings(body: dict, request: Request = None):
+    body = dict(body)
     if "mcp_servers" in body:
         _validate_mcp_servers(body["mcp_servers"])
+    if "agent_permission_mode" in body:
+        body["agent_permission_mode"] = _validate_agent_permission_mode(
+            body["agent_permission_mode"]
+        )
     # Observability for onboarded flips. Tori has hit cases where the
     # onboarded flag flips from false back to true without an obvious
     # trigger — log the payload and referer so we can see which path
@@ -252,9 +275,9 @@ async def patch_settings(body: dict, request: Request = None):
         )
     body = _scrub_incoming_secrets(body, settings_store.load())
     settings_store.update(body)
-    if "mcp_servers" in body:
-        # The approved-servers list for chat may have changed; discard warm
-        # chat workers so no turn runs with a stale tool set (→2650).
+    if "mcp_servers" in body or "agent_permission_mode" in body:
+        # Approved servers or permission flags for chat may have changed;
+        # discard warm chat workers so no turn runs with stale permissions.
         claude_code_provider.evict_all_warm_procs()
     try:
         from services.tracing import trace_event as _trace_event

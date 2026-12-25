@@ -110,7 +110,7 @@
     <div class="container container-narrow">
       <span class="section-eyebrow">Privacy Architecture</span>
       <h1>Privacy: what stays on your laptop and what leaves</h1>
-      <p>yourOS runs entirely on your own computer. No yourOS account and zero telemetry. This page lists every connection the app makes.</p>
+      <p>yourOS is a local-first workspace that runs on your own computer with no hosted yourOS server, no yourOS account, and zero telemetry. AI requests go only to the providers you connect. This page lists every connection the app makes.</p>
     </div>
   </section>
 
@@ -124,7 +124,7 @@
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>1. What lives on your laptop</h2>
-      <p>All user data stays outside the git repository in <code>~/.youros/</code> (owner-only <code>0700</code> directory, with credential and token files locked to owner-only <code>0600</code>) and is never committed to source control. Here is every file and folder stored there:</p>
+      <p>All user data stays outside the git repository in <code>~/.youros/</code> (owner-only <code>0700</code> directory, with credential and token files locked to owner-only <code>0600</code>) and is never committed to source control. Local credential files rely on operating-system owner-only file permissions (<code>0600</code>) rather than a separate local encryption layer, except Atlassian tokens which are stored in the macOS keychain. Here is every file and folder stored there:</p>
 
       <div class="data-table-wrap">
         <table>
@@ -138,6 +138,14 @@
             <tr>
               <td><code>~/.youros/settings.json</code></td>
               <td>Theme, model preference, API keys, Gemini OAuth tokens</td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/chatgpt_sign_in.json</code></td>
+              <td>ChatGPT OAuth tokens for Codex chat (owner-only <code>0600</code>; yourOS keeps its own sign-in and never reads Codex CLI's credentials)</td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/codex-home/</code></td>
+              <td>Isolated <code>CODEX_HOME</code> folder (<code>0700</code>) used when running Codex chat with tools disabled</td>
             </tr>
             <tr>
               <td><code>~/.youros/github_token.json</code></td>
@@ -176,6 +184,12 @@
       </div>
 
       <p>The repository directory holds code, configuration, and ostk state in <code>.ostk/</code>. Local fleet metrics (agent run history, token counts, and cost savings) stay strictly on disk in <code>~/.youros/</code> and <code>.ostk/</code> with zero outbound telemetry. The pre-commit hook blocks any accidental commit of session content.</p>
+
+      <h3>Local security boundaries</h3>
+      <ul>
+        <li><strong>Host-header protection:</strong> the local backend validates the HTTP <code>Host</code> header on every HTTP request and WebSocket handshake to block cross-origin DNS rebinding requests against <code>localhost</code>.</li>
+        <li><strong>Separate git worktrees:</strong> parallel background agents run in separate git worktrees to prevent branch collisions. Git worktrees keep branches and working directories separate; they are a git isolation mechanism, not OS-level containment.</li>
+      </ul>
     </div>
   </section>
 
@@ -189,11 +203,12 @@
         <li><strong>Claude via Claude Code (default):</strong> message goes to the local Claude Code process, which uses your existing Claude subscription. No API key is stored by yourOS.</li>
         <li><strong>Gemini via Antigravity:</strong> message goes to Google's own Antigravity program on your computer, which uses your existing Google plan. yourOS never reads its sign-in. In chat, it runs with every tool turned off, so it cannot open files, run commands, or browse.</li>
         <li><strong>Gemini via Gemini CLI:</strong> message goes to the local Gemini CLI process using your existing Google login. No API key is stored by yourOS.</li>
+        <li><strong>Codex via Codex CLI / ChatGPT plan:</strong> message goes to your locally installed <code>codex</code> CLI (<code>codex app-server</code>) authenticated with your ChatGPT plan sign-in (<code>~/.youros/chatgpt_sign_in.json</code>, <code>0600</code>) and goes to OpenAI (<code>api.openai.com</code>) only when you pick Codex. In chat, Codex runs inside its own <code>0700</code> settings folder (<code>~/.youros/codex-home/</code>) with command, file, and browser tools turned off. Codex is chat-only; parallel background agents run on Claude Code.</li>
         <li><strong>Anthropic API key:</strong> message goes to <code>api.anthropic.com</code> using the key you pasted.</li>
         <li><strong>Gemini API key or OAuth:</strong> message goes to Google's Gemini API.</li>
       </ul>
       <p>When you switch models in a chat, the new model receives the conversation so far, including what the other model said. yourOS tells you this the first time.</p>
-      <p>yourOS stores your conversations only in the local chat history in <code>~/.youros/</code>. Claude Code, Antigravity, and Gemini CLI also keep their own history on your computer and with their companies. Deleting a chat in yourOS does not delete those copies.</p>
+      <p>yourOS stores your conversations only in the local chat history in <code>~/.youros/</code>. Claude Code, Antigravity, Gemini CLI, and Codex also keep their own history on your computer and with their companies. Deleting a chat in yourOS does not delete those copies.</p>
       <p>If your plan cannot answer, yourOS says so and stops. It uses an API key instead only if you turn that on in Settings.</p>
 
       <h3>Web search in chat</h3>
@@ -243,6 +258,7 @@
         <li><strong>Atlassian:</strong> deletes <code>~/.youros/atlassian.json</code> and clears the matching entries in your macOS keychain (access token, refresh token, and personal access token). The keychain entries are zeroed out, not just removed, so the memory is overwritten.</li>
         <li><strong>Google Workspace (Drive, Calendar, Gmail):</strong> on token refresh failure Google marks the token revoked and sets a <code>revoked: true</code> flag in <code>~/.youros/google_token.json</code>. The disconnect flow also calls <code>https://oauth2.googleapis.com/revoke?</code> to invalidate the token at Google's server.</li>
         <li><strong>Google AI (Gemini OAuth):</strong> clears <code>gemini_oauth_access_token</code>, <code>gemini_oauth_refresh_token</code>, and <code>gemini_auth_method</code> to empty strings in <code>~/.youros/settings.json</code>.</li>
+        <li><strong>Codex / ChatGPT plan:</strong> calls <code>https://auth.openai.com/api/accounts/oauth/revoke</code> to revoke the refresh token at OpenAI and removes your OAuth tokens and account email from <code>~/.youros/chatgpt_sign_in.json</code> (keeping only an anonymous random installation ID).</li>
       </ul>
       <p><strong>Mid-session behavior:</strong> any in-flight request that started before you clicked disconnect may still finish because it already has the token in memory for that request, and no new requests will be made with the old credential.</p>
     </div>
@@ -263,9 +279,12 @@
 yourOS frontend (localhost:8000, or localhost:3010 in dev)
      |
      v
-yourOS backend (localhost:8000)
+yourOS backend (localhost:8000; Host-header validated against DNS rebinding)
      |
      +---&gt; model provider API (chat text only, when you send a message)
+     |       Claude: Anthropic (via local Claude Code CLI or API key)
+     |       Gemini: Google (via Antigravity, Gemini CLI, OAuth, or API key)
+     |       Codex:  OpenAI (api.openai.com via local Codex CLI + ChatGPT plan, when you pick Codex)
      |
      +---&gt; html.duckduckgo.com (only when chat runs a web search)
      |
@@ -285,7 +304,9 @@ yourOS backend (localhost:8000)
      |
      x    (nowhere else)
 
-Credentials:   ~/.youros/ (0700 dir, 0600 secret files)
+Credentials:   ~/.youros/ (0700 dir, 0600 secret files; owner-only permissions)
+Local guard:   Host-header validation blocks cross-origin DNS rebinding on localhost
+Worktrees:     separate git worktrees prevent branch collisions
 Fleet metrics: ~/.youros/ and .ostk/ (strictly local on disk)
 Fonts &amp; icons: bundled locally in the app (zero Google Fonts requests)
 Telemetry:     none

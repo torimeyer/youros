@@ -1929,6 +1929,13 @@ export default function Tasks() {
           </div>
         </div>
 
+        <p
+          data-testid="tasks-explainer"
+          className="text-sm text-slate-600 dark:text-slate-400 mb-4 max-w-3xl leading-relaxed"
+        >
+          Your shared project backlog across Claude, Gemini, and Codex. Unlike temporary checklists inside a single chat, tasks here stay saved between sessions and can be handed off to background agents.
+        </p>
+
         {/* Label all result toast */}
         {labelAllResult && (
           <div className="mb-2 text-xs text-purple-700 dark:text-purple-300 bg-purple-500/10 px-3 py-1.5 rounded-md border border-purple-500/30 inline-block">

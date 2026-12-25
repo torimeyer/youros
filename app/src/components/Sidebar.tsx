@@ -768,10 +768,10 @@ export function Sidebar() {
           </span>
         )}
         {version && (
-          <span className="block text-[10px] text-slate-500 font-mono mt-0.5">{version}</span>
+          <span className="block text-xs text-slate-500 font-mono mt-0.5">{version}</span>
         )}
         {displayOsName === 'yourOS' && (
-          <span data-testid="sidebar-tagline" className="block text-[10px] italic text-slate-600 mt-0.5">an operating system for how you operate. this is your os.</span>
+          <span data-testid="sidebar-tagline" className="block text-xs italic text-slate-600 mt-0.5">an operating system for how you operate. this is your os.</span>
         )}
         {TEAM_MODE_VISIBLE && instanceMode === 'personal' && (
           <Link
@@ -910,7 +910,7 @@ export function Sidebar() {
           className={utilLinkClass(false)}
         >
           <Icon name="tour" className="text-lg" />
-          <span className="text-xs font-medium">Take the tour</span>
+          <span className="text-sm font-medium">Take the tour</span>
         </button>
         {TEAM_MODE_VISIBLE && instanceMode === 'team' && enterpriseUser?.role === 'admin' && (
           <AdminSection
@@ -954,7 +954,7 @@ export function Sidebar() {
             {({ isActive }) => (
               <>
                 <Icon name={ACTIVITY_NAV_ITEM.icon} filled={iconStyle === 'filled' ? true : isActive} className="text-lg" />
-                <span className="text-xs font-medium">{ACTIVITY_NAV_ITEM.label}</span>
+                <span className="text-sm font-medium">{ACTIVITY_NAV_ITEM.label}</span>
                 <HideItemButton item={ACTIVITY_NAV_ITEM} onHide={handleHide} className="ml-auto" />
               </>
             )}
@@ -970,7 +970,7 @@ export function Sidebar() {
             {({ isActive }) => (
               <>
                 <Icon name={ARCADE_NAV_ITEM.icon} filled={iconStyle === 'filled' ? true : isActive} className="text-lg" />
-                <span className="text-xs font-medium">{ARCADE_NAV_ITEM.label}</span>
+                <span className="text-sm font-medium">{ARCADE_NAV_ITEM.label}</span>
                 <HideItemButton item={ARCADE_NAV_ITEM} onHide={handleHide} className="ml-auto" />
               </>
             )}
@@ -986,7 +986,7 @@ export function Sidebar() {
             {({ isActive }) => (
               <>
                 <Icon name={USAGE_NAV_ITEM.icon} filled={iconStyle === 'filled' ? true : isActive} className="text-lg" />
-                <span className="text-xs font-medium">{USAGE_NAV_ITEM.label}</span>
+                <span className="text-sm font-medium">{USAGE_NAV_ITEM.label}</span>
                 <HideItemButton item={USAGE_NAV_ITEM} onHide={handleHide} className="ml-auto" />
               </>
             )}
@@ -1000,7 +1000,7 @@ export function Sidebar() {
           {({ isActive }) => (
             <>
               <Icon name="settings" filled={iconStyle === 'filled' ? true : isActive} className="text-lg" />
-              <span className="text-xs font-medium">Settings</span>
+              <span className="text-sm font-medium">Settings</span>
             </>
           )}
         </NavLink>
@@ -1036,7 +1036,7 @@ export function Sidebar() {
           <span
             data-testid="backend-status-dot"
             title={dotTooltip}
-            className={`inline-block text-[10px] font-medium px-2 py-0.5 rounded-full w-fit ${
+            className={`inline-block text-xs font-medium px-2 py-0.5 rounded-full w-fit ${
               healthState === null
                 ? 'bg-slate-700 text-slate-400'
                 : healthState === 'healthy'
@@ -1067,7 +1067,7 @@ export function Sidebar() {
                   : 'bg-red-400'
               }`}
             />
-            <span className="text-[10px] text-slate-500">Backend</span>
+            <span className="text-xs text-slate-500">Backend</span>
           </div>
         )}
       </div>

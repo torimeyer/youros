@@ -4260,10 +4260,18 @@ export default function Agents() {
             )}
 
             {/* Active Sessions */}
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-semibold text-white">
-                Active Sessions
-              </h2>
+            <div className="flex items-start justify-between gap-4 mb-4">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+                  Active Sessions
+                </h2>
+                <p
+                  data-testid="agents-explainer"
+                  className="text-sm text-slate-600 dark:text-slate-400 mt-0.5 max-w-3xl"
+                >
+                  Background workers that finish tasks on their own in a separate copy of your project, while you keep chatting or working on something else.
+                </p>
+              </div>
               {(() => {
                 // Same filter as Active Sessions list and handleCancelAll.
                 const hasSummary = runningAgentNames.size > 0;
@@ -4279,7 +4287,7 @@ export default function Agents() {
                     data-testid="cancel-all-agents-btn"
                     onClick={handleCancelAll}
                     disabled={runningCount === 0 || cancelAllPending}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed bg-red-900/30 border border-red-700/50 text-red-600 dark:text-red-400 hover:bg-red-900/50 hover:text-red-700 dark:hover:text-red-300"
+                    className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed bg-red-900/30 border border-red-700/50 text-red-600 dark:text-red-400 hover:bg-red-900/50 hover:text-red-700 dark:hover:text-red-300"
                     title={runningCount === 0 ? "No background agents running" : `Cancel all ${runningCount} running agent${runningCount === 1 ? "" : "s"}`}
                   >
                     <Icon name="cancel" size={14} />
@@ -4334,16 +4342,34 @@ export default function Agents() {
 
               const visibleAgents = allAgents.filter(isVisibleActive);
 
-              // Nothing running: show the spawn CTA empty state
+              // Nothing running: show the start-agent CTA empty state and quick guide
               if (visibleAgents.length === 0) {
                 return (
                   <div className="mb-8">
                     <EmptyState
                       icon="smart_toy"
                       title="No agents running right now"
-                      description="Click a template below or use the New Agent button to get started."
-                      action={{ label: "Spawn your first agent", onClick: () => setShowNewForm(true) }}
+                      action={{ label: "Start an agent", onClick: () => setShowNewForm(true) }}
                     />
+                    <div
+                      data-testid="agents-when-to-use"
+                      className="mx-auto max-w-xl rounded-xl border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/50 p-4 text-left"
+                    >
+                      <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                        When to use an agent
+                      </p>
+                      <ul className="space-y-1.5 text-sm text-slate-600 dark:text-slate-300">
+                        <li>
+                          <span className="font-medium text-slate-900 dark:text-white">Use Chat</span> when you want to brainstorm, ask questions, or talk through a plan together.
+                        </li>
+                        <li>
+                          <span className="font-medium text-slate-900 dark:text-white">Start an Agent</span> when you already know what you want done (fix a bug, write tests, build a feature) and want it handled in the background.
+                        </li>
+                        <li>
+                          <span className="font-medium text-slate-900 dark:text-white">Run several at once</span> to work on multiple tasks in parallel without their file edits colliding.
+                        </li>
+                      </ul>
+                    </div>
                   </div>
                 );
               }

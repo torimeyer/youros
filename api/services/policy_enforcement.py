@@ -9,6 +9,7 @@ In solo mode (no enterprise org), everything is allowed.
 from __future__ import annotations
 
 from services import enterprise_store
+from services import settings_store
 
 ISOLATION_LEVELS = {
     "open": {
@@ -88,22 +89,53 @@ def get_effective_permissions() -> list[str]:
 
 
 def get_isolation_level() -> str:
-    """Return the current isolation level name."""
-    if not enterprise_store.is_enterprise():
-        return "open"
-    policies = enterprise_store.get_policies()
-    return policies.get("isolation_level", "open")
+    """Return the current isolation level name.
+
+    Enterprise isolation policies win whenever enterprise mode is active and
+    sets an explicit isolation_level. Otherwise, fall back to the personal
+    agent_permission_mode setting ("autonomous" -> "open",
+    "ask_before_edits" -> "supervised").
+    """
+    if enterprise_store.is_enterprise():
+        policies = enterprise_store.get_policies()
+        explicit_level = policies.get("isolation_level")
+        if explicit_level:
+            return explicit_level
+    personal_mode = settings_store.get_agent_permission_mode()
+    if personal_mode == "ask_before_edits":
+        return "supervised"
+    return "open"
 
 
 def isolation_to_permission_mode(level: str) -> str:
     """Map an isolation level to a Claude CLI permission mode.
 
     - open -> bypassPermissions (current default, full autonomy)
+    - supervised -> acceptEdits (ask before shell commands)
     - governed -> default (interactive approval for destructive ops)
-    - sealed -> plan (read-only, suggest only)
+    - sealed / locked -> plan (read-only, suggest only)
     """
     return {
         "open": "bypassPermissions",
+        "supervised": "acceptEdits",
         "governed": "default",
         "sealed": "plan",
+        "locked": "plan",
     }.get(level, "bypassPermissions")
+
+
+def get_claude_cli_permission_flags() -> list[str]:
+    """Return Claude CLI permission flags for the active isolation level.
+
+    Single source of truth shared by Claude chat, one-shot completion, and
+    cross-runtime handoff spawns:
+    - open (autonomous) -> ["--dangerously-skip-permissions"]
+    - sealed / locked -> ["--permission-mode", "plan"]
+    - supervised / governed (ask_before_edits) -> ["--permission-mode", "default"]
+    """
+    level = get_isolation_level()
+    if level == "open":
+        return ["--dangerously-skip-permissions"]
+    if level in ("sealed", "locked"):
+        return ["--permission-mode", "plan"]
+    return ["--permission-mode", "default"]

@@ -1,0 +1,225 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import Projects from './Projects'
+import { useAppStore } from '../stores/app'
+import { ACTIVE_REPO_CHANGED_EVENT } from '../components/RepoSwitcher'
+
+vi.mock('../lib/api', () => ({
+  api: {
+    get: vi.fn(),
+    post: vi.fn(),
+  },
+}))
+
+Object.defineProperty(window, 'matchMedia', {
+  writable: true,
+  value: vi.fn().mockImplementation((query: string) => ({
+    matches: true,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })),
+})
+
+import { api } from '../lib/api'
+
+const mockedApiGet = vi.mocked(api.get)
+const mockedApiPost = vi.mocked(api.post)
+
+const mockRepos = [
+  {
+    name: 'torios',
+    path: '/Users/dev/torios',
+    is_active: true,
+    branch: 'main',
+    ostk_initialized: true,
+    ostk_socket_live: true,
+  },
+  {
+    name: 'pepper-runway',
+    path: '/Users/dev/pepper-runway',
+    is_active: false,
+    branch: 'feat/treehouse',
+    ostk_initialized: false,
+    ostk_socket_live: false,
+  },
+]
+
+const mockWorkspaceFolders = [
+  {
+    name: 'observations',
+    path: '/Users/dev/torios/observations',
+    has_git: false,
+    file_count: 14,
+    last_modified: null,
+    description: 'Notes and field observations',
+    project_type: 'folder',
+  },
+]
+
+function mockEndpoints(repos = mockRepos, activeRepoPath = '/Users/dev/torios') {
+  mockedApiGet.mockImplementation((path: string) => {
+    if (path === '/projects/repos') {
+      return Promise.resolve({ repos, active_repo_path: activeRepoPath })
+    }
+    if (path === '/projects') {
+      return Promise.resolve({ projects: mockWorkspaceFolders })
+    }
+    if (path === '/enterprise/lists') {
+      return Promise.resolve({ job_roles: [], pillars: [] })
+    }
+    return Promise.resolve({})
+  })
+}
+
+function renderProjects() {
+  return render(
+    <MemoryRouter>
+      <Projects />
+    </MemoryRouter>,
+  )
+}
+
+describe('Projects page managed repositories section', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useAppStore.setState({
+      chatOpen: false,
+      osName: 'yourOS',
+      darkMode: true,
+      activeRepoPath: '/Users/dev/torios',
+    })
+    mockEndpoints()
+  })
+
+  it('renders discovered repos from /projects/repos alongside workspace folders', async () => {
+    renderProjects()
+
+    const reposSection = await screen.findByTestId('managed-repos-section')
+    expect(within(reposSection).getByText('Repositories')).toBeInTheDocument()
+    expect(within(reposSection).getByText('torios')).toBeInTheDocument()
+    expect(within(reposSection).getByText('/Users/dev/torios')).toBeInTheDocument()
+    expect(within(reposSection).getByText('main')).toBeInTheDocument()
+    expect(within(reposSection).getByText('Active')).toBeInTheDocument()
+    expect(within(reposSection).getByTestId('repo-ostk-badge-torios')).toHaveTextContent('ostk')
+
+    expect(within(reposSection).getByText('pepper-runway')).toBeInTheDocument()
+    expect(within(reposSection).getByText('/Users/dev/pepper-runway')).toBeInTheDocument()
+    expect(within(reposSection).getByText('feat/treehouse')).toBeInTheDocument()
+    expect(within(reposSection).getByTestId('repo-ostk-badge-pepper-runway')).toHaveTextContent('no .ostk')
+
+    // Workspace folders section stays visible underneath with a clear subheading
+    expect(screen.getByText('Workspace folders')).toBeInTheDocument()
+    expect(screen.getByText('observations')).toBeInTheDocument()
+  })
+
+  it('switches the active repo, updates app store, and dispatches ACTIVE_REPO_CHANGED_EVENT', async () => {
+    mockedApiPost.mockResolvedValue({
+      active_repo_path: '/Users/dev/pepper-runway',
+      name: 'pepper-runway',
+      ostk_initialized: false,
+      ostk_socket_live: false,
+    })
+
+    const onRepoChanged = vi.fn()
+    window.addEventListener(ACTIVE_REPO_CHANGED_EVENT, onRepoChanged)
+
+    try {
+      renderProjects()
+
+      const switchBtn = await screen.findByTestId('switch-repo-pepper-runway')
+      fireEvent.click(switchBtn)
+
+      await waitFor(() => {
+        expect(mockedApiPost).toHaveBeenCalledWith('/projects/active-repo', {
+          path: '/Users/dev/pepper-runway',
+        })
+      })
+
+      expect(useAppStore.getState().activeRepoPath).toBe('/Users/dev/pepper-runway')
+      expect(onRepoChanged).toHaveBeenCalledTimes(1)
+      const eventDetail = (onRepoChanged.mock.calls[0][0] as CustomEvent).detail
+      expect(eventDetail).toMatchObject({
+        path: '/Users/dev/pepper-runway',
+        ostk_initialized: false,
+        ostk_socket_live: false,
+      })
+    } finally {
+      window.removeEventListener(ACTIVE_REPO_CHANGED_EVENT, onRepoChanged)
+    }
+  })
+
+  it('initializes ostk on a repo without .ostk and refreshes repo status', async () => {
+    let initialized = false
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/projects/repos') {
+        return Promise.resolve({
+          active_repo_path: '/Users/dev/torios',
+          repos: mockRepos.map((r) =>
+            r.name === 'pepper-runway' && initialized
+              ? { ...r, ostk_initialized: true, ostk_socket_live: true }
+              : r,
+          ),
+        })
+      }
+      if (path === '/projects') {
+        return Promise.resolve({ projects: mockWorkspaceFolders })
+      }
+      if (path === '/enterprise/lists') {
+        return Promise.resolve({ job_roles: [], pillars: [] })
+      }
+      return Promise.resolve({})
+    })
+
+    mockedApiPost.mockImplementation((path: string) => {
+      if (path === '/projects/ostk-init') {
+        initialized = true
+        return Promise.resolve({
+          initialized: true,
+          path: '/Users/dev/pepper-runway',
+          ostk_initialized: true,
+          ostk_socket_live: true,
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderProjects()
+
+    const initBtn = await screen.findByTestId('repo-init-ostk-pepper-runway')
+    fireEvent.click(initBtn)
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/projects/ostk-init', {
+        path: '/Users/dev/pepper-runway',
+      })
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('repo-ostk-badge-pepper-runway')).toHaveTextContent('ostk')
+    })
+    expect(screen.queryByTestId('repo-init-ostk-pepper-runway')).not.toBeInTheDocument()
+  })
+
+  it('refreshes both repos and workspace folders when clicking Refresh', async () => {
+    renderProjects()
+
+    await screen.findByTestId('managed-repos-section')
+    const initialRepoCalls = mockedApiGet.mock.calls.filter(([p]) => p === '/projects/repos').length
+    const initialProjectCalls = mockedApiGet.mock.calls.filter(([p]) => p === '/projects').length
+
+    fireEvent.click(screen.getByText('Refresh'))
+
+    await waitFor(() => {
+      const nextRepoCalls = mockedApiGet.mock.calls.filter(([p]) => p === '/projects/repos').length
+      const nextProjectCalls = mockedApiGet.mock.calls.filter(([p]) => p === '/projects').length
+      expect(nextRepoCalls).toBeGreaterThan(initialRepoCalls)
+      expect(nextProjectCalls).toBeGreaterThan(initialProjectCalls)
+    })
+  })
+})

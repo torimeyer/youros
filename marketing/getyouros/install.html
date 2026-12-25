@@ -148,9 +148,16 @@
           <div class="feature-card">
             <h3>curl</h3>
             <p>
-              Used during installation to fetch the <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a> local coordination kernel binary if it is not already installed.
+              Used during installation to fetch the <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a> local coordination kernel binary (installed separately under its own open-source license) if it is not already installed.
             </p>
           </div>
+        </div>
+
+        <div class="callout" style="margin-top: 1.5rem;">
+          <strong>Optional AI CLIs (bring your own subscription)</strong>
+          <p>
+            yourOS runs your own installed CLIs and connected accounts: <strong>Claude Code</strong> (chat and parallel background agents), <strong>Gemini</strong> (via Antigravity or Gemini CLI), and optional <strong>Codex CLI</strong> (chat via Sign in with ChatGPT). API keys are optional and never used as a silent fallback.
+          </p>
         </div>
       </div>
     </section>
@@ -281,7 +288,7 @@ cd ~/youros
             <div class="card-icon" aria-hidden="true">1</div>
             <h3>Connect AI providers</h3>
             <p>
-              Finds your Claude Code and Antigravity sign-ins automatically, or lets you paste an Anthropic or Gemini API key. Antigravity is how Gemini uses your Google plan. Also verifies <code>ostk</code> kernel and <code>HUMANFILE</code> signature health.
+              Detects your Claude Code, Gemini (Antigravity or Gemini CLI), and optional Codex CLI (Sign in with ChatGPT) setups automatically, or lets you paste an optional Anthropic or Gemini API key. Also verifies <code>ostk</code> kernel and <code>HUMANFILE</code> signature health.
             </p>
           </div>
           <div class="card card-accent">

@@ -40,6 +40,7 @@ _REPO_ROOT: Path = Path(__file__).parent.parent.parent
 
 from fastapi import WebSocket
 
+from services.policy_enforcement import get_claude_cli_permission_flags
 from services.settings_store import settings_store
 
 
@@ -127,14 +128,21 @@ def _build_warm_proc_fingerprint(
     disable_tools: bool,
     model: str,
     effort: str,
+    permission_flags: Optional[list[str]] = None,
 ) -> str:
     """Build a deterministic fingerprint covering every flag baked into a warm worker."""
+    resolved_permission_flags = (
+        list(permission_flags)
+        if permission_flags is not None
+        else get_claude_cli_permission_flags()
+    )
     return json.dumps(
         {
             "mcp_config": mcp_config or "",
             "disable_tools": bool(disable_tools),
             "model": model,
             "effort": effort,
+            "permission_flags": resolved_permission_flags,
         },
         sort_keys=True,
     )
@@ -875,7 +883,7 @@ async def complete(
         "-p",
         "--output-format",
         "text",
-        "--dangerously-skip-permissions",
+        *get_claude_cli_permission_flags(),
         # Disable all built-in tools, skills/slash commands, MCP servers, and
         # session file persistence on stateless helper inference calls (->3118).
         # Empty equals assignment (--tools=) plus "--" before prompt prevents
@@ -1119,6 +1127,7 @@ async def stream_chat(
         is_resume = False
         prompt = _messages_to_prompt(messages, system_prompt)
 
+    _permission_flags = get_claude_cli_permission_flags()
     args = [
         claude_path,
         "-p",
@@ -1126,7 +1135,7 @@ async def stream_chat(
         "stream-json",
         "--verbose",
         "--include-partial-messages",
-        "--dangerously-skip-permissions",
+        *_permission_flags,
     ]
     # Pin a fast chat model + low effort (→2555). Without an explicit
     # --model the CLI inherits the user's coding-session default from
@@ -1277,6 +1286,7 @@ async def stream_chat(
                 disable_tools=bool(kwargs.get("disable_tools")),
                 model=_effective_model,
                 effort=_effective_effort,
+                permission_flags=_permission_flags,
             )
             try:
                 _existing_wp = _warm_procs.get(tab_id)

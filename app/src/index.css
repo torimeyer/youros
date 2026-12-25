@@ -47,7 +47,7 @@
 }
 
 html {
-  font-size: 13px;
+  font-size: 15px;
 }
 
 /* Light theme (default). Dark only activates when data-theme="dark"
@@ -198,7 +198,7 @@ body {
 [data-theme="light"] .bg-slate-800\/50 { background-color: rgba(226, 232, 240, 0.5); }
 [data-theme="light"] .bg-slate-950\/80 { background-color: rgba(248, 250, 252, 0.8); }
 
-[data-theme="light"] .text-white:not([class*="bg-blue-"]):not([class*="bg-red-"]):not([class*="bg-emerald-"]):not([class*="bg-indigo-"]):not([class*="bg-pink-"]):not([class*="bg-purple-"]):not([class*="bg-violet-"]):not([class*="bg-rose-"]):not([class*="bg-amber-"]):not([class*="bg-green-"]):not([class*="bg-orange-"]):not([class*="bg-cyan-"]):not([class*="bg-teal-"]):not([class*="bg-sky-"]):not([class*="bg-gradient-"]):not(.accent-bg):not(.team-bg):not([style*="background"]) { color: #1e293b; }
+[data-theme="light"] .text-white:not([class*="bg-blue-"]):not([class*="bg-red-"]):not([class*="bg-emerald-"]):not([class*="bg-indigo-"]):not([class*="bg-pink-"]):not([class*="bg-purple-"]):not([class*="bg-violet-"]):not([class*="bg-rose-"]):not([class*="bg-amber-"]):not([class*="bg-green-"]):not([class*="bg-orange-"]):not([class*="bg-cyan-"]):not([class*="bg-teal-"]):not([class*="bg-sky-"]):not([class*="bg-gradient-"]):not([class*="bg-black"]):not([class*="bg-slate-950"]):not([class*="bg-neutral-9"]):not([class*="bg-zinc-9"]):not([class*="bg-gray-9"]):not(.accent-bg):not(.team-bg):not([style*="background"]) { color: #1e293b; }
 [data-theme="light"] .text-slate-100 { color: #334155; }
 [data-theme="light"] .text-slate-300 { color: #475569; }
 [data-theme="light"] .text-slate-400 { color: #64748b; }
@@ -244,7 +244,7 @@ body {
 [data-theme="light"] .hover\:bg-slate-700:hover { background-color: #e2e8f0; }
 [data-theme="light"] .hover\:bg-slate-800\/50:hover { background-color: rgba(226, 232, 240, 0.5); }
 [data-theme="light"] .hover\:bg-slate-800\/60:hover { background-color: rgba(226, 232, 240, 0.6); }
-[data-theme="light"] .hover\:text-white:hover:not([class*="bg-blue-"]):not([class*="bg-red-"]):not([class*="bg-emerald-"]):not([class*="bg-indigo-"]):not([class*="bg-pink-"]):not([class*="bg-purple-"]):not([class*="bg-violet-"]):not([class*="bg-rose-"]):not([class*="bg-amber-"]):not([class*="bg-green-"]):not([class*="bg-orange-"]):not([class*="bg-cyan-"]):not([class*="bg-teal-"]):not([class*="bg-sky-"]):not([class*="bg-gradient-"]):not(.accent-bg):not(.team-bg):not([style*="background"]) { color: #1e293b; }
+[data-theme="light"] .hover\:text-white:hover:not([class*="bg-blue-"]):not([class*="bg-red-"]):not([class*="bg-emerald-"]):not([class*="bg-indigo-"]):not([class*="bg-pink-"]):not([class*="bg-purple-"]):not([class*="bg-violet-"]):not([class*="bg-rose-"]):not([class*="bg-amber-"]):not([class*="bg-green-"]):not([class*="bg-orange-"]):not([class*="bg-cyan-"]):not([class*="bg-teal-"]):not([class*="bg-sky-"]):not([class*="bg-gradient-"]):not([class*="bg-black"]):not([class*="bg-slate-950"]):not([class*="bg-neutral-9"]):not([class*="bg-zinc-9"]):not([class*="bg-gray-9"]):not(.accent-bg):not(.team-bg):not([style*="background"]) { color: #1e293b; }
 [data-theme="light"] .hover\:text-slate-300:hover { color: #334155; }
 [data-theme="light"] .hover\:text-blue-200:hover { color: #1e40af; }
 [data-theme="light"] .hover\:text-blue-300:hover { color: #1d4ed8; }
@@ -340,9 +340,9 @@ body {
 ::-webkit-scrollbar-thumb:hover { background: #334155; }
 
 /* Font size setting: scale the root html element so Tailwind rem text scales */
-html[data-font-size="small"] { font-size: 12px; }
-html[data-font-size="medium"] { font-size: 13px; }
-html[data-font-size="large"] { font-size: 15px; }
+html[data-font-size="small"] { font-size: 14px; }
+html[data-font-size="medium"] { font-size: 15px; }
+html[data-font-size="large"] { font-size: 17px; }
 
 /* Compact mode: tighter spacing across the app */
 [data-compact="true"] .p-4 { padding: 0.75rem; }

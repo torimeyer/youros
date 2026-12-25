@@ -218,3 +218,222 @@ describe('McpInstaller allow in chat', () => {
     });
   });
 });
+
+describe('McpInstaller inline setup and auto-detected credentials', () => {
+  const FULL_CATALOG = [
+    {
+      name: 'GitHub',
+      slug: 'github',
+      description: 'Access repos, issues, and pull requests',
+      icon: 'code',
+      npm_package: '@modelcontextprotocol/server-github',
+      requires_auth: true,
+      auth_hint: 'Needs a GitHub access key.',
+      auth_ready: true,
+      auth_ready_hint: 'Using your connected GitHub account',
+      input_kind: 'secret',
+      input_label: 'GitHub personal access token',
+      input_placeholder: 'ghp_...',
+    },
+    {
+      name: 'Brave Search',
+      slug: 'brave-search',
+      description: 'Search the web using Brave',
+      icon: 'travel_explore',
+      npm_package: '@modelcontextprotocol/server-brave-search',
+      requires_auth: true,
+      auth_hint: 'Needs a Brave Search API key.',
+      auth_ready: false,
+      input_kind: 'secret',
+      input_label: 'Brave Search API key',
+      input_placeholder: 'BSA...',
+    },
+    {
+      name: 'Postgres',
+      slug: 'postgres',
+      description: 'Query and manage your databases',
+      icon: 'database',
+      npm_package: '@modelcontextprotocol/server-postgres',
+      requires_auth: false,
+      auth_ready: false,
+      input_kind: 'url',
+      input_label: 'Postgres connection URL',
+      input_placeholder: 'postgresql://user:pass@localhost:5432/mydb',
+    },
+    {
+      name: 'Filesystem',
+      slug: 'filesystem',
+      description: 'Access local files and folders on your machine',
+      icon: 'folder_open',
+      npm_package: '@modelcontextprotocol/server-filesystem',
+      requires_auth: false,
+      auth_ready: false,
+      input_kind: 'path',
+      input_label: 'Folder path',
+      input_placeholder: '/Users/you/Documents',
+      default_value: '/Users/demo',
+    },
+    {
+      name: 'Jira',
+      slug: 'jira',
+      description: 'Search, create, and update Jira issues and projects',
+      icon: 'bug_report',
+      npm_package: 'mcp-server-jira',
+      requires_auth: true,
+      auth_hint: 'Needs a Jira API token and your Atlassian account email.',
+      auth_ready: false,
+      input_kind: 'secret',
+      input_label: 'Jira API token',
+      input_placeholder: 'ATATT...',
+      extra_input_label: 'Atlassian account email',
+      extra_input_placeholder: 'you@company.com',
+    },
+    {
+      name: 'Memory',
+      slug: 'memory',
+      description: 'Persistent notes and memory that last across sessions',
+      icon: 'psychology',
+      npm_package: '@modelcontextprotocol/server-memory',
+      requires_auth: false,
+      auth_ready: false,
+      input_kind: null,
+    },
+  ];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApi.get.mockImplementation((url: string) => {
+      if (url === '/api/mcp/catalog') return Promise.resolve({ catalog: FULL_CATALOG });
+      if (url === '/api/mcp/installed') return Promise.resolve({ installed: [] });
+      if (url === '/api/settings') return Promise.resolve({ mcp_servers: [] });
+      return Promise.resolve({});
+    });
+    mockApi.post.mockResolvedValue({ ok: true, message: 'Added successfully.' });
+  });
+
+  it('shows green connected hint and installs auth_ready tool in one click', async () => {
+    render(<McpInstaller />);
+    await waitFor(() => screen.getByTestId('mcp-auth-ready-GitHub'));
+
+    expect(screen.getByTestId('mcp-auth-ready-GitHub').textContent).toBe(
+      'Using your connected GitHub account'
+    );
+    expect(screen.queryByText('Needs a GitHub access key.')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('mcp-install-btn-GitHub'));
+
+    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', { name: 'GitHub' });
+    await waitFor(() => {
+      expect(screen.getByTestId('mcp-badge-GitHub')).toBeDefined();
+    });
+  });
+
+  it('opens inline password input for secret tool when not auth_ready and submits config_value', async () => {
+    render(<McpInstaller />);
+    await waitFor(() => screen.getByTestId('mcp-install-btn-Brave Search'));
+
+    fireEvent.click(screen.getByTestId('mcp-install-btn-Brave Search'));
+
+    expect(mockApi.post).not.toHaveBeenCalled();
+    const input = screen.getByTestId('mcp-config-input-Brave Search') as HTMLInputElement;
+    expect(input.type).toBe('password');
+
+    fireEvent.change(input, { target: { value: 'BSA_live_123' } });
+    fireEvent.click(screen.getByTestId('mcp-config-submit-Brave Search'));
+
+    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', {
+      name: 'Brave Search',
+      config_value: 'BSA_live_123',
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('mcp-badge-Brave Search')).toBeDefined();
+    });
+  });
+
+  it('closes inline input row on Cancel without posting', async () => {
+    render(<McpInstaller />);
+    await waitFor(() => screen.getByTestId('mcp-install-btn-Brave Search'));
+
+    fireEvent.click(screen.getByTestId('mcp-install-btn-Brave Search'));
+    expect(screen.getByTestId('mcp-config-form-Brave Search')).toBeDefined();
+
+    fireEvent.click(screen.getByTestId('mcp-config-cancel-Brave Search'));
+    expect(screen.queryByTestId('mcp-config-form-Brave Search')).toBeNull();
+    expect(mockApi.post).not.toHaveBeenCalled();
+  });
+
+  it('opens inline text URL input for Postgres and submits connection URL', async () => {
+    render(<McpInstaller />);
+    await waitFor(() => screen.getByTestId('mcp-install-btn-Postgres'));
+
+    fireEvent.click(screen.getByTestId('mcp-install-btn-Postgres'));
+    const input = screen.getByTestId('mcp-config-input-Postgres') as HTMLInputElement;
+    expect(input.type).toBe('text');
+
+    fireEvent.change(input, { target: { value: 'postgresql://u:p@localhost:5432/app' } });
+    fireEvent.click(screen.getByTestId('mcp-config-submit-Postgres'));
+
+    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', {
+      name: 'Postgres',
+      config_value: 'postgresql://u:p@localhost:5432/app',
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('mcp-badge-Postgres')).toBeDefined();
+    });
+  });
+
+  it('pre-fills default folder path for Filesystem and submits it', async () => {
+    render(<McpInstaller />);
+    await waitFor(() => screen.getByTestId('mcp-install-btn-Filesystem'));
+
+    fireEvent.click(screen.getByTestId('mcp-install-btn-Filesystem'));
+    const input = screen.getByTestId('mcp-config-input-Filesystem') as HTMLInputElement;
+    expect(input.type).toBe('text');
+    expect(input.value).toBe('/Users/demo');
+
+    fireEvent.click(screen.getByTestId('mcp-config-submit-Filesystem'));
+
+    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', {
+      name: 'Filesystem',
+      config_value: '/Users/demo',
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('mcp-badge-Filesystem')).toBeDefined();
+    });
+  });
+
+  it('supports optional extra input field for Jira email', async () => {
+    render(<McpInstaller />);
+    await waitFor(() => screen.getByTestId('mcp-install-btn-Jira'));
+
+    fireEvent.click(screen.getByTestId('mcp-install-btn-Jira'));
+    fireEvent.change(screen.getByTestId('mcp-config-input-Jira'), {
+      target: { value: 'jira_tok_1' },
+    });
+    fireEvent.change(screen.getByTestId('mcp-extra-input-Jira'), {
+      target: { value: 'user@company.com' },
+    });
+    fireEvent.click(screen.getByTestId('mcp-config-submit-Jira'));
+
+    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', {
+      name: 'Jira',
+      config_value: 'jira_tok_1',
+      extra_config_value: 'user@company.com',
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('mcp-badge-Jira')).toBeDefined();
+    });
+  });
+
+  it('installs zero-config tool immediately in one click', async () => {
+    render(<McpInstaller />);
+    await waitFor(() => screen.getByTestId('mcp-install-btn-Memory'));
+
+    fireEvent.click(screen.getByTestId('mcp-install-btn-Memory'));
+
+    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', { name: 'Memory' });
+    await waitFor(() => {
+      expect(screen.getByTestId('mcp-badge-Memory')).toBeDefined();
+    });
+  });
+});

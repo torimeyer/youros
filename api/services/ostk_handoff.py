@@ -21,6 +21,7 @@ from typing import Any, Optional
 from services import spawn_pipeline
 from services.cli_paths import resolve_cli_binary
 from services.event_bus import AGENT_COMPLETED, AGENT_DELTA, AGENT_SPAWNED, bus as _event_bus
+from services.policy_enforcement import get_claude_cli_permission_flags
 from services.runtime_provider import (
     SpawnNotSupportedError,
     SpawnRequest,
@@ -423,7 +424,7 @@ async def _spawn_claude_reusing_worktree(req: SpawnRequest) -> SpawnResult:
         "--output-format",
         "stream-json",
         "--verbose",
-        "--dangerously-skip-permissions",
+        *get_claude_cli_permission_flags(),
         "--model",
         resolved_model,
         composed_prompt,
