@@ -71,17 +71,43 @@ def _parse_hhmm(value: object) -> Optional[int]:
     return hour * 60 + minute
 
 
+def _record_focus_suppressed_push(
+    title: str,
+    body: str,
+    *,
+    now: Optional[datetime] = None,
+) -> None:
+    """Record a non-urgent push held during an active Focus Timer (fail-open)."""
+    try:
+        from services import focus_session
+
+        if focus_session.is_focus_active(now=now):
+            focus_session.record_suppressed("notification", title, body, now=now)
+    except Exception:
+        pass
+
+
 def is_in_quiet_hours(
     now: Optional[datetime] = None,
     settings: Optional[dict] = None,
 ) -> bool:
-    """Return True when ``now`` falls inside the configured quiet hours window.
+    """Return True when ``now`` falls inside the configured quiet hours window
+    or an active Focus Timer session.
 
     Supports both daytime ranges (for example 09:00 to 17:00) and overnight
     wraparound ranges (for example 22:00 to 07:00) using a half-open [start, end)
     interval so notifications resume promptly at the end minute. Returns False
-    when quiet hours are disabled or start/end values are invalid.
+    when quiet hours are disabled or start/end values are invalid and no Focus
+    Timer is active.
     """
+    try:
+        from services import focus_session
+
+        if focus_session.is_focus_active(now=now):
+            return True
+    except Exception:
+        pass
+
     if settings is None:
         try:
             from services.settings_store import settings_store
@@ -286,6 +312,7 @@ class PushService:
         Silently removes subscriptions that return 404/410 (unsubscribed).
         """
         if respect_quiet_hours and not urgent and is_in_quiet_hours(now=now, settings=settings):
+            _record_focus_suppressed_push(title=title, body=body, now=now)
             return 0
 
         subs = self._load_subscriptions()
@@ -362,6 +389,7 @@ class PushService:
         """
         try:
             if respect_quiet_hours and not urgent and is_in_quiet_hours(now=now, settings=settings):
+                _record_focus_suppressed_push(title=title, body=body, now=now)
                 return None
 
             effective_tag = tag or "yourOS"

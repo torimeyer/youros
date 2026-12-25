@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -937,3 +937,383 @@ async def generate_action_items() -> list[dict]:
     _save_state(state)
 
     return items
+
+
+# ---------------------------------------------------------------------------
+# Schedule state & Daily Wrap-Up
+# ---------------------------------------------------------------------------
+
+
+def _schedule_state_path() -> Path:
+    """Return the path to briefing_schedule_state.json under youros_home()."""
+    return youros_home() / "briefing_schedule_state.json"
+
+
+def _load_schedule_state() -> dict:
+    path = _schedule_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def _save_schedule_state(state: dict) -> None:
+    atomic_write_json(_schedule_state_path(), state)
+
+
+def is_wrapup_dismissed(date_str: Optional[str] = None) -> bool:
+    """Return True if the daily wrap-up has been dismissed for the given local date."""
+    target = date_str or _today_str()
+    state = _load_schedule_state()
+    return state.get("wrapup_dismissed_date") == target
+
+
+def dismiss_wrapup(date_str: Optional[str] = None) -> dict:
+    """Mark today's daily wrap-up as dismissed in the atomic schedule state file."""
+    target = date_str or _today_str()
+    state = _load_schedule_state()
+    state["wrapup_dismissed_date"] = target
+    _save_schedule_state(state)
+    return {"dismissed": True, "date": target}
+
+
+def _is_timestamp_on_local_date(raw_ts: str, date_str: str) -> bool:
+    """Return True if raw_ts falls on local calendar date date_str."""
+    if not raw_ts:
+        return False
+    if raw_ts.startswith(date_str):
+        return True
+    try:
+        parsed = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            return parsed.astimezone().strftime("%Y-%m-%d") == date_str
+    except ValueError:
+        pass
+    return False
+
+
+async def _fetch_wrapup_tasks(today_str: str) -> tuple[list[dict], list[dict]]:
+    """Return (closed_today, carry_over_tasks) from ostk, failing open to ([], [])."""
+    try:
+        from services.ostk import ostk
+        from services.task_visibility import (
+            is_e2e_task,
+            is_session_task,
+            is_throwaway_task,
+        )
+
+        all_tasks = await ostk.list_tasks()
+    except Exception:
+        return [], []
+
+    closed_today: list[dict] = []
+    for t in all_tasks or []:
+        if t.get("status") != "closed":
+            continue
+        if not _is_timestamp_on_local_date(t.get("closed_at") or "", today_str):
+            continue
+        if is_session_task(t) or is_e2e_task(t) or is_throwaway_task(t):
+            continue
+        closed_today.append({
+            "id": t.get("id", ""),
+            "title": t.get("title", "Untitled"),
+            "priority": t.get("priority", ""),
+        })
+
+    priority_order = {"P0": 0, "P1": 1}
+    active_high = [
+        t for t in (all_tasks or [])
+        if _is_briefing_task(t) and t.get("priority") in ("P0", "P1")
+    ]
+    active_high.sort(
+        key=lambda t: (
+            priority_order.get(t.get("priority", "P1"), 1),
+            t.get("created_at", "9999"),
+        )
+    )
+    carry_over_tasks = [
+        {
+            "id": t.get("id", ""),
+            "title": t.get("title", "Untitled"),
+            "priority": t.get("priority", ""),
+            "status": t.get("status", "open"),
+        }
+        for t in active_high[:8]
+    ]
+    return closed_today, carry_over_tasks
+
+
+def _fetch_wrapup_agent_runs_today(now_local: datetime) -> list[dict]:
+    """Return completed or failed agent runs from today, failing open to []."""
+    try:
+        from routers.since_you_last_looked import _get_completed_agents
+
+        local_midnight = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+        since_utc = local_midnight.astimezone(timezone.utc) - timedelta(microseconds=1)
+        runs = _get_completed_agents(since_utc)
+        return [
+            r for r in (runs or [])
+            if r.get("status") in ("completed", "failed")
+        ]
+    except Exception:
+        return []
+
+
+async def _fetch_tomorrow_first_event(tomorrow_str: str) -> Optional[dict]:
+    """Return the first calendar event scheduled for tomorrow, or None."""
+    try:
+        from services.google_auth import is_authenticated
+
+        if not is_authenticated():
+            return None
+        from services import calendar as cal_service
+
+        events = await cal_service.get_upcoming_events(days=2)
+    except Exception:
+        return None
+
+    tomorrow_matches: list[tuple[str, dict]] = []
+    for ev in events or []:
+        start = ev.get("start") or {}
+        if start.get("date"):
+            if start["date"] == tomorrow_str:
+                tomorrow_matches.append((
+                    f"{tomorrow_str}T00:00:00",
+                    {
+                        "title": ev.get("summary") or "Untitled",
+                        "time": "All day",
+                        "start": start["date"],
+                        "htmlLink": ev.get("htmlLink", ""),
+                    },
+                ))
+            continue
+
+        start_val = start.get("dateTime") or ""
+        if not start_val:
+            continue
+        matched = False
+        sort_key = start_val
+        time_str = ""
+        try:
+            parsed = datetime.fromisoformat(start_val.replace("Z", "+00:00"))
+            local_start = parsed.astimezone() if parsed.tzinfo is not None else parsed
+            if local_start.strftime("%Y-%m-%d") == tomorrow_str:
+                matched = True
+                sort_key = local_start.isoformat()
+                time_str = local_start.strftime("%-I:%M %p").lower()
+        except ValueError:
+            if start_val.startswith(tomorrow_str):
+                matched = True
+        if matched:
+            tomorrow_matches.append((
+                sort_key,
+                {
+                    "title": ev.get("summary") or "Untitled",
+                    "time": time_str,
+                    "start": start_val,
+                    "htmlLink": ev.get("htmlLink", ""),
+                },
+            ))
+
+    if not tomorrow_matches:
+        return None
+    tomorrow_matches.sort(key=lambda pair: pair[0])
+    return tomorrow_matches[0][1]
+
+
+def _fetch_wrapup_reminders_remaining(now_utc: datetime, today_str: str) -> list[dict]:
+    """Return today's remaining upcoming reminders, failing open to []."""
+    try:
+        import services.reminders as _reminders_svc
+
+        upcoming = _reminders_svc.list_upcoming()
+    except Exception:
+        return []
+
+    remaining: list[tuple[datetime, dict]] = []
+    for r in upcoming or []:
+        raw_fire = r.get("fire_at_utc")
+        if not raw_fire:
+            continue
+        try:
+            fire = datetime.fromisoformat(str(raw_fire).replace("Z", "+00:00"))
+            if fire.tzinfo is None:
+                fire = fire.replace(tzinfo=timezone.utc)
+            if fire >= now_utc and fire.astimezone().strftime("%Y-%m-%d") == today_str:
+                remaining.append((fire, r))
+        except (TypeError, ValueError):
+            continue
+
+    remaining.sort(key=lambda pair: pair[0])
+    return [r for _, r in remaining]
+
+
+def _build_wrapup_summary(closed_count: int, carry_over_count: int) -> str:
+    """Build a concise plain-English summary line for the daily wrap-up."""
+    closed_word = "task" if closed_count == 1 else "tasks"
+    carry_word = "item" if carry_over_count == 1 else "items"
+    if closed_count > 0 and carry_over_count > 0:
+        return (
+            f"{closed_count} {closed_word} wrapped up today, "
+            f"{carry_over_count} high-priority {carry_word} carrying over."
+        )
+    if closed_count > 0:
+        return (
+            f"{closed_count} {closed_word} wrapped up today, "
+            "with no high-priority items carrying over."
+        )
+    if carry_over_count > 0:
+        return (
+            f"No tasks wrapped up today, "
+            f"{carry_over_count} high-priority {carry_word} carrying over."
+        )
+    return "Quiet day on tasks, with no high-priority items carrying over."
+
+
+async def generate_wrapup() -> dict:
+    """Aggregate today's end-of-day wrap-up across tasks, agents, calendar,
+    and reminders. Degrades gracefully when any upstream source is unavailable.
+    """
+    import asyncio as _aio
+
+    now_local = datetime.now().astimezone()
+    now_utc = datetime.now(timezone.utc)
+    today_str = now_local.strftime("%Y-%m-%d")
+    tomorrow_str = (now_local + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    (closed_today, carry_over_tasks), tomorrow_first_event = await _aio.gather(
+        _fetch_wrapup_tasks(today_str),
+        _fetch_tomorrow_first_event(tomorrow_str),
+    )
+    agent_runs_today = _fetch_wrapup_agent_runs_today(now_local)
+    reminders_remaining = _fetch_wrapup_reminders_remaining(now_utc, today_str)
+
+    return {
+        "closed_today": closed_today,
+        "carry_over_tasks": carry_over_tasks,
+        "agent_runs_today": agent_runs_today,
+        "tomorrow_first_event": tomorrow_first_event,
+        "reminders_remaining": reminders_remaining,
+        "summary": _build_wrapup_summary(len(closed_today), len(carry_over_tasks)),
+        "generated_at": now_utc.isoformat(),
+        "date": today_str,
+        "dismissed": is_wrapup_dismissed(today_str),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Lightweight time-of-day briefing scheduler
+# ---------------------------------------------------------------------------
+
+
+def _parse_hhmm(value: object, fallback: tuple[int, int]) -> tuple[int, int]:
+    """Parse an HH:MM string into (hour, minute), returning fallback if invalid."""
+    if not isinstance(value, str):
+        return fallback
+    parts = value.strip().split(":")
+    if len(parts) != 2:
+        return fallback
+    try:
+        hour = int(parts[0])
+        minute = int(parts[1])
+    except ValueError:
+        return fallback
+    if 0 <= hour <= 23 and 0 <= minute <= 59:
+        return (hour, minute)
+    return fallback
+
+
+async def check_and_fire_scheduled_briefings(
+    now_local: Optional[datetime] = None,
+) -> list[str]:
+    """Check whether the morning briefing or evening wrap-up notification should
+    fire for the current local date. Fires at most once per calendar day per
+    slot once local HH:MM >= configured time.
+
+    Returns the list of slots fired during this check (e.g. ["morning"]).
+    """
+    from services.notifications import notifications_service
+
+    now = now_local if now_local is not None else datetime.now()
+    today_str = now.strftime("%Y-%m-%d")
+    now_hm = (now.hour, now.minute)
+
+    briefing_enabled = bool(settings_store.get("briefing_enabled", True))
+    wrapup_enabled = bool(settings_store.get("briefing_wrapup_enabled", True))
+    morning_hm = _parse_hhmm(
+        settings_store.get("briefing_morning_time", "08:30"),
+        (8, 30),
+    )
+    evening_hm = _parse_hhmm(
+        settings_store.get("briefing_evening_time", "17:30"),
+        (17, 30),
+    )
+
+    state = _load_schedule_state()
+    fired: list[str] = []
+
+    if (
+        briefing_enabled
+        and state.get("morning_last_date") != today_str
+        and now_hm >= morning_hm
+    ):
+        notifications_service.add(
+            type="briefing",
+            title="Morning Briefing ready",
+            body="Your daily briefing is ready on Home.",
+            action_label="Open Home",
+            action_url="/",
+            metadata={"kind": "briefing", "slot": "morning", "date": today_str},
+            target=f"briefing:morning:{today_str}",
+        )
+        state["morning_last_date"] = today_str
+        fired.append("morning")
+
+    if (
+        wrapup_enabled
+        and state.get("evening_last_date") != today_str
+        and now_hm >= evening_hm
+    ):
+        notifications_service.add(
+            type="briefing",
+            title="Daily Wrap-Up ready",
+            body="Your daily wrap-up is ready to review.",
+            action_label="Open Wrap-Up",
+            action_url="/?wrapup=1",
+            metadata={"kind": "briefing", "slot": "evening", "date": today_str},
+            target=f"briefing:evening:{today_str}",
+        )
+        state["evening_last_date"] = today_str
+        fired.append("evening")
+
+    if fired:
+        _save_schedule_state(state)
+
+    return fired
+
+
+async def start_briefing_scheduler():
+    """Start a lightweight background loop checking scheduled briefing slots
+    every 60 seconds. Cleanly skipped under pytest or warm-standby mode.
+    """
+    import asyncio as _aio
+    from services.loopback_guard import _running_under_pytest
+
+    if _running_under_pytest():
+        return None
+    if os.environ.get("YOUROS_STANDBY", "").strip().lower() in ("1", "true", "yes"):
+        return None
+
+    async def _loop() -> None:
+        while True:
+            try:
+                await check_and_fire_scheduled_briefings()
+            except Exception:
+                pass
+            await _aio.sleep(60)
+
+    return _aio.create_task(_loop())

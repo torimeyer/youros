@@ -133,6 +133,9 @@ class Settings(BaseModel):
     # Models to try before they are released to everyone, such as "codex".
     preview_models: List[str] = []
     briefing_enabled: bool = True
+    briefing_wrapup_enabled: bool = True
+    briefing_morning_time: str = "08:30"
+    briefing_evening_time: str = "17:30"
     gmail_unread_at_top: bool = True
     chat_memory_enabled: bool = True
     chat_receipts_gate_enabled: bool = True

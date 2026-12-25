@@ -234,6 +234,20 @@ def _validate_gemini_pathway(value) -> str:
     return value.strip()
 
 
+def _validate_hhmm_time(field_name: str, value) -> str:
+    """Validate an HH:MM 24-hour local schedule time string."""
+    if not isinstance(value, str):
+        raise HTTPException(status_code=400, detail=f"{field_name} must be an HH:MM time string")
+    raw = value.strip()
+    parts = raw.split(":")
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise HTTPException(status_code=400, detail=f"{field_name} must be formatted as HH:MM")
+    hour, minute = int(parts[0]), int(parts[1])
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise HTTPException(status_code=400, detail=f"{field_name} must be a valid 24-hour time")
+    return f"{hour:02d}:{minute:02d}"
+
+
 @router.get("/settings")
 async def get_settings():
     data = _mask_secrets(settings_store.load(), top_level=True)
@@ -254,6 +268,9 @@ async def update_settings(body: dict):
         )
     if "gemini_pathway" in body:
         body["gemini_pathway"] = _validate_gemini_pathway(body["gemini_pathway"])
+    for time_field in ("briefing_morning_time", "briefing_evening_time"):
+        if time_field in body:
+            body[time_field] = _validate_hhmm_time(time_field, body[time_field])
     body = _scrub_incoming_secrets(body, settings_store.load())
     settings_store.update(body)
     if "mcp_servers" in body or "agent_permission_mode" in body:
@@ -274,6 +291,9 @@ async def patch_settings(body: dict, request: Request = None):
         )
     if "gemini_pathway" in body:
         body["gemini_pathway"] = _validate_gemini_pathway(body["gemini_pathway"])
+    for time_field in ("briefing_morning_time", "briefing_evening_time"):
+        if time_field in body:
+            body[time_field] = _validate_hhmm_time(time_field, body[time_field])
     # Observability for onboarded flips. Tori has hit cases where the
     # onboarded flag flips from false back to true without an obvious
     # trigger — log the payload and referer so we can see which path

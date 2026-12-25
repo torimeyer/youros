@@ -36,10 +36,19 @@ interface ActionItem {
   context: string;
 }
 
+interface BriefingReminder {
+  id?: string;
+  text: string;
+  fire_at_local?: string;
+  time?: string;
+  fire_at_utc?: string;
+}
+
 interface BriefingData {
   show: boolean;
   briefing: string | null;
   action_items?: ActionItem[];
+  reminders_today?: BriefingReminder[];
   // Frontend-only marker. Set to true by the fetch catch block so the
   // empty-state UI knows the API call failed and should NOT lie that
   // the user "dismissed" the briefing. Before this field, a network
@@ -47,6 +56,98 @@ interface BriefingData {
   // "dismissed" copy even though the user never touched Dismiss.
   // See needle 281.
   unavailable?: boolean;
+}
+
+interface WrapupTaskItem {
+  id?: string;
+  title?: string;
+  text?: string;
+  priority?: string;
+}
+
+interface WrapupAgentItem {
+  id?: string;
+  name?: string;
+  title?: string;
+  task?: string;
+  status?: string;
+}
+
+interface WrapupTomorrowEvent {
+  title?: string;
+  summary?: string;
+  time?: string;
+  start_local?: string;
+  start?: string;
+}
+
+interface DailyWrapupData {
+  show?: boolean;
+  dismissed?: boolean;
+  summary?: string | null;
+  briefing?: string | null;
+  closed_today?: Array<string | WrapupTaskItem>;
+  closed_today_count?: number;
+  carry_over_tasks?: Array<string | WrapupTaskItem>;
+  agent_runs_today?: Array<string | WrapupAgentItem> | number;
+  tomorrow_first_event?: string | WrapupTomorrowEvent | null;
+  unavailable?: boolean;
+}
+
+function parseTimeToMinutes(hhmm: string | undefined, fallbackMinutes: number): number {
+  if (!hhmm || typeof hhmm !== 'string') return fallbackMinutes;
+  const match = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+  if (!match) return fallbackMinutes;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (Number.isNaN(hours) || Number.isNaN(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+    return fallbackMinutes;
+  }
+  return hours * 60 + minutes;
+}
+
+function isAtOrAfterLocalTime(hhmm: string | undefined, fallbackMinutes: number): boolean {
+  const now = new Date();
+  const currentMinutes = now.getHours() * 60 + now.getMinutes();
+  return currentMinutes >= parseTimeToMinutes(hhmm, fallbackMinutes);
+}
+
+function formatReminderTime(rem: BriefingReminder): string {
+  if (rem.fire_at_local) return rem.fire_at_local;
+  if (rem.time) return rem.time;
+  if (rem.fire_at_utc) {
+    try {
+      const dt = new Date(rem.fire_at_utc);
+      if (!Number.isNaN(dt.getTime())) {
+        return dt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      }
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function hasWrapupPayload(data: DailyWrapupData | null | undefined): boolean {
+  if (!data || typeof data !== 'object') return false;
+  return (
+    typeof data.summary === 'string' ||
+    typeof data.briefing === 'string' ||
+    Array.isArray(data.closed_today) ||
+    Array.isArray(data.carry_over_tasks) ||
+    Array.isArray(data.agent_runs_today) ||
+    typeof data.agent_runs_today === 'number' ||
+    Boolean(data.tomorrow_first_event)
+  );
+}
+
+function getWrapupItemLabel(item: string | WrapupTaskItem | WrapupAgentItem): string {
+  if (typeof item === 'string') return item;
+  if ('title' in item && item.title) return item.title;
+  if ('name' in item && item.name) return item.name;
+  if ('text' in item && item.text) return item.text;
+  if ('task' in item && item.task) return item.task;
+  return item.id || 'Item';
 }
 
 // localStorage key used to paint the last-known briefing within the
@@ -208,6 +309,11 @@ export default function Dashboard() {
   // UAT item 1: collapse a long calendar list in the briefing to the first 5,
   // with a "View all" toggle, so a busy day does not run off the banner.
   const [briefingEventsExpanded, setBriefingEventsExpanded] = useState(false);
+  const [briefingMode, setBriefingMode] = useState<'morning' | 'wrapup'>('morning');
+  const userSelectedBriefingModeRef = useRef(false);
+  const [wrapup, setWrapup] = useState<DailyWrapupData | null>(null);
+  const [wrapupLoading, setWrapupLoading] = useState(false);
+  const [wrapupDismissed, setWrapupDismissed] = useState(false);
   // Calendar widget range selector. Persisted to localStorage so a
   // reload restores the user's choice. Default is Week to match the
   // historical behavior from before the selector landed.
@@ -469,6 +575,84 @@ export default function Dashboard() {
     poll();
   };
 
+  const fetchWrapup = useCallback(async () => {
+    setWrapupLoading(true);
+    try {
+      const res = await api.get<DailyWrapupData>('/briefing/wrapup');
+      if (!mountedRef.current) return null;
+      if (!hasWrapupPayload(res) && res?.show !== false && res?.dismissed !== true) {
+        setWrapup({ unavailable: true });
+        return null;
+      }
+      setWrapup(res);
+      if (res?.dismissed === true || res?.show === false) {
+        setWrapupDismissed(true);
+      } else {
+        setWrapupDismissed(false);
+      }
+      return res;
+    } catch {
+      if (mountedRef.current) {
+        setWrapup({ unavailable: true });
+      }
+      return null;
+    } finally {
+      if (mountedRef.current) {
+        setWrapupLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get<{ briefing_evening_time?: string; briefing_wrapup_enabled?: boolean }>('/settings')
+      .then((settings) => {
+        if (cancelled || !mountedRef.current || !settings) return;
+        const enabled = settings.briefing_wrapup_enabled !== false;
+        if (!enabled || userSelectedBriefingModeRef.current) return;
+        const eveningTime = typeof settings.briefing_evening_time === 'string'
+          ? settings.briefing_evening_time
+          : '17:30';
+        if (isAtOrAfterLocalTime(eveningTime, 17 * 60 + 30)) {
+          api.get<DailyWrapupData>('/briefing/wrapup')
+            .then((res) => {
+              if (cancelled || !mountedRef.current || userSelectedBriefingModeRef.current) return;
+              if (res && res.show !== false && res.dismissed !== true && hasWrapupPayload(res)) {
+                setWrapup(res);
+                setWrapupDismissed(false);
+                setBriefingMode('wrapup');
+              } else if (res && (res.dismissed === true || res.show === false)) {
+                setWrapup(res);
+                setWrapupDismissed(true);
+              }
+            })
+            .catch(() => {
+              // Fail silently when wrap-up endpoint is unavailable or unmocked.
+            });
+        }
+      })
+      .catch(() => {
+        // Ignore settings failures so legacy mocks without /settings stay clean.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleBriefingModeChange = (mode: 'morning' | 'wrapup') => {
+    userSelectedBriefingModeRef.current = true;
+    setBriefingMode(mode);
+    if (mode === 'wrapup' && !wrapupLoading && (!wrapup || wrapup.unavailable)) {
+      void fetchWrapup();
+    }
+  };
+
+  const handleDismissWrapup = () => {
+    api.post('/briefing/wrapup/dismiss', {}).catch(() => {});
+    setWrapupDismissed(true);
+    setWrapup((prev) => (prev ? { ...prev, show: false, dismissed: true } : { show: false, dismissed: true }));
+  };
+
   const focusTasks = (data?.focus ?? []).map((t, i) => ({
     id: t.id,
     icon: focusIcons[i % focusIcons.length],
@@ -540,9 +724,276 @@ export default function Dashboard() {
     }
   }
 
-  // Render the Briefing banner (or its skeleton while loading).
-  // Returns null when the briefing is dismissed or unavailable.
+  // Render the Briefing banner (Morning Briefing or Daily Wrap-Up).
   const renderBriefing = () => {
+    const briefingModeTabs = (
+      <div
+        role="group"
+        aria-label="Briefing mode"
+        data-testid="briefing-mode-tabs"
+        className="inline-flex rounded-lg bg-slate-100/80 dark:bg-slate-800/70 p-0.5 text-xs border border-slate-200/80 dark:border-slate-700/80 shrink-0"
+      >
+        <button
+          type="button"
+          data-testid="briefing-tab-morning"
+          aria-pressed={briefingMode === 'morning'}
+          onClick={() => handleBriefingModeChange('morning')}
+          className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+            briefingMode === 'morning'
+              ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-300 shadow-sm'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+          }`}
+        >
+          Morning
+        </button>
+        <button
+          type="button"
+          data-testid="briefing-tab-wrapup"
+          aria-pressed={briefingMode === 'wrapup'}
+          onClick={() => handleBriefingModeChange('wrapup')}
+          className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+            briefingMode === 'wrapup'
+              ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+          }`}
+        >
+          Daily Wrap-Up
+        </button>
+      </div>
+    );
+
+    if (briefingMode === 'wrapup') {
+      if (wrapupLoading) {
+        return (
+          <div key="briefing" data-testid="widget-briefing" className="mb-6">
+            <Card padding="sm" className="p-5">
+              <div className="flex items-center justify-between gap-3 mb-3">
+                <span className="text-xs font-medium text-indigo-600 dark:text-indigo-400 uppercase tracking-wide">
+                  Daily Wrap-Up
+                </span>
+                {briefingModeTabs}
+              </div>
+              <div className="flex flex-col gap-2">
+                <SkeletonLine width="w-1/3" />
+                <SkeletonLine width="w-3/4" />
+                <SkeletonLine width="w-2/3" />
+              </div>
+            </Card>
+          </div>
+        );
+      }
+
+      if (wrapupDismissed || wrapup?.dismissed === true || wrapup?.show === false) {
+        return (
+          <div
+            key="briefing"
+            data-testid="widget-briefing"
+            className="mb-6 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-5"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-8 h-8 rounded-full bg-indigo-500/15 flex items-center justify-center shrink-0 mt-0.5">
+                <Icon name="bedtime" className="text-indigo-600 dark:text-indigo-400" size={18} />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">Daily Wrap-Up</p>
+                  {briefingModeTabs}
+                </div>
+                <p data-testid="daily-wrapup-dismissed" className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-2">
+                  Your daily wrap-up was dismissed for today.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => handleBriefingModeChange('morning')}
+                  className="text-xs text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition-colors"
+                >
+                  View morning briefing
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      if (!wrapup || wrapup.unavailable || !hasWrapupPayload(wrapup)) {
+        return (
+          <div
+            key="briefing"
+            data-testid="widget-briefing"
+            className="mb-6 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-5"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-8 h-8 rounded-full bg-indigo-500/15 flex items-center justify-center shrink-0 mt-0.5">
+                <Icon name="bedtime" className="text-indigo-600 dark:text-indigo-400" size={18} />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">Daily Wrap-Up</p>
+                  {briefingModeTabs}
+                </div>
+                <p data-testid="daily-wrapup-empty" className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                  Your daily wrap-up is not ready yet. Check back later in the day.
+                </p>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      const closedList = Array.isArray(wrapup.closed_today) ? wrapup.closed_today : [];
+      const closedTotal = typeof wrapup.closed_today_count === 'number' ? wrapup.closed_today_count : closedList.length;
+      const carryOverList = Array.isArray(wrapup.carry_over_tasks) ? wrapup.carry_over_tasks : [];
+      const agentRunsList = Array.isArray(wrapup.agent_runs_today) ? wrapup.agent_runs_today : [];
+      const agentRunsCount = typeof wrapup.agent_runs_today === 'number'
+        ? wrapup.agent_runs_today
+        : agentRunsList.length;
+      const summaryLine =
+        wrapup.summary ||
+        wrapup.briefing ||
+        `Closed ${closedTotal} ${closedTotal === 1 ? 'task' : 'tasks'} today, with ${carryOverList.length} carrying over.`;
+
+      const tomorrowEvent = wrapup.tomorrow_first_event;
+      let tomorrowEventTitle = '';
+      let tomorrowEventTime = '';
+      if (typeof tomorrowEvent === 'string') {
+        tomorrowEventTitle = tomorrowEvent;
+      } else if (tomorrowEvent && typeof tomorrowEvent === 'object') {
+        tomorrowEventTitle = tomorrowEvent.title || tomorrowEvent.summary || '';
+        tomorrowEventTime = tomorrowEvent.time || tomorrowEvent.start_local || tomorrowEvent.start || '';
+      }
+
+      return (
+        <div
+          key="briefing"
+          data-testid="widget-briefing"
+          className="mb-6 bg-gradient-to-r from-indigo-500/10 to-purple-500/10 border border-indigo-500/30 rounded-xl p-5"
+        >
+          <div data-testid="daily-wrapup-panel" className="flex items-start justify-between gap-4">
+            <div className="flex items-start gap-3 flex-1 min-w-0">
+              <div className="w-8 h-8 rounded-full bg-indigo-500/20 flex items-center justify-center shrink-0 mt-0.5">
+                <Icon name="bedtime" className="text-indigo-600 dark:text-indigo-400" size={18} />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <p className="text-xs font-medium text-indigo-600 dark:text-indigo-400 uppercase tracking-wide">
+                    Daily Wrap-Up
+                  </p>
+                  {briefingModeTabs}
+                </div>
+                <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed mb-4">
+                  {summaryLine}
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 p-3">
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300 uppercase tracking-wide">
+                        Closed today
+                      </span>
+                      <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded-full">
+                        {closedTotal}
+                      </span>
+                    </div>
+                    {closedList.length > 0 ? (
+                      <ul className="space-y-1.5">
+                        {closedList.map((item, idx) => (
+                          <li key={typeof item === 'string' ? `${item}-${idx}` : (item.id || idx)} className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300">
+                            <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                            <span className="min-w-0">{getWrapupItemLabel(item)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-slate-500">No tasks closed yet today.</p>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 p-3">
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="text-xs font-medium text-amber-700 dark:text-amber-300 uppercase tracking-wide">
+                        Carrying over
+                      </span>
+                      <span className="text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-full">
+                        {carryOverList.length}
+                      </span>
+                    </div>
+                    {carryOverList.length > 0 ? (
+                      <ul className="space-y-1.5">
+                        {carryOverList.map((item, idx) => {
+                          const priority = typeof item === 'object' ? item.priority : undefined;
+                          return (
+                            <li key={typeof item === 'string' ? `${item}-${idx}` : (item.id || idx)} className="flex items-start justify-between gap-2 text-xs text-slate-700 dark:text-slate-300">
+                              <span className="min-w-0">{getWrapupItemLabel(item)}</span>
+                              {priority && (
+                                <span className="shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                  {priority}
+                                </span>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-slate-500">Nothing carrying over.</p>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 p-3">
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="text-xs font-medium text-indigo-700 dark:text-indigo-300 uppercase tracking-wide">
+                        Agents completed today
+                      </span>
+                      <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-500/15 px-2 py-0.5 rounded-full">
+                        {agentRunsCount}
+                      </span>
+                    </div>
+                    {agentRunsList.length > 0 ? (
+                      <ul className="space-y-1.5">
+                        {agentRunsList.map((item, idx) => (
+                          <li key={typeof item === 'string' ? `${item}-${idx}` : (item.id || idx)} className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300">
+                            <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0" />
+                            <span className="min-w-0">{getWrapupItemLabel(item)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-slate-500">
+                        {agentRunsCount > 0
+                          ? `${agentRunsCount} ${agentRunsCount === 1 ? 'agent finished' : 'agents finished'} today.`
+                          : 'No completed agent runs yet.'}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {tomorrowEventTitle && (
+                  <div className="mt-3 flex items-center gap-2 rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-3 py-2 text-xs text-slate-700 dark:text-slate-300">
+                    <Icon name="event" size={15} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    <span className="font-medium text-slate-800 dark:text-slate-200">Tomorrow's first event:</span>
+                    <span className="truncate">{tomorrowEventTitle}</span>
+                    {tomorrowEventTime && (
+                      <span className="ml-auto shrink-0 font-medium text-indigo-700 dark:text-indigo-300">
+                        {tomorrowEventTime}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleDismissWrapup}
+              data-testid="wrapup-dismiss-button"
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors shrink-0 mt-0.5"
+              aria-label="Dismiss daily wrap-up"
+            >
+              <span>Dismiss</span>
+              <Icon name="close" size={16} />
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     if (briefingLoading) {
       return (
         <div key="briefing" data-testid="widget-briefing" className="mb-6">
@@ -564,21 +1015,24 @@ export default function Dashboard() {
           className="mb-6 bg-gradient-to-r from-blue-500/10 to-cyan-500/10 border border-blue-500/30 rounded-xl p-5"
         >
           <div className="flex items-start justify-between gap-4">
-            <div className="flex items-start gap-3 flex-1">
+            <div className="flex items-start gap-3 flex-1 min-w-0">
               <div className="w-8 h-8 rounded-full bg-blue-500/20 flex items-center justify-center shrink-0 mt-0.5">
                 <Icon name="wb_sunny" className="text-blue-600 dark:text-blue-400" size={18} />
               </div>
-              <div className="flex-1">
-                <div className="flex items-center gap-2 mb-1.5">
-                  <p className="text-xs font-medium text-blue-600 dark:text-blue-400 uppercase tracking-wide">{greetingLabel}</p>
-                  {briefingRefreshing && (
-                    <span
-                      data-testid="briefing-refreshing"
-                      className="text-[10px] font-medium text-blue-700 dark:text-blue-300/70 uppercase tracking-wide"
-                    >
-                      Refreshing...
-                    </span>
-                  )}
+              <div className="flex-1 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs font-medium text-blue-600 dark:text-blue-400 uppercase tracking-wide">{greetingLabel}</p>
+                    {briefingRefreshing && (
+                      <span
+                        data-testid="briefing-refreshing"
+                        className="text-[10px] font-medium text-blue-700 dark:text-blue-300/70 uppercase tracking-wide"
+                      >
+                        Refreshing...
+                      </span>
+                    )}
+                  </div>
+                  {briefingModeTabs}
                 </div>
                 <div className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed space-y-3">
                   {briefing.briefing.split(/\n\n+/).map((para, i) => {
@@ -618,6 +1072,35 @@ export default function Dashboard() {
                     return <div key={i}>{renderMarkdown(para)}</div>;
                   })}
                 </div>
+                {briefing.reminders_today && briefing.reminders_today.length > 0 && (
+                  <div
+                    data-testid="briefing-reminders-today"
+                    className="mt-4 rounded-lg bg-white/60 dark:bg-slate-900/40 border border-blue-500/20 p-3"
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 uppercase tracking-wide mb-2">
+                      <Icon name="alarm" size={14} />
+                      <span>Today's reminders</span>
+                    </div>
+                    <ul className="space-y-1.5">
+                      {briefing.reminders_today.map((rem, ri) => {
+                        const timeLabel = formatReminderTime(rem);
+                        return (
+                          <li
+                            key={rem.id || `${rem.text}-${ri}`}
+                            className="flex items-center justify-between gap-3 text-sm text-slate-800 dark:text-slate-200"
+                          >
+                            <span className="min-w-0">{rem.text}</span>
+                            {timeLabel && (
+                              <span className="shrink-0 text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-500/15 px-2 py-0.5 rounded-full">
+                                {timeLabel}
+                              </span>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
                 {briefing.action_items && briefing.action_items.length > 0 && (
                   <div className="mt-4 flex flex-wrap gap-2" data-testid="briefing-action-items">
                     {briefing.action_items.map((item, i) => {
@@ -697,8 +1180,11 @@ export default function Dashboard() {
           <div className="w-8 h-8 rounded-full bg-amber-500/20 flex items-center justify-center shrink-0 mt-0.5">
             <Icon name="wb_sunny" className="text-amber-500 dark:text-amber-400" size={18} />
           </div>
-          <div className="flex-1">
-            <p className="text-xs font-medium text-slate-500 uppercase tracking-wide mb-1.5">{greetingLabel}</p>
+          <div className="flex-1 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">{greetingLabel}</p>
+              {briefingModeTabs}
+            </div>
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-2">
               {emptyCopy}
             </p>

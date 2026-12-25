@@ -20,13 +20,18 @@ from datetime import datetime, timedelta, timezone
 
 from services.briefing import (
     _task_count_changed,
+    _today_str,
     dismiss_briefing,
+    dismiss_wrapup,
     generate_action_items,
     generate_briefing,
+    generate_wrapup,
     get_cached_action_items,
     get_cached_briefing,
+    is_wrapup_dismissed,
     should_show_briefing,
 )
+from services.youros_paths import youros_home
 import services.reminders as _reminders_svc
 
 
@@ -175,3 +180,42 @@ async def undismiss():
     state.pop("dismissed_date", None)
     _save_state(state)
     return {"ok": True}
+
+
+_WRAPUP_CACHE_TTL_SECONDS = 120.0
+_wrapup_cache: dict[tuple[str, str], tuple[float, dict]] = {}
+
+
+@router.get("/briefing/wrapup")
+async def get_briefing_wrapup(force: bool = False):
+    """Return today's Daily Wrap-Up summary.
+
+    Uses a short in-memory cache keyed by local date and youros_home() to keep
+    repeated dashboard mounts fast. Pass ?force=true to bypass the cache and
+    compute a fresh wrap-up. Dismissal status is always read fresh from disk.
+    """
+    today_str = _today_str()
+    cache_key = (today_str, str(youros_home()))
+    now_mono = time.monotonic()
+
+    if not force:
+        cached_entry = _wrapup_cache.get(cache_key)
+        if cached_entry is not None:
+            cached_at, cached_payload = cached_entry
+            if (now_mono - cached_at) < _WRAPUP_CACHE_TTL_SECONDS:
+                fresh_view = dict(cached_payload)
+                fresh_view["dismissed"] = is_wrapup_dismissed(today_str)
+                return fresh_view
+
+    payload = await generate_wrapup()
+    _wrapup_cache[cache_key] = (now_mono, dict(payload))
+    return payload
+
+
+@router.post("/briefing/wrapup/dismiss")
+async def dismiss_briefing_wrapup():
+    """Mark today's Daily Wrap-Up as dismissed for the current local date."""
+    result = dismiss_wrapup()
+    cache_key = (result["date"], str(youros_home()))
+    _wrapup_cache.pop(cache_key, None)
+    return result

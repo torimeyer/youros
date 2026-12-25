@@ -1,15 +1,32 @@
+import asyncio
 import json
 import re
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Query
 
 from config import OSTK_DIR
+from routers.agent_undo import (
+    _build_diff_preview,
+    _extract_recorded_commit_sha,
+    _get_agent_meta,
+    _is_git_repo,
+    _is_merge_commit,
+    _verify_commit_in_repo,
+)
+from routers.turn_audit import list_recent_turns
 from services.ostk import ostk, invalidate_audit_cache, read_audit_entries
+from services.secret_scanner import redact_secrets
 
 router = APIRouter(tags=["activity"])
+
+_AGENT_NAME_QUOTED_RE = re.compile(r'name="([^"]+)"')
+_AGENT_NAME_BARE_RE = re.compile(r"\bname=([^\s]+)")
+_SINGLE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$", re.IGNORECASE)
+_MAX_ACTIVITY_GIT_LOOKUPS = 10
 
 
 EVENT_LABELS = {
@@ -22,6 +39,7 @@ EVENT_LABELS = {
     "agent.completed": "Agent finished",
     "agent.failed": "Agent failed",
     "agent.killed": "Agent stopped",
+    "chat.file_edit": "Chat edited files",
     "session.shutdown": "Session ended",
     "decision.recorded": "Decision recorded",
     "tack.unknown": "Unrecognized command",
@@ -47,6 +65,7 @@ EVENT_CATEGORIES = {
     "agent.completed": "agent",
     "agent.failed": "agent",
     "agent.killed": "agent",
+    "chat.file_edit": "chat",
     "session.shutdown": "system",
     "decision.recorded": "decision",
     "tack.unknown": "system",
@@ -67,6 +86,85 @@ HIDDEN_EVENTS = {
 }
 
 
+def _extract_agent_name(ev: dict[str, Any], detail: str) -> Optional[str]:
+    """Extract an agent name from a raw event dict or detail string."""
+    direct = ev.get("agent_name") or ev.get("name")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    if detail:
+        quoted = _AGENT_NAME_QUOTED_RE.search(detail)
+        if quoted:
+            return quoted.group(1).strip()
+        bare = _AGENT_NAME_BARE_RE.search(detail)
+        if bare:
+            return bare.group(1).strip()
+        stripped = detail.strip()
+        if _SINGLE_TOKEN_RE.match(stripped):
+            return stripped
+    return None
+
+
+def _meta_repo_path(meta: dict[str, Any]) -> Optional[Path]:
+    for key in ("repo_path", "project_path"):
+        raw = meta.get(key)
+        if isinstance(raw, str) and raw.strip():
+            try:
+                candidate = Path(raw.strip()).expanduser().resolve()
+                if _is_git_repo(candidate):
+                    return candidate
+            except OSError:
+                continue
+    return None
+
+
+def _enrich_agent_entry_sync(
+    agent_name: str,
+    event_type: str,
+    raw_commit_sha: Optional[str],
+    allow_git_lookup: bool,
+) -> tuple[dict[str, Any], bool]:
+    """Build optional undo/diff metadata for an agent timeline row.
+
+    Returns (extra_fields, did_git_lookup).
+    """
+    extra: dict[str, Any] = {"agent_name": agent_name}
+    meta = _get_agent_meta(agent_name)
+    repo = _meta_repo_path(meta)
+    if repo is not None:
+        extra["repo_name"] = repo.name
+
+    commit_sha: Optional[str] = None
+    if isinstance(raw_commit_sha, str) and _SHA_RE.match(raw_commit_sha.strip()):
+        commit_sha = raw_commit_sha.strip()
+    if not commit_sha and meta:
+        commit_sha = _extract_recorded_commit_sha(meta)
+
+    did_git_lookup = False
+    if event_type == "agent.completed" and commit_sha:
+        if repo is not None and allow_git_lookup:
+            did_git_lookup = True
+            verified = _verify_commit_in_repo(commit_sha, repo)
+            if verified:
+                commit_sha = verified
+                extra["commit_sha"] = commit_sha
+                is_merge = _is_merge_commit(repo, commit_sha)
+                extra["undoable"] = is_merge is False
+                preview = _build_diff_preview(repo, commit_sha)
+                if preview:
+                    extra["diff_preview"] = preview
+            else:
+                extra["commit_sha"] = commit_sha
+                extra["undoable"] = False
+        else:
+            extra["commit_sha"] = commit_sha
+            extra["undoable"] = True
+            stored_preview = meta.get("diff_preview")
+            if isinstance(stored_preview, str) and stored_preview.strip():
+                extra["diff_preview"] = redact_secrets(stored_preview)[:12_000]
+
+    return extra, did_git_lookup
+
+
 @router.get("/activity")
 async def get_activity(
     last: int = Query(default=50, ge=1, le=500),
@@ -79,10 +177,12 @@ async def get_activity(
     - timestamp: ISO timestamp
     - event: raw event type (e.g. task.added)
     - label: plain-language description (e.g. "Task created")
-    - category: grouping for filters (task, agent, idea, system)
+    - category: grouping for filters (task, agent, chat, system)
     - detail: extra info like the task ID and title
+    - Optional metadata when available: agent_name, repo_name, commit_sha,
+      turn_id, undoable, diff_preview
     """
-    # Over-fetch the raw window (→2887): the history log also contains
+    # Over-fetch the raw window (->2887): the history log also contains
     # hidden internal rows (HIDDEN_EVENTS, e.g. cli.deprecated noise written
     # by deprecated-alias CLI calls). Fetching exactly `last` raw rows let
     # that noise consume the whole window and the feed filtered down to
@@ -142,7 +242,21 @@ async def get_activity(
                     "journey_id": journey_id,
                 })
 
+    # Load recent chat file-edit turns so timeline rows can expose inline diffs and undo.
+    recent_turns: list[dict[str, Any]] = []
+    turn_by_id: dict[str, dict[str, Any]] = {}
+    if not target and not journey_id:
+        try:
+            recent_turns = await asyncio.to_thread(list_recent_turns, min(last, 50))
+            turn_by_id = {t["turn_id"]: t for t in recent_turns if t.get("turn_id")}
+        except Exception:
+            recent_turns = []
+            turn_by_id = {}
+
     events = []
+    seen_turn_ids: set[str] = set()
+    git_lookups = 0
+
     for ev in raw_events:
         event_type = ev.get("event", "")
         if event_type in HIDDEN_EVENTS:
@@ -152,12 +266,12 @@ async def get_activity(
             inp = detail.split("input=", 1)[-1][:60] if "input=" in detail else detail[:60]
             detail = f"Ran: {inp}" if inp else detail
         elif event_type in ("task.closed", "task.reopened", "needle.activated"):
-            # ostk emits "→NNN reason: none" when no close reason was given.
+            # ostk emits "->NNN reason: none" when no close reason was given.
             # Strip the meaningless "reason: none" / "reason: null" suffix so
             # the feed shows the task ID and title only.
             detail = re.sub(r"\s+reason:\s*(none|null)\s*$", "", detail, flags=re.IGNORECASE).strip()
 
-            # Enrich with title if detail is just an ID (e.g. "→2203")
+            # Enrich with title if detail is just an ID (e.g. "->2203")
             if detail.startswith("→") and " " not in detail:
                 title = task_map.get(detail)
                 if title:
@@ -167,7 +281,7 @@ async def get_activity(
         ts_key = ev.get("timestamp", "")[:19]
         ev_journey_id = journey_index.get(ts_key)
 
-        entry = {
+        entry: dict[str, Any] = {
             "timestamp": ev.get("timestamp", ""),
             "event": event_type,
             "label": EVENT_LABELS.get(event_type, event_type.replace(".", " ").title()),
@@ -177,11 +291,56 @@ async def get_activity(
         if ev_journey_id:
             entry["journey_id"] = ev_journey_id
 
-        # Filter by journey_id when requested (→2518).
+        # Enrich agent events with safe undo/diff metadata when available.
+        if event_type.startswith("agent."):
+            agent_name = _extract_agent_name(ev, detail)
+            if agent_name:
+                audit_row = journey_detail_index.get(ts_key) or {}
+                raw_sha = ev.get("commit_sha") or audit_row.get("commit_sha")
+                agent_extra, did_lookup = await asyncio.to_thread(
+                    _enrich_agent_entry_sync,
+                    agent_name,
+                    event_type,
+                    raw_sha if isinstance(raw_sha, str) else None,
+                    git_lookups < _MAX_ACTIVITY_GIT_LOOKUPS,
+                )
+                if did_lookup:
+                    git_lookups += 1
+                entry.update(agent_extra)
+
+        # Attach turn_audit metadata if this event already references a turn_id.
+        ev_turn_id = ev.get("turn_id")
+        if isinstance(ev_turn_id, str) and ev_turn_id in turn_by_id:
+            t_rec = turn_by_id[ev_turn_id]
+            seen_turn_ids.add(ev_turn_id)
+            entry["turn_id"] = ev_turn_id
+            entry["undoable"] = bool(t_rec.get("undoable"))
+            if t_rec.get("diff_preview"):
+                entry["diff_preview"] = t_rec["diff_preview"]
+
+        # Filter by journey_id when requested (->2518).
         if journey_id and ev_journey_id != journey_id:
             continue
 
         events.append(entry)
+
+    # Merge recent chat file-edit turns from turn_audit_store into the timeline.
+    for turn in recent_turns:
+        tid = turn.get("turn_id")
+        if not tid or tid in seen_turn_ids:
+            continue
+        turn_entry: dict[str, Any] = {
+            "timestamp": turn.get("created_at", ""),
+            "event": "chat.file_edit",
+            "label": EVENT_LABELS["chat.file_edit"],
+            "category": EVENT_CATEGORIES["chat.file_edit"],
+            "detail": turn.get("summary", "Edited files in chat"),
+            "turn_id": tid,
+            "undoable": bool(turn.get("undoable")),
+        }
+        if turn.get("diff_preview"):
+            turn_entry["diff_preview"] = turn["diff_preview"]
+        events.append(turn_entry)
 
     # Merge trace-only events (from audit.jsonl) that weren't in ostk history.
     if journey_id and extra_events:

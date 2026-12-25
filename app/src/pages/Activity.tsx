@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, lazy, Suspense } from "react";
 import PatternPanel from "../components/PatternPanel";
 import Icon from "../components/Icon";
+import InlineDiff from "../components/InlineDiff";
 import PageShell from "../components/PageShell";
 import { api } from "../lib/api";
 import { useWebSocket } from "../hooks/useWebSocket";
@@ -22,9 +23,194 @@ export { buildStream, groupByDay, bundleEntries } from "../lib/activityStream";
 
 const Transcripts = lazy(() => import("./Transcripts"));
 
+interface UndoableFileEntry {
+  path: string;
+  diff?: string;
+}
+
+interface UndoableRawActivityEvent extends RawActivityEvent {
+  id?: string;
+  agent_name?: string;
+  repo_name?: string;
+  commit_sha?: string;
+  turn_id?: string;
+  undoable?: boolean;
+  undone?: boolean;
+  files_changed?: string[];
+  files?: Array<string | UndoableFileEntry>;
+  diff_preview?: string;
+  diff?: string;
+  summary?: string;
+}
+
 interface ActivityResponse {
-  events: RawActivityEvent[];
+  events: UndoableRawActivityEvent[];
   count: number;
+}
+
+interface TurnAuditRecentItem {
+  turn_id: string;
+  timestamp?: string;
+  created_at?: string;
+  summary?: string;
+  label?: string;
+  files_changed?: string[];
+  files?: Array<string | UndoableFileEntry>;
+  diff_preview?: string;
+  diff?: string;
+  undoable?: boolean;
+  undone?: boolean;
+  repo_name?: string;
+}
+
+interface TurnAuditRecentResponse {
+  turns?: TurnAuditRecentItem[];
+  items?: TurnAuditRecentItem[];
+}
+
+interface AgentLastChangeResponse {
+  commit_sha?: string;
+  message?: string;
+  files_changed?: string[];
+  diff?: string;
+  diff_preview?: string;
+  repo_name?: string;
+}
+
+interface LoadedChangeInfo {
+  commit_sha?: string;
+  message?: string;
+  files_changed: string[];
+  diff: string;
+  repo_name?: string;
+  loaded: boolean;
+  loading: boolean;
+  error?: string;
+}
+
+interface UndoTarget {
+  rowId: string;
+  entry: StreamEntry;
+  kind: "agent" | "turn";
+  agentName?: string;
+  turnId?: string;
+  commitSha?: string;
+  repoName?: string;
+  filesChanged: string[];
+}
+
+function normalizeFileList(
+  filesChanged?: string[],
+  files?: Array<string | UndoableFileEntry>,
+): string[] {
+  if (Array.isArray(filesChanged) && filesChanged.length > 0) {
+    return filesChanged.filter((f): f is string => typeof f === "string" && f.length > 0);
+  }
+  if (Array.isArray(files) && files.length > 0) {
+    return files
+      .map((f) => (typeof f === "string" ? f : f?.path || ""))
+      .filter((f) => f.length > 0);
+  }
+  return [];
+}
+
+function extractInlineDiffFromFiles(files?: Array<string | UndoableFileEntry>): string {
+  if (!Array.isArray(files)) return "";
+  const diffs: string[] = [];
+  for (const item of files) {
+    if (item && typeof item === "object" && typeof item.diff === "string" && item.diff.trim()) {
+      diffs.push(item.diff);
+    }
+  }
+  return diffs.join("\n");
+}
+
+function getAgentName(entry: StreamEntry): string | null {
+  const raw = entry.raw as UndoableRawActivityEvent;
+  if (raw.agent_name && raw.agent_name.trim()) return raw.agent_name.trim();
+  const match = (raw.detail || "").match(/name="([^"]+)"/);
+  return match ? match[1] : null;
+}
+
+function getUndoRowId(entry: StreamEntry): string {
+  const raw = entry.raw as UndoableRawActivityEvent;
+  if (raw.id) return raw.id;
+  if (raw.turn_id) return raw.turn_id;
+  const agentName = getAgentName(entry);
+  if (agentName) return agentName;
+  return entry.key;
+}
+
+function isRowUndoable(entry: StreamEntry): boolean {
+  const raw = entry.raw as UndoableRawActivityEvent;
+  if (raw.undoable !== true && raw.undone !== true) return false;
+  return Boolean(raw.turn_id || getAgentName(entry));
+}
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err && typeof err === "object") {
+    const maybeResponse = (
+      err as { response?: { data?: { detail?: unknown; message?: unknown } } }
+    ).response;
+    const detail = maybeResponse?.data?.detail;
+    if (typeof detail === "string" && detail.trim()) return detail.trim();
+    if (detail && typeof detail === "object" && "message" in detail) {
+      const msg = String((detail as { message: unknown }).message).trim();
+      if (msg) return msg;
+    }
+    const respMsg = maybeResponse?.data?.message;
+    if (typeof respMsg === "string" && respMsg.trim()) return respMsg.trim();
+    if ("detail" in err && typeof (err as { detail?: unknown }).detail === "string") {
+      const d = (err as { detail: string }).detail.trim();
+      if (d) return d;
+    }
+    if ("message" in err && typeof (err as { message?: unknown }).message === "string") {
+      const m = (err as { message: string }).message.trim();
+      if (m) return m;
+    }
+  }
+  if (typeof err === "string" && err.trim()) return err.trim();
+  return fallback;
+}
+
+function turnAuditItemToStreamEntry(item: TurnAuditRecentItem): StreamEntry {
+  const timestamp = item.timestamp || item.created_at || new Date().toISOString();
+  const filesChanged = normalizeFileList(item.files_changed, item.files);
+  const diffPreview = item.diff_preview || item.diff || extractInlineDiffFromFiles(item.files);
+  const summary =
+    item.summary ||
+    item.label ||
+    (filesChanged.length === 1
+      ? `Edited ${filesChanged[0]}`
+      : filesChanged.length > 1
+        ? `Edited ${filesChanged.length} files in chat`
+        : "Edited files in chat");
+
+  const raw: UndoableRawActivityEvent = {
+    id: item.turn_id,
+    timestamp,
+    event: "turn.file_edit",
+    label: "Chat file edit",
+    category: "chat",
+    detail: filesChanged.join(", "),
+    turn_id: item.turn_id,
+    undoable: item.undoable ?? true,
+    undone: Boolean(item.undone),
+    files_changed: filesChanged,
+    diff_preview: diffPreview,
+    repo_name: item.repo_name,
+    summary,
+  };
+
+  return {
+    key: `turn-${item.turn_id}`,
+    kind: "other",
+    summary,
+    icon: "edit_document",
+    palette: "blue",
+    timestamp,
+    raw,
+  };
 }
 
 type Tab = "events" | "transcripts" | "learned" | "reminders";
@@ -53,41 +239,180 @@ interface StreamRowProps {
   entry: StreamEntry;
   expanded: boolean;
   onToggle: () => void;
+  changesOpen: boolean;
+  changeInfo?: LoadedChangeInfo;
+  isUndone: boolean;
+  onToggleChanges: (entry: StreamEntry, rowId: string) => void;
+  onRequestUndo: (entry: StreamEntry, rowId: string) => void;
 }
 
-function StreamRow({ entry, expanded, onToggle }: StreamRowProps) {
+function StreamRow({
+  entry,
+  expanded,
+  onToggle,
+  changesOpen,
+  changeInfo,
+  isUndone,
+  onToggleChanges,
+  onRequestUndo,
+}: StreamRowProps) {
   const { bg, text } = paletteClasses[entry.palette];
+  const raw = entry.raw as UndoableRawActivityEvent;
+  const undoEligible = isRowUndoable(entry);
+  const rowId = getUndoRowId(entry);
+  const effectiveUndone = isUndone || raw.undone === true;
+
+  const inlineFiles =
+    changeInfo && changeInfo.files_changed.length > 0
+      ? changeInfo.files_changed
+      : normalizeFileList(raw.files_changed, raw.files);
+  const inlineDiff =
+    changeInfo?.diff || raw.diff_preview || raw.diff || extractInlineDiffFromFiles(raw.files);
+  const inlineCommitSha = changeInfo?.commit_sha || raw.commit_sha;
+  const inlineMessage = changeInfo?.message;
 
   return (
-    <div>
-      <button
-        type="button"
-        className="w-full flex items-start gap-3 px-4 py-2.5 rounded-lg hover:bg-white/60 dark:hover:bg-slate-900/60 transition-colors text-left"
-        onClick={onToggle}
-        aria-expanded={expanded}
-        data-testid="stream-row"
-        data-kind={entry.kind}
-      >
-        {/* Leading icon */}
-        <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${bg} ${text}`}>
-          <Icon name={entry.icon} size={16} />
-        </div>
+    <div className="rounded-lg hover:bg-white/60 dark:hover:bg-slate-900/60 transition-colors">
+      <div className="flex flex-wrap sm:flex-nowrap items-start sm:items-center gap-2">
+        <button
+          type="button"
+          className="flex-1 min-w-0 flex items-start gap-3 px-4 py-2.5 text-left"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          data-testid="stream-row"
+          data-kind={entry.kind}
+        >
+          {/* Leading icon */}
+          <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${bg} ${text}`}>
+            <Icon name={entry.icon} size={16} />
+          </div>
 
-        {/* Summary */}
-        <div className="flex-1 min-w-0">
-          <span className="text-sm font-medium text-slate-800 dark:text-slate-200">{entry.summary}</span>
-        </div>
+          {/* Summary */}
+          <div className="flex-1 min-w-0">
+            <span className="text-sm font-medium text-slate-800 dark:text-slate-200">{entry.summary}</span>
+            {raw.repo_name && (
+              <span className="ml-2 text-xs text-slate-500 dark:text-slate-400 font-mono">
+                {raw.repo_name}
+              </span>
+            )}
+          </div>
 
-        {/* Timestamp + expand chevron */}
-        <div className="flex items-center gap-2 shrink-0 mt-1">
-          <span className="text-xs text-slate-500 font-mono">{formatTime(entry.timestamp)}</span>
-          <Icon
-            name={expanded ? "expand_less" : "expand_more"}
-            size={14}
-            className="text-slate-600"
-          />
+          {/* Timestamp + expand chevron */}
+          <div className="flex items-center gap-2 shrink-0 mt-1">
+            <span className="text-xs text-slate-500 font-mono">{formatTime(entry.timestamp)}</span>
+            <Icon
+              name={expanded ? "expand_less" : "expand_more"}
+              size={14}
+              className="text-slate-600"
+            />
+          </div>
+        </button>
+
+        {undoEligible && (
+          <div className="flex items-center gap-2 px-4 pb-2.5 sm:pb-0 sm:pl-0 sm:pr-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => onToggleChanges(entry, rowId)}
+              aria-expanded={changesOpen}
+              aria-label={changesOpen ? "Hide changes" : "View changes"}
+              data-testid={`activity-view-changes-${rowId}`}
+              className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-md text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors inline-flex items-center gap-1.5"
+            >
+              <Icon name="difference" size={14} />
+              <span>{changesOpen ? "Hide changes" : "View changes"}</span>
+            </button>
+
+            {effectiveUndone ? (
+              <span
+                data-testid={`activity-undone-badge-${rowId}`}
+                className="min-h-[44px] sm:min-h-[36px] px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 inline-flex items-center gap-1"
+              >
+                <Icon name="check_circle" size={14} />
+                <span>Undone</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onRequestUndo(entry, rowId)}
+                aria-label="Undo"
+                data-testid={`activity-undo-btn-${rowId}`}
+                className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-md text-xs font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors inline-flex items-center gap-1.5"
+              >
+                <Icon name="undo" size={14} />
+                <span>Undo</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Inline changes drawer */}
+      {undoEligible && changesOpen && (
+        <div
+          className="mx-4 sm:ml-11 sm:mr-3 mb-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 overflow-hidden"
+          data-testid={`activity-changes-panel-${rowId}`}
+        >
+          {changeInfo?.loading ? (
+            <div className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
+              Loading changes...
+            </div>
+          ) : changeInfo?.error ? (
+            <div
+              role="alert"
+              className="px-4 py-3 text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40"
+            >
+              {changeInfo.error}
+            </div>
+          ) : (
+            <div>
+              {(inlineCommitSha || inlineMessage || inlineFiles.length > 0) && (
+                <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700 space-y-1.5">
+                  {(inlineCommitSha || inlineMessage) && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      {inlineCommitSha && (
+                        <span className="font-mono px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200">
+                          {inlineCommitSha.slice(0, 7)}
+                        </span>
+                      )}
+                      {inlineMessage && (
+                        <span className="text-slate-700 dark:text-slate-200 font-medium">
+                          {inlineMessage}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {inlineFiles.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="text-slate-500 dark:text-slate-400">Files changed:</span>
+                      {inlineFiles.map((filePath) => (
+                        <span
+                          key={filePath}
+                          className="font-mono px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                        >
+                          {filePath}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {inlineDiff ? (
+                <InlineDiff diff={inlineDiff} />
+              ) : inlineFiles.length > 0 ? (
+                <div className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300">
+                  Changed {inlineFiles.length} {inlineFiles.length === 1 ? "file" : "files"}:{" "}
+                  {inlineFiles.join(", ")}
+                </div>
+              ) : (
+                <div className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
+                  No line-by-line diff preview is available for this change.
+                </div>
+              )}
+            </div>
+          )}
         </div>
-      </button>
+      )}
 
       {/* Technical detail drawer */}
       {expanded && (
@@ -218,9 +543,24 @@ interface DaySectionProps {
   onToggle: (key: string) => void;
   /** When true (technical view), skip bundling so every raw row is visible. */
   disableBundling?: boolean;
+  changesOpenKeys: Set<string>;
+  changeCache: Record<string, LoadedChangeInfo>;
+  undoneRowIds: Set<string>;
+  onToggleChanges: (entry: StreamEntry, rowId: string) => void;
+  onRequestUndo: (entry: StreamEntry, rowId: string) => void;
 }
 
-function DaySection({ group, expandedKeys, onToggle, disableBundling }: DaySectionProps) {
+function DaySection({
+  group,
+  expandedKeys,
+  onToggle,
+  disableBundling,
+  changesOpenKeys,
+  changeCache,
+  undoneRowIds,
+  onToggleChanges,
+  onRequestUndo,
+}: DaySectionProps) {
   const bundles = disableBundling
     ? group.entries.map((entry) => ({ key: entry.key, lead: entry, entries: [entry] }))
     : bundleEntries(group.entries);
@@ -246,23 +586,164 @@ function DaySection({ group, expandedKeys, onToggle, disableBundling }: DaySecti
         </span>
       </div>
       <div className="space-y-0.5">
-        {bundles.map((bundle) =>
-          bundle.entries.length === 1 ? (
-            <StreamRow
-              key={bundle.key}
-              entry={bundle.lead}
-              expanded={expandedKeys.has(bundle.key)}
-              onToggle={() => onToggle(bundle.key)}
-            />
-          ) : (
+        {bundles.map((bundle) => {
+          if (bundle.entries.length === 1) {
+            const rowId = getUndoRowId(bundle.lead);
+            return (
+              <StreamRow
+                key={bundle.key}
+                entry={bundle.lead}
+                expanded={expandedKeys.has(bundle.key)}
+                onToggle={() => onToggle(bundle.key)}
+                changesOpen={changesOpenKeys.has(rowId)}
+                changeInfo={changeCache[rowId]}
+                isUndone={undoneRowIds.has(rowId)}
+                onToggleChanges={onToggleChanges}
+                onRequestUndo={onRequestUndo}
+              />
+            );
+          }
+          return (
             <BundleRow
               key={bundle.key}
               bundle={bundle}
               expanded={expandedKeys.has(bundle.key)}
               onToggle={() => onToggle(bundle.key)}
             />
-          )
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ─── Undo confirmation modal ────────────────────────────────────────────────
+
+interface UndoConfirmModalProps {
+  target: UndoTarget;
+  submitting: boolean;
+  error: string | null;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+function UndoConfirmModal({
+  target,
+  submitting,
+  error,
+  onCancel,
+  onConfirm,
+}: UndoConfirmModalProps) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !submitting) {
+        onCancel();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [submitting, onCancel]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="activity-undo-modal-title"
+      data-testid="activity-undo-confirm-modal"
+    >
+      <div className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-5 space-y-4">
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+            <Icon name="undo" size={18} />
+          </div>
+          <div className="space-y-1 min-w-0">
+            <h2
+              id="activity-undo-modal-title"
+              className="text-base font-semibold text-slate-900 dark:text-slate-100"
+            >
+              Undo this change?
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              This will safely revert the selected change without overwriting unrelated work.
+            </p>
+          </div>
+        </div>
+
+        <div className="rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3 space-y-2 text-xs">
+          <div>
+            <span className="text-slate-500 dark:text-slate-400">Change: </span>
+            <span className="font-medium text-slate-800 dark:text-slate-100">
+              {target.entry.summary}
+            </span>
+          </div>
+          {target.repoName && (
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Repository: </span>
+              <span className="font-mono text-slate-800 dark:text-slate-200">
+                {target.repoName}
+              </span>
+            </div>
+          )}
+          {target.commitSha && (
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Commit to revert: </span>
+              <span
+                className="font-mono text-slate-800 dark:text-slate-200"
+                title={target.commitSha}
+              >
+                {target.commitSha.slice(0, 7)}
+              </span>
+            </div>
+          )}
+          {target.filesChanged.length > 0 && (
+            <div className="space-y-1">
+              <div className="text-slate-500 dark:text-slate-400">
+                {target.filesChanged.length === 1 ? "File to revert:" : "Files to revert:"}
+              </div>
+              <ul className="space-y-0.5 pl-1">
+                {target.filesChanged.map((filePath) => (
+                  <li
+                    key={filePath}
+                    className="font-mono text-slate-700 dark:text-slate-200 break-all"
+                  >
+                    {filePath}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            data-testid="activity-undo-error"
+            className="rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 px-3 py-2 text-xs text-rose-700 dark:text-rose-200"
+          >
+            {error}
+          </div>
         )}
+
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={submitting}
+            className="min-h-[44px] sm:min-h-[36px] px-4 py-2 rounded-lg text-sm font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={submitting}
+            data-testid="activity-undo-confirm-btn"
+            className="min-h-[44px] sm:min-h-[36px] px-4 py-2 rounded-lg text-sm font-medium bg-amber-600 hover:bg-amber-700 text-white transition-colors disabled:opacity-50"
+          >
+            {submitting ? "Undoing..." : "Confirm undo"}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -365,11 +846,19 @@ function RemindersTab({ reminders, loading, onSnooze, snoozingId }: RemindersTab
 
 export default function Activity() {
   const [tab, setTab] = useState<Tab>("events");
-  const [rawEvents, setRawEvents] = useState<RawActivityEvent[]>([]);
+  const [rawEvents, setRawEvents] = useState<UndoableRawActivityEvent[]>([]);
+  const [recentTurns, setRecentTurns] = useState<TurnAuditRecentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [eventCount, setEventCount] = useState(100);
   const [showTechnical, setShowTechnical] = useState(false);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
+  const [changesOpenKeys, setChangesOpenKeys] = useState<Set<string>>(new Set());
+  const [changeCache, setChangeCache] = useState<Record<string, LoadedChangeInfo>>({});
+  const [undoneRowIds, setUndoneRowIds] = useState<Set<string>>(new Set());
+  const [pendingUndoTarget, setPendingUndoTarget] = useState<UndoTarget | null>(null);
+  const [undoSubmitting, setUndoSubmitting] = useState(false);
+  const [undoModalError, setUndoModalError] = useState<string | null>(null);
+  const [undoBanner, setUndoBanner] = useState<string | null>(null);
   const [deduping, setDeduping] = useState(false);
   const [dedupeResult, setDedupeResult] = useState<string | null>(null);
   const [reminders, setReminders] = useState<ReminderRow[]>([]);
@@ -380,7 +869,7 @@ export default function Activity() {
     setRemindersLoading(true);
     try {
       const data = await api.get<ReminderRow[]>("/reminders?upcoming_only=false");
-      setReminders(data ?? []);
+      setReminders(Array.isArray(data) ? data : []);
     } catch (e) {
       reportError('Failed to fetch reminders', e);
     } finally {
@@ -400,6 +889,26 @@ export default function Activity() {
     }
   }, [fetchReminders]);
 
+  const fetchRecentTurns = useCallback(async () => {
+    try {
+      const res = await fetch("/api/turn_audit/recent?limit=20", {
+        credentials: "include",
+      });
+      if (!res || !res.ok) return;
+      const data = (await res.json()) as TurnAuditRecentResponse | TurnAuditRecentItem[];
+      const items = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.turns)
+          ? data.turns
+          : Array.isArray(data?.items)
+            ? data.items
+            : [];
+      setRecentTurns(items.filter((item) => Boolean(item && item.turn_id)));
+    } catch {
+      // Fail silently when turn audit is unavailable or unmocked in legacy tests
+    }
+  }, []);
+
   const fetchActivity = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
@@ -410,7 +919,182 @@ export default function Activity() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [eventCount]);
+    void fetchRecentTurns();
+  }, [eventCount, fetchRecentTurns]);
+
+  const handleToggleChanges = useCallback(async (entry: StreamEntry, rowId: string) => {
+    const isCurrentlyOpen = changesOpenKeys.has(rowId);
+    setChangesOpenKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(rowId)) next.delete(rowId);
+      else next.add(rowId);
+      return next;
+    });
+
+    if (isCurrentlyOpen) return;
+
+    const raw = entry.raw as UndoableRawActivityEvent;
+    const existing = changeCache[rowId];
+    if (existing?.loaded || existing?.loading) return;
+
+    const existingDiff = raw.diff_preview || raw.diff || extractInlineDiffFromFiles(raw.files);
+    if (existingDiff) return;
+
+    const turnId = raw.turn_id;
+    const agentName = getAgentName(entry);
+
+    if (turnId) {
+      const existingFiles = normalizeFileList(raw.files_changed, raw.files);
+      if (existingFiles.length > 0) return;
+
+      setChangeCache((prev) => ({
+        ...prev,
+        [rowId]: {
+          files_changed: [],
+          diff: "",
+          loaded: false,
+          loading: true,
+        },
+      }));
+      try {
+        const res = await api.get<{ files?: UndoableFileEntry[] }>(
+          `/turn_audit/file_changes?turn_id=${encodeURIComponent(turnId)}`,
+        );
+        const files = res?.files ?? [];
+        setChangeCache((prev) => ({
+          ...prev,
+          [rowId]: {
+            files_changed: normalizeFileList(undefined, files),
+            diff: extractInlineDiffFromFiles(files),
+            loaded: true,
+            loading: false,
+          },
+        }));
+      } catch (err) {
+        setChangeCache((prev) => ({
+          ...prev,
+          [rowId]: {
+            files_changed: [],
+            diff: "",
+            loaded: false,
+            loading: false,
+            error: extractErrorMessage(err, "Could not load file changes for this edit."),
+          },
+        }));
+      }
+      return;
+    }
+
+    if (!agentName) return;
+
+    setChangeCache((prev) => ({
+      ...prev,
+      [rowId]: {
+        commit_sha: raw.commit_sha,
+        repo_name: raw.repo_name,
+        files_changed: normalizeFileList(raw.files_changed, raw.files),
+        diff: "",
+        loaded: false,
+        loading: true,
+      },
+    }));
+
+    try {
+      const res = await api.get<AgentLastChangeResponse>(
+        `/agents/${encodeURIComponent(agentName)}/last-change`,
+      );
+      setChangeCache((prev) => ({
+        ...prev,
+        [rowId]: {
+          commit_sha: res?.commit_sha || raw.commit_sha,
+          message: res?.message,
+          repo_name: res?.repo_name || raw.repo_name,
+          files_changed: normalizeFileList(res?.files_changed ?? raw.files_changed, raw.files),
+          diff: res?.diff || res?.diff_preview || "",
+          loaded: true,
+          loading: false,
+        },
+      }));
+    } catch (err) {
+      setChangeCache((prev) => ({
+        ...prev,
+        [rowId]: {
+          commit_sha: raw.commit_sha,
+          repo_name: raw.repo_name,
+          files_changed: normalizeFileList(raw.files_changed, raw.files),
+          diff: "",
+          loaded: false,
+          loading: false,
+          error: extractErrorMessage(err, "Could not load changes for this agent."),
+        },
+      }));
+    }
+  }, [changesOpenKeys, changeCache]);
+
+  const handleRequestUndo = useCallback((entry: StreamEntry, rowId: string) => {
+    const raw = entry.raw as UndoableRawActivityEvent;
+    const cached = changeCache[rowId];
+    const turnId = raw.turn_id;
+    const agentName = getAgentName(entry) ?? undefined;
+
+    setUndoModalError(null);
+    setPendingUndoTarget({
+      rowId,
+      entry,
+      kind: turnId ? "turn" : "agent",
+      turnId,
+      agentName,
+      commitSha: cached?.commit_sha || raw.commit_sha,
+      repoName: cached?.repo_name || raw.repo_name,
+      filesChanged:
+        cached && cached.files_changed.length > 0
+          ? cached.files_changed
+          : normalizeFileList(raw.files_changed, raw.files),
+    });
+  }, [changeCache]);
+
+  const handleConfirmUndo = useCallback(async () => {
+    if (!pendingUndoTarget || undoSubmitting) return;
+    setUndoSubmitting(true);
+    setUndoModalError(null);
+
+    try {
+      let message = `Undone: ${pendingUndoTarget.entry.summary}`;
+      if (pendingUndoTarget.kind === "turn" && pendingUndoTarget.turnId) {
+        const res = await api.post<{ message?: string }>("/turn_audit/undo", {
+          turn_id: pendingUndoTarget.turnId,
+        });
+        if (res?.message) message = res.message;
+      } else if (pendingUndoTarget.agentName) {
+        const payload: { confirm: boolean; commit_sha?: string } = { confirm: true };
+        if (pendingUndoTarget.commitSha) {
+          payload.commit_sha = pendingUndoTarget.commitSha;
+        }
+        const res = await api.post<{ message?: string }>(
+          `/agents/${encodeURIComponent(pendingUndoTarget.agentName)}/undo`,
+          payload,
+        );
+        if (res?.message) message = res.message;
+      }
+
+      setUndoneRowIds((prev) => {
+        const next = new Set(prev);
+        next.add(pendingUndoTarget.rowId);
+        return next;
+      });
+      setUndoBanner(message);
+      setPendingUndoTarget(null);
+    } catch (err) {
+      setUndoModalError(
+        extractErrorMessage(
+          err,
+          "Could not undo this change. Check your repository status and try again.",
+        ),
+      );
+    } finally {
+      setUndoSubmitting(false);
+    }
+  }, [pendingUndoTarget, undoSubmitting]);
 
   const handleDedupe = async () => {
     setDeduping(true);
@@ -467,7 +1151,47 @@ export default function Activity() {
   // When "Show technical details" is on, every row is auto-expanded and
   // the stream includes all raw events (not just curated ones). When off,
   // only user-facing entries show, and expand is per-row.
-  const streamEntries = buildStream(rawEvents);
+  const recentTurnById = new Map<string, TurnAuditRecentItem>(
+    recentTurns.map((item) => [item.turn_id, item]),
+  );
+  const baseStreamEntries = buildStream(rawEvents).map((entry) => {
+    const raw = entry.raw as UndoableRawActivityEvent;
+    if (!raw.turn_id) return entry;
+    const match = recentTurnById.get(raw.turn_id);
+    if (!match) return entry;
+    const filesChanged = normalizeFileList(
+      raw.files_changed ?? match.files_changed,
+      raw.files ?? match.files,
+    );
+    const diffPreview =
+      raw.diff_preview || raw.diff || match.diff_preview || match.diff || extractInlineDiffFromFiles(match.files);
+    const enrichedRaw: UndoableRawActivityEvent = {
+      ...raw,
+      files_changed: filesChanged,
+      diff_preview: diffPreview,
+      undone: raw.undone ?? Boolean(match.undone),
+      repo_name: raw.repo_name ?? match.repo_name,
+    };
+    return {
+      ...entry,
+      summary: match.summary || entry.summary,
+      raw: enrichedRaw,
+    };
+  });
+  const existingTurnIds = new Set(
+    baseStreamEntries
+      .map((entry) => (entry.raw as UndoableRawActivityEvent).turn_id)
+      .filter((id): id is string => Boolean(id)),
+  );
+  const turnStreamEntries = recentTurns
+    .filter((item) => !existingTurnIds.has(item.turn_id))
+    .map(turnAuditItemToStreamEntry);
+  const streamEntries =
+    turnStreamEntries.length > 0
+      ? [...baseStreamEntries, ...turnStreamEntries].sort((a, b) =>
+          b.timestamp.localeCompare(a.timestamp),
+        )
+      : baseStreamEntries;
   const dayGroups = groupByDay(streamEntries);
 
   // For the technical view, build groups from ALL raw events, surfacing
@@ -506,7 +1230,7 @@ export default function Activity() {
                 onClick={() => setTab("events")}
                 className={`px-3 py-2 text-sm font-medium transition-colors border-b-2 ${
                   tab === "events"
-                    ? "border-blue-500 text-white"
+                    ? "border-blue-500 text-slate-900 dark:text-white"
                     : "border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
                 }`}
               >
@@ -517,7 +1241,7 @@ export default function Activity() {
                 onClick={() => setTab("transcripts")}
                 className={`px-3 py-2 text-sm font-medium transition-colors border-b-2 ${
                   tab === "transcripts"
-                    ? "border-blue-500 text-white"
+                    ? "border-blue-500 text-slate-900 dark:text-white"
                     : "border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
                 }`}
               >
@@ -528,7 +1252,7 @@ export default function Activity() {
                 onClick={() => setTab("learned")}
                 className={`px-3 py-2 text-sm font-medium transition-colors border-b-2 ${
                   tab === "learned"
-                    ? "border-blue-500 text-white"
+                    ? "border-blue-500 text-slate-900 dark:text-white"
                     : "border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
                 }`}
               >
@@ -539,7 +1263,7 @@ export default function Activity() {
                 onClick={() => setTab("reminders")}
                 className={`px-3 py-2 text-sm font-medium transition-colors border-b-2 ${
                   tab === "reminders"
-                    ? "border-blue-500 text-white"
+                    ? "border-blue-500 text-slate-900 dark:text-white"
                     : "border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
                 }`}
               >
@@ -577,7 +1301,7 @@ export default function Activity() {
 
               <button
                 onClick={() => fetchActivity()}
-                className="text-sm text-slate-600 dark:text-slate-400 hover:text-white transition-colors flex items-center gap-1"
+                className="text-sm text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors flex items-center gap-1"
               >
                 <Icon name="refresh" size={16} />
                 Refresh
@@ -595,6 +1319,27 @@ export default function Activity() {
             </div>
           )}
         </div>
+
+        {undoBanner && tab === "events" && (
+          <div
+            role="status"
+            data-testid="activity-undo-banner"
+            className="flex items-center justify-between gap-3 text-sm text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg px-4 py-2.5 mb-4"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Icon name="check_circle" size={16} className="shrink-0" />
+              <span className="truncate">{undoBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setUndoBanner(null)}
+              aria-label="Dismiss confirmation"
+              className="min-h-[36px] px-2 text-xs text-emerald-700 dark:text-emerald-300 hover:underline shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {dedupeResult && tab === "events" && (
           <div className="text-xs text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded px-3 py-1.5 mb-4">
@@ -620,7 +1365,7 @@ export default function Activity() {
           </Suspense>
         ) : (
           <div className="flex-1">
-            {loading && rawEvents.length === 0 ? (
+            {loading && rawEvents.length === 0 && recentTurns.length === 0 ? (
               <LoadingState variant="spinner" message="Loading activity..." />
             ) : totalVisible === 0 ? (
               <EmptyState
@@ -642,11 +1387,31 @@ export default function Activity() {
                     expandedKeys={effectiveExpandedKeys}
                     onToggle={showTechnical ? () => {} : toggleKey}
                     disableBundling={showTechnical}
+                    changesOpenKeys={changesOpenKeys}
+                    changeCache={changeCache}
+                    undoneRowIds={undoneRowIds}
+                    onToggleChanges={handleToggleChanges}
+                    onRequestUndo={handleRequestUndo}
                   />
                 ))}
               </>
             )}
           </div>
+        )}
+
+        {pendingUndoTarget && (
+          <UndoConfirmModal
+            target={pendingUndoTarget}
+            submitting={undoSubmitting}
+            error={undoModalError}
+            onCancel={() => {
+              if (!undoSubmitting) {
+                setPendingUndoTarget(null);
+                setUndoModalError(null);
+              }
+            }}
+            onConfirm={handleConfirmUndo}
+          />
         )}
       </div>
     </PageShell>

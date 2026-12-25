@@ -68,6 +68,10 @@ interface SettingsData {
   notifications?: Record<string, boolean>;
   quiet_hours_enabled?: boolean;
   quiet_hours?: boolean;
+  briefing_enabled?: boolean;
+  briefing_morning_time?: string;
+  briefing_wrapup_enabled?: boolean;
+  briefing_evening_time?: string;
   agent_permission_mode?: AgentPermissionMode;
   [key: string]: unknown;
 }
@@ -153,6 +157,9 @@ export default function Settings() {
   const [quietHours, setQuietHours] = useState(true);
   const [autoTemplateMatching, setAutoTemplateMatching] = useState(true);
   const [briefingEnabled, setBriefingEnabled] = useState(true);
+  const [briefingMorningTime, setBriefingMorningTime] = useState('08:30');
+  const [briefingWrapupEnabled, setBriefingWrapupEnabled] = useState(true);
+  const [briefingEveningTime, setBriefingEveningTime] = useState('17:30');
   const [chatMemoryEnabled, setChatMemoryEnabled] = useState(true);
   const [chatReceiptsGateEnabled, setChatReceiptsGateEnabled] = useState(true);
   const [memoryContent, setMemoryContent] = useState('');
@@ -337,6 +344,15 @@ export default function Settings() {
         }
         if ((data as any).briefing_enabled !== undefined) {
           setBriefingEnabled((data as any).briefing_enabled);
+        }
+        if (typeof data.briefing_morning_time === 'string' && data.briefing_morning_time) {
+          setBriefingMorningTime(data.briefing_morning_time);
+        }
+        if (data.briefing_wrapup_enabled !== undefined) {
+          setBriefingWrapupEnabled(Boolean(data.briefing_wrapup_enabled));
+        }
+        if (typeof data.briefing_evening_time === 'string' && data.briefing_evening_time) {
+          setBriefingEveningTime(data.briefing_evening_time);
         }
         if ((data as any).chat_memory_enabled !== undefined) {
           setChatMemoryEnabled((data as any).chat_memory_enabled);
@@ -675,6 +691,22 @@ export default function Settings() {
     const next = !briefingEnabled;
     setBriefingEnabled(next);
     api.patch('/settings', { briefing_enabled: next }).catch(notifySettingsSaveError);
+  };
+
+  const handleBriefingMorningTimeChange = (value: string) => {
+    setBriefingMorningTime(value);
+    api.patch('/settings', { briefing_morning_time: value }).catch(notifySettingsSaveError);
+  };
+
+  const handleBriefingWrapupToggle = () => {
+    const next = !briefingWrapupEnabled;
+    setBriefingWrapupEnabled(next);
+    api.patch('/settings', { briefing_wrapup_enabled: next }).catch(notifySettingsSaveError);
+  };
+
+  const handleBriefingEveningTimeChange = (value: string) => {
+    setBriefingEveningTime(value);
+    api.patch('/settings', { briefing_evening_time: value }).catch(notifySettingsSaveError);
   };
 
   const handleChatMemoryToggle = () => {
@@ -2361,6 +2393,47 @@ export default function Settings() {
                     <p className="text-xs text-slate-500">Show a short summary of your day on the dashboard.</p>
                   </div>
                   <Toggle checked={briefingEnabled} onChange={handleBriefingToggle} testId="briefing-toggle" label="Daily briefing" />
+                </div>
+                <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
+                  <div className="pr-3">
+                    <label htmlFor="briefing-morning-time" className="block text-sm text-slate-700 dark:text-slate-300">
+                      Morning briefing time
+                    </label>
+                    <p className="text-xs text-slate-500">When your morning briefing is ready on the dashboard.</p>
+                  </div>
+                  <input
+                    id="briefing-morning-time"
+                    type="time"
+                    value={briefingMorningTime}
+                    onChange={(e) => handleBriefingMorningTimeChange(e.target.value)}
+                    data-testid="briefing-morning-time-input"
+                    aria-label="Morning briefing time"
+                    className="px-2.5 py-1.5 rounded-lg text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                  />
+                </div>
+                <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
+                  <div className="pr-3">
+                    <p className="text-sm text-slate-700 dark:text-slate-300">Daily wrap-up</p>
+                    <p className="text-xs text-slate-500">Show an end-of-day recap with what finished, what carries over, and tomorrow's first event.</p>
+                  </div>
+                  <Toggle checked={briefingWrapupEnabled} onChange={handleBriefingWrapupToggle} testId="briefing-wrapup-toggle" label="Daily wrap-up" />
+                </div>
+                <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
+                  <div className="pr-3">
+                    <label htmlFor="briefing-evening-time" className="block text-sm text-slate-700 dark:text-slate-300">
+                      Evening wrap-up time
+                    </label>
+                    <p className="text-xs text-slate-500">When the dashboard switches from your morning briefing to your daily wrap-up.</p>
+                  </div>
+                  <input
+                    id="briefing-evening-time"
+                    type="time"
+                    value={briefingEveningTime}
+                    onChange={(e) => handleBriefingEveningTimeChange(e.target.value)}
+                    data-testid="briefing-evening-time-input"
+                    aria-label="Evening wrap-up time"
+                    className="px-2.5 py-1.5 rounded-lg text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                  />
                 </div>
                 <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
                   <div className="pr-3">

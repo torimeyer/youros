@@ -60,7 +60,7 @@ _CHANNEL_RE = re.compile(
     r"\b(text\s+me|via\s+sms|in\s+slack|via\s+slack|email\s+me|via\s+email)\b",
     re.IGNORECASE,
 )
-# "text me at 3pm to call the vet" — leading "text me" phrasing (AC3)
+# "text me at 3pm to call the vet": leading "text me" phrasing (AC3)
 _TEXT_ME_PREFIX_RE = re.compile(r"^text\s+me\b", re.IGNORECASE)
 _REMIND_ME_RE = re.compile(r"remind\s+me\s+to\s+(.+)", re.IGNORECASE)
 # "text me at TIME to X" body extraction
@@ -366,12 +366,50 @@ def _select_default_channel(settings: dict) -> str:
 # Dispatch
 # ---------------------------------------------------------------------------
 
+def _hold_for_focus_if_active(
+    reminder: dict,
+    *,
+    now: Optional[datetime] = None,
+) -> bool:
+    """If a non-urgent reminder fires during an active Focus Timer, record it
+    for the end-of-focus digest and return True so interrupting pings are skipped.
+    """
+    if bool(reminder.get("urgent", False)):
+        return False
+    try:
+        from services import focus_session
+
+        if not focus_session.is_focus_active(now=now):
+            return False
+        text = str(reminder.get("text") or "")
+        item_id = str(reminder.get("id") or "")
+        focus_session.record_suppressed(
+            "reminder",
+            text,
+            "Held during Focus Timer",
+            item_id=item_id,
+            now=now,
+        )
+        return True
+    except Exception:
+        return False
+
+
 async def dispatch_reminder(reminder: dict, *, settings: dict) -> dict:
     """Deliver a reminder. Always records in-app; falls back if outside channel fails."""
     text = reminder["text"]
     channel = reminder.get("channel", "default")
     if channel == "default":
         channel = _select_default_channel(settings)
+
+    if _hold_for_focus_if_active(reminder):
+        return {
+            "channel": channel,
+            "ok": True,
+            "in_app": False,
+            "in_app_recorded": False,
+            "held_for_focus": True,
+        }
 
     tab_id = reminder.get("conversation_tab_id")
     action_url = f"/?tab={tab_id}" if tab_id else None
@@ -409,7 +447,7 @@ async def dispatch_reminder(reminder: dict, *, settings: dict) -> dict:
     elif channel == "sms":
         phone = settings.get("phone_number", "")
         if not phone or not _sms_configured(settings):
-            # AC11: sms requested but not configured — fall back to in_app
+            # AC11: sms requested but not configured, fall back to in_app
             logger.warning(
                 "Reminder %s: channel=sms but SMS is not configured (no phone_number or sms_provider.json); falling back to in_app",
                 reminder.get("id"),
@@ -463,10 +501,11 @@ async def fire_due_reminders(*, now: Optional[datetime] = None) -> list[dict]:
 
     fired = []
     for reminder in due:
-        try:
-            await dispatch_reminder(reminder, settings=settings)
-        except Exception:
-            pass
+        if not _hold_for_focus_if_active(reminder, now=now):
+            try:
+                await dispatch_reminder(reminder, settings=settings)
+            except Exception:
+                pass
 
         rows = _load()
         for r in rows:

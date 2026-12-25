@@ -3,6 +3,7 @@ import base64
 import os
 import shutil
 import socket
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -24,6 +25,103 @@ TORIOS_DIR = PROJECT_ROOT
 
 # Hidden directories and known non-project entries to skip.
 SKIP = {".git", ".ostk", ".vite", ".claude", ".DS_Store", "node_modules", "__pycache__"}
+
+# Core yourOS application directories that must never be deleted when
+# the projects root points at PROJECT_ROOT itself.
+_CORE_APP_DIRS = {"api", "app", "ops", "scripts", "docs", "tests", "marketing"}
+
+
+def _trash_dir() -> Path:
+    """Return the Trash directory used for safe folder deletes, creating it if needed."""
+    env_override = (os.environ.get("YOUROS_TRASH_DIR") or "").strip()
+    if env_override:
+        trash = Path(env_override).expanduser()
+    elif sys.platform == "darwin":
+        trash = Path.home() / ".Trash"
+    else:
+        trash = Path.home() / ".local" / "share" / "Trash" / "files"
+    trash.mkdir(parents=True, exist_ok=True)
+    return trash
+
+
+def _move_project_to_trash(name: str) -> dict:
+    """Validate and safely move a single top-level workspace folder to Trash."""
+    if (
+        not name
+        or not name.strip()
+        or "/" in name
+        or "\\" in name
+        or "\x00" in name
+        or name in {".", ".."}
+        or name.startswith(".")
+        or name in SKIP
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid project folder name: {name!r}",
+        )
+
+    root = _projects_root().resolve()
+    target = root / name
+
+    if target.is_symlink():
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot move a symbolic link to Trash from Projects.",
+        )
+
+    if not target.exists() or not target.is_dir():
+        raise HTTPException(
+            status_code=404,
+            detail=f"Project folder not found: {name}",
+        )
+
+    resolved_target = target.resolve()
+    if resolved_target.parent != root:
+        raise HTTPException(
+            status_code=403,
+            detail="Folder is outside the workspace root.",
+        )
+
+    app_root = Path(PROJECT_ROOT).resolve()
+    active_root = Path(get_active_repo_path()).resolve()
+    if resolved_target == app_root or resolved_target == active_root:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot move the currently active repository to Trash. Switch to another folder first.",
+        )
+
+    if root == app_root and name in _CORE_APP_DIRS:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete a core yourOS application folder.",
+        )
+
+    trash_dir = _trash_dir()
+    dest = trash_dir / name
+    if dest.exists() or dest.is_symlink():
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        candidate = trash_dir / f"{name}-{stamp}"
+        counter = 1
+        while candidate.exists() or candidate.is_symlink():
+            candidate = trash_dir / f"{name}-{stamp}-{counter}"
+            counter += 1
+        dest = candidate
+
+    try:
+        shutil.move(str(target), str(dest))
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not move folder to Trash: {exc}",
+        )
+
+    recent_deletes.record_id(f"project:{resolved_target}")
+    return {
+        "name": name,
+        "original_path": str(target),
+        "trash_path": str(dest),
+    }
 
 
 def _is_git_repo(path: Path) -> bool:
@@ -571,6 +669,66 @@ async def init_ostk_repo(body: OstkInitRequest = Body(default_factory=OstkInitRe
 class ProjectPillarUpdate(BaseModel):
     # Theme name from the org pillars list. Null or blank clears the tag.
     pillar: Optional[str] = None
+
+
+class BulkDeleteProjectsRequest(BaseModel):
+    names: list[str]
+    confirm: bool = False
+
+
+@router.post("/projects/bulk-delete")
+async def bulk_delete_projects(body: BulkDeleteProjectsRequest):
+    """Safely move multiple workspace project folders into Trash."""
+    if not body.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Confirmation required: set confirm=true to move folders to Trash.",
+        )
+    if not body.names:
+        raise HTTPException(
+            status_code=400,
+            detail="Select at least one folder to move to Trash.",
+        )
+
+    seen: set[str] = set()
+    unique_names: list[str] = []
+    for raw_name in body.names:
+        if raw_name in seen:
+            continue
+        seen.add(raw_name)
+        unique_names.append(raw_name)
+        if len(unique_names) >= 100:
+            break
+
+    deleted: list[dict] = []
+    failed: list[dict] = []
+    for folder_name in unique_names:
+        try:
+            deleted.append(_move_project_to_trash(folder_name))
+        except HTTPException as exc:
+            failed.append({"name": folder_name, "reason": exc.detail})
+
+    return {
+        "deleted": deleted,
+        "failed": failed,
+        "deleted_count": len(deleted),
+        "failed_count": len(failed),
+    }
+
+
+@router.delete("/projects/{name}")
+async def delete_project(
+    name: str,
+    confirm: bool = Query(False, description="Pass confirm=true to move this folder to Trash."),
+):
+    """Safely move a single workspace project folder into Trash."""
+    if not confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Confirmation required: pass confirm=true to move this folder to Trash.",
+        )
+    result = _move_project_to_trash(name)
+    return {"deleted": True, **result}
 
 
 @router.put("/projects/{name}/pillar")
