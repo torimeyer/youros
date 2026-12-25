@@ -94,6 +94,7 @@ export default function OnboardingWizard() {
       anthropic_key?: boolean
       gemini_key?: boolean
       gemini_cli?: boolean
+      antigravity?: string
       vertex_ai?: boolean
       bedrock?: boolean
       vertex_ai_signed_in?: boolean
@@ -103,7 +104,7 @@ export default function OnboardingWizard() {
     }>('/providers/detect')
       .then((data) => {
         const anthropicLabel = data.claude_code ? 'Claude Code' : data.anthropic_key ? 'Anthropic' : null
-        const geminiLabel = data.gemini_key ? 'Gemini' : data.gemini_cli ? 'Gemini' : data.vertex_ai ? 'Vertex AI' : null
+        const geminiLabel = data.antigravity === 'ready' ? 'Gemini' : data.gemini_key ? 'Gemini' : data.gemini_cli ? 'Gemini' : data.vertex_ai ? 'Vertex AI' : null
         const bedrockFlag = Boolean(data.bedrock)
         setDetectedAnthropic(anthropicLabel)
         setDetectedGemini(geminiLabel)

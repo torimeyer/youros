@@ -1562,10 +1562,23 @@ describe('Settings: Gemini provider clarity', () => {
     })
   })
 
-  it('shows subscription note when Google Gemini is selected', async () => {
+  it.each([
+    ['ready', 'Your Google plan is ready'],
+    ['needs_sign_in', 'run agy, and sign in'],
+    ['not_installed', 'Get Antigravity'],
+    ['unknown', "Couldn't check"],
+  ])('shows the Google plan status: %s', async (status, words) => {
+    const settings = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation((path: string) =>
+      path === '/settings/chat-backend-status' ? Promise.resolve({ antigravity: status }) : settings(path))
+    render(<MemoryRouter><Settings /></MemoryRouter>)
+    await waitFor(() => expect(screen.getByTestId('gemini-plan-status')).toHaveTextContent(words))
+  })
+
+  it('explains that a key is separate from a Google plan', async () => {
     render(<MemoryRouter><Settings /></MemoryRouter>)
     await waitFor(() => expect(screen.getByTestId('api-key-setup-section')).toBeInTheDocument())
-    expect(screen.getByTestId('api-key-setup-section')).toHaveTextContent(/Gemini Advanced.*doesn't include API access/i)
+    expect(screen.getByTestId('api-key-setup-section')).toHaveTextContent(/API key is separate from your Google plan/i)
   })
 
   it('Advanced toggle exists for Gemini and Cloud instructions are hidden by default', async () => {
