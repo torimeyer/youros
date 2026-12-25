@@ -13,6 +13,7 @@ import time
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
+from services.network_pool import run_network
 from services.atomic_io import atomic_write_text
 from services.google_auth import get_credentials, is_authenticated
 from services.youros_paths import youros_home
@@ -301,9 +302,7 @@ async def get_unread_summary(max_results: int = 20) -> list[dict]:
 
     try:
         messages = await asyncio.wait_for(
-            asyncio.get_event_loop().run_in_executor(
-                None, lambda: _fetch_unread_sync(max_results)
-            ),
+            run_network(lambda: _fetch_unread_sync(max_results)),
             timeout=15.0,
         )
         _breaker_record_success()
@@ -457,9 +456,7 @@ async def get_inbox_messages(cap: int = FULL_INBOX_CAP) -> list[dict]:
 
     try:
         messages = await asyncio.wait_for(
-            asyncio.get_event_loop().run_in_executor(
-                None, lambda: _fetch_inbox_sync(cap)
-            ),
+            run_network(lambda: _fetch_inbox_sync(cap)),
             timeout=25.0,
         )
         _breaker_record_success()
@@ -496,9 +493,7 @@ def _fetch_thread_sync(thread_id: str) -> dict:
 
 async def get_thread(thread_id: str) -> dict:
     """Fetch a single Gmail thread for detail view."""
-    return await asyncio.get_event_loop().run_in_executor(
-        None, lambda: _fetch_thread_sync(thread_id)
-    )
+    return await run_network(lambda: _fetch_thread_sync(thread_id))
 
 
 def _mark_read_sync(message_id: str) -> None:
@@ -513,9 +508,7 @@ def _mark_read_sync(message_id: str) -> None:
 
 async def mark_read(message_id: str) -> None:
     """Mark a Gmail message as read."""
-    await asyncio.get_event_loop().run_in_executor(
-        None, lambda: _mark_read_sync(message_id)
-    )
+    await run_network(lambda: _mark_read_sync(message_id))
     # Invalidate both caches so the next fetch reflects the change.
     _clear_cache()
     invalidate_full_inbox_cache()
@@ -537,9 +530,7 @@ def _trash_message_sync(message_id: str) -> None:
 
 async def trash_message(message_id: str) -> None:
     """Move a Gmail message to Trash (recoverable for 30 days)."""
-    await asyncio.get_event_loop().run_in_executor(
-        None, lambda: _trash_message_sync(message_id)
-    )
+    await run_network(lambda: _trash_message_sync(message_id))
     # Invalidate both caches so the trashed message stops showing in the
     # inbox list on the next fetch.
     _clear_cache()
@@ -557,9 +548,7 @@ def _permanent_delete_sync(message_id: str) -> None:
 
 async def permanent_delete_message(message_id: str) -> None:
     """Permanently delete a Gmail message. Not recoverable."""
-    await asyncio.get_event_loop().run_in_executor(
-        None, lambda: _permanent_delete_sync(message_id)
-    )
+    await run_network(lambda: _permanent_delete_sync(message_id))
     _clear_cache()
     invalidate_full_inbox_cache()
 
@@ -616,9 +605,7 @@ def _search_messages_sync(query: str, max_results: int = 25) -> list[dict]:
 
 async def search_messages(query: str, max_results: int = 25) -> list[dict]:
     """Search Gmail using Gmail query syntax. Returns message summaries."""
-    return await asyncio.get_event_loop().run_in_executor(
-        None, lambda: _search_messages_sync(query, max_results)
-    )
+    return await run_network(lambda: _search_messages_sync(query, max_results))
 
 
 def _fetch_message_full_sync(message_id: str) -> dict:
@@ -700,9 +687,7 @@ async def get_message_content(message_id: str) -> dict:
 
     Returns a dict with keys: subject, from_name, from_email, body, snippet.
     """
-    raw = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: _fetch_message_full_sync(message_id)
-    )
+    raw = await run_network(lambda: _fetch_message_full_sync(message_id))
     parsed = _parse_message(raw)
     body = _extract_body_text(raw)
     return {
@@ -720,9 +705,7 @@ async def needs_reauth() -> bool:
     if not is_authenticated():
         return False
     try:
-        await asyncio.get_event_loop().run_in_executor(
-            None, lambda: _fetch_unread_sync(max_results=1)
-        )
+        await run_network(lambda: _fetch_unread_sync(max_results=1))
         return False
     except Exception as exc:
         msg = str(exc).lower()

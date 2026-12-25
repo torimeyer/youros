@@ -35,6 +35,8 @@ async def set_secret(body: SecretSetRequest):
         await ostk.secret_set(key, value)
     except OstkError as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+    from services.chat_providers import _clear_api_key_cache
+    _clear_api_key_cache()
     return {"result": "saved", "key": key}
 
 

@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import random
+import re
 import uuid as _uuid
 from typing import Any, Awaitable, Callable, Optional
 
@@ -161,7 +162,11 @@ async def _resolve_chat_backend() -> str:
 
     Honors the ``chat_backend_preference`` setting:
       - ``auto`` (default): pick ``claude_code`` when the local program is
-        signed in, otherwise fall back to ``anthropic_api``.
+        signed in. An API key is used only when it is the person's sole
+        sign-in, or they allowed it with ``allow_paid_fallback``. A plan that
+        is signed out, or a sign-in check that failed, stays on
+        ``claude_code`` so the reply explains the problem instead of
+        quietly costing money.
       - ``claude_code``: force the Claude subscription path.
       - ``anthropic_api``: force the API key path.
     """
@@ -172,8 +177,19 @@ async def _resolve_chat_backend() -> str:
         return "anthropic_api"
     # auto
     if await claude_code_provider.is_claude_code_available():
+        if not settings_store.get("claude_plan_seen", False):
+            settings_store.update({"claude_plan_seen": True})
+        return "claude_code"
+    if _paid_fallback_allowed():
+        return "anthropic_api"
+    if claude_code_provider.sign_in_check_failed() or settings_store.get("claude_plan_seen", False):
         return "claude_code"
     return "anthropic_api"
+
+
+def _paid_fallback_allowed() -> bool:
+    """True when the person said an API key may step in for their plan."""
+    return settings_store.get("allow_paid_fallback", False) is True
 
 
 async def _send_backend_active(websocket: WebSocket, backend: str, tab_id: str = "") -> None:
@@ -398,8 +414,30 @@ _API_KEY_CACHE_TTL_S: float = 60.0
 
 
 def _clear_api_key_cache() -> None:
-    """Evict all cached API keys (used in tests and on key rotation)."""
+    """Forget cached keys and the clients built from them, so a new key is used now."""
     _API_KEY_CACHE.clear()
+    _GEMINI_CLIENT_CACHE.clear()
+
+
+def _has_error_hint(hint: str, lowered: str) -> bool:
+    """Match words anywhere, but status codes only as whole numbers."""
+    if hint.isdigit():
+        return re.search(rf"\b{hint}\b", lowered) is not None
+    return hint.lower() in lowered
+
+
+def _gemini_plan_problem(error_text: str) -> str:
+    """Explain a Gemini plan failure without reaching for a paid key."""
+    choice = (
+        " To use your Gemini API key when your plan cannot answer, turn that on "
+        "in Settings under AI Provider. Google may charge for it."
+    )
+    if "UNSUPPORTED_CLIENT" in error_text or "no longer supported" in error_text:
+        return (
+            "Google moved personal Gemini plans from Gemini CLI to Antigravity, "
+            "so this sign-in no longer works." + choice
+        )
+    return "Gemini could not answer with your Google sign-in." + choice
 
 
 # One-time log marker so we print the active Gemini model on the first
@@ -504,17 +542,19 @@ def _friendly_gemini_error(error_text: str) -> str:
                 "The Gemini model used by yourOS is no longer available. "
                 + _GEMINI_MODEL_GONE_HELP
             )
-    for hint in _GEMINI_QUOTA_HINTS:
-        if hint in lowered:
-            return (
-                "Gemini hit a usage limit and could not respond. "
-                + _GEMINI_QUOTA_HELP
-            )
+    # A rejected key comes first: its message can carry a number that looks
+    # like a usage limit, and telling someone to wait would not help them.
     for hint in _GEMINI_AUTH_HINTS:
-        if hint.lower() in lowered:
+        if _has_error_hint(hint, lowered):
             return (
                 "Gemini API key is missing or invalid. Add one in Settings "
                 "under AI Provider.\n\n" + _GEMINI_KEY_HELP
+            )
+    for hint in _GEMINI_QUOTA_HINTS:
+        if _has_error_hint(hint, lowered):
+            return (
+                "Gemini hit a usage limit and could not respond. "
+                + _GEMINI_QUOTA_HELP
             )
     # The Gemini SDK raises a TypeError with a raw "Could not create Blob"
     # traceback when it cannot coerce a message value into a Part. The
@@ -2376,8 +2416,8 @@ class ChatService:
         # allow the dead-backend timer to fire.
         api_key = await _resolve_api_key("anthropic_api_key")
 
-        # Broadcast ("All" pill) path: skip the Claude Code CLI in favor
-        # of the direct Anthropic API when a key is available. The CLI
+        # Broadcast ("All" pill) path: when the person allowed paid use,
+        # skip the Claude Code CLI in favor of the direct Anthropic API. The CLI
         # subprocess adds several seconds of first-token latency because
         # of shell spin-up and streaming framing, which makes broadcast
         # feel serial even though the two providers run under
@@ -2385,15 +2425,14 @@ class ChatService:
         # within the same second as Gemini's in practice. Falls through
         # to whatever the normal backend is if no key is configured.
         if force_api and backend == "claude_code":
-            if api_key:
+            if api_key and _paid_fallback_allowed():
                 backend = "anthropic_api"
 
-        # Claude Code CLI cannot receive inline image blocks. If the last
-        # message includes an image (GIF or pasted screenshot), force the
-        # Anthropic API backend so the model can actually see it.
-        if backend == "claude_code" and _messages_contain_images(messages):
-            if api_key:
-                backend = "anthropic_api"
+        # Pictures reach Claude Code through a chat tab's own process. A call
+        # with no tab has nowhere to send them, so give it a throwaway one.
+        once_tab = ""
+        if backend == "claude_code" and not tab_id and _messages_contain_images(messages):
+            once_tab = f"once-{_uuid.uuid4().hex}"
 
         if backend != _initial_backend:
             await _send_backend_active(websocket, backend)
@@ -2414,13 +2453,17 @@ class ChatService:
             system_prompt = None
 
         if backend == "claude_code":
-            return await claude_code_provider.stream_chat(
-                messages,
-                websocket,
-                system_prompt=system_prompt,
-                tab_id=tab_id,
-                disable_tools=disable_tools,
-            )
+            try:
+                return await claude_code_provider.stream_chat(
+                    messages,
+                    websocket,
+                    system_prompt=system_prompt,
+                    tab_id=tab_id or once_tab,
+                    disable_tools=disable_tools,
+                )
+            finally:
+                if once_tab:
+                    claude_code_provider.evict_warm_proc(once_tab)
 
         if not api_key:
             await websocket.send_json({
@@ -3626,8 +3669,11 @@ class ChatService:
                     messages, websocket, system_prompt=system_instruction, **kwargs
                 )
             except Exception as e:
-                _gemini_log.warning(f"Gemini CLI failed, falling back to API: {e}")
-                # Fall through to API logic below
+                _gemini_log.warning(f"Gemini CLI failed: {e}")
+                if not _paid_fallback_allowed():
+                    await websocket.send_json({"type": "error", "data": _gemini_plan_problem(str(e))})
+                    return ""
+                # They allowed a key to step in: continue to the API below.
 
         # Priority 3: Gemini's public Generative Language API.
         # This path only accepts API keys. User OAuth tokens are rejected

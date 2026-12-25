@@ -1,5 +1,6 @@
 import asyncio
 import json as _json
+import logging
 import os
 import re
 import time
@@ -26,6 +27,8 @@ from services.chat_context_provider import context_provider
 from services.ostk import ostk
 from services.settings_store import settings_store
 from services.youros_paths import youros_home
+
+_context_log = logging.getLogger("myos.chat.context")
 
 router = APIRouter(tags=["chat"])
 
@@ -707,6 +710,24 @@ def _build_workspace_doc_index() -> str:
     except Exception:
         pass
     return "\n".join(parts)
+
+
+# Longest a reply waits for any one piece of background information. Missing
+# context makes an answer a little less informed; waiting on it made chat
+# look dead for minutes.
+CONTEXT_STEP_TIMEOUT_S = 4.0
+
+
+async def gather_context_step(name: str, step, default):
+    """Run one background-information step, giving up when slow or broken."""
+    started = time.monotonic()
+    try:
+        return await asyncio.wait_for(step, CONTEXT_STEP_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        _context_log.warning("chat context step %s skipped after %.1fs", name, time.monotonic() - started)
+    except Exception:
+        _context_log.warning("chat context step %s failed", name, exc_info=True)
+    return default
 
 
 async def build_baseline_context() -> str:
@@ -1857,21 +1878,21 @@ async def chat_websocket(websocket: WebSocket):
                     mentioned_models = [*mentioned_models, inferred]
 
             # Always inject baseline project context (who the user is, what's in flight)
-            baseline = await build_baseline_context()
+            baseline = await gather_context_step("workspace", build_baseline_context(), default="")
             if baseline:
                 messages = [{"role": "user", "content": baseline}] + messages
 
             # Inject context from connected services (Gmail, Calendar, Slack, etc.)
             # when the message intent matches. Uses ostk for work-domain routing.
             if not use_tools:
-                injected_ctx = await context_provider.build(last_text)
+                injected_ctx = await gather_context_step("services", context_provider.build(last_text), default="")
                 if injected_ctx:
                     messages = [{"role": "user", "content": injected_ctx}] + messages
 
             # Inject prior conversation memory so the AI can reference
             # what the user talked about in their last chat tab.
             claude_tier = data.get("claude_tier", "")
-            memory_msgs = await build_memory_context(current_tab_id=tab_id)
+            memory_msgs = await gather_context_step("memory", build_memory_context(current_tab_id=tab_id), default=[])
             if memory_msgs:
                 messages = memory_msgs + messages
 

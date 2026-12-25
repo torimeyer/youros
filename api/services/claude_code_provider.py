@@ -624,6 +624,16 @@ async def prewarm_cli() -> None:
         return
 
 
+# True when the last sign-in check could not get an answer (the program was
+# slow or crashed). That is different from "signed out", and callers must not
+# treat it as permission to bill an API key instead.
+_sign_in_check_failed = False
+
+
+def sign_in_check_failed() -> bool:
+    return _sign_in_check_failed
+
+
 async def is_claude_code_available(force: bool = False) -> bool:
     """Return True when the local ``claude`` program is signed in with a subscription.
 
@@ -635,6 +645,8 @@ async def is_claude_code_available(force: bool = False) -> bool:
     if not force and _detection_cache["result"] is not None and now < _detection_cache["expires_at"]:
         return bool(_detection_cache["result"])
 
+    global _sign_in_check_failed
+    _sign_in_check_failed = False
     try:
         claude_path = _find_claude_binary()
         if not claude_path:
@@ -643,6 +655,7 @@ async def is_claude_code_available(force: bool = False) -> bool:
             status = await _run_auth_status(claude_path)
             if not status:
                 result = False
+                _sign_in_check_failed = True
             else:
                 api_provider = str(status.get("apiProvider", "")).lower()
                 subscription_raw = status.get("subscriptionType")
@@ -663,9 +676,9 @@ async def is_claude_code_available(force: bool = False) -> bool:
                     and subscription_ok
                 )
     except Exception:
-        # Never let detection throw. A bad detection just means we fall
-        # back to the Anthropic API provider.
+        # Never let detection throw.
         result = False
+        _sign_in_check_failed = True
 
     _detection_cache["result"] = result
     _detection_cache["expires_at"] = now + _DETECTION_CACHE_TTL_SECONDS
@@ -1029,6 +1042,7 @@ async def stream_chat(
     # instead of flattening messages into a single prompt string.
     tab_id = kwargs.get("tab_id")
     saw_partial = False  # track if we got stream deltas (avoid double-counting)
+    image_blocks: list[dict] = []  # pictures in the newest message
     saw_deltas = False   # track if any streaming deltas arrived (skip assistant dup)
 
     if tab_id:
@@ -1040,6 +1054,9 @@ async def stream_chat(
             if msg.get("role") == "user":
                 content = msg.get("content", "")
                 if isinstance(content, list):
+                    image_blocks = [
+                        b for b in content if isinstance(b, dict) and b.get("type") == "image"
+                    ]
                     last_msg = " ".join(
                         b.get("text", "") for b in content
                         if isinstance(b, dict) and b.get("type") == "text"
@@ -1058,7 +1075,10 @@ async def stream_chat(
             for msg in messages
             if msg.get("role") == "assistant"
         )
-        if has_other_model_msgs and is_resume:
+        # A chat this process has not opened yet (yourOS restarted, or Claude
+        # joins late) has no session to resume, so send what came before.
+        needs_history = not is_resume and any(m.get("role") == "assistant" for m in messages[:-1])
+        if (has_other_model_msgs and is_resume) or needs_history:
             # Build a context preamble with the conversation so far,
             # then append the latest user message at the end.
             context_lines: list[str] = [
@@ -1270,7 +1290,7 @@ async def stream_chat(
                         "type": "user",
                         "message": {
                             "role": "user",
-                            "content": [{"type": "text", "text": prompt}],
+                            "content": [*image_blocks, {"type": "text", "text": prompt}],
                         },
                     }) + "\n"
                 )

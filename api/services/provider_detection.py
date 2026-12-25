@@ -6,6 +6,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from services.network_pool import run_network
 from services.settings_store import settings_store
 from services.claude_code_provider import is_claude_code_available
 from services.gemini_cli_provider import is_gemini_cli_available
@@ -127,7 +128,7 @@ async def detect_vertex_gemini() -> dict:
         # Bounded by _VERTEX_GEMINI_TIMEOUT to prevent a cold-start hang from
         # blocking the onboarding wizard past Vite's 5 s proxy budget.
         creds, project = await asyncio.wait_for(
-            asyncio.to_thread(
+            run_network(
                 google.auth.default,
                 scopes=["https://www.googleapis.com/auth/cloud-platform"],
             ),

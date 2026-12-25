@@ -14,6 +14,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from services.network_pool import run_network
 from services.atomic_io import atomic_write_text
 from services.google_auth import get_credentials, is_authenticated
 from services.youros_paths import youros_home
@@ -181,9 +182,7 @@ async def get_upcoming_events(days: int = 7) -> list[dict]:
     if cached is not None:
         return [e for e in cached if not _is_wfh_event(e)]
 
-    events = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: _fetch_events_sync(days)
-    )
+    events = await run_network(lambda: _fetch_events_sync(days))
     events = [e for e in events if not _is_wfh_event(e)]
     _save_cache(events)
     return events
@@ -196,9 +195,7 @@ async def fetch_events_uncached(days: int = 7) -> list[dict]:
     back as a 1-day or 30-day result. Cache writes are also skipped here
     so a Day fetch cannot poison the default 7-day cache.
     """
-    events = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: _fetch_events_sync(days)
-    )
+    events = await run_network(lambda: _fetch_events_sync(days))
     return [e for e in events if not _is_wfh_event(e)]
 
 
@@ -297,7 +294,7 @@ async def search_contacts(query: str, max_results: int = 10) -> list[dict]:
                     break
         return contacts
 
-    return await asyncio.get_event_loop().run_in_executor(None, _search_sync)
+    return await run_network(_search_sync)
 
 
 async def suggest_meeting_times(
@@ -322,7 +319,7 @@ async def suggest_meeting_times(
         }
         return service.freebusy().query(body=body).execute()
 
-    fb = await asyncio.get_event_loop().run_in_executor(None, _freebusy_sync)
+    fb = await run_network(_freebusy_sync)
 
     # Collect all busy intervals per calendar
     busy_by_cal: dict[str, list[tuple[float, float]]] = {}
@@ -456,7 +453,7 @@ async def create_event(
             .execute()
         )
 
-    event = await asyncio.get_event_loop().run_in_executor(None, _insert_sync)
+    event = await run_network(_insert_sync)
 
     # Bust the cache so the new event shows up immediately.
     _clear_cache()
@@ -474,7 +471,7 @@ async def delete_event(event_id: str) -> None:
         service = _build_calendar_service()
         service.events().delete(calendarId="primary", eventId=event_id).execute()
 
-    await asyncio.get_event_loop().run_in_executor(None, _delete_sync)
+    await run_network(_delete_sync)
     _clear_cache()
 
 
@@ -488,9 +485,7 @@ async def needs_reauth() -> bool:
     if not is_authenticated():
         return False
     try:
-        await asyncio.get_event_loop().run_in_executor(
-            None, lambda: _fetch_events_sync(days=1)
-        )
+        await run_network(lambda: _fetch_events_sync(days=1))
         return False
     except Exception as exc:
         msg = str(exc).lower()

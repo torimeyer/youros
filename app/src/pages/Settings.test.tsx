@@ -2010,3 +2010,25 @@ describe('Settings mounts the MCP tool installer (S021, →2925)', () => {
     expect(source).toContain('<McpInstaller')
   })
 })
+
+describe('Settings: paid use is opt-in', () => {
+  const renderWith = async (settings: Record<string, unknown>) => {
+    vi.clearAllMocks()
+    vi.mocked(api.get).mockImplementation((path: string) => Promise.resolve(path === '/settings' ? settings : {}))
+    vi.mocked(api.patch).mockResolvedValue({})
+    render(<MemoryRouter><Settings /></MemoryRouter>)
+    return screen.findByTestId('paid-fallback-toggle')
+  }
+
+  it('is off by default and saves when turned on', async () => {
+    const toggle = await renderWith({})
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(toggle)
+    expect(api.patch).toHaveBeenCalledWith('/settings', { allow_paid_fallback: true })
+  })
+
+  it('shows a saved choice', async () => {
+    const toggle = await renderWith({ allow_paid_fallback: true })
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'))
+  })
+})
