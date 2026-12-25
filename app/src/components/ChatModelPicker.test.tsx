@@ -248,4 +248,30 @@ describe('ChatModelPicker', () => {
     expect(popover.textContent ?? '').not.toContain('\u2014')
     expect(trigger.textContent ?? '').not.toContain('\u2014')
   })
+
+  it('right-aligns the upward popover and keeps trigger bounded when align="right" is passed', async () => {
+    const fetchSpy = mockFetchOk()
+    render(
+      <ChatModelPicker
+        provider="claude"
+        selectedModelId="claude-sonnet-5-5"
+        onSelectModel={vi.fn()}
+        claudePathway="auto"
+        onSelectClaudePathway={vi.fn()}
+        geminiPathway="auto"
+        onSelectGeminiPathway={vi.fn()}
+        align="right"
+      />,
+    )
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('/api/models/chat-options'))
+
+    const trigger = screen.getByTestId('chat-model-picker-trigger')
+    expect(trigger.className).toContain('max-w-[200px]')
+    fireEvent.click(trigger)
+
+    const popover = screen.getByTestId('chat-model-picker-popover')
+    expect(popover.className).toContain('right-0')
+    expect(popover.className).not.toContain('left-0')
+  })
 })

@@ -244,6 +244,7 @@ interface ChatModelPickerProps {
   onSelectClaudePathway: (pathway: ClaudePathway) => void
   geminiPathway: GeminiPathway
   onSelectGeminiPathway: (pathway: GeminiPathway) => void
+  align?: 'left' | 'right'
 }
 
 const TRIGGER_ACCENT: Record<PickerProvider, string> = {
@@ -273,6 +274,7 @@ export function ChatModelPicker({
   onSelectClaudePathway,
   geminiPathway,
   onSelectGeminiPathway,
+  align = 'left',
 }: ChatModelPickerProps) {
   const [open, setOpen] = useState(false)
   const [catalog, setCatalog] = useState<ChatOptionsCatalog>(
@@ -376,7 +378,7 @@ export function ChatModelPicker({
   }
 
   return (
-    <div ref={containerRef} className="relative inline-flex items-center shrink-0">
+    <div ref={containerRef} className="relative inline-flex items-center min-w-0 max-w-full">
       {provider === 'codex' && (
         <span className="sr-only" data-testid="chatgpt-plan-in-use">
           Using ChatGPT plan
@@ -389,13 +391,15 @@ export function ChatModelPicker({
         aria-haspopup="dialog"
         onClick={() => setOpen((prev) => !prev)}
         title={`Choose ${provider} model and account`}
-        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${TRIGGER_ACCENT[provider]}`}
+        className={`inline-flex items-center gap-1 h-7 rounded-lg border px-2 py-1 text-xs font-medium transition-colors cursor-pointer max-w-[200px] min-w-0 ${TRIGGER_ACCENT[provider]}`}
       >
-        <span className="truncate max-w-[140px]">{activeModelLabel}</span>
-        <span className="opacity-50" aria-hidden="true">
-          ·
+        <span className="truncate min-w-0">
+          <span>{activeModelLabel}</span>
+          <span className="mx-1 opacity-50" aria-hidden="true">
+            ·
+          </span>
+          <span>{accountShortLabel}</span>
         </span>
-        <span className="truncate max-w-[96px]">{accountShortLabel}</span>
         <svg
           aria-hidden="true"
           viewBox="0 0 12 12"
@@ -415,7 +419,7 @@ export function ChatModelPicker({
           role="dialog"
           aria-label="Model and account options"
           data-testid="chat-model-picker-popover"
-          className="absolute bottom-full left-0 mb-1.5 z-50 w-72 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-2.5 text-xs text-slate-700 dark:text-slate-200"
+          className={`absolute bottom-full ${align === 'right' ? 'right-0' : 'left-0'} mb-1.5 z-50 w-72 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-2.5 text-xs text-slate-700 dark:text-slate-200`}
         >
           {/* Section 1: Model */}
           <div data-testid="chat-model-options">

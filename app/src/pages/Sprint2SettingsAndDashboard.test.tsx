@@ -109,7 +109,7 @@ describe('Sprint 2 Track B: Settings consolidation, visibility, labels, and sele
     })
   })
 
-  it('consolidates AI Provider into a single card without misleading Always connected copy', async () => {
+  it('consolidates AI Accounts into a single card without misleading Always connected copy', async () => {
     render(
       <MemoryRouter>
         <Settings />
@@ -117,13 +117,13 @@ describe('Sprint 2 Track B: Settings consolidation, visibility, labels, and sele
     )
 
     await waitFor(() => {
-      expect(screen.getByTestId('ai-provider-section')).toBeInTheDocument()
+      expect(screen.getByTestId('ai-accounts-card')).toBeInTheDocument()
     })
 
-    const aiProviderHeadings = screen.getAllByRole('heading', { name: 'AI Provider' })
-    expect(aiProviderHeadings).toHaveLength(1)
+    const aiAccountsHeadings = screen.getAllByRole('heading', { name: 'AI Accounts' })
+    expect(aiAccountsHeadings).toHaveLength(1)
     expect(screen.queryByText(/Always connected/i)).not.toBeInTheDocument()
-    expect(screen.getByTestId('provider-card-claude')).toHaveTextContent(/API key saved/i)
+    expect(screen.getByTestId('ai-accounts-card')).toHaveTextContent(/Key available/i)
   })
 
   it('has distinct headings with no duplicate AI behavior h2', () => {
@@ -238,9 +238,8 @@ describe('Sprint 2 Track B: Settings consolidation, visibility, labels, and sele
     const keyBanner = screen.getByText(/Key available/i).closest('div')!
     expect(keyBanner.className).toContain('dark:bg-slate-800/80')
 
-    // Switch to Google Gemini to check Connected with Google banner
-    const geminiSelector = screen.getByText('Google Gemini').closest('div[class*="cursor-pointer"]')!
-    fireEvent.click(geminiSelector)
+    // Switch to Gemini tab to check Connected with Google banner
+    fireEvent.click(screen.getByTestId('provider-tab-gemini'))
     const googleBanner = screen.getByText('Connected with Google').closest('div')!
     expect(googleBanner.className).toContain('dark:bg-slate-800/80')
 

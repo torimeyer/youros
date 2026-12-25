@@ -3,7 +3,7 @@
  * in ChatPanel (all 6 directions across Claude, Gemini, and Codex).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ChatPanel } from './ChatPanel'
 import { useAppStore } from '../stores/app'
 import { api } from '../lib/api'
@@ -113,7 +113,7 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
     expect(screen.getByTestId('chat-input')).toHaveAttribute('placeholder', 'Ask Claude, Gemini side by side...')
   })
 
-  it('hides the handoff bar when there are no completed non-error assistant messages', async () => {
+  it('hides the handoff trigger when there are no completed non-error assistant messages', async () => {
     renderPanel({
       codexState: 'ready',
       messages: [
@@ -122,10 +122,11 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
       ],
     })
     await screen.findByTestId('chat-pill-codex')
+    expect(screen.queryByTestId('chat-handoff-trigger')).toBeNull()
     expect(screen.queryByTestId('chat-handoff-bar')).toBeNull()
   })
 
-  it('after a Claude reply, offers Hand off to Gemini and Hand off to Codex (not Claude)', async () => {
+  it('after a Claude reply, opens compact Hand off popover inside the composer toolbar with Gemini and Codex (not Claude) and closes on Escape or outside click', async () => {
     renderPanel({
       codexState: 'ready',
       messages: [
@@ -134,8 +135,17 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
       ],
     })
 
-    const bar = await screen.findByTestId('chat-handoff-bar')
-    expect(bar).toBeInTheDocument()
+    const trigger = await screen.findByTestId('chat-handoff-trigger')
+    expect(screen.queryByTestId('chat-handoff-bar')).toBeNull()
+    const toolbar = screen.getByTestId('chat-composer-toolbar')
+    expect(within(toolbar).getByTestId('chat-handoff-trigger')).toBeInTheDocument()
+    expect(within(toolbar).getByTestId('chat-model-picker-trigger')).toBeInTheDocument()
+    expect(trigger).toHaveAttribute('title', 'Send a summary of this chat to another AI')
+    expect(screen.queryByTestId('chat-handoff-menu')).toBeNull()
+
+    fireEvent.click(trigger)
+    const menu = screen.getByTestId('chat-handoff-menu')
+    expect(menu).toBeInTheDocument()
     expect(screen.getByTestId('chat-handoff-gemini')).toHaveTextContent('Hand off to Gemini')
     expect(screen.getByTestId('chat-handoff-codex')).toHaveTextContent('Hand off to Codex')
     expect(screen.queryByTestId('chat-handoff-claude')).toBeNull()
@@ -143,9 +153,22 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
       'title',
       'Switch to Gemini and send a summary of the conversation so far',
     )
+    expect(trigger.textContent ?? '').not.toContain('\u2014')
+    expect(menu.textContent ?? '').not.toContain('\u2014')
+
+    // Closes on Escape
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByTestId('chat-handoff-menu')).toBeNull()
+
+    // Re-open and close on outside click
+    fireEvent.click(trigger)
+    expect(screen.getByTestId('chat-handoff-menu')).toBeInTheDocument()
+    fireEvent.mouseDown(screen.getByTestId('chat-input'))
+    expect(screen.queryByTestId('chat-handoff-menu')).toBeNull()
   })
 
   it('after a Gemini reply, offers Hand off to Claude and Hand off to Codex (not Gemini)', async () => {
+    useAppStore.setState({ defaultChatModel: 'gemini', sideBySideEnabled: false })
     renderPanel({
       codexState: 'ready',
       messages: [
@@ -154,13 +177,15 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
       ],
     })
 
-    await screen.findByTestId('chat-handoff-bar')
+    const trigger = await screen.findByTestId('chat-handoff-trigger')
+    fireEvent.click(trigger)
     expect(screen.getByTestId('chat-handoff-claude')).toHaveTextContent('Hand off to Claude')
     expect(screen.getByTestId('chat-handoff-codex')).toHaveTextContent('Hand off to Codex')
     expect(screen.queryByTestId('chat-handoff-gemini')).toBeNull()
   })
 
   it('after a Codex reply, offers Hand off to Claude and Hand off to Gemini (not Codex)', async () => {
+    useAppStore.setState({ defaultChatModel: 'codex', sideBySideEnabled: false })
     renderPanel({
       codexState: 'ready',
       messages: [
@@ -169,13 +194,41 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
       ],
     })
 
-    await screen.findByTestId('chat-handoff-bar')
+    const trigger = await screen.findByTestId('chat-handoff-trigger')
+    fireEvent.click(trigger)
     expect(screen.getByTestId('chat-handoff-claude')).toHaveTextContent('Hand off to Claude')
     expect(screen.getByTestId('chat-handoff-gemini')).toHaveTextContent('Hand off to Gemini')
     expect(screen.queryByTestId('chat-handoff-codex')).toBeNull()
   })
 
-  it('skips models that are not ready from the handoff bar', async () => {
+  it('never lists the currently selected defaultChatModel as a handoff target even when another provider replied last', async () => {
+    renderPanel({
+      codexState: 'ready',
+      messages: [
+        { id: 'u1', role: 'user', content: 'Review my launch checklist' },
+        { id: 'a1', role: 'assistant', model: 'claude', content: 'Here are the 3 launch risks I found.' },
+      ],
+    })
+
+    await screen.findByTestId('chat-pill-codex')
+
+    // User switches to Codex before sending: Hand off menu must offer Claude and Gemini, never Codex
+    fireEvent.click(screen.getByTestId('chat-pill-codex'))
+    fireEvent.click(screen.getByTestId('chat-handoff-trigger'))
+    expect(screen.queryByTestId('chat-handoff-codex')).toBeNull()
+    expect(screen.getByTestId('chat-handoff-claude')).toHaveTextContent('Hand off to Claude')
+    expect(screen.getByTestId('chat-handoff-gemini')).toHaveTextContent('Hand off to Gemini')
+
+    // Switching to Gemini closes the menu and excludes Gemini on re-open
+    fireEvent.click(screen.getByTestId('chat-pill-gemini'))
+    expect(screen.queryByTestId('chat-handoff-menu')).toBeNull()
+    fireEvent.click(screen.getByTestId('chat-handoff-trigger'))
+    expect(screen.queryByTestId('chat-handoff-gemini')).toBeNull()
+    expect(screen.getByTestId('chat-handoff-claude')).toHaveTextContent('Hand off to Claude')
+    expect(screen.getByTestId('chat-handoff-codex')).toHaveTextContent('Hand off to Codex')
+  })
+
+  it('skips models that are not ready from the handoff menu', async () => {
     renderPanel({
       codexState: 'needs_sign_in',
       messages: [
@@ -184,7 +237,8 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
       ],
     })
 
-    await screen.findByTestId('chat-handoff-bar')
+    const trigger = await screen.findByTestId('chat-handoff-trigger')
+    fireEvent.click(trigger)
     expect(screen.getByTestId('chat-handoff-gemini')).toBeInTheDocument()
     expect(screen.queryByTestId('chat-handoff-codex')).toBeNull()
     expect(screen.queryByTestId('chat-handoff-claude')).toBeNull()
@@ -199,14 +253,17 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
       ],
     })
 
-    const geminiHandoffBtn = await screen.findByTestId('chat-handoff-gemini')
+    const trigger = await screen.findByTestId('chat-handoff-trigger')
+    fireEvent.click(trigger)
+    const geminiHandoffBtn = screen.getByTestId('chat-handoff-gemini')
     fireEvent.click(geminiHandoffBtn)
 
     expect(useAppStore.getState().defaultChatModel).toBe('gemini')
     expect(useAppStore.getState().sideBySideEnabled).toBe(false)
 
-    // Handoff bar hides while the new turn is streaming
-    expect(screen.queryByTestId('chat-handoff-bar')).toBeNull()
+    // Handoff trigger and menu hide while the new turn is streaming
+    expect(screen.queryByTestId('chat-handoff-trigger')).toBeNull()
+    expect(screen.queryByTestId('chat-handoff-menu')).toBeNull()
 
     await waitFor(() => expect(mockSend).toHaveBeenCalled())
     const sendCall = mockSend.mock.calls.find((c) => c[0]?.messages)
@@ -238,7 +295,9 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
       ],
     })
 
-    const codexHandoffBtn = await screen.findByTestId('chat-handoff-codex')
+    const trigger = await screen.findByTestId('chat-handoff-trigger')
+    fireEvent.click(trigger)
+    const codexHandoffBtn = screen.getByTestId('chat-handoff-codex')
     fireEvent.click(codexHandoffBtn)
 
     expect(useAppStore.getState().defaultChatModel).toBe('codex')

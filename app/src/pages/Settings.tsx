@@ -119,7 +119,7 @@ export default function Settings() {
 
   const { confirm, confirmProps } = useConfirm();
 
-  const [selectedProvider, setSelectedProvider] = useState('Anthropic');
+  const [selectedProvider, setSelectedProvider] = useState<'Anthropic' | 'Google Gemini' | 'Codex'>('Anthropic');
   // Chat backend preference: "auto" picks the subscription when ready,
   // otherwise falls back to the Anthropic key. Users can force either
   // pathway from the Settings page.
@@ -128,7 +128,8 @@ export default function Settings() {
   const [allowPaidFallback, setAllowPaidFallback] = useState(false);
   const [chatBackendPreference, setChatBackendPreference] = useState<'auto' | 'claude_code' | 'anthropic_api'>('auto');
   const [claudeCodeReady, setClaudeCodeReady] = useState<boolean | null>(null);
-  const codexOffered = useChatModels().some((m) => m.key === 'codex');
+  const chatModels = useChatModels();
+  const codexReady = chatModels.some((m) => m.key === 'codex' && m.state === 'ready');
   const [antigravity, setAntigravity] = useState<AntigravityStatus | null>(null);
   const [geminiCliReady, setGeminiCliReady] = useState<boolean | null>(null);
   const [recheckingClaude, setRecheckingClaude] = useState(false);
@@ -136,6 +137,7 @@ export default function Settings() {
   const [apiKeys, setApiKeys] = useState<Record<string, string>>({ Anthropic: '', 'Google Gemini': '' });
   const [apiKeyVisible, setApiKeyVisible] = useState(false);
   const [selectedModel, setSelectedModel] = useState('claude-sonnet-5-5');
+  const [selectedGeminiModel, setSelectedGeminiModel] = useState('gemini-3.1-pro');
   // Model list and default come from the backend so there's a single source
   // of truth. When Anthropic ships a new model we edit one file on the
   // server and the dropdown updates everywhere.
@@ -148,6 +150,13 @@ export default function Settings() {
     { id: 'claude-opus-4-6', label: 'Opus 4.6', tier: 'opus' },
     { id: 'claude-sonnet-4-6', label: 'Sonnet 4.6', tier: 'sonnet' },
     { id: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5', tier: 'haiku' },
+  ]);
+  const [geminiModels, setGeminiModels] = useState<{ id: string; label: string; tier: string }[]>([
+    { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', tier: 'pro' },
+    { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash', tier: 'flash' },
+    { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite', tier: 'flash-lite' },
+    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', tier: 'pro' },
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', tier: 'flash' },
   ]);
   const [notifications, setNotifications] = useState([
     { label: 'Agent Complete', enabled: true },
@@ -204,7 +213,6 @@ export default function Settings() {
     api_error: string | null;
   }
   const [geminiStatus, setGeminiStatus] = useState<GeminiStatus>({ loading: true, available: false, email: null, api_error: null });
-  const [defaultProvider, setDefaultProvider] = useState<'claude' | 'gemini'>('claude');
 
   // Connection-status state for Gmail, Calendar, Drive, and Slack.
   // All four are fetched in parallel on mount so every dot appears in
@@ -305,7 +313,7 @@ export default function Settings() {
             }))
           );
         }
-        if (data.provider) {
+        if (data.provider === 'Anthropic' || data.provider === 'Google Gemini' || data.provider === 'Codex') {
           setSelectedProvider(data.provider);
         }
         // Load the default chat model from the saved default_model field.
@@ -329,6 +337,9 @@ export default function Settings() {
         // API keys are now stored in the system keychain, not in settings.
         // The input fields start empty. Users type a new key to save it.
         if (data.model) setSelectedModel(data.model);
+        if (typeof (data as any).gemini_model === 'string' && (data as any).gemini_model) {
+          setSelectedGeminiModel((data as any).gemini_model);
+        }
         if (data.notifications) {
           setNotifications((prev) =>
             prev.map((n) => ({
@@ -384,10 +395,6 @@ export default function Settings() {
           setAgentPermissionMode(permRaw);
         }
         setAllowPaidFallback((data as any).allow_paid_fallback === true);
-        const providerRaw = (data as any).default_provider;
-        if (providerRaw === 'claude' || providerRaw === 'gemini') {
-          setDefaultProvider(providerRaw);
-        }
         // ADHD mode
         const adhd = (data as any).adhd_mode;
         if (adhd) {
@@ -426,7 +433,7 @@ export default function Settings() {
         setGeminiCliReady(false);
         setAntigravity('unknown');
       });
-    // Load the current Anthropic model list from the server. The server
+    // Load the current Anthropic and Gemini model lists from the server. The server
     // is the single source of truth so one edit updates every client.
     api.get<{ models?: { id: string; label: string; tier: string }[]; default?: string }>(
       '/models/anthropic',
@@ -434,6 +441,17 @@ export default function Settings() {
       .then((data) => {
         if (data.models && data.models.length > 0) {
           setAnthropicModels(data.models);
+        }
+      })
+      .catch(() => {
+        // Server unreachable. Keep the built-in fallback list defined above.
+      });
+    api.get<{ models?: { id: string; label: string; tier: string }[]; default?: string }>(
+      '/models/gemini',
+    )
+      .then((data) => {
+        if (data.models && data.models.length > 0) {
+          setGeminiModels(data.models);
         }
       })
       .catch(() => {
@@ -541,11 +559,6 @@ export default function Settings() {
 
 
 
-  const providers = [
-    { name: 'Anthropic', model: 'Claude' },
-    { name: 'Google Gemini', model: 'Gemini' },
-  ];
-
   const handleAccentColor = (name: string) => {
     setAccentColor(name as AccentColor);
     api.patch('/settings', { accent_color: name }).catch(notifySettingsSaveError);
@@ -560,11 +573,6 @@ export default function Settings() {
     if (currentOsName === lastQueuedOsName) return
     lastQueuedOsName = currentOsName
     api.patch('/settings', { os_name: currentOsName }).catch(notifySettingsSaveError);
-  };
-
-  const handleProviderSelect = (name: string) => {
-    setSelectedProvider(name);
-    api.patch('/settings', { provider: name }).catch(notifySettingsSaveError);
   };
 
   const handleChatBackendPreferenceChange = (value: 'auto' | 'claude_code' | 'anthropic_api') => {
@@ -611,11 +619,6 @@ export default function Settings() {
   const handlePaidFallbackToggle = (value: boolean) => {
     setAllowPaidFallback(value);
     api.patch('/settings', { allow_paid_fallback: value }).catch(notifySettingsSaveError);
-  };
-
-  const handleDefaultProviderChange = (value: 'claude' | 'gemini') => {
-    setDefaultProvider(value);
-    api.patch('/settings', { default_provider: value }).catch(notifySettingsSaveError);
   };
 
   const handleRecheckClaudeStatus = () => {
@@ -669,6 +672,11 @@ export default function Settings() {
   const handleModelChange = (model: string) => {
     setSelectedModel(model);
     api.patch('/settings', { model }).catch(notifySettingsSaveError);
+  };
+
+  const handleGeminiModelChange = (model: string) => {
+    setSelectedGeminiModel(model);
+    api.patch('/settings', { gemini_model: model }).catch(notifySettingsSaveError);
   };
 
   const handleNotificationToggle = (index: number) => {
@@ -954,7 +962,13 @@ export default function Settings() {
   };
 
   const cardClass =
-    'bg-white dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 p-4 sm:p-6 rounded-xl hover:border-slate-200 dark:hover:border-slate-700 transition-colors';
+    'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-4 sm:p-6 rounded-2xl transition-colors';
+
+  const connectionSectionClass =
+    'rounded-2xl bg-slate-50/90 dark:bg-slate-900/40 border border-slate-200/80 dark:border-slate-800/80 p-5 sm:p-6 space-y-4';
+
+  const connectionSectionHeaderClass =
+    'text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3';
 
   const navItems = [
     { id: 'section-connections', label: 'Connections', icon: 'hub' },
@@ -1385,549 +1399,574 @@ export default function Settings() {
           </div>
           </div>
 
-          {/* AI Provider and Chat Settings (shown in Connections tab) */}
-          <div id="section-ai-chat" className={activeSection !== 'section-connections' ? 'hidden' : 'space-y-6'}>
-          <div className={cardClass} data-testid="ai-provider-section">
-            <h2 className="text-lg font-semibold mb-1">AI Provider</h2>
-            <p className="text-sm text-slate-600 dark:text-slate-400 mb-5">
-              Choose which AI answers your messages and manage your provider keys.
-            </p>
+          {/* Connections Tab */}
+          <div id="section-connections" className={`lg:col-span-2 space-y-8${activeSection !== 'section-connections' ? ' hidden' : ''}`}>
 
-            {/* Default provider selection */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
-              {/* Claude card */}
-              <button
-                type="button"
-                data-testid="provider-card-claude"
-                onClick={() => handleDefaultProviderChange('claude')}
-                className={`flex items-start gap-3 p-3.5 rounded-lg border text-left transition-colors ${
-                  defaultProvider === 'claude'
-                    ? 'accent-border accent-highlight'
-                    : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/50 hover:border-slate-600'
-                }`}
-              >
-                <span
-                  className={`mt-1 w-2.5 h-2.5 rounded-full flex-shrink-0 ${
-                    claudeCodeReady || keyAvailable.Anthropic
-                      ? 'bg-emerald-500 claude-provider-dot'
-                      : 'bg-slate-500'
-                  }`}
-                />
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Claude</p>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {claudeCodeReady
-                      ? 'Claude subscription ready'
-                      : keyAvailable.Anthropic
-                      ? 'API key saved'
-                      : claudeCodeReady === null && keyStatusLoading
-                      ? 'Checking...'
-                      : 'Not connected yet'}
-                  </p>
-                  {defaultProvider === 'claude' && (
-                    <p className="text-xs accent-text mt-1 font-medium">Default</p>
-                  )}
-                </div>
-              </button>
-
-              {/* Gemini card */}
-              <button
-                type="button"
-                data-testid="provider-card-gemini"
-                onClick={() => geminiStatus.available && handleDefaultProviderChange('gemini')}
-                disabled={!geminiStatus.available}
-                className={`flex items-start gap-3 p-3.5 rounded-lg border text-left transition-colors ${
-                  defaultProvider === 'gemini' && geminiStatus.available
-                    ? 'accent-border accent-highlight'
-                    : geminiStatus.available
-                    ? 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/50 hover:border-slate-600'
-                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/30 opacity-60 cursor-not-allowed'
-                }`}
-              >
-                <span
-                  data-testid="gemini-status-dot"
-                  className={`mt-1 w-2.5 h-2.5 rounded-full flex-shrink-0 ${
-                    geminiStatus.loading
-                      ? 'bg-slate-500'
-                      : geminiStatus.available
-                      ? 'bg-emerald-500'
-                      : 'bg-slate-500'
-                  }`}
-                />
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                    {enterpriseEnabled ? 'Gemini Enterprise' : 'Gemini'}
-                  </p>
-                  {geminiStatus.loading ? (
-                    <p className="text-xs text-slate-500 mt-0.5">Checking...</p>
-                  ) : geminiStatus.available ? (
-                    <>
-                      {antigravity === 'ready' ? (
-                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 break-words">Google plan ready</p>
-                      ) : geminiStatus.email ? (
-                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 break-words">{geminiStatus.email}</p>
-                      ) : null}
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        {enterpriseEnabled ? 'Google Workspace · Slack · Jira · Confluence' : 'Google AI connected'}
-                      </p>
-                      {defaultProvider === 'gemini' && (
-                        <p className="text-xs accent-text mt-1 font-medium">Default</p>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Run <code className="text-green-600 dark:text-green-400 font-mono">gcloud auth application-default login</code> or the Gemini CLI to connect
-                      </p>
-                      {geminiStatus.api_error && (
-                        <p
-                          data-testid="gemini-api-error"
-                          aria-label="Gemini API error"
-                          className="text-xs text-red-600 dark:text-red-400 mt-1 break-words"
-                        >
-                          {geminiStatus.api_error}
-                        </p>
-                      )}
-                    </>
-                  )}
-                </div>
-              </button>
-            </div>
-
-            <div data-testid="api-key-setup-section" className="pt-5 border-t border-slate-200 dark:border-slate-800">
-            {/* Provider for API Key setup */}
-            <div className="mb-5">
-              <label className="text-sm text-slate-600 dark:text-slate-400 mb-2 block">Set Up Provider</label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {providers.map((p) => (
-                  <div
-                    key={p.name}
-                    onClick={() => handleProviderSelect(p.name)}
-                    className={`p-3 rounded-lg border text-center cursor-pointer transition-colors ${
-                      selectedProvider === p.name
-                        ? 'accent-border accent-highlight'
-                        : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/50 hover:border-slate-600'
-                    }`}
-                  >
-                    <p className="text-sm font-medium">{p.name}</p>
-                  </div>
-                ))}
+          {/* 1. AI Accounts */}
+          <section data-testid="settings-section-ai-accounts" className={connectionSectionClass}>
+            <p className={connectionSectionHeaderClass}>AI Accounts</p>
+            <div className={cardClass} data-testid="ai-accounts-card">
+              <div className="mb-5">
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-white mb-1">AI Accounts</h2>
+                <p className="text-sm text-slate-600 dark:text-slate-400">
+                  Connect your AI subscriptions or API keys. Switch models anytime right from chat.
+                </p>
               </div>
-            </div>
 
-            {/* Connection */}
-            <div className="mb-5">
-              <label className="text-sm text-slate-600 dark:text-slate-400 mb-3 block">Connect {selectedProvider}</label>
+              {/* 3-tab segmented selector: Claude | Gemini | Codex */}
+              <div
+                role="group"
+                aria-label="AI account provider"
+                className="grid grid-cols-3 gap-1 bg-slate-100/90 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl p-1 mb-6"
+              >
+                <button
+                  type="button"
+                  data-testid="provider-tab-anthropic"
+                  aria-pressed={selectedProvider === 'Anthropic'}
+                  onClick={() => setSelectedProvider('Anthropic')}
+                  className={`inline-flex items-center justify-center gap-2 px-3 py-2 text-sm rounded-lg transition-colors whitespace-nowrap ${
+                    selectedProvider === 'Anthropic'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm font-medium'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      claudeCodeReady || keyAvailable.Anthropic
+                        ? 'bg-emerald-500 claude-provider-dot'
+                        : 'bg-slate-400 dark:bg-slate-500'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>Claude</span>
+                </button>
 
-              {(() => {
-                const googlePlanReady = antigravity === 'ready';
-                const showGeminiFallbackOptions = !googlePlanReady || showOtherGeminiOptions;
+                <button
+                  type="button"
+                  data-testid="provider-tab-gemini"
+                  aria-pressed={selectedProvider === 'Google Gemini'}
+                  onClick={() => setSelectedProvider('Google Gemini')}
+                  className={`inline-flex items-center justify-center gap-2 px-3 py-2 text-sm rounded-lg transition-colors whitespace-nowrap ${
+                    selectedProvider === 'Google Gemini'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm font-medium'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <span
+                    data-testid="gemini-status-dot"
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      antigravity === 'ready' || geminiStatus.available || geminiCliReady || keyAvailable['Google Gemini']
+                        ? 'bg-emerald-500'
+                        : 'bg-slate-400 dark:bg-slate-500'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{enterpriseEnabled ? 'Gemini Enterprise' : 'Gemini'}</span>
+                </button>
 
-                const keyStatusBanner = keyStatusLoading ? (
-                  <div data-testid="key-status-skeleton" className="h-8 bg-slate-50/60 dark:bg-slate-800/60 rounded-lg animate-pulse mb-3" />
-                ) : keyAvailable[selectedProvider] ? (
-                  <div className="flex items-center gap-2 mb-3 px-3 py-2 bg-white dark:bg-slate-800/80 border border-green-300 dark:border-green-700/60 rounded-lg">
-                    <Icon name="check_circle" size={16} className="text-green-600 dark:text-green-400" />
-                    <span className="text-sm text-green-700 dark:text-green-400">
-                      Key available (stored in {keySource[selectedProvider] === 'keychain' ? 'system keychain' : keySource[selectedProvider] === 'env' ? 'environment' : 'settings'})
-                    </span>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 mb-3 px-3 py-2 bg-amber-900/20 border border-amber-800/30 rounded-lg">
-                    <Icon name="warning" size={16} className="text-amber-600 dark:text-amber-400" />
-                    <span className="text-sm text-amber-600 dark:text-amber-400">No key found. Paste one below to save it securely.</span>
-                  </div>
-                );
+                <button
+                  type="button"
+                  data-testid="provider-tab-codex"
+                  aria-pressed={selectedProvider === 'Codex'}
+                  onClick={() => setSelectedProvider('Codex')}
+                  className={`inline-flex items-center justify-center gap-2 px-3 py-2 text-sm rounded-lg transition-colors whitespace-nowrap ${
+                    selectedProvider === 'Codex'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm font-medium'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      codexReady
+                        ? 'bg-emerald-500'
+                        : 'bg-slate-400 dark:bg-slate-500'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>Codex</span>
+                </button>
+              </div>
 
-                const apiKeyInputSection = (
-                  <>
-                    <div className="flex gap-2">
-                      <div className="relative flex-1 min-w-0">
-                        <input
-                          type={apiKeyVisible ? 'text' : 'password'}
-                          aria-label={`${selectedProvider} API key`}
-                          value={apiKeys[selectedProvider] || ''}
-                          onChange={(e) => setApiKeys(prev => ({ ...prev, [selectedProvider]: e.target.value }))}
-                          onKeyDown={(e) => e.key === 'Enter' && handleApiKeySave()}
-                          placeholder={keyAvailable[selectedProvider]
-                            ? 'Paste a new key to replace the current one'
-                            : (selectedProvider === 'Anthropic' ? 'Paste API key (sk-ant-xxxx...)' : 'Paste API key (AIzaSy...)')}
-                          className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pl-3 pr-10 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors"
-                        />
+              {/* Active provider tab body */}
+              <div data-testid="api-key-setup-section">
+                {(() => {
+                  const googlePlanReady = antigravity === 'ready';
+                  const showGeminiFallbackOptions = !googlePlanReady || showOtherGeminiOptions;
+
+                  const keyStatusBanner = keyStatusLoading ? (
+                    <div data-testid="key-status-skeleton" className="h-8 bg-slate-50/60 dark:bg-slate-800/60 rounded-lg animate-pulse mb-3" />
+                  ) : keyAvailable[selectedProvider] ? (
+                    <div className="flex items-center gap-2 mb-3 px-3 py-2 bg-white dark:bg-slate-800/80 border border-green-300 dark:border-green-700/60 rounded-lg">
+                      <Icon name="check_circle" size={16} className="text-green-600 dark:text-green-400" />
+                      <span className="text-sm text-green-700 dark:text-green-400">
+                        Key available (stored in {keySource[selectedProvider] === 'keychain' ? 'system keychain' : keySource[selectedProvider] === 'env' ? 'environment' : 'settings'})
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2 mb-3 px-3 py-2 bg-amber-900/20 border border-amber-800/30 rounded-lg">
+                      <Icon name="warning" size={16} className="text-amber-600 dark:text-amber-400" />
+                      <span className="text-sm text-amber-600 dark:text-amber-400">No key found. Paste one below to save it securely.</span>
+                    </div>
+                  );
+
+                  const apiKeyInputSection = (
+                    <>
+                      <div className="flex gap-2">
+                        <div className="relative flex-1 min-w-0">
+                          <input
+                            type={apiKeyVisible ? 'text' : 'password'}
+                            aria-label={`${selectedProvider} API key`}
+                            value={apiKeys[selectedProvider] || ''}
+                            onChange={(e) => setApiKeys(prev => ({ ...prev, [selectedProvider]: e.target.value }))}
+                            onKeyDown={(e) => e.key === 'Enter' && handleApiKeySave()}
+                            placeholder={keyAvailable[selectedProvider]
+                              ? 'Paste a new key to replace the current one'
+                              : (selectedProvider === 'Anthropic' ? 'Paste API key (sk-ant-xxxx...)' : 'Paste API key (AIzaSy...)')}
+                            className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pl-3 pr-10 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors"
+                          />
+                          <button
+                            type="button"
+                            aria-label={apiKeyVisible ? 'Hide API key' : 'Show API key'}
+                            onClick={() => setApiKeyVisible(!apiKeyVisible)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
+                          >
+                            <Icon
+                              name={apiKeyVisible ? 'visibility_off' : 'visibility'}
+                              size={18}
+                            />
+                          </button>
+                        </div>
                         <button
                           type="button"
-                          aria-label={apiKeyVisible ? 'Hide API key' : 'Show API key'}
-                          onClick={() => setApiKeyVisible(!apiKeyVisible)}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
+                          onClick={handleApiKeySave}
+                          disabled={!apiKeys[selectedProvider]?.trim() || keySaveStatus === 'Saved to keychain'}
+                          className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+                            keySaveStatus === 'Saved to keychain'
+                              ? 'bg-emerald-600 text-white'
+                              : keySaveStatus === 'Error saving'
+                                ? 'bg-red-600 text-white'
+                                : 'bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white'
+                          }`}
                         >
-                          <Icon
-                            name={apiKeyVisible ? 'visibility_off' : 'visibility'}
-                            size={18}
-                          />
+                          {keySaveStatus === 'Saved to keychain' && <Icon name="check_circle" size={16} />}
+                          {keySaveStatus === 'Error saving' && <Icon name="error" size={16} />}
+                          {keySaveStatus || 'Save to Keychain'}
                         </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={handleApiKeySave}
-                        disabled={!apiKeys[selectedProvider]?.trim() || keySaveStatus === 'Saved to keychain'}
-                        className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap flex items-center gap-1.5 ${
-                          keySaveStatus === 'Saved to keychain'
-                            ? 'bg-emerald-600 text-white'
-                            : keySaveStatus === 'Error saving'
-                              ? 'bg-red-600 text-white'
-                              : 'bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white'
-                        }`}
-                      >
-                        {keySaveStatus === 'Saved to keychain' && <Icon name="check_circle" size={16} />}
-                        {keySaveStatus === 'Error saving' && <Icon name="error" size={16} />}
-                        {keySaveStatus || 'Save to Keychain'}
-                      </button>
-                    </div>
-                    <p className="text-xs text-slate-500 mt-2">
-                      Keys are stored securely in your system keychain, not in a file.
-                    </p>
-                  </>
-                );
-
-                if (selectedProvider !== 'Google Gemini') {
-                  return (
-                    <>
-                      {keyStatusBanner}
-                      <button
-                        type="button"
-                        onClick={() => window.open('https://console.anthropic.com/settings/keys', '_blank')}
-                        className="w-full mb-3 px-4 py-2.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm font-medium text-slate-900 dark:text-white hover:border-blue-500 transition-colors flex items-center gap-2"
-                      >
-                        <Icon name="open_in_new" size={18} />
-                        Get a key from Anthropic
-                      </button>
-                      {apiKeyInputSection}
+                      <p className="text-xs text-slate-500 mt-2">
+                        Keys are stored securely in your system keychain, not in a file.
+                      </p>
                     </>
                   );
-                }
 
-                return (
-                  <>
-                    {/* Primary path: Google plan via Antigravity */}
-                    <div
-                      className={`mb-4 px-4 py-3 rounded-lg border flex items-start justify-between gap-3 ${
-                        googlePlanReady
-                          ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
-                          : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
-                      }`}
-                    >
-                      <div className="min-w-0 [&>div]:mb-0">
-                        <GeminiPlanStatus status={antigravity} />
+                  if (selectedProvider === 'Codex') {
+                    return (
+                      <div key="codex-tab" data-testid="codex-account-panel" className="space-y-3">
+                        <ChatGptPlanCard className="" />
                       </div>
-                      <button
-                        type="button"
-                        onClick={handleRecheckGeminiStatus}
-                        disabled={recheckingGemini}
-                        data-testid="gemini-plan-recheck"
-                        className="shrink-0 text-xs font-medium px-2.5 py-1 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-500 transition-colors disabled:opacity-50"
-                      >
-                        {recheckingGemini ? 'Checking...' : 'Recheck'}
-                      </button>
-                    </div>
+                    );
+                  }
 
-                    {/* Collapse fallback options when Google plan is already ready */}
-                    {googlePlanReady && (
-                      <button
-                        type="button"
-                        data-testid="gemini-other-options-toggle"
-                        aria-expanded={showOtherGeminiOptions}
-                        onClick={() => setShowOtherGeminiOptions((v) => !v)}
-                        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-600 transition-colors"
-                      >
-                        <span>Other ways to connect Gemini (CLI, API key, Google Cloud)</span>
-                        <Icon
-                          name={showOtherGeminiOptions ? 'expand_less' : 'expand_more'}
-                          size={18}
-                          className="shrink-0 text-slate-500 dark:text-slate-400"
-                        />
-                      </button>
-                    )}
-
-                    {/* Fallback methods: shown automatically when Google plan is not ready, or on toggle */}
-                    {showGeminiFallbackOptions && (
-                      <div
-                        data-testid="gemini-other-options-panel"
-                        className={googlePlanReady ? 'mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4' : 'space-y-4'}
-                      >
-                        {/* Gemini CLI: for organizations with a Code Assist license */}
-                        <div>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">
-                            Does your company have a Gemini Code Assist license? yourOS can use its Gemini CLI sign-in when Antigravity isn't set up.
-                          </p>
-                          <div className="flex items-center gap-3 flex-wrap">
-                            <div
-                              data-testid="gemini-cli-ready-indicator"
-                              className="flex items-center gap-2 text-xs"
-                            >
-                              {geminiCliReady === null ? (
-                                <>
-                                  <span className="w-2 h-2 rounded-full bg-slate-500" />
-                                  <span className="text-slate-500">Checking Gemini CLI...</span>
-                                </>
-                              ) : geminiCliReady ? (
-                                <>
-                                  <span className="w-2 h-2 rounded-full bg-green-500" />
-                                  <span className="text-green-600 dark:text-green-400">Gemini CLI is ready</span>
-                                </>
-                              ) : (
-                                <>
-                                  <span className="w-2 h-2 rounded-full bg-red-500" />
-                                  <span className="text-red-600 dark:text-red-400">Gemini CLI not found or not signed in</span>
-                                </>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              data-testid="gemini-cli-recheck"
-                              onClick={handleRecheckGeminiStatus}
-                              disabled={recheckingGemini}
-                              className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline transition-colors disabled:opacity-50"
-                            >
-                              {recheckingGemini ? 'Checking...' : 'Recheck'}
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* API key and Google Cloud setup */}
-                        <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
-                          {keyStatusBanner}
-
-                          {googleConnected ? (
-                            <div className="mb-3 px-4 py-3 bg-white dark:bg-slate-800/80 border border-green-300 dark:border-green-700/60 rounded-lg flex items-center gap-2">
-                              <Icon name="check_circle" size={18} className="text-green-600 dark:text-green-400" />
-                              <span className="text-sm text-green-700 dark:text-green-400 font-medium">Connected with Google</span>
-                            </div>
-                          ) : googleOAuthAvailable ? (
-                            <button
-                              type="button"
-                              onClick={() => window.open('/api/auth/google', '_self')}
-                              className="w-full mb-3 px-4 py-2.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm font-medium text-slate-900 dark:text-white hover:border-blue-500 transition-colors flex items-center gap-2"
-                            >
-                              <Icon name="login" size={18} />
-                              Sign in with Google
-                            </button>
-                          ) : (
-                            <p className="text-sm text-slate-600 dark:text-slate-400 mb-3">
-                              Google sign-in is not set up yet. Paste a Gemini API key below.
-                            </p>
-                          )}
-
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
-                            An API key is separate from your Google plan. You only need one if you don't use Antigravity.
-                          </p>
-
-                          <div className="mb-3">
-                            <button
-                              type="button"
-                              data-testid="gemini-advanced-toggle"
-                              onClick={() => setGeminiAdvancedOpen((v) => !v)}
-                              className="text-xs text-slate-500 dark:text-slate-400 underline hover:opacity-80"
-                            >
-                              {geminiAdvancedOpen ? 'Hide Google Cloud setup' : 'Advanced: set up through Google Cloud'}
-                            </button>
-                            {geminiAdvancedOpen && (
+                  if (selectedProvider === 'Anthropic') {
+                    return (
+                      <div key="anthropic-tab" className="space-y-5">
+                        {/* Claude subscription readiness + sign-in preference */}
+                        <div data-testid="chat-backend-section" className="space-y-4">
+                          <div
+                            className={`px-4 py-3 rounded-xl border ${
+                              claudeCodeReady
+                                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
+                                : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-3 flex-wrap">
                               <div
-                                className={`mt-2 p-3 rounded-lg text-xs space-y-2 border bg-gradient-to-r from-blue-500/10 to-cyan-500/10 border-blue-500/30 ${
-                                  darkMode ? 'text-slate-800 dark:text-slate-200' : 'text-slate-700'
-                                }`}
-                                data-testid="gemini-key-help"
+                                data-testid="claude-code-ready-indicator"
+                                className="flex items-center gap-2 text-sm font-medium"
                               >
-                                <p>
-                                  Use the same{' '}
-                                  <a
-                                    href="https://console.cloud.google.com"
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className={`underline ${darkMode ? 'text-blue-700 dark:text-blue-300 hover:text-blue-200' : 'text-blue-600 hover:text-blue-700'}`}
-                                  >
-                                    Google Cloud project
-                                  </a>{' '}
-                                  you set up for Drive, Calendar, or Gmail. Three steps:
-                                </p>
-                                <ol className="list-decimal ml-5 space-y-1">
-                                  <li>
-                                    Enable{' '}
-                                    <a
-                                      href="https://console.cloud.google.com/apis/library/generativelanguage.googleapis.com"
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className={`underline ${darkMode ? 'text-blue-700 dark:text-blue-300 hover:text-blue-200' : 'text-blue-600 hover:text-blue-700'}`}
-                                    >
-                                      "Gemini API"
-                                    </a>{' '}
-                                    (formerly Generative Language API) in the API library. It takes about 30 seconds.
-                                  </li>
-                                  <li>Open Credentials and click Create credentials, API key.</li>
-                                  <li>
-                                    Edit the new key and restrict it to "Gemini API" under API restrictions. It only appears in the dropdown after step 1.
-                                  </li>
+                                {claudeCodeReady === null ? (
+                                  <>
+                                    <span className="w-2 h-2 rounded-full bg-slate-500" />
+                                    <span className="text-slate-600 dark:text-slate-400">Checking your Claude sign-in...</span>
+                                  </>
+                                ) : claudeCodeReady ? (
+                                  <>
+                                    <span className="w-2 h-2 rounded-full bg-green-500" />
+                                    <span className="text-green-700 dark:text-green-400" data-testid="claude-auth-status-signed-in">Claude subscription is ready</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span className="w-2 h-2 rounded-full bg-amber-500" />
+                                    <span className="text-amber-700 dark:text-amber-400" data-testid="claude-auth-status-not-signed-in">Claude subscription not signed in</span>
+                                  </>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                data-testid="claude-recheck-button"
+                                onClick={handleRecheckClaudeStatus}
+                                disabled={recheckingClaude}
+                                className="text-xs font-medium px-2.5 py-1 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-500 transition-colors disabled:opacity-50"
+                              >
+                                {recheckingClaude ? 'Checking...' : 'Re-check'}
+                              </button>
+                            </div>
+                            {claudeCodeReady === false && (
+                              <div className="mt-3 p-3 rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 text-sm text-slate-700 dark:text-slate-300" data-testid="claude-login-instructions">
+                                <p className="font-medium text-slate-900 dark:text-white mb-1.5">To sign in with Claude Pro or Max</p>
+                                <ol className="list-decimal list-inside space-y-1 text-sm">
+                                  <li>Open the Terminal app on your computer.</li>
+                                  <li>Type <code className="px-1 py-0.5 bg-slate-100 dark:bg-slate-900 rounded text-green-600 dark:text-green-400 font-mono text-xs">claude</code> and press Enter.</li>
+                                  <li>A browser window opens. Sign in with the same Claude account you use for your Pro or Max plan.</li>
+                                  <li>Come back here and click Re-check.</li>
                                 </ol>
-                                <div className={`text-[10px] mt-2 leading-normal ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                                  <strong>Privacy:</strong> Google uses data from the free Gemini API tier to improve its products. For strict privacy, use a paid tier or Vertex AI. See the{' '}
-                                  <a
-                                    href="https://ai.google.dev/gemini-api/terms#data-use-unpaid"
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="underline text-blue-600 dark:text-blue-400"
-                                  >
-                                    official privacy notice
-                                  </a>{' '}
-                                  for details.
-                                </div>
-                                <p>
-                                  Only using Gemini for chat? Grab a free key at{' '}
-                                  <a
-                                    href="https://aistudio.google.com/apikey"
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className={`underline ${darkMode ? 'text-blue-700 dark:text-blue-300 hover:text-blue-200' : 'text-blue-600 hover:text-blue-700'}`}
-                                  >
-                                    Google AI Studio
-                                  </a>{' '}
-                                  instead. It's one click and ties to your personal Google account.
-                                </p>
+                                <p className="mt-2 text-slate-600 dark:text-slate-400 text-xs">Already inside a Claude session? Type <code className="font-mono">/login</code> instead.</p>
                               </div>
                             )}
                           </div>
 
+                          <div>
+                            <p className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-1">Claude sign-in preference</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+                              Your Claude subscription costs nothing extra if you already pay for Pro or Max. Using your Anthropic API key charges per message.
+                            </p>
+                            <div className="space-y-2" data-testid="chat-backend-radios">
+                              {[
+                                { value: 'auto' as const, label: 'Auto pick the best one' },
+                                { value: 'claude_code' as const, label: 'Always use my Claude subscription' },
+                                { value: 'anthropic_api' as const, label: 'Always use my Anthropic API key' },
+                              ].map((opt) => (
+                                <label
+                                  key={opt.value}
+                                  className={`flex items-center gap-3 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                                    chatBackendPreference === opt.value
+                                      ? 'accent-border accent-highlight'
+                                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 hover:border-slate-400 dark:hover:border-slate-600'
+                                  }`}
+                                >
+                                  <input
+                                    type="radio"
+                                    name="chat-backend-preference"
+                                    value={opt.value}
+                                    checked={chatBackendPreference === opt.value}
+                                    onChange={() => handleChatBackendPreferenceChange(opt.value)}
+                                    className="accent-blue-500"
+                                  />
+                                  <span className="text-sm text-slate-800 dark:text-slate-200">{opt.label}</span>
+                                </label>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Default Claude model selector */}
+                        <div data-testid="anthropic-model-dropdown" className="pt-4 border-t border-slate-200 dark:border-slate-800">
+                          <label htmlFor="anthropic-model-select" className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-2 block">Default Claude model</label>
+                          <select
+                            id="anthropic-model-select"
+                            value={selectedModel}
+                            onChange={(e) => handleModelChange(e.target.value)}
+                            className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors appearance-none cursor-pointer"
+                          >
+                            {anthropicModels.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* Anthropic API key */}
+                        <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+                          <label className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-3 block">Anthropic API key</label>
+                          {keyStatusBanner}
+                          <button
+                            type="button"
+                            onClick={() => window.open('https://console.anthropic.com/settings/keys', '_blank')}
+                            className="w-full mb-3 px-4 py-2.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm font-medium text-slate-900 dark:text-white hover:border-blue-500 transition-colors flex items-center gap-2"
+                          >
+                            <Icon name="open_in_new" size={18} />
+                            Get a key from Anthropic
+                          </button>
                           {apiKeyInputSection}
                         </div>
                       </div>
-                    )}
-                  </>
-                );
-              })()}
-            </div>
+                    );
+                  }
 
-            {/* Model Selector: only shown when Anthropic is the chat provider.
-                Google Gemini picks its own model elsewhere, so surfacing the
-                Claude model list while Gemini is selected is confusing. */}
-            {selectedProvider === 'Anthropic' && (
-              <div data-testid="anthropic-model-dropdown">
-                <label htmlFor="anthropic-model-select" className="text-sm text-slate-600 dark:text-slate-400 mb-2 block">Model</label>
-                <select
-                  id="anthropic-model-select"
-                  value={selectedModel}
-                  onChange={(e) => handleModelChange(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors appearance-none cursor-pointer"
-                >
-                  {anthropicModels.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
+                  return (
+                    <div key="gemini-tab" className="space-y-5">
+                      {/* Primary path: Google plan via Antigravity */}
+                      <div
+                        className={`px-4 py-3 rounded-xl border flex items-start justify-between gap-3 ${
+                          googlePlanReady
+                            ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
+                            : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        <div className="min-w-0 [&>div]:mb-0">
+                          <GeminiPlanStatus status={antigravity} />
+                          {googlePlanReady ? (
+                            <p className="text-xs text-emerald-700 dark:text-emerald-400 mt-1 break-words">Google plan ready</p>
+                          ) : geminiStatus.available && geminiStatus.email ? (
+                            <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 break-words">{geminiStatus.email}</p>
+                          ) : null}
+                          {!geminiStatus.available && geminiStatus.api_error && (
+                            <p
+                              data-testid="gemini-api-error"
+                              aria-label="Gemini API error"
+                              className="text-xs text-red-600 dark:text-red-400 mt-1 break-words"
+                            >
+                              {geminiStatus.api_error}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleRecheckGeminiStatus}
+                          disabled={recheckingGemini}
+                          data-testid="gemini-plan-recheck"
+                          className="shrink-0 text-xs font-medium px-2.5 py-1 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-500 transition-colors disabled:opacity-50"
+                        >
+                          {recheckingGemini ? 'Checking...' : 'Recheck'}
+                        </button>
+                      </div>
+
+                      {/* Default Gemini model selector */}
+                      <div data-testid="gemini-model-dropdown">
+                        <label htmlFor="gemini-model-select" className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-2 block">Default Gemini model</label>
+                        <select
+                          id="gemini-model-select"
+                          value={selectedGeminiModel}
+                          onChange={(e) => handleGeminiModelChange(e.target.value)}
+                          className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors appearance-none cursor-pointer"
+                        >
+                          {geminiModels.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Collapse fallback options when Google plan is already ready */}
+                      {googlePlanReady && (
+                        <button
+                          type="button"
+                          data-testid="gemini-other-options-toggle"
+                          aria-expanded={showOtherGeminiOptions}
+                          onClick={() => setShowOtherGeminiOptions((v) => !v)}
+                          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-600 transition-colors"
+                        >
+                          <span>Use Gemini CLI or an API key instead</span>
+                          <Icon
+                            name={showOtherGeminiOptions ? 'expand_less' : 'expand_more'}
+                            size={18}
+                            className="shrink-0 text-slate-500 dark:text-slate-400"
+                          />
+                        </button>
+                      )}
+
+                      {/* Fallback methods: shown automatically when Google plan is not ready, or on toggle */}
+                      {showGeminiFallbackOptions && (
+                        <div
+                          data-testid="gemini-other-options-panel"
+                          className={googlePlanReady ? 'pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4' : 'space-y-4'}
+                        >
+                          {/* Gemini CLI: for organizations with a Code Assist license */}
+                          <div>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">
+                              Does your company have a Gemini Code Assist license? yourOS can use its Gemini CLI sign-in when Antigravity isn't set up.
+                            </p>
+                            <div className="flex items-center gap-3 flex-wrap">
+                              <div
+                                data-testid="gemini-cli-ready-indicator"
+                                className="flex items-center gap-2 text-xs"
+                              >
+                                {geminiCliReady === null ? (
+                                  <>
+                                    <span className="w-2 h-2 rounded-full bg-slate-500" />
+                                    <span className="text-slate-500">Checking Gemini CLI...</span>
+                                  </>
+                                ) : geminiCliReady ? (
+                                  <>
+                                    <span className="w-2 h-2 rounded-full bg-green-500" />
+                                    <span className="text-green-600 dark:text-green-400">Gemini CLI is ready</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span className="w-2 h-2 rounded-full bg-red-500" />
+                                    <span className="text-red-600 dark:text-red-400">Gemini CLI not found or not signed in</span>
+                                  </>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                data-testid="gemini-cli-recheck"
+                                onClick={handleRecheckGeminiStatus}
+                                disabled={recheckingGemini}
+                                className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline transition-colors disabled:opacity-50"
+                              >
+                                {recheckingGemini ? 'Checking...' : 'Recheck'}
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* API key and Google Cloud setup */}
+                          <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+                            {keyStatusBanner}
+
+                            {googleConnected ? (
+                              <div className="mb-3 px-4 py-3 bg-white dark:bg-slate-800/80 border border-green-300 dark:border-green-700/60 rounded-lg flex items-center gap-2">
+                                <Icon name="check_circle" size={18} className="text-green-600 dark:text-green-400" />
+                                <span className="text-sm text-green-700 dark:text-green-400 font-medium">Connected with Google</span>
+                              </div>
+                            ) : googleOAuthAvailable ? (
+                              <button
+                                type="button"
+                                onClick={() => window.open('/api/auth/google', '_self')}
+                                className="w-full mb-3 px-4 py-2.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm font-medium text-slate-900 dark:text-white hover:border-blue-500 transition-colors flex items-center gap-2"
+                              >
+                                <Icon name="login" size={18} />
+                                Sign in with Google
+                              </button>
+                            ) : (
+                              <p className="text-sm text-slate-600 dark:text-slate-400 mb-3">
+                                Google sign-in is not set up yet. Paste a Gemini API key below.
+                              </p>
+                            )}
+
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+                              An API key is separate from your Google plan. You only need one if you don't use Antigravity.
+                            </p>
+
+                            <div className="mb-3">
+                              <button
+                                type="button"
+                                data-testid="gemini-advanced-toggle"
+                                onClick={() => setGeminiAdvancedOpen((v) => !v)}
+                                className="text-xs text-slate-500 dark:text-slate-400 underline hover:opacity-80"
+                              >
+                                {geminiAdvancedOpen ? 'Hide Google Cloud setup' : 'Advanced: set up through Google Cloud'}
+                              </button>
+                              {geminiAdvancedOpen && (
+                                <div
+                                  className={`mt-2 p-3 rounded-lg text-xs space-y-2 border bg-gradient-to-r from-blue-500/10 to-cyan-500/10 border-blue-500/30 ${
+                                    darkMode ? 'text-slate-800 dark:text-slate-200' : 'text-slate-700'
+                                  }`}
+                                  data-testid="gemini-key-help"
+                                >
+                                  <p>
+                                    Use the same{' '}
+                                    <a
+                                      href="https://console.cloud.google.com"
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className={`underline ${darkMode ? 'text-blue-700 dark:text-blue-300 hover:text-blue-200' : 'text-blue-600 hover:text-blue-700'}`}
+                                    >
+                                      Google Cloud project
+                                    </a>{' '}
+                                    you set up for Drive, Calendar, or Gmail. Three steps:
+                                  </p>
+                                  <ol className="list-decimal ml-5 space-y-1">
+                                    <li>
+                                      Enable{' '}
+                                      <a
+                                        href="https://console.cloud.google.com/apis/library/generativelanguage.googleapis.com"
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className={`underline ${darkMode ? 'text-blue-700 dark:text-blue-300 hover:text-blue-200' : 'text-blue-600 hover:text-blue-700'}`}
+                                      >
+                                        "Gemini API"
+                                      </a>{' '}
+                                      (formerly Generative Language API) in the API library. It takes about 30 seconds.
+                                    </li>
+                                    <li>Open Credentials and click Create credentials, API key.</li>
+                                    <li>
+                                      Edit the new key and restrict it to "Gemini API" under API restrictions. It only appears in the dropdown after step 1.
+                                    </li>
+                                  </ol>
+                                  <div className={`text-[10px] mt-2 leading-normal ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                                    <strong>Privacy:</strong> Google uses data from the free Gemini API tier to improve its products. For strict privacy, use a paid tier or Vertex AI. See the{' '}
+                                    <a
+                                      href="https://ai.google.dev/gemini-api/terms#data-use-unpaid"
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="underline text-blue-600 dark:text-blue-400"
+                                    >
+                                      official privacy notice
+                                    </a>{' '}
+                                    for details.
+                                  </div>
+                                  <p>
+                                    Only using Gemini for chat? Grab a free key at{' '}
+                                    <a
+                                      href="https://aistudio.google.com/apikey"
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className={`underline ${darkMode ? 'text-blue-700 dark:text-blue-300 hover:text-blue-200' : 'text-blue-600 hover:text-blue-700'}`}
+                                    >
+                                      Google AI Studio
+                                    </a>{' '}
+                                    instead. It's one click and ties to your personal Google account.
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+
+                            {apiKeyInputSection}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
-            )}
 
-            </div>
-          </div>
-          </div>
-
-          <div className={activeSection !== 'section-connections' ? 'hidden' : 'space-y-6'}>
-          {codexOffered && <ChatGptPlanCard className={cardClass} />}
-          <div className={cardClass} data-testid="chat-backend-section">
-          <h2 className="text-lg font-semibold mb-1">AI backend</h2>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">
-            Pick which sign-in powers every AI feature in yourOS: chat, tasks, specs, and more. Your Claude subscription costs nothing extra if you already pay for Pro or Max. Using your Anthropic key charges per message.
-          </p>
-          <div className="space-y-2" data-testid="chat-backend-radios">
-            {[
-              { value: 'auto' as const, label: 'Auto pick the best one' },
-              { value: 'claude_code' as const, label: 'Always use my Claude subscription' },
-              { value: 'anthropic_api' as const, label: 'Always use my Anthropic API key' },
-            ].map((opt) => (
-              <label
-                key={opt.value}
-                className={`flex items-center gap-3 p-2.5 rounded-lg border cursor-pointer transition-colors ${
-                  chatBackendPreference === opt.value
-                    ? 'accent-border accent-highlight'
-                    : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/50 hover:border-slate-600'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="chat-backend-preference"
-                  value={opt.value}
-                  checked={chatBackendPreference === opt.value}
-                  onChange={() => handleChatBackendPreferenceChange(opt.value)}
-                  className="accent-blue-500"
-                />
-                <span className="text-sm text-slate-800 dark:text-slate-200">{opt.label}</span>
-              </label>
-            ))}
-          </div>
-
-          <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-sm font-medium text-slate-800 dark:text-slate-200">Use my API key if my plan can't answer</span>
-              <Toggle checked={allowPaidFallback} onChange={() => handlePaidFallbackToggle(!allowPaidFallback)} testId="paid-fallback-toggle" label="Use my API key if my plan can't answer" />
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              API keys can cost money for each message. When this is off, yourOS tells you what went wrong and waits.
-            </p>
-          </div>
-
-          <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">
-            <div className="flex items-center gap-3 flex-wrap">
-              <div
-                data-testid="claude-code-ready-indicator"
-                className="flex items-center gap-2 text-xs"
-              >
-                {claudeCodeReady === null ? (
-                  <>
-                    <span className="w-2 h-2 rounded-full bg-slate-500" />
-                    <span className="text-slate-500">Checking your Claude sign-in...</span>
-                  </>
-                ) : claudeCodeReady ? (
-                  <>
-                    <span className="w-2 h-2 rounded-full bg-green-500" />
-                    <span className="text-green-600 dark:text-green-400" data-testid="claude-auth-status-signed-in">Claude subscription is ready</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="w-2 h-2 rounded-full bg-amber-500" />
-                    <span className="text-amber-600 dark:text-amber-400" data-testid="claude-auth-status-not-signed-in">Claude subscription not signed in</span>
-                  </>
-                )}
+              {/* Shared paid-fallback opt-in strip */}
+              <div className="border-t border-slate-200 dark:border-slate-800 pt-4 mt-5">
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-sm font-medium text-slate-800 dark:text-slate-200">Use my API key if my plan can't answer</span>
+                  <Toggle checked={allowPaidFallback} onChange={() => handlePaidFallbackToggle(!allowPaidFallback)} testId="paid-fallback-toggle" label="Use my API key if my plan can't answer" />
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  API keys can cost money for each message. When this is off, yourOS tells you what went wrong and waits.
+                </p>
               </div>
-              <button
-                data-testid="claude-recheck-button"
-                onClick={handleRecheckClaudeStatus}
-                disabled={recheckingClaude}
-                className="text-xs px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-500 transition-colors disabled:opacity-50"
-              >
-                {recheckingClaude ? 'Checking...' : 'Re-check'}
-              </button>
             </div>
-            {claudeCodeReady === false && (
-              <div className="mt-3 p-3 rounded-lg bg-slate-50/60 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-sm text-slate-700 dark:text-slate-300" data-testid="claude-login-instructions">
-                <p className="font-medium text-slate-900 dark:text-white mb-1.5">To sign in with Claude Pro or Max</p>
-                <ol className="list-decimal list-inside space-y-1 text-sm">
-                  <li>Open the Terminal app on your computer.</li>
-                  <li>Type <code className="px-1 py-0.5 bg-white dark:bg-slate-900 rounded text-green-600 dark:text-green-400 font-mono text-xs">claude</code> and press Enter.</li>
-                  <li>A browser window opens. Sign in with the same Claude account you use for your Pro or Max plan.</li>
-                  <li>Come back here and click Re-check.</li>
-                </ol>
-                <p className="mt-2 text-slate-600 dark:text-slate-400 text-xs">Already inside a Claude session? Type <code className="font-mono">/login</code> instead.</p>
-              </div>
-            )}
-          </div>
-          </div>
-          </div>
+          </section>
 
-          {/* ── Connections Tab ──────────────────────── */}
-          <div id="section-connections" className={`lg:col-span-2 space-y-6${activeSection !== 'section-connections' ? ' hidden' : ''}`}>
-          <div className="space-y-4">
+          {/* 2. Import & Tools */}
+          <section data-testid="settings-section-import-tools" className={connectionSectionClass}>
+            <p className={connectionSectionHeaderClass}>Import & Tools</p>
+
+            {/* Import plans, project instructions, and memories from other AI tools */}
+            <div className={cardClass} data-testid="ai-tool-importer-section">
+              <AiToolImporter />
+            </div>
+
+            {/* Tool servers (S021, →2925): add MCP tools and choose which ones
+                chat is allowed to use. The component brings its own "Add tools"
+                heading, search box, and per-server Allow in chat checkbox, so
+                the card adds no extra heading of its own. */}
+            <div className={cardClass} data-testid="mcp-installer-section">
+              <McpInstaller />
+            </div>
+
+            {/* Custom tack commands */}
+            <div className={cardClass} data-testid="custom-verbs-section">
+              <CustomVerbs />
+            </div>
+          </section>
+
+          {/* 3. Connected Apps */}
+          <section data-testid="settings-section-connected-apps" className={connectionSectionClass}>
+            <p className={connectionSectionHeaderClass}>Connected Apps</p>
+          <div className="space-y-3">
             {/* Google pill */}
             <button
               onClick={() => setExpandedConnection(expandedConnection === 'google' ? null : 'google')}
-              className="w-full flex items-center gap-3 px-4 py-3 bg-slate-100 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/50 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors text-left"
+              className="w-full flex items-center gap-3 px-4 py-3.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm rounded-xl hover:border-slate-300 dark:hover:border-slate-700 transition-colors text-left"
               data-testid="pill-google"
             >
               <span className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
@@ -2006,7 +2045,7 @@ export default function Settings() {
               <>
                 <button
                   onClick={() => setExpandedConnection(expandedConnection === 'slack' ? null : 'slack')}
-                  className="w-full flex items-center gap-3 px-4 py-3 bg-slate-100 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/50 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors text-left"
+                  className="w-full flex items-center gap-3 px-4 py-3.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm rounded-xl hover:border-slate-300 dark:hover:border-slate-700 transition-colors text-left"
                   data-testid="pill-slack"
                 >
                   <span className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
@@ -2037,7 +2076,7 @@ export default function Settings() {
             {/* GitHub pill */}
             <button
               onClick={() => setExpandedConnection(expandedConnection === 'github' ? null : 'github')}
-              className="w-full flex items-center gap-3 px-4 py-3 bg-slate-100 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/50 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors text-left"
+              className="w-full flex items-center gap-3 px-4 py-3.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm rounded-xl hover:border-slate-300 dark:hover:border-slate-700 transition-colors text-left"
               data-testid="pill-github"
             >
               <span
@@ -2106,7 +2145,7 @@ export default function Settings() {
               <>
                 <button
                   onClick={() => setExpandedConnection(expandedConnection === 'atlassian' ? null : 'atlassian')}
-                  className="w-full flex items-center gap-3 px-4 py-3 bg-slate-100 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/50 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors text-left"
+                  className="w-full flex items-center gap-3 px-4 py-3.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm rounded-xl hover:border-slate-300 dark:hover:border-slate-700 transition-colors text-left"
                   data-testid="pill-atlassian"
                 >
                   <span
@@ -2173,30 +2212,7 @@ export default function Settings() {
               </>
             )}
 
-            {/* Import plans, project instructions, and memories from other AI tools */}
-            <div className={cardClass} data-testid="ai-tool-importer-section">
-              <AiToolImporter />
-            </div>
-
-            {/* Tool servers (S021, →2925): add MCP tools and choose which ones
-                chat is allowed to use. The component brings its own "Add tools"
-                heading, search box, and per-server Allow in chat checkbox, so
-                the card adds no extra heading of its own. */}
-            <div className={cardClass} data-testid="mcp-installer-section">
-              <McpInstaller />
-            </div>
-
-            {/* Custom tack commands */}
-            <div className={cardClass} data-testid="custom-verbs-section">
-              <CustomVerbs />
-            </div>
-
-
-
           </div>
-
-          {/* Divider */}
-          <div className="h-px bg-slate-200 dark:bg-slate-700/50 my-6" />
 
         <div className={cardClass}>
           <div className="flex items-center gap-2 mb-5">
@@ -2278,6 +2294,7 @@ export default function Settings() {
             </div>
           )}
           </div>
+          </section>
           </div>
 
           {/* ── Team Admin (gated) ──────────────────── */}

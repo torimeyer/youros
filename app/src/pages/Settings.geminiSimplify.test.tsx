@@ -139,7 +139,7 @@ describe('Settings: simplified Gemini setup', () => {
 
     const otherToggle = screen.getByTestId('gemini-other-options-toggle')
     expect(otherToggle).toHaveAttribute('aria-expanded', 'false')
-    expect(otherToggle).toHaveTextContent('Other ways to connect Gemini (CLI, API key, Google Cloud)')
+    expect(otherToggle).toHaveTextContent('Use Gemini CLI or an API key instead')
 
     expect(screen.queryByTestId('gemini-cli-ready-indicator')).not.toBeInTheDocument()
     expect(screen.queryByTestId('gemini-advanced-toggle')).not.toBeInTheDocument()
@@ -196,8 +196,7 @@ describe('Settings: simplified Gemini setup', () => {
     expect(anthropicInput.className).toMatch(/\bpl-3\b/)
     expect(anthropicInput.className).not.toMatch(/\bpx-3\b/)
 
-    const setupSection = screen.getByTestId('api-key-setup-section')
-    fireEvent.click(within(setupSection).getByText('Google Gemini'))
+    fireEvent.click(screen.getByTestId('provider-tab-gemini'))
 
     const otherToggle = await screen.findByTestId('gemini-other-options-toggle')
     fireEvent.click(otherToggle)
@@ -208,7 +207,7 @@ describe('Settings: simplified Gemini setup', () => {
     expect(geminiInput.className).not.toMatch(/\bpx-3\b/)
   })
 
-  it('shows Google plan ready without truncation on the Gemini provider card when Antigravity is ready', async () => {
+  it('shows Google plan ready without truncation on the Gemini tab when Antigravity is ready', async () => {
     mockSettingsApi({
       antigravity: 'ready',
       geminiStatusAvailable: true,
@@ -216,15 +215,15 @@ describe('Settings: simplified Gemini setup', () => {
     })
     renderSettings()
 
-    const geminiCard = screen.getByTestId('provider-card-gemini')
+    const aiAccountsCard = screen.getByTestId('ai-accounts-card')
     await waitFor(() => {
-      expect(within(geminiCard).getByText('Google plan ready')).toBeInTheDocument()
+      expect(within(aiAccountsCard).getByText('Google plan ready')).toBeInTheDocument()
     })
-    expect(within(geminiCard).queryByText('Configured via API Key')).not.toBeInTheDocument()
-    expect(within(geminiCard).getByText('Google plan ready').className).not.toMatch(/\btruncate\b/)
+    expect(within(aiAccountsCard).queryByText('Configured via API Key')).not.toBeInTheDocument()
+    expect(within(aiAccountsCard).getByText('Google plan ready').className).not.toMatch(/\btruncate\b/)
   })
 
-  it('wraps Configured via API Key without truncate on the Gemini provider card when Antigravity is not ready', async () => {
+  it('wraps Configured via API Key without truncate on the Gemini tab when Antigravity is not ready', async () => {
     mockSettingsApi({
       antigravity: 'not_installed',
       geminiStatusAvailable: true,
@@ -232,8 +231,8 @@ describe('Settings: simplified Gemini setup', () => {
     })
     renderSettings()
 
-    const geminiCard = screen.getByTestId('provider-card-gemini')
-    const statusText = await within(geminiCard).findByText('Configured via API Key')
+    const aiAccountsCard = screen.getByTestId('ai-accounts-card')
+    const statusText = await within(aiAccountsCard).findByText('Configured via API Key')
     expect(statusText.className).not.toMatch(/\btruncate\b/)
   })
 

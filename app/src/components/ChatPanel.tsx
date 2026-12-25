@@ -839,6 +839,36 @@ export function ChatPanel() {
     setGeminiPathway(p)
   }
 
+  const [handoffMenuOpen, setHandoffMenuOpen] = useState(false)
+  const handoffMenuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    setHandoffMenuOpen(false)
+  }, [defaultChatModel, sideBySideEnabled, activeTabId, isStreaming])
+
+  useEffect(() => {
+    if (!handoffMenuOpen) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setHandoffMenuOpen(false)
+      }
+    }
+    const handleMouseDown = (event: MouseEvent) => {
+      if (
+        handoffMenuRef.current &&
+        !handoffMenuRef.current.contains(event.target as Node)
+      ) {
+        setHandoffMenuOpen(false)
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    document.addEventListener('mousedown', handleMouseDown)
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown)
+      document.removeEventListener('mousedown', handleMouseDown)
+    }
+  }, [handoffMenuOpen])
+
   // Id of the assistant bubble currently receiving streaming tokens.
   // During a single-model reply this stays null so the token handler
   // falls back to the append-to-last-assistant path. During a multi-AI
@@ -2527,8 +2557,12 @@ export function ChatPanel() {
     .find((m) => isChatModel(m.model))
   const handoffSourceModel =
     latestModelAssistantMsg?.model ?? (isChatModel(defaultChatModel) ? defaultChatModel : 'claude')
+  const handoffExcludedModel =
+    !sideBySideEnabled && isChatModel(defaultChatModel)
+      ? defaultChatModel
+      : handoffSourceModel
   const handoffTargets = chatModels.filter(
-    (m) => m.state === 'ready' && m.key !== handoffSourceModel,
+    (m) => m.state === 'ready' && m.key !== handoffExcludedModel,
   )
   const showHandoffBar =
     !isStreaming &&
@@ -2538,6 +2572,7 @@ export function ChatPanel() {
 
   const handleHandoff = (target: ChatModel) => {
     if (isStreaming || placeholderAwaitingServer) return
+    setHandoffMenuOpen(false)
     const summary = buildHandoffSummary(messages, handoffSourceModel, target.label)
     setSideBySideEnabled(false)
     setDefaultChatModel(target.key)
@@ -3792,8 +3827,8 @@ export function ChatPanel() {
 
         {/* NEEDLE: removed gray box container around input */}
         <div className="flex flex-col gap-1.5">
-          {/* Row 1: provider + model selectors + memory pill */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Row 1: provider selector pills + memory pill */}
+          <div className="flex flex-wrap items-center gap-1.5">
             {chatModels.filter((m) => m.key !== 'codex' || m.state !== 'not_installed').map((m) => {
               const pill = 'shrink-0 px-3 py-1.5 rounded-full border text-xs font-medium transition-all cursor-pointer hover:scale-105'
               const idle = 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -3840,16 +3875,6 @@ export function ChatPanel() {
                 </span>
               )}
             </button>
-            <ChatModelPicker
-              provider={defaultChatModel}
-              hidden={sideBySideEnabled}
-              selectedModelId={selectedModels[defaultChatModel] ?? ''}
-              onSelectModel={handleSelectModel}
-              claudePathway={claudePathway}
-              onSelectClaudePathway={handleSetClaudePathway}
-              geminiPathway={geminiPathway}
-              onSelectGeminiPathway={handleSetGeminiPathway}
-            />
             {sideBySideEnabled && (
               <span
                 data-testid="chat-all-mode-hint"
@@ -3858,30 +3883,10 @@ export function ChatPanel() {
                 Asking {allModeLabels.join(', ')} side by side
               </span>
             )}
-            <div className="ml-auto">
+            <div className="ml-auto shrink-0">
               <MemoryPill />
             </div>
           </div>
-          {showHandoffBar && (
-            <div
-              data-testid="chat-handoff-bar"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              {handoffTargets.map((target) => (
-                <button
-                  key={target.key}
-                  type="button"
-                  onClick={() => handleHandoff(target)}
-                  data-testid={`chat-handoff-${target.key}`}
-                  title={`Switch to ${target.label} and send a summary of the conversation so far`}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
-                >
-                  <Icon name="swap_horiz" className="text-sm text-slate-500 dark:text-slate-400" />
-                  <span>Hand off to {target.label}</span>
-                </button>
-              ))}
-            </div>
-          )}
           {/* UAT item 11: messages typed while a turn is streaming queue up and
               send in order when it finishes. Show them so it feels like Claude
               Code / Gemini CLI rather than silently swallowing the input. */}
@@ -3941,7 +3946,7 @@ export function ChatPanel() {
               data-testid="chat-composer-toolbar"
               className="flex items-center justify-between gap-2 px-2 pb-2 pt-1"
             >
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => { setShowGiphy(!showGiphy); setGiphyInitialSearch('') }}
@@ -3986,7 +3991,74 @@ export function ChatPanel() {
                   </button>
                 )}
               </div>
-              <div className="flex items-center">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <ChatModelPicker
+                  provider={defaultChatModel}
+                  hidden={sideBySideEnabled}
+                  selectedModelId={selectedModels[defaultChatModel] ?? ''}
+                  onSelectModel={handleSelectModel}
+                  claudePathway={claudePathway}
+                  onSelectClaudePathway={handleSetClaudePathway}
+                  geminiPathway={geminiPathway}
+                  onSelectGeminiPathway={handleSetGeminiPathway}
+                  align="right"
+                />
+                {showHandoffBar && (
+                  <div ref={handoffMenuRef} className="relative inline-flex items-center shrink-0">
+                    <button
+                      type="button"
+                      data-testid="chat-handoff-trigger"
+                      aria-expanded={handoffMenuOpen}
+                      aria-haspopup="menu"
+                      onClick={() => setHandoffMenuOpen((prev) => !prev)}
+                      title="Send a summary of this chat to another AI"
+                      className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer shrink-0"
+                    >
+                      <Icon name="swap_horiz" className="text-sm text-slate-500 dark:text-slate-400" />
+                      <span>Hand off</span>
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 12 12"
+                        className={`w-3 h-3 shrink-0 transition-transform ${handoffMenuOpen ? 'rotate-180' : ''}`}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.75"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M3 4.5 6 7.5 9 4.5" />
+                      </svg>
+                    </button>
+                    {handoffMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Hand off conversation to another AI"
+                        data-testid="chat-handoff-menu"
+                        className="absolute bottom-full right-0 mb-1.5 z-50 min-w-[180px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-1.5 text-xs text-slate-700 dark:text-slate-200"
+                      >
+                        <div className="px-2 pb-1 pt-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Hand off to
+                        </div>
+                        <div className="flex flex-col gap-0.5">
+                          {handoffTargets.map((target) => (
+                            <button
+                              key={target.key}
+                              type="button"
+                              role="menuitem"
+                              onClick={() => handleHandoff(target)}
+                              data-testid={`chat-handoff-${target.key}`}
+                              title={`Switch to ${target.label} and send a summary of the conversation so far`}
+                              className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                            >
+                              <Icon name="swap_horiz" className="text-sm text-slate-500 dark:text-slate-400 shrink-0" />
+                              <span className="truncate">Hand off to {target.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {isStreaming ? (
                   <button
                     type="button"

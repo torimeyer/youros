@@ -230,16 +230,8 @@ describe('Settings', () => {
 
     it('shows both Gemini key paths (AI Studio and Google Cloud) when Gemini is selected', () => {
       renderSettings()
-      // Click the Google Gemini provider card in the "Set Up Provider" section.
-      // There are two cards (Default Chat AI and Set Up Provider), click the
-      // second (Set Up Provider) one.
-      const geminiCards = screen.getAllByText('Google Gemini')
-      // The Set Up Provider card is the one NOT inside default-llm testid.
-      const setupCard = geminiCards.find(
-        (el) => !el.closest('[data-testid^="default-llm-"]')
-      )
-      expect(setupCard).toBeTruthy()
-      fireEvent.click(setupCard!.closest('div[class*="cursor-pointer"]')!)
+      // Switch to the Gemini tab inside the unified AI Accounts card.
+      fireEvent.click(screen.getByTestId('provider-tab-gemini'))
 
       // Cloud setup instructions are behind the Advanced toggle (collapsed by default).
       // Expand it first, then verify both paths still appear.
@@ -393,99 +385,110 @@ describe('Settings', () => {
     })
   })
 
-  describe('AI Provider selector', () => {
-    it('renders the AI Provider section with Claude and Gemini options', () => {
+  describe('AI Accounts unified card and Connections sections', () => {
+    it('renders all 3 distinct Connections sections and the unified 3-tab AI Accounts card without redundant default-provider tiles', () => {
       renderSettings()
-      expect(screen.getByTestId('ai-provider-section')).toBeInTheDocument()
-      expect(screen.getByTestId('provider-card-claude')).toBeInTheDocument()
-      expect(screen.getByTestId('provider-card-gemini')).toBeInTheDocument()
-      expect(screen.getByText('Claude')).toBeInTheDocument()
-      expect(screen.getByText('Gemini')).toBeInTheDocument()
+      expect(screen.getByTestId('settings-section-ai-accounts')).toBeInTheDocument()
+      expect(screen.getByTestId('settings-section-import-tools')).toBeInTheDocument()
+      expect(screen.getByTestId('settings-section-connected-apps')).toBeInTheDocument()
+
+      const aiAccountsCard = screen.getByTestId('ai-accounts-card')
+      expect(aiAccountsCard).toBeInTheDocument()
+      expect(within(aiAccountsCard).getByRole('heading', { name: 'AI Accounts' })).toBeInTheDocument()
+      expect(screen.getByTestId('provider-tab-anthropic')).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByTestId('provider-tab-gemini')).toHaveAttribute('aria-pressed', 'false')
+      expect(screen.getByTestId('provider-tab-codex')).toHaveAttribute('aria-pressed', 'false')
+      expect(screen.queryByTestId('provider-card-claude')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('provider-card-gemini')).not.toBeInTheDocument()
     })
 
-    it('shows api_error text when gemini status returns api_reachable=false with an error', async () => {
+    it('switches cleanly across Claude, Gemini, and Codex tabs inside AI Accounts', async () => {
+      vi.mocked(api.get).mockImplementation((path: string) => {
+        if (path === '/chatgpt/status') return Promise.resolve({ state: 'ready', email: 'me@example.com' })
+        return Promise.resolve({})
+      })
+      renderSettings()
+
+      // Default tab is Claude
+      expect(screen.getByTestId('claude-code-ready-indicator')).toBeInTheDocument()
+      expect(screen.getByTestId('chat-backend-radios')).toBeInTheDocument()
+      expect(screen.getByTestId('anthropic-model-dropdown')).toBeInTheDocument()
+
+      // Switch to Gemini tab
+      fireEvent.click(screen.getByTestId('provider-tab-gemini'))
+      expect(screen.getByTestId('provider-tab-gemini')).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByTestId('gemini-plan-status')).toBeInTheDocument()
+      expect(screen.getByTestId('gemini-model-dropdown')).toBeInTheDocument()
+      expect(screen.queryByTestId('anthropic-model-dropdown')).not.toBeInTheDocument()
+
+      // Switch to Codex tab
+      fireEvent.click(screen.getByTestId('provider-tab-codex'))
+      expect(screen.getByTestId('provider-tab-codex')).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByTestId('codex-account-panel')).toBeInTheDocument()
+      await waitFor(() => {
+        expect(screen.getByTestId('chatgpt-plan-card')).toHaveTextContent('Connected as me@example.com')
+      })
+
+      // Switch back to Claude tab
+      fireEvent.click(screen.getByTestId('provider-tab-anthropic'))
+      expect(screen.getByTestId('provider-tab-anthropic')).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByTestId('anthropic-model-dropdown')).toBeInTheDocument()
+    })
+
+    it('shows api_error text on the Gemini tab when gemini status returns api_reachable=false with an error', async () => {
       vi.mocked(api.get).mockImplementation((path: string) => {
         if (path === '/gemini/status')
           return Promise.resolve({ available: false, email: null, api_error: 'serviceusage.services.use permission denied' })
         return Promise.resolve({})
       })
       renderSettings()
+      fireEvent.click(screen.getByTestId('provider-tab-gemini'))
       await waitFor(() => {
         expect(screen.getByTestId('gemini-api-error')).toBeInTheDocument()
       })
       expect(screen.getByTestId('gemini-api-error')).toHaveTextContent('permission denied')
     })
 
-    it('does not show api_error element when gemini is available', async () => {
+    it('does not show api_error element on the Gemini tab when gemini is available', async () => {
       vi.mocked(api.get).mockImplementation((path: string) => {
         if (path === '/gemini/status')
           return Promise.resolve({ available: true, email: 'user@example.com', api_error: null })
         return Promise.resolve({})
       })
       renderSettings()
+      fireEvent.click(screen.getByTestId('provider-tab-gemini'))
       await waitFor(() => {
-        expect(screen.getByTestId('provider-card-gemini')).not.toBeDisabled()
+        expect(screen.getByText('user@example.com')).toBeInTheDocument()
       })
       expect(screen.queryByTestId('gemini-api-error')).not.toBeInTheDocument()
     })
 
-    it('selects Gemini provider and persists to API', async () => {
-      vi.mocked(api.get).mockImplementation((path: string) => {
-        if (path === '/gemini/status') return Promise.resolve({ available: true, email: null })
-        return Promise.resolve({})
-      })
-      renderSettings()
-      await waitFor(() => {
-        expect(screen.getByTestId('provider-card-gemini')).not.toBeDisabled()
-      })
-      fireEvent.click(screen.getByTestId('provider-card-gemini'))
-      expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { default_provider: 'gemini' })
-    })
-
-    it('selects Claude provider and persists to API', async () => {
-      vi.mocked(api.get).mockImplementation((path: string) => {
-        if (path === '/gemini/status') return Promise.resolve({ available: true, email: null })
-        return Promise.resolve({})
-      })
-      renderSettings()
-      await waitFor(() => {
-        expect(screen.getByTestId('provider-card-gemini')).not.toBeDisabled()
-      })
-      fireEvent.click(screen.getByTestId('provider-card-gemini'))
-      vi.clearAllMocks()
-      fireEvent.click(screen.getByTestId('provider-card-claude'))
-      expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { default_provider: 'claude' })
-    })
-
     it('loads default_model from API on mount and updates the store', async () => {
       const mockedApiGet = vi.mocked(api.get)
-      mockedApiGet.mockResolvedValue({
-        default_model: '@gemini',
-      })
+      mockedApiGet.mockImplementation((path: string) =>
+        path === '/settings' ? Promise.resolve({ default_model: '@gemini' }) : Promise.resolve({})
+      )
 
       renderSettings()
 
       await waitFor(() => {
         expect(useAppStore.getState().defaultChatModel).toBe('gemini')
       })
+      mockedApiGet.mockResolvedValue({})
     })
 
     it('falls back to provider field when default_model is not set', async () => {
       const mockedApiGet = vi.mocked(api.get)
-      mockedApiGet.mockResolvedValue({
-        provider: 'Google Gemini',
-      })
+      mockedApiGet.mockImplementation((path: string) =>
+        path === '/settings' ? Promise.resolve({ provider: 'Google Gemini' }) : Promise.resolve({})
+      )
 
       renderSettings()
 
       await waitFor(() => {
         expect(useAppStore.getState().defaultChatModel).toBe('gemini')
       })
-    })
-
-    it('renders the Set Up Provider label', () => {
-      renderSettings()
-      expect(screen.getByText('Set Up Provider')).toBeInTheDocument()
+      mockedApiGet.mockResolvedValue({})
     })
   })
 
@@ -504,12 +507,12 @@ describe('Settings', () => {
       await waitFor(() => {
         expect(screen.getByTestId('anthropic-model-dropdown')).toBeInTheDocument()
       })
-      // Switch to Gemini
-      const geminiCard = screen.getByText('Google Gemini').closest('div[class*="cursor-pointer"]')!
-      fireEvent.click(geminiCard)
+      // Switch to Gemini tab
+      fireEvent.click(screen.getByTestId('provider-tab-gemini'))
       await waitFor(() => {
         expect(screen.queryByTestId('anthropic-model-dropdown')).not.toBeInTheDocument()
       })
+      expect(screen.getByTestId('gemini-model-dropdown')).toBeInTheDocument()
     })
 
     it('shows current Claude models (Opus 5.5, Fable 5.2, Sonnet 5.5, Haiku 5.5)', async () => {
@@ -819,33 +822,31 @@ describe('Settings', () => {
     // "texting-from-phone surfaces are fully removed" test above.
   })
 
-  describe('Chat backend section (Fix 2: separate card)', () => {
-    it('renders a separate Chat backend section with its own heading', () => {
+  describe('Chat backend section (unified inside AI Accounts Claude tab)', () => {
+    it('renders Claude sign-in preference inside the unified AI Accounts card', () => {
       renderSettings()
-      expect(screen.getByTestId('chat-backend-section')).toBeInTheDocument()
-      expect(screen.getByText('AI backend')).toBeInTheDocument()
+      const aiAccountsCard = screen.getByTestId('ai-accounts-card')
+      expect(within(aiAccountsCard).getByTestId('chat-backend-section')).toBeInTheDocument()
+      expect(within(aiAccountsCard).getByText('Claude sign-in preference')).toBeInTheDocument()
     })
 
-    it('AI Provider section has its own heading separate from Chat backend', () => {
+    it('AI Accounts card has a single top-level AI Accounts heading', () => {
       renderSettings()
-      const aiSection = screen.getByTestId('ai-provider-section')
-      expect(aiSection).toBeInTheDocument()
-      expect(aiSection.querySelector('h2')?.textContent).toBe('AI Provider')
+      const aiAccountsCard = screen.getByTestId('ai-accounts-card')
+      expect(aiAccountsCard).toBeInTheDocument()
+      expect(aiAccountsCard.querySelector('h2')?.textContent).toBe('AI Accounts')
     })
 
-    it('chat backend radios are inside the chat-backend-section, not ai-provider-section', () => {
+    it('renders all 3 Claude sign-in preference radios inside the chat-backend-section', () => {
       renderSettings()
       const chatBackendSection = screen.getByTestId('chat-backend-section')
       const radios = chatBackendSection.querySelectorAll('input[type="radio"]')
       expect(radios.length).toBe(3)
-      const aiProviderSection = screen.getByTestId('ai-provider-section')
-      expect(aiProviderSection.querySelector('input[type="radio"]')).toBeNull()
     })
 
-    it('toggling provider does NOT call chat_backend_preference API', () => {
+    it('toggling provider tab does NOT call chat_backend_preference API', () => {
       renderSettings()
-      const geminiCard = screen.getByText('Google Gemini').closest('div[class*="cursor-pointer"]')!
-      fireEvent.click(geminiCard)
+      fireEvent.click(screen.getByTestId('provider-tab-gemini'))
       const patchCalls = vi.mocked(api.patch).mock.calls
       const chatBackendCalls = patchCalls.filter(
         ([, body]) => body && typeof body === 'object' && 'chat_backend_preference' in body
