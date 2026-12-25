@@ -1067,6 +1067,10 @@ class OstkService:
             )
         except subprocess.TimeoutExpired:
             raise OstkError(f"ostk command timed out: {' '.join(cmd)}")
+        except (FileNotFoundError, PermissionError):
+            # The installer promises chat, tasks, and settings work without
+            # ostk, and callers already handle OstkError.
+            raise OstkError("ostk is not installed") from None
         output = result.stdout.strip()
         if result.returncode != 0:
             # →2193: robust success detection. ostk may exit non-zero when a

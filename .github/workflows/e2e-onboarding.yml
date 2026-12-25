@@ -14,7 +14,8 @@ on:
 
 jobs:
   e2e-onboarding:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04, which Playwright cannot install on yet.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
 
     steps:
