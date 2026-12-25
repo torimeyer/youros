@@ -3,6 +3,7 @@ import { useChatModels } from "../lib/chatModels";
 import { GeminiPlanStatus, type AntigravityStatus } from "../components/GeminiPlanStatus";
 import { useState, useEffect, useRef } from 'react';
 import GuardrailsPanel from '../components/GuardrailsPanel';
+import SpecSyncSettingsCard from '../components/SpecSyncSettingsCard';
 import { useAppStore, PROVIDER_TO_MODEL, type AccentColor } from '../stores/app';
 import Icon from '../components/Icon';
 import PageShell from '../components/PageShell';
@@ -1188,6 +1189,11 @@ export default function Settings() {
           {/* Agent Guardrails */}
           <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800">
             <GuardrailsPanel embedded />
+          </div>
+
+          {/* External Spec Sync */}
+          <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800">
+            <SpecSyncSettingsCard />
           </div>
           </div>
           </div>

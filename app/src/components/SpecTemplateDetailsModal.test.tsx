@@ -43,7 +43,12 @@ describe('SpecTemplateDetailsModal', () => {
       target: { value: 'Ship by end of quarter for the PM community.' },
     })
 
-    // Click Create plan. onSubmit fires with the exact entered fields.
+    // Draft-first helper note explains why the template creates a draft first.
+    expect(screen.getByTestId('spec-template-draft-helper')).toHaveTextContent(
+      'Creates a draft so you can refine it with codebase context before building.',
+    )
+
+    // Click Create draft. onSubmit fires with the exact entered fields and kind: 'draft'.
     fireEvent.click(screen.getByTestId('spec-template-apply'))
 
     await waitFor(() => {
@@ -52,6 +57,7 @@ describe('SpecTemplateDetailsModal', () => {
     expect(onSubmit).toHaveBeenCalledWith({
       title: 'Launch Marketing Site',
       note: 'Ship by end of quarter for the PM community.',
+      kind: 'draft',
     })
   })
 
@@ -164,11 +170,90 @@ describe('SpecTemplateDetailsModal', () => {
     })
     expect(onSubmit).toHaveBeenCalledWith({
       title: 'New Feature',
-      note: 'What should this feature do?: Add keyboard shortcuts\nWho is this for?: Power users',
+      note: '',
       inputs: {
         goal: 'Add keyboard shortcuts',
         audience: 'Power users',
       },
+      kind: 'draft',
+    })
+  })
+
+  it('submits structured inputs without echoing them into note and defaults kind to draft', async () => {
+    const onSubmit = vi.fn()
+    const onClose = vi.fn()
+    const refactorTemplate = {
+      id: 'refactor-cleanup',
+      name: 'Refactor & Cleanup',
+      description: 'Clean up technical debt while keeping existing behavior intact.',
+      icon: 'cleaning_services',
+      acceptance_criteria: ['All tests stay green.'],
+      tasks: ['Audit call sites', 'Simplify modules'],
+      user_inputs: [
+        {
+          key: 'target',
+          label: 'What module, helper, or area needs cleanup?',
+          placeholder: 'e.g. oversized specs router',
+          type: 'text' as const,
+          required: true,
+        },
+        {
+          key: 'boundary',
+          label: 'What behavior or contract must stay unchanged?',
+          placeholder: 'e.g. keep all REST response shapes',
+          type: 'text' as const,
+          required: false,
+        },
+        {
+          key: 'scope',
+          label: 'Which specific folder, page, or files should this touch?',
+          placeholder: 'e.g. app/src/pages/Specs.tsx and api/routers/specs.py',
+          type: 'text' as const,
+          required: false,
+        },
+      ],
+    }
+
+    render(
+      <SpecTemplateDetailsModal
+        open={true}
+        template={refactorTemplate}
+        onClose={onClose}
+        onSubmit={onSubmit}
+      />,
+    )
+
+    expect(screen.getByTestId('spec-template-draft-helper')).toHaveTextContent(
+      'Creates a draft so you can refine it with codebase context before building.',
+    )
+
+    fireEvent.change(screen.getByPlaceholderText('e.g. oversized specs router'), {
+      target: { value: 'Specs page' },
+    })
+    fireEvent.change(screen.getByPlaceholderText('e.g. keep all REST response shapes'), {
+      target: { value: 'Keep existing API payloads unchanged' },
+    })
+    fireEvent.change(
+      screen.getByPlaceholderText('e.g. app/src/pages/Specs.tsx and api/routers/specs.py'),
+      {
+        target: { value: 'app/src/pages/Specs.tsx and api/routers/specs.py' },
+      },
+    )
+
+    fireEvent.click(screen.getByTestId('spec-template-apply'))
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    })
+    expect(onSubmit).toHaveBeenCalledWith({
+      title: 'Refactor & Cleanup',
+      note: '',
+      inputs: {
+        target: 'Specs page',
+        boundary: 'Keep existing API payloads unchanged',
+        scope: 'app/src/pages/Specs.tsx and api/routers/specs.py',
+      },
+      kind: 'draft',
     })
   })
 })

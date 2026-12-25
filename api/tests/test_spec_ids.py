@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
-from services.ostk import OstkService
+from services.ostk import OstkService, SpecIdConflictError
 
 
 # ---------------------------------------------------------------------------
@@ -69,9 +69,28 @@ class TestNextSpecId:
         dirs = [tmp_path / "missing1", tmp_path / "missing2"]
         assert OstkService._next_spec_id(dirs) == "S001"
 
+    def test_scans_archive_subdir_and_never_reuses_archived_id(self, tmp_path):
+        spec_dir = tmp_path / "specs"
+        _write_spec(spec_dir, "active.md", "S001")
+        _write_spec(spec_dir / "archive", "retired.md", "S005")
+        assert OstkService._next_spec_id([spec_dir]) == "S006"
+
+    def test_only_archived_specs_still_increments(self, tmp_path):
+        spec_dir = tmp_path / "specs"
+        _write_spec(spec_dir / "archive", "retired.md", "S003")
+        assert OstkService._next_spec_id([spec_dir]) == "S004"
+
+    def test_scans_archive_across_multiple_dirs(self, tmp_path):
+        dir_a = tmp_path / "a"
+        dir_b = tmp_path / "b"
+        _write_spec(dir_a, "active-a.md", "S004")
+        _write_spec(dir_a / "archive", "old-a.md", "S002")
+        _write_spec(dir_b / "archive", "old-b.md", "S009")
+        assert OstkService._next_spec_id([dir_a, dir_b]) == "S010"
+
 
 # ---------------------------------------------------------------------------
-# resolve_spec_by_id
+# resolve_spec_by_id & find_archived_spec_by_id
 # ---------------------------------------------------------------------------
 
 class TestResolveSpecById:
@@ -92,6 +111,81 @@ class TestResolveSpecById:
         _write_spec(dir_a, "a.md", "S001")
         path_b = _write_spec(dir_b, "b.md", "S002")
         assert OstkService.resolve_spec_by_id("S002", [dir_a, dir_b]) == path_b
+
+    def test_case_insensitive_and_zero_padded_lookup(self, tmp_path):
+        spec_dir = tmp_path / "specs"
+        path = _write_spec(spec_dir, "my-spec.md", "S007")
+        assert OstkService.resolve_spec_by_id("s007", [spec_dir]) == path
+        assert OstkService.resolve_spec_by_id("S7", [spec_dir]) == path
+        assert OstkService.resolve_spec_by_id(" s07 ", [spec_dir]) == path
+
+        lower_dir = tmp_path / "lower"
+        lower_path = _write_spec(lower_dir, "lower-spec.md", "s008")
+        assert OstkService.resolve_spec_by_id("S008", [lower_dir]) == lower_path
+
+    def test_does_not_return_archived_spec(self, tmp_path):
+        spec_dir = tmp_path / "specs"
+        _write_spec(spec_dir / "archive", "archived.md", "S007")
+        assert OstkService.resolve_spec_by_id("S007", [spec_dir]) is None
+        assert OstkService.resolve_spec_by_id("S007", [spec_dir], strict=True) is None
+
+    def test_strict_raises_conflict_error_on_duplicates(self, tmp_path):
+        dir_a = tmp_path / "a"
+        dir_b = tmp_path / "b"
+        path_a = _write_spec(dir_a, "first.md", "S007")
+        path_b = _write_spec(dir_b, "second.md", "s007")
+
+        with pytest.raises(SpecIdConflictError) as exc:
+            OstkService.resolve_spec_by_id("s007", [dir_a, dir_b], strict=True)
+
+        assert isinstance(exc.value, ValueError)
+        assert exc.value.spec_id == "S007"
+        assert set(exc.value.paths) == {path_a, path_b}
+
+    def test_non_strict_returns_first_on_duplicates(self, tmp_path):
+        dir_a = tmp_path / "a"
+        dir_b = tmp_path / "b"
+        path_a = _write_spec(dir_a, "first.md", "S007")
+        _write_spec(dir_b, "second.md", "S007")
+
+        assert OstkService.resolve_spec_by_id("S007", [dir_a, dir_b]) == path_a
+
+    def test_strict_deduplicates_same_file_across_repeated_scan_dirs(self, tmp_path):
+        spec_dir = tmp_path / "specs"
+        path = _write_spec(spec_dir, "only.md", "S007")
+        result = OstkService.resolve_spec_by_id(
+            "S007", [spec_dir, spec_dir], strict=True
+        )
+        assert result == path
+
+    def test_does_not_false_match_partial_id(self, tmp_path):
+        spec_dir = tmp_path / "specs"
+        _write_spec(spec_dir, "seventy.md", "S070")
+        _write_spec(spec_dir, "seventeen.md", "S017")
+        assert OstkService.resolve_spec_by_id("S007", [spec_dir]) is None
+
+    def test_empty_spec_id_returns_none(self, tmp_path):
+        spec_dir = tmp_path / "specs"
+        _write_spec(spec_dir, "a.md", "S001")
+        assert OstkService.resolve_spec_by_id("", [spec_dir]) is None
+        assert OstkService.resolve_spec_by_id("   ", [spec_dir]) is None
+
+
+class TestFindArchivedSpecById:
+    def test_finds_archived_spec(self, tmp_path):
+        spec_dir = tmp_path / "specs"
+        archived = _write_spec(spec_dir / "archive", "old.md", "S007")
+        assert OstkService.find_archived_spec_by_id("S007", [spec_dir]) == archived
+        assert OstkService.find_archived_spec_by_id("s7", [spec_dir]) == archived
+
+    def test_ignores_active_specs(self, tmp_path):
+        spec_dir = tmp_path / "specs"
+        _write_spec(spec_dir, "active.md", "S007")
+        assert OstkService.find_archived_spec_by_id("S007", [spec_dir]) is None
+
+    def test_returns_none_when_missing(self, tmp_path):
+        spec_dir = tmp_path / "specs"
+        assert OstkService.find_archived_spec_by_id("S999", [spec_dir]) is None
 
 
 # ---------------------------------------------------------------------------

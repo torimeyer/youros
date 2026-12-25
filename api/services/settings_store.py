@@ -4,6 +4,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from typing import Optional
 
 from models.schemas import Settings
 from services.atomic_io import SECRET_FILE_MODE, atomic_write_json
@@ -182,10 +183,47 @@ def normalize_agent_permission_mode(value) -> str:
     return DEFAULT_AGENT_PERMISSION_MODE
 
 
+VALID_SPEC_COMPLETION_POLICIES: tuple[str, ...] = (
+    "complete_on_merge",
+    "require_review",
+    "complete_on_report",
+)
+DEFAULT_SPEC_COMPLETION_POLICY = "complete_on_merge"
+DEFAULT_AUTO_CREATE_SPEC_FROM_PLANS = True
+
+
+def _normalize_spec_completion_policy(value) -> str:
+    """Return a valid spec_completion_policy, falling back to the default."""
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned in VALID_SPEC_COMPLETION_POLICIES:
+            return cleaned
+    return DEFAULT_SPEC_COMPLETION_POLICY
+
+
+def _normalize_auto_create_spec_from_plans(value) -> bool:
+    """Coerce auto_create_spec_from_plans to bool, defaulting to True."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return DEFAULT_AUTO_CREATE_SPEC_FROM_PLANS
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if cleaned in ("1", "true", "yes", "on"):
+            return True
+        if cleaned in ("0", "false", "no", "off"):
+            return False
+    return bool(value)
+
+
 def _default_settings_dict() -> dict:
     """Return schema defaults merged with store-level personal defaults."""
     defaults = Settings().model_dump()
     defaults.setdefault("agent_permission_mode", DEFAULT_AGENT_PERMISSION_MODE)
+    defaults.setdefault("spec_completion_policy", DEFAULT_SPEC_COMPLETION_POLICY)
+    defaults.setdefault(
+        "auto_create_spec_from_plans", DEFAULT_AUTO_CREATE_SPEC_FROM_PLANS
+    )
     return defaults
 
 
@@ -268,6 +306,12 @@ class SettingsStore:
             data["agent_permission_mode"] = normalize_agent_permission_mode(
                 data.get("agent_permission_mode")
             )
+            data["spec_completion_policy"] = _normalize_spec_completion_policy(
+                data.get("spec_completion_policy")
+            )
+            data["auto_create_spec_from_plans"] = _normalize_auto_create_spec_from_plans(
+                data.get("auto_create_spec_from_plans")
+            )
             return data
 
     def save(self, data: dict):
@@ -300,6 +344,23 @@ class SettingsStore:
                         "agent_permission_mode must be 'autonomous' or 'ask_before_edits'"
                     )
                 patch_data["agent_permission_mode"] = raw_mode.strip()
+            if "spec_completion_policy" in patch_data:
+                raw_policy = patch_data["spec_completion_policy"]
+                if (
+                    not isinstance(raw_policy, str)
+                    or raw_policy.strip() not in VALID_SPEC_COMPLETION_POLICIES
+                ):
+                    raise ValueError(
+                        "spec_completion_policy must be one of "
+                        + ", ".join(repr(p) for p in VALID_SPEC_COMPLETION_POLICIES)
+                    )
+                patch_data["spec_completion_policy"] = raw_policy.strip()
+            if "auto_create_spec_from_plans" in patch_data:
+                patch_data["auto_create_spec_from_plans"] = (
+                    _normalize_auto_create_spec_from_plans(
+                        patch_data["auto_create_spec_from_plans"]
+                    )
+                )
             current.pop("quiet_hours", None)
             _deep_update(current, patch_data)
             self.save(current)
@@ -357,3 +418,33 @@ def get_agent_permission_mode() -> str:
     except Exception:
         return DEFAULT_AGENT_PERMISSION_MODE
     return normalize_agent_permission_mode(raw)
+
+
+def get_spec_completion_policy(settings: Optional[dict] = None) -> str:
+    """Return the validated spec_completion_policy, defaulting to complete_on_merge."""
+    if settings is not None:
+        raw = settings.get("spec_completion_policy") if isinstance(settings, dict) else None
+        return _normalize_spec_completion_policy(raw)
+    try:
+        raw = settings_store.get("spec_completion_policy", DEFAULT_SPEC_COMPLETION_POLICY)
+    except Exception:
+        return DEFAULT_SPEC_COMPLETION_POLICY
+    return _normalize_spec_completion_policy(raw)
+
+
+def is_auto_create_spec_from_plans_enabled(settings: Optional[dict] = None) -> bool:
+    """Return the coerced auto_create_spec_from_plans boolean setting."""
+    if settings is not None:
+        raw = (
+            settings.get("auto_create_spec_from_plans", DEFAULT_AUTO_CREATE_SPEC_FROM_PLANS)
+            if isinstance(settings, dict)
+            else DEFAULT_AUTO_CREATE_SPEC_FROM_PLANS
+        )
+        return _normalize_auto_create_spec_from_plans(raw)
+    try:
+        raw = settings_store.get(
+            "auto_create_spec_from_plans", DEFAULT_AUTO_CREATE_SPEC_FROM_PLANS
+        )
+    except Exception:
+        return DEFAULT_AUTO_CREATE_SPEC_FROM_PLANS
+    return _normalize_auto_create_spec_from_plans(raw)
