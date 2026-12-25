@@ -116,6 +116,85 @@ CATALOG: list[dict] = [
         "input_placeholder": "sntrys_...",
     },
     {
+        "name": "Tavily",
+        "slug": "tavily",
+        "description": "AI-focused web search and deep research extraction",
+        "icon": "manage_search",
+        "npm_package": "tavily-mcp",
+        "category": "coding",
+        "popular": False,
+        "requires_auth": True,
+        "auth_hint": "Needs a Tavily API key from app.tavily.com/home.",
+        "env_var": "TAVILY_API_KEY",
+        "input_kind": "secret",
+        "input_label": "Tavily API key",
+        "input_placeholder": "tvly-...",
+    },
+    {
+        "name": "GitLab",
+        "slug": "gitlab",
+        "description": "Access GitLab repositories, merge requests, issues, and pipelines",
+        "icon": "merge_type",
+        "npm_package": "@zereight/mcp-gitlab",
+        "category": "coding",
+        "popular": False,
+        "requires_auth": True,
+        "auth_hint": "Needs a GitLab personal access token from gitlab.com/-/user_settings/personal_access_tokens.",
+        "env_var": "GITLAB_PERSONAL_ACCESS_TOKEN",
+        "input_kind": "secret",
+        "input_label": "GitLab personal access token",
+        "input_placeholder": "glpat-...",
+    },
+    {
+        "name": "Vercel",
+        "slug": "vercel",
+        "description": "Inspect deployments, build logs, previews, and domains in Vercel",
+        "icon": "rocket_launch",
+        "transport": "http",
+        "http_url": "https://mcp.vercel.com",
+        "npm_package": "https://mcp.vercel.com",
+        "category": "cloud",
+        "popular": False,
+        "requires_auth": False,
+        "env_var": None,
+        "input_kind": None,
+        "input_label": None,
+        "input_placeholder": None,
+    },
+    {
+        "name": "PostHog",
+        "slug": "posthog",
+        "description": "Query product analytics, funnels, feature flags, and user trends",
+        "icon": "insights",
+        "transport": "http",
+        "http_url": "https://mcp.posthog.com/mcp",
+        "npm_package": "https://mcp.posthog.com/mcp",
+        "auth_header_prefix": "Bearer ",
+        "category": "cloud",
+        "popular": False,
+        "requires_auth": True,
+        "auth_hint": "Needs a PostHog personal API key from app.posthog.com/settings/user-api-keys.",
+        "env_var": "POSTHOG_API_KEY",
+        "input_kind": "secret",
+        "input_label": "PostHog personal API key",
+        "input_placeholder": "phx_...",
+    },
+    {
+        "name": "Neon",
+        "slug": "neon",
+        "description": "Manage serverless Postgres databases, branches, and queries in Neon",
+        "icon": "bolt",
+        "npm_package": "@neondatabase/mcp-server-neon",
+        "category": "cloud",
+        "popular": False,
+        "requires_auth": True,
+        "auth_hint": "Needs a Neon API key from console.neon.tech/app/settings/api-keys.",
+        "env_var": "NEON_API_KEY",
+        "input_kind": "secret",
+        "input_label": "Neon API key",
+        "input_placeholder": "napi_...",
+    },
+    {
         "name": "Supabase",
         "slug": "supabase",
         "description": "Query tables, run SQL, and manage Supabase projects",
@@ -267,6 +346,20 @@ CATALOG: list[dict] = [
         "input_placeholder": "ATATT...",
         "extra_input_label": "Atlassian account email",
         "extra_input_placeholder": "you@company.com",
+    },
+    {
+        "name": "Obsidian",
+        "slug": "obsidian",
+        "description": "Search, read, and update notes inside your local Obsidian vault",
+        "icon": "book",
+        "npm_package": "@zethictech/obsidian-mcp",
+        "category": "productivity",
+        "popular": False,
+        "requires_auth": False,
+        "env_var": "OBSIDIAN_VAULT",
+        "input_kind": "path",
+        "input_label": "Obsidian vault folder",
+        "input_placeholder": "~/Documents/MyVault",
     },
 ]
 
@@ -456,18 +549,23 @@ def _run_mcp_add(
     if not claude_bin:
         return False, "Claude Code CLI is not installed yet. Install it first to add tools."
 
-    npx_bin = resolve_cli_binary("npx")
-    if not npx_bin:
-        return False, "Node.js (npx) is not installed yet. Install Node.js first to add tools."
-
     name = str(entry["name"])
     slug = str(entry.get("slug") or name.lower().replace(" ", "-"))
+    transport = str(entry.get("transport") or "stdio")
     npm_package = str(entry["npm_package"])
     input_kind = entry.get("input_kind")
     env_var = entry.get("env_var")
     extra_env_var = entry.get("extra_env_var")
 
+    if transport != "http":
+        npx_bin = resolve_cli_binary("npx")
+        if not npx_bin:
+            return False, "Node.js (npx) is not installed yet. Install Node.js first to add tools."
+    else:
+        npx_bin = ""
+
     env_flags: list[str] = []
+    header_flags: list[str] = []
     positional_args: list[str] = []
     secrets_to_redact: list[str] = []
     env_vars_used: list[str] = []
@@ -479,10 +577,13 @@ def _run_mcp_add(
         if not secret:
             return False, f"{name} needs credentials before it can be added."
         secrets_to_redact.append(secret)
-        if env_var:
+        if transport == "http":
+            prefix = str(entry.get("auth_header_prefix") or "Bearer ")
+            header_flags.extend(["-H", f"Authorization: {prefix}{secret}"])
+        elif env_var:
             env_vars_used.append(env_var)
             env_flags.extend(["-e", f"{env_var}={secret}"])
-        if extra_env_var:
+        if extra_env_var and transport != "http":
             extra_val = (extra_config_value or "").strip()
             if extra_val:
                 secrets_to_redact.append(extra_val)
@@ -490,7 +591,11 @@ def _run_mcp_add(
                 env_flags.extend(["-e", f"{extra_env_var}={extra_val}"])
     elif input_kind == "path":
         folder = (config_value or "").strip() or str(entry.get("default_value") or Path.home())
-        positional_args.append(str(Path(folder).expanduser()))
+        expanded_folder = str(Path(folder).expanduser())
+        if env_var:
+            env_flags.extend(["-e", f"{env_var}={expanded_folder}"])
+        else:
+            positional_args.append(expanded_folder)
     elif input_kind == "url":
         url = (config_value or "").strip()
         if not url:
@@ -499,20 +604,33 @@ def _run_mcp_add(
         secrets_to_redact.append(url)
         positional_args.append(url)
 
-    cmd = [
-        claude_bin,
-        "mcp",
-        "add",
-        "--transport",
-        "stdio",
-        slug,
-        *env_flags,
-        "--",
-        npx_bin,
-        "-y",
-        npm_package,
-        *positional_args,
-    ]
+    if transport == "http":
+        http_url = str(entry.get("http_url") or npm_package)
+        cmd = [
+            claude_bin,
+            "mcp",
+            "add",
+            "--transport",
+            "http",
+            slug,
+            http_url,
+            *header_flags,
+        ]
+    else:
+        cmd = [
+            claude_bin,
+            "mcp",
+            "add",
+            "--transport",
+            "stdio",
+            slug,
+            *env_flags,
+            "--",
+            npx_bin,
+            "-y",
+            npm_package,
+            *positional_args,
+        ]
 
     try:
         result = subprocess.run(

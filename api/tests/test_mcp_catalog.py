@@ -49,7 +49,7 @@ async def test_get_catalog_returns_all_entries(client):
         {"id": "productivity", "label": "Productivity & Design"},
     ]
     assert all(c["id"] != "local" and c["label"] != "Local & Memory" for c in data["categories"])
-    assert len(data["catalog"]) == 16
+    assert len(data["catalog"]) == 22
     names = {e["name"] for e in data["catalog"]}
     packages = {e["npm_package"] for e in data["catalog"]}
     expected_tools = {
@@ -59,6 +59,11 @@ async def test_get_catalog_returns_all_entries(client):
         "Brave Search",
         "Firecrawl",
         "Sentry",
+        "Tavily",
+        "GitLab",
+        "Vercel",
+        "PostHog",
+        "Neon",
         "Supabase",
         "Postgres",
         "Cloudflare",
@@ -69,6 +74,7 @@ async def test_get_catalog_returns_all_entries(client):
         "Slack",
         "Figma",
         "Jira",
+        "Obsidian",
     }
     assert names == expected_tools
     for dropped in (
@@ -118,7 +124,7 @@ async def test_get_catalog_entry_shape_and_metadata(client):
         if entry["requires_auth"]:
             assert entry["input_kind"] == "secret"
             assert entry.get("input_label")
-    assert len(slugs) == 16
+    assert len(slugs) == 22
     assert popular_names == {
         "GitHub",
         "Context7",
@@ -583,7 +589,7 @@ async def test_get_installed_legacy_display_names(client):
 async def test_install_all_catalog_tools_succeed_with_valid_commands(client):
     from routers.mcp_catalog import CATALOG
 
-    assert len(CATALOG) == 16
+    assert len(CATALOG) == 22
     for entry in CATALOG:
         mock_run = MagicMock(return_value=_mock_ok_result())
         payload: dict[str, str] = {"name": entry["name"]}
@@ -604,6 +610,21 @@ async def test_install_all_catalog_tools_succeed_with_valid_commands(client):
         assert resp.status_code == 200, entry["name"]
         assert resp.json()["ok"] is True, f"{entry['name']}: {resp.json()}"
         cmd = mock_run.call_args.args[0]
+        if entry.get("transport") == "http":
+            assert cmd[:7] == [
+                "/usr/local/bin/claude",
+                "mcp",
+                "add",
+                "--transport",
+                "http",
+                entry["slug"],
+                entry["http_url"],
+            ]
+            if entry["input_kind"] == "secret":
+                assert "-H" in cmd
+                assert f"Authorization: Bearer test_secret_for_{entry['slug']}" in cmd
+            continue
+
         assert cmd[:6] == [
             "/usr/local/bin/claude",
             "mcp",
@@ -625,7 +646,35 @@ async def test_install_all_catalog_tools_succeed_with_valid_commands(client):
         elif entry["input_kind"] == "url":
             assert cmd[-1] == "postgresql://user:pass@localhost:5432/testdb"
         elif entry["input_kind"] == "path":
-            assert cmd[-1] == "/tmp/test-folder"
+            if entry.get("env_var"):
+                assert f"{entry['env_var']}=/tmp/test-folder" in cmd[:sep_idx]
+            else:
+                assert cmd[-1] == "/tmp/test-folder"
+
+
+@pytest.mark.asyncio
+async def test_install_http_remote_tool_does_not_require_npx(client):
+    mock_run = MagicMock(return_value=_mock_ok_result())
+    with (
+        patch(
+            "routers.mcp_catalog.resolve_cli_binary",
+            side_effect=lambda name, *a, **kw: "/usr/local/bin/claude" if name == "claude" else None,
+        ),
+        patch("routers.mcp_catalog.subprocess.run", mock_run),
+    ):
+        resp = await client.post("/api/mcp/install", json={"name": "Vercel"})
+
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+    assert mock_run.call_args.args[0] == [
+        "/usr/local/bin/claude",
+        "mcp",
+        "add",
+        "--transport",
+        "http",
+        "vercel",
+        "https://mcp.vercel.com",
+    ]
 
 
 @pytest.mark.asyncio
