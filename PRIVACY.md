@@ -60,13 +60,25 @@ When daily briefings are enabled in Settings (the default), startup pre-generati
 
 Chat cannot use any of these tools until you switch on "Allow in chat" for a tool in Settings; once allowed, chat can send requests to that tool's service, and those requests leave your laptop the same way.
 
+### Pages chat opens for you
+
+When chat reads a web page for you, yourOS contacts that page's own address directly (`api/services/tool_executor.py:_web_fetch`).
+
+### Jira and Confluence checks in work mode
+
+Work mode is off by default. If you turn it on and connect Atlassian, yourOS checks your Jira tickets and recent Confluence pages every 5 minutes so it can notify you of changes (`api/services/atlassian_sync.py`).
+
+### Settings sync between your own computers
+
+This is off until you set it up. Once it is on, yourOS checks the git location you chose for newer settings each time it starts (`api/services/settings_sync.py`).
+
 ### Automatic startup upgrade check
 
 On backend startup (and when you open the Settings upgrade panel), yourOS runs an automatic upgrade check for `ostk` and `yourOS` releases (querying `api.github.com/repos/os-tack/ostk.ai/releases/latest` and git remote tags). The result is cached in `~/.youros/upgrade_cache.json` for one hour. No personal data or installation details are sent outbound in that request.
 
 ### UI fonts
 
-The app loads Material Symbols icons from `fonts.googleapis.com` at startup. This is a standard font CDN request and carries no user data.
+The app loads its text font and icons from Google Fonts (`fonts.googleapis.com` and `fonts.gstatic.com`) at startup. Like any web request, it shows Google your IP address and browser type. It carries none of your yourOS data.
 
 ### Telemetry and local fleet metrics
 
@@ -117,7 +129,11 @@ yourOS backend (localhost:8000)
      |
      +---> api.github.com/repos/os-tack/ostk.ai (automatic startup upgrade check, hourly cache)
      |
-     +---> fonts.googleapis.com (icon font, no user data)
+     +---> fonts.googleapis.com, fonts.gstatic.com (text font and icons)
+     |
+     +---> web pages you ask chat to read
+     |
+     +---> your own git location (only if you set up settings sync)
      |
      x    (nowhere else)
 

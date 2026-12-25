@@ -8,17 +8,24 @@ Static marketing site for `getyouros.com`, designed to (a) rank for "youros" on 
 - `install.html` (`/install`): platform-specific installation instructions for macOS and Linux.
 - `privacy.html` (`/privacy`): local-first architecture and privacy commitments.
 - `roadmap.html` (`/roadmap`): multi-year product roadmap.
+- `about.html`, `youros-vs-claude-code.html`, and three guide pages: answer the questions people type into search engines and AI assistants.
+- `llms.txt`: plain fact sheet for AI assistants. Keep it in step with the pages.
+- `<32 characters>.txt`: public key file for IndexNow. After publishing, run `node scripts/indexnow-ping-site.mjs` to tell Bing and others what changed.
 - `404.html`: branded dark sunset not-found page with links back to `/` and `/install`.
 - `styles.css`: shared dark sunset stylesheet for all pages.
 - `site.js`: shared client behavior (mobile navigation toggle, accessible tab switching, copy-to-clipboard buttons).
 - `_headers`: Cloudflare Pages security headers (`X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy`, `Content-Security-Policy`) plus long-lived cache headers for `/assets/*` and `/favicon.svg`.
 - `_redirects`: Cloudflare Pages redirects, including `/install.sh` to the hosted installer script.
-- `assets/`: social preview image (`og-image.png`) and app screenshots.
+- `assets/`: social preview image (`share-card.png`), real app screenshots taken from a sample profile (`app/`), and the tour video (`demo/`). These are cached for a year, so give a changed file a new name.
 - `favicon.svg`: sunset disc icon.
 - `robots.txt`: allows all crawlers and points to `https://getyouros.com/sitemap.xml`.
-- `sitemap.xml`: canonical 4-URL sitemap (`/`, `/install`, `/privacy`, `/roadmap`).
+- `sitemap.xml`: every public page.
 
 ## Deploy to Cloudflare Pages
+
+Today the site is published by hand with Option 2. Saving to GitHub does **not** update the live site. Run `node scripts/check-marketing-site.mjs` first. Publish from a copy of this folder without `README.md`, so these notes are not served to visitors.
+
+Keep every page as a flat file (`install.html`, not `install/index.html`). Cloudflare redirects folder pages to an address ending in a slash, which contradicts the address we give search engines.
 
 ### Option 1: Git integration (recommended for automatic deploys)
 
@@ -148,7 +155,7 @@ done
 # Canonical page contains "youros" for search indexing
 curl -s 'https://getyouros.com/' | grep -i 'youros'
 
-# Sitemap is reachable and lists all 4 URLs
+# Sitemap is reachable and lists every page
 curl -s 'https://getyouros.com/sitemap.xml'
 
 # Installer redirect works

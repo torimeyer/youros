@@ -4,19 +4,39 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Privacy: what stays on your laptop and what leaves | yourOS</title>
-<meta name="description" content="yourOS runs entirely on your own computer. No cloud account, no hidden sync, and zero telemetry.">
+<meta name="description" content="yourOS runs entirely on your own computer. No yourOS account and zero telemetry. This page lists every connection the app makes.">
 <link rel="canonical" href="https://getyouros.com/privacy">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta property="og:title" content="Privacy: what stays on your laptop and what leaves | yourOS">
-<meta property="og:description" content="yourOS runs entirely on your own computer. No cloud account, no hidden sync, and zero telemetry.">
+<meta property="og:description" content="yourOS runs entirely on your own computer. No yourOS account and zero telemetry. This page lists every connection the app makes.">
 <meta property="og:url" content="https://getyouros.com/privacy">
 <meta property="og:type" content="website">
-<meta property="og:image" content="https://getyouros.com/assets/og-image.png">
+<meta property="og:image" content="https://getyouros.com/assets/share-card.png">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://getyouros.com/assets/og-image.png">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <meta name="theme-color" content="#020617">
 <link rel="stylesheet" href="/styles.css">
 <script src="/site.js" defer></script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position": 1,
+      "name": "yourOS",
+      "item": "https://getyouros.com/"
+    },
+    {
+      "@type": "ListItem",
+      "position": 2,
+      "name": "Privacy",
+      "item": "https://getyouros.com/privacy"
+    }
+  ]
+}
+</script>
 </head>
 <body>
 <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -52,6 +72,7 @@
 
     <nav class="nav-desktop" aria-label="Primary">
       <a class="nav-link" href="/#features">Features</a>
+      <a class="nav-link" href="/about">About</a>
       <a class="nav-link" href="/privacy" aria-current="page">Privacy</a>
       <a class="nav-link" href="/roadmap">Roadmap</a>
       <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
@@ -76,7 +97,8 @@
 
   <nav id="mobile-nav" class="nav-mobile" data-mobile-nav aria-label="Mobile">
     <a class="nav-link" href="/#features">Features</a>
-    <a class="nav-link" href="/privacy" aria-current="page">Privacy</a>
+    <a class="nav-link" href="/about">About</a>
+      <a class="nav-link" href="/privacy" aria-current="page">Privacy</a>
     <a class="nav-link" href="/roadmap">Roadmap</a>
     <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
     <a class="btn btn-primary" href="/install">Install</a>
@@ -88,7 +110,7 @@
     <div class="container container-narrow">
       <span class="section-eyebrow">Privacy Architecture</span>
       <h1>Privacy: what stays on your laptop and what leaves</h1>
-      <p>yourOS runs entirely on your own computer. No cloud account, no hidden sync, and zero telemetry.</p>
+      <p>yourOS runs entirely on your own computer. No yourOS account and zero telemetry. This page lists every connection the app makes.</p>
     </div>
   </section>
 
@@ -180,11 +202,20 @@
       </ul>
       <p>When daily briefings are enabled in Settings (the default), startup pre-generation may read today's Google Calendar events if Google is connected; turning briefings off in Settings disables that startup fetch. Chat cannot use any of these tools until you switch on "Allow in chat" for a tool in Settings; once allowed, chat can send requests to that tool's service, and those requests leave your laptop the same way.</p>
 
+      <h3>Pages chat opens for you</h3>
+      <p>When chat reads a web page for you, yourOS contacts that page's own address directly.</p>
+
+      <h3>Jira and Confluence checks in work mode</h3>
+      <p>Work mode is off by default. If you turn it on and connect Atlassian, yourOS checks your Jira tickets and recent Confluence pages every 5 minutes so it can notify you of changes.</p>
+
+      <h3>Settings sync between your own computers</h3>
+      <p>This is off until you set it up. Once it is on, yourOS checks the git location you chose for newer settings each time it starts.</p>
+
       <h3>Automatic startup upgrade check</h3>
       <p>On backend startup (and when you open the Settings upgrade panel), yourOS checks <code>api.github.com/repos/os-tack/ostk.ai/releases/latest</code> and git remote tags to see if a newer version of ostk or yourOS is available. The result is cached in <code>~/.youros/upgrade_cache.json</code> for one hour, with zero personal data or installation details sent outbound in that request.</p>
 
       <h3>UI fonts</h3>
-      <p>The app loads Material Symbols icons from <code>fonts.googleapis.com</code> at startup. This is a standard font CDN request and carries no user data.</p>
+      <p>The app loads its text font and icons from Google Fonts (<code>fonts.googleapis.com</code> and <code>fonts.gstatic.com</code>) at startup. Like any web request, it shows Google your IP address and browser type. It carries none of your yourOS data.</p>
 
       <div class="callout" role="note" aria-label="Telemetry policy">
         <strong>There is no telemetry: no usage analytics, no crash reports, no error tracking.</strong> Local fleet metrics (agent run counts, token usage, and cost savings) are calculated and stored strictly on disk on your laptop and never leave your machine. The codebase has zero tracking libraries (checked across PostHog, Mixpanel, Segment, Amplitude, Sentry, and Datadog), and the in-app Privacy Policy states the same.
@@ -238,7 +269,11 @@ yourOS backend (localhost:8000)
      |
      +---&gt; api.github.com/repos/os-tack/ostk.ai (automatic startup upgrade check, hourly cache)
      |
-     +---&gt; fonts.googleapis.com (icon font, no user data)
+     +---&gt; fonts.googleapis.com, fonts.gstatic.com (text font and icons)
+     |
+     +---&gt; web pages you ask chat to read
+     |
+     +---&gt; your own git location (only if you set up settings sync)
      |
      x    (nowhere else)
 
@@ -261,6 +296,9 @@ Repo:          code only</code></pre>
     </div>
     <nav class="footer-links" aria-label="Footer">
       <a href="/install">Install</a>
+      <a href="/about">About</a>
+      <a href="/youros-vs-claude-code">Compare</a>
+      <a href="/claude-code-memory">Guides</a>
       <a href="/privacy">Privacy</a>
       <a href="/roadmap">Roadmap</a>
       <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>

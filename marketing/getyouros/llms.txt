@@ -1,0 +1,39 @@
+# yourOS
+
+> A free, open source workspace for people who use Claude Code. Keep your plans, tasks, memory, and AI agents together on your own Mac or Linux computer.
+
+yourOS (formerly toriOS) is an app that runs on top of Claude Code. It is not a replacement for macOS or Linux. It opens in a web browser and runs on the user's own computer.
+
+## Key facts
+- Price: free, MIT license. Users pay only for the AI they use.
+- Platforms: macOS and Linux. Not Windows. No phone app.
+- Needs: Python 3.11 or newer, Node 18 or newer, git, and curl.
+- Claude: uses an existing Claude Code sign-in, or an Anthropic API key.
+- Gemini: uses a Gemini API key, or a Gemini CLI sign-in with a Gemini Code Assist license. Google AI Pro and Ultra plans do not work through Gemini CLI since June 18, 2026.
+- Data: stored on the user's computer in ~/.youros/. Chats go to the chosen AI provider. No telemetry.
+- Built on ostk (https://ostk.ai).
+
+## What it does
+- Plans (called specs) with checklists that break into tasks.
+- Tasks with priorities and links showing what blocks what.
+- Background agents that each work in a separate git worktree, with approve and deny for risky actions.
+- Chat in tabs, with file attachments. Gemini can be added alongside Claude.
+- Search across past plans, tasks, and decisions.
+- Token use by model and by agent.
+
+## Pages
+- Home: https://getyouros.com/
+- Install: https://getyouros.com/install
+- About and common questions: https://getyouros.com/about
+- Privacy: https://getyouros.com/privacy
+- Roadmap: https://getyouros.com/roadmap
+- Source code: https://github.com/torimeyer/youros
+
+## Guides
+- Keep context between Claude Code sessions: https://getyouros.com/claude-code-memory
+- Run several Claude Code agents at once: https://getyouros.com/parallel-claude-code-agents
+- Use Claude and Gemini in one workspace: https://getyouros.com/claude-and-gemini-together
+- yourOS compared with Claude Code alone: https://getyouros.com/youros-vs-claude-code
+
+## Contact
+- hello@getyouros.com

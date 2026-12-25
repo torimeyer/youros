@@ -12,7 +12,7 @@ Terminal coding tools do great work inside a single window, then lose the broade
 
 - **Specs, tasks, and memory that carry across sessions:** Turn rough ideas into structured specs, break specs into dependency-linked tasks, and keep full context across restarts.
 - **Supervise background agents in one place:** Dispatch agents in isolated git worktrees, watch live progress, approve permissions, and inspect commit and test receipts before merging.
-- **Works with the subscriptions you already pay for:** Connect your local Claude Code subscription or Gemini CLI login in seconds with no API key required (or paste an Anthropic or Gemini API key if you prefer).
+- **Works with the subscriptions you already pay for:** Connect your Claude Code subscription in seconds with no API key. For Gemini, use an API key or a Gemini CLI sign-in with a Gemini Code Assist license (Google moved its free and Google AI Pro and Ultra plans off Gemini CLI in June 2026).
 
 ## How it works
 
@@ -210,7 +210,7 @@ yourOS is built directly on [ostk](https://ostk.ai), a local coordination kernel
 
 ## Connecting AI Providers and Integrations
 
-- **Claude Code & Gemini CLI (zero API key):** Install `@anthropic-ai/claude-code` or `@google/gemini-cli` and sign in once from your terminal. yourOS detects active CLI sessions automatically during setup and in **Settings**.
+- **Claude Code & Gemini CLI (no API key; Gemini CLI needs a Gemini Code Assist license):** Install `@anthropic-ai/claude-code` or `@google/gemini-cli` and sign in once from your terminal. yourOS detects active CLI sessions automatically during setup and in **Settings**.
 - **API Keys:** You can paste an Anthropic API key or Gemini API key directly in **Settings** (or copy `api/.env.example` to `api/.env`).
 - **Google Cloud / Vertex AI:** If you have `gcloud auth application-default login` configured locally, Gemini calls can authenticate through Application Default Credentials without a separate API key.
 - **Google OAuth (optional):** To sign in with your own Google OAuth client, create a Web Application OAuth 2.0 Client ID in [Google Cloud Console](https://console.cloud.google.com/apis/credentials), add `http://localhost:8000/api/auth/google/callback` as an authorized redirect URI, and add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` to `api/.env` (see `api/.env.example`) or upload credentials in **Settings**.

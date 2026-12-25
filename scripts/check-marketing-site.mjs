@@ -81,7 +81,10 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const { port } = server.address();
 const baseUrl = `http://127.0.0.1:${port}`;
 
-const ROUTES = ['/', '/install', '/privacy', '/roadmap'];
+const ROUTES = [
+  '/', '/install', '/about', '/claude-code-memory', '/parallel-claude-code-agents',
+  '/claude-and-gemini-together', '/youros-vs-claude-code', '/privacy', '/roadmap',
+];
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900 },
   { name: 'tablet', width: 768, height: 1024 },
@@ -176,7 +179,7 @@ try {
       internalHrefs: Array.from(document.querySelectorAll('a[href^="/"]')).map((a) => a.getAttribute('href')),
     }));
 
-    if (!meta.title || !meta.canonical.startsWith('https://getyouros.com/') || !meta.ogImage.includes('og-image.png') || !meta.desc) {
+    if (!meta.title || meta.canonical !== `https://getyouros.com${route}` || meta.ogImage !== 'https://getyouros.com/assets/share-card.png' || !meta.desc) {
       fail(`Metadata incomplete on ${route}: ${JSON.stringify(meta)}`);
     } else {
       pass(`Metadata valid on ${route}`);
@@ -188,6 +191,41 @@ try {
       if (checkRes.status() !== 200) {
         fail(`Broken internal link on ${route}: ${href} -> HTTP ${checkRes.status()}`);
       }
+    }
+  }
+
+  // Search and AI-search files. Pages must be flat files (install.html, not
+  // install/index.html): Cloudflare redirects /install to /install/ for a
+  // folder, which contradicts the canonical address and the sitemap.
+  for (const route of ROUTES.filter((r) => r !== '/')) {
+    if (fs.existsSync(path.join(siteRoot, `${route.slice(1)}.html`))) pass(`${route} is a flat file`);
+    else fail(`${route} must be ${route.slice(1)}.html so its address does not redirect`);
+  }
+  const readSite = (name) => fs.readFileSync(path.join(siteRoot, name), 'utf8');
+  const listed = [...readSite('sitemap.xml').matchAll(/<loc>https:\/\/getyouros\.com([^<]*)<\/loc>/g)].map((m) => m[1]);
+  if ([...listed].sort().join() === [...ROUTES].sort().join()) pass('Sitemap lists every page');
+  else fail(`Sitemap does not match the pages: ${listed.join(', ')}`);
+  const llms = readSite('llms.txt');
+  const missingFromLlms = ROUTES.filter((r) => !llms.includes(`https://getyouros.com${r}\n`));
+  if (missingFromLlms.length === 0) pass('AI fact sheet links every page');
+  else fail(`AI fact sheet is missing: ${missingFromLlms.join(', ')}`);
+  for (const route of ROUTES) {
+    await page.goto(`${baseUrl}${route}`, { waitUntil: 'domcontentloaded' });
+    const seo = await page.evaluate(() => ({
+      title: document.title.length,
+      desc: (document.querySelector('meta[name="description"]')?.getAttribute('content') || '').length,
+      h1: document.querySelectorAll('h1').length,
+      blocks: Array.from(document.querySelectorAll('script[type="application/ld+json"]')).map((b) => b.textContent || ''),
+      faq: Array.from(document.querySelectorAll('main h3')).map((h) => h.textContent),
+    }));
+    try {
+      const types = seo.blocks.map((b) => JSON.parse(b));
+      const faqs = types.filter((t) => t['@type'] === 'FAQPage').flatMap((t) => t.mainEntity.map((q) => q.name));
+      const hidden = faqs.filter((q) => !seo.faq.includes(q));
+      if (types.length && seo.h1 === 1 && seo.title <= 70 && seo.desc >= 50 && seo.desc <= 175 && !hidden.length) pass(`Search data valid on ${route}`);
+      else fail(`Search data problem on ${route}: title ${seo.title}, description ${seo.desc}, h1 ${seo.h1}, blocks ${types.length}, questions not on page ${hidden.length}`);
+    } catch (err) {
+      fail(`Structured data on ${route} is not valid JSON: ${err}`);
     }
   }
 

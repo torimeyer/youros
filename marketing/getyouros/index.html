@@ -3,19 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>yourOS: an OS that knows you</title>
-<meta name="description" content="yourOS (formerly toriOS) is a local-first personal AI operating system for macOS and Linux, built on ostk.">
+<title>yourOS: a local workspace for Claude Code and AI agents</title>
+<meta name="description" content="A free, open source workspace for people who use Claude Code. Keep your plans, tasks, memory, and AI agents together on your own Mac or Linux computer.">
 <link rel="canonical" href="https://getyouros.com/">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta name="theme-color" content="#020617">
-<meta property="og:title" content="yourOS: an OS that knows you">
-<meta property="og:description" content="yourOS (formerly toriOS) is a local-first personal AI operating system for macOS and Linux, built on ostk.">
+<meta property="og:title" content="yourOS: close the terminal, keep the plan">
+<meta property="og:description" content="A free, open source workspace for people who use Claude Code. Keep your plans, tasks, memory, and AI agents together on your own Mac or Linux computer.">
 <meta property="og:url" content="https://getyouros.com/">
 <meta property="og:type" content="website">
-<meta property="og:image" content="https://getyouros.com/assets/og-image.png">
+<meta property="og:image" content="https://getyouros.com/assets/share-card.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
+<meta property="og:site_name" content="yourOS">
+<meta property="og:image:alt" content="yourOS: close the terminal, keep the plan">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <link rel="stylesheet" href="/styles.css">
 <script src="/site.js" defer></script>
 </head>
@@ -54,6 +57,7 @@
 
     <nav class="nav-desktop" aria-label="Primary">
       <a class="nav-link" href="#features">Features</a>
+      <a class="nav-link" href="/about">About</a>
       <a class="nav-link" href="/privacy">Privacy</a>
       <a class="nav-link" href="/roadmap">Roadmap</a>
       <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
@@ -78,7 +82,8 @@
 
   <nav id="mobile-nav" class="nav-mobile" data-mobile-nav aria-label="Mobile">
     <a class="nav-link" href="#features">Features</a>
-    <a class="nav-link" href="/privacy">Privacy</a>
+    <a class="nav-link" href="/about">About</a>
+      <a class="nav-link" href="/privacy">Privacy</a>
     <a class="nav-link" href="/roadmap">Roadmap</a>
     <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
     <a class="btn btn-primary" href="/install">Install</a>
@@ -95,8 +100,10 @@
 
       <h1 class="hero-title">An OS that <span class="hero-title-gradient">knows you</span>.</h1>
 
+      <p class="hero-tagline">Close the terminal. Keep the plan.</p>
+
       <p class="hero-lead">
-        yourOS is a local-first personal AI operating system for macOS and Linux. It turns Claude Code and Gemini CLI into one persistent workspace for specs, tasks, memory, and background agents, running entirely on your computer.
+        yourOS keeps your plans, tasks, memory, and agents together on your own computer.
       </p>
 
       <div class="hero-actions">
@@ -116,7 +123,7 @@
         </a>
       </div>
 
-      <p class="hero-meta">Works with your existing Claude Code or Gemini CLI subscription. No API key or cloud account required.</p>
+      <p class="hero-meta">Free and open source. Works with the Claude subscription you already have. You can add Gemini with an API key or a Gemini Code Assist license.</p>
 
       <div class="quick-install">
         <div class="quick-install-header">
@@ -134,46 +141,66 @@ cd ~/youros
     <div class="container">
       <div class="section-header">
         <span class="section-eyebrow">Inside the app</span>
-        <h2 class="section-title" id="preview-title">One workspace for your whole AI workflow</h2>
-        <p class="section-subtitle">Open yourOS in a local browser tab to focus your day, organize plans into tasks, supervise background agents, and chat across models.</p>
+        <h2 class="section-title" id="preview-title">See it working</h2>
+        <p class="section-subtitle">yourOS opens in your browser and runs on your computer. Chat stays beside you on every screen.</p>
       </div>
 
       <div class="showcase" data-tabs>
         <div class="tab-list" role="tablist" aria-label="yourOS app screens">
-          <button type="button" class="tab-btn" role="tab" id="tab-dashboard" aria-selected="true" aria-controls="panel-dashboard" tabindex="0">Dashboard</button>
-          <button type="button" class="tab-btn" role="tab" id="tab-specs" aria-selected="false" aria-controls="panel-specs" tabindex="-1">Specs and Tasks</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-home" aria-selected="true" aria-controls="panel-home" tabindex="0">Home</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-specs" aria-selected="false" aria-controls="panel-specs" tabindex="-1">Specs</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-tasks" aria-selected="false" aria-controls="panel-tasks" tabindex="-1">Tasks</button>
           <button type="button" class="tab-btn" role="tab" id="tab-agents" aria-selected="false" aria-controls="panel-agents" tabindex="-1">Agents</button>
-          <button type="button" class="tab-btn" role="tab" id="tab-chat" aria-selected="false" aria-controls="panel-chat" tabindex="-1">Chat</button>
         </div>
 
-        <div class="tab-panel" role="tabpanel" id="panel-dashboard" aria-labelledby="tab-dashboard">
+        <div class="tab-panel" role="tabpanel" id="panel-home" aria-labelledby="tab-home">
           <div class="showcase-frame">
-            <img src="/assets/screenshots/dashboard.webp" width="1280" height="720" loading="eager" alt="yourOS Dashboard screen showing the daily focus card, a summary of recent changes, and quick launch buttons.">
+            <picture>
+              <source media="(max-width: 767px)" srcset="/assets/app/home-phone.webp" width="860" height="1120">
+              <img src="/assets/app/home.webp" width="1920" height="1080" loading="eager" alt="yourOS home screen with a morning summary, top priority tasks, and chat open beside it.">
+            </picture>
           </div>
-          <p class="showcase-caption">Start every session with a smart focus card, a clear summary of what changed since last time, and quick actions to pick up right where you left off.</p>
+          <p class="showcase-caption">Start with what matters: today's top task, what your agents are doing, and quick actions.</p>
         </div>
 
         <div class="tab-panel" role="tabpanel" id="panel-specs" aria-labelledby="tab-specs" hidden>
           <div class="showcase-frame">
-            <img src="/assets/screenshots/specs-tasks.webp" width="1280" height="720" decoding="async" alt="yourOS Specs and Tasks screen showing approved design notes organized into prioritized, dependency-linked tasks.">
+            <picture>
+              <source media="(max-width: 767px)" srcset="/assets/app/specs-phone.webp" width="860" height="1120">
+              <img src="/assets/app/specs.webp" width="1920" height="1080" decoding="async" alt="yourOS Specs screen listing three plans that are ready to build.">
+            </picture>
           </div>
-          <p class="showcase-caption">Turn rough ideas into approved specs and break them directly into dependency-ordered tasks with priorities, labels, and context briefings.</p>
+          <p class="showcase-caption">Turn a rough idea into a plan with a clear checklist, then break it into tasks.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-tasks" aria-labelledby="tab-tasks" hidden>
+          <div class="showcase-frame">
+            <picture>
+              <source media="(max-width: 767px)" srcset="/assets/app/tasks-phone.webp" width="860" height="1120">
+              <img src="/assets/app/tasks.webp" width="1920" height="1080" decoding="async" alt="yourOS Tasks screen with seven prioritized tasks.">
+            </picture>
+          </div>
+          <p class="showcase-caption">Keep priorities in order and link what blocks what.</p>
         </div>
 
         <div class="tab-panel" role="tabpanel" id="panel-agents" aria-labelledby="tab-agents" hidden>
           <div class="showcase-frame">
-            <img src="/assets/screenshots/agents.webp" width="1280" height="720" decoding="async" alt="yourOS Agents screen displaying active background agents in isolated git worktrees with progress updates and permission prompts.">
+            <picture>
+              <source media="(max-width: 767px)" srcset="/assets/app/agents-phone.webp" width="860" height="1120">
+              <img src="/assets/app/agents.webp" width="1920" height="1080" decoding="async" alt="yourOS Agents screen with three agents running.">
+            </picture>
           </div>
-          <p class="showcase-caption">Supervise background agents in isolated git worktrees, review live progress, approve permission prompts, and check real commit and test receipts before merging.</p>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="panel-chat" aria-labelledby="tab-chat" hidden>
-          <div class="showcase-frame">
-            <img src="/assets/screenshots/chat.webp" width="1280" height="720" decoding="async" alt="yourOS Multi-tab Chat screen showing side-by-side tabs for Claude and Gemini with file attachments and quick task creation.">
-          </div>
-          <p class="showcase-caption">Run multi-tab chats with Claude and Gemini, stream tool runs live, attach files or images, and convert decisions into tasks without leaving the thread.</p>
+          <p class="showcase-caption">See every background agent, what it is working on, and which ones need you.</p>
         </div>
       </div>
+      <p class="showcase-note">Real screens from the app, filled with sample work.</p>
+
+      <figure class="tour">
+        <video controls muted playsinline preload="none" poster="/assets/app/agents.webp" width="1280" height="720" aria-label="A 17 second silent tour of yourOS">
+          <source src="/assets/demo/youros-tour.mp4" type="video/mp4">
+        </video>
+        <figcaption class="showcase-caption">A 17 second tour, no sound.</figcaption>
+      </figure>
     </div>
   </section>
 
@@ -181,8 +208,8 @@ cd ~/youros
     <div class="container">
       <div class="section-header">
         <span class="section-eyebrow">Why yourOS</span>
-        <h2 class="section-title" id="why-title">Keep the big picture when terminal windows close</h2>
-        <p class="section-subtitle">Command-line assistants are great inside a single session, then lose the thread when you quit. yourOS gives them a lasting home on your computer.</p>
+        <h2 class="section-title" id="why-title">Your work outlives the chat window</h2>
+        <p class="section-subtitle">Claude Code can reopen an old conversation. What gets lost is everything around it: which plan you agreed on, what is left, and which agent is doing what.</p>
       </div>
 
       <div class="grid-3">
@@ -200,7 +227,7 @@ cd ~/youros
             </svg>
           </div>
           <h3>Context that survives restarts</h3>
-          <p>Specs, tasks, and long-term memory persist across sessions on your own drive. Restart your computer or switch tabs and every piece of context stays intact.</p>
+          <p>Plans, tasks, and notes are saved on your own drive, not buried in one conversation. Restart your computer and pick up at the next task.</p>
         </article>
 
         <article class="card card-accent">
@@ -212,8 +239,8 @@ cd ~/youros
               <path d="M8 11l2.5 2.5L16 8"/>
             </svg>
           </div>
-          <h3>Supervise agents in one place</h3>
-          <p>Dispatch background agents in isolated git worktrees, watch live progress, approve permissions, and inspect real commit and test receipts before anything merges.</p>
+          <h3>See every agent in one place</h3>
+          <p>Each agent works in its own copy of your project. See what it is doing, approve or deny risky actions, and check the results before you keep them.</p>
         </article>
 
         <article class="card card-accent">
@@ -224,8 +251,8 @@ cd ~/youros
               <line x1="15" y1="12" x2="3" y2="12"/>
             </svg>
           </div>
-          <h3>Use subscriptions you already pay for</h3>
-          <p>yourOS detects local Claude Code and Gemini CLI logins in seconds with zero extra setup, or lets you paste an Anthropic or Gemini API key whenever you prefer.</p>
+          <h3>Use the Claude plan you already pay for</h3>
+          <p>yourOS finds your Claude Code sign-in and uses it, so there is no separate bill from us. You can also add an Anthropic or Gemini API key.</p>
         </article>
       </div>
     </div>
@@ -235,42 +262,26 @@ cd ~/youros
     <div class="container">
       <div class="section-header">
         <span class="section-eyebrow">What is inside</span>
-        <h2 class="section-title" id="features-title">Everything needed to plan, run, and review AI work</h2>
-        <p class="section-subtitle">Every screen reads from the same local workspace so your notes, tasks, and agent runs always stay in sync.</p>
+        <h2 class="section-title" id="features-title">And the everyday things</h2>
+        <p class="section-subtitle">Every screen reads from the same place, so your notes, tasks, and agents stay in step.</p>
       </div>
 
       <div class="grid-4">
         <article class="feature-card">
-          <h3>Dashboard</h3>
-          <p>Smart focus card, daily summary, a clear diff of what changed since your last session, and quick launch actions.</p>
+          <h3>Chat in tabs</h3>
+          <p>Keep separate chats side by side, attach files, and turn a decision into a task.</p>
         </article>
         <article class="feature-card">
-          <h3>Multi-tab Chat</h3>
-          <p>Chat with Claude and Gemini across separate tabs, watch tool calls stream live, attach files or images, and create tasks in one click.</p>
+          <h3>Ideas to tasks</h3>
+          <p>Save a thought before it slips away, then promote it to a plan or a task when it is ready.</p>
         </article>
         <article class="feature-card">
-          <h3>Specs to Tasks</h3>
-          <p>Draft specs, promote approved plans, and break them directly into dependency-ordered tasks without retyping.</p>
+          <h3>Search everything</h3>
+          <p>Find past plans, tasks, and decisions from one search box.</p>
         </article>
         <article class="feature-card">
-          <h3>Dependency-linked Tasks</h3>
-          <p>Organize priorities from P0 to P3, link what blocks what, check for duplicates, and keep every git commit linked to its task.</p>
-        </article>
-        <article class="feature-card">
-          <h3>Agent Fleet</h3>
-          <p>Run background agents in isolated git worktrees, monitor live progress, approve permissions, delegate tasks, and edit reusable recipes.</p>
-        </article>
-        <article class="feature-card">
-          <h3>Ideas Capture</h3>
-          <p>Capture quick thoughts before they slip away, group related notes by topic automatically, and promote ready ideas into tasks.</p>
-        </article>
-        <article class="feature-card">
-          <h3>Cost Visibility</h3>
-          <p>Track token usage and spend broken down clearly by model and agent run so you always know where resources go.</p>
-        </article>
-        <article class="feature-card">
-          <h3>Built on ostk</h3>
-          <p>Powered by a local coordination layer for session handoffs, searchable memory, workspace backups, and startup trust checks.</p>
+          <h3>Usage</h3>
+          <p>See token use by model and by agent, so nothing surprises you.</p>
         </article>
       </div>
     </div>
@@ -281,10 +292,25 @@ cd ~/youros
       <div class="banner">
         <div class="banner-copy">
           <span class="section-eyebrow">Privacy by design</span>
-          <h2 id="privacy-title">Everything stays in <code>~/.youros/</code> on your machine</h2>
-          <p>Your settings, chat history, specs, drafts, and local task state live outside the app folder, so pulling updates never touches your data. There is zero telemetry and zero login wall. Nothing leaves your computer except messages to the AI provider you choose and external tools you turn on.</p>
+          <h2 id="privacy-title">Your data lives in <code>~/.youros/</code> on your machine</h2>
+          <p>Your settings, chat history, specs, drafts, and local task state live outside the app folder, so pulling updates never touches your data. There is zero telemetry and zero login wall. Your chats go to the AI provider you choose, and to tools you connect. The privacy page lists every other connection the app makes, such as update checks and fonts.</p>
         </div>
         <a class="btn btn-secondary btn-lg" href="/privacy">Read how privacy works</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="guides-title">
+    <div class="container">
+      <div class="section-header">
+        <span class="section-eyebrow">Guides</span>
+        <h2 class="section-title" id="guides-title">Useful even if you never install it</h2>
+      </div>
+      <div class="grid-4">
+        <a class="feature-card guide-card" href="/claude-code-memory"><h3>Keep context between Claude Code sessions</h3></a>
+        <a class="feature-card guide-card" href="/parallel-claude-code-agents"><h3>Run several Claude Code agents at once</h3></a>
+        <a class="feature-card guide-card" href="/claude-and-gemini-together"><h3>Use Claude and Gemini in one workspace</h3></a>
+        <a class="feature-card guide-card" href="/youros-vs-claude-code"><h3>yourOS compared with Claude Code alone</h3></a>
       </div>
     </div>
   </section>
@@ -312,6 +338,9 @@ cd ~/youros
     </div>
     <nav class="footer-links" aria-label="Footer">
       <a href="/install">Install</a>
+      <a href="/about">About</a>
+      <a href="/youros-vs-claude-code">Compare</a>
+      <a href="/claude-code-memory">Guides</a>
       <a href="/privacy">Privacy</a>
       <a href="/roadmap">Roadmap</a>
       <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
@@ -326,13 +355,59 @@ cd ~/youros
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "yourOS",
-  "alternateName": ["youros", "toriOS"],
+  "alternateName": [
+    "youros",
+    "toriOS"
+  ],
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS, Linux",
   "url": "https://getyouros.com/",
   "downloadUrl": "https://getyouros.com/install",
-  "codeRepository": "https://github.com/torimeyer/youros",
-  "description": "yourOS (formerly toriOS) is a local-first personal AI operating system for macOS and Linux, built on ostk."
+  "installUrl": "https://getyouros.com/install",
+  "image": "https://getyouros.com/assets/share-card.png",
+  "screenshot": [
+    "https://getyouros.com/assets/app/home.webp",
+    "https://getyouros.com/assets/app/specs.webp",
+    "https://getyouros.com/assets/app/tasks.webp",
+    "https://getyouros.com/assets/app/agents.webp"
+  ],
+  "license": "https://opensource.org/license/mit",
+  "isAccessibleForFree": true,
+  "sameAs": [
+    "https://github.com/torimeyer/youros"
+  ],
+  "author": {
+    "@type": "Organization",
+    "name": "yourOS",
+    "url": "https://getyouros.com/"
+  },
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  },
+  "description": "A free, open source workspace for people who use Claude Code. Keep your plans, tasks, memory, and AI agents together on your own Mac or Linux computer."
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  "name": "yourOS",
+  "alternateName": "getyouros.com",
+  "url": "https://getyouros.com/"
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "VideoObject",
+  "name": "yourOS tour",
+  "description": "A 17 second silent tour of yourOS: home, specs, tasks, and agents, with chat beside them.",
+  "thumbnailUrl": "https://getyouros.com/assets/share-card.png",
+  "uploadDate": "2026-12-25T00:00:00Z",
+  "contentUrl": "https://getyouros.com/assets/demo/youros-tour.mp4",
+  "duration": "PT17S"
 }
 </script>
 

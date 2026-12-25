@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to use Claude and Gemini together | yourOS</title>
+<meta name="description" content="Ways to use Claude and Gemini together, what changed with Gemini CLI sign-in in June 2026, and how to have one model check the other.">
+<link rel="canonical" href="https://getyouros.com/claude-and-gemini-together">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<meta property="og:site_name" content="yourOS">
+<meta property="og:title" content="How to use Claude and Gemini together | yourOS">
+<meta property="og:description" content="Ways to use Claude and Gemini together, what changed with Gemini CLI sign-in in June 2026, and how to have one model check the other.">
+<meta property="og:url" content="https://getyouros.com/claude-and-gemini-together">
+<meta property="og:type" content="article">
+<meta property="og:image" content="https://getyouros.com/assets/share-card.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
+<meta name="theme-color" content="#020617">
+<link rel="stylesheet" href="/styles.css">
+<script src="/site.js" defer></script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position": 1,
+      "name": "yourOS",
+      "item": "https://getyouros.com/"
+    },
+    {
+      "@type": "ListItem",
+      "position": 2,
+      "name": "How to use Claude and Gemini together",
+      "item": "https://getyouros.com/claude-and-gemini-together"
+    }
+  ]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "How to use Claude and Gemini together",
+  "description": "Ways to use Claude and Gemini together, what changed with Gemini CLI sign-in in June 2026, and how to have one model check the other.",
+  "url": "https://getyouros.com/claude-and-gemini-together",
+  "image": "https://getyouros.com/assets/share-card.png",
+  "datePublished": "2026-12-25",
+  "dateModified": "2026-12-25",
+  "author": {
+    "@type": "Organization",
+    "name": "yourOS",
+    "url": "https://getyouros.com/"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "yourOS",
+    "url": "https://getyouros.com/"
+  }
+}
+</script>
+</head>
+<body>
+<a class="skip-link" href="#main-content">Skip to main content</a>
+
+<header class="site-header">
+  <div class="container header-inner">
+    <a class="brand-link" href="/" aria-label="yourOS home">
+      <svg class="brand-icon" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs>
+          <linearGradient id="brand-sky" x1="50%" y1="0%" x2="50%" y2="100%">
+            <stop offset="0%" stop-color="#5b21b6"/>
+            <stop offset="38%" stop-color="#be185d"/>
+            <stop offset="70%" stop-color="#f97316"/>
+            <stop offset="100%" stop-color="#fed7aa"/>
+          </linearGradient>
+          <radialGradient id="brand-sun" cx="50%" cy="50%" r="60%">
+            <stop offset="0%" stop-color="#fff3c4"/>
+            <stop offset="55%" stop-color="#fbbf24"/>
+            <stop offset="100%" stop-color="#ef6b4f"/>
+          </radialGradient>
+          <clipPath id="brand-clip"><circle cx="50" cy="50" r="44"/></clipPath>
+        </defs>
+        <circle cx="50" cy="50" r="44" fill="url(#brand-sky)" stroke="#3b0764" stroke-width="4"/>
+        <g clip-path="url(#brand-clip)">
+          <line x1="6" y1="62" x2="94" y2="62" stroke="#3b0764" stroke-width="2"/>
+          <line x1="6" y1="63.5" x2="94" y2="63.5" stroke="#fed7aa" stroke-width="1"/>
+          <circle cx="50" cy="58" r="16" fill="url(#brand-sun)"/>
+          <ellipse cx="50" cy="62" rx="28" ry="3" fill="#fcd34d" opacity="0.6"/>
+        </g>
+      </svg>
+      <span class="brand-wordmark">your<span class="brand-wordmark-accent">OS</span></span>
+    </a>
+
+    <nav class="nav-desktop" aria-label="Primary">
+      <a class="nav-link" href="/#features">Features</a>
+      <a class="nav-link" href="/about">About</a>
+      <a class="nav-link" href="/privacy">Privacy</a>
+      <a class="nav-link" href="/roadmap">Roadmap</a>
+      <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="btn btn-primary nav-cta" href="/install">Install</a>
+    </nav>
+
+    <button
+      type="button"
+      class="menu-toggle"
+      data-menu-toggle
+      aria-expanded="false"
+      aria-controls="mobile-nav"
+      aria-label="Toggle navigation menu"
+    >
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+        <line x1="4" y1="7" x2="20" y2="7"/>
+        <line x1="4" y1="12" x2="20" y2="12"/>
+        <line x1="4" y1="17" x2="20" y2="17"/>
+      </svg>
+    </button>
+  </div>
+
+  <nav id="mobile-nav" class="nav-mobile" data-mobile-nav aria-label="Mobile">
+    <a class="nav-link" href="/#features">Features</a>
+    <a class="nav-link" href="/about">About</a>
+      <a class="nav-link" href="/privacy">Privacy</a>
+    <a class="nav-link" href="/roadmap">Roadmap</a>
+    <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+    <a class="btn btn-primary" href="/install">Install</a>
+  </nav>
+</header>
+
+<main id="main-content">
+  <section class="page-hero">
+    <div class="container container-narrow">
+      <span class="section-eyebrow">Guide</span>
+      <h1>How to use Claude and Gemini together</h1>
+      <p>The most useful pattern is simple: let one model do the work and ask the other to check it.</p>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <div class="container container-narrow">
+      <h2>Check your Gemini access first</h2>
+      <p>Google changed Gemini CLI on June 18, 2026. Free access and Google AI Pro and Ultra plans moved to a different tool, Antigravity CLI. Gemini CLI now serves organizations with Gemini Code Assist Standard or Enterprise licenses, plus paid API keys. Google explains this on the <a href="https://github.com/google-gemini/gemini-cli" target="_blank" rel="noopener noreferrer">Gemini CLI page</a>.</p>
+      <p>In yourOS, the easiest way to add Gemini is an API key.</p>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <div class="container container-narrow">
+      <h2>Three patterns that help</h2>
+      <ul>
+        <li><strong>Plan and review:</strong> Claude writes a plan, and Gemini looks for gaps before any work starts.</li>
+        <li><strong>Build and check:</strong> one model makes the change, and the other reads the result without seeing the first one's reasoning.</li>
+        <li><strong>Ask both:</strong> send the same question to each and compare where they disagree.</li>
+      </ul>
+      <p>Two models agreeing is not proof. Run your tests and look at the result yourself.</p>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <div class="container container-narrow">
+      <h2>What yourOS adds</h2>
+      <p>Without a shared workspace, you copy text between windows. yourOS has a place for both in the same chat panel, with your plans and tasks beside them. Claude uses your Claude Code sign-in, and Gemini is optional.</p>
+      <div class="showcase-frame"><picture><source media="(max-width: 767px)" srcset="/assets/app/home-phone.webp" width="860" height="1120"><img src="/assets/app/home.webp" width="1920" height="1080" loading="lazy" alt="yourOS home screen with chat open and buttons for Claude, Gemini, and All"></picture></div>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <div class="container container-narrow">
+      <h2>Try yourOS</h2>
+      <p>It is free, open source, and runs on macOS and Linux.</p>
+      <div class="hero-actions doc-actions">
+        <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
+        <a class="btn btn-secondary btn-lg" href="/privacy">Read the privacy page</a>
+      </div>
+      <h3>More guides</h3>
+      <ul>
+        <li><a href="/claude-code-memory">Keep context between Claude Code sessions</a></li>
+        <li><a href="/parallel-claude-code-agents">Run several Claude Code agents at once</a></li>
+        <li><a href="/youros-vs-claude-code">yourOS compared with Claude Code alone</a></li>
+      </ul>
+      <p class="page-date">Last checked December 25, 2026.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="container footer-inner">
+    <div class="footer-brand">
+      <span class="footer-domain">getyouros.com</span>
+      <p class="footer-note">Built on ostk. Local-first and open source.</p>
+    </div>
+    <nav class="footer-links" aria-label="Footer">
+      <a href="/install">Install</a>
+      <a href="/about">About</a>
+      <a href="/youros-vs-claude-code">Compare</a>
+      <a href="/claude-code-memory">Guides</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/roadmap">Roadmap</a>
+      <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
+      <a href="mailto:hello@getyouros.com">hello@getyouros.com</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

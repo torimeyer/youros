@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>yourOS vs Claude Code: do you need both? | yourOS</title>
+<meta name="description" content="An honest comparison of yourOS and Claude Code on its own: memory, plans, parallel agents, Gemini, cost, and when you do not need yourOS.">
+<link rel="canonical" href="https://getyouros.com/youros-vs-claude-code">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<meta property="og:site_name" content="yourOS">
+<meta property="og:title" content="yourOS vs Claude Code: do you need both? | yourOS">
+<meta property="og:description" content="An honest comparison of yourOS and Claude Code on its own: memory, plans, parallel agents, Gemini, cost, and when you do not need yourOS.">
+<meta property="og:url" content="https://getyouros.com/youros-vs-claude-code">
+<meta property="og:type" content="article">
+<meta property="og:image" content="https://getyouros.com/assets/share-card.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
+<meta name="theme-color" content="#020617">
+<link rel="stylesheet" href="/styles.css">
+<script src="/site.js" defer></script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position": 1,
+      "name": "yourOS",
+      "item": "https://getyouros.com/"
+    },
+    {
+      "@type": "ListItem",
+      "position": 2,
+      "name": "yourOS compared with Claude Code alone",
+      "item": "https://getyouros.com/youros-vs-claude-code"
+    }
+  ]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "yourOS compared with Claude Code alone",
+  "description": "An honest comparison of yourOS and Claude Code on its own: memory, plans, parallel agents, Gemini, cost, and when you do not need yourOS.",
+  "url": "https://getyouros.com/youros-vs-claude-code",
+  "image": "https://getyouros.com/assets/share-card.png",
+  "datePublished": "2026-12-25",
+  "dateModified": "2026-12-25",
+  "author": {
+    "@type": "Organization",
+    "name": "yourOS",
+    "url": "https://getyouros.com/"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "yourOS",
+    "url": "https://getyouros.com/"
+  }
+}
+</script>
+</head>
+<body>
+<a class="skip-link" href="#main-content">Skip to main content</a>
+
+<header class="site-header">
+  <div class="container header-inner">
+    <a class="brand-link" href="/" aria-label="yourOS home">
+      <svg class="brand-icon" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs>
+          <linearGradient id="brand-sky" x1="50%" y1="0%" x2="50%" y2="100%">
+            <stop offset="0%" stop-color="#5b21b6"/>
+            <stop offset="38%" stop-color="#be185d"/>
+            <stop offset="70%" stop-color="#f97316"/>
+            <stop offset="100%" stop-color="#fed7aa"/>
+          </linearGradient>
+          <radialGradient id="brand-sun" cx="50%" cy="50%" r="60%">
+            <stop offset="0%" stop-color="#fff3c4"/>
+            <stop offset="55%" stop-color="#fbbf24"/>
+            <stop offset="100%" stop-color="#ef6b4f"/>
+          </radialGradient>
+          <clipPath id="brand-clip"><circle cx="50" cy="50" r="44"/></clipPath>
+        </defs>
+        <circle cx="50" cy="50" r="44" fill="url(#brand-sky)" stroke="#3b0764" stroke-width="4"/>
+        <g clip-path="url(#brand-clip)">
+          <line x1="6" y1="62" x2="94" y2="62" stroke="#3b0764" stroke-width="2"/>
+          <line x1="6" y1="63.5" x2="94" y2="63.5" stroke="#fed7aa" stroke-width="1"/>
+          <circle cx="50" cy="58" r="16" fill="url(#brand-sun)"/>
+          <ellipse cx="50" cy="62" rx="28" ry="3" fill="#fcd34d" opacity="0.6"/>
+        </g>
+      </svg>
+      <span class="brand-wordmark">your<span class="brand-wordmark-accent">OS</span></span>
+    </a>
+
+    <nav class="nav-desktop" aria-label="Primary">
+      <a class="nav-link" href="/#features">Features</a>
+      <a class="nav-link" href="/about">About</a>
+      <a class="nav-link" href="/privacy">Privacy</a>
+      <a class="nav-link" href="/roadmap">Roadmap</a>
+      <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="btn btn-primary nav-cta" href="/install">Install</a>
+    </nav>
+
+    <button
+      type="button"
+      class="menu-toggle"
+      data-menu-toggle
+      aria-expanded="false"
+      aria-controls="mobile-nav"
+      aria-label="Toggle navigation menu"
+    >
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+        <line x1="4" y1="7" x2="20" y2="7"/>
+        <line x1="4" y1="12" x2="20" y2="12"/>
+        <line x1="4" y1="17" x2="20" y2="17"/>
+      </svg>
+    </button>
+  </div>
+
+  <nav id="mobile-nav" class="nav-mobile" data-mobile-nav aria-label="Mobile">
+    <a class="nav-link" href="/#features">Features</a>
+    <a class="nav-link" href="/about">About</a>
+      <a class="nav-link" href="/privacy">Privacy</a>
+    <a class="nav-link" href="/roadmap">Roadmap</a>
+    <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+    <a class="btn btn-primary" href="/install">Install</a>
+  </nav>
+</header>
+
+<main id="main-content">
+  <section class="page-hero">
+    <div class="container container-narrow">
+      <span class="section-eyebrow">Compare</span>
+      <h1>yourOS compared with Claude Code alone</h1>
+      <p>yourOS does not replace Claude Code. It runs on top of it. The real question is whether you need the extra workspace.</p>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <div class="container container-narrow">
+      <h2>Side by side</h2>
+      <div class="data-table-wrap"><table>
+        <thead><tr><th scope="col">&nbsp;</th><th scope="col">Claude Code alone</th><th scope="col">With yourOS</th></tr></thead>
+        <tbody>
+          <tr><td>What it is</td><td>An AI coding assistant from Anthropic</td><td>A free workspace that uses Claude Code</td></tr>
+          <tr><td>Remembers rules and preferences</td><td>Yes, with CLAUDE.md and auto memory</td><td>Yes, and adds saved notes and decisions</td></tr>
+          <tr><td>Reopen an old conversation</td><td>Yes</td><td>Yes, for yourOS chats</td></tr>
+          <tr><td>Plans and tasks</td><td>Inside your sessions and files</td><td>Their own screens, with priorities and links</td></tr>
+          <tr><td>Several agents at once</td><td>Yes, including an agent view (research preview)</td><td>Yes, shown beside the tasks they belong to</td></tr>
+          <tr><td>Gemini in the same place</td><td>No, unless you add a connector</td><td>Optional, with an API key or Code Assist license</td></tr>
+          <tr><td>Runs work in the cloud</td><td>Yes, if you choose to</td><td>No, it runs on your computer</td></tr>
+          <tr><td>Phone app</td><td>Yes, through the Claude app</td><td>No</td></tr>
+          <tr><td>Windows</td><td>Yes</td><td>No, macOS and Linux only</td></tr>
+          <tr><td>Cost</td><td>A Claude plan or API use</td><td>Free, plus the AI you already pay for</td></tr>
+        </tbody>
+      </table></div>
+      <p>Claude Code details come from <a href="https://code.claude.com/docs/en/overview" target="_blank" rel="noopener noreferrer">Anthropic's documentation</a>, checked on December 25, 2026. It changes often, so check there for the latest.</p>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <div class="container container-narrow">
+      <h2>Stay with Claude Code alone if</h2>
+      <ul>
+        <li>You usually do one job at a time.</li>
+        <li>You want to work from your phone, on Windows, or in the cloud.</li>
+        <li>You prefer a tool with a company and support team behind it.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <div class="container container-narrow">
+      <h2>Add yourOS if</h2>
+      <ul>
+        <li>You have projects that last weeks and plans you keep re-explaining.</li>
+        <li>You run several agents and lose track of which is doing what.</li>
+        <li>You want one place that can hold Claude and, if you add it, Gemini.</li>
+        <li>You direct AI work and would rather not live in a terminal.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <div class="container container-narrow">
+      <h2>Try yourOS</h2>
+      <p>It is free, open source, and runs on macOS and Linux.</p>
+      <div class="hero-actions doc-actions">
+        <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
+        <a class="btn btn-secondary btn-lg" href="/privacy">Read the privacy page</a>
+      </div>
+      <h3>More guides</h3>
+      <ul>
+        <li><a href="/claude-code-memory">Keep context between Claude Code sessions</a></li>
+        <li><a href="/parallel-claude-code-agents">Run several Claude Code agents at once</a></li>
+        <li><a href="/claude-and-gemini-together">Use Claude and Gemini in one workspace</a></li>
+      </ul>
+      <p class="page-date">Last checked December 25, 2026.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="container footer-inner">
+    <div class="footer-brand">
+      <span class="footer-domain">getyouros.com</span>
+      <p class="footer-note">Built on ostk. Local-first and open source.</p>
+    </div>
+    <nav class="footer-links" aria-label="Footer">
+      <a href="/install">Install</a>
+      <a href="/about">About</a>
+      <a href="/youros-vs-claude-code">Compare</a>
+      <a href="/claude-code-memory">Guides</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/roadmap">Roadmap</a>
+      <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
+      <a href="mailto:hello@getyouros.com">hello@getyouros.com</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>
