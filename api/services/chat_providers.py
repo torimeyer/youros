@@ -4,6 +4,7 @@ import os
 import random
 import re
 import uuid as _uuid
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 import anthropic
@@ -32,6 +33,7 @@ except Exception:
 from config import PROJECT_ROOT
 from services import claude_code_provider
 from services import antigravity_provider, codex_provider, gemini_cli_provider
+from services.chat_repo_context import build_safe_repo_context
 from services.ostk import ostk
 from services.settings_store import settings_store
 from services.template_matcher import match_template, merge_with_built_ins
@@ -41,6 +43,7 @@ from services.tracing import trace_event
 from services.tool_executor import TOOL_DEFINITIONS, execute_tool
 import services.time_primitive as _time_primitive
 import services.user_memory_store as _user_memory_store
+import services.user_rules_store as _user_rules_store
 
 
 # ---------------------------------------------------------------------------
@@ -295,6 +298,23 @@ _GEMINI_NEXT_CHUNK_TIMEOUT_S = 45.0
 # terms are filled in at call time by ``_gemini_system_instruction()`` so
 # every chat reflects the current user's ``instance_name`` setting while
 # still introducing the product (yourOS) correctly.
+# Shared planning and codebase grounding rubric injected into both Gemini and
+# Codex chat system instructions so both models verify against the supplied
+# active-repo manifest and matched file excerpts instead of guessing.
+_PLANNING_AND_CODEBASE_RUBRIC = (
+    "PLANNING AND CODEBASE RUBRIC: When asked to plan, review, audit, or design features, "
+    "always inspect the provided active repository manifest and matched file excerpts first. "
+    "Explicitly distinguish Existing (reuse): <path> from Create: <path> so you never reinvent "
+    "existing routers, services, pages, or components. "
+    "Include a Verified against the codebase section with real file:line citations taken directly "
+    "from the provided excerpts. "
+    "Cover root cause, exact files to change, risks and edge cases, affected tests, and concrete "
+    "verification steps. "
+    "Never output a vague high-level wishlist when real code is visible in your context. "
+    "If a needed file was not included in the excerpts, state that plainly instead of guessing "
+    "line numbers or inventing symbols."
+)
+
 _GEMINI_SYSTEM_INSTRUCTION_TEMPLATE = (
     "You are {instance_name}, an AI assistant. "
     "Your responses on this turn are powered by Google's Gemini model. "
@@ -308,16 +328,27 @@ _GEMINI_SYSTEM_INSTRUCTION_TEMPLATE = (
     "both sides, do not narrate the exchange, do not add stage "
     "directions. Keep replies conversational and concise. "
     "Never use em-dashes. "
-    "IMPORTANT: You can see the project state provided in your context (open tasks, "
-    "needles, fleet status, recent activity) and describe it to the user. "
+    "IMPORTANT: You can see the project state and read-only active repository context "
+    "provided in your context (open tasks, needles, fleet status, recent activity, "
+    "repository manifest, and matched file excerpts) and describe or plan against them. "
     "However, you cannot take actions: no creating calendar events, sending emails, "
     "editing files, or modifying tasks. "
     "If the user wants to take an action, tell them to switch to Claude using the "
     "toggle below the chat input. Claude has full tool access. "
-    "when using the fcp:midi plugin to compose music, save .mid files only and stop. "
-    "do not shell out to render to wav/mp3/m4a. "
-    "do not install system tools (no brew, no apt). "
-    "frontend audio assets belong under app/public/sounds/, never under frontend/."
+    + _PLANNING_AND_CODEBASE_RUBRIC
+)
+
+_CODEX_SYSTEM_INSTRUCTION_TEMPLATE = (
+    "You are Codex, chatting inside {instance_name}. "
+    "Answer in plain text. Never use em-dashes. "
+    "IMPORTANT: You can see the project state and read-only active repository context "
+    "provided in your context (open tasks, needles, fleet status, recent activity, "
+    "repository manifest, and matched file excerpts) and describe or plan against them. "
+    "However, you have no tools here: you cannot open files, run commands, browse, "
+    "or change anything. "
+    "If someone wants an action taken, tell them to switch to Claude using the "
+    "buttons below the chat box. "
+    + _PLANNING_AND_CODEBASE_RUBRIC
 )
 
 
@@ -330,6 +361,12 @@ def _gemini_system_instruction() -> str:
     """
     instance_name = settings_store.get("instance_name", "yourOS") or "yourOS"
     return _GEMINI_SYSTEM_INSTRUCTION_TEMPLATE.format(instance_name=instance_name)
+
+
+def _codex_system_instruction() -> str:
+    """Return the Codex system prompt with the current instance name filled in."""
+    instance_name = settings_store.get("instance_name", "yourOS") or "yourOS"
+    return _CODEX_SYSTEM_INSTRUCTION_TEMPLATE.format(instance_name=instance_name)
 
 
 # Backwards-compatible alias. Existing callers and tests import this
@@ -431,6 +468,51 @@ _ANTIGRAVITY_HELP = {
     "not_installed": "Gemini used your Google plan through Antigravity, which is no longer installed. Install it again to keep using Gemini.",
     "unknown": "yourOS could not reach Antigravity to check your Google sign-in. Please try again in a moment.",
 }
+
+VALID_GEMINI_PATHWAYS: frozenset[str] = frozenset({
+    "auto",
+    "antigravity",
+    "gemini_cli",
+    "api_key",
+})
+
+_ANTIGRAVITY_EXPLICIT_HELP = {
+    "needs_sign_in": (
+        "Your Google plan (Antigravity) is not signed in. "
+        "Sign in to Antigravity, or switch Gemini to Auto or Gemini CLI in the chat panel."
+    ),
+    "not_installed": (
+        "Your Google plan (Antigravity) is not installed or ready. "
+        "Install and sign in to Antigravity, or switch Gemini to Auto or Gemini CLI in the chat panel."
+    ),
+    "unknown": (
+        "Your Google plan (Antigravity) is not ready right now. "
+        "Sign in to Antigravity, or switch Gemini to Auto or Gemini CLI in the chat panel."
+    ),
+}
+
+
+def _accepts_kwarg(fn: Any, kwarg: str) -> bool:
+    """Return True if *fn* accepts keyword argument *kwarg* (or **kwargs)."""
+    import inspect
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return True
+    return any(
+        p.name == kwarg or p.kind == inspect.Parameter.VAR_KEYWORD
+        for p in params
+    )
+
+
+def _resolve_gemini_pathway(gemini_pathway: Optional[str]) -> str:
+    """Resolve an explicit or stored Gemini pathway, defaulting to 'auto'."""
+    if isinstance(gemini_pathway, str) and gemini_pathway.strip() in VALID_GEMINI_PATHWAYS:
+        return gemini_pathway.strip()
+    stored = settings_store.get("gemini_pathway", "auto")
+    if isinstance(stored, str) and stored.strip() in VALID_GEMINI_PATHWAYS:
+        return stored.strip()
+    return "auto"
 
 
 def _gemini_plan_problem(error_text: str) -> str:
@@ -2053,6 +2135,14 @@ def _user_memory_block(context_keywords: "list[str] | None" = None) -> str:
     return f"## User preferences and facts\n\n{content}"
 
 
+def _user_rules_block() -> str:
+    """Return imported user rules and custom skills for system-prompt injection."""
+    try:
+        return _user_rules_store.build_rules_prompt_block().strip()
+    except Exception:
+        return ""
+
+
 def _extract_context_keywords(messages: "list[dict] | None") -> "list[str]":
     """Extract space-split words from the last 3 user messages for topic matching."""
     if not messages:
@@ -2086,6 +2176,9 @@ def _compose_system_prompt(matched_template: Optional[dict], messages: "list[dic
     standing = _standing_instructions_block()
     if standing:
         base = standing + "\n\n" + base
+    user_rules = _user_rules_block()
+    if user_rules:
+        base = user_rules + "\n\n" + base
     boot_context = _get_boot_context()
     if boot_context:
         base += f"\n\nSESSION CONTEXT (from `ostk boot`, already run, do not run again):\n{boot_context}\n"
@@ -2103,22 +2196,84 @@ def _compose_system_prompt(matched_template: Optional[dict], messages: "list[dic
     return base + "\n\n---\nACTIVE TEMPLATE: " + str(matched_template.get("name", "")) + "\n" + extra
 
 
-def _build_gemini_system_prompt(matched_template: Optional[dict], messages: "list[dict] | None" = None) -> str:
-    """Build Gemini's system prompt: identity + read-only PM context.
+def _resolve_active_repo_root() -> Optional[Path]:
+    """Return the active repository path, failing open to None if unreadable."""
+    try:
+        import config as _cfg
 
-    Combines ``_gemini_system_instruction()`` (Gemini identity + no-action rule)
-    with the same boot-state context Claude receives: needle counts, fleet
-    status, recent activity, and user memory. Gemini can describe this context
-    to the user but cannot take tool actions.
+        get_repo = getattr(_cfg, "get_active_repo_path", None)
+        if callable(get_repo):
+            candidate = Path(get_repo())
+            if candidate.is_dir():
+                return candidate
+        fallback = Path(_cfg.PROJECT_ROOT)
+        if fallback.is_dir():
+            return fallback
+    except Exception:
+        return None
+    return None
+
+
+def _extract_latest_user_query(messages: "list[dict] | None") -> str:
+    """Extract the newest user message text (plus previous turn if very short)."""
+    if not messages:
+        return ""
+    user_texts: list[str] = []
+    for msg in messages:
+        if msg.get("role") != "user":
+            continue
+        content = msg.get("content", "")
+        if isinstance(content, str):
+            text = content.strip()
+        elif isinstance(content, list):
+            text = " ".join(
+                str(block.get("text") or "").strip()
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text"
+            ).strip()
+        else:
+            text = ""
+        if text:
+            user_texts.append(text)
+    if not user_texts:
+        return ""
+    latest = user_texts[-1]
+    if len(latest) < 40 and len(user_texts) >= 2:
+        return f"{latest} {user_texts[-2]}"
+    return latest
+
+
+def _safe_active_repo_context_block(messages: "list[dict] | None") -> str:
+    """Build the read-only, secret-filtered active repo context block, failing open."""
+    try:
+        repo_root = _resolve_active_repo_root()
+        if repo_root is None:
+            return ""
+        query = _extract_latest_user_query(messages)
+        return build_safe_repo_context(repo_root, query)
+    except Exception:
+        return ""
+
+
+def _build_gemini_system_prompt(matched_template: Optional[dict], messages: "list[dict] | None" = None) -> str:
+    """Build Gemini's system prompt: identity + read-only PM and active-repo context.
+
+    Combines ``_gemini_system_instruction()`` (Gemini identity + no-action rule +
+    planning rubric) with boot-state context, recent activity, user memory, and
+    safe read-only active-repo context. Gemini can describe and plan against this
+    context but cannot take tool actions.
     """
     base = _gemini_system_instruction()
     standing = _standing_instructions_block()
     if standing:
         base = standing + "\n\n" + base
+    user_rules = _user_rules_block()
+    if user_rules:
+        base = user_rules + "\n\n" + base
     boot_ctx = _get_boot_context()
     if boot_ctx:
         base += (
-            "\n\nSESSION CONTEXT (from `ostk boot`, read-only — describe this "
+            "\n\nSESSION CONTEXT (from `ostk boot`, read-only: describe this "
             "to the user but do not attempt tool actions):\n" + boot_ctx + "\n"
         )
     activity = _recent_activity_context()
@@ -2127,10 +2282,40 @@ def _build_gemini_system_prompt(matched_template: Optional[dict], messages: "lis
     user_memory = _user_memory_block(_extract_context_keywords(messages))
     if user_memory:
         base += f"\n\n{user_memory}\n"
+    repo_ctx = _safe_active_repo_context_block(messages)
+    if repo_ctx:
+        base += f"\n\n{repo_ctx}\n"
     if matched_template:
         extra = str(matched_template.get("prompt") or "").strip()
         if extra:
             base += "\n\n---\nACTIVE TEMPLATE: " + str(matched_template.get("name", "")) + "\n" + extra
+    return base
+
+
+def _build_codex_system_prompt(messages: "list[dict] | None" = None) -> str:
+    """Build Codex's system prompt: identity + planning rubric + read-only PM and active-repo context."""
+    base = _codex_system_instruction()
+    standing = _standing_instructions_block()
+    if standing:
+        base = standing + "\n\n" + base
+    user_rules = _user_rules_block()
+    if user_rules:
+        base = user_rules + "\n\n" + base
+    boot_ctx = _get_boot_context()
+    if boot_ctx:
+        base += (
+            "\n\nSESSION CONTEXT (from `ostk boot`, read-only: describe this "
+            "to the user but do not attempt tool actions):\n" + boot_ctx + "\n"
+        )
+    activity = _recent_activity_context()
+    if activity:
+        base += f"\n\n{activity}\n"
+    user_memory = _user_memory_block(_extract_context_keywords(messages))
+    if user_memory:
+        base += f"\n\n{user_memory}\n"
+    repo_ctx = _safe_active_repo_context_block(messages)
+    if repo_ctx:
+        base += f"\n\n{repo_ctx}\n"
     return base
 
 
@@ -2159,6 +2344,9 @@ def _build_cached_system_blocks(matched_template: Optional[dict], messages: "lis
     standing = _standing_instructions_block()
     if standing:
         base = standing + "\n\n" + base
+    user_rules = _user_rules_block()
+    if user_rules:
+        base = user_rules + "\n\n" + base
     if matched_template:
         extra = str(matched_template.get("prompt") or "").strip()
         if extra:
@@ -2248,6 +2436,9 @@ def _no_tools_system_blocks(matched_template: Optional[dict]) -> list[dict]:
     standing = _standing_instructions_block()
     if standing:
         base = standing + "\n\n" + base
+    user_rules = _user_rules_block()
+    if user_rules:
+        base = user_rules + "\n\n" + base
     if matched_template:
         extra = str(matched_template.get("prompt") or "").strip()
         if extra:
@@ -3632,10 +3823,21 @@ class ChatService:
 
         return full_text
 
-    async def stream_codex(self, messages: list[dict], websocket: WebSocket, tab_id: str = "", **_: Any) -> str:
+    async def stream_codex(
+        self,
+        messages: list[dict],
+        websocket: WebSocket,
+        tab_id: str = "",
+        system_instruction: Optional[str] = None,
+        **_: Any,
+    ) -> str:
         """Answer with Codex on the person's ChatGPT plan. There is no key to fall back to."""
+        if system_instruction is None:
+            system_instruction = _build_codex_system_prompt(messages)
         try:
-            return await codex_provider.stream_chat(messages, websocket, tab_id=tab_id)
+            return await codex_provider.stream_chat(
+                messages, websocket, system_prompt=system_instruction, tab_id=tab_id
+            )
         except codex_provider.CodexError as e:
             await websocket.send_json({"type": "error", "data": str(e)})
             return ""
@@ -3645,6 +3847,7 @@ class ChatService:
         messages: list[dict],
         websocket: WebSocket,
         system_instruction: Optional[str] = None,
+        gemini_pathway: Optional[str] = None,
         **kwargs: Any,
     ) -> str:
         # Resolve PM context once, shared across all backend paths (CLI, Vertex, API key).
@@ -3657,58 +3860,103 @@ class ChatService:
             _matched_tmpl = await _maybe_match_template(messages, websocket, _api_key_hint)
             system_instruction = _build_gemini_system_prompt(_matched_tmpl, messages)
 
-        # Priority 0: the person's own Google plan, through Antigravity.
-        plan = await antigravity_provider.status()
-        if plan == "ready":
-            if not settings_store.get("gemini_plan_seen", False):
-                settings_store.update({"gemini_plan_seen": True})
-            try:
-                return await antigravity_provider.stream_chat(
-                    messages, websocket, system_prompt=system_instruction, tab_id=str(kwargs.get("tab_id") or "")
-                )
-            except antigravity_provider.AntigravityError as e:
-                _gemini_log.warning("Antigravity failed: %s", e)
-                if not _paid_fallback_allowed():
+        pathway = _resolve_gemini_pathway(gemini_pathway)
+
+        if pathway == "antigravity":
+            plan = await antigravity_provider.status()
+            if plan == "ready":
+                if not settings_store.get("gemini_plan_seen", False):
+                    settings_store.update({"gemini_plan_seen": True})
+                try:
+                    return await antigravity_provider.stream_chat(
+                        messages, websocket, system_prompt=system_instruction, tab_id=str(kwargs.get("tab_id") or "")
+                    )
+                except antigravity_provider.AntigravityError as e:
+                    _gemini_log.warning("Antigravity failed: %s", e)
                     await websocket.send_json({"type": "error", "data": str(e)})
                     return ""
-        elif settings_store.get("gemini_plan_seen", False) and not _paid_fallback_allowed():
-            await websocket.send_json({"type": "error", "data": _ANTIGRAVITY_HELP[plan]})
+            notice = _ANTIGRAVITY_EXPLICIT_HELP.get(plan, _ANTIGRAVITY_EXPLICIT_HELP["unknown"])
+            await websocket.send_json({"type": "error", "data": notice})
             return ""
 
-        # Priority 1: Vertex AI via Application Default Credentials.
-        # detect_vertex_gemini() checks gcloud ADC and never raises.
-        # Imported here to avoid a circular-import at module load time.
-        import os
-        from .provider_detection import detect_vertex_gemini
-        vx = await detect_vertex_gemini()
-        if vx.get("available"):
-            datastore = os.environ.get("VERTEX_SEARCH_DATASTORE", "") or None
-            try:
-                return await self._stream_gemini_vertex(
-                    messages, websocket, vx["project"], vx["location"],
-                    datastore=datastore, system_instruction=system_instruction,
-                )
-            except Exception as e:
-                # If the project exists but the specific Vertex AI API is not
-                # enabled, fall through to CLI or API key (->2165).
-                if not _is_vertex_service_disabled(str(e)):
-                    raise
-
-        # Priority 2: Gemini CLI (automatic fallback).
-        # GEMINI_CLI_FALLBACK_ENABLED=false disables this path (e.g. set by install-nr.sh).
-        if os.environ.get("GEMINI_CLI_FALLBACK_ENABLED", "true").lower() != "false" and await gemini_cli_provider.is_gemini_cli_available():
-            try:
-                return await gemini_cli_provider.stream_chat(
-                    messages, websocket, system_prompt=system_instruction, **kwargs
-                )
-            except Exception as e:
-                _gemini_log.warning(f"Gemini CLI failed: {e}")
-                if not _paid_fallback_allowed():
-                    await websocket.send_json({"type": "error", "data": _gemini_plan_problem(str(e))})
+        if pathway == "gemini_cli":
+            if await gemini_cli_provider.is_gemini_cli_available():
+                try:
+                    return await gemini_cli_provider.stream_chat(
+                        messages, websocket, system_prompt=system_instruction, **kwargs
+                    )
+                except Exception as e:
+                    _gemini_log.warning(f"Gemini CLI failed: {e}")
+                    await websocket.send_json({
+                        "type": "error",
+                        "data": (
+                            f"Gemini CLI could not answer ({e}). "
+                            "Switch back to Auto or Google plan in the chat panel."
+                        ),
+                    })
                     return ""
-                # They allowed a key to step in: continue to the API below.
+            await websocket.send_json({
+                "type": "error",
+                "data": (
+                    "Gemini CLI is not installed or signed in. "
+                    "Install and sign in to Gemini CLI, or switch back to Auto or Google plan in the chat panel."
+                ),
+            })
+            return ""
 
-        # Priority 3: Gemini's public Generative Language API.
+        if pathway == "auto":
+            # Priority 0: the person's own Google plan, through Antigravity.
+            plan = await antigravity_provider.status()
+            if plan == "ready":
+                if not settings_store.get("gemini_plan_seen", False):
+                    settings_store.update({"gemini_plan_seen": True})
+                try:
+                    return await antigravity_provider.stream_chat(
+                        messages, websocket, system_prompt=system_instruction, tab_id=str(kwargs.get("tab_id") or "")
+                    )
+                except antigravity_provider.AntigravityError as e:
+                    _gemini_log.warning("Antigravity failed: %s", e)
+                    if not _paid_fallback_allowed():
+                        await websocket.send_json({"type": "error", "data": str(e)})
+                        return ""
+            elif settings_store.get("gemini_plan_seen", False) and not _paid_fallback_allowed():
+                await websocket.send_json({"type": "error", "data": _ANTIGRAVITY_HELP[plan]})
+                return ""
+
+            # Priority 1: Vertex AI via Application Default Credentials.
+            # detect_vertex_gemini() checks gcloud ADC and never raises.
+            # Imported here to avoid a circular-import at module load time.
+            import os
+            from .provider_detection import detect_vertex_gemini
+            vx = await detect_vertex_gemini()
+            if vx.get("available"):
+                datastore = os.environ.get("VERTEX_SEARCH_DATASTORE", "") or None
+                try:
+                    return await self._stream_gemini_vertex(
+                        messages, websocket, vx["project"], vx["location"],
+                        datastore=datastore, system_instruction=system_instruction,
+                    )
+                except Exception as e:
+                    # If the project exists but the specific Vertex AI API is not
+                    # enabled, fall through to CLI or API key (->2165).
+                    if not _is_vertex_service_disabled(str(e)):
+                        raise
+
+            # Priority 2: Gemini CLI (automatic fallback).
+            # GEMINI_CLI_FALLBACK_ENABLED=false disables this path (e.g. set by install-nr.sh).
+            if os.environ.get("GEMINI_CLI_FALLBACK_ENABLED", "true").lower() != "false" and await gemini_cli_provider.is_gemini_cli_available():
+                try:
+                    return await gemini_cli_provider.stream_chat(
+                        messages, websocket, system_prompt=system_instruction, **kwargs
+                    )
+                except Exception as e:
+                    _gemini_log.warning(f"Gemini CLI failed: {e}")
+                    if not _paid_fallback_allowed():
+                        await websocket.send_json({"type": "error", "data": _gemini_plan_problem(str(e))})
+                        return ""
+                    # They allowed a key to step in: continue to the API below.
+
+        # Priority 3 (or explicit "api_key" pathway): Gemini's public Generative Language API.
         # This path only accepts API keys. User OAuth tokens are rejected
         # with ACCESS_TOKEN_TYPE_UNSUPPORTED, so we no longer try to use
         # them here. The Google sign-in flow is for Drive/Calendar/Gmail,
@@ -3716,12 +3964,19 @@ class ChatService:
         api_key = await _resolve_api_key("gemini_api_key")
 
         if not api_key:
-            await websocket.send_json({
-                "type": "error",
-                "data": (
+            missing_msg = (
+                "No Gemini API key is configured. Add one in Settings under Connections, "
+                "or switch Gemini to Auto or Google plan in the chat panel.\n\n"
+                + _GEMINI_KEY_HELP
+                if pathway == "api_key"
+                else (
                     "Gemini API key is missing. Add one in Settings under AI Provider.\n\n"
                     + _GEMINI_KEY_HELP
-                ),
+                )
+            )
+            await websocket.send_json({
+                "type": "error",
+                "data": missing_msg,
             })
             return ""
 
@@ -4275,6 +4530,7 @@ async def _run_multi_ai_turn(
     model: str,
     prompt: str,
     round_index: int,
+    gemini_pathway: Optional[str] = None,
 ) -> str:
     """Stream one model's turn and return the concatenated reply text.
 
@@ -4297,7 +4553,10 @@ async def _run_multi_ai_turn(
     messages = [{"role": "user", "content": prompt}]
     try:
         if model == "gemini":
-            await chat_service.stream_gemini(messages, proxy)  # type: ignore[arg-type]
+            if gemini_pathway is not None and _accepts_kwarg(chat_service.stream_gemini, "gemini_pathway"):
+                await chat_service.stream_gemini(messages, proxy, gemini_pathway=gemini_pathway)  # type: ignore[arg-type]
+            else:
+                await chat_service.stream_gemini(messages, proxy)  # type: ignore[arg-type]
         elif model == "claude":
             await chat_service.stream_anthropic(messages, proxy)  # type: ignore[arg-type]
         elif model == "codex":
@@ -4321,6 +4580,7 @@ async def stream_multi_ai_conversation(
     models: list[str],
     user_message: str,
     rounds: int = MULTI_AI_DEFAULT_ROUNDS,
+    gemini_pathway: Optional[str] = None,
 ) -> None:
     """Run a real back and forth between two AI models.
 
@@ -4378,6 +4638,7 @@ async def stream_multi_ai_conversation(
                     model=model,
                     prompt=prompt,
                     round_index=round_index,
+                    gemini_pathway=gemini_pathway,
                 )
                 if reply_text.strip():
                     transcript.append({"model": model, "text": reply_text})
@@ -4444,6 +4705,7 @@ async def stream_group_broadcast(
     models: list[str],
     messages: list[dict],
     use_tools: bool = False,
+    gemini_pathway: Optional[str] = None,
 ) -> None:
     """Each model in *models* responds in parallel to the same message.
 
@@ -4498,7 +4760,10 @@ async def stream_group_broadcast(
         provider_messages = _transform_messages_for_provider(messages, model)
         try:
             if model == "gemini":
-                await chat_service.stream_gemini(provider_messages, proxy)  # type: ignore[arg-type]
+                if gemini_pathway is not None and _accepts_kwarg(chat_service.stream_gemini, "gemini_pathway"):
+                    await chat_service.stream_gemini(provider_messages, proxy, gemini_pathway=gemini_pathway)  # type: ignore[arg-type]
+                else:
+                    await chat_service.stream_gemini(provider_messages, proxy)  # type: ignore[arg-type]
             elif model == "claude":
                 if use_tools:
                     await chat_service.agent_anthropic(provider_messages, proxy)  # type: ignore[arg-type]

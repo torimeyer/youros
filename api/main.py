@@ -76,6 +76,7 @@ from routers import dogfood_telemetry as dogfood_telemetry_router
 from routers import spec_critique as spec_critique_router
 from routers import engine as engine_router
 from routers import menubar as menubar_router
+from routers import ai_import as ai_import_router
 from services.settings_store import is_enterprise_enabled
 
 
@@ -469,6 +470,7 @@ app.include_router(theme_rollup.router, prefix="/api")
 app.include_router(dogfood_telemetry_router.router, prefix="/api")
 app.include_router(engine_router.router, prefix="/api")
 app.include_router(menubar_router.router, prefix="/api")
+app.include_router(ai_import_router.router, prefix="/api")
 
 _ENTERPRISE_ROUTERS_MOUNTED: set[int] = set()
 

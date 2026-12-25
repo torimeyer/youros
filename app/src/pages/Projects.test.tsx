@@ -85,7 +85,7 @@ describe('Projects page', () => {
   it('renders subtitle text', async () => {
     renderProjects()
     expect(
-      screen.getByText('All directories in the yourOS workspace.')
+      screen.getByText('Local folders on your computer that yourOS can read, chat about, and run agents in.')
     ).toBeInTheDocument()
   })
 
@@ -185,7 +185,7 @@ describe('Projects page', () => {
       expect(screen.getByTestId('empty-state')).toBeInTheDocument()
     })
     // The EmptyState description is present
-    expect(screen.getByText('Add a directory to your workspace and projects will appear here.')).toBeInTheDocument()
+    expect(screen.getByText('Add a folder to your workspace on this computer and it will appear here.')).toBeInTheDocument()
   })
 
   it('shows project count in footer', async () => {
@@ -238,6 +238,25 @@ describe('Projects page', () => {
     })
     expect(screen.getByText('/home/user/api-server')).toBeInTheDocument()
     expect(screen.getByText('/home/user/my-scripts')).toBeInTheDocument()
+  })
+
+  it('clicking a folder card reveals quick actions and Ask in chat opens chat with a prefill', async () => {
+    useAppStore.setState({ chatOpen: false, chatPrefill: null })
+    renderProjects()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('project-card-torios')).toBeInTheDocument()
+    })
+
+    expect(screen.queryByTestId('project-actions-torios')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('project-card-torios'))
+
+    expect(screen.getByTestId('project-actions-torios')).toBeInTheDocument()
+    expect(screen.getByText(/Folder on this computer:/i)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('project-ask-chat-torios'))
+    expect(useAppStore.getState().chatOpen).toBe(true)
+    expect(useAppStore.getState().chatPrefill).toContain('/home/user/torios')
   })
 })
 

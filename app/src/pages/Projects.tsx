@@ -58,6 +58,8 @@ const typeConfig: Record<string, { icon: string; color: string; label: string }>
 export default function Projects() {
   const activeRepoPath = useAppStore((s) => s.activeRepoPath);
   const setActiveRepoPath = useAppStore((s) => s.setActiveRepoPath);
+  const setChatOpen = useAppStore((s) => s.setChatOpen);
+  const setChatPrefill = useAppStore((s) => s.setChatPrefill);
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [repos, setRepos] = useState<DiscoveredRepo[]>([]);
@@ -67,6 +69,8 @@ export default function Projects() {
   const [switchingPath, setSwitchingPath] = useState<string | null>(null);
   const [initializingPath, setInitializingPath] = useState<string | null>(null);
   const [repoActionError, setRepoActionError] = useState<string | null>(null);
+  const [selectedProjectPath, setSelectedProjectPath] = useState<string | null>(null);
+  const [copiedProjectPath, setCopiedProjectPath] = useState<string | null>(null);
   // Org theme list (spec S009 Track 0.2). Empty keeps the theme filter
   // hidden so untagged installs behave exactly as before.
   const [orgPillars, setOrgPillars] = useState<string[]>([]);
@@ -254,7 +258,7 @@ export default function Projects() {
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold mb-1">Projects</h1>
             <p className="text-slate-600 dark:text-slate-400">
-              All directories in the yourOS workspace.
+              Local folders on your computer that yourOS can read, chat about, and run agents in.
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -316,7 +320,7 @@ export default function Projects() {
                   Repositories
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-400">
-                  Switch your active repository or initialize ostk.
+                  Git folders on your computer that you can switch between or initialize with ostk.
                 </p>
               </div>
             </div>
@@ -453,15 +457,20 @@ export default function Projects() {
           <EmptyState
             icon="folder_open"
             title="No projects yet"
-            description="Add a directory to your workspace and projects will appear here."
+            description="Add a folder to your workspace on this computer and it will appear here."
           />
         )}
 
         {/* Workspace folders subheading (shown when Repositories section is also present) */}
         {repos.length > 0 && visibleProjects.length > 0 && (
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-white mb-4">
-            Workspace folders
-          </h2>
+          <div className="mb-4">
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+              Workspace folders
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Folders inside your active workspace on this computer. Click any folder for quick actions.
+            </p>
+          </div>
         )}
 
         {/* Project cards */}
@@ -469,8 +478,50 @@ export default function Projects() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {visibleProjects.map((project) => {
               const cfg = typeConfig[project.project_type] || typeConfig.folder;
+              const isSelected = selectedProjectPath === project.path;
+              const isAlreadyActiveRepo = effectiveActivePath === project.path;
+              const isSwitchingThis = switchingPath === project.path;
+              const handleToggleSelect = () => {
+                setSelectedProjectPath((prev) => (prev === project.path ? null : project.path));
+              };
+              const handleCopyPath = (e: React.MouseEvent) => {
+                e.stopPropagation();
+                if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                  void navigator.clipboard.writeText(project.path).catch(() => {});
+                }
+                setCopiedProjectPath(project.path);
+                window.setTimeout(() => {
+                  setCopiedProjectPath((curr) => (curr === project.path ? null : curr));
+                }, 1800);
+              };
+              const handleAskInChat = (e: React.MouseEvent) => {
+                e.stopPropagation();
+                setChatPrefill(`Let's look at the ${project.name} folder (${project.path}). `);
+                setChatOpen(true);
+              };
               return (
-                <Card key={project.name} hover padding="lg">
+                <Card
+                  key={project.name}
+                  hover
+                  padding="lg"
+                  onClick={handleToggleSelect}
+                  className={`cursor-pointer text-left transition-all ${
+                    isSelected ? 'ring-2 ring-blue-500/50 border-blue-500/40' : ''
+                  }`}
+                >
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    data-testid={`project-card-${project.name}`}
+                    aria-expanded={isSelected}
+                    onKeyDown={(e: React.KeyboardEvent<HTMLDivElement>) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleToggleSelect();
+                      }
+                    }}
+                    className="focus:outline-none"
+                  >
                   {/* Top row: icon + name */}
                   <div className="flex items-start gap-4 mb-4">
                     <div
@@ -480,8 +531,15 @@ export default function Projects() {
                     </div>
                     <div className="min-w-0 flex-1">
                       <h3 className="text-lg font-semibold truncate">{project.name}</h3>
-                      <p className="text-sm text-slate-500 truncate">{project.path}</p>
+                      <p title={project.path} className="text-sm text-slate-500 truncate">
+                        {project.path}
+                      </p>
                     </div>
+                    <Icon
+                      name={isSelected ? 'expand_less' : 'expand_more'}
+                      size={18}
+                      className="text-slate-400 shrink-0 mt-1"
+                    />
                   </div>
 
                   {/* Description */}
@@ -529,6 +587,58 @@ export default function Projects() {
                       <span className="ml-auto">{formatRelative(project.last_modified)}</span>
                     )}
                   </div>
+                  </div>
+
+                  {/* Expanded quick actions when clicked */}
+                  {isSelected && (
+                    <div
+                      data-testid={`project-actions-${project.name}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-700/80 space-y-2.5"
+                    >
+                      <p className="text-xs text-slate-500 dark:text-slate-400 break-all">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                          Folder on this computer:{' '}
+                        </span>
+                        <span className="font-mono">{project.path}</span>
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          data-testid={`project-ask-chat-${project.name}`}
+                          onClick={handleAskInChat}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-500 hover:bg-blue-600 text-white transition-colors cursor-pointer"
+                        >
+                          <Icon name="chat" size={14} />
+                          <span>Ask in chat</span>
+                        </button>
+                        {project.has_git && !isAlreadyActiveRepo && (
+                          <button
+                            type="button"
+                            data-testid={`project-switch-${project.name}`}
+                            disabled={isSwitchingThis}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleSwitchRepo(project.path);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <Icon name="swap_horiz" size={14} />
+                            <span>{isSwitchingThis ? 'Switching...' : 'Use as active folder'}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid={`project-copy-path-${project.name}`}
+                          onClick={handleCopyPath}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 transition-colors cursor-pointer"
+                        >
+                          <Icon name={copiedProjectPath === project.path ? 'check' : 'content_copy'} size={14} />
+                          <span>{copiedProjectPath === project.path ? 'Copied!' : 'Copy path'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </Card>
               );
             })}

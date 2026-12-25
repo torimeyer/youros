@@ -1675,14 +1675,14 @@ class TestGeminiSystemInstruction:
             "Instruction must not tell the model to confirm a Gemini identity."
         )
 
-    def test_gemini_system_instruction_includes_fcp_midi_rules(self):
-        """Gemini system prompt must constrain fcp:midi to avoid shell-out and wrong save dir."""
-        from services.chat_providers import GEMINI_SYSTEM_INSTRUCTION
-        lowered = GEMINI_SYSTEM_INSTRUCTION.lower()
-        assert "fcp:midi" in lowered, "must mention fcp:midi plugin"
-        assert "do not shell out" in lowered, "must forbid shell-out rendering"
-        assert "do not install" in lowered, "must forbid system tool installation"
-        assert "app/public/sounds/" in GEMINI_SYSTEM_INSTRUCTION, "must name correct save directory"
+    def test_gemini_system_prompt_includes_planning_rubric_and_no_stale_midi(self):
+        """Gemini system prompt must include the codebase-verified planning rubric and no stale fcp:midi."""
+        from services.chat_providers import _build_gemini_system_prompt
+
+        prompt = _build_gemini_system_prompt(None, [{"role": "user", "content": "Review this plan"}])
+        assert "Verified against the codebase" in prompt
+        assert "Existing (reuse)" in prompt
+        assert "fcp:midi" not in prompt.lower()
 
 
 async def _fake_gemini_stream(messages, websocket):

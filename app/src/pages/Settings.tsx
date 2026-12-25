@@ -32,6 +32,7 @@ import { GithubSetupCard } from '../components/OnboardingWizard';
 import AtlassianConnect from '../components/AtlassianConnect';
 import CustomVerbs from '../components/CustomVerbs';
 import McpInstaller from '../components/McpInstaller';
+import AiToolImporter from '../components/AiToolImporter';
 import { parseMemoryProvenance } from '../lib/parseMemoryProvenance';
 
 
@@ -2125,6 +2126,11 @@ export default function Settings() {
                 )}
               </>
             )}
+
+            {/* Import plans, project instructions, and memories from other AI tools */}
+            <div className={cardClass} data-testid="ai-tool-importer-section">
+              <AiToolImporter />
+            </div>
 
             {/* Tool servers (S021, →2925): add MCP tools and choose which ones
                 chat is allowed to use. The component brings its own "Add tools"

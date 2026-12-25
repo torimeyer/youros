@@ -437,3 +437,213 @@ describe('McpInstaller inline setup and auto-detected credentials', () => {
     });
   });
 });
+
+describe('McpInstaller category filter tabs', () => {
+  const CATEGORIES = [
+    { id: 'all', label: 'All' },
+    { id: 'popular', label: 'Popular' },
+    { id: 'coding', label: 'Coding & Web' },
+    { id: 'cloud', label: 'Cloud & Data' },
+    { id: 'productivity', label: 'Productivity & Design' },
+    { id: 'local', label: 'Local & Memory' },
+  ];
+
+  const CATEGORIZED_CATALOG = [
+    {
+      name: 'GitHub',
+      slug: 'github',
+      description: 'Access repos, issues, and pull requests',
+      icon: 'code',
+      npm_package: '@modelcontextprotocol/server-github',
+      category: 'coding',
+      popular: true,
+      requires_auth: true,
+      auth_ready: true,
+      input_kind: 'secret',
+    },
+    {
+      name: 'Context7',
+      slug: 'context7',
+      description: 'Fetch live, up-to-date documentation for any code library',
+      icon: 'menu_book',
+      npm_package: '@upstash/context7-mcp',
+      category: 'coding',
+      popular: true,
+      requires_auth: false,
+      auth_ready: false,
+      input_kind: null,
+    },
+    {
+      name: 'Playwright',
+      slug: 'playwright',
+      description: 'Control a real browser to inspect, test, and navigate web pages',
+      icon: 'web',
+      npm_package: '@playwright/mcp',
+      category: 'coding',
+      popular: true,
+      requires_auth: false,
+      auth_ready: false,
+      input_kind: null,
+    },
+    {
+      name: 'Supabase',
+      slug: 'supabase',
+      description: 'Query tables, run SQL, and manage Supabase projects',
+      icon: 'storage',
+      npm_package: '@supabase/mcp-server-supabase',
+      category: 'cloud',
+      popular: false,
+      requires_auth: true,
+      auth_ready: false,
+      input_kind: 'secret',
+    },
+    {
+      name: 'Postgres',
+      slug: 'postgres',
+      description: 'Query and manage your databases',
+      icon: 'database',
+      npm_package: '@modelcontextprotocol/server-postgres',
+      category: 'cloud',
+      popular: false,
+      requires_auth: false,
+      auth_ready: false,
+      input_kind: 'url',
+    },
+    {
+      name: 'Cloudflare',
+      slug: 'cloudflare',
+      description: 'Manage Workers, KV, R2, and DNS in Cloudflare',
+      icon: 'cloud',
+      npm_package: '@cloudflare/mcp-server-cloudflare',
+      category: 'cloud',
+      popular: false,
+      requires_auth: true,
+      auth_ready: false,
+      input_kind: 'secret',
+    },
+    {
+      name: 'Slack',
+      slug: 'slack',
+      description: 'Send messages and read channels',
+      icon: 'forum',
+      npm_package: '@modelcontextprotocol/server-slack',
+      category: 'productivity',
+      popular: false,
+      requires_auth: true,
+      auth_ready: false,
+      input_kind: 'secret',
+    },
+    {
+      name: 'Memory',
+      slug: 'memory',
+      description: 'Persistent notes and memory that last across sessions',
+      icon: 'psychology',
+      npm_package: '@modelcontextprotocol/server-memory',
+      category: 'local',
+      popular: true,
+      requires_auth: false,
+      auth_ready: false,
+      input_kind: null,
+    },
+  ];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApi.get.mockImplementation((url: string) => {
+      if (url === '/api/mcp/catalog') {
+        return Promise.resolve({ catalog: CATEGORIZED_CATALOG, categories: CATEGORIES });
+      }
+      if (url === '/api/mcp/installed') return Promise.resolve({ installed: [] });
+      if (url === '/api/settings') return Promise.resolve({ mcp_servers: [] });
+      return Promise.resolve({});
+    });
+  });
+
+  it('renders category filter tabs with All active by default', async () => {
+    render(<McpInstaller />);
+    await waitFor(() => screen.getByTestId('mcp-entry-GitHub'));
+
+    const tabs = screen.getByTestId('mcp-category-tabs');
+    expect(tabs).toBeDefined();
+    expect(screen.getByTestId('mcp-category-tab-all').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByTestId('mcp-category-tab-popular').textContent).toBe('Popular');
+    expect(screen.getByTestId('mcp-category-tab-coding').textContent).toBe('Coding & Web');
+    expect(screen.getByTestId('mcp-category-tab-cloud').textContent).toBe('Cloud & Data');
+    expect(screen.getByTestId('mcp-category-tab-productivity').textContent).toBe('Productivity & Design');
+    expect(screen.getByTestId('mcp-category-tab-local').textContent).toBe('Local & Memory');
+
+    expect(screen.getByTestId('mcp-entry-Supabase')).toBeDefined();
+    expect(screen.getByTestId('mcp-entry-Memory')).toBeDefined();
+  });
+
+  it('filters to popular tools when Popular tab is clicked and shows Popular badge', async () => {
+    render(<McpInstaller />);
+    await waitFor(() => screen.getByTestId('mcp-entry-GitHub'));
+
+    fireEvent.click(screen.getByTestId('mcp-category-tab-popular'));
+
+    expect(screen.getByTestId('mcp-category-tab-popular').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByTestId('mcp-entry-GitHub')).toBeDefined();
+    expect(screen.getByTestId('mcp-entry-Context7')).toBeDefined();
+    expect(screen.getByTestId('mcp-entry-Playwright')).toBeDefined();
+    expect(screen.getByTestId('mcp-entry-Memory')).toBeDefined();
+    expect(screen.getByTestId('mcp-popular-badge-Context7').textContent).toBe('Popular');
+
+    expect(screen.queryByTestId('mcp-entry-Supabase')).toBeNull();
+    expect(screen.queryByTestId('mcp-entry-Postgres')).toBeNull();
+    expect(screen.queryByTestId('mcp-entry-Cloudflare')).toBeNull();
+    expect(screen.queryByTestId('mcp-entry-Slack')).toBeNull();
+  });
+
+  it('filters to Cloud & Data tools when Cloud & Data tab is clicked', async () => {
+    render(<McpInstaller />);
+    await waitFor(() => screen.getByTestId('mcp-entry-GitHub'));
+
+    fireEvent.click(screen.getByTestId('mcp-category-tab-cloud'));
+
+    expect(screen.getByTestId('mcp-entry-Supabase')).toBeDefined();
+    expect(screen.getByTestId('mcp-entry-Postgres')).toBeDefined();
+    expect(screen.getByTestId('mcp-entry-Cloudflare')).toBeDefined();
+
+    expect(screen.queryByTestId('mcp-entry-GitHub')).toBeNull();
+    expect(screen.queryByTestId('mcp-entry-Context7')).toBeNull();
+    expect(screen.queryByTestId('mcp-entry-Slack')).toBeNull();
+    expect(screen.queryByTestId('mcp-entry-Memory')).toBeNull();
+  });
+
+  it('combines search text and selected category tab', async () => {
+    render(<McpInstaller />);
+    await waitFor(() => screen.getByTestId('mcp-entry-GitHub'));
+
+    fireEvent.click(screen.getByTestId('mcp-category-tab-cloud'));
+    fireEvent.change(screen.getByTestId('mcp-installer-search'), { target: { value: 'cloud' } });
+
+    expect(screen.getByTestId('mcp-entry-Cloudflare')).toBeDefined();
+    expect(screen.queryByTestId('mcp-entry-Supabase')).toBeNull();
+    expect(screen.queryByTestId('mcp-entry-Postgres')).toBeNull();
+
+    fireEvent.change(screen.getByTestId('mcp-installer-search'), { target: { value: 'github' } });
+    expect(screen.queryByTestId('mcp-entry-GitHub')).toBeNull();
+    expect(screen.getByTestId('mcp-empty-state')).toBeDefined();
+
+    fireEvent.click(screen.getByTestId('mcp-category-tab-all'));
+    expect(screen.getByTestId('mcp-entry-GitHub')).toBeDefined();
+  });
+
+  it('falls back cleanly to default category tabs when API omits categories', async () => {
+    mockApi.get.mockImplementation((url: string) => {
+      if (url === '/api/mcp/catalog') return Promise.resolve({ catalog: CATEGORIZED_CATALOG });
+      if (url === '/api/mcp/installed') return Promise.resolve({ installed: [] });
+      if (url === '/api/settings') return Promise.resolve({ mcp_servers: [] });
+      return Promise.resolve({});
+    });
+
+    render(<McpInstaller />);
+    await waitFor(() => screen.getByTestId('mcp-entry-GitHub'));
+
+    expect(screen.getByTestId('mcp-category-tabs')).toBeDefined();
+    fireEvent.click(screen.getByTestId('mcp-category-tab-cloud'));
+    expect(screen.getByTestId('mcp-entry-Supabase')).toBeDefined();
+    expect(screen.queryByTestId('mcp-entry-GitHub')).toBeNull();
+  });
+});

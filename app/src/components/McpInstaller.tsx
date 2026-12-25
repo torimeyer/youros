@@ -2,12 +2,28 @@ import { useState, useEffect, type FormEvent } from 'react';
 import { api } from '../lib/api';
 import Icon from './Icon';
 
+interface CatalogCategory {
+  id: string;
+  label: string;
+}
+
+const DEFAULT_CATEGORIES: CatalogCategory[] = [
+  { id: 'all', label: 'All' },
+  { id: 'popular', label: 'Popular' },
+  { id: 'coding', label: 'Coding & Web' },
+  { id: 'cloud', label: 'Cloud & Data' },
+  { id: 'productivity', label: 'Productivity & Design' },
+  { id: 'local', label: 'Local & Memory' },
+];
+
 interface CatalogEntry {
   name: string;
   slug?: string;
   description: string;
   icon: string;
   npm_package: string;
+  category?: string;
+  popular?: boolean;
   requires_auth: boolean;
   auth_hint?: string;
   auth_ready?: boolean;
@@ -49,6 +65,8 @@ function needsSetupInput(entry: CatalogEntry): boolean {
 
 export default function McpInstaller({ onClose }: McpInstallerProps) {
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
+  const [categories, setCategories] = useState<CatalogCategory[]>(DEFAULT_CATEGORIES);
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [installed, setInstalled] = useState<Set<string>>(new Set());
   const [installing, setInstalling] = useState<string | null>(null);
   const [configuring, setConfiguring] = useState<string | null>(null);
@@ -59,9 +77,14 @@ export default function McpInstaller({ onClose }: McpInstallerProps) {
   const [mcpServers, setMcpServers] = useState<McpServerEntry[]>([]);
 
   useEffect(() => {
-    api.get<{ catalog: CatalogEntry[] }>('/api/mcp/catalog').then(data => {
-      setCatalog(data.catalog ?? []);
-    });
+    api
+      .get<{ catalog: CatalogEntry[]; categories?: CatalogCategory[] }>('/api/mcp/catalog')
+      .then(data => {
+        setCatalog(data.catalog ?? []);
+        if (Array.isArray(data.categories) && data.categories.length > 0) {
+          setCategories(data.categories);
+        }
+      });
     api.get<{ installed: string[] }>('/api/mcp/installed').then(data => {
       setInstalled(new Set(data.installed ?? []));
     });
@@ -155,10 +178,35 @@ export default function McpInstaller({ onClose }: McpInstallerProps) {
     }
   };
 
-  const filtered = catalog.filter(entry =>
-    entry.name.toLowerCase().includes(search.toLowerCase()) ||
-    entry.description.toLowerCase().includes(search.toLowerCase())
-  );
+  const categoryLabels = categories.reduce<Record<string, string>>((acc, cat) => {
+    if (cat.id !== 'all' && cat.id !== 'popular') {
+      acc[cat.id] = cat.label;
+    }
+    return acc;
+  }, {});
+
+  const normalizedSearch = search.trim().toLowerCase();
+  const filtered = catalog.filter(entry => {
+    const matchesCategory =
+      selectedCategory === 'all'
+        ? true
+        : selectedCategory === 'popular'
+          ? entry.popular === true
+          : entry.category === selectedCategory;
+
+    if (!matchesCategory) {
+      return false;
+    }
+
+    if (!normalizedSearch) {
+      return true;
+    }
+
+    return (
+      entry.name.toLowerCase().includes(normalizedSearch) ||
+      entry.description.toLowerCase().includes(normalizedSearch)
+    );
+  });
 
   // Styled to sit inside the Settings card wrapper (Settings.tsx supplies the
   // card background and border), matching the Tailwind patterns used by the
@@ -207,13 +255,49 @@ export default function McpInstaller({ onClose }: McpInstallerProps) {
         />
       </div>
 
+      <div
+        className="flex flex-wrap items-center gap-1.5"
+        role="tablist"
+        aria-label="Tool categories"
+        data-testid="mcp-category-tabs"
+      >
+        {categories.map(cat => {
+          const active = selectedCategory === cat.id;
+          return (
+            <button
+              key={cat.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setSelectedCategory(cat.id)}
+              className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                active
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-blue-500 hover:text-slate-900 dark:hover:text-white'
+              }`}
+              data-testid={`mcp-category-tab-${cat.id}`}
+            >
+              {cat.label}
+            </button>
+          );
+        })}
+      </div>
+
       {installed.size > 0 && (
         <p className="text-xs text-slate-500 dark:text-slate-400" data-testid="mcp-allow-chat-warning">
           Allowing a tool in chat means chat can read from and act on that service.
         </p>
       )}
 
-      <ul className="divide-y divide-slate-200 dark:divide-slate-800" data-testid="mcp-installer-list">
+      {catalog.length > 0 && filtered.length === 0 ? (
+        <p
+          className="py-4 text-center text-xs text-slate-500 dark:text-slate-400"
+          data-testid="mcp-empty-state"
+        >
+          No tools match your search in this category.
+        </p>
+      ) : (
+        <ul className="divide-y divide-slate-200 dark:divide-slate-800" data-testid="mcp-installer-list">
         {filtered.map(entry => {
           const isInstalled = installed.has(entry.name);
           const isInstalling = installing === entry.name;
@@ -240,7 +324,25 @@ export default function McpInstaller({ onClose }: McpInstallerProps) {
                   <Icon name={entry.icon} size={20} className="text-slate-600 dark:text-slate-400" />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <span className="block text-sm font-semibold text-slate-900 dark:text-white">{entry.name}</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-sm font-semibold text-slate-900 dark:text-white">{entry.name}</span>
+                    {entry.popular && (
+                      <span
+                        className="rounded-full border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/30 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:text-blue-300"
+                        data-testid={`mcp-popular-badge-${entry.name}`}
+                      >
+                        Popular
+                      </span>
+                    )}
+                    {entry.category && categoryLabels[entry.category] && (
+                      <span
+                        className="rounded-full bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:text-slate-400"
+                        data-testid={`mcp-category-tag-${entry.name}`}
+                      >
+                        {categoryLabels[entry.category]}
+                      </span>
+                    )}
+                  </div>
                   <span className="block text-xs text-slate-500 dark:text-slate-400">{entry.description}</span>
                   {entry.requires_auth && entry.auth_ready && (
                     <span
@@ -347,7 +449,8 @@ export default function McpInstaller({ onClose }: McpInstallerProps) {
             </li>
           );
         })}
-      </ul>
+        </ul>
+      )}
     </div>
   );
 }

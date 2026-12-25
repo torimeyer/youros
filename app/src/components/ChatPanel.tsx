@@ -68,6 +68,24 @@ const CLAUDE_TIER_LABELS: Record<ClaudeTier, string> = {
   opus: 'Opus',
 }
 
+type GeminiPathway = 'auto' | 'antigravity' | 'gemini_cli' | 'api_key'
+const GEMINI_PATHWAY_STORAGE_KEY = 'youros_gemini_pathway'
+const GEMINI_PATHWAY_LABELS: Record<GeminiPathway, string> = {
+  auto: 'Auto',
+  antigravity: 'Google plan',
+  gemini_cli: 'Gemini CLI',
+  api_key: 'API key',
+}
+const GEMINI_PATHWAY_TOOLTIPS: Record<GeminiPathway, string> = {
+  auto: 'Automatic: uses your Google plan first, then Gemini CLI',
+  antigravity: 'Use your Google plan quota (Antigravity)',
+  gemini_cli: 'Use your Gemini CLI quota',
+  api_key: 'Use your Gemini API key (may incur API charges)',
+}
+function isGeminiPathway(value: unknown): value is GeminiPathway {
+  return typeof value === 'string' && value in GEMINI_PATHWAY_LABELS
+}
+
 const MODEL_BG: Record<string, string> = {
   claude: 'bg-blue-500/10 border-blue-500/30',
   gemini: 'bg-emerald-500/10 border-emerald-500/30',
@@ -752,6 +770,23 @@ export function ChatPanel() {
   const handleSetClaudeTier = (t: ClaudeTier) => {
     setClaudeTier(t)
     try { sessionStorage.setItem('chatClaudeTier', t) } catch { /* ignore */ }
+  }
+
+  // In-chat Gemini pathway switcher. Persists to localStorage and backend settings.
+  const geminiPathwayUserEditedRef = useRef(false)
+  const [geminiPathway, setGeminiPathway] = useState<GeminiPathway>(() => {
+    try {
+      const saved = localStorage.getItem(GEMINI_PATHWAY_STORAGE_KEY)
+      return isGeminiPathway(saved) ? saved : 'auto'
+    } catch {
+      return 'auto'
+    }
+  })
+  const handleSetGeminiPathway = (p: GeminiPathway) => {
+    geminiPathwayUserEditedRef.current = true
+    setGeminiPathway(p)
+    try { localStorage.setItem(GEMINI_PATHWAY_STORAGE_KEY, p) } catch { /* ignore */ }
+    Promise.resolve(api.patch('/settings', { gemini_pathway: p })).catch(() => {})
   }
 
   // Id of the assistant bubble currently receiving streaming tokens.
@@ -1883,6 +1918,27 @@ export function ChatPanel() {
     }
   }, [])
 
+  // Sync Gemini pathway from backend settings on mount if valid and not already changed locally.
+  useEffect(() => {
+    let cancelled = false
+    Promise.resolve(api.get<{ gemini_pathway?: unknown }>('/settings'))
+      .then((data) => {
+        if (cancelled || geminiPathwayUserEditedRef.current) return
+        if (isGeminiPathway(data?.gemini_pathway)) {
+          setGeminiPathway(data.gemini_pathway)
+          try {
+            localStorage.setItem(GEMINI_PATHWAY_STORAGE_KEY, data.gemini_pathway)
+          } catch {
+            /* ignore */
+          }
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   // Persist tabs. Cache the active tab in localStorage for fast first
   // paint, and write the full set of tabs to the server (debounced) so it
   // survives cache clears and device switches. We only start writing to
@@ -2353,6 +2409,8 @@ export function ChatPanel() {
       side_by_side: effectiveSideBySide,
       // Claude tier selection (→1065): haiku / sonnet / opus
       claude_tier: claudeTier,
+      // Gemini pathway selection: auto / antigravity / gemini_cli / api_key
+      gemini_pathway: geminiPathway,
       // Plan mode: when on, backend asks model to write a plan first.
       plan_mode: localStorage.getItem('plan_mode') === '1',
     })
@@ -2534,6 +2592,7 @@ export function ChatPanel() {
       // All pill: when sideBySideEnabled is on, fan out to Claude
       // AND Gemini in parallel on the backend.
       side_by_side: sideBySideEnabled,
+      gemini_pathway: geminiPathway,
     })
   }
 
@@ -3702,6 +3761,28 @@ export function ChatPanel() {
                         : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 border border-transparent'
                     }`}
                     title={`Use Claude ${label}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {/* Gemini pathway switcher: only visible when Gemini is active */}
+            {!sideBySideEnabled && defaultChatModel === 'gemini' && (
+              <div className="flex items-center gap-0.5 shrink-0" data-testid="gemini-pathway-switcher">
+                {(Object.entries(GEMINI_PATHWAY_LABELS) as [GeminiPathway, string][]).map(([pathway, label]) => (
+                  <button
+                    key={pathway}
+                    type="button"
+                    onClick={() => handleSetGeminiPathway(pathway)}
+                    data-testid={`gemini-pathway-${pathway}`}
+                    aria-pressed={geminiPathway === pathway}
+                    className={`px-2 py-1 rounded text-xs font-medium transition-colors ${
+                      geminiPathway === pathway
+                        ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
+                        : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 border border-transparent'
+                    }`}
+                    title={GEMINI_PATHWAY_TOOLTIPS[pathway]}
                   >
                     {label}
                   </button>

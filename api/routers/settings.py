@@ -206,12 +206,30 @@ def _validate_mcp_servers(mcp_servers) -> None:
             )
 
 
+VALID_GEMINI_PATHWAYS: frozenset[str] = frozenset({
+    "auto",
+    "antigravity",
+    "gemini_cli",
+    "api_key",
+})
+
+
 def _validate_agent_permission_mode(value) -> str:
     """Reject unknown personal permission modes with a plain-English 400."""
     if not isinstance(value, str) or value.strip() not in VALID_AGENT_PERMISSION_MODES:
         raise HTTPException(
             status_code=400,
             detail="agent_permission_mode must be 'autonomous' or 'ask_before_edits'",
+        )
+    return value.strip()
+
+
+def _validate_gemini_pathway(value) -> str:
+    """Reject unknown Gemini pathway values with a plain-English 400."""
+    if not isinstance(value, str) or value.strip() not in VALID_GEMINI_PATHWAYS:
+        raise HTTPException(
+            status_code=400,
+            detail="gemini_pathway must be 'auto', 'antigravity', 'gemini_cli', or 'api_key'",
         )
     return value.strip()
 
@@ -234,6 +252,8 @@ async def update_settings(body: dict):
         body["agent_permission_mode"] = _validate_agent_permission_mode(
             body["agent_permission_mode"]
         )
+    if "gemini_pathway" in body:
+        body["gemini_pathway"] = _validate_gemini_pathway(body["gemini_pathway"])
     body = _scrub_incoming_secrets(body, settings_store.load())
     settings_store.update(body)
     if "mcp_servers" in body or "agent_permission_mode" in body:
@@ -252,6 +272,8 @@ async def patch_settings(body: dict, request: Request = None):
         body["agent_permission_mode"] = _validate_agent_permission_mode(
             body["agent_permission_mode"]
         )
+    if "gemini_pathway" in body:
+        body["gemini_pathway"] = _validate_gemini_pathway(body["gemini_pathway"])
     # Observability for onboarded flips. Tori has hit cases where the
     # onboarded flag flips from false back to true without an obvious
     # trigger — log the payload and referer so we can see which path

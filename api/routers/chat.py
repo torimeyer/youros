@@ -15,6 +15,8 @@ from services import ai_models, chat_revision
 from services.chat_history_store import chat_history_store
 from services.chat_providers import (
     MULTI_AI_DEFAULT_ROUNDS,
+    VALID_GEMINI_PATHWAYS,
+    _accepts_kwarg,
     _resolve_chat_backend,
     _send_backend_active,
     chat_service,
@@ -780,7 +782,17 @@ async def build_baseline_context() -> str:
 
 
 
-async def call_model(provider: str, messages: list[dict], websocket: WebSocket, label: str = "", use_tools: bool = False, tab_id: str = "", claude_tier: str = "", plan_mode: bool = False):
+def _resolve_ws_gemini_pathway(raw) -> str:
+    """Normalize incoming WebSocket gemini_pathway or fall back to settings."""
+    if isinstance(raw, str) and raw.strip() in VALID_GEMINI_PATHWAYS:
+        return raw.strip()
+    stored = settings_store.get("gemini_pathway", "auto")
+    if isinstance(stored, str) and stored.strip() in VALID_GEMINI_PATHWAYS:
+        return stored.strip()
+    return "auto"
+
+
+async def call_model(provider: str, messages: list[dict], websocket: WebSocket, label: str = "", use_tools: bool = False, tab_id: str = "", claude_tier: str = "", plan_mode: bool = False, gemini_pathway: Optional[str] = None):
     """Call a single model and stream the response, returning the full text."""
     if label:
         await websocket.send_json({"type": "model_label", "data": label})
@@ -849,7 +861,12 @@ async def call_model(provider: str, messages: list[dict], websocket: WebSocket, 
             else:
                 full_text = await chat_service.stream_anthropic(messages, websocket, tab_id=tab_id, claude_tier=claude_tier)
         elif provider == "gemini":
-            full_text = await chat_service.stream_gemini(messages, websocket, tab_id=tab_id)
+            if _accepts_kwarg(chat_service.stream_gemini, "gemini_pathway"):
+                full_text = await chat_service.stream_gemini(
+                    messages, websocket, tab_id=tab_id, gemini_pathway=gemini_pathway
+                )
+            else:
+                full_text = await chat_service.stream_gemini(messages, websocket, tab_id=tab_id)
         elif provider == "codex":
             full_text = await chat_service.stream_codex(messages, websocket, tab_id=tab_id)
         else:
@@ -2005,6 +2022,7 @@ async def chat_websocket(websocket: WebSocket):
                     mentioned_models = [*mentioned_models, inferred]
 
             claude_tier = data.get("claude_tier", "")
+            gemini_pathway = _resolve_ws_gemini_pathway(data.get("gemini_pathway"))
             # Programs that keep their own session compare against the chat as
             # the person sees it, before background information is added.
             chat_revision.current_chat.set(list(messages))
@@ -2210,12 +2228,15 @@ async def chat_websocket(websocket: WebSocket):
                         await tracked_ws.send_json({"type": "done"})
                     else:
                         _turns = max(1, min(3, _state.get("turns") or 2))
-                        await stream_multi_ai_conversation(
-                            websocket=tracked_ws,
-                            models=_state.get("models", mentioned_models[:2]),
-                            user_message=_state.get("user_message", clean_text or last_text),
-                            rounds=_turns,
-                        )
+                        _multi_kwargs = {
+                            "websocket": tracked_ws,
+                            "models": _state.get("models", mentioned_models[:2]),
+                            "user_message": _state.get("user_message", clean_text or last_text),
+                            "rounds": _turns,
+                        }
+                        if _accepts_kwarg(stream_multi_ai_conversation, "gemini_pathway"):
+                            _multi_kwargs["gemini_pathway"] = gemini_pathway
+                        await stream_multi_ai_conversation(**_multi_kwargs)
                 elif trigger_broadcast:
                     # Broadcast (All pill or "everyone"/"you guys") is a
                     # plain text fan-out. Every model streams a direct
@@ -2231,12 +2252,15 @@ async def chat_websocket(websocket: WebSocket):
                         from services import codex_provider
                         if (await codex_provider.status())["state"] != "ready":
                             answering.remove("codex")
-                    await stream_group_broadcast(
-                        websocket=tracked_ws,
-                        models=answering,
-                        messages=messages,
-                        use_tools=False,
-                    )
+                    _broadcast_kwargs = {
+                        "websocket": tracked_ws,
+                        "models": answering,
+                        "messages": messages,
+                        "use_tools": False,
+                    }
+                    if _accepts_kwarg(stream_group_broadcast, "gemini_pathway"):
+                        _broadcast_kwargs["gemini_pathway"] = gemini_pathway
+                    await stream_group_broadcast(**_broadcast_kwargs)
                 else:
                     # Single model call (even if @mentioned)
                     model = mentioned_models[0]
@@ -2271,7 +2295,16 @@ async def chat_websocket(websocket: WebSocket):
                         _turn_id = _turn_audit_store.begin_turn(tab_id=tab_id, repo_root=_REPO_ROOT)
                     except Exception:
                         _turn_id = None
-                    _reply_text = await call_model(model, messages, tracked_ws, label=label, use_tools=use_tools, tab_id=tab_id, claude_tier=claude_tier, plan_mode=plan_mode)
+                    _call_kwargs = {
+                        "label": label,
+                        "use_tools": use_tools,
+                        "tab_id": tab_id,
+                        "claude_tier": claude_tier,
+                        "plan_mode": plan_mode,
+                    }
+                    if _accepts_kwarg(call_model, "gemini_pathway"):
+                        _call_kwargs["gemini_pathway"] = gemini_pathway
+                    _reply_text = await call_model(model, messages, tracked_ws, **_call_kwargs)
                     turn_state["model"] = model
                     turn_state["reply_text"] = _reply_text or ""
                     turn_state["turn_id"] = _turn_id

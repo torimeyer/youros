@@ -1,5 +1,5 @@
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 
 class TaskCreate(BaseModel):
@@ -143,6 +143,10 @@ class Settings(BaseModel):
     # When True, chat requests routed to Gemini use the local `gemini` CLI
     # instead of the Google GenAI SDK.
     use_gemini_cli: bool = False
+    # Preferred Gemini chat pathway: "auto" (Google plan via Antigravity first),
+    # "antigravity" (Google plan only), "gemini_cli" (local gemini CLI only),
+    # or "api_key" (direct Gemini API key).
+    gemini_pathway: Literal["auto", "antigravity", "gemini_cli", "api_key"] = "auto"
     # Compression is always on. This field is kept for internal flexibility and
     # schema compatibility but is intentionally not surfaced in the UI.
     context_compression_enabled: bool = True
