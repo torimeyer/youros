@@ -1,0 +1,466 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { BrowserRouter } from 'react-router-dom'
+import QuickCaptureModal from './QuickCaptureModal'
+import TopBar from './TopBar'
+import { useNotificationStore } from '../stores/notifications'
+import { useNotificationsStore } from '../stores/notificationsStore'
+import { useAppStore } from '../stores/app'
+
+vi.mock('../lib/api', () => ({
+  api: {
+    get: vi.fn().mockResolvedValue({}),
+    post: vi.fn().mockResolvedValue({}),
+    put: vi.fn().mockResolvedValue({}),
+    patch: vi.fn().mockResolvedValue({}),
+    delete: vi.fn().mockResolvedValue({}),
+  },
+}))
+
+vi.mock('../hooks/useNotificationsFeed', () => ({
+  useNotificationsFeed: vi.fn(),
+}))
+
+vi.mock('../lib/pushNotifications', () => ({
+  isPushSupported: vi.fn().mockReturnValue(false),
+  isSubscribed: vi.fn().mockResolvedValue(false),
+  subscribe: vi.fn().mockResolvedValue(false),
+  unsubscribe: vi.fn().mockResolvedValue(false),
+}))
+
+import { api } from '../lib/api'
+
+Object.defineProperty(window, 'matchMedia', {
+  writable: true,
+  value: vi.fn().mockImplementation((query: string) => ({
+    matches: true,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })),
+})
+
+const mockedApiPost = vi.mocked(api.post)
+
+interface MockSpeechInstance {
+  lang: string
+  interimResults: boolean
+  maxAlternatives: number
+  continuous: boolean
+  onresult: ((event: SpeechRecognitionEvent) => void) | null
+  onend: (() => void) | null
+  onerror: ((event: Event) => void) | null
+  start: ReturnType<typeof vi.fn>
+  stop: ReturnType<typeof vi.fn>
+  abort: ReturnType<typeof vi.fn>
+}
+
+function makeSpeechResultEvent(
+  items: Array<{ transcript: string; isFinal: boolean }>,
+): SpeechRecognitionEvent {
+  const results = items.map((item) => {
+    const alt = { transcript: item.transcript, confidence: 0.95 }
+    return {
+      length: 1,
+      isFinal: item.isFinal,
+      item: () => alt,
+      0: alt,
+    }
+  })
+  const resultList = Object.assign(results, {
+    item: (idx: number) => results[idx],
+  })
+  return {
+    results: resultList,
+    resultIndex: 0,
+  } as unknown as SpeechRecognitionEvent
+}
+
+function clearSpeechGlobals() {
+  delete (window as unknown as Record<string, unknown>).SpeechRecognition
+  delete (window as unknown as Record<string, unknown>).webkitSpeechRecognition
+}
+
+describe('QuickCaptureModal', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.useRealTimers()
+    clearSpeechGlobals()
+    mockedApiPost.mockResolvedValue({})
+  })
+
+  afterEach(() => {
+    clearSpeechGlobals()
+    vi.useRealTimers()
+  })
+
+  it('classifies typed text, selects proposed reminder, allows 1-tap override to task, and saves cleanly', async () => {
+    mockedApiPost.mockImplementation(async (path: string) => {
+      if (path === '/capture/classify') {
+        return {
+          kind: 'reminder',
+          text: 'Call the dentist at 3pm',
+          fire_at_utc: '2026-12-26T21:00:00Z',
+          has_time: true,
+        }
+      }
+      if (path === '/capture/commit') {
+        return {
+          ok: true,
+          kind: 'task',
+          id: 'task-42',
+        }
+      }
+      return {}
+    })
+
+    render(<QuickCaptureModal open={true} onClose={vi.fn()} />)
+
+    const modal = screen.getByTestId('quick-capture-modal')
+    expect(modal).toHaveAttribute('role', 'dialog')
+    expect(modal).toHaveAttribute('aria-modal', 'true')
+
+    const input = screen.getByTestId('quick-capture-input')
+    expect(input.className).toContain('text-base')
+
+    fireEvent.change(input, {
+      target: { value: 'Remind me to call the dentist at 3pm' },
+    })
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/capture/classify', {
+        text: 'Remind me to call the dentist at 3pm',
+      })
+    })
+
+    const reminderChip = screen.getByTestId('capture-kind-reminder')
+    await waitFor(() => {
+      expect(reminderChip).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    // User overrides destination to Task in 1 tap
+    const taskChip = screen.getByTestId('capture-kind-task')
+    fireEvent.click(taskChip)
+    expect(taskChip).toHaveAttribute('aria-pressed', 'true')
+    expect(reminderChip).toHaveAttribute('aria-pressed', 'false')
+
+    // Click Save and verify commit payload and calm confirmation
+    fireEvent.click(screen.getByTestId('quick-capture-save-btn'))
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/capture/commit',
+        expect.objectContaining({
+          kind: 'task',
+          text: 'Remind me to call the dentist at 3pm',
+        }),
+      )
+    })
+
+    expect(await screen.findByText('Saved to Tasks')).toBeInTheDocument()
+  })
+
+  it('starts webkitSpeechRecognition on mic click, displays interim and final transcripts, and classifies on stop', async () => {
+    const instances: MockSpeechInstance[] = []
+
+    class FakeWebkitSpeechRecognition {
+      lang = ''
+      interimResults = false
+      maxAlternatives = 1
+      continuous = false
+      onresult: ((event: SpeechRecognitionEvent) => void) | null = null
+      onend: (() => void) | null = null
+      onerror: ((event: Event) => void) | null = null
+      start = vi.fn()
+      stop = vi.fn(() => {
+        this.onend?.()
+      })
+      abort = vi.fn()
+
+      constructor() {
+        instances.push(this)
+      }
+    }
+
+    Object.defineProperty(window, 'webkitSpeechRecognition', {
+      configurable: true,
+      writable: true,
+      value: FakeWebkitSpeechRecognition,
+    })
+
+    mockedApiPost.mockImplementation(async (path: string) => {
+      if (path === '/capture/classify') {
+        return {
+          kind: 'memory',
+          text: 'I prefer short bullet summaries',
+          section: 'Preferences',
+        }
+      }
+      return { ok: true, kind: 'memory' }
+    })
+
+    render(<QuickCaptureModal open={true} onClose={vi.fn()} />)
+
+    const micBtn = screen.getByTestId('quick-capture-mic-btn')
+    expect(micBtn.className).toContain('min-h-[44px]')
+    expect(micBtn.className).toContain('min-w-[44px]')
+
+    // Click mic button to start listening
+    fireEvent.click(micBtn)
+    expect(instances).toHaveLength(1)
+    const rec = instances[0]
+    expect(rec.interimResults).toBe(true)
+    expect(rec.start).toHaveBeenCalledTimes(1)
+
+    // Emit interim transcript
+    act(() => {
+      rec.onresult?.(
+        makeSpeechResultEvent([
+          { transcript: 'Remember I prefer', isFinal: false },
+        ]),
+      )
+    })
+
+    const input = screen.getByTestId('quick-capture-input') as HTMLTextAreaElement
+    expect(input.value).toContain('Remember I prefer')
+
+    // Emit final transcript
+    act(() => {
+      rec.onresult?.(
+        makeSpeechResultEvent([
+          { transcript: 'Remember I prefer short bullet summaries', isFinal: true },
+        ]),
+      )
+    })
+    expect(input.value).toBe('Remember I prefer short bullet summaries')
+
+    // Click mic button again to stop listening and trigger classify
+    fireEvent.click(micBtn)
+    expect(rec.stop).toHaveBeenCalledTimes(1)
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/capture/classify', {
+        text: 'Remember I prefer short bullet summaries',
+      })
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('capture-kind-memory')).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+    })
+  })
+
+  it('hides mic button when speech recognition is unavailable and lets the user type and save cleanly', async () => {
+    clearSpeechGlobals()
+
+    mockedApiPost.mockImplementation(async (path: string) => {
+      if (path === '/capture/classify') {
+        return {
+          kind: 'memory',
+          text: 'Always use plain language',
+          section: 'Preferences',
+        }
+      }
+      if (path === '/capture/commit') {
+        return { ok: true, kind: 'memory' }
+      }
+      return {}
+    })
+
+    render(<QuickCaptureModal open={true} onClose={vi.fn()} />)
+
+    expect(screen.queryByTestId('quick-capture-mic-btn')).not.toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Type your note below (voice input is supported in Chrome and Edge).',
+      ),
+    ).toBeInTheDocument()
+
+    const input = screen.getByTestId('quick-capture-input')
+    fireEvent.change(input, {
+      target: { value: 'Always use plain language' },
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('capture-kind-memory')).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+    })
+
+    fireEvent.click(screen.getByTestId('quick-capture-save-btn'))
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/capture/commit',
+        expect.objectContaining({
+          kind: 'memory',
+          text: 'Always use plain language',
+          section: 'Preferences',
+        }),
+      )
+    })
+
+    expect(await screen.findByText('Saved to Memory')).toBeInTheDocument()
+  })
+
+  it('pre-populates deep-link context props and sends url and app_name to classify', async () => {
+    mockedApiPost.mockImplementation(async (path: string) => {
+      if (path === '/capture/classify') {
+        return {
+          kind: 'task',
+          text: 'Fix login spinner',
+          priority: 'P1',
+          repo_path: '/repos/demo',
+        }
+      }
+      return { ok: true, kind: 'task' }
+    })
+
+    render(
+      <QuickCaptureModal
+        open={true}
+        onClose={vi.fn()}
+        initialText="Fix login spinner"
+        initialUrl="https://example.com/issue/7"
+        initialAppName="Safari"
+        initialRepo="/repos/demo"
+      />,
+    )
+
+    const input = screen.getByTestId('quick-capture-input') as HTMLTextAreaElement
+    expect(input.value).toBe('Fix login spinner')
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/capture/classify', {
+        text: 'Fix login spinner',
+        url: 'https://example.com/issue/7',
+        app_name: 'Safari',
+        repo_path: '/repos/demo',
+      })
+    })
+  })
+
+  it('shows Reminder set confirmation when committing a reminder', async () => {
+    mockedApiPost.mockImplementation(async (path: string) => {
+      if (path === '/capture/classify') {
+        return {
+          kind: 'reminder',
+          text: 'Check the oven at 6pm',
+          fire_at_utc: '2026-12-26T00:00:00Z',
+          time_label: 'Today at 6:00 PM',
+        }
+      }
+      if (path === '/capture/commit') {
+        return { ok: true, kind: 'reminder', id: 'rem-9' }
+      }
+      return {}
+    })
+
+    render(<QuickCaptureModal open={true} onClose={vi.fn()} />)
+
+    fireEvent.change(screen.getByTestId('quick-capture-input'), {
+      target: { value: 'Remind me to check the oven at 6pm' },
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('capture-kind-reminder')).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+    })
+
+    fireEvent.click(screen.getByTestId('quick-capture-save-btn'))
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/capture/commit',
+        expect.objectContaining({
+          kind: 'reminder',
+          text: 'Remind me to check the oven at 6pm',
+          fire_at_utc: '2026-12-26T00:00:00Z',
+        }),
+      )
+    })
+
+    expect(await screen.findByText('Reminder set')).toBeInTheDocument()
+  })
+})
+
+describe('TopBar Quick Capture trigger and shortcut', () => {
+  let fetchSpy: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    clearSpeechGlobals()
+    useNotificationStore.setState({
+      notifications: [],
+      toastIds: [],
+      firedKeys: new Set<string>(),
+      persistentToastIds: new Set<string>(),
+    })
+    useNotificationsStore.setState({
+      notifications: [],
+      wsConnected: false,
+      snapshotReceived: false,
+    })
+    useAppStore.setState({
+      osName: 'yourOS',
+      chatOpen: false,
+      chatWidth: 400,
+    })
+    fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        active: false,
+        suppressed_count: 0,
+        pending_digest: false,
+      }),
+    } as Response)
+  })
+
+  afterEach(() => {
+    fetchSpy?.mockRestore()
+  })
+
+  it('opens QuickCaptureModal when clicking quick-capture-btn in TopBar and closes on Escape', async () => {
+    render(
+      <BrowserRouter>
+        <TopBar />
+      </BrowserRouter>,
+    )
+    await act(async () => {})
+
+    expect(screen.queryByTestId('quick-capture-modal')).not.toBeInTheDocument()
+
+    const btn = screen.getByTestId('quick-capture-btn')
+    expect(btn).toHaveAttribute('aria-label', 'Quick capture')
+    expect(btn).toHaveAttribute('title', 'Quick capture (Cmd+Shift+K)')
+
+    fireEvent.click(btn)
+    expect(screen.getByTestId('quick-capture-modal')).toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('quick-capture-modal')).not.toBeInTheDocument()
+  })
+
+  it('opens QuickCaptureModal when pressing Cmd+Shift+K', async () => {
+    render(
+      <BrowserRouter>
+        <TopBar />
+      </BrowserRouter>,
+    )
+    await act(async () => {})
+
+    expect(screen.queryByTestId('quick-capture-modal')).not.toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'K', metaKey: true, shiftKey: true })
+    expect(screen.getByTestId('quick-capture-modal')).toBeInTheDocument()
+  })
+})

@@ -164,12 +164,14 @@ export default function Settings() {
   const [chatMemoryEnabled, setChatMemoryEnabled] = useState(true);
   const [chatReceiptsGateEnabled, setChatReceiptsGateEnabled] = useState(true);
   const [memoryContent, setMemoryContent] = useState('');
+  const [savedMemoryContent, setSavedMemoryContent] = useState('');
   const [memorySaveStatus, setMemorySaveStatus] = useState<string | null>(null);
   const [memoryOverflow, setMemoryOverflow] = useState<{ overflowed: boolean; reason: string; kb: number; lines: number; total_kb: number; hard_cap: boolean } | null>(null);
   const [suggestTopicsLoading, setSuggestTopicsLoading] = useState(false);
   const [suggestedTopics, setSuggestedTopics] = useState<{ topic: string; bullets: string[] }[] | null>(null);
   const [selectedSplitBullets, setSelectedSplitBullets] = useState<Record<string, string[]>>({});
   const [standingInstructions, setStandingInstructions] = useState('');
+  const [savedStandingInstructions, setSavedStandingInstructions] = useState('');
   const [standingSaveStatus, setStandingSaveStatus] = useState<string | null>(null);
   const [standingSaveIsError, setStandingSaveIsError] = useState(false);
   const [agentPermissionMode, setAgentPermissionMode] = useState<AgentPermissionMode>('autonomous');
@@ -363,6 +365,7 @@ export default function Settings() {
         }
         if (typeof (data as any).standing_instructions === 'string') {
           setStandingInstructions((data as any).standing_instructions);
+          setSavedStandingInstructions((data as any).standing_instructions);
         }
         if ((data as any).use_ostk_terms !== undefined && useAppStore.getState().useOstkTerms === useOstkTermsBeforeFetch && !fetchedSettingsValueIsStale('use_ostk_terms', fetchStartedAt)) {
           // Same treatment as accent color above: setUseOstkTerms PATCHes
@@ -402,7 +405,11 @@ export default function Settings() {
     fetchSettings();
     // Load per-user memory file and overflow status for the Memory editor.
     api.get<{ content: string }>('/memory')
-      .then((d) => setMemoryContent(d.content ?? ''))
+      .then((d) => {
+        const next = d.content ?? '';
+        setMemoryContent(next);
+        setSavedMemoryContent(next);
+      })
       .catch(() => {});
     api.get<{ overflowed: boolean; reason: string; kb: number; lines: number; total_kb: number; hard_cap: boolean }>('/memory/user/overflow-status')
       .then((d) => setMemoryOverflow(d))
@@ -743,6 +750,7 @@ export default function Settings() {
   const handleSaveStandingInstructions = async () => {
     try {
       await api.patch('/settings', { standing_instructions: standingInstructions });
+      setSavedStandingInstructions(standingInstructions);
       setStandingSaveIsError(false);
       setStandingSaveStatus('Saved');
     } catch {
@@ -756,6 +764,7 @@ export default function Settings() {
   const handleSaveMemory = async () => {
     try {
       await api.put('/memory', { content: memoryContent });
+      setSavedMemoryContent(memoryContent);
       setMemorySaveStatus('Saved');
     } catch {
       setMemorySaveStatus('Could not save. Check your connection and try again.');
@@ -849,6 +858,7 @@ export default function Settings() {
     try {
       await api.patch('/settings', { standing_instructions: merged });
       setStandingInstructions(merged);
+      setSavedStandingInstructions(merged);
       setSuggestions([]);
       setSuggestError(null);
       setStandingSaveIsError(false);
@@ -1142,9 +1152,11 @@ export default function Settings() {
           />
           <div className="flex items-center gap-3 mt-3">
             <button
+              type="button"
               onClick={handleSaveStandingInstructions}
+              disabled={standingInstructions === savedStandingInstructions}
               data-testid="standing-instructions-save"
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-white text-sm font-medium transition-colors"
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-500 disabled:cursor-not-allowed rounded-lg text-white text-sm font-medium transition-colors"
             >
               Save
             </button>
@@ -2560,9 +2572,11 @@ export default function Settings() {
               />
               <div className="mt-3 flex items-center gap-3">
                 <button
+                  type="button"
                   data-testid="memory-save-button"
                   onClick={handleSaveMemory}
-                  className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium transition-colors"
+                  disabled={memoryContent === savedMemoryContent}
+                  className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-500 disabled:cursor-not-allowed text-white text-sm font-medium transition-colors"
                 >
                   Save
                 </button>

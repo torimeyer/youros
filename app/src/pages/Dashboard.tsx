@@ -28,6 +28,7 @@ import { useDashboardFeed } from '../hooks/useDashboardFeed';
 import { ClampedDescription } from '../components/ClampedDescription';
 import CalendarGridWidget from '../components/CalendarGridWidget';
 import MissionControlFleetStrip from '../components/MissionControlFleetStrip';
+import SmartNudgesCard from '../components/SmartNudgesCard';
 
 interface ActionItem {
   type: 'reply_email' | 'close_task' | 'prep_meeting' | 'review_agent';
@@ -374,7 +375,7 @@ export default function Dashboard() {
   // We pass ?days= only when the range is not the default Week, so the
   // existing 7-day cache hit path stays warm.
   // Events are filtered to the current period window (start of
-  // day/week/month through end of the window). No hard cap — the
+  // day/week/month through end of the window). No hard cap, the
   // grid views manage their own display limits.
   const fetchCalendarEvents = useCallback(async (range: CalendarRange) => {
     const authStatus = await api
@@ -1557,6 +1558,8 @@ export default function Dashboard() {
       data-live-tasks={String(liveTasksCount)}
     >
         {visibleBanners.map((id) => widgetRenderers[id]?.())}
+
+        <SmartNudgesCard />
 
         {/* Greeting + Customize button */}
         <div className="mb-6 sm:mb-8 flex items-start justify-between gap-4">

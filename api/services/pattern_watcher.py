@@ -1,9 +1,11 @@
-"""pattern_watcher.py — observation write layer v1 (→1539).
+"""pattern_watcher.py: observation write layer v2.
 
 End-of-turn hook that silently appends observation bullets to markdown files.
-Two observation kinds in v1:
-  task:defer  — user message signals a task deferral
-  vocab:new   — user message contains a new specialized token
+Four observation kinds:
+  task:defer         user message signals a task deferral
+  vocab:new          user message contains a new specialized token
+  workflow:repeat    user message describes a repeated multi-step workflow
+  blocker:recurring  user message describes a recurring blocker or failure
 
 Write path: markdown append to ~/myos/observations/<kind>.md
 Read path:  ostk-recall (separate; not wired here)
@@ -13,8 +15,10 @@ Never blocks a turn. All exceptions are swallowed after logging.
 
 from __future__ import annotations
 
+import json as _json
 import logging
 import re
+import subprocess as _subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -28,6 +32,8 @@ _log = logging.getLogger(__name__)
 _OBS_DIR = Path.home() / "myos" / "observations"
 _DEFAULT_TASKS = _OBS_DIR / "tasks.md"
 _DEFAULT_VOCAB = _OBS_DIR / "vocab.md"
+_DEFAULT_WORKFLOWS = _OBS_DIR / "workflows.md"
+_DEFAULT_BLOCKERS = _OBS_DIR / "blockers.md"
 _TIER_FILE = _OBS_DIR / ".tiers.json"
 
 # ---------------------------------------------------------------------------
@@ -60,6 +66,94 @@ def _detect_defer(user_message: str) -> Optional[str]:
             # Trim the reason to something readable
             snippet = user_message.strip().replace('"', "'")[:120]
             return f'tori said "{snippet}"'
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Workflow-repeat and Blocker-recurring detection
+# ---------------------------------------------------------------------------
+
+_WORKFLOW_REPEAT_PATTERNS: list[re.Pattern[str]] = [
+    re.compile(r"\bevery\s+time\s+I\b", re.IGNORECASE),
+    re.compile(
+        r"\balways\s+(?:have\s+to\s+)?(?:run|do|check|build|test|sync|push|copy|export|open|deploy|clear|restart)\b.+\b(?:then|before|after)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bkeep\s+having\s+to\b", re.IGNORECASE),
+    re.compile(r"\bI\s+always\s+run\b", re.IGNORECASE),
+    re.compile(r"\bover\s+and\s+over\b", re.IGNORECASE),
+    re.compile(r"\bsame\s+(?:steps|sequence|routine|workflow|checklist)\b", re.IGNORECASE),
+    re.compile(r"\bfirst\s+I\b.+\bthen\s+I\b", re.IGNORECASE),
+    re.compile(
+        r"\bevery\s+(?:morning|day|week|sprint|release|deploy)\s+I\s+(?:have\s+to\s+|always\s+)?(?:run|do|check|copy|update|sync|build)\b",
+        re.IGNORECASE,
+    ),
+]
+
+_BLOCKER_RECURRING_PATTERNS: list[re.Pattern[str]] = [
+    re.compile(r"\bblocked\s+again\b", re.IGNORECASE),
+    re.compile(
+        r"\bkeeps?\s+(?:failing|breaking|crashing|timing\s+out|hanging|blocking|flaking)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bstuck\s+on\s+the\s+same\b", re.IGNORECASE),
+    re.compile(
+        r"\bsame\s+(?:blocker|bug|error|failure|crash|timeout|issue)\s+again\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bhit(?:ting)?\s+the\s+same\s+(?:blocker|error|wall|issue|bug)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bstill\s+(?:blocked|stuck)\s+on\b", re.IGNORECASE),
+    re.compile(r"\brecurring\s+(?:blocker|failure|issue|error)\b", re.IGNORECASE),
+    re.compile(r"\b(?:failed|broke|failing)\s+again\b", re.IGNORECASE),
+]
+
+_TOPIC_BOILERPLATE: frozenset[str] = frozenset({
+    "am", "again", "always", "after", "before", "blocked", "blocking", "broke",
+    "breaking", "crashing", "every", "fail", "failed", "failing", "failure",
+    "first", "flaking", "hanging", "having", "hit", "hitting", "issue",
+    "keeps", "keep", "over", "problem", "recurring", "routine", "sequence",
+    "step", "steps", "still", "stuck", "time", "timing", "wall", "workflow",
+    "error", "bug", "blocker", "checklist", "pushing", "running", "doing",
+})
+
+
+def _derive_topic_slug(text: str, fallback: str) -> str:
+    """Derive a concise normalized topic slug from a user message."""
+    words: list[str] = []
+    seen: set[str] = set()
+    for token in re.findall(r"[a-zA-Z0-9]+", text.lower()):
+        if len(token) < 2:
+            continue
+        if token in _STOPWORDS or token in _TOPIC_BOILERPLATE:
+            continue
+        if token not in seen:
+            seen.add(token)
+            words.append(token)
+        if len(words) >= 3:
+            break
+    return "-".join(words) if words else fallback
+
+
+def _detect_workflow_repeat(user_message: str) -> Optional[tuple[str, str]]:
+    """Return (topic_slug, snippet) if user_message describes a repeated workflow."""
+    for pattern in _WORKFLOW_REPEAT_PATTERNS:
+        if pattern.search(user_message):
+            snippet = user_message.strip().replace('"', "'")[:140]
+            topic = _derive_topic_slug(user_message, "repeated-workflow")
+            return topic, snippet
+    return None
+
+
+def _detect_blocker_recurring(user_message: str) -> Optional[tuple[str, str]]:
+    """Return (topic_slug, snippet) if user_message describes a recurring blocker."""
+    for pattern in _BLOCKER_RECURRING_PATTERNS:
+        if pattern.search(user_message):
+            snippet = user_message.strip().replace('"', "'")[:140]
+            topic = _derive_topic_slug(user_message, "recurring-blocker")
+            return topic, snippet
     return None
 
 
@@ -153,6 +247,8 @@ def observe_turn(
     tasks_path: Path = _DEFAULT_TASKS,
     vocab_path: Path = _DEFAULT_VOCAB,
     _recall_available: bool = True,
+    workflows_path: Optional[Path] = None,
+    blockers_path: Optional[Path] = None,
 ) -> None:
     """Observe a completed turn and write any applicable bullets.
 
@@ -163,9 +259,22 @@ def observe_turn(
     tasks_path:        Override for the tasks observation file (tests).
     vocab_path:        Override for the vocab observation file (tests).
     _recall_available: Set False in tests to simulate daemon-down path.
+    workflows_path:    Override for the workflows observation file (tests).
+    blockers_path:     Override for the blockers observation file (tests).
 
     This function must never raise. All errors are logged and swallowed.
     """
+    resolved_workflows = (
+        workflows_path
+        if workflows_path is not None
+        else (tasks_path.parent / "workflows.md" if tasks_path != _DEFAULT_TASKS else _DEFAULT_WORKFLOWS)
+    )
+    resolved_blockers = (
+        blockers_path
+        if blockers_path is not None
+        else (tasks_path.parent / "blockers.md" if tasks_path != _DEFAULT_TASKS else _DEFAULT_BLOCKERS)
+    )
+
     try:
         _write_task_observations(user_message, assistant_reply, tasks_path)
     except Exception:
@@ -175,6 +284,16 @@ def observe_turn(
         _write_vocab_observations(user_message, vocab_path)
     except Exception:
         _log.exception("pattern_watcher: vocab observation write failed")
+
+    try:
+        _write_workflow_observations(user_message, resolved_workflows)
+    except Exception:
+        _log.exception("pattern_watcher: workflow observation write failed")
+
+    try:
+        _write_blocker_observations(user_message, resolved_blockers)
+    except Exception:
+        _log.exception("pattern_watcher: blocker observation write failed")
 
 
 def _write_task_observations(
@@ -203,12 +322,29 @@ def _write_vocab_observations(user_message: str, vocab_path: Path) -> None:
             seen = seen | {token.lower()}
 
 
-# ---------------------------------------------------------------------------
-# Reader (v2) — pulls patterns from ostk-recall before each turn
-# ---------------------------------------------------------------------------
+def _write_workflow_observations(user_message: str, workflows_path: Path) -> None:
+    detected = _detect_workflow_repeat(user_message)
+    if detected is None:
+        return
+    topic, snippet = detected
+    ts = _now_iso()
+    bullet = f'- {ts} workflow:repeat topic="{topic}" phrase="{snippet}"'
+    _append_bullet(workflows_path, bullet)
 
-import json as _json
-import subprocess as _subprocess
+
+def _write_blocker_observations(user_message: str, blockers_path: Path) -> None:
+    detected = _detect_blocker_recurring(user_message)
+    if detected is None:
+        return
+    topic, snippet = detected
+    ts = _now_iso()
+    bullet = f'- {ts} blocker:recurring topic="{topic}" phrase="{snippet}"'
+    _append_bullet(blockers_path, bullet)
+
+
+# ---------------------------------------------------------------------------
+# Reader (v2): pulls patterns from ostk-recall before each turn
+# ---------------------------------------------------------------------------
 
 
 def _call_recall_fault(
@@ -234,7 +370,7 @@ def read_context_for_turn(user_message: str, tiers_path: Path = _TIER_FILE) -> O
 
     Calls _call_recall_fault with intent='narrative', limit=5. Returns None
     (without raising) on any failure or timeout so the turn always proceeds.
-    Falls back to confirmed-cluster hints (→2484 AC5) when recall is unavailable.
+    Falls back to confirmed-cluster hints when recall is unavailable.
     """
     try:
         content = _call_recall_fault(user_message[:200], intent="narrative", limit=5)
@@ -246,7 +382,7 @@ def read_context_for_turn(user_message: str, tiers_path: Path = _TIER_FILE) -> O
 
 
 # ---------------------------------------------------------------------------
-# Tier promotion (v2) — writes pattern:tier:<cluster_id> decision
+# Tier promotion (v2): writes pattern:tier:<cluster_id> decision
 # ---------------------------------------------------------------------------
 
 _TIER_REASONS: dict[int, str] = {
@@ -276,7 +412,7 @@ def promote_tier(cluster_id: str, tier: int) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Tier file store (v2) — local persistence for inline hint generation (→2484)
+# Tier file store (v2): local persistence for inline hint generation
 # ---------------------------------------------------------------------------
 
 
@@ -340,7 +476,7 @@ def get_confirmed_hint(tiers_path: Path = _TIER_FILE) -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
-# Tier-3 silent apply (→2486) — applies approved patterns without chat hints
+# Tier-3 silent apply: applies approved patterns without chat hints
 # ---------------------------------------------------------------------------
 
 
@@ -357,7 +493,7 @@ def apply_silent_patterns(
     match condition per spec), writes a task:silent_applied audit note to
     tasks_path and returns the list of applied pattern labels.
 
-    Never raises — all errors are logged and swallowed so task creation
+    Never raises: all errors are logged and swallowed so task creation
     is never blocked by pattern matching.
     """
     applied: list[str] = []

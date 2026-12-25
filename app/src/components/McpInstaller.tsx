@@ -13,7 +13,6 @@ const DEFAULT_CATEGORIES: CatalogCategory[] = [
   { id: 'coding', label: 'Coding & Web' },
   { id: 'cloud', label: 'Cloud & Data' },
   { id: 'productivity', label: 'Productivity & Design' },
-  { id: 'local', label: 'Local & Memory' },
 ];
 
 interface CatalogEntry {

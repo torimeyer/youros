@@ -1,5 +1,6 @@
 /**
- * Tests for the in-chat Gemini pathway switcher in ChatPanel.
+ * Tests for the compact ChatModelPicker Gemini pathway controls, WS model_id/pathway
+ * forwarding, and SwitchNotice Start fresh behavior inside ChatPanel.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -49,12 +50,15 @@ const MODELS_RESPONSE = {
   ],
 }
 
-function renderPanel(settingsPayload: Record<string, unknown> = {}) {
+function renderPanel(
+  settingsPayload: Record<string, unknown> = {},
+  messages: Array<Record<string, unknown>> = [],
+) {
   vi.mocked(api.get).mockImplementation((path: string) => {
     if (path === '/chat/models') return Promise.resolve(MODELS_RESPONSE)
     if (path.includes('history')) {
       return Promise.resolve({
-        tabs: [{ id: 'tab-1', name: 'Chat', messages: [] }],
+        tabs: [{ id: 'tab-1', name: 'Chat', messages }],
         active_tab_id: 'tab-1',
       })
     }
@@ -64,7 +68,7 @@ function renderPanel(settingsPayload: Record<string, unknown> = {}) {
   return render(<ChatPanel />)
 }
 
-describe('ChatPanel Gemini pathway switcher', () => {
+describe('ChatPanel compact model & Gemini pathway picker', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     uuidCounter = 0
@@ -79,21 +83,26 @@ describe('ChatPanel Gemini pathway switcher', () => {
     })
   })
 
-  it('is hidden when Claude or All mode is active, and shows all 4 pathway pills when Gemini is active', async () => {
+  it('hides the picker in All mode, shows Claude options on Claude, and shows all 4 Gemini pathway buttons inside the popover on Gemini', async () => {
     renderPanel()
     await screen.findByTestId('chat-pill-gemini')
 
-    // Hidden on Claude
-    expect(screen.queryByTestId('gemini-pathway-switcher')).toBeNull()
+    // On Claude: compact trigger visible, Gemini pathways not shown
+    fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+    expect(screen.queryByTestId('gemini-pathway-auto')).toBeNull()
+    expect(screen.getByTestId('claude-pathway-auto')).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Escape' })
 
     // Hidden on All mode
     fireEvent.click(screen.getByTestId('chat-pill-all'))
-    expect(screen.queryByTestId('gemini-pathway-switcher')).toBeNull()
+    expect(screen.queryByTestId('chat-model-picker-trigger')).toBeNull()
+    expect(screen.queryByTestId('gemini-pathway-auto')).toBeNull()
 
-    // Shown on Gemini with all 4 pills
+    // Shown on Gemini with all 4 pathway buttons inside the popover
     fireEvent.click(screen.getByTestId('chat-pill-gemini'))
-    const switcher = screen.getByTestId('gemini-pathway-switcher')
-    expect(switcher).toBeInTheDocument()
+    const trigger = screen.getByTestId('chat-model-picker-trigger')
+    expect(trigger).toBeInTheDocument()
+    fireEvent.click(trigger)
 
     expect(screen.getByTestId('gemini-pathway-auto')).toHaveTextContent('Auto')
     expect(screen.getByTestId('gemini-pathway-antigravity')).toHaveTextContent('Google plan')
@@ -110,6 +119,7 @@ describe('ChatPanel Gemini pathway switcher', () => {
     await screen.findByTestId('chat-pill-gemini')
 
     fireEvent.click(screen.getByTestId('chat-pill-gemini'))
+    fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
     const cliBtn = screen.getByTestId('gemini-pathway-gemini_cli')
     const autoBtn = screen.getByTestId('gemini-pathway-auto')
 
@@ -122,11 +132,13 @@ describe('ChatPanel Gemini pathway switcher', () => {
     expect(api.patch).toHaveBeenCalledWith('/settings', { gemini_pathway: 'gemini_cli' })
   })
 
-  it('includes gemini_pathway in the WebSocket payload when sending a message with Gemini CLI active', async () => {
+  it('includes model_id, claude_pathway, and gemini_pathway in the WebSocket payload when sending a message', async () => {
     renderPanel()
     await screen.findByTestId('chat-pill-gemini')
 
     fireEvent.click(screen.getByTestId('chat-pill-gemini'))
+    fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+    fireEvent.click(screen.getByTestId('chat-model-option-gemini-3.5-flash'))
     fireEvent.click(screen.getByTestId('gemini-pathway-gemini_cli'))
 
     const input = screen.getByTestId('chat-input')
@@ -137,9 +149,16 @@ describe('ChatPanel Gemini pathway switcher', () => {
     const sendCall = mockSend.mock.calls.find((c) => c[0]?.messages)
     expect(sendCall).toBeTruthy()
 
-    const payload = sendCall![0] as { model: string; gemini_pathway?: string }
+    const payload = sendCall![0] as {
+      model: string
+      model_id?: string
+      claude_pathway?: string
+      gemini_pathway?: string
+    }
     expect(payload.model).toBe('@gemini')
+    expect(payload.model_id).toBe('gemini-3.5-flash')
     expect(payload.gemini_pathway).toBe('gemini_cli')
+    expect(payload.claude_pathway).toBe('auto')
   })
 
   it('restores persisted youros_gemini_pathway from localStorage across remounts', async () => {
@@ -147,7 +166,8 @@ describe('ChatPanel Gemini pathway switcher', () => {
     useAppStore.setState({ defaultChatModel: 'gemini', sideBySideEnabled: false })
 
     const { unmount } = renderPanel()
-    await screen.findByTestId('gemini-pathway-switcher')
+    const trigger1 = await screen.findByTestId('chat-model-picker-trigger')
+    fireEvent.click(trigger1)
 
     expect(screen.getByTestId('gemini-pathway-antigravity')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByTestId('gemini-pathway-auto')).toHaveAttribute('aria-pressed', 'false')
@@ -158,7 +178,8 @@ describe('ChatPanel Gemini pathway switcher', () => {
     unmount()
 
     renderPanel()
-    await screen.findByTestId('gemini-pathway-switcher')
+    const trigger2 = await screen.findByTestId('chat-model-picker-trigger')
+    fireEvent.click(trigger2)
 
     expect(screen.getByTestId('gemini-pathway-api_key')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByTestId('gemini-pathway-antigravity')).toHaveAttribute('aria-pressed', 'false')
@@ -167,7 +188,8 @@ describe('ChatPanel Gemini pathway switcher', () => {
   it('shows a clear API charges warning tooltip on API key and uses zero em-dashes', async () => {
     useAppStore.setState({ defaultChatModel: 'gemini', sideBySideEnabled: false })
     renderPanel()
-    await screen.findByTestId('gemini-pathway-switcher')
+    const trigger = await screen.findByTestId('chat-model-picker-trigger')
+    fireEvent.click(trigger)
 
     const apiKeyBtn = screen.getByTestId('gemini-pathway-api_key')
     const apiKeyTitle = apiKeyBtn.getAttribute('title') ?? ''
@@ -186,5 +208,42 @@ describe('ChatPanel Gemini pathway switcher', () => {
       expect(title).not.toContain('\u2014')
       expect(btn.textContent ?? '').not.toContain('\u2014')
     }
+  })
+
+  it('clicking Start fresh in SwitchNotice opens a fresh empty tab on the selected provider with zero earlier messages sent', async () => {
+    renderPanel({}, [
+      { id: 'u1', role: 'user', content: 'Secret project draft' },
+      { id: 'a1', role: 'assistant', model: 'claude', content: 'Got it, keeping it private.' },
+    ])
+    await screen.findByText('Secret project draft')
+
+    // Switch to Gemini: SwitchNotice appears with Start fresh
+    fireEvent.click(screen.getByTestId('chat-pill-gemini'))
+    const notice = await screen.findByTestId('switch-notice')
+    expect(notice).toHaveTextContent(
+      'Gemini will include earlier messages from this chat so it has the full context.',
+    )
+
+    fireEvent.click(screen.getByTestId('switch-notice-start-fresh'))
+
+    // New empty tab is active on Gemini, and SwitchNotice disappears
+    expect(useAppStore.getState().defaultChatModel).toBe('gemini')
+    expect(screen.queryByTestId('switch-notice')).toBeNull()
+    expect(screen.queryByText('Secret project draft')).toBeNull()
+
+    // Sending a message now sends ONLY the brand-new message, zero earlier messages
+    const input = screen.getByTestId('chat-input')
+    fireEvent.change(input, { target: { value: 'Fresh question for Gemini' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(mockSend).toHaveBeenCalled())
+    const sendCall = mockSend.mock.calls.find((c) => c[0]?.messages)
+    const payload = sendCall![0] as {
+      model: string
+      messages: Array<{ role: string; content: string }>
+    }
+    expect(payload.model).toBe('@gemini')
+    expect(payload.messages).toHaveLength(1)
+    expect(payload.messages[0].content).toBe('Fresh question for Gemini')
   })
 })

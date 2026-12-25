@@ -8,10 +8,16 @@ both the backend defaults and the UI.
 
 from fastapi import APIRouter
 
+from services import antigravity_provider
 from services.anthropic_models import (
     ANTHROPIC_MODELS,
     DEFAULT_ANTHROPIC_MODEL,
     list_models,
+)
+from services.codex_models import (
+    FALLBACK_CODEX_MODELS,
+    default_codex_model,
+    list_codex_models,
 )
 from services.gemini_models import (
     DEFAULT_GEMINI_MODEL,
@@ -21,6 +27,24 @@ from services.gemini_models import (
 )
 
 router = APIRouter(tags=["models"])
+
+
+CLAUDE_PATHWAYS = [
+    {"id": "auto", "label": "Auto (Claude plan first)"},
+    {"id": "claude_plan", "label": "Claude plan"},
+    {"id": "api_key", "label": "API key (paid)"},
+]
+
+GEMINI_PATHWAYS = [
+    {"id": "auto", "label": "Auto (Google plan first)"},
+    {"id": "antigravity", "label": "Google plan"},
+    {"id": "gemini_cli", "label": "Gemini CLI"},
+    {"id": "api_key", "label": "API key (paid)"},
+]
+
+CODEX_PATHWAYS = [
+    {"id": "chatgpt_plan", "label": "ChatGPT plan"},
+]
 
 
 @router.get("/models/anthropic")
@@ -42,6 +66,46 @@ async def get_gemini_models():
     }
 
 
+@router.get("/models/codex")
+async def get_codex_models():
+    """Return the chat-capable Codex models and default."""
+    return {
+        "models": list_codex_models(),
+        "default": default_codex_model(),
+    }
+
+
+@router.get("/models/chat-options")
+async def get_chat_model_options():
+    """Return a unified payload of models, defaults, and pathways for all chat providers."""
+    gemini_models = list_gemini_models()
+    ag_default = antigravity_provider.DEFAULT_MODEL
+    if ag_default and not any(m.get("id") == ag_default for m in gemini_models):
+        gemini_models.append({
+            "id": ag_default,
+            "label": "Gemini Hydrogen (Google plan)",
+            "tier": "plan",
+        })
+
+    return {
+        "claude": {
+            "models": list_models(),
+            "default": DEFAULT_ANTHROPIC_MODEL,
+            "pathways": [dict(p) for p in CLAUDE_PATHWAYS],
+        },
+        "gemini": {
+            "models": gemini_models,
+            "default": DEFAULT_GEMINI_MODEL,
+            "pathways": [dict(p) for p in GEMINI_PATHWAYS],
+        },
+        "codex": {
+            "models": list_codex_models(),
+            "default": default_codex_model(),
+            "pathways": [dict(p) for p in CODEX_PATHWAYS],
+        },
+    }
+
+
 # Exported so main.py can reference the constant without reaching into services.
 __all__ = [
     "router",
@@ -50,4 +114,5 @@ __all__ = [
     "GEMINI_MODELS",
     "GEMINI_CLI_ALIASES",
     "DEFAULT_GEMINI_MODEL",
+    "FALLBACK_CODEX_MODELS",
 ]

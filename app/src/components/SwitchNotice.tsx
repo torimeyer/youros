@@ -17,18 +17,20 @@ interface Props {
   going: string[]
   /** Models that have already answered in this chat. */
   answered: string[]
+  /** Optional handler to open a fresh empty chat tab on the currently selected provider. */
+  onStartFresh?: () => void
 }
 
 /**
- * Says, once per model, that switching shares the chat with another company.
- * It informs and never blocks: the message can be sent either way.
+ * Informs the user, once per provider, that continuing in this tab includes earlier
+ * messages for context, with options to keep context or start a fresh empty tab.
  */
-export function SwitchNotice({ going, answered }: Props) {
+export function SwitchNotice({ going, answered, onStartFresh }: Props) {
   const [seen, setSeen] = useState<string[]>(readSeen)
   const fresh = going.filter((m) => describeModel(m) && !answered.includes(m) && !seen.includes(m))
   if (answered.length === 0 || fresh.length === 0) return null
 
-  const dismiss = () => {
+  const keepContext = () => {
     const next = [...new Set([...seen, ...fresh])]
     setSeen(next)
     try {
@@ -39,19 +41,38 @@ export function SwitchNotice({ going, answered }: Props) {
   }
 
   const names = fresh.map((m) => describeModel(m)!.label).join(' and ')
-  const companies = fresh.map((m) => describeModel(m)!.company).join(' and ')
+  const message =
+    fresh.length === 1
+      ? `${names} will include earlier messages from this chat so it has the full context.`
+      : `${names} will include earlier messages from this chat so they have the full context.`
+
   return (
     <div
       role="status"
       data-testid="switch-notice"
-      className="mb-2 flex items-start justify-between gap-3 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 text-xs text-slate-700 dark:text-slate-300"
+      className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 text-xs text-slate-700 dark:text-slate-300"
     >
-      <span>
-        {names} will get this chat so far, so it can pick up where you left off. That sends it to {companies}.
-      </span>
-      <button type="button" onClick={dismiss} className="shrink-0 font-semibold text-blue-700 dark:text-blue-300 hover:underline">
-        Got it
-      </button>
+      <span className="min-w-0 flex-1">{message}</span>
+      <div className="flex items-center gap-2 shrink-0">
+        {onStartFresh && (
+          <button
+            type="button"
+            data-testid="switch-notice-start-fresh"
+            onClick={onStartFresh}
+            className="rounded-md border border-slate-300 dark:border-slate-600 bg-white/80 dark:bg-slate-800/80 px-2 py-0.5 font-medium text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 transition-colors cursor-pointer"
+          >
+            Start fresh
+          </button>
+        )}
+        <button
+          type="button"
+          data-testid="switch-notice-keep-context"
+          onClick={keepContext}
+          className="rounded-md bg-blue-600/15 dark:bg-blue-500/20 px-2 py-0.5 font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-600/25 dark:hover:bg-blue-500/30 transition-colors cursor-pointer"
+        >
+          Keep context
+        </button>
+      </div>
     </div>
   )
 }

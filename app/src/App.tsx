@@ -1,5 +1,5 @@
 import { useEffect, lazy, Suspense, memo } from 'react'
-import { BrowserRouter, Routes, Route, Navigate, Link } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useNotificationStore } from './stores/notifications'
 import { Layout } from './components/Layout'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -48,6 +48,22 @@ const AgentfileEditor = lazy(() => import('./pages/AgentfileEditor'))
 const MySetup = lazy(() => import('./pages/MySetup'))
 const BreakRoom = lazy(() => import('./pages/BreakRoom'))
 const Projects = lazy(() => import('./pages/Projects'))
+const QuickCaptureModal = lazy(() => import('./components/QuickCaptureModal'))
+
+function CaptureDeepLink() {
+  const [searchParams] = useSearchParams()
+  const navigate = useNavigate()
+  return (
+    <QuickCaptureModal
+      open={true}
+      initialText={searchParams.get('text') ?? ''}
+      initialUrl={searchParams.get('url') ?? ''}
+      initialAppName={searchParams.get('app') ?? ''}
+      initialRepo={searchParams.get('repo') ?? ''}
+      onClose={() => navigate('/')}
+    />
+  )
+}
 
 function RouteNotFound() {
   return (
@@ -220,6 +236,7 @@ export default function App() {
           <Route element={<Layout />}>
             <Route index element={<Dashboard />} />
             <Route path="dashboard" element={<Navigate to="/" replace />} />
+            <Route path="capture" element={<CaptureDeepLink />} />
           <Route path="tasks" element={<Tasks />} />
           <Route path="timeline" element={<Timeline />} />
           <Route path="activity" element={<Activity />} />

@@ -15,6 +15,7 @@ from services import ai_models, chat_revision
 from services.chat_history_store import chat_history_store
 from services.chat_providers import (
     MULTI_AI_DEFAULT_ROUNDS,
+    VALID_CLAUDE_PATHWAYS,
     VALID_GEMINI_PATHWAYS,
     _accepts_kwarg,
     _resolve_chat_backend,
@@ -792,7 +793,48 @@ def _resolve_ws_gemini_pathway(raw) -> str:
     return "auto"
 
 
-async def call_model(provider: str, messages: list[dict], websocket: WebSocket, label: str = "", use_tools: bool = False, tab_id: str = "", claude_tier: str = "", plan_mode: bool = False, gemini_pathway: Optional[str] = None):
+def _resolve_ws_claude_pathway(raw) -> str:
+    """Normalize incoming WebSocket claude_pathway or fall back to settings."""
+    if isinstance(raw, str) and raw.strip() in VALID_CLAUDE_PATHWAYS:
+        return raw.strip()
+    stored = settings_store.get("claude_pathway", "auto")
+    if isinstance(stored, str) and stored.strip() in VALID_CLAUDE_PATHWAYS:
+        return stored.strip()
+    return "auto"
+
+
+_PROVIDER_MODEL_SETTINGS_KEY: dict[str, str] = {
+    "claude": "claude_model",
+    "gemini": "gemini_model",
+    "codex": "codex_model",
+}
+
+
+def _resolve_ws_model_id(raw, provider: str) -> Optional[str]:
+    """Normalize incoming WebSocket model_id or fall back to per-provider setting."""
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    settings_key = _PROVIDER_MODEL_SETTINGS_KEY.get(provider)
+    if settings_key:
+        stored = settings_store.get(settings_key, "")
+        if isinstance(stored, str) and stored.strip():
+            return stored.strip()
+    return None
+
+
+async def call_model(
+    provider: str,
+    messages: list[dict],
+    websocket: WebSocket,
+    label: str = "",
+    use_tools: bool = False,
+    tab_id: str = "",
+    claude_tier: str = "",
+    plan_mode: bool = False,
+    gemini_pathway: Optional[str] = None,
+    claude_pathway: Optional[str] = None,
+    model_id: Optional[str] = None,
+):
     """Call a single model and stream the response, returning the full text."""
     if label:
         await websocket.send_json({"type": "model_label", "data": label})
@@ -857,18 +899,31 @@ async def call_model(provider: str, messages: list[dict], websocket: WebSocket, 
             full_text = await chat_service.stream_mock(messages, websocket, tab_id=tab_id)
         elif provider == "claude":
             if use_tools:
-                full_text = await chat_service.agent_anthropic(messages, websocket, tab_id=tab_id, plan_mode=plan_mode, claude_tier=claude_tier)
+                _claude_kwargs = {"tab_id": tab_id, "plan_mode": plan_mode, "claude_tier": claude_tier}
+                if model_id is not None and _accepts_kwarg(chat_service.agent_anthropic, "model_id"):
+                    _claude_kwargs["model_id"] = model_id
+                if claude_pathway is not None and _accepts_kwarg(chat_service.agent_anthropic, "claude_pathway"):
+                    _claude_kwargs["claude_pathway"] = claude_pathway
+                full_text = await chat_service.agent_anthropic(messages, websocket, **_claude_kwargs)
             else:
-                full_text = await chat_service.stream_anthropic(messages, websocket, tab_id=tab_id, claude_tier=claude_tier)
+                _claude_kwargs = {"tab_id": tab_id, "claude_tier": claude_tier}
+                if model_id is not None and _accepts_kwarg(chat_service.stream_anthropic, "model_id"):
+                    _claude_kwargs["model_id"] = model_id
+                if claude_pathway is not None and _accepts_kwarg(chat_service.stream_anthropic, "claude_pathway"):
+                    _claude_kwargs["claude_pathway"] = claude_pathway
+                full_text = await chat_service.stream_anthropic(messages, websocket, **_claude_kwargs)
         elif provider == "gemini":
-            if _accepts_kwarg(chat_service.stream_gemini, "gemini_pathway"):
-                full_text = await chat_service.stream_gemini(
-                    messages, websocket, tab_id=tab_id, gemini_pathway=gemini_pathway
-                )
-            else:
-                full_text = await chat_service.stream_gemini(messages, websocket, tab_id=tab_id)
+            _gemini_kwargs: dict = {"tab_id": tab_id}
+            if gemini_pathway is not None and _accepts_kwarg(chat_service.stream_gemini, "gemini_pathway"):
+                _gemini_kwargs["gemini_pathway"] = gemini_pathway
+            if model_id is not None and _accepts_kwarg(chat_service.stream_gemini, "model_id"):
+                _gemini_kwargs["model_id"] = model_id
+            full_text = await chat_service.stream_gemini(messages, websocket, **_gemini_kwargs)
         elif provider == "codex":
-            full_text = await chat_service.stream_codex(messages, websocket, tab_id=tab_id)
+            _codex_kwargs: dict = {"tab_id": tab_id}
+            if model_id is not None and _accepts_kwarg(chat_service.stream_codex, "model_id"):
+                _codex_kwargs["model_id"] = model_id
+            full_text = await chat_service.stream_codex(messages, websocket, **_codex_kwargs)
         else:
             await websocket.send_json({"type": "error", "data": f"Unknown model: {provider}"})
             status = "failed"
@@ -2022,6 +2077,8 @@ async def chat_websocket(websocket: WebSocket):
                     mentioned_models = [*mentioned_models, inferred]
 
             claude_tier = data.get("claude_tier", "")
+            raw_model_id = data.get("model_id")
+            claude_pathway = _resolve_ws_claude_pathway(data.get("claude_pathway"))
             gemini_pathway = _resolve_ws_gemini_pathway(data.get("gemini_pathway"))
             # Programs that keep their own session compare against the chat as
             # the person sees it, before background information is added.
@@ -2236,6 +2293,8 @@ async def chat_websocket(websocket: WebSocket):
                         }
                         if _accepts_kwarg(stream_multi_ai_conversation, "gemini_pathway"):
                             _multi_kwargs["gemini_pathway"] = gemini_pathway
+                        if _accepts_kwarg(stream_multi_ai_conversation, "claude_pathway"):
+                            _multi_kwargs["claude_pathway"] = claude_pathway
                         await stream_multi_ai_conversation(**_multi_kwargs)
                 elif trigger_broadcast:
                     # Broadcast (All pill or "everyone"/"you guys") is a
@@ -2260,6 +2319,8 @@ async def chat_websocket(websocket: WebSocket):
                     }
                     if _accepts_kwarg(stream_group_broadcast, "gemini_pathway"):
                         _broadcast_kwargs["gemini_pathway"] = gemini_pathway
+                    if _accepts_kwarg(stream_group_broadcast, "claude_pathway"):
+                        _broadcast_kwargs["claude_pathway"] = claude_pathway
                     await stream_group_broadcast(**_broadcast_kwargs)
                 else:
                     # Single model call (even if @mentioned)
@@ -2295,6 +2356,7 @@ async def chat_websocket(websocket: WebSocket):
                         _turn_id = _turn_audit_store.begin_turn(tab_id=tab_id, repo_root=_REPO_ROOT)
                     except Exception:
                         _turn_id = None
+                    resolved_model_id = _resolve_ws_model_id(raw_model_id, model)
                     _call_kwargs = {
                         "label": label,
                         "use_tools": use_tools,
@@ -2304,6 +2366,10 @@ async def chat_websocket(websocket: WebSocket):
                     }
                     if _accepts_kwarg(call_model, "gemini_pathway"):
                         _call_kwargs["gemini_pathway"] = gemini_pathway
+                    if _accepts_kwarg(call_model, "claude_pathway"):
+                        _call_kwargs["claude_pathway"] = claude_pathway
+                    if resolved_model_id is not None and _accepts_kwarg(call_model, "model_id"):
+                        _call_kwargs["model_id"] = resolved_model_id
                     _reply_text = await call_model(model, messages, tracked_ws, **_call_kwargs)
                     turn_state["model"] = model
                     turn_state["reply_text"] = _reply_text or ""

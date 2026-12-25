@@ -179,14 +179,28 @@ async def _call(worker: Worker, method: str, params: dict) -> dict:
             return message.get("result") or {}
 
 
+def _pack_setup(token: str, model: Optional[str]) -> str:
+    chosen = model.strip() if isinstance(model, str) else ""
+    return f"{token}\n{chosen}"
+
+
+def _unpack_setup(setup: str) -> tuple[str, Optional[str]]:
+    if "\n" in setup:
+        token, chosen = setup.split("\n", 1)
+        return token, (chosen.strip() or None)
+    return setup, None
+
+
 async def _start(setup: str) -> Worker:
     program = find_program()
     if not program:
         raise CodexError("Codex is not installed. Install it to use your ChatGPT plan here.")
+    token, chosen_model = _unpack_setup(setup)
+    resolved_model = chosen_model or os.environ.get("YOUROS_CODEX_MODEL", "").strip() or None
     folder = empty_folder("codex-chat")
     try:
         worker = await launch(
-            _arguments(program), cwd=folder, env={**_env(program), "ACCESS_TOKEN": setup}, setup=setup
+            _arguments(program), cwd=folder, env={**_env(program), "ACCESS_TOKEN": token}, setup=setup
         )
     except OSError as exc:
         raise CodexError("Codex could not start. Try running it once in a terminal.") from exc
@@ -195,7 +209,7 @@ async def _start(setup: str) -> Worker:
         await _send(worker, {"method": "initialized"})
         result = await _call(worker, "thread/start", {
             "cwd": str(folder), "approvalPolicy": "never", "sandbox": "read-only", "ephemeral": True,
-            "model": os.environ.get("YOUROS_CODEX_MODEL", "").strip() or None,
+            "model": resolved_model,
             "baseInstructions": (
                 "You are Codex, chatting inside yourOS. Answer in plain text. You have no tools here: you cannot "
                 "open files, run commands, browse, or change anything. If someone wants an action taken, tell them "
@@ -276,7 +290,12 @@ close_all = programs.close_all
 
 
 async def stream_chat(
-    messages: list[dict], websocket: Any, system_prompt: Optional[str] = None, tab_id: str = "", **_: Any
+    messages: list[dict],
+    websocket: Any,
+    system_prompt: Optional[str] = None,
+    tab_id: str = "",
+    model: Optional[str] = None,
+    **_: Any,
 ) -> str:
     """Answer the newest message. Sends ``done`` on success, raises otherwise."""
     current = await status()
@@ -288,4 +307,5 @@ async def stream_chat(
         token = await chatgpt_sign_in.access_token()
     except chatgpt_sign_in.SignInError as exc:
         raise CodexError(str(exc)) from exc
-    return await programs.answer(messages, websocket, system_prompt=system_prompt, tab_id=tab_id, setup=token)
+    setup = _pack_setup(token, model)
+    return await programs.answer(messages, websocket, system_prompt=system_prompt, tab_id=tab_id, setup=setup)

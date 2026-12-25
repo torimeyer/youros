@@ -234,6 +234,19 @@ def _validate_gemini_pathway(value) -> str:
     return value.strip()
 
 
+VALID_CLAUDE_PATHWAYS: frozenset[str] = frozenset({"auto", "claude_plan", "api_key"})
+
+
+def _validate_claude_pathway(value) -> str:
+    """Reject unknown Claude pathway values with a plain-English 400."""
+    if not isinstance(value, str) or value.strip() not in VALID_CLAUDE_PATHWAYS:
+        raise HTTPException(
+            status_code=400,
+            detail="claude_pathway must be 'auto', 'claude_plan', or 'api_key'",
+        )
+    return value.strip()
+
+
 def _validate_hhmm_time(field_name: str, value) -> str:
     """Validate an HH:MM 24-hour local schedule time string."""
     if not isinstance(value, str):
@@ -268,6 +281,8 @@ async def update_settings(body: dict):
         )
     if "gemini_pathway" in body:
         body["gemini_pathway"] = _validate_gemini_pathway(body["gemini_pathway"])
+    if "claude_pathway" in body:
+        body["claude_pathway"] = _validate_claude_pathway(body["claude_pathway"])
     for time_field in ("briefing_morning_time", "briefing_evening_time"):
         if time_field in body:
             body[time_field] = _validate_hhmm_time(time_field, body[time_field])
@@ -291,6 +306,8 @@ async def patch_settings(body: dict, request: Request = None):
         )
     if "gemini_pathway" in body:
         body["gemini_pathway"] = _validate_gemini_pathway(body["gemini_pathway"])
+    if "claude_pathway" in body:
+        body["claude_pathway"] = _validate_claude_pathway(body["claude_pathway"])
     for time_field in ("briefing_morning_time", "briefing_evening_time"):
         if time_field in body:
             body[time_field] = _validate_hhmm_time(time_field, body[time_field])

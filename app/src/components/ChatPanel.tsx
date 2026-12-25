@@ -5,6 +5,19 @@ import Icon from './Icon'
 import ConfirmModal from './ConfirmModal'
 import { useConfirm } from '../hooks/useConfirm'
 import { SwitchNotice } from './SwitchNotice'
+import {
+  ChatModelPicker,
+  CLAUDE_PATHWAY_STORAGE_KEY,
+  GEMINI_PATHWAY_STORAGE_KEY,
+  claudeTierFromModelId,
+  getModelStorageKey,
+  isClaudePathway,
+  isGeminiPathway,
+  isPickerProvider,
+  type ClaudePathway,
+  type ClaudeTier,
+  type GeminiPathway,
+} from './ChatModelPicker'
 import { describeModel, isChatModel, modelsForAll, useChatModels, type ChatModel } from '../lib/chatModels'
 import { useAppStore } from '../stores/app'
 import { useNotificationStore } from '../stores/notifications'
@@ -61,29 +74,10 @@ const MODEL_COLORS: Record<string, string> = {
   codex: 'text-amber-700 dark:text-amber-400',
 }
 
-type ClaudeTier = 'haiku' | 'sonnet' | 'opus'
-const CLAUDE_TIER_LABELS: Record<ClaudeTier, string> = {
-  haiku: 'Haiku',
-  sonnet: 'Sonnet',
-  opus: 'Opus',
-}
-
-type GeminiPathway = 'auto' | 'antigravity' | 'gemini_cli' | 'api_key'
-const GEMINI_PATHWAY_STORAGE_KEY = 'youros_gemini_pathway'
-const GEMINI_PATHWAY_LABELS: Record<GeminiPathway, string> = {
-  auto: 'Auto',
-  antigravity: 'Google plan',
-  gemini_cli: 'Gemini CLI',
-  api_key: 'API key',
-}
-const GEMINI_PATHWAY_TOOLTIPS: Record<GeminiPathway, string> = {
-  auto: 'Automatic: uses your Google plan first, then Gemini CLI',
-  antigravity: 'Use your Google plan quota (Antigravity)',
-  gemini_cli: 'Use your Gemini CLI quota',
-  api_key: 'Use your Gemini API key (may incur API charges)',
-}
-function isGeminiPathway(value: unknown): value is GeminiPathway {
-  return typeof value === 'string' && value in GEMINI_PATHWAY_LABELS
+const LEGACY_CLAUDE_TIER_MODELS: Record<ClaudeTier, string> = {
+  haiku: 'claude-haiku-5-5',
+  sonnet: 'claude-sonnet-5-5',
+  opus: 'claude-opus-5-5',
 }
 
 const MODEL_BG: Record<string, string> = {
@@ -763,16 +757,74 @@ export function ChatPanel() {
   const [planBannerPending, setPlanBannerPending] = useState<{ id: string; plan: string } | null>(null)
   const [currentTodos, setCurrentTodos] = useState<Todo[]>([])
 
-  // In-chat Claude model tier switcher (→1065). Persists for the session.
-  const [claudeTier, setClaudeTier] = useState<ClaudeTier>(() => {
-    try { return (sessionStorage.getItem('chatClaudeTier') as ClaudeTier) || 'sonnet' } catch { return 'sonnet' }
+  // Per-provider explicit model selections (persisted to localStorage and /settings).
+  const selectedModelsUserEditedRef = useRef<Set<string>>(new Set())
+  const [selectedModels, setSelectedModels] = useState<Record<string, string>>(() => {
+    const initial: Record<string, string> = { claude: '', gemini: '', codex: '' }
+    try {
+      const savedClaude = localStorage.getItem(getModelStorageKey('claude'))
+      if (savedClaude) {
+        initial.claude = savedClaude
+      } else {
+        const legacyTier = sessionStorage.getItem('chatClaudeTier') as ClaudeTier | null
+        if (legacyTier && legacyTier in LEGACY_CLAUDE_TIER_MODELS) {
+          initial.claude = LEGACY_CLAUDE_TIER_MODELS[legacyTier]
+        }
+      }
+      const savedGemini = localStorage.getItem(getModelStorageKey('gemini'))
+      if (savedGemini) initial.gemini = savedGemini
+      const savedCodex = localStorage.getItem(getModelStorageKey('codex'))
+      if (savedCodex) initial.codex = savedCodex
+    } catch {
+      /* ignore */
+    }
+    return initial
   })
-  const handleSetClaudeTier = (t: ClaudeTier) => {
-    setClaudeTier(t)
-    try { sessionStorage.setItem('chatClaudeTier', t) } catch { /* ignore */ }
+
+  // Keep claudeTier derived cleanly from the selected Claude model for backwards compatibility.
+  const [claudeTier, setClaudeTier] = useState<ClaudeTier>(() => {
+    try {
+      const savedClaude = localStorage.getItem(getModelStorageKey('claude'))
+      if (savedClaude) return claudeTierFromModelId(savedClaude)
+      const legacy = sessionStorage.getItem('chatClaudeTier') as ClaudeTier | null
+      if (legacy === 'haiku' || legacy === 'sonnet' || legacy === 'opus') return legacy
+    } catch {
+      /* ignore */
+    }
+    return 'sonnet'
+  })
+
+  const handleSelectModel = (modelId: string, tier?: string) => {
+    const provider = defaultChatModel
+    selectedModelsUserEditedRef.current.add(provider)
+    setSelectedModels((prev) => ({ ...prev, [provider]: modelId }))
+    if (provider === 'claude') {
+      const derivedTier = claudeTierFromModelId(modelId, tier)
+      setClaudeTier(derivedTier)
+      try {
+        sessionStorage.setItem('chatClaudeTier', derivedTier)
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
-  // In-chat Gemini pathway switcher. Persists to localStorage and backend settings.
+  // In-chat Claude pathway selection. Persists via ChatModelPicker to localStorage and /settings.
+  const claudePathwayUserEditedRef = useRef(false)
+  const [claudePathway, setClaudePathway] = useState<ClaudePathway>(() => {
+    try {
+      const saved = localStorage.getItem(CLAUDE_PATHWAY_STORAGE_KEY)
+      return isClaudePathway(saved) ? saved : 'auto'
+    } catch {
+      return 'auto'
+    }
+  })
+  const handleSetClaudePathway = (p: ClaudePathway) => {
+    claudePathwayUserEditedRef.current = true
+    setClaudePathway(p)
+  }
+
+  // In-chat Gemini pathway selection. Persists via ChatModelPicker to localStorage and /settings.
   const geminiPathwayUserEditedRef = useRef(false)
   const [geminiPathway, setGeminiPathway] = useState<GeminiPathway>(() => {
     try {
@@ -785,8 +837,6 @@ export function ChatPanel() {
   const handleSetGeminiPathway = (p: GeminiPathway) => {
     geminiPathwayUserEditedRef.current = true
     setGeminiPathway(p)
-    try { localStorage.setItem(GEMINI_PATHWAY_STORAGE_KEY, p) } catch { /* ignore */ }
-    Promise.resolve(api.patch('/settings', { gemini_pathway: p })).catch(() => {})
   }
 
   // Id of the assistant bubble currently receiving streaming tokens.
@@ -1918,18 +1968,61 @@ export function ChatPanel() {
     }
   }, [])
 
-  // Sync Gemini pathway from backend settings on mount if valid and not already changed locally.
+  // Sync chat model and pathway settings from backend on mount if not already changed locally.
   useEffect(() => {
     let cancelled = false
-    Promise.resolve(api.get<{ gemini_pathway?: unknown }>('/settings'))
+    Promise.resolve(
+      api.get<{
+        gemini_pathway?: unknown
+        claude_pathway?: unknown
+        claude_model?: unknown
+        gemini_model?: unknown
+        codex_model?: unknown
+      }>('/settings'),
+    )
       .then((data) => {
-        if (cancelled || geminiPathwayUserEditedRef.current) return
-        if (isGeminiPathway(data?.gemini_pathway)) {
+        if (cancelled || !data) return
+        if (!geminiPathwayUserEditedRef.current && isGeminiPathway(data.gemini_pathway)) {
           setGeminiPathway(data.gemini_pathway)
           try {
             localStorage.setItem(GEMINI_PATHWAY_STORAGE_KEY, data.gemini_pathway)
           } catch {
             /* ignore */
+          }
+        }
+        if (!claudePathwayUserEditedRef.current && isClaudePathway(data.claude_pathway)) {
+          setClaudePathway(data.claude_pathway)
+          try {
+            localStorage.setItem(CLAUDE_PATHWAY_STORAGE_KEY, data.claude_pathway)
+          } catch {
+            /* ignore */
+          }
+        }
+        const modelUpdates: Record<string, string> = {}
+        const entries: Array<['claude' | 'gemini' | 'codex', unknown]> = [
+          ['claude', data.claude_model],
+          ['gemini', data.gemini_model],
+          ['codex', data.codex_model],
+        ]
+        for (const [provider, rawVal] of entries) {
+          if (
+            !selectedModelsUserEditedRef.current.has(provider) &&
+            typeof rawVal === 'string' &&
+            rawVal.trim().length > 0
+          ) {
+            const val = rawVal.trim()
+            modelUpdates[provider] = val
+            try {
+              localStorage.setItem(getModelStorageKey(provider), val)
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+        if (Object.keys(modelUpdates).length > 0) {
+          setSelectedModels((prev) => ({ ...prev, ...modelUpdates }))
+          if (modelUpdates.claude) {
+            setClaudeTier(claudeTierFromModelId(modelUpdates.claude))
           }
         }
       })
@@ -2392,9 +2485,13 @@ export function ChatPanel() {
     const effectiveSideBySide = options?.forceSingleModel
       ? false
       : (sideBySideEnabled && !replyTargetModel)
-    const wsModel = options?.modelOverride
-      ? `@${options.modelOverride}`
-      : (replyTargetModel ? `@${replyTargetModel}` : `@${defaultChatModel}`)
+    const targetProviderKey = options?.modelOverride
+      ? options.modelOverride
+      : (replyTargetModel ?? defaultChatModel)
+    const wsModel = `@${targetProviderKey}`
+    const activeModelId = !effectiveSideBySide && isPickerProvider(targetProviderKey)
+      ? (selectedModels[targetProviderKey] || undefined)
+      : undefined
 
     send({
       model: wsModel,
@@ -2407,8 +2504,12 @@ export function ChatPanel() {
       // AND Gemini in parallel on the backend. Disabled when replying
       // to a specific provider's message (→1579) or handing off.
       side_by_side: effectiveSideBySide,
-      // Claude tier selection (→1065): haiku / sonnet / opus
+      // Active provider explicit model selection (if chosen)
+      ...(activeModelId ? { model_id: activeModelId } : {}),
+      // Claude tier selection (→1065): haiku / sonnet / opus (derived from selected Claude model)
       claude_tier: claudeTier,
+      // Claude pathway selection: auto / claude_plan / api_key
+      claude_pathway: claudePathway,
       // Gemini pathway selection: auto / antigravity / gemini_cli / api_key
       gemini_pathway: geminiPathway,
       // Plan mode: when on, backend asks model to write a plan first.
@@ -2584,6 +2685,9 @@ export function ChatPanel() {
       content: m.gifUrl ? `[gif:${m.gifUrl}]` : (m.content || ''),
     }))
 
+    const gifModelId = !sideBySideEnabled && isPickerProvider(defaultChatModel)
+      ? (selectedModels[defaultChatModel] || undefined)
+      : undefined
     send({
       model: `@${defaultChatModel}`,
       messages: apiMessages,
@@ -2592,6 +2696,9 @@ export function ChatPanel() {
       // All pill: when sideBySideEnabled is on, fan out to Claude
       // AND Gemini in parallel on the backend.
       side_by_side: sideBySideEnabled,
+      ...(gifModelId ? { model_id: gifModelId } : {}),
+      claude_tier: claudeTier,
+      claude_pathway: claudePathway,
       gemini_pathway: geminiPathway,
     })
   }
@@ -3680,6 +3787,7 @@ export function ChatPanel() {
           key={activeTabId}
           going={sideBySideEnabled ? modelsForAll(chatModels) : [defaultChatModel]}
           answered={[...new Set(messages.filter((m) => m.role === 'assistant' && !m.isError && m.model).map((m) => m.model as string))]}
+          onStartFresh={handleNewConversation}
         />
 
         {/* NEEDLE: removed gray box container around input */}
@@ -3732,6 +3840,16 @@ export function ChatPanel() {
                 </span>
               )}
             </button>
+            <ChatModelPicker
+              provider={defaultChatModel}
+              hidden={sideBySideEnabled}
+              selectedModelId={selectedModels[defaultChatModel] ?? ''}
+              onSelectModel={handleSelectModel}
+              claudePathway={claudePathway}
+              onSelectClaudePathway={handleSetClaudePathway}
+              geminiPathway={geminiPathway}
+              onSelectGeminiPathway={handleSetGeminiPathway}
+            />
             {sideBySideEnabled && (
               <span
                 data-testid="chat-all-mode-hint"
@@ -3739,55 +3857,6 @@ export function ChatPanel() {
               >
                 Asking {allModeLabels.join(', ')} side by side
               </span>
-            )}
-            {!sideBySideEnabled && defaultChatModel === 'codex' && (
-              <span className="text-xs text-slate-500 dark:text-slate-400" data-testid="chatgpt-plan-in-use">
-                Using ChatGPT plan ·{' '}
-                <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer" className="underline">Manage usage</a>
-              </span>
-            )}
-            {/* Claude tier switcher (→1065): only visible when Claude is active */}
-            {!sideBySideEnabled && defaultChatModel === 'claude' && (
-              <div className="flex items-center gap-0.5 shrink-0" data-testid="claude-tier-switcher">
-                {(Object.entries(CLAUDE_TIER_LABELS) as [ClaudeTier, string][]).map(([tier, label]) => (
-                  <button
-                    key={tier}
-                    type="button"
-                    onClick={() => handleSetClaudeTier(tier)}
-                    data-testid={`claude-tier-${tier}`}
-                    className={`px-2 py-1 rounded text-xs font-medium transition-colors ${
-                      claudeTier === tier
-                        ? 'bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/40'
-                        : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 border border-transparent'
-                    }`}
-                    title={`Use Claude ${label}`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            )}
-            {/* Gemini pathway switcher: only visible when Gemini is active */}
-            {!sideBySideEnabled && defaultChatModel === 'gemini' && (
-              <div className="flex items-center gap-0.5 shrink-0" data-testid="gemini-pathway-switcher">
-                {(Object.entries(GEMINI_PATHWAY_LABELS) as [GeminiPathway, string][]).map(([pathway, label]) => (
-                  <button
-                    key={pathway}
-                    type="button"
-                    onClick={() => handleSetGeminiPathway(pathway)}
-                    data-testid={`gemini-pathway-${pathway}`}
-                    aria-pressed={geminiPathway === pathway}
-                    className={`px-2 py-1 rounded text-xs font-medium transition-colors ${
-                      geminiPathway === pathway
-                        ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
-                        : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 border border-transparent'
-                    }`}
-                    title={GEMINI_PATHWAY_TOOLTIPS[pathway]}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
             )}
             <div className="ml-auto">
               <MemoryPill />

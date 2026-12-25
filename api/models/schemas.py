@@ -150,6 +150,13 @@ class Settings(BaseModel):
     # "antigravity" (Google plan only), "gemini_cli" (local gemini CLI only),
     # or "api_key" (direct Gemini API key).
     gemini_pathway: Literal["auto", "antigravity", "gemini_cli", "api_key"] = "auto"
+    # Preferred Claude chat pathway: "auto" (Claude plan first), "claude_plan"
+    # (Claude Code plan only), or "api_key" (direct Anthropic API key).
+    claude_pathway: Literal["auto", "claude_plan", "api_key"] = "auto"
+    # Optional explicit chat model overrides per provider (empty = provider default).
+    claude_model: str = ""
+    gemini_model: str = ""
+    codex_model: str = ""
     # Compression is always on. This field is kept for internal flexibility and
     # schema compatibility but is intentionally not surfaced in the UI.
     context_compression_enabled: bool = True

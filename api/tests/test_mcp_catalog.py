@@ -47,29 +47,48 @@ async def test_get_catalog_returns_all_entries(client):
         {"id": "coding", "label": "Coding & Web"},
         {"id": "cloud", "label": "Cloud & Data"},
         {"id": "productivity", "label": "Productivity & Design"},
-        {"id": "local", "label": "Local & Memory"},
     ]
-    assert len(data["catalog"]) == 20
+    assert all(c["id"] != "local" and c["label"] != "Local & Memory" for c in data["categories"])
+    assert len(data["catalog"]) == 16
     names = {e["name"] for e in data["catalog"]}
     packages = {e["npm_package"] for e in data["catalog"]}
-    for expected in (
-        "Filesystem",
+    expected_tools = {
         "GitHub",
         "Context7",
         "Playwright",
+        "Brave Search",
+        "Firecrawl",
+        "Sentry",
+        "Supabase",
+        "Postgres",
+        "Cloudflare",
+        "Stripe",
+        "Airtable",
+        "Notion",
+        "Linear",
+        "Slack",
+        "Figma",
+        "Jira",
+    }
+    assert names == expected_tools
+    for dropped in (
+        "Filesystem",
         "Memory",
         "Sequential Thinking",
-        "Supabase",
-        "Cloudflare",
-        "Firecrawl",
-        "Notion",
-        "Airtable",
+        "Google Calendar",
+        "Puppeteer",
+        "Google Drive",
     ):
-        assert expected in names
-    assert "Puppeteer" not in names
-    assert "Google Drive" not in names
-    assert "@modelcontextprotocol/server-puppeteer" not in packages
-    assert "@modelcontextprotocol/server-gdrive" not in packages
+        assert dropped not in names
+    for dropped_pkg in (
+        "@modelcontextprotocol/server-filesystem",
+        "@modelcontextprotocol/server-memory",
+        "@modelcontextprotocol/server-sequential-thinking",
+        "mcp-server-google-calendar",
+        "@modelcontextprotocol/server-puppeteer",
+        "@modelcontextprotocol/server-gdrive",
+    ):
+        assert dropped_pkg not in packages
 
 
 @pytest.mark.asyncio
@@ -80,7 +99,7 @@ async def test_get_catalog_entry_shape_and_metadata(client):
     entries = resp.json()["catalog"]
     slugs = set()
     popular_names = set()
-    valid_categories = {"coding", "cloud", "productivity", "local"}
+    valid_categories = {"coding", "cloud", "productivity"}
     for entry in entries:
         assert "name" in entry
         assert "slug" in entry
@@ -99,14 +118,14 @@ async def test_get_catalog_entry_shape_and_metadata(client):
         if entry["requires_auth"]:
             assert entry["input_kind"] == "secret"
             assert entry.get("input_label")
-    assert len(slugs) == 20
+    assert len(slugs) == 16
     assert popular_names == {
         "GitHub",
         "Context7",
         "Playwright",
-        "Filesystem",
-        "Memory",
-        "Sequential Thinking",
+        "Notion",
+        "Supabase",
+        "Linear",
     }
 
 
@@ -133,38 +152,18 @@ async def test_install_zero_config_tools_build_real_claude_command(client):
         patch("routers.mcp_catalog.resolve_cli_binary", side_effect=_resolve_stub),
         patch("routers.mcp_catalog.subprocess.run", mock_run),
     ):
-        resp_mem = await client.post("/api/mcp/install", json={"name": "Memory"})
         resp_pw = await client.post("/api/mcp/install", json={"name": "Playwright"})
         resp_c7 = await client.post("/api/mcp/install", json={"name": "Context7"})
-        resp_seq = await client.post("/api/mcp/install", json={"name": "Sequential Thinking"})
-
-    assert resp_mem.status_code == 200
-    assert resp_mem.json()["ok"] is True
-    assert "successfully" in resp_mem.json()["message"]
 
     assert resp_pw.status_code == 200
     assert resp_pw.json()["ok"] is True
+    assert "successfully" in resp_pw.json()["message"]
 
     assert resp_c7.status_code == 200
     assert resp_c7.json()["ok"] is True
+    assert "successfully" in resp_c7.json()["message"]
 
-    assert resp_seq.status_code == 200
-    assert resp_seq.json()["ok"] is True
-
-    mem_cmd = mock_run.call_args_list[0].args[0]
-    assert mem_cmd == [
-        "/usr/local/bin/claude",
-        "mcp",
-        "add",
-        "--transport",
-        "stdio",
-        "memory",
-        "--",
-        "/usr/local/bin/npx",
-        "-y",
-        "@modelcontextprotocol/server-memory",
-    ]
-    pw_cmd = mock_run.call_args_list[1].args[0]
+    pw_cmd = mock_run.call_args_list[0].args[0]
     assert pw_cmd == [
         "/usr/local/bin/claude",
         "mcp",
@@ -177,7 +176,7 @@ async def test_install_zero_config_tools_build_real_claude_command(client):
         "-y",
         "@playwright/mcp",
     ]
-    c7_cmd = mock_run.call_args_list[2].args[0]
+    c7_cmd = mock_run.call_args_list[1].args[0]
     assert c7_cmd == [
         "/usr/local/bin/claude",
         "mcp",
@@ -189,19 +188,6 @@ async def test_install_zero_config_tools_build_real_claude_command(client):
         "/usr/local/bin/npx",
         "-y",
         "@upstash/context7-mcp",
-    ]
-    seq_cmd = mock_run.call_args_list[3].args[0]
-    assert seq_cmd == [
-        "/usr/local/bin/claude",
-        "mcp",
-        "add",
-        "--transport",
-        "stdio",
-        "sequential-thinking",
-        "--",
-        "/usr/local/bin/npx",
-        "-y",
-        "@modelcontextprotocol/server-sequential-thinking",
     ]
 
 
@@ -247,29 +233,51 @@ async def test_install_modern_secret_tools_build_valid_claude_commands(client):
 @pytest.mark.asyncio
 async def test_install_rejects_removed_deprecated_tools(client):
     mock_run = MagicMock()
+    removed_tools = (
+        "Puppeteer",
+        "Google Drive",
+        "Filesystem",
+        "Memory",
+        "Sequential Thinking",
+        "Google Calendar",
+    )
     with patch("routers.mcp_catalog.subprocess.run", mock_run):
-        resp_pup = await client.post("/api/mcp/install", json={"name": "Puppeteer"})
-        resp_gd = await client.post("/api/mcp/install", json={"name": "Google Drive"})
+        for tool_name in removed_tools:
+            resp = await client.post("/api/mcp/install", json={"name": tool_name})
+            assert resp.json() == {"ok": False, "message": "Unknown tool."}
 
-    assert resp_pup.json() == {"ok": False, "message": "Unknown tool."}
-    assert resp_gd.json() == {"ok": False, "message": "Unknown tool."}
     mock_run.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_install_filesystem_passes_custom_and_default_path(client):
+async def test_install_org_path_tool_passes_custom_and_default_path(client):
     mock_run = MagicMock(return_value=_mock_ok_result())
+    org_path_tool = {
+        "name": "Org Docs",
+        "slug": "org-docs",
+        "description": "Access internal documentation folder",
+        "icon": "folder_open",
+        "npm_package": "@org/mcp-server-docs",
+        "category": "productivity",
+        "popular": False,
+        "requires_auth": False,
+        "env_var": None,
+        "input_kind": "path",
+        "input_label": "Folder path",
+        "input_placeholder": "/Users/you/Documents",
+    }
     with (
+        patch("routers.mcp_catalog.ORG_CATALOG", [org_path_tool]),
         patch("routers.mcp_catalog.resolve_cli_binary", side_effect=_resolve_stub),
         patch("routers.mcp_catalog.subprocess.run", mock_run),
     ):
         resp_custom = await client.post(
             "/api/mcp/install",
-            json={"name": "Filesystem", "config_value": "/tmp/workspace"},
+            json={"name": "Org Docs", "config_value": "/tmp/workspace"},
         )
         resp_default = await client.post(
             "/api/mcp/install",
-            json={"name": "Filesystem"},
+            json={"name": "Org Docs"},
         )
 
     assert resp_custom.json()["ok"] is True
@@ -282,11 +290,11 @@ async def test_install_filesystem_passes_custom_and_default_path(client):
         "add",
         "--transport",
         "stdio",
-        "filesystem",
+        "org-docs",
         "--",
         "/usr/local/bin/npx",
         "-y",
-        "@modelcontextprotocol/server-filesystem",
+        "@org/mcp-server-docs",
         "/tmp/workspace",
     ]
     default_cmd = mock_run.call_args_list[1].args[0]
@@ -494,7 +502,7 @@ async def test_install_rejects_unknown_tool_without_running_subprocess(client):
 @pytest.mark.asyncio
 async def test_install_missing_claude_cli_returns_clear_message(client):
     with patch("routers.mcp_catalog.resolve_cli_binary", return_value=None):
-        resp = await client.post("/api/mcp/install", json={"name": "Memory"})
+        resp = await client.post("/api/mcp/install", json={"name": "Context7"})
 
     assert resp.status_code == 200
     data = resp.json()
@@ -541,7 +549,7 @@ async def test_get_installed_maps_slugs_and_strips_colons(client):
         "Checking MCP server health...\n"
         "github: npx -y @modelcontextprotocol/server-github - Connected\n"
         "brave-search: /usr/local/bin/npx -y @modelcontextprotocol/server-brave-search - Connected\n"
-        "google-calendar: npx -y mcp-server-google-calendar - Connected\n"
+        "playwright: npx -y @playwright/mcp - Connected\n"
     )
     with (
         patch("routers.mcp_catalog.resolve_cli_binary", side_effect=_resolve_stub),
@@ -551,7 +559,7 @@ async def test_get_installed_maps_slugs_and_strips_colons(client):
 
     assert resp.status_code == 200
     installed = resp.json()["installed"]
-    assert installed == ["GitHub", "Brave Search", "Google Calendar"]
+    assert installed == ["GitHub", "Brave Search", "Playwright"]
 
 
 @pytest.mark.asyncio
@@ -575,7 +583,7 @@ async def test_get_installed_legacy_display_names(client):
 async def test_install_all_catalog_tools_succeed_with_valid_commands(client):
     from routers.mcp_catalog import CATALOG
 
-    assert len(CATALOG) == 20
+    assert len(CATALOG) == 16
     for entry in CATALOG:
         mock_run = MagicMock(return_value=_mock_ok_result())
         payload: dict[str, str] = {"name": entry["name"]}

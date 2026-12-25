@@ -112,15 +112,21 @@ async def status(force: bool = False) -> str:
 # --- a turn ------------------------------------------------------------------
 
 
-async def _start(_setup: str) -> Worker:
+def _resolve_model(model: Optional[str] = None) -> str:
+    chosen = model.strip() if isinstance(model, str) else ""
+    return chosen or os.environ.get("YOUROS_ANTIGRAVITY_MODEL", "").strip() or DEFAULT_MODEL
+
+
+async def _start(setup: str) -> Worker:
     program = find_program()
     if not program:
         raise AntigravityError("Antigravity is not installed. Install it to use Gemini with your Google plan.")
+    resolved_model = _resolve_model(setup)
     args = [program, "--input-format", "stream-json", "--output-format", "stream-json", "--sandbox",
             "--disable-slash-commands", "--settings", json.dumps(DENY_EVERY_TOOL),
-            "--model", os.environ.get("YOUROS_ANTIGRAVITY_MODEL", "").strip() or DEFAULT_MODEL]
+            "--model", resolved_model]
     try:
-        return await launch(args, cwd=chat_folder(), env=child_env())
+        return await launch(args, cwd=chat_folder(), env=child_env(), setup=setup)
     except OSError as exc:
         raise AntigravityError("Antigravity could not start. Try running it once in a terminal.") from exc
 
@@ -182,9 +188,17 @@ close_all = programs.close_all
 
 
 async def stream_chat(
-    messages: list[dict], websocket: Any, system_prompt: Optional[str] = None, tab_id: str = "", **_: Any
+    messages: list[dict],
+    websocket: Any,
+    system_prompt: Optional[str] = None,
+    tab_id: str = "",
+    model: Optional[str] = None,
+    **_: Any,
 ) -> str:
     """Answer the newest message. Sends ``done`` on success, raises otherwise."""
     if pictures_in(messages):
         raise AntigravityError("Gemini can't see pictures through Antigravity yet. Switch to Claude for this one.")
-    return await programs.answer(messages, websocket, system_prompt=system_prompt, tab_id=tab_id)
+    resolved_model = _resolve_model(model)
+    return await programs.answer(
+        messages, websocket, system_prompt=system_prompt, tab_id=tab_id, setup=resolved_model
+    )

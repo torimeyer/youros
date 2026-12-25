@@ -20,7 +20,7 @@ const mockApi = api as {
 const CATALOG = [
   { name: 'GitHub', description: 'Access repos, issues, and pull requests', icon: 'code', npm_package: '@modelcontextprotocol/server-github', requires_auth: true, auth_hint: 'Needs a GitHub access key.' },
   { name: 'Slack', description: 'Send messages and read channels', icon: 'forum', npm_package: '@modelcontextprotocol/server-slack', requires_auth: true, auth_hint: 'Needs a Slack bot key.' },
-  { name: 'Memory', description: 'Persistent notes and memory that last across sessions', icon: 'psychology', npm_package: '@modelcontextprotocol/server-memory', requires_auth: false },
+  { name: 'Context7', description: 'Fetch live, up-to-date documentation for any code library', icon: 'menu_book', npm_package: '@upstash/context7-mcp', requires_auth: false },
 ];
 
 beforeEach(() => {
@@ -38,7 +38,7 @@ describe('McpInstaller', () => {
     await waitFor(() => {
       expect(screen.getByTestId('mcp-entry-GitHub')).toBeDefined();
       expect(screen.getByTestId('mcp-entry-Slack')).toBeDefined();
-      expect(screen.getByTestId('mcp-entry-Memory')).toBeDefined();
+      expect(screen.getByTestId('mcp-entry-Context7')).toBeDefined();
     });
   });
 
@@ -54,7 +54,7 @@ describe('McpInstaller', () => {
     render(<McpInstaller />);
     await waitFor(() => {
       expect(screen.getByTestId('mcp-install-btn-GitHub')).toBeDefined();
-      expect(screen.getByTestId('mcp-install-btn-Memory')).toBeDefined();
+      expect(screen.getByTestId('mcp-install-btn-Context7')).toBeDefined();
     });
   });
 
@@ -154,7 +154,7 @@ describe('McpInstaller allow in chat', () => {
     render(<McpInstaller />);
     await waitFor(() => screen.getByTestId('mcp-allow-chat-Slack'));
     expect(screen.queryByTestId('mcp-allow-chat-GitHub')).toBeNull();
-    expect(screen.queryByTestId('mcp-allow-chat-Memory')).toBeNull();
+    expect(screen.queryByTestId('mcp-allow-chat-Context7')).toBeNull();
   });
 
   it('toggle is off by default', async () => {
@@ -261,11 +261,11 @@ describe('McpInstaller inline setup and auto-detected credentials', () => {
       input_placeholder: 'postgresql://user:pass@localhost:5432/mydb',
     },
     {
-      name: 'Filesystem',
-      slug: 'filesystem',
-      description: 'Access local files and folders on your machine',
+      name: 'Org Docs',
+      slug: 'org-docs',
+      description: 'Access internal documentation folder',
       icon: 'folder_open',
-      npm_package: '@modelcontextprotocol/server-filesystem',
+      npm_package: '@org/mcp-server-docs',
       requires_auth: false,
       auth_ready: false,
       input_kind: 'path',
@@ -289,11 +289,11 @@ describe('McpInstaller inline setup and auto-detected credentials', () => {
       extra_input_placeholder: 'you@company.com',
     },
     {
-      name: 'Memory',
-      slug: 'memory',
-      description: 'Persistent notes and memory that last across sessions',
-      icon: 'psychology',
-      npm_package: '@modelcontextprotocol/server-memory',
+      name: 'Context7',
+      slug: 'context7',
+      description: 'Fetch live, up-to-date documentation for any code library',
+      icon: 'menu_book',
+      npm_package: '@upstash/context7-mcp',
       requires_auth: false,
       auth_ready: false,
       input_kind: null,
@@ -382,23 +382,23 @@ describe('McpInstaller inline setup and auto-detected credentials', () => {
     });
   });
 
-  it('pre-fills default folder path for Filesystem and submits it', async () => {
+  it('pre-fills default folder path for path-based org tools and submits it', async () => {
     render(<McpInstaller />);
-    await waitFor(() => screen.getByTestId('mcp-install-btn-Filesystem'));
+    await waitFor(() => screen.getByTestId('mcp-install-btn-Org Docs'));
 
-    fireEvent.click(screen.getByTestId('mcp-install-btn-Filesystem'));
-    const input = screen.getByTestId('mcp-config-input-Filesystem') as HTMLInputElement;
+    fireEvent.click(screen.getByTestId('mcp-install-btn-Org Docs'));
+    const input = screen.getByTestId('mcp-config-input-Org Docs') as HTMLInputElement;
     expect(input.type).toBe('text');
     expect(input.value).toBe('/Users/demo');
 
-    fireEvent.click(screen.getByTestId('mcp-config-submit-Filesystem'));
+    fireEvent.click(screen.getByTestId('mcp-config-submit-Org Docs'));
 
     expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', {
-      name: 'Filesystem',
+      name: 'Org Docs',
       config_value: '/Users/demo',
     });
     await waitFor(() => {
-      expect(screen.getByTestId('mcp-badge-Filesystem')).toBeDefined();
+      expect(screen.getByTestId('mcp-badge-Org Docs')).toBeDefined();
     });
   });
 
@@ -427,13 +427,13 @@ describe('McpInstaller inline setup and auto-detected credentials', () => {
 
   it('installs zero-config tool immediately in one click', async () => {
     render(<McpInstaller />);
-    await waitFor(() => screen.getByTestId('mcp-install-btn-Memory'));
+    await waitFor(() => screen.getByTestId('mcp-install-btn-Context7'));
 
-    fireEvent.click(screen.getByTestId('mcp-install-btn-Memory'));
+    fireEvent.click(screen.getByTestId('mcp-install-btn-Context7'));
 
-    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', { name: 'Memory' });
+    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', { name: 'Context7' });
     await waitFor(() => {
-      expect(screen.getByTestId('mcp-badge-Memory')).toBeDefined();
+      expect(screen.getByTestId('mcp-badge-Context7')).toBeDefined();
     });
   });
 });
@@ -445,7 +445,6 @@ describe('McpInstaller category filter tabs', () => {
     { id: 'coding', label: 'Coding & Web' },
     { id: 'cloud', label: 'Cloud & Data' },
     { id: 'productivity', label: 'Productivity & Design' },
-    { id: 'local', label: 'Local & Memory' },
   ];
 
   const CATEGORIZED_CATALOG = [
@@ -492,7 +491,7 @@ describe('McpInstaller category filter tabs', () => {
       icon: 'storage',
       npm_package: '@supabase/mcp-server-supabase',
       category: 'cloud',
-      popular: false,
+      popular: true,
       requires_auth: true,
       auth_ready: false,
       input_kind: 'secret',
@@ -522,6 +521,30 @@ describe('McpInstaller category filter tabs', () => {
       input_kind: 'secret',
     },
     {
+      name: 'Notion',
+      slug: 'notion',
+      description: 'Read and write pages, databases, and blocks in Notion',
+      icon: 'article',
+      npm_package: '@notionhq/mcp',
+      category: 'productivity',
+      popular: true,
+      requires_auth: true,
+      auth_ready: false,
+      input_kind: 'secret',
+    },
+    {
+      name: 'Linear',
+      slug: 'linear',
+      description: 'Manage issues, projects, and teams in Linear',
+      icon: 'track_changes',
+      npm_package: '@linear/mcp-server',
+      category: 'productivity',
+      popular: true,
+      requires_auth: true,
+      auth_ready: false,
+      input_kind: 'secret',
+    },
+    {
       name: 'Slack',
       slug: 'slack',
       description: 'Send messages and read channels',
@@ -532,18 +555,6 @@ describe('McpInstaller category filter tabs', () => {
       requires_auth: true,
       auth_ready: false,
       input_kind: 'secret',
-    },
-    {
-      name: 'Memory',
-      slug: 'memory',
-      description: 'Persistent notes and memory that last across sessions',
-      icon: 'psychology',
-      npm_package: '@modelcontextprotocol/server-memory',
-      category: 'local',
-      popular: true,
-      requires_auth: false,
-      auth_ready: false,
-      input_kind: null,
     },
   ];
 
@@ -559,7 +570,7 @@ describe('McpInstaller category filter tabs', () => {
     });
   });
 
-  it('renders category filter tabs with All active by default', async () => {
+  it('renders 5 category filter tabs with All active by default and no Local & Memory tab', async () => {
     render(<McpInstaller />);
     await waitFor(() => screen.getByTestId('mcp-entry-GitHub'));
 
@@ -570,13 +581,19 @@ describe('McpInstaller category filter tabs', () => {
     expect(screen.getByTestId('mcp-category-tab-coding').textContent).toBe('Coding & Web');
     expect(screen.getByTestId('mcp-category-tab-cloud').textContent).toBe('Cloud & Data');
     expect(screen.getByTestId('mcp-category-tab-productivity').textContent).toBe('Productivity & Design');
-    expect(screen.getByTestId('mcp-category-tab-local').textContent).toBe('Local & Memory');
+    expect(screen.queryByTestId('mcp-category-tab-local')).toBeNull();
+    expect(screen.queryByText('Local & Memory')).toBeNull();
 
     expect(screen.getByTestId('mcp-entry-Supabase')).toBeDefined();
-    expect(screen.getByTestId('mcp-entry-Memory')).toBeDefined();
+    expect(screen.getByTestId('mcp-entry-Notion')).toBeDefined();
+    expect(screen.getByTestId('mcp-entry-Linear')).toBeDefined();
+    expect(screen.queryByTestId('mcp-entry-Filesystem')).toBeNull();
+    expect(screen.queryByTestId('mcp-entry-Memory')).toBeNull();
+    expect(screen.queryByTestId('mcp-entry-Sequential Thinking')).toBeNull();
+    expect(screen.queryByTestId('mcp-entry-Google Calendar')).toBeNull();
   });
 
-  it('filters to popular tools when Popular tab is clicked and shows Popular badge', async () => {
+  it('filters to the 6 popular tools when Popular tab is clicked and shows Popular badge', async () => {
     render(<McpInstaller />);
     await waitFor(() => screen.getByTestId('mcp-entry-GitHub'));
 
@@ -586,10 +603,14 @@ describe('McpInstaller category filter tabs', () => {
     expect(screen.getByTestId('mcp-entry-GitHub')).toBeDefined();
     expect(screen.getByTestId('mcp-entry-Context7')).toBeDefined();
     expect(screen.getByTestId('mcp-entry-Playwright')).toBeDefined();
-    expect(screen.getByTestId('mcp-entry-Memory')).toBeDefined();
+    expect(screen.getByTestId('mcp-entry-Notion')).toBeDefined();
+    expect(screen.getByTestId('mcp-entry-Supabase')).toBeDefined();
+    expect(screen.getByTestId('mcp-entry-Linear')).toBeDefined();
     expect(screen.getByTestId('mcp-popular-badge-Context7').textContent).toBe('Popular');
+    expect(screen.getByTestId('mcp-popular-badge-Supabase').textContent).toBe('Popular');
+    expect(screen.getByTestId('mcp-popular-badge-Notion').textContent).toBe('Popular');
+    expect(screen.getByTestId('mcp-popular-badge-Linear').textContent).toBe('Popular');
 
-    expect(screen.queryByTestId('mcp-entry-Supabase')).toBeNull();
     expect(screen.queryByTestId('mcp-entry-Postgres')).toBeNull();
     expect(screen.queryByTestId('mcp-entry-Cloudflare')).toBeNull();
     expect(screen.queryByTestId('mcp-entry-Slack')).toBeNull();
@@ -608,7 +629,7 @@ describe('McpInstaller category filter tabs', () => {
     expect(screen.queryByTestId('mcp-entry-GitHub')).toBeNull();
     expect(screen.queryByTestId('mcp-entry-Context7')).toBeNull();
     expect(screen.queryByTestId('mcp-entry-Slack')).toBeNull();
-    expect(screen.queryByTestId('mcp-entry-Memory')).toBeNull();
+    expect(screen.queryByTestId('mcp-entry-Notion')).toBeNull();
   });
 
   it('combines search text and selected category tab', async () => {
@@ -630,7 +651,7 @@ describe('McpInstaller category filter tabs', () => {
     expect(screen.getByTestId('mcp-entry-GitHub')).toBeDefined();
   });
 
-  it('falls back cleanly to default category tabs when API omits categories', async () => {
+  it('falls back cleanly to 5 default category tabs without Local & Memory when API omits categories', async () => {
     mockApi.get.mockImplementation((url: string) => {
       if (url === '/api/mcp/catalog') return Promise.resolve({ catalog: CATEGORIZED_CATALOG });
       if (url === '/api/mcp/installed') return Promise.resolve({ installed: [] });
@@ -642,6 +663,14 @@ describe('McpInstaller category filter tabs', () => {
     await waitFor(() => screen.getByTestId('mcp-entry-GitHub'));
 
     expect(screen.getByTestId('mcp-category-tabs')).toBeDefined();
+    expect(screen.getByTestId('mcp-category-tab-all')).toBeDefined();
+    expect(screen.getByTestId('mcp-category-tab-popular')).toBeDefined();
+    expect(screen.getByTestId('mcp-category-tab-coding')).toBeDefined();
+    expect(screen.getByTestId('mcp-category-tab-cloud')).toBeDefined();
+    expect(screen.getByTestId('mcp-category-tab-productivity')).toBeDefined();
+    expect(screen.queryByTestId('mcp-category-tab-local')).toBeNull();
+    expect(screen.queryByText('Local & Memory')).toBeNull();
+
     fireEvent.click(screen.getByTestId('mcp-category-tab-cloud'));
     expect(screen.getByTestId('mcp-entry-Supabase')).toBeDefined();
     expect(screen.queryByTestId('mcp-entry-GitHub')).toBeNull();

@@ -78,6 +78,8 @@ from routers import engine as engine_router
 from routers import menubar as menubar_router
 from routers import ai_import as ai_import_router
 from routers import focus as focus_router
+from routers import capture as capture_router
+from routers import nudges as nudges_router
 from services.settings_store import is_enterprise_enabled
 
 
@@ -475,6 +477,8 @@ app.include_router(engine_router.router, prefix="/api")
 app.include_router(menubar_router.router, prefix="/api")
 app.include_router(ai_import_router.router, prefix="/api")
 app.include_router(focus_router.router, prefix="/api")
+app.include_router(capture_router.router, prefix="/api")
+app.include_router(nudges_router.router, prefix="/api")
 
 _ENTERPRISE_ROUTERS_MOUNTED: set[int] = set()
 

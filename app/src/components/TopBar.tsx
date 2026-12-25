@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import Icon from './Icon'
 import FocusDigestModal from './FocusDigestModal'
 import type { FocusDigestData } from './FocusDigestModal'
+import QuickCaptureModal from './QuickCaptureModal'
 import { api } from '../lib/api'
 import { useAppStore } from '../stores/app'
 import { useNotificationStore } from '../stores/notifications'
@@ -134,6 +135,7 @@ export default function TopBar() {
   const [focusBusy, setFocusBusy] = useState(false)
   const [digestOpen, setDigestOpen] = useState(false)
   const [digestData, setDigestData] = useState<FocusDigestData | null>(null)
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false)
   const focusContainerRef = useRef<HTMLDivElement>(null)
   const digestFetchedForSessionRef = useRef(false)
 
@@ -362,6 +364,23 @@ export default function TopBar() {
     }
   }, [])
 
+  // Global keyboard shortcut (Cmd+Shift+K / Ctrl+Shift+K) to open Quick Capture
+  useEffect(() => {
+    const handleQuickCaptureShortcut = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      const tag = target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) {
+        return
+      }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setQuickCaptureOpen(true)
+      }
+    }
+    window.addEventListener('keydown', handleQuickCaptureShortcut)
+    return () => window.removeEventListener('keydown', handleQuickCaptureShortcut)
+  }, [])
+
   return (
     <>
     {/* Flow spacer: same height as the fixed header so page content never
@@ -518,6 +537,16 @@ export default function TopBar() {
         </div>
         <button
           type="button"
+          data-testid="quick-capture-btn"
+          onClick={() => setQuickCaptureOpen(true)}
+          aria-label="Quick capture"
+          title="Quick capture (Cmd+Shift+K)"
+          className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100/80 dark:bg-slate-800/80 hover:bg-blue-50 dark:hover:bg-blue-950/60 hover:text-blue-600 dark:hover:text-blue-400 border border-slate-200/80 dark:border-slate-700/80 transition-colors cursor-pointer"
+        >
+          <Icon name="add" size={16} />
+        </button>
+        <button
+          type="button"
           onClick={() => navigate('/tasks?new=1')}
           className="p-2.5 sm:p-2 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-all"
           aria-label="Add task"
@@ -551,6 +580,10 @@ export default function TopBar() {
       open={digestOpen}
       digest={digestData}
       onClose={() => setDigestOpen(false)}
+    />
+    <QuickCaptureModal
+      open={quickCaptureOpen}
+      onClose={() => setQuickCaptureOpen(false)}
     />
     </>
   )

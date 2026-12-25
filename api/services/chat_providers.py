@@ -476,6 +476,34 @@ VALID_GEMINI_PATHWAYS: frozenset[str] = frozenset({
     "api_key",
 })
 
+VALID_CLAUDE_PATHWAYS: frozenset[str] = frozenset({
+    "auto",
+    "claude_plan",
+    "api_key",
+})
+
+_SAFE_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
+
+def _sanitize_model_id(raw: Any) -> Optional[str]:
+    """Return a trimmed model identifier if valid, or None."""
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned or not _SAFE_MODEL_ID_RE.match(cleaned):
+        return None
+    return cleaned
+
+
+def _resolve_claude_pathway(claude_pathway: Optional[str]) -> str:
+    """Resolve an explicit or stored Claude pathway, defaulting to 'auto'."""
+    if isinstance(claude_pathway, str) and claude_pathway.strip() in VALID_CLAUDE_PATHWAYS:
+        return claude_pathway.strip()
+    stored = settings_store.get("claude_pathway", "auto")
+    if isinstance(stored, str) and stored.strip() in VALID_CLAUDE_PATHWAYS:
+        return stored.strip()
+    return "auto"
+
 _ANTIGRAVITY_EXPLICIT_HELP = {
     "needs_sign_in": (
         "Your Google plan (Antigravity) is not signed in. "
@@ -2596,23 +2624,53 @@ class ChatService:
         })
         return full
 
-    async def stream_anthropic(self, messages: list[dict], websocket: WebSocket, tab_id: str = "", disable_tools: bool = False, force_api: bool = False, _fallback_model: Optional[str] = None, claude_tier: str = "") -> str:
+    async def stream_anthropic(
+        self,
+        messages: list[dict],
+        websocket: WebSocket,
+        tab_id: str = "",
+        disable_tools: bool = False,
+        force_api: bool = False,
+        _fallback_model: Optional[str] = None,
+        claude_tier: str = "",
+        model_id: Optional[str] = None,
+        claude_pathway: Optional[str] = None,
+    ) -> str:
         # Run template matching up front so both backends pick up any
         # matched helper. The matcher itself uses the API key when one is
         # available, but it also handles the no-key case gracefully.
         import time as _time
         _t0 = _time.perf_counter()
 
-        # Resolve backend first (fast) and signal the frontend immediately so
-        # the "thinking" indicator appears before the slow keychain lookup.
-        backend = await _resolve_chat_backend()
+        pathway = _resolve_claude_pathway(claude_pathway)
+        explicit_model = _sanitize_model_id(model_id)
+
+        if pathway == "claude_plan":
+            if not await claude_code_provider.is_claude_code_available():
+                await websocket.send_json({
+                    "type": "error",
+                    "data": (
+                        "Your Claude plan (Claude Code) is not installed or signed in. "
+                        "Sign in to Claude Code, or switch Claude to Auto or API key in the chat panel."
+                    ),
+                })
+                return ""
+            backend = "claude_code"
+        elif pathway == "api_key":
+            backend = "anthropic_api"
+        else:
+            # Resolve backend first (fast) and signal the frontend immediately so
+            # the "thinking" indicator appears before the slow keychain lookup.
+            backend = await _resolve_chat_backend()
+
         _initial_backend = backend
         await _send_backend_active(websocket, backend)
 
         # Key lookup is slow (keychain round-trip). It happens after the
         # signal so a cold reload does not delay the thinking indicator or
-        # allow the dead-backend timer to fire.
-        api_key = await _resolve_api_key("anthropic_api_key")
+        # allow the dead-backend timer to fire. When the user explicitly
+        # picked claude_plan, never touch the paid API key.
+        api_key = "" if pathway == "claude_plan" else await _resolve_api_key("anthropic_api_key")
 
         # Broadcast ("All" pill) path: when the person allowed paid use,
         # skip the Claude Code CLI in favor of the direct Anthropic API. The CLI
@@ -2622,7 +2680,7 @@ class ChatService:
         # asyncio.gather. Direct API streaming puts Claude's first token
         # within the same second as Gemini's in practice. Falls through
         # to whatever the normal backend is if no key is configured.
-        if force_api and backend == "claude_code":
+        if pathway == "auto" and force_api and backend == "claude_code":
             if api_key and _paid_fallback_allowed():
                 backend = "anthropic_api"
 
@@ -2652,24 +2710,35 @@ class ChatService:
 
         if backend == "claude_code":
             try:
+                cc_kwargs: dict[str, Any] = {
+                    "system_prompt": system_prompt,
+                    "tab_id": tab_id or once_tab,
+                    "disable_tools": disable_tools,
+                }
+                if explicit_model:
+                    cc_kwargs["model"] = explicit_model
                 return await claude_code_provider.stream_chat(
                     messages,
                     websocket,
-                    system_prompt=system_prompt,
-                    tab_id=tab_id or once_tab,
-                    disable_tools=disable_tools,
+                    **cc_kwargs,
                 )
             finally:
                 if once_tab:
                     claude_code_provider.evict_warm_proc(once_tab)
 
         if not api_key:
-            await websocket.send_json({
-                "type": "error",
-                "data": (
+            missing_key_msg = (
+                "No Anthropic API key is configured. Add one in Settings under Connections, "
+                "or switch Claude to Auto or Claude plan in the chat panel."
+                if pathway == "api_key"
+                else (
                     "No Anthropic API key found. Sign in to your Claude subscription "
                     "by installing the local program, or add an Anthropic key in Settings."
-                ),
+                )
+            )
+            await websocket.send_json({
+                "type": "error",
+                "data": missing_key_msg,
             })
             return ""
 
@@ -2702,7 +2771,11 @@ class ChatService:
             "sonnet": "claude-sonnet-4-6",
             "opus": "claude-opus-4-7",
         }
-        _model_id = _fallback_model or _CLAUDE_TIER_MODELS.get(claude_tier, "claude-sonnet-4-6")
+        _model_id = (
+            _fallback_model
+            or explicit_model
+            or _CLAUDE_TIER_MODELS.get(claude_tier, "claude-sonnet-4-6")
+        )
         stream_kwargs: dict = {
             "model": _model_id,
             "max_tokens": 4096,
@@ -3138,7 +3211,16 @@ class ChatService:
                 filtered.append(tool)
         return filtered
 
-    async def agent_anthropic(self, messages: list[dict], websocket: WebSocket, tab_id: str = "", plan_mode: bool = False, claude_tier: str = "") -> str:
+    async def agent_anthropic(
+        self,
+        messages: list[dict],
+        websocket: WebSocket,
+        tab_id: str = "",
+        plan_mode: bool = False,
+        claude_tier: str = "",
+        model_id: Optional[str] = None,
+        claude_pathway: Optional[str] = None,
+    ) -> str:
         """Run the Anthropic agent loop with tool use.
 
         Sends messages with tool definitions, executes any tool calls Claude
@@ -3149,7 +3231,33 @@ class ChatService:
         MCP client API. Anthropic fetches tools from those servers and executes
         MCP tool calls server-side, returning results inline in the response.
         """
-        api_key = await _resolve_api_key("anthropic_api_key")
+        pathway = _resolve_claude_pathway(claude_pathway)
+        explicit_model = _sanitize_model_id(model_id)
+
+        if pathway == "claude_plan":
+            if not await claude_code_provider.is_claude_code_available():
+                await websocket.send_json({
+                    "type": "error",
+                    "data": (
+                        "Your Claude plan (Claude Code) is not installed or signed in. "
+                        "Sign in to Claude Code, or switch Claude to Auto or API key in the chat panel."
+                    ),
+                })
+                return ""
+            backend = "claude_code"
+            api_key = ""
+        elif pathway == "api_key":
+            backend = "anthropic_api"
+            api_key = await _resolve_api_key("anthropic_api_key")
+        else:
+            api_key = await _resolve_api_key("anthropic_api_key")
+            backend = await _resolve_chat_backend()
+            # Claude Code CLI cannot receive inline image blocks. If the last
+            # message includes an image (GIF or pasted screenshot), force the
+            # Anthropic API backend so the model can actually see it.
+            if backend == "claude_code" and _messages_contain_images(messages):
+                if api_key:
+                    backend = "anthropic_api"
 
         # Resolve the concrete model ID once, so all sub-calls within this
         # function use the same current model instead of a hardcoded value.
@@ -3158,19 +3266,7 @@ class ChatService:
             "sonnet": "claude-sonnet-4-6",
             "opus": "claude-opus-4-7",
         }
-        _model_id = _AGENT_TIER_MODELS.get(claude_tier, "claude-sonnet-4-6")
-
-        # Resolve backend and send backend_active BEFORE template matching.
-        # Same fix as stream_anthropic: the classifier can stall 30+ seconds
-        # on a slow API, blocking backend_active and firing the frontend timer.
-        backend = await _resolve_chat_backend()
-
-        # Claude Code CLI cannot receive inline image blocks. If the last
-        # message includes an image (GIF or pasted screenshot), force the
-        # Anthropic API backend so the model can actually see it.
-        if backend == "claude_code" and _messages_contain_images(messages):
-            if api_key:
-                backend = "anthropic_api"
+        _model_id = explicit_model or _AGENT_TIER_MODELS.get(claude_tier, "claude-sonnet-4-6")
 
         await _send_backend_active(websocket, backend)
 
@@ -3187,17 +3283,29 @@ class ChatService:
         # via --dangerously-skip-permissions. The tab_id enables session
         # persistence so the model has full conversation context.
         if backend == "claude_code":
+            cc_kwargs: dict[str, Any] = {
+                "system_prompt": active_system_prompt,
+                "tab_id": tab_id,
+            }
+            if explicit_model:
+                cc_kwargs["model"] = explicit_model
             return await claude_code_provider.stream_chat(
-                messages, websocket, system_prompt=active_system_prompt, tab_id=tab_id
+                messages, websocket, **cc_kwargs
             )
 
         if not api_key:
-            await websocket.send_json({
-                "type": "error",
-                "data": (
+            missing_key_msg = (
+                "No Anthropic API key is configured. Add one in Settings under Connections, "
+                "or switch Claude to Auto or Claude plan in the chat panel."
+                if pathway == "api_key"
+                else (
                     "No Anthropic API key found. Sign in to your Claude subscription "
                     "by installing the local program, or add an Anthropic key in Settings."
-                ),
+                )
+            )
+            await websocket.send_json({
+                "type": "error",
+                "data": missing_key_msg,
             })
             return ""
 
@@ -3689,6 +3797,7 @@ class ChatService:
         location: str,
         datastore: Optional[str] = None,
         system_instruction: Optional[str] = None,
+        model_id: Optional[str] = None,
     ) -> str:
         """Stream Gemini via Vertex AI (Application Default Credentials).
 
@@ -3754,7 +3863,12 @@ class ChatService:
                             _grounding.VertexAISearch(datastore=datastore)
                         )
                     )]
-                _model = GenerativeModel(_gemini_model_name(), tools=_tools)
+                _vertex_model = (
+                    model_id
+                    if isinstance(model_id, str) and model_id.strip().lower().startswith("gemini-")
+                    else _gemini_model_name()
+                )
+                _model = GenerativeModel(_vertex_model, tools=_tools)
                 return _model.generate_content(contents, stream=True), _tools
 
             response_stream, active_tools = await _asyncio.to_thread(_init_and_get_stream)
@@ -3829,15 +3943,21 @@ class ChatService:
         websocket: WebSocket,
         tab_id: str = "",
         system_instruction: Optional[str] = None,
+        model_id: Optional[str] = None,
         **_: Any,
     ) -> str:
         """Answer with Codex on the person's ChatGPT plan. There is no key to fall back to."""
         if system_instruction is None:
             system_instruction = _build_codex_system_prompt(messages)
+        chosen_model = _sanitize_model_id(model_id)
+        codex_kwargs: dict[str, Any] = {
+            "system_prompt": system_instruction,
+            "tab_id": tab_id,
+        }
+        if chosen_model and _accepts_kwarg(codex_provider.stream_chat, "model"):
+            codex_kwargs["model"] = chosen_model
         try:
-            return await codex_provider.stream_chat(
-                messages, websocket, system_prompt=system_instruction, tab_id=tab_id
-            )
+            return await codex_provider.stream_chat(messages, websocket, **codex_kwargs)
         except codex_provider.CodexError as e:
             await websocket.send_json({"type": "error", "data": str(e)})
             return ""
@@ -3848,6 +3968,7 @@ class ChatService:
         websocket: WebSocket,
         system_instruction: Optional[str] = None,
         gemini_pathway: Optional[str] = None,
+        model_id: Optional[str] = None,
         **kwargs: Any,
     ) -> str:
         # Resolve PM context once, shared across all backend paths (CLI, Vertex, API key).
@@ -3861,6 +3982,18 @@ class ChatService:
             system_instruction = _build_gemini_system_prompt(_matched_tmpl, messages)
 
         pathway = _resolve_gemini_pathway(gemini_pathway)
+        chosen_model = _sanitize_model_id(model_id) or _sanitize_model_id(kwargs.get("model"))
+
+        ag_kwargs: dict[str, Any] = {
+            "system_prompt": system_instruction,
+            "tab_id": str(kwargs.get("tab_id") or ""),
+        }
+        if chosen_model and _accepts_kwarg(antigravity_provider.stream_chat, "model"):
+            ag_kwargs["model"] = chosen_model
+
+        cli_kwargs = dict(kwargs)
+        if chosen_model:
+            cli_kwargs["model"] = chosen_model
 
         if pathway == "antigravity":
             plan = await antigravity_provider.status()
@@ -3869,7 +4002,7 @@ class ChatService:
                     settings_store.update({"gemini_plan_seen": True})
                 try:
                     return await antigravity_provider.stream_chat(
-                        messages, websocket, system_prompt=system_instruction, tab_id=str(kwargs.get("tab_id") or "")
+                        messages, websocket, **ag_kwargs
                     )
                 except antigravity_provider.AntigravityError as e:
                     _gemini_log.warning("Antigravity failed: %s", e)
@@ -3883,7 +4016,7 @@ class ChatService:
             if await gemini_cli_provider.is_gemini_cli_available():
                 try:
                     return await gemini_cli_provider.stream_chat(
-                        messages, websocket, system_prompt=system_instruction, **kwargs
+                        messages, websocket, system_prompt=system_instruction, **cli_kwargs
                     )
                 except Exception as e:
                     _gemini_log.warning(f"Gemini CLI failed: {e}")
@@ -3912,7 +4045,7 @@ class ChatService:
                     settings_store.update({"gemini_plan_seen": True})
                 try:
                     return await antigravity_provider.stream_chat(
-                        messages, websocket, system_prompt=system_instruction, tab_id=str(kwargs.get("tab_id") or "")
+                        messages, websocket, **ag_kwargs
                     )
                 except antigravity_provider.AntigravityError as e:
                     _gemini_log.warning("Antigravity failed: %s", e)
@@ -3935,6 +4068,7 @@ class ChatService:
                     return await self._stream_gemini_vertex(
                         messages, websocket, vx["project"], vx["location"],
                         datastore=datastore, system_instruction=system_instruction,
+                        model_id=chosen_model,
                     )
                 except Exception as e:
                     # If the project exists but the specific Vertex AI API is not
@@ -3947,7 +4081,7 @@ class ChatService:
             if os.environ.get("GEMINI_CLI_FALLBACK_ENABLED", "true").lower() != "false" and await gemini_cli_provider.is_gemini_cli_available():
                 try:
                     return await gemini_cli_provider.stream_chat(
-                        messages, websocket, system_prompt=system_instruction, **kwargs
+                        messages, websocket, system_prompt=system_instruction, **cli_kwargs
                     )
                 except Exception as e:
                     _gemini_log.warning(f"Gemini CLI failed: {e}")
@@ -3993,7 +4127,11 @@ class ChatService:
             # surfaces the same way through the outer except.
             def _prepare_gemini_client():
                 from google import genai as _genai_mod
-                _model_name = _gemini_model_name()
+                _model_name = (
+                    chosen_model
+                    if chosen_model and chosen_model.lower().startswith("gemini-")
+                    else _gemini_model_name()
+                )
                 cache_key = (api_key, _model_name)
                 cached = _GEMINI_CLIENT_CACHE.get(cache_key)
                 if cached is not None:
@@ -4531,6 +4669,7 @@ async def _run_multi_ai_turn(
     prompt: str,
     round_index: int,
     gemini_pathway: Optional[str] = None,
+    claude_pathway: Optional[str] = None,
 ) -> str:
     """Stream one model's turn and return the concatenated reply text.
 
@@ -4558,7 +4697,10 @@ async def _run_multi_ai_turn(
             else:
                 await chat_service.stream_gemini(messages, proxy)  # type: ignore[arg-type]
         elif model == "claude":
-            await chat_service.stream_anthropic(messages, proxy)  # type: ignore[arg-type]
+            if claude_pathway is not None and _accepts_kwarg(chat_service.stream_anthropic, "claude_pathway"):
+                await chat_service.stream_anthropic(messages, proxy, claude_pathway=claude_pathway)  # type: ignore[arg-type]
+            else:
+                await chat_service.stream_anthropic(messages, proxy)  # type: ignore[arg-type]
         elif model == "codex":
             await chat_service.stream_codex(messages, proxy)  # type: ignore[arg-type]
         else:
@@ -4581,6 +4723,7 @@ async def stream_multi_ai_conversation(
     user_message: str,
     rounds: int = MULTI_AI_DEFAULT_ROUNDS,
     gemini_pathway: Optional[str] = None,
+    claude_pathway: Optional[str] = None,
 ) -> None:
     """Run a real back and forth between two AI models.
 
@@ -4639,6 +4782,7 @@ async def stream_multi_ai_conversation(
                     prompt=prompt,
                     round_index=round_index,
                     gemini_pathway=gemini_pathway,
+                    claude_pathway=claude_pathway,
                 )
                 if reply_text.strip():
                     transcript.append({"model": model, "text": reply_text})
@@ -4706,6 +4850,7 @@ async def stream_group_broadcast(
     messages: list[dict],
     use_tools: bool = False,
     gemini_pathway: Optional[str] = None,
+    claude_pathway: Optional[str] = None,
 ) -> None:
     """Each model in *models* responds in parallel to the same message.
 
@@ -4766,7 +4911,10 @@ async def stream_group_broadcast(
                     await chat_service.stream_gemini(provider_messages, proxy)  # type: ignore[arg-type]
             elif model == "claude":
                 if use_tools:
-                    await chat_service.agent_anthropic(provider_messages, proxy)  # type: ignore[arg-type]
+                    if claude_pathway is not None and _accepts_kwarg(chat_service.agent_anthropic, "claude_pathway"):
+                        await chat_service.agent_anthropic(provider_messages, proxy, claude_pathway=claude_pathway)  # type: ignore[arg-type]
+                    else:
+                        await chat_service.agent_anthropic(provider_messages, proxy)  # type: ignore[arg-type]
                 else:
                     # Pass disable_tools=True so the Claude Code CLI
                     # backend runs in pure text mode. Without this the
@@ -4778,7 +4926,12 @@ async def stream_group_broadcast(
                     # that made Claude's first token arrive tens of
                     # seconds after Gemini's. See stream_anthropic for
                     # the fallback behavior when no key is present.
-                    await chat_service.stream_anthropic(provider_messages, proxy, disable_tools=True, force_api=True)  # type: ignore[arg-type]
+                    if claude_pathway is not None and _accepts_kwarg(chat_service.stream_anthropic, "claude_pathway"):
+                        await chat_service.stream_anthropic(
+                            provider_messages, proxy, disable_tools=True, force_api=True, claude_pathway=claude_pathway
+                        )  # type: ignore[arg-type]
+                    else:
+                        await chat_service.stream_anthropic(provider_messages, proxy, disable_tools=True, force_api=True)  # type: ignore[arg-type]
             elif model == "codex":
                 await chat_service.stream_codex(provider_messages, proxy)  # type: ignore[arg-type]
             else:
