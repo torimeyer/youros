@@ -91,15 +91,15 @@ In the Cloudflare dashboard for each defensive zone (`your-operating-system.com`
 
 Repeat this exact pattern on `getyouros.com` for `www.getyouros.com` (`http.host eq "www.getyouros.com"` -> Dynamic 301 -> `concat("https://getyouros.com", http.request.uri.path)` with Preserve query string enabled).
 
-## Configure Cloudflare Email Routing for `hello@getyouros.com`
+## Configure Cloudflare Email Routing for `hi@getyouros.com`
 
-Footer and contact links point to `hello@getyouros.com`. Cloudflare Email Routing forwards that to your real inbox for free.
+Footer and contact links point to `hi@getyouros.com`. Cloudflare Email Routing forwards that to your real inbox for free.
 
 In the Cloudflare dashboard for `getyouros.com`:
 
 1. **Email -> Email Routing -> Get started**
 2. Cloudflare auto-adds MX + TXT records
-3. **Custom addresses -> Create address:** `hello` -> forward to your real email (for example, `you@example.com`)
+3. **Custom addresses -> Create address:** `hi` -> forward to your real email (for example, `you@example.com`)
 4. Verify the destination via the email Cloudflare sends
 
 ## Enable Cloudflare Web Analytics

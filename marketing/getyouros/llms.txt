@@ -36,4 +36,4 @@ yourOS (formerly toriOS) is an app that runs on top of Claude Code. It is not a 
 - yourOS compared with Claude Code alone: https://getyouros.com/youros-vs-claude-code
 
 ## Contact
-- hello@getyouros.com
+- hi@getyouros.com
