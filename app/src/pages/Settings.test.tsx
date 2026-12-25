@@ -1543,7 +1543,7 @@ describe('Settings: Memory provenance (F4)', () => {
       return Promise.resolve({})
     })
     render(<MemoryRouter><Settings /></MemoryRouter>)
-    await waitFor(() => expect(screen.getByTestId('gemini-cli-toggle')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('gemini-cli-ready-indicator')).toBeInTheDocument())
     expect(screen.queryByText('Experimental')).not.toBeInTheDocument()
   })
 })

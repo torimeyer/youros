@@ -33,11 +33,16 @@ Code references: `api/services/youros_paths.py`, `api/services/secret_files.py`,
 When you send a message, the text goes to whichever model provider you picked in Settings:
 
 - **Claude via Claude Code** (default): message is sent to the local Claude Code process, which uses your existing Claude subscription. No API key is stored by yourOS.
+- **Gemini via Antigravity**: message is sent to Google's own Antigravity program on your computer, which uses your existing Google plan. yourOS never reads its sign-in. In chat, Antigravity runs with every tool turned off, so it cannot open files, run commands, or browse.
 - **Gemini via Gemini CLI**: message is sent to the local Gemini CLI process using your existing Google login. No API key is stored by yourOS.
 - **Anthropic API key**: message is sent to `api.anthropic.com` using the key you pasted.
 - **Gemini API key or OAuth**: message is sent to Google's Gemini API.
 
-yourOS does not see or store the content of your conversations beyond the local chat history in `~/.youros/`.
+When you switch models in a chat, the new model receives the conversation so far, including what the other model said. yourOS tells you this the first time.
+
+yourOS stores your conversations only in the local chat history in `~/.youros/`. Claude Code, Antigravity, and Gemini CLI also keep their own history on your computer and with their companies. Deleting a chat in yourOS does not delete those copies.
+
+**API keys are never used by surprise.** If your plan can't answer, yourOS says so and stops, unless you turn on "Use my API key if my plan can't answer" in Settings.
 
 ### Web search in chat
 
