@@ -334,7 +334,7 @@ async def test_weekly_job_surfaces_action_item(tmp_path, monkeypatch):
     assert item is not None
     assert item["type"] == "review_confidence_updates"
     assert "2" in item["label"]
-    assert item["action_url"].endswith("/portfolio/health") or "portfolio" in item["action_url"]
+    assert item["action_url"] == "/executive-summary"
 
 
 @pytest.mark.asyncio
@@ -357,7 +357,7 @@ async def test_refresh_weekly_merges_into_briefing(tmp_path, monkeypatch):
     fake_item = {
         "type": "review_confidence_updates",
         "label": "3 confidence updates awaiting your approval",
-        "action_url": "/portfolio/health",
+        "action_url": "/executive-summary",
         "context": "...",
     }
     with patch(
@@ -377,3 +377,286 @@ async def test_refresh_weekly_noop_when_unconfigured(tmp_path, monkeypatch):
     monkeypatch.setattr(portfolio_health, "PORTFOLIO_CONFIG_PATH", tmp_path / "portfolio.json")
     written = await portfolio_health.refresh_weekly_briefing()
     assert written is None
+
+
+# ---------------------------------------------------------------------------
+# Track 2: Jira parent/description fields, board_or_jql, local goals, config API,
+# write-back diff details, and Work-off guards
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_atlassian_readers_request_and_return_parent_and_description():
+    from unittest.mock import MagicMock
+    from services import atlassian
+
+    atlassian._response_cache.clear()
+    payload = {
+        "issues": [
+            {
+                "key": "PROJ-10",
+                "fields": {
+                    "summary": "Ship goal rollup",
+                    "status": {"name": "In Progress"},
+                    "priority": {"name": "High"},
+                    "issuetype": {"name": "Initiative"},
+                    "updated": "2026-07-01T00:00:00Z",
+                    "duedate": "2026-07-20",
+                    "parent": {"key": "KR-1"},
+                    "description": {
+                        "type": "doc",
+                        "version": 1,
+                        "content": [
+                            {
+                                "type": "paragraph",
+                                "content": [
+                                    {"type": "text", "text": "Spec link: https://docs.example/spec"}
+                                ],
+                            }
+                        ],
+                    },
+                },
+            }
+        ]
+    }
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = payload
+
+    mock_client = MagicMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.post = AsyncMock(return_value=resp)
+
+    with (
+        patch(
+            "services.atlassian._get_auth_and_base",
+            AsyncMock(return_value=({"auth": MagicMock()}, "https://example.atlassian.net", "example.atlassian.net")),
+        ),
+        patch("services.atlassian.httpx.AsyncClient", return_value=mock_client),
+    ):
+        assigned = await atlassian.list_assigned_issues()
+        jql_rows = await atlassian.run_jql('project = "PROJ"')
+
+    for call in mock_client.post.call_args_list:
+        requested_fields = call.kwargs["json"]["fields"]
+        assert "parent" in requested_fields
+        assert "description" in requested_fields
+
+    for rows in (assigned, jql_rows):
+        assert rows[0]["parent"] == {"key": "KR-1"}
+        assert "https://docs.example/spec" in rows[0]["description"]
+        audit = portfolio_health.compute_rollup_audit(
+            rows, {"PROJ-10": {"issuelinks": [{"outwardIssue": {"key": "KR-1"}}]}}
+        )
+        assert audit[0]["audit"] == {
+            "missing_initiative_parent": False,
+            "missing_kr_link": False,
+            "missing_description": False,
+            "missing_ref_docs": False,
+        }
+
+
+@pytest.mark.asyncio
+async def test_build_health_report_expands_bare_project_key_and_includes_diff_details(tmp_path, monkeypatch):
+    _write_config(
+        tmp_path,
+        monkeypatch,
+        confidence_field_id="customfield_10001",
+        board_or_jql="PROJ",
+    )
+    fake_issues = [
+        {
+            "key": "PROJ-1",
+            "summary": "Core rollout",
+            "url": "https://acme.atlassian.net/browse/PROJ-1",
+            "parent": {"key": "KR-1"},
+            "description": "See https://docs.example/spec",
+            "customfield_10001": {"value": "On track"},
+        }
+    ]
+    run_jql_mock = AsyncMock(return_value=fake_issues)
+    assigned_mock = AsyncMock(return_value=[])
+
+    with (
+        patch("services.atlassian.run_jql", new=run_jql_mock),
+        patch("services.atlassian.list_assigned_issues", new=assigned_mock),
+        patch("services.atlassian.list_blocked_issues", new=AsyncMock(return_value=[{"key": "PROJ-1"}])),
+        patch(
+            "services.atlassian.get_issue_links",
+            new=AsyncMock(return_value={"issuelinks": [{"outwardIssue": {"key": "KR-1"}}]}),
+        ),
+        patch("services.portfolio_health._llm_complete", new=AsyncMock(return_value=None)),
+    ):
+        report = await portfolio_health.build_health_report()
+
+    run_jql_mock.assert_awaited_once()
+    assert run_jql_mock.await_args.args[0] == 'project = "PROJ" AND statusCategory != Done'
+    assigned_mock.assert_not_called()
+
+    assert report["configured"] is True
+    assert len(report["pending_approvals"]) == 1
+    pending = report["pending_approvals"][0]
+    assert pending["key"] == "PROJ-1"
+    assert pending["current_value"] == "On track"
+    assert pending["confidence_field_id"] == "customfield_10001"
+    assert pending["jira_site"] == "acme.atlassian.net"
+
+
+@pytest.mark.asyncio
+async def test_build_health_report_passes_full_jql_to_run_jql(tmp_path, monkeypatch):
+    custom_jql = 'project = "PROJ" AND labels = Q1 ORDER BY updated DESC'
+    _write_config(
+        tmp_path,
+        monkeypatch,
+        confidence_field_id="customfield_10001",
+        board_or_jql=custom_jql,
+    )
+    run_jql_mock = AsyncMock(return_value=[])
+
+    with (
+        patch("services.atlassian.run_jql", new=run_jql_mock),
+        patch("services.atlassian.list_blocked_issues", new=AsyncMock(return_value=[])),
+    ):
+        report = await portfolio_health.build_health_report()
+
+    run_jql_mock.assert_awaited_once()
+    assert run_jql_mock.await_args.args[0] == custom_jql
+    assert report["configured"] is True
+
+
+@pytest.mark.asyncio
+async def test_local_source_mode_configured_without_jira(tmp_path, monkeypatch):
+    _write_config(tmp_path, monkeypatch, source_mode="local")
+    cfg = portfolio_health.load_portfolio_config()
+    assert portfolio_health.is_configured(cfg) is True
+
+    fake_tasks = [
+        {"id": "101", "title": "Ship Work mode toggle", "status": "open", "description": "Update Settings card"},
+        {"id": "102", "title": "Blocked migration", "status": "open", "depends_on": ["101"], "description": "Spec"},
+    ]
+    fake_projects = [{"name": "core-platform", "pillar": "Reliability"}]
+    assigned_mock = AsyncMock()
+    run_jql_mock = AsyncMock()
+
+    with (
+        patch("services.portfolio_health._load_local_tasks", new=AsyncMock(return_value=fake_tasks)),
+        patch("services.portfolio_health._load_local_projects", new=AsyncMock(return_value=fake_projects)),
+        patch("services.portfolio_health._load_local_task_pillars", return_value={"101": "Reliability", "102": "Reliability"}),
+        patch("services.atlassian.list_assigned_issues", new=assigned_mock),
+        patch("services.atlassian.run_jql", new=run_jql_mock),
+    ):
+        report = await portfolio_health.build_health_report()
+
+    assigned_mock.assert_not_called()
+    run_jql_mock.assert_not_called()
+    assert report["configured"] is True
+    assert report["pending_approvals"] == []
+    assert len(report["krs"]) >= 1
+    rel_kr = next(k for k in report["krs"] if k["title"] == "Reliability")
+    assert rel_kr["health"] == portfolio_health.HEALTH_OFF_TRACK
+    init_keys = {i["key"] for i in rel_kr["initiatives"]}
+    assert {"101", "102", "core-platform"}.issubset(init_keys)
+
+
+def test_put_portfolio_config_preserves_kr_page_id_and_validates_jira_mode(tmp_path, monkeypatch):
+    _write_config(
+        tmp_path,
+        monkeypatch,
+        kr_page_id="KR-900",
+        mitigation_field_id="customfield_20002",
+    )
+    client = _client()
+
+    # Jira mode without confidence_field_id is rejected with 400.
+    bad = client.put(
+        "/api/portfolio/config",
+        json={"source_mode": "jira", "board_or_jql": "PROJ", "confidence_field_id": "   "},
+    )
+    assert bad.status_code == 400
+
+    # Valid Jira setup saves and preserves kr_page_id + mitigation_field_id.
+    ok_resp = client.put(
+        "/api/portfolio/config",
+        json={
+            "source_mode": "jira",
+            "board_or_jql": "PROJ",
+            "confidence_field_id": "customfield_10001",
+        },
+    )
+    assert ok_resp.status_code == 200
+    saved = portfolio_health.load_portfolio_config()
+    assert saved["source_mode"] == "jira"
+    assert saved["board_or_jql"] == "PROJ"
+    assert saved["confidence_field_id"] == "customfield_10001"
+    assert saved["kr_page_id"] == "KR-900"
+    assert saved["mitigation_field_id"] == "customfield_20002"
+
+    get_resp = client.get("/api/portfolio/config")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["configured"] is True
+    assert get_resp.json()["kr_page_id"] == "KR-900"
+
+    # Local mode does not require confidence_field_id.
+    local_resp = client.put(
+        "/api/portfolio/config",
+        json={"source_mode": "local"},
+    )
+    assert local_resp.status_code == 200
+    assert local_resp.json()["configured"] is True
+    assert local_resp.json()["source_mode"] == "local"
+
+
+def test_approve_rejected_when_work_mode_disabled(tmp_path, monkeypatch):
+    _write_config(tmp_path, monkeypatch, confidence_field_id="cf_x")
+    monkeypatch.setenv("YOUROS_ENTERPRISE_ENABLED", "0")
+    update_mock = AsyncMock()
+
+    with patch("routers.portfolio.atlassian.update_issue_fields", new=update_mock):
+        client = _client()
+        resp = client.post(
+            "/api/portfolio/confidence/INIT-1/approve",
+            json={"value": "on_track", "note": "x", "why": "y"},
+        )
+
+    assert resp.status_code == 404
+    update_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_weekly_briefing_and_briefing_router_hide_confidence_updates_when_work_off(tmp_path, monkeypatch):
+    _write_config(tmp_path, monkeypatch, confidence_field_id="cf_x")
+    monkeypatch.setenv("YOUROS_ENTERPRISE_ENABLED", "0")
+
+    from services import briefing as briefing_svc
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routers import briefing as briefing_router
+
+    state_path = tmp_path / "briefing_state.json"
+    monkeypatch.setattr(briefing_svc, "BRIEFING_STATE_PATH", state_path)
+    briefing_svc._save_state({
+        "action_items": [
+            {"type": "review_confidence_updates", "label": "2 confidence updates awaiting your approval", "action_url": "/executive-summary"},
+            {"type": "close_task", "label": "Close finished task", "action_url": "/tasks"},
+        ]
+    })
+
+    # refresh_weekly_briefing must skip writing while Work mode is disabled.
+    written = await portfolio_health.refresh_weekly_briefing()
+    assert written is None
+
+    # GET /api/briefing must filter out review_confidence_updates while Work mode is disabled.
+    app = FastAPI()
+    app.include_router(briefing_router.router, prefix="/api")
+    with (
+        patch("routers.briefing.should_show_briefing", return_value=True),
+        patch("routers.briefing.get_cached_briefing", return_value="Good morning."),
+        patch("routers.briefing.get_cached_action_items", return_value=briefing_svc._load_state()["action_items"]),
+        patch("routers.briefing._maybe_regenerate_if_changed", new=AsyncMock()),
+    ):
+        resp = TestClient(app).get("/api/briefing")
+
+    assert resp.status_code == 200
+    items = resp.json()["action_items"]
+    assert [i["type"] for i in items] == ["close_task"]

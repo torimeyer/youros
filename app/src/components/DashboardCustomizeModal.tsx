@@ -209,9 +209,23 @@ export default function DashboardCustomizeModal({
 
   const handleSave = () => {
     const next = rows.filter((r) => r.visible).map((r) => r.id)
+    if (!enterpriseEnabled) {
+      for (const id of widgets) {
+        if (ENTERPRISE_DASHBOARD_WIDGETS.has(id) && !next.includes(id)) {
+          next.push(id)
+        }
+      }
+    }
     // Every row's width goes along, hidden ones included, so a widget
     // toggled back on later still remembers the width the user picked.
     const nextSizes: Record<string, DashboardWidgetSize> = {}
+    if (!enterpriseEnabled) {
+      for (const [id, size] of Object.entries(sizes)) {
+        if (ENTERPRISE_DASHBOARD_WIDGETS.has(id)) {
+          nextSizes[id] = size
+        }
+      }
+    }
     for (const r of rows) nextSizes[r.id] = r.size
     onSave(next, nextSizes)
     onClose()

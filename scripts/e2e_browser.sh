@@ -504,15 +504,35 @@ wait_for_content "open|tasks|focus|agents|Home" > /dev/null 2>&1 || ab wait 2000
 if [ "$_AB_STALE_DAEMON" = "1" ]; then
     phase_skip "Journey 4: stale agent-browser daemon — previous close did not kill it"
 elif ensure_no_onboarding_wizard "Journey 4"; then
-    # The chat toggle button in the TopBar has title="Toggle Chat (⌘L)" / "Toggle Chat (Ctrl+L)".
-    # Query it directly via DOM rather than parsing the snapshot, because agent-browser's
-    # snapshot -i format does not wrap button text in double-quotes, so the old
-    # grep -i 'button.*"chat"' never matched.
-    chat_btn_check=$(ab eval "!!document.querySelector('button[title*=\"Toggle Chat\"]')" 2>&1)
+    # The chat toggle button in the TopBar has data-testid="topbar-toggle-chat-btn"
+    # (title="Open Chat...") when closed, while lazy-loaded ChatPanel renders
+    # button[aria-label="Close chat"] once Suspense finishes mounting when open.
+    # Poll up to 20s so a cold lazy ChatPanel chunk has time to mount under load.
+    chat_btn_check="false"
+    _chat_deadline=$(($(date +%s) + 20))
+    while true; do
+        chat_btn_check=$(ab eval "!!document.querySelector('[data-testid=\"topbar-toggle-chat-btn\"], button[title*=\"Toggle Chat\"], button[title*=\"Open Chat\"], button[aria-label=\"Close chat\"]')" 2>&1)
+        echo "$chat_btn_check" | grep -q "true" && break
+        [ "$(date +%s)" -ge "$_chat_deadline" ] && break
+        ab wait 500 > /dev/null 2>&1
+    done
+    unset _chat_deadline
     if echo "$chat_btn_check" | grep -q "true"; then
         phase_pass "chat toggle button found in TopBar"
 
-        ab eval "document.querySelector('button[title*=\"Toggle Chat\"]').click()" > /dev/null 2>&1
+        # If chat started open, close it first so clicking open exercises the toggle cleanly.
+        ab eval "
+          const closeFirst = document.querySelector('button[aria-label=\"Close chat\"]');
+          if (closeFirst && !document.querySelector('button[title*=\"Open Chat\"], button[title*=\"Toggle Chat\"]')) {
+            closeFirst.click();
+          }
+        " > /dev/null 2>&1
+        ab wait 500 > /dev/null 2>&1
+
+        ab eval "
+          const openBtn = document.querySelector('button[title*=\"Open Chat\"], button[title*=\"Toggle Chat\"], button[aria-label=\"Close chat\"]');
+          if (openBtn) openBtn.click();
+        " > /dev/null 2>&1
         ab wait 2000 > /dev/null 2>&1
 
         chat_dom=$(ab eval "
@@ -530,7 +550,10 @@ elif ensure_no_onboarding_wizard "Journey 4"; then
         ab screenshot "$SCREENSHOT_DIR/chat-open.png" > /dev/null 2>&1
 
         # Close the chat panel
-        ab eval "document.querySelector('button[title*=\"Toggle Chat\"]').click()" > /dev/null 2>&1
+        ab eval "
+          const closeBtn = document.querySelector('button[aria-label=\"Close chat\"], button[title*=\"Toggle Chat\"]');
+          if (closeBtn) closeBtn.click();
+        " > /dev/null 2>&1
         ab wait 500 > /dev/null 2>&1
     else
         phase_fail "chat toggle button not found in snapshot"

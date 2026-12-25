@@ -16,6 +16,7 @@ interface DraftResponse {
   ok: boolean
   draft?: string
   error?: string
+  needs_ai?: boolean
   needs_gemini?: boolean
 }
 
@@ -34,7 +35,7 @@ export default function SlackReplyComposer({
   const [drafting, setDrafting] = useState(false)
   const [sending, setSending] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
-  const [needsGemini, setNeedsGemini] = useState(false)
+  const [needsAi, setNeedsAi] = useState(false)
   const { confirm, confirmProps } = useConfirm()
 
   const busy = drafting || sending
@@ -58,9 +59,9 @@ export default function SlackReplyComposer({
       })
       if (res.ok && typeof res.draft === 'string') {
         setBody(res.draft)
-        setNeedsGemini(false)
-      } else if (res.needs_gemini) {
-        setNeedsGemini(true)
+        setNeedsAi(false)
+      } else if (res.needs_ai || res.needs_gemini) {
+        setNeedsAi(true)
       } else {
         setErrorMessage(res.error || 'Could not draft a reply. Please try again.')
       }
@@ -105,13 +106,13 @@ export default function SlackReplyComposer({
         <span className="text-sm font-medium text-slate-800 dark:text-slate-200">Reply</span>
       </div>
 
-      {needsGemini && (
+      {needsAi && (
         <div
           data-testid="slack-needs-gemini-message"
           className="mb-3 p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-sm text-amber-700 dark:text-amber-300"
         >
-          Connect Gemini Enterprise in Settings to enable Slack drafts.{' '}
-          <Link to="/settings" className="underline hover:text-amber-100">
+          Connect an AI account in Settings to enable Slack drafts.{' '}
+          <Link to="/settings" className="underline hover:text-amber-900 dark:hover:text-amber-100">
             Go to Settings
           </Link>
         </div>
@@ -134,14 +135,18 @@ export default function SlackReplyComposer({
         className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-500 focus:outline-none focus:border-slate-600 disabled:opacity-50 resize-y"
       />
 
+      <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+        Only this Slack thread is sent to your default AI provider to draft a reply. Nothing is sent to Slack until you click Send.
+      </p>
+
       <div className="flex items-center justify-between mt-3 gap-2 flex-wrap">
         <button
           type="button"
           data-testid="slack-draft-button"
           onClick={handleDraftForMe}
-          disabled={busy || needsGemini}
+          disabled={busy || needsAi}
           aria-label="Draft reply"
-          className="flex items-center gap-1.5 px-3 py-2 bg-purple-600 hover:bg-purple-700 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+          className="flex items-center gap-1.5 px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
         >
           {drafting ? (
             <Icon name="progress_activity" size={16} className="animate-spin" />
@@ -156,7 +161,7 @@ export default function SlackReplyComposer({
             data-testid="slack-cancel-button"
             onClick={onCancel}
             disabled={busy}
-            className="px-3 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-sm transition-colors disabled:opacity-50"
+            className="px-3 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-sm transition-colors disabled:opacity-50"
           >
             Cancel
           </button>
@@ -166,7 +171,7 @@ export default function SlackReplyComposer({
             onClick={handleSend}
             disabled={busy || body.trim().length === 0}
             aria-label="Send reply"
-            className="flex items-center gap-1.5 px-4 py-2 bg-purple-600 hover:bg-purple-700 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+            className="flex items-center gap-1.5 px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
           >
             {sending ? (
               <Icon name="progress_activity" size={16} className="animate-spin" />

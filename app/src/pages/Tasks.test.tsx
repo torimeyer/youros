@@ -3869,9 +3869,38 @@ describe('Theme (pillar) chips and filter', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     window.localStorage.clear()
-    useAppStore.setState({ chatOpen: true, osName: 'yourOS', darkMode: true })
+    useAppStore.setState({
+      chatOpen: true,
+      osName: 'yourOS',
+      darkMode: true,
+      enterpriseEnabled: true,
+      enterpriseRuntimeReady: true,
+    })
     mockWithPillars(['Growth', 'Trust'])
     mockedApiPost.mockResolvedValue({})
+  })
+
+  it('does not fetch /enterprise/lists in Personal mode when enterpriseEnabled is false', async () => {
+    useAppStore.setState({ enterpriseEnabled: false, enterpriseRuntimeReady: false })
+    renderTasks()
+    await waitFor(() => expect(screen.getByText('Grow signups')).toBeInTheDocument())
+    expect(mockedApiGet.mock.calls.some(([u]) => u === '/enterprise/lists')).toBe(false)
+    expect(screen.queryByTestId('pillar-filter')).not.toBeInTheDocument()
+  })
+
+  it('hides Share button in LabelsView when TEAM_MODE_VISIBLE is false', async () => {
+    useAppStore.setState({ enterpriseEnabled: false, enterpriseRuntimeReady: false, instanceMode: 'personal' })
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/tasks' || path.startsWith('/tasks?')) return Promise.resolve({ tasks: pillarTasks })
+      if (path === '/labels') return Promise.resolve({ labels: mockLabels })
+      if (path === '/labels/colors') return Promise.resolve({ colors: ['#ef4444'] })
+      return Promise.resolve({})
+    })
+    renderTasks()
+    await waitFor(() => expect(screen.getByText('Grow signups')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Labels' }))
+    await waitFor(() => expect(screen.getByText('Bug')).toBeInTheDocument())
+    expect(screen.queryByTitle('Share this label view')).not.toBeInTheDocument()
   })
 
   it('renders a theme chip on tasks that have a pillar', async () => {

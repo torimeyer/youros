@@ -335,7 +335,7 @@ export default function Slack() {
                   <button
                     onClick={handleConnect}
                     data-testid="slack-oauth-connect-btn"
-                    className="w-full py-3 bg-purple-600 hover:bg-purple-700 rounded-xl font-medium transition-colors"
+                    className="w-full py-3 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-medium transition-colors"
                   >
                     Connect Slack workspace
                   </button>
@@ -371,7 +371,7 @@ export default function Slack() {
                       value={accessToken}
                       onChange={(e) => setAccessToken(e.target.value)}
                       placeholder="xoxb-your-bot-access-token"
-                      className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-500 outline-none focus:border-purple-500/50"
+                      className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-500 outline-none focus:border-purple-500/50"
                     />
                   </div>
                   <div>
@@ -382,7 +382,7 @@ export default function Slack() {
                       value={appId}
                       onChange={(e) => setAppId(e.target.value)}
                       placeholder="A0XXXXXXXXX"
-                      className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-500 outline-none focus:border-purple-500/50"
+                      className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-500 outline-none focus:border-purple-500/50"
                     />
                   </div>
                   {configureError && (
@@ -391,7 +391,7 @@ export default function Slack() {
                   <button
                     type="submit"
                     disabled={configuring || !accessToken.trim()}
-                    className="w-full py-2 bg-purple-600 hover:bg-purple-700 rounded-lg font-medium transition-colors disabled:opacity-50"
+                    className="w-full py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-medium transition-colors disabled:opacity-50"
                   >
                     {configuring ? 'Saving...' : 'Save'}
                   </button>
@@ -588,12 +588,12 @@ export default function Slack() {
                       }
                     }}
                     placeholder="Type a message..."
-                    className="flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-500 outline-none focus:border-purple-500/50"
+                    className="flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-500 outline-none focus:border-purple-500/50"
                   />
                   <button
                     onClick={handleSend}
                     disabled={sending || !newMessage.trim()}
-                    className="px-3 py-2 bg-purple-600 hover:bg-purple-700 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+                    className="px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
                   >
                     <Icon name="send" size={16} />
                   </button>

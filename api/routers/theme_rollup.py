@@ -29,6 +29,7 @@ from fastapi import APIRouter
 
 from services import atlassian
 from services import enterprise_store
+from services import settings_store
 from services.pillar_store import pillar_store
 
 _log = logging.getLogger(__name__)
@@ -202,7 +203,11 @@ async def _load_projects() -> list:
 
 
 def _load_pillars() -> list:
-    return enterprise_store.get_org_lists().get("pillars", [])
+    if settings_store.is_team_mode_enabled():
+        return enterprise_store.get_org_lists().get("pillars", [])
+    if not settings_store.is_enterprise_enabled():
+        return []
+    return pillar_store.get_defined_pillars()
 
 
 def _load_task_pillars() -> dict:
@@ -215,9 +220,14 @@ async def _jira_lane() -> dict:
     Reuses the existing atlassian.list_assigned_issues() reader; no new
     Jira query (the spec's DECISION section pins scope to "my tickets"
     until Team Mode lands). Never raises: with zero Atlassian
-    configuration, or when Jira errors mid-request, the portfolio
-    returns the local rollup with an empty, disconnected section.
+    configuration, when Work mode is off, or when Jira errors mid-request,
+    the portfolio returns the local rollup with an empty, disconnected section.
     """
+    if not (
+        settings_store.is_enterprise_enabled()
+        or settings_store.is_team_mode_enabled()
+    ):
+        return {"connected": False, "tickets": []}
     try:
         if not atlassian.is_connected():
             return {"connected": False, "tickets": []}

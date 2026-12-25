@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import { useNavigate } from "react-router-dom";
 import PageShell from "../components/PageShell";
 import { api } from "../lib/api";
 import { LoadingState, ErrorBanner, PageHeader, PageExplainer } from "../components/ui";
@@ -170,31 +171,57 @@ function SessionsColumn({ sessions }: { sessions: SessionRow[] }) {
 }
 
 function LocksColumn({ locks }: { locks: LockRow[] }) {
+  const navigate = useNavigate();
   return (
     <div data-testid="locks-column" className="flex flex-col gap-2">
-      <h2 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-2">
-        Locks held
-      </h2>
+      <div>
+        <h2 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider">
+          Locks held
+        </h2>
+        <p
+          data-testid="locks-coordination-note"
+          className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 mb-1"
+        >
+          File locks are coordination claims between agents, not OS filesystem sandboxing.
+        </p>
+      </div>
       {locks.length === 0 ? (
         <p className="text-sm text-slate-500">No locks held.</p>
       ) : (
-        locks.map((lk, i) => (
-          <div
-            key={`${lk.lock_name}-${i}`}
-            data-testid="lock-row"
-            className="bg-white dark:bg-slate-900 rounded-lg px-3 py-2"
-          >
-            <p className="text-sm text-slate-800 dark:text-slate-200 font-mono truncate">{lk.lock_name}</p>
-            <p className="text-xs text-slate-500">
-              Held by {lk.held_by_session || "unknown"} · {relativeTime(lk.started_at)}
-            </p>
-            {lk.paths.length > 0 && (
-              <p className="text-xs text-slate-600 mt-0.5 truncate">
-                {lk.paths.slice(0, 2).join(", ")}
+        locks.map((lk, i) => {
+          const owner = (lk.held_by_session || "").trim();
+          const hasClickableOwner = Boolean(owner && owner !== "unknown");
+          return (
+            <div
+              key={`${lk.lock_name}-${i}`}
+              data-testid="lock-row"
+              className="bg-white dark:bg-slate-900 rounded-lg px-3 py-2"
+            >
+              <p className="text-sm text-slate-800 dark:text-slate-200 font-mono truncate">{lk.lock_name}</p>
+              <p className="text-xs text-slate-500">
+                Held by{" "}
+                {hasClickableOwner ? (
+                  <button
+                    type="button"
+                    data-testid={`lock-owner-link-${owner}`}
+                    onClick={() => navigate(`/agents?q=${encodeURIComponent(owner)}`)}
+                    className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                  >
+                    {owner}
+                  </button>
+                ) : (
+                  "unknown"
+                )}{" "}
+                · {relativeTime(lk.started_at)}
               </p>
-            )}
-          </div>
-        ))
+              {lk.paths.length > 0 && (
+                <p className="text-xs text-slate-600 mt-0.5 truncate">
+                  {lk.paths.slice(0, 2).join(", ")}
+                </p>
+              )}
+            </div>
+          );
+        })
       )}
     </div>
   );

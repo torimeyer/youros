@@ -12,6 +12,7 @@ from __future__ import annotations
 from fastapi import Request, HTTPException
 from services.session import verify_session, SESSION_COOKIE_NAME
 from services import enterprise_store
+from services import settings_store
 
 
 def get_current_user(request: Request) -> dict | None:
@@ -21,6 +22,8 @@ def get_current_user(request: Request) -> dict | None:
     Returns user dict in enterprise mode.
     Raises 401 if enterprise mode is active but no valid session.
     """
+    if not settings_store.is_team_mode_enabled():
+        return None
     if not enterprise_store.is_enterprise():
         return None
 

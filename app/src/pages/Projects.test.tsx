@@ -302,8 +302,24 @@ describe('Theme (pillar) chips and filter', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    useAppStore.setState({ chatOpen: false, osName: 'yourOS', darkMode: true })
+    useAppStore.setState({
+      chatOpen: false,
+      osName: 'yourOS',
+      darkMode: true,
+      enterpriseEnabled: true,
+      enterpriseRuntimeReady: true,
+    })
     mockWithPillars(['Growth', 'Trust'])
+  })
+
+  it('does not fetch /enterprise/lists in Personal mode when enterpriseEnabled is false', async () => {
+    useAppStore.setState({ enterpriseEnabled: false, enterpriseRuntimeReady: false })
+    renderProjects()
+    await waitFor(() => {
+      expect(screen.getByText('torios')).toBeInTheDocument()
+    })
+    expect(mockedApiGet.mock.calls.some(([u]) => u === '/enterprise/lists')).toBe(false)
+    expect(screen.queryByTestId('pillar-filter')).not.toBeInTheDocument()
   })
 
   it('renders a theme chip on projects that have a pillar', async () => {

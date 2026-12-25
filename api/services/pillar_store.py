@@ -25,9 +25,13 @@ _KINDS = ("tasks", "projects")
 
 
 class PillarStore:
-    def __init__(self, path: Path = PILLARS_PATH):
-        self._path = path
+    def __init__(self, path: Optional[Path] = None):
+        self._custom_path = path
         self._ensure_exists()
+
+    @property
+    def _path(self) -> Path:
+        return self._custom_path if self._custom_path is not None else PILLARS_PATH
 
     def _ensure_exists(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -44,7 +48,50 @@ class PillarStore:
         return data
 
     def _save(self, data: dict) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(self._path, data)
+
+    def get_defined_pillars(self) -> list[str]:
+        """Return personal strategic themes stored in pillars.json.
+
+        On first read when ``defined_pillars`` is absent, performs a one-shot
+        non-destructive seed from enterprise.json ONLY if enterprise.json has
+        no ``org`` object so personal themes migrate while org-owned lists
+        never leak into personal or solo Work mode.
+        """
+        data = self._load()
+        if "defined_pillars" in data and isinstance(data["defined_pillars"], list):
+            return [str(v).strip() for v in data["defined_pillars"] if str(v).strip()]
+
+        seeded: list[str] = []
+        from services import enterprise_store
+
+        ent_path = enterprise_store.ENTERPRISE_PATH
+        if ent_path.exists():
+            try:
+                ent_data = json.loads(ent_path.read_text())
+            except (json.JSONDecodeError, OSError):
+                ent_data = {}
+            if isinstance(ent_data, dict) and not ent_data.get("org"):
+                raw_lists = ent_data.get("org_lists")
+                if not isinstance(raw_lists, dict):
+                    raw_lists = ent_data.get("lists")
+                if isinstance(raw_lists, dict):
+                    raw_pillars = raw_lists.get("pillars", [])
+                    if isinstance(raw_pillars, list):
+                        seeded = [str(v).strip() for v in raw_pillars if str(v).strip()]
+
+        data["defined_pillars"] = seeded
+        self._save(data)
+        return list(seeded)
+
+    def set_defined_pillars(self, values: list[str]) -> list[str]:
+        """Replace personal defined strategic themes wholesale."""
+        cleaned = [str(v).strip() for v in values if str(v).strip()]
+        data = self._load()
+        data["defined_pillars"] = cleaned
+        self._save(data)
+        return list(cleaned)
 
     def get(self, kind: str, item_id: str) -> Optional[str]:
         """Return the pillar for one item, or None when untagged."""

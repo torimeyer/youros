@@ -37,12 +37,21 @@ describe('SlackReplyComposer', () => {
     vi.clearAllMocks()
   })
 
-  it('renders the composer with draft and send buttons', () => {
+  it('renders the composer with draft and send buttons, high-contrast button text, and thread-only caption', () => {
     renderComposer()
     expect(screen.getByTestId('slack-reply-composer')).toBeInTheDocument()
-    expect(screen.getByTestId('slack-draft-button')).toBeInTheDocument()
-    expect(screen.getByTestId('slack-send-button')).toBeInTheDocument()
+    const draftBtn = screen.getByTestId('slack-draft-button')
+    const sendBtn = screen.getByTestId('slack-send-button')
+    expect(draftBtn).toBeInTheDocument()
+    expect(sendBtn).toBeInTheDocument()
+    expect(draftBtn.className).toContain('text-white')
+    expect(sendBtn.className).toContain('text-white')
     expect(screen.getByTestId('slack-cancel-button')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Only this Slack thread is sent to your default AI provider to draft a reply. Nothing is sent to Slack until you click Send.',
+      ),
+    ).toBeInTheDocument()
   })
 
   it('calls /slack/draft_reply with the right args and fills the textarea', async () => {
@@ -95,12 +104,13 @@ describe('SlackReplyComposer', () => {
     })
   })
 
-  it('shows the needs_gemini message and disables the draft button when Gemini is not connected', async () => {
+  it('shows the connect AI account message and disables the draft button when no AI provider is connected', async () => {
     mockedApiPost.mockImplementation((path: string) => {
       if (path.includes('/slack/draft_reply')) {
         return Promise.resolve({
           ok: false,
-          error: 'Connect Gemini Enterprise in Settings to enable Slack drafts.',
+          error: 'Connect an AI account in Settings to draft Slack replies.',
+          needs_ai: true,
           needs_gemini: true,
         })
       }
@@ -116,7 +126,7 @@ describe('SlackReplyComposer', () => {
     })
 
     expect(screen.getByTestId('slack-needs-gemini-message').textContent).toContain(
-      'Connect Gemini Enterprise in Settings to enable Slack drafts.'
+      'Connect an AI account in Settings to enable Slack drafts.'
     )
 
     expect(screen.getByTestId('slack-draft-button')).toBeDisabled()

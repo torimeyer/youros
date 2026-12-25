@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, lazy, Suspense } from "react";
+import { useSearchParams } from "react-router-dom";
 import PatternPanel from "../components/PatternPanel";
 import Icon from "../components/Icon";
 import InlineDiff from "../components/InlineDiff";
@@ -852,12 +853,36 @@ function RemindersTab({ reminders, loading, onSnooze, snoozingId }: RemindersTab
 }
 
 export default function Activity() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState<Tab>("events");
   const [rawEvents, setRawEvents] = useState<UndoableRawActivityEvent[]>([]);
   const [recentTurns, setRecentTurns] = useState<TurnAuditRecentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [eventCount, setEventCount] = useState(100);
-  const [showTechnical, setShowTechnical] = useState(false);
+  const [showTechnical, setShowTechnical] = useState(
+    () => searchParams.get("technical") === "1",
+  );
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") ?? "");
+
+  const urlTechnical = searchParams.get("technical");
+  const urlQuery = searchParams.get("q");
+  useEffect(() => {
+    if (urlTechnical === "1") {
+      setShowTechnical(true);
+    }
+    if (urlQuery !== null) {
+      setSearchQuery(urlQuery);
+    }
+  }, [urlTechnical, urlQuery]);
+
+  const clearSearchFilter = useCallback(() => {
+    setSearchQuery("");
+    if (searchParams.has("q")) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("q");
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
   const [changesOpenKeys, setChangesOpenKeys] = useState<Set<string>>(new Set());
   const [changeCache, setChangeCache] = useState<Record<string, LoadedChangeInfo>>({});
@@ -1199,7 +1224,21 @@ export default function Activity() {
           b.timestamp.localeCompare(a.timestamp),
         )
       : baseStreamEntries;
-  const dayGroups = groupByDay(streamEntries);
+  const normalizedFilter = searchQuery.trim().toLowerCase();
+  const matchesFilter = (entry: StreamEntry): boolean => {
+    if (!normalizedFilter) return true;
+    if ((entry.summary || "").toLowerCase().includes(normalizedFilter)) return true;
+    try {
+      return JSON.stringify(entry.raw ?? {}).toLowerCase().includes(normalizedFilter);
+    } catch {
+      return false;
+    }
+  };
+
+  const filteredStreamEntries = normalizedFilter
+    ? streamEntries.filter(matchesFilter)
+    : streamEntries;
+  const dayGroups = groupByDay(filteredStreamEntries);
 
   // For the technical view, build groups from ALL raw events, surfacing
   // them as generic "other" entries.
@@ -1214,13 +1253,16 @@ export default function Activity() {
         raw: ev,
       }))
     : [];
+  const filteredAllEntries = normalizedFilter
+    ? allEntries.filter(matchesFilter)
+    : allEntries;
 
-  const allDayGroups = groupByDay(allEntries);
+  const allDayGroups = groupByDay(filteredAllEntries);
   const displayGroups: DayGroup[] = showTechnical ? allDayGroups : dayGroups;
 
   // In technical mode, all rows start expanded
   const effectiveExpandedKeys: Set<string> = showTechnical
-    ? new Set(allEntries.map((e) => e.key))
+    ? new Set(filteredAllEntries.map((e) => e.key))
     : expandedKeys;
 
   const totalVisible = displayGroups.reduce((n, g) => n + g.entries.length, 0);
@@ -1233,6 +1275,35 @@ export default function Activity() {
           secondaryActions={
             tab === "events" ? (
               <div className="flex flex-wrap items-center gap-3">
+                {/* Search / filter input */}
+                <div className="relative flex items-center">
+                  <Icon
+                    name="search"
+                    size={15}
+                    className="absolute left-2.5 text-slate-400 pointer-events-none"
+                  />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Filter events..."
+                    aria-label="Filter events"
+                    data-testid="activity-search-input"
+                    className="bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md pl-8 pr-7 py-1 text-sm text-slate-800 dark:text-slate-200 placeholder-slate-500 focus:outline-none focus:border-blue-500 w-44 sm:w-56"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={clearSearchFilter}
+                      aria-label="Clear event filter"
+                      data-testid="activity-search-clear"
+                      className="absolute right-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5"
+                    >
+                      <Icon name="close" size={14} />
+                    </button>
+                  )}
+                </div>
+
                 {/* Show technical details toggle */}
                 <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400 cursor-pointer select-none">
                   <input
@@ -1346,6 +1417,13 @@ export default function Activity() {
           <div className="flex-1">
             {loading && rawEvents.length === 0 && recentTurns.length === 0 ? (
               <LoadingState variant="spinner" message="Loading activity..." />
+            ) : totalVisible === 0 && normalizedFilter && (rawEvents.length > 0 || recentTurns.length > 0) ? (
+              <EmptyState
+                icon="search"
+                title="No matching activity events"
+                description="Try a different search term or clear the event filter."
+                action={{ label: "Clear filter", onClick: clearSearchFilter }}
+              />
             ) : totalVisible === 0 ? (
               <EmptyState
                 icon="history"

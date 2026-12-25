@@ -16,10 +16,13 @@ from pydantic import BaseModel
 
 from services import enterprise_store
 from services import recent_deletes
+from services import settings_store
+from services.pillar_store import pillar_store
 from services.policy_enforcement import ISOLATION_LEVELS
 from services.session import create_session, verify_session, SESSION_COOKIE_NAME
 
 router = APIRouter(tags=["enterprise"])
+lists_router = APIRouter(tags=["work-lists"])
 
 
 def _frontend_url(request: Request) -> str:
@@ -176,29 +179,39 @@ async def delete_api_key(provider: str):
     raise HTTPException(status_code=404, detail="No key found for that provider")
 
 
-# --- Per-org configurable lists (spec S009 Track 0.1) ---
+# --- Configurable lists (solo Work themes via pillar_store; Team lists via enterprise_store) ---
 
 class OrgListUpdate(BaseModel):
     values: list[str]
 
 
-@router.get("/enterprise/lists")
+@lists_router.get("/enterprise/lists")
 async def get_org_lists():
-    """Return the org's configurable lists (job roles and pillars).
+    """Return configurable lists (personal pillars in solo Work mode; org lists in Team mode)."""
+    if settings_store.is_team_mode_enabled():
+        return enterprise_store.get_org_lists()
+    return {
+        "job_roles": [],
+        "pillars": pillar_store.get_defined_pillars(),
+    }
 
-    Always available; a fresh install returns empty lists.
-    """
-    return enterprise_store.get_org_lists()
 
-
-@router.put("/enterprise/lists/{key}")
+@lists_router.put("/enterprise/lists/{key}")
 async def set_org_list(key: str, body: OrgListUpdate):
-    """Replace one org list (job_roles or pillars) wholesale."""
-    try:
-        values = enterprise_store.set_org_list(key, body.values)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return {key: values}
+    """Replace one configurable list wholesale."""
+    if settings_store.is_team_mode_enabled():
+        try:
+            values = enterprise_store.set_org_list(key, body.values)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return {key: values}
+    if key != "pillars":
+        raise HTTPException(
+            status_code=400,
+            detail="Only 'pillars' can be updated in solo Work mode.",
+        )
+    values = pillar_store.set_defined_pillars(body.values)
+    return {"pillars": values}
 
 
 # --- Org-level shared templates ---

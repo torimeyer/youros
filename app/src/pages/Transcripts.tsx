@@ -14,7 +14,7 @@ import {
   LoadingState,
   ErrorBanner,
 } from "../components/ui";
-import { useAppStore } from "../stores/app";
+import { TEAM_MODE_VISIBLE, useAppStore } from "../stores/app";
 import { formatDate, formatRelative } from "../lib/time";
 
 interface MessageCounts {
@@ -333,6 +333,7 @@ interface TranscriptListResponse {
 
 export default function Transcripts({ embedded }: { embedded?: boolean }) {
   const instanceName = useAppStore((s) => s.instanceName);
+  const instanceMode = useAppStore((s) => s.instanceMode);
   const [searchParams] = useSearchParams();
   const [transcripts, setTranscripts] = useState<TranscriptSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -346,6 +347,7 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
   });
   const [detail, setDetail] = useState<TranscriptDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
   const [showTranscriptShare, setShowTranscriptShare] = useState(false);
 
   // Search and filter state
@@ -420,22 +422,24 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
   const openTranscript = async (sessionId: string) => {
     setSelectedId(sessionId);
     setDetailLoading(true);
+    setDetailError("");
     setDetail(null);
     try {
       const data = await api.get<TranscriptDetail>(`/transcripts/${sessionId}?limit=200`);
       setDetail(data);
     } catch {
       setDetail(null);
+      setDetailError("Could not find a saved transcript for this session.");
     } finally {
       setDetailLoading(false);
     }
   };
 
   // Auto-load the detail when a session id was supplied in the URL
-  // (so linking from the Tasks page opens the viewer directly).
+  // (so linking from the Tasks or Usage page opens the viewer directly).
   useEffect(() => {
     const sid = searchParams.get("session");
-    if (sid && sid.trim() && !detail && !detailLoading) {
+    if (sid && sid.trim() && !detail && !detailLoading && !detailError) {
       openTranscript(sid);
     }
     // Only react to the URL param on mount/change; openTranscript is
@@ -446,6 +450,7 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
   const goBack = () => {
     setSelectedId(null);
     setDetail(null);
+    setDetailError("");
   };
 
   // Detail view: show the conversation
@@ -455,7 +460,9 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
       ? formatFriendlyTranscript(summary).title
       : detail?.name
         ? formatFriendlyTranscript({ name: detail.name }).title
-        : "Loading...";
+        : !detailLoading && !detail
+          ? "Conversation unavailable"
+          : "Loading...";
     const detailDateLabel = formatTranscriptDate(
       detail?.started_at || summary?.started_at,
       summary?.started_at_iso
@@ -488,29 +495,49 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
               )}
             </div>
           </div>
-          <div className="relative">
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="share"
-              onClick={() => setShowTranscriptShare((v) => !v)}
-              title="Share this transcript"
-            >
-              Share
-            </Button>
-            {showTranscriptShare && (
-              <SharePopover
-                shareType="agent_output"
-                contentIds={[detailFriendlyTitle || selectedId || ""]}
-                title={detailFriendlyTitle || "Transcript"}
-                onClose={() => setShowTranscriptShare(false)}
-              />
-            )}
-          </div>
+          {TEAM_MODE_VISIBLE && instanceMode === "team" && (
+            <div className="relative">
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="share"
+                onClick={() => setShowTranscriptShare((v) => !v)}
+                title="Share this transcript"
+              >
+                Share
+              </Button>
+              {showTranscriptShare && (
+                <SharePopover
+                  shareType="agent_output"
+                  contentIds={[detailFriendlyTitle || selectedId || ""]}
+                  title={detailFriendlyTitle || "Transcript"}
+                  onClose={() => setShowTranscriptShare(false)}
+                />
+              )}
+            </div>
+          )}
         </div>
 
         {detailLoading && (
           <LoadingState variant="spinner" message="Loading conversation..." />
+        )}
+
+        {!detailLoading && !detail && (
+          <div
+            data-testid="transcript-unavailable-state"
+            className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-slate-700 dark:text-slate-300 space-y-3"
+          >
+            <p className="text-sm font-medium">
+              {detailError || "Could not find a saved transcript for this session."}
+            </p>
+            <button
+              type="button"
+              onClick={goBack}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-blue-600 dark:text-blue-400 hover:underline min-h-[44px] px-3"
+            >
+              Back to conversations
+            </button>
+          </div>
         )}
 
         {!detailLoading && detail && detail.messages.length === 0 && (

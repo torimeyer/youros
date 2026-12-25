@@ -16,9 +16,10 @@ from services.atlassian_sync import run_one_tick
 
 @pytest.fixture(autouse=True)
 def isolate_state(tmp_path, monkeypatch):
-    """Redirect STATE_PATH to a temp dir for each test."""
+    """Redirect STATE_PATH to a temp dir and enable Work mode for sync unit tests."""
     state_file = tmp_path / "atlassian_sync_state.json"
     monkeypatch.setattr(atlassian_sync, "STATE_PATH", state_file)
+    monkeypatch.setenv("YOUROS_ENTERPRISE_ENABLED", "1")
     return state_file
 
 

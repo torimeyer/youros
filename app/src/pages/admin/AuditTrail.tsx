@@ -1,19 +1,60 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import Icon from '../../components/Icon'
 import { api } from '../../lib/api'
 import { useAppStore } from '../../stores/app'
 import { formatDateTime } from '../../lib/time'
 
-interface AuditEvent {
+type RawAuditEvent = Record<string, unknown>
+
+interface NormalizedAuditEvent {
   ts: string
-  event: string
-  data: Record<string, unknown>
-  user?: string
+  eventName: string
+  actor: string
+  details: Record<string, unknown>
+}
+
+const EXCLUDED_TOP_LEVEL_KEYS = new Set(['ts', 'timestamp', 'event', 'event_type'])
+
+function normalizeAuditEntry(raw: RawAuditEvent): NormalizedAuditEvent {
+  const e = raw && typeof raw === 'object' ? raw : {}
+
+  const eventName =
+    typeof e.event === 'string' && e.event
+      ? e.event
+      : typeof e.event_type === 'string' && e.event_type
+        ? e.event_type
+        : 'unknown'
+
+  const ts =
+    (typeof e.ts === 'string' && e.ts) ||
+    (typeof e.timestamp === 'string' && e.timestamp) ||
+    ''
+
+  const actor =
+    (typeof e.user === 'string' && e.user) ||
+    (typeof e.actor === 'string' && e.actor) ||
+    (typeof e.name === 'string' && e.name) ||
+    (typeof e.source === 'string' && e.source) ||
+    ''
+
+  let details: Record<string, unknown>
+  if (e.data && typeof e.data === 'object' && !Array.isArray(e.data)) {
+    details = e.data as Record<string, unknown>
+  } else {
+    details = {}
+    for (const [key, value] of Object.entries(e)) {
+      if (!EXCLUDED_TOP_LEVEL_KEYS.has(key)) {
+        details[key] = value
+      }
+    }
+  }
+
+  return { ts, eventName, actor, details }
 }
 
 export default function AdminAuditTrail() {
   const darkMode = useAppStore((s) => s.darkMode)
-  const [events, setEvents] = useState<AuditEvent[]>([])
+  const [events, setEvents] = useState<RawAuditEvent[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [typeFilter, setTypeFilter] = useState('')
@@ -26,26 +67,37 @@ export default function AdminAuditTrail() {
   const inputCls = darkMode ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
 
   useEffect(() => {
-    api.get<{ events: AuditEvent[] }>('/enterprise/audit')
-      .then((res) => setEvents(res.events || []))
+    api.get<{ events: RawAuditEvent[] }>('/enterprise/audit')
+      .then((res) => setEvents(Array.isArray(res.events) ? res.events : []))
       .catch(() => {})
       .finally(() => setLoading(false))
   }, [])
 
-  const eventTypes = [...new Set(events.map((e) => e.event))].sort()
+  const normalizedEvents = useMemo(
+    () => events.map((entry) => normalizeAuditEntry(entry)),
+    [events],
+  )
 
-  const filtered = events.filter((e) => {
-    if (typeFilter && e.event !== typeFilter) return false
-    if (search) {
-      const s = search.toLowerCase()
-      return (
-        e.event.toLowerCase().includes(s) ||
-        (e.user || '').toLowerCase().includes(s) ||
-        JSON.stringify(e.data).toLowerCase().includes(s)
-      )
-    }
-    return true
-  })
+  const eventTypes = useMemo(
+    () => [...new Set(normalizedEvents.map((e) => e.eventName))].sort(),
+    [normalizedEvents],
+  )
+
+  const filtered = useMemo(() => {
+    return normalizedEvents.filter((e) => {
+      if (typeFilter && e.eventName !== typeFilter) return false
+      if (search) {
+        const s = search.toLowerCase()
+        const detailsStr = JSON.stringify(e.details ?? {}) ?? '{}'
+        return (
+          e.eventName.toLowerCase().includes(s) ||
+          e.actor.toLowerCase().includes(s) ||
+          detailsStr.toLowerCase().includes(s)
+        )
+      }
+      return true
+    })
+  }, [normalizedEvents, typeFilter, search])
 
   const handleExport = () => {
     const blob = new Blob([JSON.stringify(filtered, null, 2)], { type: 'application/json' })
@@ -128,16 +180,16 @@ export default function AdminAuditTrail() {
                     <span className={`text-xs font-mono ${labelCls}`}>
                       {formatDateTime(e.ts)}
                     </span>
-                    <span className={`text-sm font-medium ${valueCls}`}>{e.event}</span>
-                    {e.user && (
-                      <span className={`text-xs ${labelCls}`}>{e.user}</span>
+                    <span className={`text-sm font-medium ${valueCls}`}>{e.eventName}</span>
+                    {e.actor && (
+                      <span className={`text-xs ${labelCls}`}>{e.actor}</span>
                     )}
                   </div>
                   {expanded && (
                     <pre className={`mt-2 ml-7 text-xs p-3 rounded-lg overflow-x-auto ${
                       darkMode ? 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300' : 'bg-white text-slate-700'
                     }`}>
-                      {JSON.stringify(e.data, null, 2)}
+                      {JSON.stringify(e.details ?? {}, null, 2) ?? '{}'}
                     </pre>
                   )}
                 </button>
