@@ -14,16 +14,33 @@ the old content or the new content, never a half-written file.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
+import sys
 import tempfile
-import threading
+import time
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Iterator, Optional, Union
+
+try:
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - Windows
+    _fcntl = None  # type: ignore[assignment]
+
+try:
+    import msvcrt as _msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    _msvcrt = None  # type: ignore[assignment]
 
 # Owner read/write only. Pass as ``mode=`` for files that hold secrets
 # (OAuth tokens, personal access tokens, client credentials).
 SECRET_FILE_MODE = 0o600
+
+
+def _is_windows() -> bool:
+    return os.name == "nt" or sys.platform == "win32"
+
 
 def _read_umask_once() -> int:
     """Read the process umask a single time, at import.
@@ -43,6 +60,23 @@ _UMASK = _read_umask_once()
 
 def _current_umask() -> int:
     return _UMASK
+
+
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    """Atomically replace ``dst`` with ``src``, retrying transient Windows sharing locks."""
+    if not _is_windows():
+        os.replace(src, dst)
+        return
+
+    max_attempts = 6
+    for attempt in range(max_attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt + 1 >= max_attempts:
+                raise
+            time.sleep(0.015 * (attempt + 1))
 
 
 def atomic_write_bytes(
@@ -68,12 +102,15 @@ def atomic_write_bytes(
     )
     tmp = Path(tmp_str)
     try:
-        if mode is not None:
-            # mkstemp creates files with 0o600; set the requested mode explicitly.
-            os.fchmod(fd, mode)
-        else:
-            # Preserve standard umask-filtered permissions for non-secret files.
-            os.fchmod(fd, 0o666 & ~_current_umask())
+        # os.fchmod does not exist on Windows, where NTFS ACLs (secret_files.py)
+        # do this job instead.
+        if hasattr(os, "fchmod"):
+            if mode is not None:
+                # mkstemp creates files with 0o600; set the requested mode explicitly.
+                os.fchmod(fd, mode)
+            else:
+                # Preserve standard umask-filtered permissions for non-secret files.
+                os.fchmod(fd, 0o666 & ~_current_umask())
         # Write, flush, fsync. fsync forces the bytes to disk before the
         # rename so a crash right after os.replace cannot resurrect the old
         # content with a half-flushed buffer.
@@ -88,7 +125,7 @@ def atomic_write_bytes(
                 # fixtures for example). The rename is still safer than
                 # a direct write so do not abort the save.
                 pass
-        os.replace(tmp, p)
+        _replace_with_retry(tmp, p)
     except Exception:
         if fd >= 0:
             try:
@@ -123,3 +160,58 @@ def atomic_write_json(
     atomic_write_text(
         path, json.dumps(data, indent=indent, ensure_ascii=False), mode=mode
     )
+
+
+@contextmanager
+def exclusive_file_lock(
+    lock_path: Union[str, Path], *, timeout_seconds: float = 10.0
+) -> Iterator[None]:
+    """Acquire a cross-process exclusive lock on a dedicated sidecar ``.lock`` file.
+
+    Uses ``fcntl.flock`` on POSIX and ``msvcrt.locking`` byte-range locking on
+    Windows. Always pass a dedicated ``.lock`` path rather than the data file
+    itself so Windows mandatory byte locks never block concurrent readers.
+    """
+    lp = Path(lock_path)
+    lp.parent.mkdir(parents=True, exist_ok=True)
+
+    if _fcntl is not None and not _is_windows():
+        with open(lp, "a+", encoding="utf-8") as fh:
+            _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                try:
+                    _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        return
+
+    if _msvcrt is not None:
+        with open(lp, "a+b") as fh:
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                fh.write(b"0")
+                fh.flush()
+            deadline = time.monotonic() + max(0.1, timeout_seconds)
+            while True:
+                try:
+                    fh.seek(0)
+                    _msvcrt.locking(fh.fileno(), _msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.015)
+            try:
+                yield
+            finally:
+                try:
+                    fh.seek(0)
+                    _msvcrt.locking(fh.fileno(), _msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+        return
+
+    # Fallback if neither fcntl nor msvcrt exists
+    yield
