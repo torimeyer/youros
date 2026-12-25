@@ -490,8 +490,10 @@ class TestEnvStripping:
         )
         assert "ANTHROPIC_AUTH_TOKEN" not in env
         assert "CLAUDE_API_KEY" not in env
-        # Sanity check: the safe env var should still make it through.
-        assert env.get("PATH") == "/usr/bin:/bin"
+        # Sanity check: the original PATH segments make it through (augmented_subprocess_env
+        # may append Finder-safe CLI directories like /opt/homebrew/bin after them).
+        path_parts = (env.get("PATH") or "").split(":")
+        assert path_parts[:2] == ["/usr/bin", "/bin"]
 
     @pytest.mark.asyncio
     async def test_spawn_raises_stdout_buffer_limit(self, monkeypatch):

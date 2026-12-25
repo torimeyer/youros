@@ -21,7 +21,7 @@ yourOS runs entirely on your computer. You open it in your browser at `https://l
 
 All of your personal data (settings, chat history, specs, drafts, and local task state) lives in `~/.youros/`, outside the repository directory. Pulling updates never touches your data. Nothing leaves your machine except messages sent to the AI provider you selected and requests to external tools you explicitly connect and enable. See [PRIVACY.md](PRIVACY.md) for the full breakdown.
 
-Icons and UI fonts load from Google Fonts (`fonts.googleapis.com` and `fonts.gstatic.com`). If your network blocks those hosts, the app still works and renders text labels in place of icons.
+Icons and UI fonts (Inter and Material Symbols Outlined) are bundled locally inside the app, so startup works offline and makes zero requests to Google Fonts.
 
 ## Install
 

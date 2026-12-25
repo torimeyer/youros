@@ -45,6 +45,9 @@ async def test_csp_production_allows_blob_previews(client, monkeypatch):
     assert "blob:" in directives["img-src"].split()
     assert "blob:" in directives["frame-src"].split()
     assert "blob:" in directives["object-src"].split()
-    # Still locked down: no wildcard or eval.
+    # Still locked down: no wildcard, eval, or external Google Fonts origins.
     assert "unsafe-eval" not in csp
     assert "*" not in csp.replace("*.", "")
+    assert "fonts.googleapis.com" not in csp
+    assert "fonts.gstatic.com" not in csp
+    assert directives["font-src"] == "'self'"

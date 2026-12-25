@@ -212,6 +212,7 @@ def _gemini_install_dirs() -> list[Path]:
 
 def _build_subprocess_env(api_key: Optional[str] = None) -> dict[str, str]:
     import os
+    from services.cli_paths import augmented_subprocess_env
 
     env = dict(os.environ)
     for k in BLOCKED_AUTH_ENV_KEYS:
@@ -221,7 +222,7 @@ def _build_subprocess_env(api_key: Optional[str] = None) -> dict[str, str]:
     extra = [str(d) for d in _gemini_install_dirs() if d.is_dir()]
     if extra:
         env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "")])
-    return env
+    return augmented_subprocess_env(env)
 
 
 def _gemini_signed_in() -> bool:

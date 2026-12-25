@@ -1195,6 +1195,84 @@ function ConnectStep({
   const [atlassianConnected, setAtlassianConnected] = useState<boolean | null>(null)
   const [atlassianProducts, setAtlassianProducts] = useState<AtlassianProducts | null>(null)
 
+  type WorkspaceStatus = {
+    configured?: boolean
+    needs_folder_choice?: boolean
+    workspace_root?: string | null
+    suggested_default?: string
+  }
+  type OnboardingProviderSummary = {
+    id: string
+    name: string
+    status: 'ready' | 'needs_sign_in' | 'install_required'
+    detected_path?: string | null
+    plain_status: string
+    action_label: string
+  }
+  const [workspaceNeedsChoice, setWorkspaceNeedsChoice] = useState(false)
+  const [workspacePath, setWorkspacePath] = useState('')
+  const [workspaceCreateMissing, setWorkspaceCreateMissing] = useState(true)
+  const [workspaceSaving, setWorkspaceSaving] = useState(false)
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null)
+  const [workspaceSavedPath, setWorkspaceSavedPath] = useState<string | null>(null)
+  const [threeProviders, setThreeProviders] = useState<OnboardingProviderSummary[]>([])
+
+  const loadOnboardingProviders = useCallback(() => {
+    api.get<{ providers?: OnboardingProviderSummary[] }>('/onboarding/providers')
+      .then((data) => {
+        if (Array.isArray(data?.providers) && data.providers.length > 0) {
+          setThreeProviders(data.providers)
+        }
+      })
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    api.get<WorkspaceStatus>('/onboarding/workspace')
+      .then((data) => {
+        if (data?.needs_folder_choice === true) {
+          setWorkspaceNeedsChoice(true)
+          setWorkspacePath(data.suggested_default || '')
+        } else {
+          setWorkspaceNeedsChoice(false)
+        }
+      })
+      .catch(() => {})
+    loadOnboardingProviders()
+  }, [loadOnboardingProviders])
+
+  const handleSaveWorkspace = async () => {
+    setWorkspaceSaving(true)
+    setWorkspaceError(null)
+    try {
+      const resp = await api.post<{ workspace_root?: string }>('/onboarding/workspace', {
+        path: workspacePath.trim(),
+        create_if_missing: workspaceCreateMissing,
+      })
+      setWorkspaceSavedPath(resp?.workspace_root || workspacePath.trim())
+      setWorkspaceNeedsChoice(false)
+    } catch (err: unknown) {
+      const detail = err instanceof ApiError
+        ? (typeof err.response.data.detail === 'string' ? err.response.data.detail : '')
+        : err instanceof Error
+          ? err.message
+          : ''
+      setWorkspaceError(detail || 'Could not save that folder. Please check the path and try again.')
+    } finally {
+      setWorkspaceSaving(false)
+    }
+  }
+
+  const handleProviderSummaryAction = (providerId: string) => {
+    if (providerId === 'claude') {
+      onSelectProvider('Anthropic')
+    } else if (providerId === 'gemini') {
+      onSelectProvider('Google Gemini')
+    } else if (providerId === 'codex') {
+      window.open('https://developers.openai.com/codex/cli', '_blank')
+    }
+  }
+
   useEffect(() => {
     api.get<{ google_oauth_available?: boolean; google_connected?: boolean }>('/secrets/key-status')
       .then((data) => {
@@ -1336,7 +1414,115 @@ function ConnectStep({
         </a>
       </p>
 
-      {/* ── Which AI runs your chat ───────────────────────── */}
+      {/* First-run workspace folder selector (shown only when no project folder is configured) */}
+      {workspaceSavedPath && (
+        <div
+          className="mb-5 flex items-center gap-2 px-3 py-2 rounded-lg bg-green-500/10 border border-green-500/30 text-green-400 text-sm"
+          data-testid="workspace-saved-banner"
+        >
+          <Icon name="check_circle" size={16} />
+          <span>Project folder saved: {workspaceSavedPath}</span>
+        </div>
+      )}
+      {workspaceNeedsChoice && (
+        <div
+          className={`mb-5 p-4 rounded-xl border ${darkMode ? 'border-slate-700 bg-slate-800/50' : 'border-gray-200 bg-gray-50'}`}
+          data-testid="workspace-folder-card"
+        >
+          <p className={sectionDivider}>Choose your project folder</p>
+          <p className={`text-xs mb-3 ${subtextCls}`}>
+            Pick a folder on your Mac where yourOS should keep project files. You can change this later in Settings.
+          </p>
+          <div className="flex gap-2 mb-2">
+            <input
+              type="text"
+              value={workspacePath}
+              onChange={(e) => {
+                setWorkspacePath(e.target.value)
+                if (workspaceError) setWorkspaceError(null)
+              }}
+              placeholder="/Users/you/Projects"
+              className={`flex-1 border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 transition-colors ${inputCls}`}
+              data-testid="workspace-folder-input"
+            />
+            <button
+              type="button"
+              onClick={handleSaveWorkspace}
+              disabled={workspaceSaving}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg text-sm font-medium text-white transition-colors whitespace-nowrap"
+              data-testid="workspace-save-button"
+            >
+              {workspaceSaving ? 'Saving...' : 'Save folder'}
+            </button>
+          </div>
+          <label className={`flex items-center gap-2 text-xs cursor-pointer select-none ${subtextCls}`}>
+            <input
+              type="checkbox"
+              checked={workspaceCreateMissing}
+              onChange={(e) => setWorkspaceCreateMissing(e.target.checked)}
+              data-testid="workspace-create-if-missing"
+            />
+            <span>Create this folder if it does not exist yet</span>
+          </label>
+          {workspaceError && (
+            <p className="text-xs text-red-400 mt-2" data-testid="workspace-folder-error">
+              {workspaceError}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Guided 3-provider readiness summary (Claude, Gemini, Codex) */}
+      {threeProviders.length > 0 && (
+        <div
+          className={`mb-5 p-4 rounded-xl border ${darkMode ? 'border-slate-700 bg-slate-800/40' : 'border-gray-200 bg-white'}`}
+          data-testid="onboarding-providers-summary"
+        >
+          <p className={sectionDivider}>Connect your AI tools</p>
+          <p className={`text-xs mb-3 ${subtextCls}`} data-testid="providers-minimum-note">
+            You only need one connected AI tool to get started.
+          </p>
+          <div className="space-y-2">
+            {threeProviders.map((prov) => {
+              const badgeCls = prov.status === 'ready'
+                ? 'bg-green-500/15 text-green-400 border-green-500/30'
+                : prov.status === 'needs_sign_in'
+                  ? 'bg-amber-500/15 text-amber-500 border-amber-500/30'
+                  : darkMode
+                    ? 'bg-slate-800 text-slate-300 border-slate-700'
+                    : 'bg-gray-100 text-slate-600 border-gray-200'
+              return (
+                <div
+                  key={prov.id}
+                  data-testid={`provider-summary-${prov.id}`}
+                  className={`flex items-center justify-between gap-3 px-3 py-2 rounded-lg border ${darkMode ? 'border-slate-700/70 bg-slate-900/40' : 'border-gray-200 bg-gray-50/70'}`}
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium">{prov.name}</p>
+                    <span className={`inline-block mt-0.5 px-2 py-0.5 text-[11px] font-medium rounded-full border ${badgeCls}`}>
+                      {prov.plain_status}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleProviderSummaryAction(prov.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
+                      darkMode
+                        ? 'border-slate-600 text-slate-200 hover:border-blue-500'
+                        : 'border-gray-300 text-slate-700 hover:border-blue-500'
+                    }`}
+                    data-testid={`provider-summary-action-${prov.id}`}
+                  >
+                    {prov.action_label}
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Which AI runs your chat */}
       <div className="mb-5">
         <p className={sectionDivider}>Which AI runs your chat</p>
 

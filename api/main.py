@@ -74,6 +74,8 @@ from routers import turn_audit as turn_audit_router
 from routers import cross_search as cross_search_router
 from routers import dogfood_telemetry as dogfood_telemetry_router
 from routers import spec_critique as spec_critique_router
+from routers import engine as engine_router
+from routers import menubar as menubar_router
 from services.settings_store import is_enterprise_enabled
 
 
@@ -203,6 +205,12 @@ async def lifespan(app: FastAPI):
     # local account. Make them owner-only once per start.
     from services.secret_files import tighten_secret_file_modes
     await asyncio.to_thread(tighten_secret_file_modes)
+    if not _running_under_pytest():
+        try:
+            from services.engine_ownership import write_engine_owner_record
+            await asyncio.to_thread(write_engine_owner_record)
+        except Exception:
+            pass
     standby = is_standby_mode()
     app.state.standby = standby
     if standby:
@@ -459,6 +467,8 @@ app.include_router(reminders_router.router, prefix="/api")
 app.include_router(cross_search_router.router, prefix="/api")
 app.include_router(theme_rollup.router, prefix="/api")
 app.include_router(dogfood_telemetry_router.router, prefix="/api")
+app.include_router(engine_router.router, prefix="/api")
+app.include_router(menubar_router.router, prefix="/api")
 
 _ENTERPRISE_ROUTERS_MOUNTED: set[int] = set()
 
