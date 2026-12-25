@@ -24,3 +24,5 @@ pywebpush>=2.0.0
 PyJWT>=2.8.0
 # Vertex AI (Gemini Enterprise routing via ADC)
 google-cloud-aiplatform>=1.71
+# Image / GIF frame processing for chat previews
+Pillow>=10.0.0

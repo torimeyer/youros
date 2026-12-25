@@ -439,10 +439,11 @@ async def _call_claude(prompt: str) -> str:
 async def _call_via_cli(prompt: str) -> str:
     """Use the local claude CLI binary for a non-streaming single call."""
     import asyncio
-    import shutil
     import subprocess
 
-    claude_path = shutil.which("claude")
+    from services.cli_paths import resolve_cli_binary
+
+    claude_path = resolve_cli_binary("claude")
     if not claude_path:
         return ""
 

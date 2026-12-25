@@ -279,7 +279,22 @@ describe('Settings', () => {
       expect(toggle).toBeTruthy()
       fireEvent.click(toggle!)
 
-      expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { quiet_hours: false })
+      expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { quiet_hours_enabled: false })
+    })
+
+    it('hydrates quiet hours toggle from quiet_hours_enabled when quiet_hours is absent', async () => {
+      vi.mocked(api.get).mockImplementation((path: string) => {
+        if (path === '/settings') return Promise.resolve({ quiet_hours_enabled: false })
+        return Promise.resolve({})
+      })
+      try {
+        renderSettings()
+        await waitFor(() => {
+          expect(screen.getByTestId('quiet-hours-toggle')).toHaveAttribute('aria-checked', 'false')
+        })
+      } finally {
+        vi.mocked(api.get).mockResolvedValue({})
+      }
     })
   })
 

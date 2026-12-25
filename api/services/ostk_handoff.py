@@ -19,6 +19,7 @@ import subprocess
 from typing import Any, Optional
 
 from services import spawn_pipeline
+from services.cli_paths import resolve_cli_binary
 from services.event_bus import AGENT_COMPLETED, AGENT_DELTA, AGENT_SPAWNED, bus as _event_bus
 from services.runtime_provider import (
     SpawnNotSupportedError,
@@ -73,21 +74,7 @@ def _normalize_task_num(raw_task_id: Optional[str]) -> str:
 
 
 def _find_claude_binary() -> Optional[str]:
-    found = shutil.which("claude")
-    if found:
-        return found
-    home = Path.home()
-    for cand in (
-        home / ".local" / "bin" / "claude",
-        Path("/opt/homebrew/bin/claude"),
-        Path("/usr/local/bin/claude"),
-    ):
-        try:
-            if cand.is_file() and os.access(cand, os.X_OK):
-                return str(cand)
-        except Exception:
-            continue
-    return None
+    return resolve_cli_binary("claude")
 
 
 def _build_claude_env() -> dict[str, str]:

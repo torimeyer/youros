@@ -5869,7 +5869,8 @@ async def list_agents(
 
 
 import shutil
-CLAUDE_BIN = shutil.which("claude") or "claude"
+from services.cli_paths import resolve_cli_binary
+CLAUDE_BIN = resolve_cli_binary("claude") or "claude"
 
 MODEL_MAP = {
     "sonnet": "claude-sonnet-5-5",
@@ -8237,8 +8238,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             getattr(fnf, "filename", None),
         )
         missing = getattr(fnf, "filename", None) or (cmd[0] if cmd else "unknown")
-        import shutil as _shutil_retry
-        fresh_claude = _shutil_retry.which("claude")
+        fresh_claude = resolve_cli_binary("claude")
         if (
             fresh_claude
             and cmd
@@ -12599,7 +12599,7 @@ async def agent_attach_stream(websocket: WebSocket, name: str):
     # the subprocess spawn below will fail fast with a clear error.
     import os
     ostk_bin = (
-        shutil.which("ostk")
+        resolve_cli_binary("ostk", env_override="MYOS_OSTK_BIN")
         or os.environ.get("MYOS_OSTK_BIN")
         or str(Path.home() / ".local" / "bin" / "ostk")
     )

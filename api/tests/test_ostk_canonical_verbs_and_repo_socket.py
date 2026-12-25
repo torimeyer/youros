@@ -213,8 +213,8 @@ class TestPerRepoSocketPooling:
         self, tmp_path
     ):
         from services.ostk_socket import (
-            SOCKET_PATH,
             get_ostk_socket,
+            get_socket_path,
             reset_ostk_socket,
         )
 
@@ -228,7 +228,7 @@ class TestPerRepoSocketPooling:
         default_sock_1 = get_ostk_socket()
         default_sock_2 = get_ostk_socket()
         assert default_sock_1 is default_sock_2
-        assert default_sock_1.socket_path == SOCKET_PATH
+        assert default_sock_1.socket_path == get_socket_path()
 
         sock_a1 = get_ostk_socket(repo_a)
         sock_a2 = get_ostk_socket(str(alias_a))

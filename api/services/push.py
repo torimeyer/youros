@@ -11,6 +11,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 from services.youros_paths import youros_home
@@ -19,11 +24,105 @@ MYOS_DIR = youros_home()
 VAPID_KEYS_FILE = MYOS_DIR / "vapid_keys.json"
 SUBSCRIPTIONS_FILE = MYOS_DIR / "push_subscriptions.json"
 
+DEFAULT_VAPID_SUBJECT = "mailto:hi@getyouros.com"
+PUSH_HTTP_TIMEOUT_S = 10
+PUSH_DEDUP_WINDOW_S = 5.0
+_PUSH_DEDUP_MAX_ENTRIES = 256
+_PUSH_EXECUTOR_MAX_WORKERS = 2
+
 logger = logging.getLogger(__name__)
+
+_PUSH_EXECUTOR_LOCK = threading.Lock()
+_PUSH_EXECUTOR: Optional[ThreadPoolExecutor] = None
+
+
+def _get_vapid_subject() -> str:
+    """Return the VAPID subject claim, overridable via YOUROS_VAPID_SUBJECT."""
+    override = os.environ.get("YOUROS_VAPID_SUBJECT", "").strip()
+    return override or DEFAULT_VAPID_SUBJECT
+
+
+def _get_push_executor() -> ThreadPoolExecutor:
+    """Return the shared bounded background executor for Web Push delivery."""
+    global _PUSH_EXECUTOR
+    with _PUSH_EXECUTOR_LOCK:
+        if _PUSH_EXECUTOR is None:
+            _PUSH_EXECUTOR = ThreadPoolExecutor(
+                max_workers=_PUSH_EXECUTOR_MAX_WORKERS,
+                thread_name_prefix="youros-push",
+            )
+        return _PUSH_EXECUTOR
+
+
+def _parse_hhmm(value: object) -> Optional[int]:
+    """Parse an HH:MM string into minutes since midnight, or None if invalid."""
+    if not isinstance(value, str):
+        return None
+    parts = value.strip().split(":")
+    if len(parts) != 2:
+        return None
+    hour_str, minute_str = parts
+    if not (hour_str.isdigit() and minute_str.isdigit()):
+        return None
+    hour = int(hour_str)
+    minute = int(minute_str)
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return hour * 60 + minute
+
+
+def is_in_quiet_hours(
+    now: Optional[datetime] = None,
+    settings: Optional[dict] = None,
+) -> bool:
+    """Return True when ``now`` falls inside the configured quiet hours window.
+
+    Supports both daytime ranges (for example 09:00 to 17:00) and overnight
+    wraparound ranges (for example 22:00 to 07:00) using a half-open [start, end)
+    interval so notifications resume promptly at the end minute. Returns False
+    when quiet hours are disabled or start/end values are invalid.
+    """
+    if settings is None:
+        try:
+            from services.settings_store import settings_store
+
+            settings = settings_store.load()
+        except Exception:
+            return False
+
+    if not isinstance(settings, dict):
+        return False
+
+    if "quiet_hours_enabled" in settings:
+        enabled = bool(settings.get("quiet_hours_enabled"))
+    elif "quiet_hours" in settings:
+        enabled = bool(settings.get("quiet_hours"))
+    else:
+        return False
+
+    if not enabled:
+        return False
+
+    start_min = _parse_hhmm(settings.get("quiet_hours_start"))
+    end_min = _parse_hhmm(settings.get("quiet_hours_end"))
+    if start_min is None or end_min is None or start_min == end_min:
+        return False
+
+    current = now if now is not None else datetime.now()
+    current_min = current.hour * 60 + current.minute
+
+    if start_min < end_min:
+        return start_min <= current_min < end_min
+    return current_min >= start_min or current_min < end_min
 
 
 class PushService:
     """Manages VAPID keys and push subscriptions for Web Push."""
+
+    def __init__(self) -> None:
+        self._dedup_lock = threading.Lock()
+        self._recent_pushes: dict[tuple[str, str, str], float] = {}
+        self._dedup_window_s: float = PUSH_DEDUP_WINDOW_S
 
     def _ensure_dir(self) -> None:
         MYOS_DIR.mkdir(parents=True, exist_ok=True)
@@ -145,18 +244,50 @@ class PushService:
     # Sending push notifications
     # ------------------------------------------------------------------
 
+    def clear_dedup_cache(self) -> None:
+        """Clear the short-window burst deduplication cache."""
+        with self._dedup_lock:
+            self._recent_pushes.clear()
+
+    def _should_dedup(self, title: str, body: str, tag: str, urgent: bool) -> bool:
+        """Return True if an identical non-urgent push was sent within the window."""
+        if urgent:
+            return False
+        now_mono = time.monotonic()
+        cutoff = now_mono - self._dedup_window_s
+        key = (title, body, tag)
+        with self._dedup_lock:
+            expired = [k for k, ts in self._recent_pushes.items() if ts <= cutoff]
+            for k in expired:
+                self._recent_pushes.pop(k, None)
+            if key in self._recent_pushes:
+                return True
+            if len(self._recent_pushes) >= _PUSH_DEDUP_MAX_ENTRIES:
+                oldest_key = min(self._recent_pushes.items(), key=lambda item: item[1])[0]
+                self._recent_pushes.pop(oldest_key, None)
+            self._recent_pushes[key] = now_mono
+            return False
+
     def send_to_all(
         self,
         title: str,
         body: str,
         url: Optional[str] = None,
         tag: Optional[str] = None,
+        *,
+        urgent: bool = False,
+        respect_quiet_hours: bool = False,
+        now: Optional[datetime] = None,
+        settings: Optional[dict] = None,
     ) -> int:
         """Send a push notification to all subscriptions.
 
         Returns the number of successfully delivered pushes.
         Silently removes subscriptions that return 404/410 (unsubscribed).
         """
+        if respect_quiet_hours and not urgent and is_in_quiet_hours(now=now, settings=settings):
+            return 0
+
         subs = self._load_subscriptions()
         if not subs:
             return 0
@@ -166,7 +297,7 @@ class PushService:
             "title": title,
             "body": body,
             "url": url or "/",
-            "tag": tag or "myos",
+            "tag": tag or "yourOS",
         })
 
         delivered = 0
@@ -181,13 +312,16 @@ class PushService:
             )
             return 0
 
+        vapid_subject = _get_vapid_subject()
+
         for sub in subs:
             try:
                 webpush(
                     subscription_info=sub,
                     data=payload,
                     vapid_private_key=keys["private"],
-                    vapid_claims={"sub": "mailto:myos@localhost"},
+                    vapid_claims={"sub": vapid_subject},
+                    timeout=PUSH_HTTP_TIMEOUT_S,
                 )
                 delivered += 1
             except WebPushException as e:
@@ -207,6 +341,51 @@ class PushService:
             self._save_subscriptions(subs)
 
         return delivered
+
+    def dispatch_to_all(
+        self,
+        title: str,
+        body: str,
+        url: Optional[str] = "/",
+        tag: Optional[str] = "yourOS",
+        urgent: bool = False,
+        *,
+        respect_quiet_hours: bool = True,
+        now: Optional[datetime] = None,
+        settings: Optional[dict] = None,
+    ) -> Optional[Future]:
+        """Queue a non-blocking background Web Push delivery.
+
+        Enforces quiet hours (unless urgent=True or respect_quiet_hours=False)
+        and skips identical non-urgent bursts within PUSH_DEDUP_WINDOW_S.
+        Never raises and returns immediately so callers never stall the event loop.
+        """
+        try:
+            if respect_quiet_hours and not urgent and is_in_quiet_hours(now=now, settings=settings):
+                return None
+
+            effective_tag = tag or "yourOS"
+            if self._should_dedup(title, body, effective_tag, urgent):
+                return None
+
+            def _deliver() -> int:
+                try:
+                    return self.send_to_all(
+                        title=title,
+                        body=body,
+                        url=url or "/",
+                        tag=effective_tag,
+                        urgent=urgent,
+                        respect_quiet_hours=False,
+                    )
+                except Exception as exc:
+                    logger.debug("Background push dispatch failed: %s", exc)
+                    return 0
+
+            return _get_push_executor().submit(_deliver)
+        except Exception as exc:
+            logger.debug("Failed to enqueue push dispatch: %s", exc)
+            return None
 
 
 push_service = PushService()

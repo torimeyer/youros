@@ -15,6 +15,7 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from services.cli_paths import augmented_subprocess_env, resolve_cli_binary
 from services.youros_paths import youros_home
 
 MYOS_DIR = youros_home()
@@ -125,12 +126,14 @@ async def _call_claude(prompt: str) -> str:
             pass
 
     # Fall back to local claude binary.
-    claude_bin = shutil.which("claude")
+    claude_bin = resolve_cli_binary("claude")
     if claude_bin:
         try:
-            env = {k: v for k, v in os.environ.items() if k not in {
-                "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_API_KEY"
-            }}
+            env = augmented_subprocess_env({
+                k: v for k, v in os.environ.items() if k not in {
+                    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_API_KEY"
+                }
+            })
             proc = await asyncio.create_subprocess_exec(
                 claude_bin, "-p", prompt, "--model", "sonnet",
                 stdout=asyncio.subprocess.PIPE,
