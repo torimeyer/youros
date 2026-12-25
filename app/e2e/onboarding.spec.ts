@@ -162,10 +162,12 @@ test('connect step allows provider selection', async ({ page }) => {
   await expect(page.getByTestId('provider-Google Gemini').getByText('Selected')).toBeVisible()
 })
 
-test('Atlassian setup card is visible in Connect step when not connected', async ({ page }) => {
+// Work mode is off for a new install. OnboardingWizard.test.tsx covers it on.
+test('Atlassian setup card stays hidden in personal setup', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByTestId('step-connect')).toBeVisible()
-  await expect(page.getByTestId('onboarding-atlassian-card')).toBeVisible()
+  await expect(page.getByTestId('onboarding-github-card')).toBeVisible()
+  await expect(page.getByTestId('onboarding-atlassian-card')).toHaveCount(0)
 })
 
 test('GitHub setup card is visible in Connect step when not connected', async ({ page }) => {

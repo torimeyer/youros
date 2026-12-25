@@ -8,6 +8,11 @@ const API_BASE = hasCerts
   ? 'https://127.0.0.1:8000'
   : 'http://127.0.0.1:8000'
 
+// The dashboard keeps checking for updates, so the network never goes idle.
+// Wait for the footer itself.
+test.use({ actionTimeout: 20_000 })
+const appears = { timeout: 20_000 }
+
 test.beforeEach(async ({ request }) => {
   await request.patch(`${API_BASE}/api/settings`, { data: { onboarded: true } })
 })
@@ -18,22 +23,19 @@ test.beforeEach(async ({ request }) => {
 
 test('footer is visible on the dashboard', async ({ page }) => {
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
-  await expect(page.getByTestId('footer')).toBeVisible()
+  await expect(page.getByTestId('footer')).toBeVisible(appears)
   await expect(page.getByTestId('footer-link-about')).toBeVisible()
   await expect(page.getByTestId('footer-link-privacy')).toBeVisible()
 })
 
 test('footer About link points to /about', async ({ page }) => {
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
   const aboutLink = page.getByTestId('footer-link-about')
-  await expect(aboutLink).toHaveAttribute('href', '/about')
+  await expect(aboutLink).toHaveAttribute('href', '/about', appears)
 })
 
 test('footer Privacy link points to /privacy', async ({ page }) => {
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
   const privacyLink = page.getByTestId('footer-link-privacy')
-  await expect(privacyLink).toHaveAttribute('href', '/privacy')
+  await expect(privacyLink).toHaveAttribute('href', '/privacy', appears)
 })
