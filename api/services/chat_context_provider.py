@@ -17,6 +17,7 @@ from services import imessage_contacts
 from services import gmail
 from services import calendar as cal_service
 from services.ostk import ostk
+from services.platform_helpers import strftime_portable
 
 TOPIC_MAP: dict[str, set[str]] = {
     "gmail": {"email", "mail", "gmail", "inbox", "flight", "booking",
@@ -142,7 +143,7 @@ class ChatContextProvider:
                     return ""
                 try:
                     from datetime import datetime
-                    return datetime.fromisoformat(dt_str).strftime("%-I:%M%p").lower()
+                    return strftime_portable(datetime.fromisoformat(dt_str), "%-I:%M%p").lower()
                 except Exception:
                     return dt_str[:5]
 

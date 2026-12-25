@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from services.atomic_io import atomic_write_json
+from services.platform_helpers import strftime_portable
 from services.settings_store import settings_store
 from services.youros_paths import youros_home
 
@@ -186,7 +187,7 @@ async def _gather_briefing_facts() -> dict:
                 if start:
                     try:
                         dt = datetime.fromisoformat(start)
-                        time_str = dt.strftime("%-I:%M %p").lower()
+                        time_str = strftime_portable(dt, "%-I:%M %p").lower()
                     except Exception:
                         time_str = ""
                 facts["events"].append({"title": title, "time": time_str})
@@ -912,7 +913,7 @@ async def generate_action_items() -> list[dict]:
                     start_dt = start_dt.replace(tzinfo=timezone.utc)
                 # Only suggest prep for meetings that have not started yet
                 if start_dt > now:
-                    time_label = start_dt.strftime("%-I:%M %p").lower()
+                    time_label = strftime_portable(start_dt, "%-I:%M %p").lower()
                     cal_url = ev.get("htmlLink") or "https://calendar.google.com"
                     items.append({
                         "type": "prep_meeting",
@@ -1104,7 +1105,7 @@ async def _fetch_tomorrow_first_event(tomorrow_str: str) -> Optional[dict]:
             if local_start.strftime("%Y-%m-%d") == tomorrow_str:
                 matched = True
                 sort_key = local_start.isoformat()
-                time_str = local_start.strftime("%-I:%M %p").lower()
+                time_str = strftime_portable(local_start, "%-I:%M %p").lower()
         except ValueError:
             if start_val.startswith(tomorrow_str):
                 matched = True

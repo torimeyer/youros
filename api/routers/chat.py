@@ -29,6 +29,7 @@ from services.memory_trigger import handle as _handle_memory_trigger
 from config import PROJECT_ROOT
 from services.chat_context_provider import context_provider
 from services.ostk import ostk
+from services.platform_helpers import strftime_portable
 from services.settings_store import settings_store
 from services.youros_paths import youros_home
 
@@ -1630,7 +1631,7 @@ async def _handle_remind_me(text: str, websocket: WebSocket, tab_id: str = "", d
             conversation_tab_id=tab_id or None,
         )
         fire_local = parsed["fire_at_utc"].astimezone(__import__("zoneinfo").ZoneInfo(tz))
-        time_str = fire_local.strftime("%-I:%M %p on %a, %b %-d")
+        time_str = strftime_portable(fire_local, "%-I:%M %p on %a, %b %-d")
 
         # AC12: include channel in confirmation
         channel = r.get("channel", "default")

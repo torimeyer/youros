@@ -17,6 +17,8 @@ from services import chat_programs, chat_revision, chatgpt_sign_in
 from services import chat_providers as cp
 from services import claude_code_provider as cc
 from services import codex_provider as cx
+from services.process_control import is_pid_alive
+from tests.fake_cli import write_fake_cli
 
 
 def _settings(**values):
@@ -38,11 +40,7 @@ def _sent(ws) -> list[dict]:
 
 
 def _gone(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return False
-    except ProcessLookupError:
-        return True
+    return not is_pid_alive(pid)
 
 
 # ---------------------------------------------------------------------------
@@ -183,10 +181,7 @@ async def test_models_chat_options_returns_all_three_providers_and_pathways():
 
 @pytest_asyncio.fixture
 async def fake_agy(tmp_path, monkeypatch):
-    program = tmp_path / "agy"
-    fake = Path(__file__).with_name("fake_agy.py")
-    program.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
-    program.chmod(0o755)
+    program = write_fake_cli(tmp_path, "agy", Path(__file__).with_name("fake_agy.py"))
     log = tmp_path / "agy_log.jsonl"
     log.touch()
     monkeypatch.setenv("ANTIGRAVITY_CLI_PATH", str(program))
@@ -234,10 +229,7 @@ async def test_antigravity_provider_passes_selected_model_and_restarts_on_change
 
 @pytest_asyncio.fixture
 async def fake_codex(tmp_path, monkeypatch):
-    program = tmp_path / "codex"
-    fake = Path(__file__).with_name("fake_codex.py")
-    program.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
-    program.chmod(0o755)
+    program = write_fake_cli(tmp_path, "codex", Path(__file__).with_name("fake_codex.py"))
     log = tmp_path / "codex_log.jsonl"
     log.touch()
     monkeypatch.setenv("CODEX_CLI_PATH", str(program))

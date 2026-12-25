@@ -14,7 +14,9 @@ from __future__ import annotations
 import os
 import platform
 import shutil
+import stat
 import subprocess
+from datetime import date, datetime
 from pathlib import Path
 from typing import Union
 
@@ -167,13 +169,67 @@ def is_dir_link(path: Union[str, Path]) -> bool:
             return True
     except OSError:
         pass
-    is_junction_fn = getattr(p, "is_junction", None)
-    if callable(is_junction_fn):
+    # Path.is_junction only exists on Python 3.12+, so read the reparse tag.
+    try:
+        tag = getattr(os.lstat(p), "st_reparse_tag", 0)
+    except (OSError, ValueError):
+        return False
+    return bool(tag) and tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+
+
+def remove_dir_link(link: Union[str, Path]) -> bool:
+    """Remove a directory link itself, never anything inside its target.
+
+    Returns False, touching nothing, when ``link`` is a real folder.
+    """
+    p = Path(link)
+    if not is_dir_link(p):
+        return False
+    try:
+        os.unlink(p)
+        return True
+    except OSError:
+        pass
+    try:
+        # Refuses to remove a folder that has contents, so it stays safe.
+        os.rmdir(p)
+        return True
+    except OSError:
+        return False
+
+
+def detach_dir_links(root: Union[str, Path]) -> bool:
+    """On Windows, remove every directory link under ``root`` before it is deleted.
+
+    Agent workspaces link to the real task store and ``node_modules``. Git for
+    Windows can walk through an NTFS junction while deleting a workspace, which
+    would erase the user's real files, so callers must run this first and must
+    not delete ``root`` when it returns False. macOS and Linux tools never
+    follow links while deleting, so there it does nothing.
+    """
+    if not is_windows():
+        return True
+    base = Path(root)
+    if is_dir_link(base):
+        return False
+    pending = [base]
+    while pending:
+        folder = pending.pop()
         try:
-            return bool(is_junction_fn())
+            with os.scandir(folder) as entries:
+                children = [Path(entry.path) for entry in entries]
+        except FileNotFoundError:
+            continue
         except OSError:
-            pass
-    return False
+            return False
+        for child in children:
+            if is_dir_link(child):
+                if child.is_dir() or not child.is_file():
+                    if not remove_dir_link(child):
+                        return False
+            elif child.is_dir():
+                pending.append(child)
+    return True
 
 
 def create_dir_link(target: Union[str, Path], link: Union[str, Path]) -> bool:
@@ -249,3 +305,13 @@ def _escape_xml(text: str) -> str:
         .replace('"', "&quot;")
     )
     return escaped.replace("'", "''")
+
+
+def strftime_portable(value: Union[date, datetime], fmt: str) -> str:
+    """``strftime`` that accepts ``%-I`` style unpadded codes on every OS.
+
+    Windows spells them ``%#I`` and raises ValueError on ``%-I``.
+    """
+    if os.name == "nt":
+        fmt = fmt.replace("%-", "%#")
+    return value.strftime(fmt)

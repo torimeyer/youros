@@ -1,0 +1,175 @@
+name: Windows
+
+# Proves yourOS installs, starts, chats, and passes its tests on native Windows
+# (no WSL). Kept apart from ci.yml so the Linux gate stays small and fast.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  # yourOS always runs its server in UTF-8 mode on Windows (see api/run_server.py).
+  PYTHONUTF8: "1"
+
+jobs:
+  frontend:
+    name: Windows Frontend Build and Unit Tests
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: app
+
+      - name: Build the app
+        run: npm run build
+        working-directory: app
+
+      - name: Build again over the first build
+        run: npm run build
+        working-directory: app
+
+      - name: Run frontend unit tests
+        run: npx vitest run
+        working-directory: app
+
+  backend:
+    name: Windows Backend Tests
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: api/requirements.txt
+
+      - name: Install Python dependencies
+        run: pip install -r api/requirements.txt
+
+      - name: Run Windows, core, provider, and migration tests
+        working-directory: api
+        shell: bash
+        run: |
+          python -m pytest \
+            tests/test_windows_compat.py \
+            tests/test_windows_core.py \
+            tests/test_windows_providers.py \
+            tests/test_windows_lifecycle.py \
+            tests/test_zero_nr_guard.py \
+            tests/test_security_sprint1.py \
+            tests/test_chat_tool_guardrails.py \
+            tests/test_loopback_ws_guard.py \
+            tests/test_data_migrations.py \
+            tests/test_onboarding.py \
+            tests/test_settings.py \
+            tests/test_health.py \
+            tests/test_agents_snapshot_concurrent.py \
+            tests/test_platform_helpers.py \
+            tests/test_cli_paths_and_bundle.py \
+            tests/test_antigravity_provider.py \
+            tests/test_codex_provider.py \
+            tests/test_chat_model_picker.py \
+            tests/test_claude_code_provider.py \
+            tests/test_ai_tool_importer.py \
+            tests/test_mcp_catalog.py \
+            tests/test_upgrade.py \
+            tests/test_projects_delete.py \
+            -q
+
+  install-and-smoke:
+    name: Windows Install, Start, Chat, and Uninstall
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check the scripts in PowerShell 7
+        shell: pwsh
+        run: ./tests/test_install_windows.ps1
+
+      - name: Check the scripts in Windows PowerShell 5.1
+        shell: powershell
+        run: ./tests/test_install_windows.ps1
+
+      # Windows PowerShell 5.1 is what a fresh Windows PC has.
+      - name: Install
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -WithoutAutoStart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$HOME\.local\bin\ostk.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install a second time without losing settings
+        shell: powershell
+        run: |
+          $settings = "$HOME\.youros\settings.json"
+          $before = (Get-FileHash $settings).Hash
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -WithoutAutoStart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash $settings).Hash -ne $before) { throw "Reinstalling changed settings.json" }
+
+      - name: Start the server, check health, and stream a chat reply
+        shell: powershell
+        env:
+          YOUROS_MOCK_LLM: "1"
+        run: |
+          $py = Resolve-Path .\api\.venv\Scripts\python.exe
+          Start-Process -FilePath $py -ArgumentList '-X','utf8','run_server.py','--host','127.0.0.1','--port','8000' `
+            -WorkingDirectory .\api -RedirectStandardOutput server.out.log -RedirectStandardError server.err.log -WindowStyle Hidden
+          $ready = $false
+          foreach ($i in 1..45) {
+            try {
+              $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 http://127.0.0.1:8000/api/health
+              if ($r.StatusCode -eq 200) { $ready = $true; $r.Content; break }
+            } catch { }
+            Start-Sleep -Seconds 2
+          }
+          if (-not $ready) { Get-Content server.out.log, server.err.log -Tail 200; throw "The server never became healthy" }
+          & $py scripts\ci_chat_smoke.py ws://127.0.0.1:8000/ws/chat
+          if ($LASTEXITCODE -ne 0) { Get-Content server.err.log -Tail 200; exit $LASTEXITCODE }
+          $page = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 http://127.0.0.1:8000/
+          if ($page.Content -notmatch '<div id="root"') { throw "The app page did not load" }
+
+      - name: Stop the server
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\stop.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Start-Sleep -Seconds 2
+          if (Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue) { throw "Port 8000 is still in use after stop.ps1" }
+
+      - name: Uninstall and keep personal data
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Yes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "$HOME\.youros\settings.json")) { throw "Uninstall removed personal data" }
+          if (Test-Path "$HOME\.local\bin\youros.cmd") { throw "Uninstall left the youros command behind" }
