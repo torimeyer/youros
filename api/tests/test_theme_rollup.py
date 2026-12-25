@@ -306,8 +306,9 @@ _TICKETS = [
 
 
 @pytest.mark.asyncio
-async def test_rollup_jira_lane_returns_my_tickets_when_connected(client):
-    """Connected: the current user's assigned tickets pass straight through."""
+async def test_rollup_jira_lane_returns_my_tickets_when_connected(client, monkeypatch):
+    """Connected in Work mode: the current user's assigned tickets pass straight through."""
+    monkeypatch.setenv("YOUROS_ENTERPRISE_ENABLED", "1")
     with ExitStack() as stack:
         for p in _endpoint_patches(jira_connected=True):
             stack.enter_context(p)
@@ -322,6 +323,19 @@ async def test_rollup_jira_lane_returns_my_tickets_when_connected(client):
     assert jira["connected"] is True
     assert [t["key"] for t in jira["tickets"]] == ["PROJ-7", "PROJ-9"]
     assert jira["tickets"][0]["summary"] == "Fix the login flow"
+
+
+@pytest.mark.asyncio
+async def test_rollup_jira_lane_suppressed_when_work_mode_off(client, monkeypatch):
+    """Personal mode: leftover Jira credentials stay inactive when Work mode is off."""
+    monkeypatch.setenv("YOUROS_ENTERPRISE_ENABLED", "0")
+    with ExitStack() as stack:
+        for p in _endpoint_patches(jira_connected=True):
+            stack.enter_context(p)
+        resp = await client.get("/api/themes/rollup")
+
+    assert resp.status_code == 200
+    assert resp.json()["jira"] == {"connected": False, "tickets": []}
 
 
 @pytest.mark.asyncio

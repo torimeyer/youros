@@ -3,7 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, Link, useNavigate, useSearchPar
 import { useNotificationStore } from './stores/notifications'
 import { Layout } from './components/Layout'
 import { ErrorBoundary } from './components/ErrorBoundary'
-import { useAppStore } from './stores/app'
+import { TEAM_MODE_VISIBLE, useAppStore } from './stores/app'
 import { useRunningAgentsFeed } from './hooks/useRunningAgentsFeed'
 import { useSessionsFeed } from './hooks/useSessionsFeed'
 import { useDashboardFeed } from './hooks/useDashboardFeed'
@@ -76,7 +76,7 @@ function RouteNotFound() {
         Page not found
       </h1>
       <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 max-w-md">
-        This page is unavailable or belongs to the optional Enterprise and Work Extension.
+        This page is unavailable or belongs to optional Work mode.
       </p>
       <Link
         to="/"
@@ -227,7 +227,7 @@ export default function App() {
           </div>
         }>
         <Routes>
-          {enterpriseEnabled && (
+          {TEAM_MODE_VISIBLE && enterpriseEnabled && (
             <>
               <Route path="share/:token" element={<ShareView />} />
               <Route path="invite/:token" element={<InviteAccept />} />
@@ -274,14 +274,16 @@ export default function App() {
               <Route path="jira/:key" element={<Jira />} />
               <Route path="confluence" element={<Confluence />} />
               <Route path="confluence/:pageId" element={<Confluence />} />
-              <Route path="admin" element={<AdminLayout />}>
-                <Route index element={<AdminOverview />} />
-                <Route path="members" element={<AdminMembers />} />
-                <Route path="policies" element={<AdminPolicies />} />
-                <Route path="audit" element={<AdminAuditTrail />} />
-                <Route path="security" element={<AdminSecurity />} />
-              </Route>
             </>
+          )}
+          {TEAM_MODE_VISIBLE && enterpriseEnabled && (
+            <Route path="admin" element={<AdminLayout />}>
+              <Route index element={<AdminOverview />} />
+              <Route path="members" element={<AdminMembers />} />
+              <Route path="policies" element={<AdminPolicies />} />
+              <Route path="audit" element={<AdminAuditTrail />} />
+              <Route path="security" element={<AdminSecurity />} />
+            </Route>
           )}
           <Route path="*" element={<RouteNotFound />} />
         </Route>

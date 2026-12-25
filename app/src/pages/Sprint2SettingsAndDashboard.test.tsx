@@ -78,7 +78,8 @@ describe('Sprint 2 Track B: Settings consolidation, visibility, labels, and sele
       osName: 'yourOS',
       instanceName: 'yourOS',
       enterpriseEnabled: false,
-      powerUserMode: false,
+      enterpriseSaving: false,
+      enterpriseRuntimeReady: false,
       features: DEFAULT_FEATURE_TOGGLES.map((f) => ({ ...f })),
     })
     mockedApiGet.mockImplementation((url: string) => {
@@ -184,7 +185,7 @@ describe('Sprint 2 Track B: Settings consolidation, visibility, labels, and sele
   })
 
   it('binds GitHub and Atlassian status dots to live connected state and passes darkMode to GithubSetupCard', async () => {
-    useAppStore.setState({ enterpriseEnabled: true, darkMode: false })
+    useAppStore.setState({ enterpriseEnabled: true, enterpriseRuntimeReady: true, darkMode: false })
 
     render(
       <MemoryRouter>

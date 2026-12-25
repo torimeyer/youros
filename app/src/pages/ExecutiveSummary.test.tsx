@@ -32,6 +32,7 @@ import { api } from '../lib/api'
 
 const mockedApiGet = vi.mocked(api.get)
 const mockedApiPost = vi.mocked(api.post)
+const mockedApiPut = vi.mocked(api.put)
 
 const configuredResponse = {
   configured: true,
@@ -151,5 +152,83 @@ describe('ExecutiveSummary', () => {
         },
       )
     })
+  })
+
+  it('only calls GET /portfolio/health on mount and saves inline setup from unconfigured view', async () => {
+    mockedApiGet
+      .mockResolvedValueOnce(unconfiguredResponse)
+      .mockResolvedValueOnce(configuredResponse)
+    mockedApiPut.mockResolvedValueOnce({
+      ok: true,
+      configured: true,
+      source_mode: 'jira',
+      board_or_jql: 'PROJ',
+      confidence_field_id: 'customfield_10001',
+    })
+
+    renderPage()
+
+    expect(await screen.findByText('Set up Executive Summary')).toBeTruthy()
+    expect(mockedApiGet).toHaveBeenCalledTimes(1)
+    expect(mockedApiGet).toHaveBeenCalledWith('/portfolio/health')
+
+    fireEvent.click(screen.getByTestId('source-mode-jira'))
+    fireEvent.change(screen.getByLabelText('Jira project or JQL'), {
+      target: { value: 'PROJ' },
+    })
+    fireEvent.change(screen.getByLabelText('Confidence custom field ID'), {
+      target: { value: 'customfield_10001' },
+    })
+    fireEvent.click(screen.getByTestId('save-executive-summary-setup'))
+
+    await waitFor(() => {
+      expect(mockedApiPut).toHaveBeenCalledWith('/portfolio/config', {
+        source_mode: 'jira',
+        board_or_jql: 'PROJ',
+        confidence_field_id: 'customfield_10001',
+      })
+    })
+    expect(await screen.findByTestId('section-rollup-tree')).toBeTruthy()
+  })
+
+  it('lazily loads GET /portfolio/config when Edit setup is clicked and renders write-back diff details', async () => {
+    const detailedResponse = {
+      ...configuredResponse,
+      pending_approvals: [
+        {
+          ...configuredResponse.pending_approvals[0],
+          current_value: 'On track',
+          confidence_field_id: 'customfield_10001',
+          jira_site: 'acme.atlassian.net',
+        },
+      ],
+    }
+    mockedApiGet
+      .mockResolvedValueOnce(detailedResponse)
+      .mockResolvedValueOnce({
+        configured: true,
+        source_mode: 'jira',
+        board_or_jql: 'PROJ',
+        confidence_field_id: 'customfield_10001',
+      })
+
+    renderPage()
+
+    const diffRow = await screen.findByTestId('writeback-diff-INIT-10')
+    expect(within(diffRow).getByText(/customfield_10001/)).toBeTruthy()
+    expect(within(diffRow).getByText(/On track -> Off track/)).toBeTruthy()
+    expect(within(diffRow).getByText(/acme\.atlassian\.net/)).toBeTruthy()
+
+    // Still only 1 GET on mount before clicking Edit setup.
+    expect(mockedApiGet).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByTestId('edit-executive-summary-setup'))
+
+    await waitFor(() => {
+      expect(mockedApiGet).toHaveBeenCalledWith('/portfolio/config')
+    })
+    expect((await screen.findByLabelText('Confidence custom field ID') as HTMLInputElement).value).toBe(
+      'customfield_10001',
+    )
   })
 })

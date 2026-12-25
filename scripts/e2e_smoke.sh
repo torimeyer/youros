@@ -1253,7 +1253,21 @@ print(s.get('features',{}).get('Specs', True))
             phase_fail "journey: Drive auth status unexpected ($drive_auth)"
         fi
         settings_ent_enabled=$(curl -sS $CURL_OPTS "${API_BASE}/api/settings" 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin).get('enterprise_enabled', False))" 2>/dev/null)
-        if [ "$settings_ent_enabled" = "True" ]; then
+        _raw_team_env="${YOUROS_TEAM_MODE_ENABLED:-}"
+        _srv_pid=$(lsof -tiTCP:"${API_PORT}" -sTCP:LISTEN 2>/dev/null | head -n 1 || true)
+        if [ -n "$_srv_pid" ]; then
+            _srv_team_env=$(ps eww -p "$_srv_pid" 2>/dev/null | tr ' ' '\n' | sed -n 's/^YOUROS_TEAM_MODE_ENABLED=//p' | head -n 1 || true)
+            if [ -n "$_srv_team_env" ]; then
+                _raw_team_env="$_srv_team_env"
+            elif ps eww -p "$_srv_pid" >/dev/null 2>&1; then
+                _raw_team_env=""
+            fi
+        fi
+        case "$(printf '%s' "$_raw_team_env" | tr '[:upper:]' '[:lower:]')" in
+            1|true|yes|on) team_smoke_enabled="True" ;;
+            *) team_smoke_enabled="False" ;;
+        esac
+        if [ "$settings_ent_enabled" = "True" ] || [ "$team_smoke_enabled" = "True" ]; then
             atlassian_auth=$(curl -sS $CURL_OPTS "${API_BASE}/api/atlassian/status" 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin).get('connected','missing'))" 2>/dev/null)
             if [ "$atlassian_auth" = "True" ] || [ "$atlassian_auth" = "False" ]; then
                 phase_pass "journey: Atlassian auth status returns boolean"
@@ -1263,9 +1277,9 @@ print(s.get('features',{}).get('Specs', True))
         else
             atlassian_code=$(curl -sS $CURL_OPTS -o /dev/null -w "%{http_code}" "${API_BASE}/api/atlassian/status" 2>/dev/null)
             if [ "$atlassian_code" = "404" ]; then
-                phase_pass "journey: Atlassian status gated (404) when enterprise_enabled=false"
+                phase_pass "journey: Atlassian status gated (404) when Work mode is off"
             else
-                phase_fail "journey: expected /api/atlassian/status 404 when enterprise_enabled=false, got $atlassian_code"
+                phase_fail "journey: expected /api/atlassian/status 404 when Work mode is off, got $atlassian_code"
             fi
         fi
         github_auth=$(curl -sS $CURL_OPTS "${API_BASE}/api/github/status" 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin).get('connected','missing'))" 2>/dev/null)
@@ -1367,8 +1381,8 @@ print(d.get('id', d.get('rule_id', d.get('rule',{}).get('id',''))))
         fi
         check_http_json "journey: list recurring rules"             "/api/recurring"             ""
 
-        # --- Journey: Shares CRUD (gated on enterprise_enabled) ---
-        if [ "$settings_ent_enabled" = "True" ]; then
+        # --- Journey: Shares CRUD (gated on YOUROS_TEAM_MODE_ENABLED) ---
+        if [ "$team_smoke_enabled" = "True" ]; then
             share_resp=$(curl -sS $CURL_OPTS -X POST "${API_BASE}/api/shares" \
                 -H 'content-type: application/json' \
                 -d '{"share_type":"task_list","content_ids":["e2e-fake-id"],"title":"e2e share test"}' 2>/dev/null)
@@ -1391,9 +1405,9 @@ print(d.get('token', d.get('share',{}).get('token','')))
         else
             shares_code=$(curl -sS $CURL_OPTS -o /dev/null -w "%{http_code}" "${API_BASE}/api/shares" 2>/dev/null)
             if [ "$shares_code" = "404" ]; then
-                phase_pass "journey: shares gated (404) when enterprise_enabled=false"
+                phase_pass "journey: shares gated (404) when YOUROS_TEAM_MODE_ENABLED is off"
             else
-                phase_fail "journey: expected /api/shares 404 when enterprise_enabled=false, got $shares_code"
+                phase_fail "journey: expected /api/shares 404 when YOUROS_TEAM_MODE_ENABLED is off, got $shares_code"
             fi
         fi
 
@@ -1635,7 +1649,7 @@ print(msgs[0].get('id','') if msgs else '')
         # =================================================================
 
         # --- Enterprise lifecycle: org, members, policies, isolation, SSO ---
-        if [ "$settings_ent_enabled" = "True" ]; then
+        if [ "$team_smoke_enabled" = "True" ]; then
             check_http_json "enterprise: GET state"                          "/api/enterprise"            '"enabled"'
             check_http_json "enterprise: GET policies"                       "/api/enterprise/policies"   '"policies"'
             check_http_json "enterprise: GET audit"                          "/api/enterprise/audit"      '"events"'
@@ -1752,9 +1766,9 @@ print(d.get('id', d.get('member',{}).get('id','')))
             admin_code=$(curl -sS $CURL_OPTS -o /dev/null -w "%{http_code}" "${API_BASE}/admin" 2>/dev/null)
             ent_code=$(curl -sS $CURL_OPTS -o /dev/null -w "%{http_code}" "${API_BASE}/api/enterprise" 2>/dev/null)
             if [ "$admin_code" = "404" ] && [ "$ent_code" = "404" ]; then
-                phase_pass "enterprise: /admin and /api/enterprise gated (404) when enterprise_enabled=false"
+                phase_pass "enterprise: /admin and /api/enterprise gated (404) when YOUROS_TEAM_MODE_ENABLED is off"
             else
-                phase_fail "enterprise: expected 404 for /admin ($admin_code) and /api/enterprise ($ent_code) when enterprise_enabled=false"
+                phase_fail "enterprise: expected 404 for /admin ($admin_code) and /api/enterprise ($ent_code) when YOUROS_TEAM_MODE_ENABLED is off"
             fi
         fi
 

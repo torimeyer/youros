@@ -59,10 +59,11 @@ def test_budget_allowed_solo_mode(tmp_path):
     assert reason == ""
 
 
-def test_budget_blocked_over_limit(tmp_path):
-    """Budget exceeding the org limit should be blocked."""
+def test_budget_blocked_over_limit(tmp_path, monkeypatch):
+    """Budget exceeding the org limit should be blocked in Team mode."""
     from services.policy_enforcement import check_budget
 
+    monkeypatch.setenv("YOUROS_TEAM_MODE_ENABLED", "1")
     with _patch_enterprise(tmp_path, _enterprise_json(max_budget=5.0)):
         allowed, reason = check_budget(6.0)
     assert allowed is False
@@ -70,10 +71,11 @@ def test_budget_blocked_over_limit(tmp_path):
     assert "$5.00" in reason
 
 
-def test_budget_allowed_under_limit(tmp_path):
-    """Budget at or under the org limit should pass."""
+def test_budget_allowed_under_limit(tmp_path, monkeypatch):
+    """Budget at or under the org limit should pass in Team mode."""
     from services.policy_enforcement import check_budget
 
+    monkeypatch.setenv("YOUROS_TEAM_MODE_ENABLED", "1")
     with _patch_enterprise(tmp_path, _enterprise_json(max_budget=10.0)):
         allowed, reason = check_budget(10.0)
     assert allowed is True
@@ -84,19 +86,21 @@ def test_budget_allowed_under_limit(tmp_path):
 # Approval threshold
 # ---------------------------------------------------------------------------
 
-def test_approval_required_above_threshold(tmp_path):
-    """Budget above the approval threshold requires approval."""
+def test_approval_required_above_threshold(tmp_path, monkeypatch):
+    """Budget above the approval threshold requires approval in Team mode."""
     from services.policy_enforcement import check_approval_required
 
+    monkeypatch.setenv("YOUROS_TEAM_MODE_ENABLED", "1")
     with _patch_enterprise(tmp_path, _enterprise_json(approval_above=3.0)):
         result = check_approval_required(4.0)
     assert result is True
 
 
-def test_approval_not_required_below_threshold(tmp_path):
-    """Budget at or below the threshold does not require approval."""
+def test_approval_not_required_below_threshold(tmp_path, monkeypatch):
+    """Budget at or below the threshold does not require approval in Team mode."""
     from services.policy_enforcement import check_approval_required
 
+    monkeypatch.setenv("YOUROS_TEAM_MODE_ENABLED", "1")
     with _patch_enterprise(tmp_path, _enterprise_json(approval_above=5.0)):
         result = check_approval_required(5.0)
     assert result is False
@@ -115,10 +119,11 @@ def test_approval_not_required_solo_mode(tmp_path):
 # Isolation permissions
 # ---------------------------------------------------------------------------
 
-def test_isolation_sealed_blocks_shell(tmp_path):
-    """Sealed mode should block shell access."""
+def test_isolation_sealed_blocks_shell(tmp_path, monkeypatch):
+    """Sealed mode should block shell access in Team mode."""
     from services.policy_enforcement import check_isolation_permissions
 
+    monkeypatch.setenv("YOUROS_TEAM_MODE_ENABLED", "1")
     with _patch_enterprise(tmp_path, _enterprise_json(isolation_level="sealed")):
         allowed, reason = check_isolation_permissions(["shell"])
     assert allowed is False
@@ -126,10 +131,11 @@ def test_isolation_sealed_blocks_shell(tmp_path):
     assert "Sealed" in reason
 
 
-def test_isolation_governed_blocks_file_write(tmp_path):
-    """Governed mode should block file:write."""
+def test_isolation_governed_blocks_file_write(tmp_path, monkeypatch):
+    """Governed mode should block file:write in Team mode."""
     from services.policy_enforcement import check_isolation_permissions
 
+    monkeypatch.setenv("YOUROS_TEAM_MODE_ENABLED", "1")
     with _patch_enterprise(tmp_path, _enterprise_json(isolation_level="governed")):
         allowed, reason = check_isolation_permissions(["file:write"])
     assert allowed is False
@@ -137,10 +143,11 @@ def test_isolation_governed_blocks_file_write(tmp_path):
     assert "Governed" in reason
 
 
-def test_isolation_open_allows_everything(tmp_path):
-    """Open mode allows all standard tools."""
+def test_isolation_open_allows_everything(tmp_path, monkeypatch):
+    """Open mode allows all standard tools in Team mode."""
     from services.policy_enforcement import check_isolation_permissions
 
+    monkeypatch.setenv("YOUROS_TEAM_MODE_ENABLED", "1")
     tools = ["shell", "file:read", "file:write", "file:edit", "web:search", "web:fetch"]
     with _patch_enterprise(tmp_path, _enterprise_json(isolation_level="open")):
         allowed, reason = check_isolation_permissions(tools)
@@ -162,10 +169,11 @@ def test_isolation_solo_mode_allows_everything(tmp_path):
 # Effective permissions
 # ---------------------------------------------------------------------------
 
-def test_effective_permissions_returns_correct_list(tmp_path):
-    """Effective permissions should match the isolation level config."""
+def test_effective_permissions_returns_correct_list(tmp_path, monkeypatch):
+    """Effective permissions should match the isolation level config in Team mode."""
     from services.policy_enforcement import get_effective_permissions, ISOLATION_LEVELS
 
+    monkeypatch.setenv("YOUROS_TEAM_MODE_ENABLED", "1")
     with _patch_enterprise(tmp_path, _enterprise_json(isolation_level="governed")):
         perms = get_effective_permissions()
     assert perms == ISOLATION_LEVELS["governed"]["agent_permissions"]
@@ -178,6 +186,26 @@ def test_effective_permissions_solo_mode(tmp_path):
     with _patch_enterprise(tmp_path, data=None):
         perms = get_effective_permissions()
     assert perms == ISOLATION_LEVELS["open"]["agent_permissions"]
+
+
+def test_populated_enterprise_json_ignored_when_team_mode_off(tmp_path, monkeypatch):
+    """Leftover enterprise.json must be ignored in both Personal and solo Work mode."""
+    from services.policy_enforcement import (
+        ISOLATION_LEVELS,
+        check_approval_required,
+        check_budget,
+        check_isolation_permissions,
+        get_effective_permissions,
+    )
+
+    monkeypatch.delenv("YOUROS_TEAM_MODE_ENABLED", raising=False)
+    monkeypatch.setenv("YOUROS_ENTERPRISE_ENABLED", "1")
+    strict_org = _enterprise_json(max_budget=1.0, approval_above=0.5, isolation_level="sealed")
+    with _patch_enterprise(tmp_path, strict_org):
+        assert check_budget(999.0) == (True, "")
+        assert check_approval_required(999.0) is False
+        assert check_isolation_permissions(["shell", "file:write"]) == (True, "")
+        assert get_effective_permissions() == ISOLATION_LEVELS["open"]["agent_permissions"]
 
 
 # ---------------------------------------------------------------------------

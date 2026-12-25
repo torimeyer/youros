@@ -94,6 +94,35 @@ def _adf_to_plain(adf: dict | str | None) -> str:
     return "".join(parts)
 
 
+def _collect_adf_urls(node: object, out: list[str]) -> None:
+    """Collect hyperlink and smart-card URLs embedded inside an ADF tree."""
+    if not isinstance(node, dict):
+        return
+    if node.get("type") == "inlineCard":
+        url = (node.get("attrs") or {}).get("url")
+        if isinstance(url, str) and url.strip():
+            out.append(url.strip())
+    for mark in node.get("marks") or []:
+        if isinstance(mark, dict) and mark.get("type") == "link":
+            href = (mark.get("attrs") or {}).get("href")
+            if isinstance(href, str) and href.strip():
+                out.append(href.strip())
+    for child in node.get("content") or []:
+        _collect_adf_urls(child, out)
+
+
+def _extract_description_text(adf: dict | str | None) -> str:
+    """Render an issue description (ADF dict or plain string) while keeping embedded URLs."""
+    text = _adf_to_plain(adf)
+    if isinstance(adf, dict):
+        urls: list[str] = []
+        _collect_adf_urls(adf, urls)
+        missing_urls = [u for u in urls if u not in text]
+        if missing_urls:
+            text = (text + " " + " ".join(missing_urls)).strip()
+    return text
+
+
 def _cache_get(key: tuple):
     entry = _response_cache.get(key)
     if not entry:
@@ -581,15 +610,34 @@ async def disconnect() -> None:
     _cache_clear()
 
 
-async def list_assigned_issues() -> list[dict]:
+async def list_assigned_issues(extra_fields: Optional[list[str]] = None) -> list[dict]:
     """Return issues assigned to the current user that are not done."""
-    cache_key = ("list_assigned_issues",)
+    cleaned_extra = [f.strip() for f in (extra_fields or []) if isinstance(f, str) and f.strip()]
+    cache_key: tuple = (
+        ("list_assigned_issues", tuple(cleaned_extra))
+        if cleaned_extra
+        else ("list_assigned_issues",)
+    )
     cached = _cache_get(cache_key)
     if cached is not None:
         return cached  # type: ignore[return-value]
 
     jql = "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC"
-    fields = ["summary", "status", "priority", "issuetype", "updated", "duedate", "assignee", "reporter"]
+    fields = [
+        "summary",
+        "status",
+        "priority",
+        "issuetype",
+        "updated",
+        "duedate",
+        "assignee",
+        "reporter",
+        "parent",
+        "description",
+    ]
+    for fid in cleaned_extra:
+        if fid not in fields:
+            fields.append(fid)
 
     async def call(client, auth_kwargs, base_url, site):
         return await client.post(
@@ -616,7 +664,7 @@ async def list_assigned_issues() -> list[dict]:
         status_obj = fields_data.get("status") or {}
         priority_obj = fields_data.get("priority") or {}
         issuetype_obj = fields_data.get("issuetype") or {}
-        issues.append({
+        row: dict = {
             "key": item.get("key", ""),
             "summary": fields_data.get("summary", ""),
             "status": status_obj.get("name", ""),
@@ -625,7 +673,15 @@ async def list_assigned_issues() -> list[dict]:
             "updated": fields_data.get("updated", ""),
             "due": fields_data.get("duedate") or "",
             "url": f"https://{site}/browse/{item.get('key', '')}",
-        })
+        }
+        if "parent" in fields_data:
+            row["parent"] = fields_data.get("parent")
+        if "description" in fields_data:
+            row["description"] = _extract_description_text(fields_data.get("description"))
+        for fid in cleaned_extra:
+            if fid in fields_data:
+                row[fid] = fields_data.get(fid)
+        issues.append(row)
 
     _cache_set(cache_key, issues)
     return issues
@@ -1047,21 +1103,43 @@ async def list_blocked_issues() -> list[dict]:
 # Dashboard widget readers (spec jira-and-confluence-dashboard-widgets)
 # ---------------------------------------------------------------------------
 
-async def run_jql(jql: str, limit: int = 10) -> list[dict]:
+async def run_jql(
+    jql: str,
+    limit: int = 10,
+    extra_fields: Optional[list[str]] = None,
+) -> list[dict]:
     """Run any JQL query and return rows shaped for dashboard widgets.
 
-    Rows: {key, summary, status, priority, type, updated, due, url}.
+    Rows: {key, summary, status, priority, type, updated, due, url} plus
+    optional parent/description when returned by Jira.
     Results are capped at 25 and cached briefly. Returns [] instead of
     raising when Atlassian is disconnected, unreachable, or errors, so
     widget cards degrade to an empty state.
     """
     limit = min(limit, 25)
-    cache_key = ("run_jql", jql, limit)
+    cleaned_extra = [f.strip() for f in (extra_fields or []) if isinstance(f, str) and f.strip()]
+    cache_key: tuple = (
+        ("run_jql", jql, limit, tuple(cleaned_extra))
+        if cleaned_extra
+        else ("run_jql", jql, limit)
+    )
     cached = _cache_get(cache_key)
     if cached is not None:
         return cached  # type: ignore[return-value]
 
-    fields = ["summary", "status", "priority", "issuetype", "updated", "duedate"]
+    fields = [
+        "summary",
+        "status",
+        "priority",
+        "issuetype",
+        "updated",
+        "duedate",
+        "parent",
+        "description",
+    ]
+    for fid in cleaned_extra:
+        if fid not in fields:
+            fields.append(fid)
 
     async def call(client, auth_kwargs, base_url, site):
         return await client.post(
@@ -1083,7 +1161,7 @@ async def run_jql(jql: str, limit: int = 10) -> list[dict]:
         status_obj = fields_data.get("status") or {}
         priority_obj = fields_data.get("priority") or {}
         issuetype_obj = fields_data.get("issuetype") or {}
-        rows.append({
+        row: dict = {
             "key": item.get("key", ""),
             "summary": fields_data.get("summary", ""),
             "status": status_obj.get("name", ""),
@@ -1092,7 +1170,15 @@ async def run_jql(jql: str, limit: int = 10) -> list[dict]:
             "updated": fields_data.get("updated", ""),
             "due": fields_data.get("duedate") or "",
             "url": f"https://{site}/browse/{item.get('key', '')}",
-        })
+        }
+        if "parent" in fields_data:
+            row["parent"] = fields_data.get("parent")
+        if "description" in fields_data:
+            row["description"] = _extract_description_text(fields_data.get("description"))
+        for fid in cleaned_extra:
+            if fid in fields_data:
+                row[fid] = fields_data.get(fid)
+        rows.append(row)
 
     _cache_set(cache_key, rows)
     return rows

@@ -345,14 +345,15 @@ def test_ask_before_edits_produces_supervised_accept_edits_and_default_cli_flags
         assert "--dangerously-skip-permissions" not in flags
 
 
-def test_enterprise_locked_overrides_personal_autonomous(tmp_path):
-    """Enterprise 'locked' isolation overrides personal 'autonomous' setting."""
+def test_enterprise_locked_overrides_personal_autonomous(tmp_path, monkeypatch):
+    """Enterprise 'locked' isolation overrides personal 'autonomous' setting in Team mode."""
     from services.policy_enforcement import (
         get_claude_cli_permission_flags,
         get_isolation_level,
         isolation_to_permission_mode,
     )
 
+    monkeypatch.setenv("YOUROS_TEAM_MODE_ENABLED", "1")
     patch_sf, _ = _patch_settings(
         tmp_path, {"os_name": "yourOS", "agent_permission_mode": "autonomous"}
     )
@@ -365,14 +366,15 @@ def test_enterprise_locked_overrides_personal_autonomous(tmp_path):
         assert flags == ["--permission-mode", "plan"]
 
 
-def test_enterprise_supervised_overrides_personal_autonomous(tmp_path):
-    """Enterprise 'supervised' isolation overrides personal 'autonomous' setting."""
+def test_enterprise_supervised_overrides_personal_autonomous(tmp_path, monkeypatch):
+    """Enterprise 'supervised' isolation overrides personal 'autonomous' setting in Team mode."""
     from services.policy_enforcement import (
         get_claude_cli_permission_flags,
         get_isolation_level,
         isolation_to_permission_mode,
     )
 
+    monkeypatch.setenv("YOUROS_TEAM_MODE_ENABLED", "1")
     patch_sf, _ = _patch_settings(
         tmp_path, {"os_name": "yourOS", "agent_permission_mode": "autonomous"}
     )
@@ -385,19 +387,64 @@ def test_enterprise_supervised_overrides_personal_autonomous(tmp_path):
         assert flags == ["--permission-mode", "default"]
 
 
-def test_enterprise_without_explicit_isolation_falls_back_to_personal_mode(tmp_path):
-    """Enterprise org with no explicit isolation_level defers to personal setting."""
+def test_enterprise_without_explicit_isolation_falls_back_to_personal_mode(tmp_path, monkeypatch):
+    """Enterprise org with no explicit isolation_level defers to personal setting in Team mode."""
     from services.policy_enforcement import (
         get_claude_cli_permission_flags,
         get_isolation_level,
     )
 
+    monkeypatch.setenv("YOUROS_TEAM_MODE_ENABLED", "1")
     patch_sf, _ = _patch_settings(
         tmp_path, {"os_name": "yourOS", "agent_permission_mode": "ask_before_edits"}
     )
     with patch_sf, _patch_enterprise(tmp_path, _enterprise_json(isolation_level=None)):
         assert get_isolation_level() == "supervised"
         assert get_claude_cli_permission_flags() == ["--permission-mode", "default"]
+
+
+def test_personal_mode_ignores_populated_enterprise_json(tmp_path, monkeypatch):
+    """With Team mode off and enterprise_enabled=False, leftover enterprise.json is ignored."""
+    from services.policy_enforcement import (
+        get_claude_cli_permission_flags,
+        get_isolation_level,
+    )
+
+    monkeypatch.delenv("YOUROS_TEAM_MODE_ENABLED", raising=False)
+    patch_sf, _ = _patch_settings(
+        tmp_path,
+        {
+            "os_name": "yourOS",
+            "enterprise_enabled": False,
+            "agent_permission_mode": "autonomous",
+        },
+    )
+    with patch_sf, _patch_enterprise(tmp_path, _enterprise_json(isolation_level="locked")):
+        assert get_isolation_level() == "open"
+        assert get_claude_cli_permission_flags() == ["--dangerously-skip-permissions"]
+    assert (tmp_path / "enterprise.json").exists()
+
+
+def test_solo_work_mode_ignores_populated_enterprise_json(tmp_path, monkeypatch):
+    """With solo Work mode ON (enterprise_enabled=True) and Team mode unset, enterprise.json is ignored."""
+    from services.policy_enforcement import (
+        get_claude_cli_permission_flags,
+        get_isolation_level,
+    )
+
+    monkeypatch.delenv("YOUROS_TEAM_MODE_ENABLED", raising=False)
+    patch_sf, _ = _patch_settings(
+        tmp_path,
+        {
+            "os_name": "yourOS",
+            "enterprise_enabled": True,
+            "agent_permission_mode": "autonomous",
+        },
+    )
+    with patch_sf, _patch_enterprise(tmp_path, _enterprise_json(isolation_level="locked")):
+        assert get_isolation_level() == "open"
+        assert get_claude_cli_permission_flags() == ["--dangerously-skip-permissions"]
+    assert (tmp_path / "enterprise.json").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -489,7 +536,7 @@ async def test_ostk_handoff_uses_permission_flags_for_ask_before_edits(tmp_path)
     worktree_dir = tmp_path / "wt"
     worktree_dir.mkdir()
     youros_dir = tmp_path / "youros_home"
-    youros_dir.mkdir()
+    youros_dir.mkdir(exist_ok=True)
 
     patch_sf, _ = _patch_settings(
         tmp_path, {"os_name": "yourOS", "agent_permission_mode": "ask_before_edits"}

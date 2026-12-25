@@ -941,8 +941,7 @@ describe('Sidebar grouped nav', () => {
     expect(gmailCalls).toHaveLength(0)
   })
 
-  it('ostk entry is retired from sidebar navigation even when power user mode is on', () => {
-    useAppStore.setState({ powerUserMode: true })
+  it('ostk entry is retired from sidebar navigation', () => {
     renderSidebar()
     if (!screen.queryByTestId('group-items-integrations')) {
       fireEvent.click(screen.getByTestId('group-header-integrations'))
@@ -1679,7 +1678,7 @@ describe('Activity obeys its feature switch (→2884)', () => {
       persistentToastIds: new Set<string>(),
       firedKeys: new Set<string>(),
     })
-    useAppStore.setState({ osName: 'yourOS', features: DEFAULT_FEATURES, powerUserMode: false })
+    useAppStore.setState({ osName: 'yourOS', features: DEFAULT_FEATURES })
     mockedApiGet.mockImplementation((url: string) => {
       if (url.startsWith('/agents')) return Promise.resolve({ agents: [] })
       if (url === '/tasks/counts') return Promise.resolve({ open: 0 })
@@ -1730,7 +1729,7 @@ describe('bring hidden nav items back from the sidebar (→2886)', () => {
       persistentToastIds: new Set<string>(),
       firedKeys: new Set<string>(),
     })
-    useAppStore.setState({ osName: 'yourOS', features: DEFAULT_FEATURES, powerUserMode: false })
+    useAppStore.setState({ osName: 'yourOS', features: DEFAULT_FEATURES })
     mockedApiGet.mockImplementation((url: string) => {
       if (url.startsWith('/agents')) return Promise.resolve({ agents: [] })
       if (url === '/tasks/counts') return Promise.resolve({ open: 0 })
@@ -1828,7 +1827,6 @@ describe('bring hidden nav items back from the sidebar (→2886)', () => {
 
   it('retired ostk feature toggle does not appear in the hidden items list', () => {
     useAppStore.setState({
-      powerUserMode: true,
       features: [...DEFAULT_FEATURES, { label: 'ostk', enabled: false }],
     })
     renderSidebar()

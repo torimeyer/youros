@@ -296,7 +296,7 @@ async def test_org_key_fallback_used_when_no_user_key(tmp_path):
         with (
             patch("services.chat_providers.ostk") as mock_ostk,
             patch("services.chat_providers.settings_store") as mock_settings,
-            patch.dict("os.environ", {}, clear=True),
+            patch.dict("os.environ", {"YOUROS_TEAM_MODE_ENABLED": "1"}, clear=True),
         ):
             mock_ostk.secret_get = lambda _: None  # type: ignore[attr-defined]
             # Make secret_get async

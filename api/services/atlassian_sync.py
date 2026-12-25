@@ -15,6 +15,7 @@ from pathlib import Path
 
 from services.atomic_io import atomic_write_json
 from services import atlassian
+from services import settings_store
 from services.notifications import notifications_service
 from services.youros_paths import youros_home
 
@@ -80,6 +81,15 @@ async def run_one_tick() -> dict:
     Returns a dict with keys: ok (bool), jira_new (int), confluence_new (int),
     errors (list of str). Never raises.
     """
+    if not settings_store.is_enterprise_enabled():
+        return {
+            "ok": True,
+            "skipped": True,
+            "jira_new": 0,
+            "confluence_new": 0,
+            "errors": [],
+        }
+
     if not atlassian.is_connected():
         return {"ok": True, "jira_new": 0, "confluence_new": 0, "errors": []}
 
@@ -103,6 +113,14 @@ async def run_one_tick() -> dict:
             jira_seen[key] = updated
             if _was_notified_recently("jira_update", key):
                 continue
+            if not settings_store.is_enterprise_enabled():
+                return {
+                    "ok": True,
+                    "skipped": True,
+                    "jira_new": jira_new,
+                    "confluence_new": confluence_new,
+                    "errors": errors,
+                }
             summary = issue.get("summary", "")
             notifications_service.add(
                 type="jira_update",
@@ -129,6 +147,14 @@ async def run_one_tick() -> dict:
             confluence_seen[page_id] = updated
             if _was_notified_recently("confluence_update", page_id):
                 continue
+            if not settings_store.is_enterprise_enabled():
+                return {
+                    "ok": True,
+                    "skipped": True,
+                    "jira_new": jira_new,
+                    "confluence_new": confluence_new,
+                    "errors": errors,
+                }
             title = page.get("title", "")
             notifications_service.add(
                 type="confluence_update",
@@ -151,6 +177,15 @@ async def run_one_tick() -> dict:
                 _confluence_404_logged = True
         else:
             logger.warning("Atlassian sync: Confluence error: %s", exc)
+
+    if not settings_store.is_enterprise_enabled():
+        return {
+            "ok": True,
+            "skipped": True,
+            "jira_new": jira_new,
+            "confluence_new": confluence_new,
+            "errors": errors,
+        }
 
     state["last_run_at"] = datetime.now(timezone.utc).isoformat()
     _save_state(state)

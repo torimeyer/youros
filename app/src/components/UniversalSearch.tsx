@@ -36,11 +36,14 @@ function normalizeRecallScope(rawScope: unknown): string {
   return s || 'recall'
 }
 
-function recallTargetRoute(scope: string): string {
+function recallTargetRoute(scope: string, queryText?: string): string {
   const norm = normalizeRecallScope(scope)
   if (norm === 'transcript') return '/transcripts'
   if (norm === 'work') return '/tasks'
-  if (norm === 'decision') return '/ostk'
+  if (norm === 'decision') {
+    const trimmed = (queryText ?? '').trim()
+    return trimmed ? `/activity?technical=1&q=${encodeURIComponent(trimmed)}` : '/activity'
+  }
   if (norm === 'code' || norm === 'file') return '/projects'
   return '/transcripts'
 }
@@ -447,7 +450,7 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
       onClose()
     } else if (selectedIndex < recallOffset) {
       const hit = ostkRecallResults[selectedIndex - ostkRecallOffset]
-      navigate(hit ? recallTargetRoute(hit.scope) : '/transcripts')
+      navigate(hit ? recallTargetRoute(hit.scope, hit.title || hit.id) : '/transcripts')
       onClose()
     } else if (selectedIndex < totalItems) {
       navigate('/transcripts')
@@ -812,7 +815,7 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
                     key={`${hit.id}-${i}`}
                     data-us-item
                     onClick={() => {
-                      navigate(recallTargetRoute(hit.scope))
+                      navigate(recallTargetRoute(hit.scope, hit.title || hit.id))
                       onClose()
                     }}
                     onMouseEnter={() => setSelectedIndex(idx)}

@@ -61,6 +61,26 @@ describe('DashboardCustomizeModal', () => {
     expect(screen.getByTestId('widget-row-todays_focus')).toBeInTheDocument()
   })
 
+  it('preserves previously enabled Work widgets and their widths when saving while enterpriseEnabled is false', () => {
+    useAppStore.setState({ enterpriseEnabled: false })
+    render(
+      <DashboardCustomizeModal
+        open={true}
+        onClose={onClose}
+        widgets={['briefing', 'jira', 'quick_launch', 'conf_edited_by_me']}
+        sizes={{ jira: 'full', briefing: 'half' }}
+        onSave={onSave}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
+
+    expect(onSave).toHaveBeenCalledTimes(1)
+    const [savedWidgets, savedSizes] = onSave.mock.calls[0] as [string[], Record<string, string>]
+    expect(savedWidgets).toEqual(['briefing', 'quick_launch', 'jira', 'conf_edited_by_me'])
+    expect(savedSizes).toEqual(expect.objectContaining({ jira: 'full', briefing: 'half' }))
+  })
+
   it('shows hidden widgets with their switch off', () => {
     // Only the first two widgets are visible. Everything else is off
     // but still listed so the user can turn it back on.

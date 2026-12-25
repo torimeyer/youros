@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import Agents, { friendlyAgentName, isMainSession, isUserSpawnedAgent } from './Agents'
+import Sessions from './Sessions'
+import Activity from './Activity'
+import { useLocksStore } from '../stores/locksStore'
 import userEvent from '@testing-library/user-event'
 import { TodayDigestPanel, type DigestData } from './TodayDigestPanel'
 import { agentTitleParts } from '../lib/agentUtils'
@@ -7477,5 +7480,324 @@ describe('Agents page - artifact links on completed cards (→2485)', () => {
     // The link should point to /files?path=<encoded artifact path>
     const link = screen.getByTestId('agent-artifacts-list').querySelector('button, a')
     expect(link).toBeTruthy()
+  })
+})
+
+describe('Agents page - Power user retirement, embedded Template Insights, & Sessions link', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    useAppStore.setState({ chatOpen: true, osName: 'yourOS', darkMode: true })
+    useLocksStore.setState({ locks: [], wsConnected: true })
+  })
+
+  it('keeps Active, Recent, Templates, and Teams tabs while retiring Delegate, Workspace, and Insights tabs', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/agents/templates') return { templates: [] }
+      return {}
+    })
+
+    renderAgents()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tab-active')).toBeInTheDocument()
+      expect(screen.getByTestId('tab-recent')).toBeInTheDocument()
+      expect(screen.getByTestId('tab-templates')).toBeInTheDocument()
+      expect(screen.getByTestId('tab-teams')).toBeInTheDocument()
+    })
+
+    expect(screen.queryByTestId('tab-delegate')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('tab-workspace')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('tab-insights')).not.toBeInTheDocument()
+  })
+
+  it('renders Sessions & locks button with live lock count badge and navigates to /sessions', async () => {
+    useLocksStore.setState({
+      locks: [
+        { name: 'src/app.ts', holder: 'builder-1' },
+        { name: 'api/main.py', holder: 'builder-2' },
+      ],
+      wsConnected: true,
+    })
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/agents/templates') return { templates: [] }
+      return {}
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Routes>
+          <Route path="/agents" element={<Agents />} />
+          <Route path="/sessions" element={<div data-testid="sessions-route-dest">Sessions view</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const sessionsBtn = await screen.findByTestId('agents-sessions-locks-link')
+    expect(sessionsBtn).toHaveTextContent('Sessions & locks')
+    expect(sessionsBtn).toHaveTextContent('2')
+
+    fireEvent.click(sessionsBtn)
+    expect(await screen.findByTestId('sessions-route-dest')).toBeInTheDocument()
+  })
+
+  it('filters active agents when opened with ?q=<owner> query parameter from Sessions lock link', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') {
+        return {
+          daemon_running: true,
+          status: 'ok',
+          active: ['lock-owner-agent', 'other-running-agent'],
+          agents: [
+            {
+              name: 'lock-owner-agent',
+              status: 'running',
+              source: 'claude-code',
+              model: 'sonnet',
+              spawned_at: new Date().toISOString(),
+              last_heartbeat_at: MOCK_HEARTBEAT,
+            },
+            {
+              name: 'other-running-agent',
+              status: 'running',
+              source: 'claude-code',
+              model: 'sonnet',
+              spawned_at: new Date().toISOString(),
+              last_heartbeat_at: MOCK_HEARTBEAT,
+            },
+          ],
+        }
+      }
+      if (path === '/agents/templates') return { templates: [] }
+      return {}
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/agents?q=lock-owner-agent']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTitle(/^lock-owner-agent(\s|$)/)).toBeInTheDocument()
+    })
+    expect(screen.queryByTitle(/^other-running-agent(\s|$)/)).not.toBeInTheDocument()
+  })
+
+  it('embeds AgentInsights inside the Templates tab and toggles the MCP servers help popover via button click', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/agents/templates') return { templates: [] }
+      if (path === '/agent-patterns/template-stats') {
+        return {
+          stats: [
+            {
+              template_id: 'builtin-builder',
+              template_name: 'Builder',
+              spawn_count: 5,
+              completed_count: 4,
+              failed_count: 1,
+              abandoned_count: 0,
+              success_rate: 0.8,
+              median_duration_sec: 90,
+            },
+          ],
+        }
+      }
+      if (path === '/agent-patterns/recommendations') return { recommendations: [] }
+      if (path === '/agent-patterns/adjustments') return { adjustments: [] }
+      if (path === '/agent-patterns/proven') return { proven: [] }
+      return {}
+    })
+
+    renderAgents()
+
+    const templatesTab = await screen.findByTestId('tab-templates')
+    fireEvent.click(templatesTab)
+
+    const insights = await screen.findByTestId('agent-insights')
+    expect(insights).toBeInTheDocument()
+    expect(insights).toHaveTextContent('Builder')
+    expect(insights).toHaveTextContent('5 runs')
+    expect(insights).toHaveTextContent('1m 30s')
+
+    const helpBtn = screen.getByRole('button', { name: 'About MCP servers' })
+    expect(helpBtn).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(helpBtn)
+    expect(helpBtn).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getByText(/Connect external tool servers \(like Stitch, Gmail, Calendar\)/i),
+    ).toBeInTheDocument()
+  })
+
+  it('links lock owner on Sessions back to /agents?q=<owner> and clarifies locks are coordination claims', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/sessions/coordination') {
+        return {
+          sessions: [],
+          locks: [
+            {
+              lock_name: 'tasks/3246',
+              held_by_session: 'track4-worker',
+              started_at: new Date().toISOString(),
+              paths: ['app/src/pages/Agents.tsx'],
+            },
+          ],
+          events: [],
+          conflicts: [],
+        }
+      }
+      if (path === '/agents') {
+        return {
+          daemon_running: true,
+          status: 'ok',
+          active: ['track4-worker', 'unrelated-worker'],
+          agents: [
+            {
+              name: 'track4-worker',
+              status: 'running',
+              source: 'claude-code',
+              model: 'sonnet',
+              spawned_at: new Date().toISOString(),
+              last_heartbeat_at: MOCK_HEARTBEAT,
+            },
+            {
+              name: 'unrelated-worker',
+              status: 'running',
+              source: 'claude-code',
+              model: 'sonnet',
+              spawned_at: new Date().toISOString(),
+              last_heartbeat_at: MOCK_HEARTBEAT,
+            },
+          ],
+        }
+      }
+      if (path === '/agents/templates') return { templates: [] }
+      return {}
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/sessions']}>
+        <Routes>
+          <Route path="/sessions" element={<Sessions />} />
+          <Route path="/agents" element={<Agents />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const note = await screen.findByTestId('locks-coordination-note')
+    expect(note).toHaveTextContent(
+      'File locks are coordination claims between agents, not OS filesystem sandboxing.',
+    )
+
+    const ownerLink = screen.getByTestId('lock-owner-link-track4-worker')
+    fireEvent.click(ownerLink)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('agents-query-filter-banner')).toHaveTextContent('track4-worker')
+      expect(screen.getByTitle(/^track4-worker(\s|$)/)).toBeInTheDocument()
+    })
+    expect(screen.queryByTitle(/^unrelated-worker(\s|$)/)).not.toBeInTheDocument()
+  })
+
+  it('initializes Activity technical mode and event search filter from /activity?technical=1&q=...', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path.startsWith('/activity')) {
+        return {
+          events: [
+            {
+              timestamp: '2026-12-25T12:00:00Z',
+              event: 'decision.recorded',
+              label: 'Sign HUMANFILE with Ed25519',
+              category: 'system',
+              detail: 'operator identity verified',
+            },
+            {
+              timestamp: '2026-12-25T11:55:00Z',
+              event: 'session.shutdown',
+              label: 'Unrelated internal event',
+              category: 'system',
+              detail: 'routine stop',
+            },
+          ],
+          count: 2,
+        }
+      }
+      return {}
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/activity?technical=1&q=Sign%20HUMANFILE']}>
+        <Activity />
+      </MemoryRouter>,
+    )
+
+    const techToggle = (await screen.findByTestId('show-technical-toggle')) as HTMLInputElement
+    expect(techToggle.checked).toBe(true)
+
+    const filterInput = screen.getByTestId('activity-search-input') as HTMLInputElement
+    expect(filterInput.value).toBe('Sign HUMANFILE')
+
+    await waitFor(() => {
+      expect(screen.getByText('Sign HUMANFILE with Ed25519')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Unrelated internal event')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('activity-search-clear'))
+    await waitFor(() => {
+      expect(screen.getByText('Unrelated internal event')).toBeInTheDocument()
+    })
+  })
+
+  it('activates Recent tab and filters agent from /agents?tab=recent&agent=done-worker and falls back insights/templates safely to Templates', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') {
+        return {
+          daemon_running: true,
+          status: 'ok',
+          active: [],
+          agents: [
+            {
+              name: 'done-worker',
+              status: 'completed',
+              source: 'claude-code',
+              model: 'sonnet',
+              budget: '0',
+              spawned_at: new Date(Date.now() - 120_000).toISOString(),
+            },
+          ],
+        }
+      }
+      if (path.startsWith('/agents/templates')) return { templates: [] }
+      if (path.startsWith('/agentfiles')) return { agentfiles: [] }
+      return {}
+    })
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/agents?tab=recent&agent=done-worker']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Recent Agents')).toBeInTheDocument()
+      expect(screen.getByTestId('agents-query-filter-banner')).toHaveTextContent('done-worker')
+    })
+
+    unmount()
+
+    render(
+      <MemoryRouter initialEntries={['/agents?tab=insights']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      const templatesTab = screen.getByTestId('tab-templates')
+      expect(templatesTab.className).toMatch(/border-blue/)
+    })
   })
 })

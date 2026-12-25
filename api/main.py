@@ -46,7 +46,7 @@ _install_certifi_default()
 
 import asyncio
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from services.staticfiles_ws_guard import StaticFilesWSGuard, SPAStaticFiles
@@ -95,16 +95,44 @@ from routers import ai_import as ai_import_router
 from routers import focus as focus_router
 from routers import capture as capture_router
 from routers import nudges as nudges_router
-from services.settings_store import is_enterprise_enabled
+from services.settings_store import is_enterprise_enabled, is_team_mode_enabled
 
 
 async def _start_optional_enterprise_schedulers(keep_fn):
-    """Start Enterprise/Work background loops only when enterprise_enabled is True."""
+    """Start Work background loops only when enterprise_enabled is True."""
+    global _atlassian_sync_task, _portfolio_scheduler_task
     if not is_enterprise_enabled():
         return
-    await schedule_atlassian_sync()
-    from services.portfolio_health import start_portfolio_scheduler
-    keep_fn(await start_portfolio_scheduler())
+    if _atlassian_sync_task is None or _atlassian_sync_task.done():
+        atl_task = await schedule_atlassian_sync()
+        if isinstance(atl_task, asyncio.Task):
+            _atlassian_sync_task = keep_fn(atl_task)
+    if _portfolio_scheduler_task is None or _portfolio_scheduler_task.done():
+        from services.portfolio_health import start_portfolio_scheduler
+
+        port_task = await start_portfolio_scheduler()
+        if isinstance(port_task, asyncio.Task):
+            _portfolio_scheduler_task = keep_fn(port_task)
+        elif port_task is not None:
+            keep_fn(port_task)
+
+
+async def ensure_work_schedulers_started(target_app: FastAPI | None) -> bool:
+    """Idempotently start Work schedulers when Work mode is enabled after cold boot."""
+    if target_app is None:
+        return False
+    if not is_enterprise_enabled():
+        return False
+    if not getattr(target_app.state, "autonomous_background_started", False):
+        return False
+    if is_standby_mode():
+        return False
+    atl_needed = _atlassian_sync_task is None or _atlassian_sync_task.done()
+    port_needed = _portfolio_scheduler_task is None or _portfolio_scheduler_task.done()
+    if not (atl_needed or port_needed):
+        return False
+    await _start_optional_enterprise_schedulers(_keep)
+    return True
 
 
 import os as _os
@@ -113,6 +141,8 @@ import re as _re
 _STARTUP_TASKS: set = set()
 _standby_override: bool | None = None
 _autonomous_background_started: bool = False
+_atlassian_sync_task: asyncio.Task | None = None
+_portfolio_scheduler_task: asyncio.Task | None = None
 
 
 def is_standby_mode() -> bool:
@@ -132,9 +162,11 @@ def _clear_standby_mode(target_app: FastAPI) -> None:
 
 def _reset_lifespan_runtime_state(target_app: FastAPI) -> None:
     """Reset runtime startup flags on lifespan shutdown (clean across test runs)."""
-    global _autonomous_background_started, _standby_override
+    global _autonomous_background_started, _standby_override, _atlassian_sync_task, _portfolio_scheduler_task
     _autonomous_background_started = False
     _standby_override = None
+    _atlassian_sync_task = None
+    _portfolio_scheduler_task = None
     target_app.state.autonomous_background_started = False
     target_app.state.standby = is_standby_mode()
 
@@ -498,8 +530,20 @@ app.include_router(nudges_router.router, prefix="/api")
 _ENTERPRISE_ROUTERS_MOUNTED: set[int] = set()
 
 
+def require_work_enabled() -> None:
+    """Allow solo Work mode or authorized Team mode; return 404 otherwise."""
+    if not (is_enterprise_enabled() or is_team_mode_enabled()):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+def require_team_mode_enabled() -> None:
+    """Allow authorized Team mode only; return 404 in Personal and solo Work mode."""
+    if not is_team_mode_enabled():
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 def ensure_enterprise_routers(target_app: FastAPI) -> list:
-    """Import and mount opt-in Enterprise/Work routers before any root SPA mount."""
+    """Mount Work and Team optional routers once before any root SPA mount."""
     app_id = id(target_app)
     if app_id in _ENTERPRISE_ROUTERS_MOUNTED:
         return []
@@ -523,19 +567,31 @@ def ensure_enterprise_routers(target_app: FastAPI) -> list:
         target_app.router.routes.remove(m)
 
     before = set(id(r) for r in target_app.router.routes)
-    for mod in (
-        enterprise,
-        shares,
-        slack,
-        atlassian,
-        team_dashboard,
-        team_catalog,
-        org_settings,
-        team_home,
-        team_router,
-        portfolio,
+    work_deps = [Depends(require_work_enabled)]
+    for work_router in (
+        portfolio.router,
+        slack.router,
+        atlassian.router,
+        enterprise.lists_router,
     ):
-        target_app.include_router(mod.router, prefix="/api")
+        target_app.include_router(
+            work_router, prefix="/api", dependencies=work_deps
+        )
+
+    team_deps = [Depends(require_team_mode_enabled)]
+    for team_r in (
+        enterprise.router,
+        shares.router,
+        org_settings.router,
+        team_dashboard.router,
+        team_catalog.router,
+        team_home.router,
+        team_router.router,
+    ):
+        target_app.include_router(
+            team_r, prefix="/api", dependencies=team_deps
+        )
+
     added = [r for r in target_app.router.routes if id(r) not in before]
 
     target_app.router.routes.extend(frontend_mounts)
@@ -543,8 +599,7 @@ def ensure_enterprise_routers(target_app: FastAPI) -> list:
     return added
 
 
-if is_enterprise_enabled():
-    ensure_enterprise_routers(app)
+ensure_enterprise_routers(app)
 
 
 async def prune_stale_agent_state():
@@ -701,7 +756,16 @@ async def schedule_settings_sync_pull():
                 return
 
             result = await asyncio.to_thread(settings_sync.pull)
-            if result.get("files"):
+            synced_files = result.get("files") or []
+            if "settings.json" in synced_files:
+                from services import chat_providers
+                from services.settings_store import settings_store as _ss
+
+                _ss.load()
+                chat_providers._clear_api_key_cache()
+                if is_enterprise_enabled():
+                    await ensure_work_schedulers_started(app)
+            if synced_files:
                 notifications_service.add(
                     type="sync",
                     title="Settings synced",
@@ -1289,10 +1353,13 @@ async def schedule_atlassian_sync():
     connects. Starting it always means the poller activates automatically
     when credentials are added without needing a restart.
     """
-    import asyncio
+    global _atlassian_sync_task
+    if _atlassian_sync_task is not None and not _atlassian_sync_task.done():
+        return _atlassian_sync_task
     from services import atlassian_sync as _atlassian_sync
 
-    _keep(asyncio.create_task(_atlassian_sync.start_loop()))
+    _atlassian_sync_task = _keep(asyncio.create_task(_atlassian_sync.start_loop()))
+    return _atlassian_sync_task
 
 
 async def install_signal_shutdown_hook():
@@ -1431,7 +1498,7 @@ _dist = get_dist_dir()
 @app.get("/admin", include_in_schema=False)
 @app.get("/admin/{rest:path}", include_in_schema=False)
 async def _admin_spa_gate(rest: str = ""):
-    if not is_enterprise_enabled():
+    if not is_team_mode_enabled():
         from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="Not Found")
     index_file = _dist / "index.html"

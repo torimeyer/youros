@@ -836,18 +836,15 @@ describe('useAppStore — team mode gate (TEAM_MODE_VISIBLE=false)', () => {
     )
   })
 
-  it('enterprise/me fetch is called with HYDRATION_ENTERPRISE_TIMEOUT_MS option when enterprise_enabled is true', async () => {
-    vi.mocked(api.get)
-      .mockResolvedValueOnce({ onboarded: true, enterprise_enabled: true })  // /settings
-      .mockResolvedValueOnce({ authenticated: true, enterprise: true, email: 'a@b.com', role: 'member' })  // /enterprise/me
-      .mockResolvedValueOnce({ org: {} })  // /enterprise
+  it('skips /enterprise/me and /enterprise probes in solo Work mode when TEAM_MODE_VISIBLE is false', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({ onboarded: true, enterprise_enabled: true })
 
     await useAppStore.getState().hydrateFromServer()
 
-    expect(vi.mocked(api.get)).toHaveBeenCalledWith(
-      '/enterprise/me',
-      expect.objectContaining({ timeoutMs: HYDRATION_ENTERPRISE_TIMEOUT_MS }),
-    )
+    const calledUrls = vi.mocked(api.get).mock.calls.map((c) => c[0])
+    expect(calledUrls).not.toContain('/enterprise/me')
+    expect(calledUrls).not.toContain('/enterprise')
+    expect(useAppStore.getState().enterpriseUser).toBeNull()
   })
 
   it('skips /enterprise/me fetch completely in Core mode when enterprise_enabled is false', async () => {
@@ -1133,34 +1130,125 @@ describe('feature toggle defaults cover the whole sidebar (→2885)', () => {
   })
 })
 
-describe('enterpriseEnabled store flag (Phase 1)', () => {
+describe('enterpriseEnabled store flag and write serialization (Work mode)', () => {
   beforeEach(() => {
     localStorage.clear()
     vi.clearAllMocks()
-    useAppStore.setState({ enterpriseEnabled: false } as never)
+    mockAddPersistentToast.mockReset()
+    resetSettingsWriteBarrier()
+    useAppStore.setState({
+      enterpriseEnabled: false,
+      enterpriseSaving: false,
+      enterpriseRuntimeReady: false,
+      enterpriseUser: null,
+    } as never)
   })
 
-  it('defaults enterpriseEnabled to false', () => {
-    expect((useAppStore.getState() as unknown as { enterpriseEnabled: boolean }).enterpriseEnabled).toBe(false)
+  it('defaults enterpriseEnabled, enterpriseSaving, and enterpriseRuntimeReady to false', () => {
+    const state = useAppStore.getState()
+    expect(state.enterpriseEnabled).toBe(false)
+    expect(state.enterpriseSaving).toBe(false)
+    expect(state.enterpriseRuntimeReady).toBe(false)
   })
 
-  it('setEnterpriseEnabled updates state, localStorage, and patches /settings', () => {
-    const store = useAppStore.getState() as unknown as {
-      setEnterpriseEnabled: (v: boolean) => void
-    }
-    store.setEnterpriseEnabled(true)
-    expect((useAppStore.getState() as unknown as { enterpriseEnabled: boolean }).enterpriseEnabled).toBe(true)
+  it('retires powerUserMode from store state and clears stale localStorage key on hydration', async () => {
+    localStorage.setItem('myos-power-user-mode', 'true')
+    const state = useAppStore.getState() as unknown as Record<string, unknown>
+    expect('powerUserMode' in state).toBe(false)
+    expect('setPowerUserMode' in state).toBe(false)
+
+    vi.mocked(api.get).mockResolvedValueOnce({ onboarded: true, power_user_mode: true })
+    await useAppStore.getState().hydrateFromServer()
+
+    expect(localStorage.getItem('myos-power-user-mode')).toBeNull()
+    const afterHydrate = useAppStore.getState() as unknown as Record<string, unknown>
+    expect('powerUserMode' in afterHydrate).toBe(false)
+  })
+
+  it('setEnterpriseEnabled updates state, localStorage, and patches /settings, marking runtime ready only after PATCH resolves', async () => {
+    let resolvePatch!: (v: unknown) => void
+    vi.mocked(api.patch).mockImplementationOnce(
+      () => new Promise((res) => { resolvePatch = res })
+    )
+
+    const pending = useAppStore.getState().setEnterpriseEnabled(true)
+
+    expect(useAppStore.getState().enterpriseEnabled).toBe(true)
+    expect(useAppStore.getState().enterpriseSaving).toBe(true)
+    expect(useAppStore.getState().enterpriseRuntimeReady).toBe(false)
     expect(localStorage.getItem('myos-enterprise-enabled')).toBe('true')
     expect(api.patch).toHaveBeenCalledWith('/settings', { enterprise_enabled: true })
+
+    // Overlapping toggle while PATCH is in flight is ignored
+    void useAppStore.getState().setEnterpriseEnabled(false)
+    expect(vi.mocked(api.patch)).toHaveBeenCalledTimes(1)
+
+    resolvePatch({})
+    await pending
+
+    expect(useAppStore.getState().enterpriseEnabled).toBe(true)
+    expect(useAppStore.getState().enterpriseSaving).toBe(false)
+    expect(useAppStore.getState().enterpriseRuntimeReady).toBe(true)
   })
 
-  it('hydrateFromServer loads enterprise_enabled from /settings', async () => {
+  it('setEnterpriseEnabled(false) immediately clears enterpriseRuntimeReady and enterpriseUser', async () => {
+    vi.mocked(api.patch).mockResolvedValueOnce({})
+    useAppStore.setState({
+      enterpriseEnabled: true,
+      enterpriseSaving: false,
+      enterpriseRuntimeReady: true,
+      enterpriseUser: { authenticated: true, email: 'alex@acme.com', role: 'admin' },
+    })
+
+    const pending = useAppStore.getState().setEnterpriseEnabled(false)
+    expect(useAppStore.getState().enterpriseEnabled).toBe(false)
+    expect(useAppStore.getState().enterpriseRuntimeReady).toBe(false)
+    expect(useAppStore.getState().enterpriseUser).toBeNull()
+    expect(localStorage.getItem('myos-enterprise-enabled')).toBe('false')
+
+    await pending
+    expect(useAppStore.getState().enterpriseSaving).toBe(false)
+  })
+
+  it('rolls back enterpriseEnabled, localStorage, and shows persistent toast if PATCH rejects', async () => {
+    vi.mocked(api.patch).mockRejectedValueOnce(new Error('disk full'))
+
+    await useAppStore.getState().setEnterpriseEnabled(true)
+
+    expect(useAppStore.getState().enterpriseEnabled).toBe(false)
+    expect(useAppStore.getState().enterpriseSaving).toBe(false)
+    expect(useAppStore.getState().enterpriseRuntimeReady).toBe(false)
+    expect(localStorage.getItem('myos-enterprise-enabled')).toBe('false')
+    expect(mockAddPersistentToast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Couldn't save" })
+    )
+  })
+
+  it('hydrateFromServer loads enterprise_enabled from /settings and syncs enterpriseRuntimeReady', async () => {
     vi.mocked(api.get).mockResolvedValueOnce({
       onboarded: true,
       enterprise_enabled: true,
     })
     await useAppStore.getState().hydrateFromServer()
-    expect((useAppStore.getState() as unknown as { enterpriseEnabled: boolean }).enterpriseEnabled).toBe(true)
+    expect(useAppStore.getState().enterpriseEnabled).toBe(true)
+    expect(useAppStore.getState().enterpriseRuntimeReady).toBe(true)
+  })
+
+  it('hydrateFromServer does not overwrite enterprise_enabled when a write is on the wire', async () => {
+    recordSettingsWriteStart(['enterprise_enabled'])
+    try {
+      useAppStore.setState({ enterpriseEnabled: true, enterpriseRuntimeReady: true })
+      vi.mocked(api.get).mockResolvedValueOnce({
+        onboarded: true,
+        enterprise_enabled: false,
+      })
+      await useAppStore.getState().hydrateFromServer()
+      expect(useAppStore.getState().enterpriseEnabled).toBe(true)
+      expect(useAppStore.getState().enterpriseRuntimeReady).toBe(true)
+    } finally {
+      recordSettingsWriteSettled(['enterprise_enabled'])
+      cancelHydrationRetry()
+    }
   })
 })
 

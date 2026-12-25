@@ -109,10 +109,9 @@ class Settings(BaseModel):
         # Legacy keys kept for existing user settings that may still reference them.
         "Transcripts": True,
     }
-    power_user_mode: bool = False
-    # Opt-in Enterprise and Work Extension gate (Admin, Org, Portfolio,
-    # Executive Summary, Share/Invite, Jira, Confluence, Slack). Off by default
-    # on fresh installs so Core stays focused on the solo builder loop.
+    # Opt-in solo Work mode gate (Portfolio, Executive Summary, Jira,
+    # Confluence, Slack). Off by default on fresh installs so Core stays
+    # focused on the solo builder loop.
     enterprise_enabled: bool = False
     # When on, an approved plan is turned into a spec first (the spec-first
     # workflow) before any implementation. On by default.
