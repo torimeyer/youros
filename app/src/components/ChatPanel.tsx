@@ -5,6 +5,7 @@ import Icon from './Icon'
 import ConfirmModal from './ConfirmModal'
 import { useConfirm } from '../hooks/useConfirm'
 import { SwitchNotice } from './SwitchNotice'
+import { describeModel, isChatModel, modelsForAll, useChatModels } from '../lib/chatModels'
 import { useAppStore } from '../stores/app'
 import { useNotificationStore } from '../stores/notifications'
 import { useRunningAgentsStore } from '../stores/runningAgents'
@@ -57,6 +58,7 @@ interface ChatHistoryPayload {
 const MODEL_COLORS: Record<string, string> = {
   claude: 'text-blue-600 dark:text-blue-400',
   gemini: 'text-emerald-700 dark:text-emerald-400',
+  codex: 'text-amber-700 dark:text-amber-400',
 }
 
 type ClaudeTier = 'haiku' | 'sonnet' | 'opus'
@@ -520,6 +522,15 @@ function GiphyPicker({ initialSearch, onSelect, onClose }: {
   )
 }
 
+/** Left-to-right order when several models answer. Matches the buttons. */
+const MODEL_ORDER = { claude: 0, gemini: 1, codex: 2 }
+
+const PILL_COLORS: Record<string, string> = {
+  claude: 'bg-blue-500/15 border-blue-500/40 text-blue-700 dark:text-blue-300',
+  gemini: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300',
+  codex: 'bg-amber-500/15 border-amber-500/40 text-amber-800 dark:text-amber-300',
+}
+
 export function ChatPanel() {
   // →2982: ChatPanel is always mounted inside Layout, so it must subscribe
   // with narrow selectors. A bare useAppStore() re-rendered this whole panel
@@ -835,6 +846,7 @@ export function ChatPanel() {
 
   const { connect, disconnect, send, lastMessage, isConnected } = useWebSocket('/ws/chat')
   const { confirm, confirmProps } = useConfirm()
+  const chatModels = useChatModels()
 
   // Clear all pending Done. grace timers and reset confirmed state.
   // Called when switching tabs, clearing history, or closing a tab so
@@ -2245,7 +2257,7 @@ export function ChatPanel() {
     // only — don't broadcast to both. Broadcasting a reply to Claude's
     // answer to Gemini as well is semantically wrong (→1579).
     const repliedToMsg = replyingTo ? messages.find(m => m.id === replyingTo) : undefined
-    const replyTargetModel = repliedToMsg?.model && (repliedToMsg.model === 'claude' || repliedToMsg.model === 'gemini')
+    const replyTargetModel = repliedToMsg && isChatModel(repliedToMsg.model)
       ? repliedToMsg.model
       : null
     const effectiveSideBySide = sideBySideEnabled && !replyTargetModel
@@ -3213,27 +3225,18 @@ export function ChatPanel() {
           let i = 0
           while (i < rootMessages.length) {
             const msg = rootMessages[i]
-            const next = rootMessages[i + 1]
-            const isBroadcastPair =
-              msg.role === 'assistant' &&
-              next?.role === 'assistant' &&
-              !!msg.model &&
-              !!next.model &&
-              msg.model !== next.model &&
-              (msg.model === 'claude' || msg.model === 'gemini') &&
-              (next.model === 'claude' || next.model === 'gemini')
+            // Neighboring replies from different models answer the same
+            // question, so they form one group of any size.
+            const group: Message[] = []
+            for (const m of rootMessages.slice(i)) {
+              if (m.role !== 'assistant' || !isChatModel(m.model) || group.some((g) => g.model === m.model)) break
+              group.push(m)
+            }
 
-            if (isBroadcastPair) {
-              // Put claude on the left, gemini on the right regardless
-              // of the order the backend emitted turn_start frames in.
-              const claudeMsg = msg.model === 'claude' ? msg : next
-              const geminiMsg = msg.model === 'gemini' ? msg : next
-              const claudeIdx = messages.indexOf(claudeMsg)
-              const geminiIdx = messages.indexOf(geminiMsg)
-              const claudeChildren = threadMap.get(claudeMsg.id) ?? []
-              const geminiChildren = threadMap.get(geminiMsg.id) ?? []
-              const isClaudeCollapsed = collapsedThreads.has(claudeMsg.id)
-              const isGeminiCollapsed = collapsedThreads.has(geminiMsg.id)
+            if (group.length > 1) {
+              // Keep the button order, whichever model started first.
+              const order = (m: Message) => Object.keys(MODEL_ORDER).indexOf(m.model as string)
+              const inOrder = [...group].sort((x, y) => order(x) - order(y))
               const renderThreadBlock = (bubbleMsg: Message, children: Message[], isCollapsed: boolean) => (
                 children.length > 0 && (
                   <div className="mt-1 ml-3 border-l-2 border-slate-200 dark:border-slate-700 pl-3" data-testid={`thread-block-${bubbleMsg.id}`}>
@@ -3261,21 +3264,21 @@ export function ChatPanel() {
               )
               rendered.push(
                 <div
-                  key={`broadcast-${claudeMsg.id}-${geminiMsg.id}`}
+                  key={`broadcast-${inOrder.map((m) => m.id).join('-')}`}
                   data-testid="broadcast-pair"
-                  className="grid grid-cols-2 gap-3 items-start w-full"
+                  // Side by side only when each reply gets a readable width.
+                  className="grid gap-3 items-start w-full"
+                  style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))' }}
                 >
-                  <div>
-                    {renderBubble(claudeMsg, claudeIdx, false, true)}
-                    {renderThreadBlock(claudeMsg, claudeChildren, isClaudeCollapsed)}
-                  </div>
-                  <div>
-                    {renderBubble(geminiMsg, geminiIdx, false, true)}
-                    {renderThreadBlock(geminiMsg, geminiChildren, isGeminiCollapsed)}
-                  </div>
+                  {inOrder.map((m) => (
+                    <div key={m.id}>
+                      {renderBubble(m, messages.indexOf(m), false, true)}
+                      {renderThreadBlock(m, threadMap.get(m.id) ?? [], collapsedThreads.has(m.id))}
+                    </div>
+                  ))}
                 </div>,
               )
-              i += 2
+              i += group.length
               continue
             }
 
@@ -3474,7 +3477,7 @@ export function ChatPanel() {
 
         <SwitchNotice
           key={activeTabId}
-          going={sideBySideEnabled ? ['claude', 'gemini'] : [defaultChatModel]}
+          going={sideBySideEnabled ? modelsForAll(chatModels) : [defaultChatModel]}
           answered={[...new Set(messages.filter((m) => m.role === 'assistant' && !m.isError && m.model).map((m) => m.model as string))]}
         />
 
@@ -3482,32 +3485,30 @@ export function ChatPanel() {
         <div className="flex flex-col gap-1.5">
           {/* Row 1: provider + model selectors + memory pill */}
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => { setSideBySideEnabled(false); setDefaultChatModel('claude'); }}
-              className={`shrink-0 px-3 py-1.5 rounded-full border text-xs font-medium transition-all cursor-pointer hover:scale-105 ${
-                !sideBySideEnabled && defaultChatModel === 'claude'
-                  ? 'bg-blue-500/15 border-blue-500/40 text-blue-700 dark:text-blue-300'
-                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
-              title="Chat with Claude only"
-              data-testid="chat-pill-claude"
-            >
-              Claude
-            </button>
-            <button
-              type="button"
-              onClick={() => { setSideBySideEnabled(false); setDefaultChatModel('gemini'); }}
-              className={`shrink-0 px-3 py-1.5 rounded-full border text-xs font-medium transition-all cursor-pointer hover:scale-105 ${
-                !sideBySideEnabled && defaultChatModel === 'gemini'
-                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
-              title="Chat with Gemini only"
-              data-testid="chat-pill-gemini"
-            >
-              Gemini
-            </button>
+            {chatModels.filter((m) => m.key !== 'codex' || m.state !== 'not_installed').map((m) => {
+              const pill = 'shrink-0 px-3 py-1.5 rounded-full border text-xs font-medium transition-all cursor-pointer hover:scale-105'
+              const idle = 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              if (m.key === 'codex' && m.state !== 'ready') {
+                return (
+                  <a key={m.key} href="/settings" className={`${pill} ${idle}`} data-testid={`chat-pill-${m.key}`} title={`Connect ${m.label} in Settings`}>
+                    Connect {m.label}
+                  </a>
+                )
+              }
+              const active = !sideBySideEnabled && defaultChatModel === m.key
+              return (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => { setSideBySideEnabled(false); setDefaultChatModel(m.key); }}
+                  className={`${pill} ${active ? PILL_COLORS[m.key] ?? PILL_COLORS.claude : idle}`}
+                  title={`Chat with ${m.label} only`}
+                  data-testid={`chat-pill-${m.key}`}
+                >
+                  {m.label}
+                </button>
+              )
+            })}
             <button
               type="button"
               onClick={() => setSideBySideEnabled(true)}
@@ -3516,7 +3517,7 @@ export function ChatPanel() {
                   ? 'bg-purple-500/15 border-purple-500/40 text-purple-700 dark:text-purple-300'
                   : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
               } ${allPillPulse ? 'ring-2 ring-purple-400/70 animate-pulse' : ''}`}
-              title="Send to Claude and Gemini side by side"
+              title={`Send to ${modelsForAll(chatModels).map((k) => describeModel(k)?.label ?? k).join(' and ')} side by side`}
               data-testid="chat-pill-all"
               data-pulse={allPillPulse ? 'true' : undefined}
             >
@@ -3530,6 +3531,12 @@ export function ChatPanel() {
                 </span>
               )}
             </button>
+            {!sideBySideEnabled && defaultChatModel === 'codex' && (
+              <span className="text-xs text-slate-500 dark:text-slate-400" data-testid="chatgpt-plan-in-use">
+                Using ChatGPT plan ·{' '}
+                <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer" className="underline">Manage usage</a>
+              </span>
+            )}
             {/* Claude tier switcher (→1065): only visible when Claude is active */}
             {!sideBySideEnabled && defaultChatModel === 'claude' && (
               <div className="flex items-center gap-0.5 shrink-0" data-testid="claude-tier-switcher">

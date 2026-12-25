@@ -1723,6 +1723,7 @@ async def test_drive_structured_preview_sheet_returns_parsed_table(client, tmp_p
     with (
         patch("services.google_auth.TOKEN_PATH", token_path),
         patch("routers.drive._get_file_meta", new=AsyncMock(return_value=fake_meta)),
+        patch("routers.drive._export_all_sheets", new=AsyncMock(side_effect=RuntimeError("sheets api unavailable"))),
         patch("routers.drive._export_sheet_csv", new=AsyncMock(return_value=fake_csv)),
     ):
         resp = await client.get("/api/drive/preview/sheet-1")
@@ -1761,6 +1762,7 @@ async def test_drive_structured_preview_doc_returns_blocks(client, tmp_path):
     with (
         patch("services.google_auth.TOKEN_PATH", token_path),
         patch("routers.drive._get_file_meta", new=AsyncMock(return_value=fake_meta)),
+        patch("routers.drive._export_doc_html", new=AsyncMock(side_effect=RuntimeError("html export unavailable"))),
         patch("routers.drive._export_doc_text", new=AsyncMock(return_value=fake_text)),
     ):
         resp = await client.get("/api/drive/preview/doc-1")
@@ -2101,6 +2103,7 @@ async def test_drive_structured_preview_sheet_truncates_large_data(client, tmp_p
     with (
         patch("services.google_auth.TOKEN_PATH", token_path),
         patch("routers.drive._get_file_meta", new=AsyncMock(return_value=fake_meta)),
+        patch("routers.drive._export_all_sheets", new=AsyncMock(side_effect=RuntimeError("sheets api unavailable"))),
         patch("routers.drive._export_sheet_csv", new=AsyncMock(return_value=fake_csv)),
     ):
         resp = await client.get("/api/drive/preview/sheet-big")

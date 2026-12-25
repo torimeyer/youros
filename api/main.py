@@ -59,6 +59,7 @@ from routers import narrative as narrative_router
 from routers import coordination as coordination_router
 from routers import reminders as reminders_router
 from routers import rules as rules_router
+from routers import chat_models as chat_models_router
 from routers import intel as intel_router
 from routers import usage as usage_router
 from routers import contacts as contacts_router
@@ -213,8 +214,10 @@ async def lifespan(app: FastAPI):
     try:
         from services import claude_code_provider
         claude_code_provider.evict_all_warm_procs()
-        from services import antigravity_provider
+        from services import antigravity_provider, chatgpt_sign_in, codex_provider
+        chatgpt_sign_in.cancel()
         await antigravity_provider.close_all()
+        await codex_provider.close_all()
     except Exception:
         pass
     # →1569: cancel background tasks started via _keep() so async tests using
@@ -387,6 +390,7 @@ app.include_router(onboarding_pack.router, prefix="/api")
 app.include_router(search.router, prefix="/api")
 app.include_router(threads.router, prefix="/api")
 app.include_router(secrets.router, prefix="/api")
+app.include_router(chat_models_router.router, prefix="/api")
 app.include_router(activity.router, prefix="/api")
 app.include_router(trace.router, prefix="/api")
 app.include_router(spec_critique_router.router, prefix="/api")

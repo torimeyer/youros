@@ -31,7 +31,7 @@ except Exception:
 
 from config import PROJECT_ROOT
 from services import claude_code_provider
-from services import antigravity_provider, gemini_cli_provider
+from services import antigravity_provider, codex_provider, gemini_cli_provider
 from services.ostk import ostk
 from services.settings_store import settings_store
 from services.template_matcher import match_template, merge_with_built_ins
@@ -3632,6 +3632,14 @@ class ChatService:
 
         return full_text
 
+    async def stream_codex(self, messages: list[dict], websocket: WebSocket, tab_id: str = "", **_: Any) -> str:
+        """Answer with Codex on the person's ChatGPT plan. There is no key to fall back to."""
+        try:
+            return await codex_provider.stream_chat(messages, websocket, tab_id=tab_id)
+        except codex_provider.CodexError as e:
+            await websocket.send_json({"type": "error", "data": str(e)})
+            return ""
+
     async def stream_gemini(
         self,
         messages: list[dict],
@@ -4292,6 +4300,8 @@ async def _run_multi_ai_turn(
             await chat_service.stream_gemini(messages, proxy)  # type: ignore[arg-type]
         elif model == "claude":
             await chat_service.stream_anthropic(messages, proxy)  # type: ignore[arg-type]
+        elif model == "codex":
+            await chat_service.stream_codex(messages, proxy)  # type: ignore[arg-type]
         else:
             await websocket.send_json(
                 {"type": "error", "data": f"Unknown model: {model}"}
@@ -4504,6 +4514,8 @@ async def stream_group_broadcast(
                     # seconds after Gemini's. See stream_anthropic for
                     # the fallback behavior when no key is present.
                     await chat_service.stream_anthropic(provider_messages, proxy, disable_tools=True, force_api=True)  # type: ignore[arg-type]
+            elif model == "codex":
+                await chat_service.stream_codex(provider_messages, proxy)  # type: ignore[arg-type]
             else:
                 await _safe_send(
                     {"type": "error", "data": f"Unknown model: {model}", "model": model}

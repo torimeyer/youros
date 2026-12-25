@@ -1,10 +1,5 @@
 import { useState } from 'react'
-
-/** Who receives a chat when each model answers. */
-const COMPANY: Record<string, { label: string; company: string }> = {
-  claude: { label: 'Claude', company: 'Anthropic' },
-  gemini: { label: 'Gemini', company: 'Google' },
-}
+import { describeModel } from '../lib/chatModels'
 
 const SEEN_KEY = 'youros-switch-notice-seen'
 
@@ -30,7 +25,7 @@ interface Props {
  */
 export function SwitchNotice({ going, answered }: Props) {
   const [seen, setSeen] = useState<string[]>(readSeen)
-  const fresh = going.filter((m) => COMPANY[m] && !answered.includes(m) && !seen.includes(m))
+  const fresh = going.filter((m) => describeModel(m) && !answered.includes(m) && !seen.includes(m))
   if (answered.length === 0 || fresh.length === 0) return null
 
   const dismiss = () => {
@@ -43,8 +38,8 @@ export function SwitchNotice({ going, answered }: Props) {
     }
   }
 
-  const names = fresh.map((m) => COMPANY[m].label).join(' and ')
-  const companies = fresh.map((m) => COMPANY[m].company).join(' and ')
+  const names = fresh.map((m) => describeModel(m)!.label).join(' and ')
+  const companies = fresh.map((m) => describeModel(m)!.company).join(' and ')
   return (
     <div
       role="status"

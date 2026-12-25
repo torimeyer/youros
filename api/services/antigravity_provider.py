@@ -20,23 +20,19 @@ import logging
 import os
 import shutil
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-from services import chat_revision
-from services.youros_paths import youros_home
+from services.chat_programs import (
+    ProgramError, Question, TabPrograms, Worker, child_env, empty_folder, launch, pictures_in,
+)
 
 logger = logging.getLogger("myos.chat.antigravity")
 
 MODEL_KEY = "gemini"
 DEFAULT_MODEL = "gemini-4-hydrogen-low"
-START_TIMEOUT_S = 20.0
 FIRST_REPLY_TIMEOUT_S = 60.0
 QUIET_TIMEOUT_S = 120.0
-STOP_TIMEOUT_S = 5.0
-IDLE_CLOSE_S = 600.0
-HEARTBEAT_S = 10.0
 SIGN_IN_CHECK_S = 15.0
 SIGN_IN_CACHE_S = 600.0
 SIGN_IN_RETRY_S = 30.0
@@ -50,10 +46,8 @@ DENY_EVERY_TOOL = {
     }
 }
 
-_SECRET_WORDS = ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
 
-
-class AntigravityError(RuntimeError):
+class AntigravityError(ProgramError):
     """A failure with a message that is ready to show in chat."""
 
 
@@ -67,20 +61,9 @@ def find_program() -> Optional[str]:
     return next((c for c in candidates if c and os.access(c, os.X_OK)), None)
 
 
-def child_env() -> dict[str, str]:
-    """This process's environment without anything that looks like a secret.
-
-    Keeps an API key from quietly replacing the person's plan, and keeps
-    other services' keys out of a program that has no use for them.
-    """
-    return {k: v for k, v in os.environ.items() if not any(w in k.upper() for w in _SECRET_WORDS)}
-
-
 def chat_folder() -> Path:
     """An empty folder for the program to run in, away from every project."""
-    folder = youros_home() / "cache" / "antigravity-chat"
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder
+    return empty_folder("antigravity-chat")
 
 
 _status: str = ""
@@ -126,118 +109,20 @@ async def status(force: bool = False) -> str:
     return result
 
 
-# --- one running program per chat tab ---------------------------------------
+# --- a turn ------------------------------------------------------------------
 
 
-@dataclass
-class _Worker:
-    proc: Any
-    # Fingerprint of the chat this process has seen. Empty means "do not reuse".
-    seen: str = ""
-    errors: list[str] = field(default_factory=list)
-    drain: Optional[asyncio.Task] = None
-    idle: Optional[asyncio.TimerHandle] = None
-
-
-_workers: dict[str, _Worker] = {}
-_locks: dict[str, asyncio.Lock] = {}
-_closing: set[asyncio.Task] = set()
-
-
-async def _start(model: Optional[str]) -> _Worker:
+async def _start(_setup: str) -> Worker:
     program = find_program()
     if not program:
         raise AntigravityError("Antigravity is not installed. Install it to use Gemini with your Google plan.")
     args = [program, "--input-format", "stream-json", "--output-format", "stream-json", "--sandbox",
-            "--disable-slash-commands", "--settings", json.dumps(DENY_EVERY_TOOL)]
-    if model:
-        args += ["--model", model]
+            "--disable-slash-commands", "--settings", json.dumps(DENY_EVERY_TOOL),
+            "--model", os.environ.get("YOUROS_ANTIGRAVITY_MODEL", "").strip() or DEFAULT_MODEL]
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, env=child_env(), cwd=str(chat_folder()),
-            limit=32 * 1024 * 1024,
-        )
+        return await launch(args, cwd=chat_folder(), env=child_env())
     except OSError as exc:
         raise AntigravityError("Antigravity could not start. Try running it once in a terminal.") from exc
-    worker = _Worker(proc)
-
-    async def drain() -> None:
-        # Unread error output would eventually block the program.
-        while line := await proc.stderr.readline():
-            worker.errors.append(line.decode("utf-8", "replace").strip())
-            del worker.errors[:-20]
-
-    worker.drain = asyncio.create_task(drain())
-    return worker
-
-
-async def _stop(worker: _Worker) -> None:
-    """End the program and wait until it is really gone."""
-    if worker.idle:
-        worker.idle.cancel()
-    proc = worker.proc
-    if proc.returncode is None:
-        try:
-            proc.stdin.close()
-            proc.terminate()
-        except (OSError, ProcessLookupError):
-            pass
-        try:
-            await asyncio.wait_for(proc.wait(), STOP_TIMEOUT_S)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-    if worker.drain:
-        worker.drain.cancel()
-
-
-async def close_tab(tab_id: str) -> None:
-    worker = _workers.pop(tab_id, None)
-    if worker:
-        await _stop(worker)
-    lock = _locks.get(tab_id)
-    if lock and not lock.locked():
-        _locks.pop(tab_id, None)
-
-
-async def close_all() -> None:
-    await asyncio.gather(*(close_tab(t) for t in list(_workers)), return_exceptions=True)
-
-
-def _close_later(tab_id: str, worker: _Worker) -> None:
-    def fire() -> None:
-        if _workers.get(tab_id) is worker and not _locks[tab_id].locked():
-            task = asyncio.get_running_loop().create_task(close_tab(tab_id))
-            _closing.add(task)
-            task.add_done_callback(_closing.discard)
-
-    if worker.idle:
-        worker.idle.cancel()
-    worker.idle = asyncio.get_running_loop().call_later(IDLE_CLOSE_S, fire)
-
-
-# --- a turn ------------------------------------------------------------------
-
-
-def _text(content: Any) -> str:
-    if isinstance(content, list):
-        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
-    return str(content or "")
-
-
-def _has_picture(messages: list[dict]) -> bool:
-    content = messages[-1].get("content") if messages else None
-    return isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "image" for b in content)
-
-
-def _whole_chat(messages: list[dict], system_prompt: Optional[str]) -> str:
-    parts = [f"System: {system_prompt}"] if system_prompt else []
-    for m in messages:
-        text = _text(m.get("content")).strip()
-        if text:
-            parts.append(f"{'You' if m.get('role') == 'assistant' else 'User'}: {text}")
-    return "\n\n".join(parts)
 
 
 def _explain(raw: str) -> str:
@@ -249,14 +134,14 @@ def _explain(raw: str) -> str:
     return "Gemini could not answer through Antigravity." + (f" It said: {raw[:200]}" if raw else "")
 
 
-async def _ask(worker: _Worker, prompt: str, websocket: Any) -> tuple[str, dict]:
+async def _ask(worker: Worker, question: Question, websocket: Any) -> tuple[str, dict]:
     """Send one message and stream the reply. Raises AntigravityError on failure."""
-    line = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
+    line = json.dumps({"event": "user", "message": {"content": question.text}}) + "\n"
     try:
         worker.proc.stdin.write(line.encode())
         await worker.proc.stdin.drain()
     except (OSError, ConnectionError) as exc:
-        raise AntigravityError(_explain(" ".join(worker.errors[-3:]))) from exc
+        raise AntigravityError(_explain(worker.last_errors())) from exc
 
     reply = ""
     wait = FIRST_REPLY_TIMEOUT_S
@@ -266,7 +151,7 @@ async def _ask(worker: _Worker, prompt: str, websocket: Any) -> tuple[str, dict]
         except asyncio.TimeoutError as exc:
             raise AntigravityError("Gemini went quiet, so yourOS stopped waiting. Please try again.") from exc
         if not raw:
-            raise AntigravityError(_explain(" ".join(worker.errors[-3:])))
+            raise AntigravityError(_explain(worker.last_errors()))
         try:
             event = json.loads(raw)
         except ValueError:
@@ -292,83 +177,14 @@ async def _ask(worker: _Worker, prompt: str, websocket: Any) -> tuple[str, dict]
             return reply, result.get("usage") or {}
 
 
-def _configured_model() -> str:
-    return os.environ.get("YOUROS_ANTIGRAVITY_MODEL", "").strip() or DEFAULT_MODEL
+programs = TabPrograms(MODEL_KEY, _start, _ask)
+close_all = programs.close_all
 
 
 async def stream_chat(
-    messages: list[dict],
-    websocket: Any,
-    system_prompt: Optional[str] = None,
-    tab_id: str = "",
-    **_: Any,
+    messages: list[dict], websocket: Any, system_prompt: Optional[str] = None, tab_id: str = "", **_: Any
 ) -> str:
     """Answer the newest message. Sends ``done`` on success, raises otherwise."""
-    if _has_picture(messages):
+    if pictures_in(messages):
         raise AntigravityError("Gemini can't see pictures through Antigravity yet. Switch to Claude for this one.")
-
-    started = time.perf_counter()
-    chat = chat_revision.current_chat.get() if tab_id else None
-    lock = _locks.setdefault(tab_id, asyncio.Lock()) if tab_id else asyncio.Lock()
-    heartbeat = asyncio.create_task(_heartbeat(websocket))
-    worker: Optional[_Worker] = None
-    keep = False
-    try:
-        async with lock:
-            try:
-                worker = _workers.get(tab_id) if tab_id else None
-                fresh_facts = any(
-                    "[Context from your connected services]" in _text(m.get("content")) for m in messages
-                )
-                reuse = bool(
-                    worker and worker.proc.returncode is None and chat and not fresh_facts
-                    and worker.seen == chat_revision.before_newest(chat)
-                )
-                if reuse:
-                    prompt = _text(chat[-1].get("content"))
-                else:
-                    if worker:
-                        _workers.pop(tab_id, None)
-                        await _stop(worker)
-                    worker = await _start(_configured_model())
-                    if tab_id:
-                        _workers[tab_id] = worker
-                    prompt = _whole_chat(messages, system_prompt)
-                worker.seen = ""
-                reply, usage = await _ask(worker, prompt, websocket)
-                if tab_id and chat:
-                    worker.seen = chat_revision.after_reply(chat, MODEL_KEY, reply)
-                    keep = True
-            finally:
-                # Stop, a crash, or a failed turn leaves the program in an
-                # unknown state, so end it. Shielded: a second Stop must not
-                # interrupt the cleanup and leave it running.
-                if worker and not keep:
-                    if tab_id and _workers.get(tab_id) is worker:
-                        _workers.pop(tab_id, None)
-                    await asyncio.shield(_stop(worker))
-        if keep and worker:
-            _close_later(tab_id, worker)
-    finally:
-        heartbeat.cancel()
-
-    logger.info(
-        "antigravity turn reused=%s total_ms=%.0f chars=%d", reuse, (time.perf_counter() - started) * 1000, len(reply)
-    )
-    await websocket.send_json({
-        "type": "done",
-        "usage": {
-            "input_tokens": int(usage.get("input_tokens") or 0),
-            "output_tokens": int(usage.get("output_tokens") or 0),
-        },
-    })
-    return reply
-
-
-async def _heartbeat(websocket: Any) -> None:
-    while True:
-        await asyncio.sleep(HEARTBEAT_S)
-        try:
-            await websocket.send_json({"type": "heartbeat"})
-        except Exception:
-            return
+    return await programs.answer(messages, websocket, system_prompt=system_prompt, tab_id=tab_id)

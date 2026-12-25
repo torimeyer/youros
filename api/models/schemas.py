@@ -130,6 +130,8 @@ class Settings(BaseModel):
     # not mistaken for "this person only has an API key".
     claude_plan_seen: bool = False
     gemini_plan_seen: bool = False
+    # Models to try before they are released to everyone, such as "codex".
+    preview_models: List[str] = []
     briefing_enabled: bool = True
     gmail_unread_at_top: bool = True
     chat_memory_enabled: bool = True

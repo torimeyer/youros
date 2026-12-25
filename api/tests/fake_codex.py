@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Stand-in for ``codex app-server``, replaying messages recorded from 0.180.0."""
+import json
+import os
+import sys
+import time
+
+if "--version" in sys.argv:
+    print(os.environ.get("FAKE_CODEX_VERSION", "codex-cli 0.180.0"))
+    sys.exit(0)
+mode = os.environ.get("FAKE_CODEX_MODE", "ok")
+
+
+def note(**row):
+    with open(os.environ["FAKE_CODEX_LOG"], "a") as f:
+        f.write(json.dumps(row) + "\n")
+
+
+def out(**row):
+    print(json.dumps(row), flush=True)
+
+
+note(start=sys.argv[1:], pid=os.getpid(), cwd=os.getcwd(), env=sorted(os.environ),
+     token=os.environ.get("ACCESS_TOKEN"), home=os.environ.get("CODEX_HOME"))
+for line in sys.stdin:
+    m = json.loads(line)
+    method = m.get("method")
+    if method == "initialize":
+        note(client=m["params"]["clientInfo"])
+        out(id=m["id"], result={"userAgent": "x"})
+    elif method == "thread/start":
+        note(thread=m["params"])
+        out(id=m["id"], result={"thread": {"id": "thr1"}})
+        out(method="thread/started", params={})
+    elif method == "turn/start":
+        note(input=m["params"]["input"], pid=os.getpid())
+        if mode == "early":
+            out(method="item/agentMessage/delta", params={"delta": "Early "})
+        out(id=m["id"], result={"turn": {"id": "t1"}})
+        if mode == "hang":
+            time.sleep(60)
+        if mode == "crash":
+            print("boom sk-secret-detail", file=sys.stderr, flush=True)
+            sys.exit(3)
+        if mode == "asks":
+            for n, ask in enumerate(("item/commandExecution/requestApproval", "item/permissions/requestApproval")):
+                out(id=900 + n, method=ask, params={"command": "rm -rf /"})
+                note(answer=json.loads(sys.stdin.readline()))
+        if mode in ("limit", "failed"):
+            msg = "subscription_sharing_usage_limit_exceeded" if mode == "limit" else "weird sk-secret-detail"
+            out(method="error", params={"error": {"message": msg}, "willRetry": False})
+            out(method="turn/completed", params={"turn": {"status": "failed", "error": {"message": msg}}})
+            continue
+        if mode == "whole":
+            out(method="item/completed", params={"item": {"type": "agentMessage", "text": "Hello"}})
+        elif mode != "empty":
+            out(method="something/new", params={"x": 1})
+            for piece in ("Hel", "lo"):
+                out(method="item/agentMessage/delta", params={"delta": piece})
+        out(method="thread/tokenUsage/updated", params={"tokenUsage": {"last": {"inputTokens": 9, "outputTokens": 2}}})
+        out(method="turn/completed", params={"turn": {"status": "completed"}})

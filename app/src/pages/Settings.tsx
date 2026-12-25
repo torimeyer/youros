@@ -1,3 +1,5 @@
+import { ChatGptPlanCard } from "../components/ChatGptPlanCard";
+import { useChatModels } from "../lib/chatModels";
 import { GeminiPlanStatus, type AntigravityStatus } from "../components/GeminiPlanStatus";
 import { useState, useEffect, useRef } from 'react';
 import { NavLink } from 'react-router-dom';
@@ -97,6 +99,7 @@ export default function Settings() {
   const [allowPaidFallback, setAllowPaidFallback] = useState(false);
   const [chatBackendPreference, setChatBackendPreference] = useState<'auto' | 'claude_code' | 'anthropic_api'>('auto');
   const [claudeCodeReady, setClaudeCodeReady] = useState<boolean | null>(null);
+  const codexOffered = useChatModels().some((m) => m.key === 'codex');
   const [antigravity, setAntigravity] = useState<AntigravityStatus | null>(null);
   const [geminiCliReady, setGeminiCliReady] = useState<boolean | null>(null);
   const [recheckingClaude, setRecheckingClaude] = useState(false);
@@ -1583,6 +1586,7 @@ export default function Settings() {
           </div>
 
           <div className={activeSection !== 'section-connections' ? 'hidden' : 'space-y-6'}>
+          {codexOffered && <ChatGptPlanCard className={cardClass} />}
           <div className={cardClass} data-testid="chat-backend-section">
           <h2 className="text-lg font-semibold mb-1">AI backend</h2>
           <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">
