@@ -150,9 +150,14 @@ describe('Specs page', () => {
     expect(screen.queryByRole('heading', { name: 'What are Plans?' })).toBeNull()
     expect(screen.getByText(/Specs let you define/i)).toBeInTheDocument()
 
-    const bannerContainer = banner.closest('div')!
+    const bannerContainer = banner.closest('[data-testid="specs-onboarding"]')!
+    expect(bannerContainer).not.toBeNull()
     expect(bannerContainer.className).toMatch(/bg-slate-100/)
     expect(banner.className).toMatch(/text-slate-900/)
+    expect(bannerContainer).toHaveTextContent('Add them here or tell an AI to in chat.')
+
+    const heading = screen.getByRole('heading', { name: 'Specs' })
+    expect(heading.compareDocumentPosition(bannerContainer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('count badge shows specs that are not done', async () => {
@@ -1625,7 +1630,8 @@ describe('Specs page real-time bus', () => {
     // Default stage filter is "all". Confirm the In Progress pill does NOT yet
     // have selected styling before Build fires.
     const inProgressTabBefore = screen.getByTestId('stage-filter-in_progress')
-    expect(inProgressTabBefore.className).not.toContain('bg-blue-500')
+    expect(inProgressTabBefore.className).not.toContain('bg-blue-600')
+    expect(inProgressTabBefore).toHaveAttribute('aria-pressed', 'false')
 
     // Expand the ready spec and click Build it.
     const cards = screen.getAllByTestId('spec-card')
@@ -1642,8 +1648,9 @@ describe('Specs page real-time bus', () => {
     // should carry the selected styling.
     await waitFor(() => {
       const inProgressTab = screen.getByTestId('stage-filter-in_progress')
-      expect(inProgressTab.className).toContain('bg-blue-500')
+      expect(inProgressTab.className).toContain('bg-blue-600')
       expect(inProgressTab.className).toContain('text-white')
+      expect(inProgressTab).toHaveAttribute('aria-pressed', 'true')
     })
   })
 

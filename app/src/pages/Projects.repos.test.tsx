@@ -222,4 +222,34 @@ describe('Projects page managed repositories section', () => {
       expect(nextProjectCalls).toBeGreaterThan(initialProjectCalls)
     })
   })
+
+  it('switches cleanly between All, Repositories, and Folders pill tabs and filters both with search', async () => {
+    renderProjects()
+
+    await screen.findByTestId('managed-repos-section')
+
+    // Default All tab shows both sections and total count
+    expect(screen.getByTestId('projects-tab-all')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('managed-repos-section')).toBeInTheDocument()
+    expect(screen.getByText('observations')).toBeInTheDocument()
+
+    // Repositories tab hides workspace folders
+    fireEvent.click(screen.getByTestId('projects-tab-repos'))
+    expect(screen.getByTestId('projects-tab-repos')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('managed-repos-section')).toBeInTheDocument()
+    expect(screen.queryByText('observations')).not.toBeInTheDocument()
+
+    // Folders tab hides repositories section
+    fireEvent.click(screen.getByTestId('projects-tab-folders'))
+    expect(screen.getByTestId('projects-tab-folders')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByTestId('managed-repos-section')).not.toBeInTheDocument()
+    expect(screen.getByText('observations')).toBeInTheDocument()
+
+    // Back to All and filter by repo branch
+    fireEvent.click(screen.getByTestId('projects-tab-all'))
+    fireEvent.change(screen.getByTestId('projects-search-input'), { target: { value: 'treehouse' } })
+    expect(screen.getByText('pepper-runway')).toBeInTheDocument()
+    expect(screen.queryByText('torios')).not.toBeInTheDocument()
+    expect(screen.queryByText('observations')).not.toBeInTheDocument()
+  })
 })

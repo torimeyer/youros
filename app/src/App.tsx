@@ -33,7 +33,6 @@ const Slack = lazy(() => import('./pages/Slack'))
 const Jira = lazy(() => import('./pages/Jira'))
 const Confluence = lazy(() => import('./pages/Confluence'))
 const Releases = lazy(() => import('./pages/Releases'))
-const OstkFiles = lazy(() => import('./pages/OstkFiles'))
 const Sessions = lazy(() => import('./pages/Sessions'))
 const ShareView = lazy(() => import('./pages/ShareView'))
 const AdminLayout = lazy(() => import('./components/AdminLayout'))
@@ -233,7 +232,7 @@ export default function App() {
           <Route path="specs/import" element={<SpecImport />} />
           <Route path="specs/faq" element={<SpecFaq />} />
           <Route path="projects" element={<Projects />} />
-          <Route path="ostk" element={<OstkFiles />} />
+          <Route path="ostk" element={<Navigate to="/activity" replace />} />
           <Route path="sessions" element={<Sessions />} />
           {/* Backward compat: /docs redirects to /specs after the rename. */}
           <Route path="docs" element={<DocsRedirect />} />

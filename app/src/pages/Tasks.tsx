@@ -20,7 +20,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import Icon from "../components/Icon";
 import PageShell from "../components/PageShell";
-import { LoadingState, EmptyState } from "../components/ui";
+import { LoadingState, EmptyState, PageHeader, PageExplainer, FilterTabs, Button, ErrorBanner } from "../components/ui";
 import LabelsView from "../components/LabelsView";
 import HealthCheckView from "../components/HealthCheckView";
 import type { Label } from "../components/LabelsView";
@@ -1814,127 +1814,158 @@ export default function Tasks() {
           </div>
         )}
 
-        {/* Primary toolbar: one tight row */}
-        <div className="flex items-center gap-2 mb-3 flex-wrap" data-testid="primary-toolbar">
-          {/* Title + LIVE */}
-          <h1 data-testid="page-header" className="text-xl sm:text-2xl font-bold">Tasks</h1>
-          <span className="flex items-center gap-1.5 text-xs text-green-600 dark:text-green-400 bg-green-500/10 px-2 py-0.5 rounded-full" data-testid="live-badge">
-            <span className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-            LIVE
-          </span>
-
-          {/* View tabs */}
-          <div className="flex items-center gap-3 text-sm ml-2 mr-auto">
-            <button onClick={() => setActiveTab("tasks")} className={activeTab === "tasks" ? "text-blue-600 dark:text-blue-400 border-b-2 border-blue-400 pb-0.5 font-medium" : "text-slate-600 dark:text-slate-400 pb-0.5 hover:text-slate-700 dark:hover:text-slate-300"}>Tasks</button>
-            <button onClick={() => setActiveTab("labels")} className={activeTab === "labels" ? "text-blue-600 dark:text-blue-400 border-b-2 border-blue-400 pb-0.5 font-medium" : "text-slate-600 dark:text-slate-400 pb-0.5 hover:text-slate-700 dark:hover:text-slate-300"}>Labels</button>
-            <button onClick={() => setActiveTab("health")} className={activeTab === "health" ? "text-blue-600 dark:text-blue-400 border-b-2 border-blue-400 pb-0.5 font-medium" : "text-slate-600 dark:text-slate-400 pb-0.5 hover:text-slate-700 dark:hover:text-slate-300"}>Health</button>
-            <button onClick={() => setActiveTab("kanban")} className={activeTab === "kanban" ? "text-blue-600 dark:text-blue-400 border-b-2 border-blue-400 pb-0.5 font-medium" : "text-slate-600 dark:text-slate-400 pb-0.5 hover:text-slate-700 dark:hover:text-slate-300"}>Kanban</button>
-          </div>
-
-          {/* Primary AI action */}
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              data-testid="what-should-i-do-next"
-              onClick={() => {
-                api.get<{ message: string }>('/tasks/next')
-                  .then((res) => setBanner(res.message))
-                  .catch(() => setBanner('Could not get a suggestion right now.'));
-              }}
-              className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
-            >
-              <Icon name="psychology" className="text-blue-600 dark:text-blue-400 text-base" />
-              <span className="hidden sm:inline">What should I do next?</span>
-            </button>
-            <button
-              onClick={() => setWavesModalOpen(true)}
-              data-testid="plan-waves-btn"
-              className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700"
-            >
-              <Icon name="account_tree" className="text-purple-600 dark:text-purple-400 text-base" />
-              <span className="hidden sm:inline">
-                Update waves
+        {/* Primary toolbar + PageHeader */}
+        <div data-testid="primary-toolbar">
+          <PageHeader
+            title="Tasks"
+            badge={
+              <span className="flex items-center gap-1.5 text-xs text-green-600 dark:text-green-400 bg-green-500/10 px-2 py-0.5 rounded-full" data-testid="live-badge">
+                <span className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
+                LIVE
               </span>
-              <span className="sm:hidden">Waves</span>
-            </button>
-            <div className="relative group/wavesinfo">
-              <button
-                data-testid="plan-waves-info"
-                className="p-1.5 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
-                aria-label="What are waves?"
-                tabIndex={0}
-              >
-                <Icon name="info" className="text-sm" />
-              </button>
-              <div className="absolute right-0 top-full mt-1 z-50 hidden group-hover/wavesinfo:block group-focus-within/wavesinfo:block w-72 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed pointer-events-none">
-                <p className="font-semibold text-slate-900 dark:text-slate-100 mb-1">What are waves?</p>
-                <p>Waves group your tasks into batches. Tasks in the same wave can run at the same time. Each wave waits for the one before it to finish — so you always know what to start next.</p>
+            }
+            secondaryActions={
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  data-testid="what-should-i-do-next"
+                  onClick={() => {
+                    api.get<{ message: string }>('/tasks/next')
+                      .then((res) => setBanner(res.message))
+                      .catch(() => setBanner('Could not get a suggestion right now.'));
+                  }}
+                  className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 transition-colors"
+                >
+                  <Icon name="psychology" className="text-blue-600 dark:text-blue-400 text-base" />
+                  <span className="hidden sm:inline">What should I do next?</span>
+                </button>
+                <button
+                  onClick={() => setWavesModalOpen(true)}
+                  data-testid="plan-waves-btn"
+                  className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
+                >
+                  <Icon name="account_tree" className="text-purple-600 dark:text-purple-400 text-base" />
+                  <span className="hidden sm:inline">
+                    Update waves
+                  </span>
+                  <span className="sm:hidden">Waves</span>
+                </button>
+                <div className="relative group/wavesinfo">
+                  <button
+                    data-testid="plan-waves-info"
+                    className="p-1.5 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
+                    aria-label="What are waves?"
+                    tabIndex={0}
+                  >
+                    <Icon name="info" className="text-sm" />
+                  </button>
+                  <div className="absolute right-0 top-full mt-1 z-50 hidden group-hover/wavesinfo:block group-focus-within/wavesinfo:block w-72 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed pointer-events-none">
+                    <p className="font-semibold text-slate-900 dark:text-slate-100 mb-1">What are waves?</p>
+                    <p>Waves group your tasks into batches. Tasks in the same wave can run at the same time. Each wave waits for the one before it to finish, so you always know what to start next.</p>
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
-
-          {/* Overflow menu */}
-          <div className="relative" ref={overflowMenuRef}>
-            <button
-              onClick={() => setShowOverflowMenu((v) => !v)}
-              data-testid="overflow-menu-trigger"
-              className="p-1.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-400"
-              title="More actions"
-            >
-              <Icon name="more_horiz" className="text-base" />
-            </button>
-            {showOverflowMenu && (
-              <div
-                data-testid="overflow-menu"
-                className="absolute right-0 top-full mt-1 z-50 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1 min-w-[180px]"
-                onClick={(e) => e.stopPropagation()}
+            }
+            primaryAction={
+              <Button
+                variant="primary"
+                size="md"
+                icon="add"
+                data-testid="new-task-btn"
+                onClick={() => {
+                  if (activeTab !== "tasks") {
+                    setActiveTab("tasks");
+                    setTimeout(() => {
+                      inputRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+                      inputRef.current?.focus();
+                    }, 50);
+                  } else {
+                    inputRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+                    inputRef.current?.focus();
+                  }
+                }}
               >
+                New Task
+              </Button>
+            }
+            overflowMenu={
+              <div className="relative" ref={overflowMenuRef}>
                 <button
-                  data-testid="label-all-btn"
-                  onClick={() => { setShowOverflowMenu(false); labelAllTasks(); }}
-                  disabled={labelAllLoading}
-                  className="w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300 disabled:opacity-50"
+                  onClick={() => setShowOverflowMenu((v) => !v)}
+                  data-testid="overflow-menu-trigger"
+                  className="p-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-400"
+                  title="More actions"
                 >
-                  {labelAllLoading ? <Icon name="hourglass_empty" className="text-purple-600 dark:text-purple-400 text-sm animate-spin" /> : <Icon name="label" className="text-purple-600 dark:text-purple-400 text-sm" />}
-                  {labelAllLoading ? "Labeling..." : "Label all"}
+                  <Icon name="more_horiz" className="text-base" />
                 </button>
-                <button
-                  data-testid="overflow-spawn-all"
-                  onClick={() => { setShowOverflowMenu(false); spawnAllAction(); }}
-                  disabled={actionLoading === "bulk"}
-                  className="w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300 disabled:opacity-50"
-                >
-                  {actionLoading === "bulk" ? <Icon name="hourglass_empty" className="text-green-600 dark:text-green-400 text-sm animate-spin" /> : <Icon name="smart_toy" className="text-green-600 dark:text-green-400 text-sm" />}
-                  {actionLoading === "bulk" ? "Starting agents..." : "Spawn agents for all"}
-                </button>
-                <button
-                  onClick={() => { setShowOverflowMenu(false); setAuditModalOpen(true); }}
-                  data-testid="tasks-audit-button"
-                  className="w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-blue-700 dark:text-blue-300"
-                >
-                  <Icon name="fact_check" className="text-blue-600 dark:text-blue-400 text-sm" />
-                  Audit for review
-                </button>
-                <div className="border-t border-slate-200 dark:border-slate-700 my-1" />
-                <button
-                  onClick={() => { setShowOverflowMenu(false); setDeleteAllConfirmOpen(true); }}
-                  data-testid="overflow-delete-all"
-                  disabled={deleteAllLoading || filteredTasks.length === 0}
-                  className="w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-red-900/40 transition-colors text-red-600 dark:text-red-400 disabled:opacity-40"
-                >
-                  <Icon name="delete_sweep" className="text-red-600 dark:text-red-400 text-sm" />
-                  {deleteAllLoading ? "Deleting..." : "Delete all"}
-                </button>
+                {showOverflowMenu && (
+                  <div
+                    data-testid="overflow-menu"
+                    className="absolute right-0 top-full mt-1 z-50 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1 min-w-[180px]"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      data-testid="label-all-btn"
+                      onClick={() => { setShowOverflowMenu(false); labelAllTasks(); }}
+                      disabled={labelAllLoading}
+                      className="w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300 disabled:opacity-50"
+                    >
+                      {labelAllLoading ? <Icon name="hourglass_empty" className="text-purple-600 dark:text-purple-400 text-sm animate-spin" /> : <Icon name="label" className="text-purple-600 dark:text-purple-400 text-sm" />}
+                      {labelAllLoading ? "Labeling..." : "Label all"}
+                    </button>
+                    <button
+                      data-testid="overflow-spawn-all"
+                      onClick={() => { setShowOverflowMenu(false); spawnAllAction(); }}
+                      disabled={actionLoading === "bulk"}
+                      className="w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300 disabled:opacity-50"
+                    >
+                      {actionLoading === "bulk" ? <Icon name="hourglass_empty" className="text-green-600 dark:text-green-400 text-sm animate-spin" /> : <Icon name="smart_toy" className="text-green-600 dark:text-green-400 text-sm" />}
+                      {actionLoading === "bulk" ? "Starting agents..." : "Spawn agents for all"}
+                    </button>
+                    <button
+                      onClick={() => { setShowOverflowMenu(false); setAuditModalOpen(true); }}
+                      data-testid="tasks-audit-button"
+                      className="w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-blue-700 dark:text-blue-300"
+                    >
+                      <Icon name="fact_check" className="text-blue-600 dark:text-blue-400 text-sm" />
+                      Audit for review
+                    </button>
+                    <div className="border-t border-slate-200 dark:border-slate-700 my-1" />
+                    <button
+                      onClick={() => { setShowOverflowMenu(false); setDeleteAllConfirmOpen(true); }}
+                      data-testid="overflow-delete-all"
+                      disabled={deleteAllLoading || filteredTasks.length === 0}
+                      className="w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-red-900/40 transition-colors text-red-600 dark:text-red-400 disabled:opacity-40"
+                    >
+                      <Icon name="delete_sweep" className="text-red-600 dark:text-red-400 text-sm" />
+                      {deleteAllLoading ? "Deleting..." : "Delete all"}
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            }
+          />
         </div>
 
-        <p
-          data-testid="tasks-explainer"
-          className="text-sm text-slate-600 dark:text-slate-400 mb-4 max-w-3xl leading-relaxed"
-        >
-          Your shared project backlog across Claude, Gemini, and Codex. Unlike temporary checklists inside a single chat, tasks here stay saved between sessions and can be handed off to background agents.
-        </p>
+        <PageExplainer
+          testId="tasks-explainer"
+          description="Your shared project backlog across Claude, Gemini, and Codex. Unlike temporary checklists inside a single chat, tasks here stay saved between sessions and can be handed off to background agents."
+          chatHint="Add them here or tell an AI to in chat."
+          className="mb-5"
+        />
+
+        {/* View tabs */}
+        <FilterTabs
+          variant="underline"
+          activeId={activeTab}
+          onChange={(id) => setActiveTab(id as "tasks" | "labels" | "health" | "kanban")}
+          items={[
+            { id: "tasks", label: "Tasks" },
+            { id: "labels", label: "Labels" },
+            { id: "health", label: "Health" },
+            { id: "kanban", label: "Kanban" },
+          ]}
+          className="mb-5"
+        />
 
         {/* Label all result toast */}
         {labelAllResult && (
@@ -2033,7 +2064,7 @@ export default function Tasks() {
               </div>
               <button
                 onClick={addTask}
-                className="w-11 h-11 sm:w-9 sm:h-9 flex items-center justify-center bg-blue-500 hover:bg-blue-600 rounded-full text-white shrink-0"
+                className="w-11 h-11 sm:w-9 sm:h-9 flex items-center justify-center bg-blue-600 hover:bg-blue-500 rounded-lg text-white shrink-0 transition-colors"
               >
                 <Icon name="add" className="text-lg" />
               </button>
@@ -2098,15 +2129,11 @@ export default function Tasks() {
               style={useTaskVirtualizer ? { height: taskVirtualizer.getTotalSize(), position: 'relative' } : undefined}
             >
               {fetchError && (
-                <div className="flex items-center justify-between gap-3 rounded-lg bg-red-950 border border-red-800 px-4 py-3 text-sm text-red-700 dark:text-red-300" data-testid="tasks-fetch-error">
-                  <span>{fetchError}</span>
-                  <button
-                    onClick={fetchTasks}
-                    className="shrink-0 rounded px-3 py-1 text-xs font-medium bg-red-800 hover:bg-red-700 text-red-100 transition-colors"
-                  >
-                    Retry
-                  </button>
-                </div>
+                <ErrorBanner
+                  testId="tasks-fetch-error"
+                  message={fetchError}
+                  action={{ label: "Retry", onClick: fetchTasks }}
+                />
               )}
               {loading && tasks.length === 0 && (
                 <LoadingState variant="skeleton-list" />
@@ -2119,7 +2146,7 @@ export default function Tasks() {
                 />
               )}
               {!loading && filteredTasks.length === 0 && tasks.length > 0 && (
-                <p className="text-sm text-slate-500 py-4">No needles match this filter.</p>
+                <p className="text-sm text-slate-500 py-4">No tasks match this filter.</p>
               )}
               {taskGroups.map(({ key: priority, label, tasks: groupTasks }) => (
                   <Fragment key={priority}>

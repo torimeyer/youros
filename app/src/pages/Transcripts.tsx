@@ -1,12 +1,19 @@
 import { useState, useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
-import TopBar from "../components/TopBar";
+import PageShell from "../components/PageShell";
 import Icon from "../components/Icon";
 import TimeFilter from "../components/TimeFilter";
 import { api } from "../lib/api";
 import SharePopover from "../components/SharePopover";
 import { renderMarkdown } from "../lib/markdown";
-import { EmptyState, LoadingState, ErrorBanner } from "../components/ui";
+import {
+  PageHeader,
+  PageExplainer,
+  Button,
+  EmptyState,
+  LoadingState,
+  ErrorBanner,
+} from "../components/ui";
 import { useAppStore } from "../stores/app";
 import { formatDate, formatRelative } from "../lib/time";
 
@@ -453,317 +460,326 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
       detail?.started_at || summary?.started_at,
       summary?.started_at_iso
     );
-    return (
-      <>
-        {!embedded && <TopBar />}
-        <div className={embedded ? "" : "px-4 pb-4 sm:px-8 sm:pb-8"}>
-          {/* Back button and header */}
-          <div className="flex items-center gap-4 mb-6">
-            <button
-              onClick={goBack}
-              className="p-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              <Icon name="arrow_back" size={20} />
-            </button>
-            <div className="flex-1 min-w-0">
-              <h1 className="text-xl font-bold text-slate-900 dark:text-white truncate">
-                {detailFriendlyTitle}
-              </h1>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-600 dark:text-slate-400 mt-1">
-                {detailDateLabel && (
-                  <span title={detail?.started_at || summary?.started_at}>
-                    {detailDateLabel}
-                  </span>
-                )}
-                {detail?.total_messages !== undefined && (
-                  <span>{detail.total_messages} messages</span>
-                )}
-                {(detail?.cwd || summary?.cwd) && (
-                  <span className="font-mono text-xs">{detail?.cwd || summary?.cwd}</span>
-                )}
-              </div>
-            </div>
-            <div className="relative">
-              <button
-                onClick={() => setShowTranscriptShare((v) => !v)}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-sm text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors"
-                title="Share this transcript"
-              >
-                <Icon name="share" size={16} />
-                Share
-              </button>
-              {showTranscriptShare && (
-                <SharePopover
-                  shareType="agent_output"
-                  contentIds={[detailFriendlyTitle || selectedId || ""]}
-                  title={detailFriendlyTitle || "Transcript"}
-                  onClose={() => setShowTranscriptShare(false)}
-                />
+    const detailContent = (
+      <div>
+        {/* Back button and header */}
+        <div className="flex items-center gap-4 mb-6">
+          <button
+            onClick={goBack}
+            className="p-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <Icon name="arrow_back" size={20} />
+          </button>
+          <div className="flex-1 min-w-0">
+            <h1 className="text-xl font-bold text-slate-900 dark:text-white truncate">
+              {detailFriendlyTitle}
+            </h1>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-600 dark:text-slate-400 mt-1">
+              {detailDateLabel && (
+                <span title={detail?.started_at || summary?.started_at}>
+                  {detailDateLabel}
+                </span>
+              )}
+              {detail?.total_messages !== undefined && (
+                <span>{detail.total_messages} messages</span>
+              )}
+              {(detail?.cwd || summary?.cwd) && (
+                <span className="font-mono text-xs">{detail?.cwd || summary?.cwd}</span>
               )}
             </div>
           </div>
-
-          {detailLoading && (
-            <LoadingState variant="spinner" message="Loading conversation..." />
-          )}
-
-          {!detailLoading && detail && detail.messages.length === 0 && (
-            <div className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-slate-600 dark:text-slate-400">
-              This transcript has no readable messages. It may contain only system or tool data.
-            </div>
-          )}
-
-          {!detailLoading && detail && detail.messages.length > 0 && (
-            <div className="flex flex-col gap-4 max-w-6xl">
-              {detail.messages.map((msg, i) => (
-                <div
-                  key={i}
-                  className={`rounded-xl p-4 ${
-                    msg.role === "user"
-                      ? "bg-blue-500/10 border border-blue-500/20"
-                      : "bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800"
-                  }`}
-                >
-                  <div className="flex items-center gap-2 mb-2">
-                    <Icon
-                      name={msg.role === "user" ? "person" : "smart_toy"}
-                      className={`text-sm ${msg.role === "user" ? "text-blue-600 dark:text-blue-400" : "text-purple-600 dark:text-purple-400"}`}
-                      size={16}
-                    />
-                    <span
-                      className={`text-xs font-semibold uppercase ${
-                        msg.role === "user" ? "text-blue-600 dark:text-blue-400" : "text-purple-600 dark:text-purple-400"
-                      }`}
-                    >
-                      {msg.role === "user" ? "You" : instanceName}
-                    </span>
-                    {msg.timestamp && (
-                      <span className="text-xs text-slate-500 ml-auto">{msg.timestamp}</span>
-                    )}
-                  </div>
-
-                  {msg.text && (
-                    <div className="chat-bubble-content text-slate-800 dark:text-slate-200 text-sm leading-relaxed">
-                      {renderMarkdown(msg.text)}
-                    </div>
-                  )}
-
-                  {msg.tool_uses && msg.tool_uses.length > 0 && (
-                    <div className="mt-2 flex flex-col gap-1">
-                      {msg.tool_uses.map((tool, j) => (
-                        <div
-                          key={j}
-                          className="text-xs text-slate-600 dark:text-slate-400 bg-slate-50/60 dark:bg-slate-800/60 rounded px-3 py-1.5 font-mono"
-                        >
-                          {tool}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
-
-              {detail.total_messages > detail.messages.length && (
-                <div className="text-center text-slate-500 text-sm py-4">
-                  Showing {detail.messages.length} of {detail.total_messages} messages.
-                </div>
-              )}
-            </div>
-          )}
+          <div className="relative">
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="share"
+              onClick={() => setShowTranscriptShare((v) => !v)}
+              title="Share this transcript"
+            >
+              Share
+            </Button>
+            {showTranscriptShare && (
+              <SharePopover
+                shareType="agent_output"
+                contentIds={[detailFriendlyTitle || selectedId || ""]}
+                title={detailFriendlyTitle || "Transcript"}
+                onClose={() => setShowTranscriptShare(false)}
+              />
+            )}
+          </div>
         </div>
-      </>
+
+        {detailLoading && (
+          <LoadingState variant="spinner" message="Loading conversation..." />
+        )}
+
+        {!detailLoading && detail && detail.messages.length === 0 && (
+          <div className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-slate-600 dark:text-slate-400">
+            This transcript has no readable messages. It may contain only system or tool data.
+          </div>
+        )}
+
+        {!detailLoading && detail && detail.messages.length > 0 && (
+          <div className="flex flex-col gap-4 max-w-6xl">
+            {detail.messages.map((msg, i) => (
+              <div
+                key={i}
+                className={`rounded-xl p-4 ${
+                  msg.role === "user"
+                    ? "bg-blue-500/10 border border-blue-500/20"
+                    : "bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800"
+                }`}
+              >
+                <div className="flex items-center gap-2 mb-2">
+                  <Icon
+                    name={msg.role === "user" ? "person" : "smart_toy"}
+                    className={`text-sm ${msg.role === "user" ? "text-blue-600 dark:text-blue-400" : "text-purple-600 dark:text-purple-400"}`}
+                    size={16}
+                  />
+                  <span
+                    className={`text-xs font-semibold uppercase ${
+                      msg.role === "user" ? "text-blue-600 dark:text-blue-400" : "text-purple-600 dark:text-purple-400"
+                    }`}
+                  >
+                    {msg.role === "user" ? "You" : instanceName}
+                  </span>
+                  {msg.timestamp && (
+                    <span className="text-xs text-slate-500 ml-auto">{msg.timestamp}</span>
+                  )}
+                </div>
+
+                {msg.text && (
+                  <div className="chat-bubble-content text-slate-800 dark:text-slate-200 text-sm leading-relaxed">
+                    {renderMarkdown(msg.text)}
+                  </div>
+                )}
+
+                {msg.tool_uses && msg.tool_uses.length > 0 && (
+                  <div className="mt-2 flex flex-col gap-1">
+                    {msg.tool_uses.map((tool, j) => (
+                      <div
+                        key={j}
+                        className="text-xs text-slate-600 dark:text-slate-400 bg-slate-50/60 dark:bg-slate-800/60 rounded px-3 py-1.5 font-mono"
+                      >
+                        {tool}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+
+            {detail.total_messages > detail.messages.length && (
+              <div className="text-center text-slate-500 text-sm py-4">
+                Showing {detail.messages.length} of {detail.total_messages} messages.
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     );
+
+    if (embedded) return detailContent;
+    return <PageShell title="Transcripts">{detailContent}</PageShell>;
   }
 
   // List view
   const hasActiveFilters = searchQuery || dateRange !== "all" || kindFilter !== "all";
+  const countText = hasActiveFilters
+    ? `${resultCount} result${resultCount !== 1 ? "s" : ""} found`
+    : `${transcripts.length} session${transcripts.length !== 1 ? "s" : ""}`;
+  const sessionCountBadge = (
+    <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 tabular-nums">
+      {countText}
+    </span>
+  );
 
-  return (
-    <>
-      {!embedded && <TopBar />}
-      <div className={embedded ? "" : "px-4 pb-4 sm:px-8 sm:pb-8"}>
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">Transcripts</h1>
-            <p className="text-slate-600 dark:text-slate-400 text-sm mt-1">
-              Conversation history from your AI sessions
-            </p>
-          </div>
-          <div className="text-sm text-slate-600 dark:text-slate-400">
-            {hasActiveFilters
-              ? `${resultCount} result${resultCount !== 1 ? "s" : ""} found`
-              : `${transcripts.length} session${transcripts.length !== 1 ? "s" : ""}`}
-          </div>
-        </div>
-
-        {/* Search and filters */}
-        <div className="flex flex-wrap items-center gap-3 mb-6">
-          {/* Search input */}
-          <div className="relative flex-1 min-w-[240px] max-w-md">
-            <Icon
-              name="search"
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500"
-              size={18}
-            />
-            <input
-              type="text"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              onKeyDown={handleSearchKeyDown}
-              placeholder="Search messages..."
-              className="w-full bg-white/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-lg pl-10 pr-10 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500/50 transition-colors"
-            />
-            {searchInput && (
-              <button
-                onClick={clearSearch}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
-              >
-                <Icon name="close" size={16} />
-              </button>
-            )}
-          </div>
-
-          {/* Search button */}
-          <button
-            onClick={handleSearch}
-            disabled={loading}
-            className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
-          >
-            Search
-          </button>
-
-          {/* Date range filter */}
-          <TimeFilter
-            value={dateRange}
-            onChange={(r) => { setDateRange(r); localStorage.setItem("myos_transcripts_period", r); }}
-            includeAll
+  const listContent = (
+    <div>
+      {!embedded && (
+        <>
+          <PageHeader title="Transcripts" badge={sessionCountBadge} />
+          <PageExplainer
+            description="Conversation history from your AI sessions"
+            className="mb-6"
           />
+        </>
+      )}
 
-          {/* Kind filter */}
-          {allKnownKinds.length > 1 && (
-            <select
-              value={kindFilter}
-              onChange={(e) => setKindFilter(e.target.value)}
-              className="bg-white/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500/50 transition-colors appearance-none cursor-pointer"
-            >
-              <option value="all">All types</option>
-              {allKnownKinds.map((k) => (
-                <option key={k} value={k}>
-                  {k === "interactive" ? "Conversations" : k === "task" ? "Agent sessions" : k}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {/* Clear filters */}
-          {hasActiveFilters && (
+      {/* Search and filters */}
+      <div className="flex flex-wrap items-center gap-3 mb-6">
+        {/* Search input */}
+        <div className="relative flex-1 min-w-[240px] max-w-md">
+          <Icon
+            name="search"
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500"
+            size={18}
+          />
+          <input
+            type="text"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            onKeyDown={handleSearchKeyDown}
+            placeholder="Search messages..."
+            className="w-full bg-white/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-lg pl-10 pr-10 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500/50 transition-colors"
+          />
+          {searchInput && (
             <button
-              onClick={() => {
-                setSearchInput("");
-                setSearchQuery("");
-                setDateRange("all");
-                localStorage.setItem("myos_transcripts_period", "all");
-                setKindFilter("all");
-                fetchTranscripts("", "all", "all");
-              }}
-              className="text-sm text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors flex items-center gap-1"
+              onClick={clearSearch}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
             >
-              <Icon name="filter_list_off" size={16} />
-              Clear filters
+              <Icon name="close" size={16} />
             </button>
           )}
         </div>
 
-        {loading && (
-          <LoadingState variant="spinner" message="Loading transcripts..." />
+        {/* Search button */}
+        <Button
+          variant="primary"
+          size="md"
+          onClick={handleSearch}
+          disabled={loading}
+        >
+          Search
+        </Button>
+
+        {/* Date range filter */}
+        <TimeFilter
+          value={dateRange}
+          onChange={(r) => { setDateRange(r); localStorage.setItem("myos_transcripts_period", r); }}
+          includeAll
+        />
+
+        {/* Kind filter */}
+        {allKnownKinds.length > 1 && (
+          <select
+            value={kindFilter}
+            onChange={(e) => setKindFilter(e.target.value)}
+            className="bg-white/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500/50 transition-colors appearance-none cursor-pointer"
+          >
+            <option value="all">All types</option>
+            {allKnownKinds.map((k) => (
+              <option key={k} value={k}>
+                {k === "interactive" ? "Conversations" : k === "task" ? "Agent sessions" : k}
+              </option>
+            ))}
+          </select>
         )}
 
-        {error && (
-          <div className="mb-4">
-            <ErrorBanner message={error} />
-          </div>
+        {/* Clear filters */}
+        {hasActiveFilters && (
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="filter_list_off"
+            onClick={() => {
+              setSearchInput("");
+              setSearchQuery("");
+              setDateRange("all");
+              localStorage.setItem("myos_transcripts_period", "all");
+              setKindFilter("all");
+              fetchTranscripts("", "all", "all");
+            }}
+          >
+            Clear filters
+          </Button>
         )}
 
-        {!loading && !error && transcripts.length === 0 && (
-          hasActiveFilters ? (
-            <EmptyState
-              icon="search"
-              title="No results"
-              description="No conversations match your search. Try different terms or clear the filters."
-            />
-          ) : (
-            <EmptyState
-              icon="description"
-              title="No conversations yet"
-              description="Conversations you have with AI will appear here."
-            />
-          )
-        )}
+        {embedded && <div className="ml-auto">{sessionCountBadge}</div>}
+      </div>
 
-        {!loading && !error && transcripts.length > 0 && (
-          <div className="flex flex-col gap-3">
-            {transcripts.map((t) => {
-              const friendly = formatFriendlyTranscript(t);
-              const relativeDate = formatTranscriptDate(t.started_at, t.started_at_iso);
-              const totalMessages = t.message_counts.user + t.message_counts.assistant;
-              return (
-                <button
-                  key={t.session_id}
-                  onClick={() => openTranscript(t.session_id)}
-                  className="bg-white/80 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 text-left hover:border-blue-500/40 hover:bg-white dark:hover:bg-slate-900/60 transition-colors group w-full"
-                >
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <Icon
-                          name="description"
-                          className="text-slate-500 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors shrink-0"
-                          size={20}
-                        />
-                        <span className="text-slate-900 dark:text-white font-semibold text-sm sm:text-base truncate">
-                          {friendly.title}
+      {loading && (
+        <LoadingState variant="spinner" message="Loading transcripts..." />
+      )}
+
+      {error && (
+        <div className="mb-4">
+          <ErrorBanner message={error} />
+        </div>
+      )}
+
+      {!loading && !error && transcripts.length === 0 && (
+        hasActiveFilters ? (
+          <EmptyState
+            icon="search"
+            title="No results"
+            description="No conversations match your search. Try different terms or clear the filters."
+          />
+        ) : (
+          <EmptyState
+            icon="description"
+            title="No conversations yet"
+            description="Conversations you have with AI will appear here."
+          />
+        )
+      )}
+
+      {!loading && !error && transcripts.length > 0 && (
+        <div className="flex flex-col gap-3">
+          {transcripts.map((t) => {
+            const friendly = formatFriendlyTranscript(t);
+            const relativeDate = formatTranscriptDate(t.started_at, t.started_at_iso);
+            const totalMessages = t.message_counts.user + t.message_counts.assistant;
+            return (
+              <button
+                key={t.session_id}
+                onClick={() => openTranscript(t.session_id)}
+                className="bg-white/80 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 text-left hover:border-blue-500/40 hover:bg-white dark:hover:bg-slate-900/60 transition-colors group w-full"
+              >
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        name="description"
+                        className="text-slate-500 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors shrink-0"
+                        size={20}
+                      />
+                      <span className="text-slate-900 dark:text-white font-semibold text-sm sm:text-base truncate">
+                        {friendly.title}
+                      </span>
+                      {t.kind && t.kind !== "unknown" && (
+                        <span className="text-xs bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 px-2 py-0.5 rounded shrink-0">
+                          {t.kind === "interactive" ? "conversation" : t.kind === "task" ? "agent" : t.kind}
                         </span>
-                        {t.kind && t.kind !== "unknown" && (
-                          <span className="text-xs bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 px-2 py-0.5 rounded shrink-0">
-                            {t.kind === "interactive" ? "conversation" : t.kind === "task" ? "agent" : t.kind}
-                          </span>
-                        )}
-                        {friendly.repo && !friendly.title.toLowerCase().includes(friendly.repo.toLowerCase()) && (
-                          <span className="hidden sm:inline text-xs bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 px-2 py-0.5 rounded shrink-0">
-                            {friendly.repo}
-                          </span>
-                        )}
-                      </div>
-                      {friendly.preview && (
-                        <p className="text-slate-600 dark:text-slate-400 text-sm truncate ml-8 mt-1.5">
-                          {friendly.preview}
-                        </p>
+                      )}
+                      {friendly.repo && !friendly.title.toLowerCase().includes(friendly.repo.toLowerCase()) && (
+                        <span className="hidden sm:inline text-xs bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 px-2 py-0.5 rounded shrink-0">
+                          {friendly.repo}
+                        </span>
                       )}
                     </div>
+                    {friendly.preview && (
+                      <p className="text-slate-600 dark:text-slate-400 text-sm truncate ml-8 mt-1.5">
+                        {friendly.preview}
+                      </p>
+                    )}
+                  </div>
 
-                    <div className="flex flex-col items-end gap-1 shrink-0 text-right">
-                      {relativeDate && (
-                        <span
-                          className="text-xs font-medium text-slate-600 dark:text-slate-400"
-                          title={t.started_at || t.started_at_iso}
-                        >
-                          {relativeDate}
-                        </span>
+                  <div className="flex flex-col items-end gap-1 shrink-0 text-right">
+                    {relativeDate && (
+                      <span
+                        className="text-xs font-medium text-slate-600 dark:text-slate-400"
+                        title={t.started_at || t.started_at_iso}
+                      >
+                        {relativeDate}
+                      </span>
+                    )}
+                    <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+                      <span>{totalMessages} messages</span>
+                      {t.message_counts.tool_calls > 0 && (
+                        <span>{t.message_counts.tool_calls} tool calls</span>
                       )}
-                      <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
-                        <span>{totalMessages} messages</span>
-                        {t.message_counts.tool_calls > 0 && (
-                          <span>{t.message_counts.tool_calls} tool calls</span>
-                        )}
-                      </div>
                     </div>
                   </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    </>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
+
+  if (embedded) return listContent;
+  return <PageShell title="Transcripts">{listContent}</PageShell>;
 }

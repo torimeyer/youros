@@ -33,8 +33,8 @@ export function FilterDrawer({
 }: FilterDrawerProps) {
   const pillClass = (active: boolean) =>
     active
-      ? "px-3 py-1.5 rounded-md bg-slate-100 dark:bg-slate-800 text-white font-medium flex items-center gap-1.5 text-sm"
-      : "px-3 py-1.5 rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-700 dark:hover:text-slate-300 flex items-center gap-1.5 text-sm";
+      ? "px-3 py-1.5 rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm font-medium flex items-center gap-1.5 text-sm"
+      : "px-3 py-1.5 rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 flex items-center gap-1.5 text-sm";
 
   return (
     <div

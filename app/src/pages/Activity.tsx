@@ -6,7 +6,14 @@ import PageShell from "../components/PageShell";
 import { api } from "../lib/api";
 import { useWebSocket } from "../hooks/useWebSocket";
 import { reportError } from '../lib/reportError';
-import { LoadingState, EmptyState } from "../components/ui";
+import {
+  LoadingState,
+  EmptyState,
+  PageHeader,
+  PageExplainer,
+  FilterTabs,
+  Button,
+} from "../components/ui";
 import {
   buildStream,
   groupByDay,
@@ -1220,105 +1227,77 @@ export default function Activity() {
 
   return (
     <PageShell title="Activity" fullHeight>
-      <div data-tour="activity" className="px-4 pb-4 sm:px-8 sm:pb-8 flex-1 flex flex-col">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-          <div className="flex flex-wrap items-center gap-4">
-            <h1 data-testid="page-header" role="heading" className="text-xl sm:text-2xl font-bold">Activity</h1>
-            <div className="flex items-center gap-1 border-b border-slate-200 dark:border-slate-800">
-              <button
-                onClick={() => setTab("events")}
-                className={`px-3 py-2 text-sm font-medium transition-colors border-b-2 ${
-                  tab === "events"
-                    ? "border-blue-500 text-slate-900 dark:text-white"
-                    : "border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
-                }`}
-              >
-                Events
-              </button>
-              <button
-                data-testid="transcripts-tab"
-                onClick={() => setTab("transcripts")}
-                className={`px-3 py-2 text-sm font-medium transition-colors border-b-2 ${
-                  tab === "transcripts"
-                    ? "border-blue-500 text-slate-900 dark:text-white"
-                    : "border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
-                }`}
-              >
-                Transcripts
-              </button>
-              <button
-                data-testid="learned-tab"
-                onClick={() => setTab("learned")}
-                className={`px-3 py-2 text-sm font-medium transition-colors border-b-2 ${
-                  tab === "learned"
-                    ? "border-blue-500 text-slate-900 dark:text-white"
-                    : "border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
-                }`}
-              >
-                What I learned
-              </button>
-              <button
-                data-testid="reminders-tab"
-                onClick={() => setTab("reminders")}
-                className={`px-3 py-2 text-sm font-medium transition-colors border-b-2 ${
-                  tab === "reminders"
-                    ? "border-blue-500 text-slate-900 dark:text-white"
-                    : "border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
-                }`}
-              >
-                Reminders
-              </button>
-            </div>
-          </div>
+      <div data-tour="activity" className="flex-1 flex flex-col min-h-0">
+        <PageHeader
+          title="Activity"
+          secondaryActions={
+            tab === "events" ? (
+              <div className="flex flex-wrap items-center gap-3">
+                {/* Show technical details toggle */}
+                <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    className="w-4 h-4 rounded border-slate-600 bg-slate-100 dark:bg-slate-800 text-blue-500 focus:ring-blue-500"
+                    checked={showTechnical}
+                    onChange={(e) => setShowTechnical(e.target.checked)}
+                    data-testid="show-technical-toggle"
+                  />
+                  Show technical details
+                </label>
 
-          {tab === "events" && (
-            <div className="flex items-center gap-3">
-              {/* Show technical details toggle */}
-              <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  className="w-4 h-4 rounded border-slate-600 bg-slate-100 dark:bg-slate-800 text-blue-500 focus:ring-blue-500"
-                  checked={showTechnical}
-                  onChange={(e) => setShowTechnical(e.target.checked)}
-                  data-testid="show-technical-toggle"
-                />
-                Show technical details
-              </label>
+                <select
+                  value={eventCount}
+                  onChange={(e) => setEventCount(Number(e.target.value))}
+                  className="bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-sm text-slate-700 dark:text-slate-300"
+                >
+                  <option value={50}>Last 50</option>
+                  <option value={100}>Last 100</option>
+                  <option value={200}>Last 200</option>
+                  <option value={500}>Last 500</option>
+                </select>
 
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="refresh"
+                  onClick={() => fetchActivity()}
+                >
+                  Refresh
+                </Button>
 
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="auto_fix_high"
+                  onClick={handleDedupe}
+                  disabled={deduping}
+                  title="Remove duplicate events from the log"
+                  className="hover:text-amber-700 dark:hover:text-amber-300"
+                >
+                  {deduping ? "Cleaning..." : "Clean up"}
+                </Button>
+              </div>
+            ) : undefined
+          }
+        />
 
-              <select
-                value={eventCount}
-                onChange={(e) => setEventCount(Number(e.target.value))}
-                className="bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-sm text-slate-700 dark:text-slate-300"
-              >
-                <option value={50}>Last 50</option>
-                <option value={100}>Last 100</option>
-                <option value={200}>Last 200</option>
-                <option value={500}>Last 500</option>
-              </select>
+        <PageExplainer
+          description="A live timeline of everything you and your AI agents have done, with one-click undo for recent changes."
+          className="mb-6"
+        />
 
-              <button
-                onClick={() => fetchActivity()}
-                className="text-sm text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors flex items-center gap-1"
-              >
-                <Icon name="refresh" size={16} />
-                Refresh
-              </button>
-
-              <button
-                onClick={handleDedupe}
-                disabled={deduping}
-                title="Remove duplicate events from the log"
-                className="text-sm text-slate-600 dark:text-slate-400 hover:text-amber-700 dark:hover:text-amber-300 transition-colors flex items-center gap-1 disabled:opacity-50"
-              >
-                <Icon name="auto_fix_high" size={16} />
-                {deduping ? "Cleaning..." : "Clean up"}
-              </button>
-            </div>
-          )}
-        </div>
+        <FilterTabs
+          variant="underline"
+          className="mb-6"
+          activeId={tab}
+          onChange={(id) => setTab(id as Tab)}
+          items={[
+            { id: "events", label: "Events" },
+            { id: "transcripts", label: "Transcripts", testId: "transcripts-tab" },
+            { id: "learned", label: "What I learned", testId: "learned-tab" },
+            { id: "reminders", label: "Reminders", testId: "reminders-tab" },
+          ]}
+        />
 
         {undoBanner && tab === "events" && (
           <div
@@ -1371,7 +1350,7 @@ export default function Activity() {
               <EmptyState
                 icon="history"
                 title="Your activity will show up here as you work"
-                description="Needles you close, specs you promote, and agents you run will all appear here."
+                description="Tasks you finish, agent runs, and file changes will appear here."
               />
             ) : (
               <>

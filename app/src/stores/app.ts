@@ -102,7 +102,6 @@ export const DEFAULT_FEATURE_TOGGLES: FeatureToggle[] = [
   { label: 'Recall', enabled: true },
   { label: 'Activity', enabled: true },
   { label: 'Projects', enabled: true },
-  { label: 'ostk', enabled: true },
   { label: 'Executive Summary', enabled: true },
   { label: 'Portfolio', enabled: true },
   { label: 'Slack', enabled: true },

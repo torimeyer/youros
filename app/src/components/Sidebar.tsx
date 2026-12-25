@@ -69,7 +69,6 @@ const NAV_GROUPS: NavGroup[] = [
     defaultCollapsed: true,
     items: [
       { to: '/projects', icon: 'folder', label: 'Projects', featureLabel: 'Projects', iconColor: 'text-blue-600 dark:text-blue-400' },
-      { to: '/ostk', icon: 'terminal', label: 'ostk', featureLabel: 'ostk', iconColor: 'text-green-600 dark:text-green-400' },
       { to: '/executive-summary', icon: 'insights', label: 'Executive Summary', featureLabel: 'Executive Summary', enterpriseOnly: true, iconColor: 'text-amber-600 dark:text-amber-400' },
       { to: '/slack', icon: 'chat', label: 'Slack', featureLabel: 'Slack', enterpriseOnly: true, iconColor: 'text-purple-600 dark:text-purple-400' },
       { to: '/jira', icon: 'bug_report', label: 'Jira', featureLabel: 'Jira', enterpriseOnly: true, iconColor: 'text-blue-700 dark:text-blue-400' },
@@ -375,7 +374,6 @@ export function Sidebar() {
   const setNavOrder = useAppStore((s) => s.setNavOrder)
   const hideFeature = useAppStore((s) => s.hideFeature)
   const showFeature = useAppStore((s) => s.showFeature)
-  const powerUserMode = useAppStore((s) => s.powerUserMode)
   const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled)
   const enterpriseUser = useAppStore((s) => s.enterpriseUser)
   const sidebarPosition = useAppStore((s) => s.sidebarPosition)
@@ -680,10 +678,6 @@ export function Sidebar() {
       .filter(isEnabled)
       .filter((item) => {
         if (item.enterpriseOnly && !enterpriseEnabled) return false
-        // Gate ostk browser behind power user mode. Route /ostk stays
-        // mounted, but the sidebar entry only appears when the user has
-        // enabled power user mode in Settings.
-        if (item.to === '/ostk' && !powerUserMode) return false
         return true
       })
       .sort((a, b) => {
@@ -706,11 +700,9 @@ export function Sidebar() {
   const activityEnabled = isEnabled(ACTIVITY_NAV_ITEM)
 
   // Nav items the user has hidden, for the "Hidden items" restore row
-  // (→2886). The ostk entry only counts while power user mode is on: with
-  // the mode off the entry would not reappear even after restoring it.
+  // (→2886).
   const hiddenNavItems = HIDEABLE_NAV_ITEMS.filter((item) => {
     if (item.enterpriseOnly && !enterpriseEnabled) return false
-    if (item.to === '/ostk' && !powerUserMode) return false
     return !isEnabled(item)
   })
 

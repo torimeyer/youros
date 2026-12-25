@@ -7,6 +7,7 @@ import { useAppStore, PROVIDER_TO_MODEL, type AccentColor } from '../stores/app'
 import Icon from '../components/Icon';
 import PageShell from '../components/PageShell';
 import TopNavTabs from '../components/TopNavTabs';
+import { PageHeader } from '../components/ui';
 import ConfirmModal from '../components/ConfirmModal';
 import { useConfirm } from '../hooks/useConfirm';
 import { api } from '../lib/api';
@@ -544,7 +545,7 @@ export default function Settings() {
   };
 
   const handleOsNameBlur = () => {
-    // →2777 CHANGE 3: skip if onChange already queued this value — setOsName
+    // →2777 CHANGE 3: skip if onChange already queued this value, because setOsName
     // fires patchServer on every keystroke, so blur is only a backstop for
     // values that slipped through without an onChange (e.g. navigate-away
     // while the input had focus but no new typing happened).
@@ -954,6 +955,7 @@ export default function Settings() {
 
   return (
     <PageShell title="Settings">
+      <PageHeader title="Settings" />
 
       <TopNavTabs
         tabs={navItems.map((n) => ({ key: n.id, label: n.label }))}

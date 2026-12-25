@@ -119,7 +119,9 @@ export default function TopBar() {
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   )
   useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
     const mql = window.matchMedia('(min-width: 1024px)')
+    if (!mql || typeof mql.addEventListener !== 'function') return
     const handler = (e: MediaQueryListEvent) => setIsDesktop(e.matches)
     mql.addEventListener('change', handler)
     return () => mql.removeEventListener('change', handler)

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import PageShell from "../components/PageShell";
 import { api } from "../lib/api";
-import { LoadingState, EmptyState } from "../components/ui";
+import { LoadingState, ErrorBanner, PageHeader, PageExplainer } from "../components/ui";
 import { TodayDigestPanel, type DigestData } from "./TodayDigestPanel";
 
 interface SessionRow {
@@ -46,7 +46,7 @@ interface CoordinationData {
 }
 
 function relativeTime(iso: string | null): string {
-  if (!iso) return "—";
+  if (!iso) return "-";
   try {
     const diff = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
     if (diff < 60) return `${diff}s ago`;
@@ -91,11 +91,11 @@ function ConflictsStrip({ conflicts }: { conflicts: ConflictRow[] }) {
         <div
           key={`${c.path}-${i}`}
           data-testid="conflict-row"
-          className="flex flex-wrap items-center gap-1.5 text-xs text-slate-300 mb-1 last:mb-0"
+          className="flex flex-wrap items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300 mb-1 last:mb-0"
         >
           <span
             data-testid="conflict-path"
-            className="font-mono text-amber-400 truncate max-w-[200px]"
+            className="font-mono text-amber-700 dark:text-amber-400 truncate max-w-[200px]"
             title={c.path}
           >
             {c.path.split("/").pop() || c.path}
@@ -267,11 +267,16 @@ export default function Sessions() {
 
   return (
     <PageShell title="Sessions" fullHeight>
-      <div className="flex-1 overflow-auto p-6">
+      <div className="flex-1 overflow-auto min-h-0">
+        <PageHeader title="Sessions" />
+        <PageExplainer
+          description="Live view of active AI sessions, file locks, and cross-session coordination."
+          className="mb-6"
+        />
         {loading && !data ? (
           <LoadingState message="Loading sessions..." />
         ) : error ? (
-          <EmptyState icon="warning" title="Could not load" description={error} />
+          <ErrorBanner message={error} />
         ) : data ? (
           <>
             <TodayDigestPanel digest={digest} />

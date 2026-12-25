@@ -24,3 +24,9 @@ export type { SkeletonLineProps, SkeletonBlockProps, SkeletonAvatarProps } from 
 
 export { default as ConnectCard } from './ConnectCard'
 export type { ConnectCardProps } from './ConnectCard'
+
+export { default as PageExplainer } from './PageExplainer'
+export type { PageExplainerProps } from './PageExplainer'
+
+export { default as FilterTabs } from './FilterTabs'
+export type { FilterTabsProps, FilterTabItem } from './FilterTabs'

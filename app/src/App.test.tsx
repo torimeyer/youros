@@ -21,7 +21,7 @@ vi.mock('./pages/Timeline', () => ({ default: () => <div /> }))
 vi.mock('./pages/Agents', () => ({ default: () => <div data-testid="page-agents" /> }))
 vi.mock('./pages/Settings', () => ({ default: () => <div /> }))
 vi.mock('./pages/Transcripts', () => ({ default: () => <div data-testid="page-transcripts" /> }))
-vi.mock('./pages/Activity', () => ({ default: () => <div /> }))
+vi.mock('./pages/Activity', () => ({ default: () => <div data-testid="page-activity" /> }))
 vi.mock('./pages/CostTracking', () => ({ default: () => <div /> }))
 vi.mock('./pages/Specs', () => ({ default: () => <div data-testid="page-specs" /> }))
 vi.mock('./pages/BreakRoom', () => ({ default: () => <div data-testid="page-break" /> }))
@@ -87,6 +87,13 @@ describe('App routing', () => {
       expect(await screen.findByTestId(testId)).toBeInTheDocument()
       unmount()
     }
+  })
+
+  it('redirects retired /ostk route cleanly to /activity', async () => {
+    window.history.pushState({}, '', '/ostk')
+    render(<App />)
+    expect(await screen.findByTestId('page-activity')).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/activity')
   })
 
   it('renders 404 route-not-found for enterprise and purged routes when enterpriseEnabled is false', async () => {

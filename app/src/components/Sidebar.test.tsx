@@ -917,21 +917,13 @@ describe('Sidebar grouped nav', () => {
     expect(gmailCalls).toHaveLength(0)
   })
 
-  it('ostk entry is hidden when power user mode is off', () => {
-    useAppStore.setState({ powerUserMode: false })
-    renderSidebar()
-    // Integrations group is expanded by default; ostk entry must NOT appear
-    expect(screen.queryByText(/^ostk$/)).not.toBeInTheDocument()
-  })
-
-  it('ostk entry is shown when power user mode is on', () => {
+  it('ostk entry is retired from sidebar navigation even when power user mode is on', () => {
     useAppStore.setState({ powerUserMode: true })
     renderSidebar()
-    // Integrations starts collapsed for new users (G4); expand to reach ostk
     if (!screen.queryByTestId('group-items-integrations')) {
       fireEvent.click(screen.getByTestId('group-header-integrations'))
     }
-    expect(screen.getByText(/^ostk$/)).toBeInTheDocument()
+    expect(screen.queryByText(/^ostk$/)).not.toBeInTheDocument()
   })
 
   // --- new tests for →1506 ---
@@ -1810,23 +1802,13 @@ describe('bring hidden nav items back from the sidebar (→2886)', () => {
     expect(screen.queryByTestId('hidden-items-toggle')).not.toBeInTheDocument()
   })
 
-  it('a hidden ostk does not count while power user mode is off', () => {
-    useAppStore.setState({
-      powerUserMode: false,
-      features: [...DEFAULT_FEATURES, { label: 'ostk', enabled: false }],
-    })
-    renderSidebar()
-    expect(screen.queryByTestId('hidden-items-toggle')).not.toBeInTheDocument()
-  })
-
-  it('a hidden ostk counts once power user mode is on', () => {
+  it('retired ostk feature toggle does not appear in the hidden items list', () => {
     useAppStore.setState({
       powerUserMode: true,
       features: [...DEFAULT_FEATURES, { label: 'ostk', enabled: false }],
     })
     renderSidebar()
-    fireEvent.click(screen.getByTestId('hidden-items-toggle'))
-    expect(screen.getByTestId('restore-ostk')).toBeInTheDocument()
+    expect(screen.queryByTestId('hidden-items-toggle')).not.toBeInTheDocument()
   })
 })
 

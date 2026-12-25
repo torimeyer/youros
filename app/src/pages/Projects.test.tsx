@@ -258,6 +258,30 @@ describe('Projects page', () => {
     expect(useAppStore.getState().chatOpen).toBe(true)
     expect(useAppStore.getState().chatPrefill).toContain('/home/user/torios')
   })
+
+  it('filters workspace folders with the search bar and supports clearing', async () => {
+    renderProjects()
+
+    await waitFor(() => {
+      expect(screen.getByText('torios')).toBeInTheDocument()
+    })
+
+    const searchInput = screen.getByTestId('projects-search-input')
+    fireEvent.change(searchInput, { target: { value: 'utility' } })
+
+    expect(screen.getByText('my-scripts')).toBeInTheDocument()
+    expect(screen.queryByText('torios')).not.toBeInTheDocument()
+    expect(screen.queryByText('api-server')).not.toBeInTheDocument()
+
+    // Clearing restores all folders
+    fireEvent.click(screen.getByTestId('projects-search-clear'))
+    expect(screen.getByText('torios')).toBeInTheDocument()
+    expect(screen.getByText('api-server')).toBeInTheDocument()
+
+    // Non-matching search shows the filtered empty message
+    fireEvent.change(searchInput, { target: { value: 'nonexistent-folder-xyz' } })
+    expect(screen.getByTestId('projects-search-empty')).toBeInTheDocument()
+  })
 })
 
 describe('Theme (pillar) chips and filter', () => {

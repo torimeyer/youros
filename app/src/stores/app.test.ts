@@ -1118,7 +1118,7 @@ describe('feature toggle defaults cover the whole sidebar (→2885)', () => {
     const navFeatureLabels = [
       'Tasks', 'Specs', 'Agents', 'Recall',
       'Executive Summary', 'Portfolio',
-      'ostk', 'Slack', 'Jira', 'Confluence',
+      'Projects', 'Slack', 'Jira', 'Confluence',
       'Cost Tracking', 'The Arcade', 'Activity',
     ]
     for (const label of navFeatureLabels) {

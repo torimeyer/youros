@@ -3,6 +3,22 @@ import { render, screen, waitFor, fireEvent, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom'
 import Backlog from './Backlog'
 
+// jsdom does not provide window.matchMedia. Provide a minimal stub
+// so TopBar inside PageShell does not crash.
+Object.defineProperty(window, 'matchMedia', {
+  writable: true,
+  value: vi.fn().mockImplementation((query: string) => ({
+    matches: true,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })),
+})
+
 
 vi.mock('../lib/api', () => ({
   api: {
@@ -65,7 +81,7 @@ function renderBacklog(path = '/backlog') {
 // →1468: verify AllView handles the REAL API response shapes.
 // /tasks returns {tasks:[...]} and /specs returns {docs:[...]}.
 // Before the fix, AllView passed the raw object to state and tasks.filter crashed.
-describe('Backlog AllView — real API response shapes (→1468)', () => {
+describe('Backlog AllView: real API response shapes (→1468)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockedApiGet.mockImplementation((url: string) => {
@@ -109,7 +125,7 @@ describe('Backlog AllView — real API response shapes (→1468)', () => {
   })
 })
 
-describe('Backlog (Kanban view) — no sub-tabs (→1489)', () => {
+describe('Backlog (Kanban view): no sub-tabs (→1489)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockedApiGet.mockImplementation((url: string) => {
@@ -119,7 +135,7 @@ describe('Backlog (Kanban view) — no sub-tabs (→1489)', () => {
     })
   })
 
-  it('renders the kanban AllView directly — no sub-tab nav', async () => {
+  it('renders the kanban AllView directly, no sub-tab nav', async () => {
     renderBacklog()
     await waitFor(() => {
       expect(screen.getByTestId('backlog-allview')).toBeInTheDocument()
@@ -409,7 +425,7 @@ describe('Backlog needle ID chips (→1488)', () => {
   })
 })
 
-describe('Backlog →1501 — cards link to detail pages', () => {
+describe('Backlog →1501: cards link to detail pages', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockedApiGet.mockImplementation((url: string) => {

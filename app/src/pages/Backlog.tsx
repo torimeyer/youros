@@ -5,6 +5,8 @@ import { buildSpec } from '../lib/spawn'
 import type { ConflictItem } from '../lib/spawn'
 import ConflictDialog from '../components/ConflictDialog'
 import { ClampedDescription } from '../components/ClampedDescription'
+import PageShell from '../components/PageShell'
+import { PageHeader, PageExplainer } from '../components/ui'
 
 interface Spec {
   id: string
@@ -325,8 +327,14 @@ function AllView() {
 
 export default function Backlog() {
   return (
-    <div className="flex flex-col h-full p-6 gap-6">
+    <PageShell title="Backlog">
+      <PageHeader title="Backlog" />
+      <PageExplainer
+        description="Your drafts, ready specs, open tasks, and in-progress work side by side."
+        chatHint="Add items in Tasks or Specs, or tell an AI to in chat."
+        className="mb-6"
+      />
       <AllView />
-    </div>
+    </PageShell>
   )
 }

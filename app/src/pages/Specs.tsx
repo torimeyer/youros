@@ -1,7 +1,7 @@
 import { specPreviewLine } from "../lib/specPreview";
 import { useState, useEffect, useRef } from "react";
-import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import TopBar from "../components/TopBar";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import PageShell from "../components/PageShell";
 import Icon from "../components/Icon";
 import SpecTemplateDetailsModal, {
   type SpecTemplateDetailsValues,
@@ -16,7 +16,7 @@ import { ClaimSourceChip } from "../components/ClaimSourceChip";
 import { SpawnAgentModal } from "../components/SpawnAgentModal";
 import { onSpecsChange, bumpAgents, bumpTasks } from "../lib/sidebarBus";
 import { useAppStore } from "../stores/app";
-import { Button, EmptyState, ErrorBanner } from "../components/ui";
+import { Button, EmptyState, ErrorBanner, PageHeader, PageExplainer, FilterTabs } from "../components/ui";
 import { SpecDriveSync } from "../components/SpecDriveSync";
 import SpecWizard from "../components/SpecWizard";
 import ReceiptPanel from "../components/ReceiptPanel";
@@ -530,45 +530,6 @@ function LinkedTasksList({
 // --- Main page ---
 
 const SPECS_ONBOARDING_KEY = "specs-onboarding-dismissed";
-
-function SpecsOnboarding() {
-  const [dismissed, setDismissed] = useState(() =>
-    localStorage.getItem(SPECS_ONBOARDING_KEY) === "1"
-  );
-
-  if (dismissed) return null;
-
-  const handleDismiss = () => {
-    setDismissed(true);
-    localStorage.setItem(SPECS_ONBOARDING_KEY, "1");
-  };
-
-  return (
-    <div className="bg-slate-100 border border-slate-200 dark:bg-slate-800/40 dark:border-slate-700/50 rounded-xl px-5 py-4 mb-6 relative mt-4">
-      <button
-        onClick={handleDismiss}
-        className="absolute top-3 right-3 text-slate-500 hover:text-slate-700 dark:hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
-        aria-label="Dismiss"
-      >
-        <Icon name="close" size={16} />
-      </button>
-      <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-1.5">What are Specs?</h3>
-      <p className="text-sm text-slate-700 dark:text-slate-400 leading-relaxed">
-        Specs let you define what you want built, break it into tasks, and have AI agents build it.
-      </p>
-      <p className="text-sm text-slate-700 dark:text-slate-400 leading-relaxed mt-1">
-        The flow: Draft a spec with acceptance criteria &gt; Promote to lock it in &gt; Break into tasks &gt; Build with agents &gt; Verify the work.
-      </p>
-      <Link
-        to="/specs/faq"
-        data-testid="specs-faq-link"
-        className="text-sm text-blue-600 dark:text-blue-400 hover:underline mt-2 inline-block"
-      >
-        Learn what a spec is (and isn&apos;t)
-      </Link>
-    </div>
-  );
-}
 
 const SPECS_CACHE_KEY = 'myos.specsCache.v1'
 
@@ -1311,79 +1272,97 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   // Husks in the current stage-filtered view
   const visibleHusks = stageFiltered.filter((d) => d.husk);
 
-  return (
-    <>
-      {spawnAgentSpec && (
-        <SpawnAgentModal
-          path={spawnAgentSpec.path}
-          title={spawnAgentSpec.title}
-          checks={spawnAgentSpec.checks}
-          onClose={() => setSpawnAgentSpec(null)}
-          onSpawned={() => { setSpawnAgentSpec(null); fetchDocs(); }}
-        />
-      )}
-      {!embedded && <TopBar />}
-      <div data-tour="specs" className={`px-4 pb-4 sm:px-8 sm:pb-8 max-w-6xl mx-auto`}>
+  const stageTabItems = stagePills.map((p) => {
+    const count = stageCountByKey(p.key);
+    return {
+      id: p.key,
+      label: p.label,
+      count: count > 0 && p.key !== "all" ? count : undefined,
+      testId: `stage-filter-${p.key}`,
+    };
+  });
 
-        <SpecsOnboarding />
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-          <div className="flex items-center gap-3">
-            <h1 className="text-xl sm:text-2xl font-bold text-white">Specs</h1>
+  const showHistoryButton = (
+    <button
+      type="button"
+      data-testid="show-history-button"
+      onClick={() => setShowHistory((v) => !v)}
+      title={
+        showHistory
+          ? "Go back to the specs you are still working on."
+          : "See the specs you already finished."
+      }
+      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors border ${
+        showHistory
+          ? "bg-blue-600 border-blue-600 text-white"
+          : "bg-slate-100/90 dark:bg-slate-900/70 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+      }`}
+    >
+      {showHistory ? "Hide history" : "Show history"}
+      {doneDocs.length > 0 && (
+        <span className="ml-1 text-xs opacity-80">{doneDocs.length}</span>
+      )}
+    </button>
+  );
+
+  const pageBody = (
+      <div data-tour="specs">
+        <PageHeader
+          title="Specs"
+          badge={
             <span className="bg-blue-500 text-white text-xs rounded-full px-2">
               {notDoneDocs.length}
             </span>
-          </div>
-        </div>
+          }
+          secondaryActions={
+            <Button
+              variant="secondary"
+              size="md"
+              onClick={() => navigate("/specs/import")}
+            >
+              Import
+            </Button>
+          }
+          primaryAction={
+            <Button
+              variant="primary"
+              size="md"
+              icon="add"
+              onClick={() => setShowWizard(true)}
+            >
+              New Spec
+            </Button>
+          }
+        />
+
+        <PageExplainer
+          testId="specs-onboarding"
+          title="What are Specs?"
+          description="Specs let you define what you want built, break it into tasks, and have AI agents build it."
+          chatHint="Add them here or tell an AI to in chat."
+          secondaryText="The flow: Draft a spec with acceptance criteria > Promote to lock it in > Break into tasks > Build with agents > Verify the work."
+          learnMoreLabel="Learn what a spec is (and isn't)"
+          learnMoreTo="/specs/faq"
+          dismissKey={SPECS_ONBOARDING_KEY}
+          variant="card"
+          className="mb-6"
+        />
 
         {/* Stage filter pills + history toggle */}
-        <div className="flex items-center gap-3 mb-4 flex-wrap">
-          <div className="flex gap-1 bg-white/60 dark:bg-slate-900/60 rounded-lg p-1 w-fit flex-wrap">
-            {stagePills.map((p) => {
-              const count = stageCountByKey(p.key);
-              return (
-                <button
-                  key={p.key}
-                  data-testid={`stage-filter-${p.key}`}
-                  onClick={() => { setShowHistory(false); setStageFilter(p.key); }}
-                  className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
-                    !showHistory && stageFilter === p.key
-                      ? "bg-blue-500 text-white"
-                      : "text-slate-600 dark:text-slate-400 hover:text-white"
-                  }`}
-                >
-                  {p.label}
-                  {count > 0 && p.key !== "all" && (
-                    <span className="ml-2 text-xs opacity-80">{count}</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-          {/* →2624: finished specs live here, out of the way of active work. */}
-          <button
-            type="button"
-            data-testid="show-history-button"
-            onClick={() => setShowHistory((v) => !v)}
-            title={
-              showHistory
-                ? "Go back to the specs you are still working on."
-                : "See the specs you already finished."
-            }
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-              showHistory
-                ? "bg-blue-500 text-white"
-                : "bg-white/60 dark:bg-slate-900/60 text-slate-600 dark:text-slate-400 hover:text-white"
-            }`}
-          >
-            {showHistory ? "Hide history" : "Show history"}
-            {doneDocs.length > 0 && (
-              <span className="ml-2 text-xs opacity-80">{doneDocs.length}</span>
-            )}
-          </button>
-        </div>
+        <FilterTabs
+          variant="pills"
+          accent="blue"
+          items={stageTabItems}
+          activeId={showHistory ? "" : stageFilter}
+          onChange={(id) => {
+            setShowHistory(false);
+            setStageFilter(id as StageFilter);
+          }}
+          trailing={showHistoryButton}
+          className="mb-6"
+        />
 
-        {/* Bulk empty-draft delete — appears when 2+ empty drafts are visible */}
+        {/* Bulk empty-draft delete: appears when 2+ empty drafts are visible */}
         {visibleHusks.length >= 2 && (
           <div className="flex items-center gap-3 mb-4 px-3 py-2 bg-slate-50/40 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 rounded-lg w-fit">
             <span className="text-xs text-slate-600 dark:text-slate-400">
@@ -1399,24 +1378,6 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
             </button>
           </div>
         )}
-
-        {/* Create new draft */}
-        <div className="flex gap-3 mb-8">
-          <Button
-            variant="primary"
-            size="md"
-            onClick={() => setShowWizard(true)}
-          >
-            New Spec
-          </Button>
-          <Button
-            variant="secondary"
-            size="md"
-            onClick={() => navigate("/specs/import")}
-          >
-            Import
-          </Button>
-        </div>
 
         {showWizard && (
           <SpecWizard
@@ -2232,6 +2193,20 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
           </div>
         )}
       </div>
+  );
+
+  return (
+    <>
+      {spawnAgentSpec && (
+        <SpawnAgentModal
+          path={spawnAgentSpec.path}
+          title={spawnAgentSpec.title}
+          checks={spawnAgentSpec.checks}
+          onClose={() => setSpawnAgentSpec(null)}
+          onSpawned={() => { setSpawnAgentSpec(null); fetchDocs(); }}
+        />
+      )}
+      {embedded ? pageBody : <PageShell title="Specs">{pageBody}</PageShell>}
 
       {undoDelete && (
         <div

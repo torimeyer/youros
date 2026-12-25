@@ -622,7 +622,7 @@ describe('Tasks page', () => {
     })
 
     selectOnlyStatus('closed')
-    expect(screen.getByText('No needles match this filter.')).toBeInTheDocument()
+    expect(screen.getByText('No tasks match this filter.')).toBeInTheDocument()
   })
 
   it('displays task IDs with # prefix', async () => {
@@ -2585,6 +2585,20 @@ describe('Tasks page - simplified toolbar (2-layer layout)', () => {
     expect(screen.getByTestId('primary-toolbar')).toBeInTheDocument()
     expect(screen.getByTestId('live-badge')).toBeInTheDocument()
     expect(screen.getByText('LIVE')).toBeInTheDocument()
+    expect(screen.getByTestId('new-task-btn')).toHaveTextContent('New Task')
+  })
+
+  it('clicking New Task switches back to Tasks tab and focuses the quick-add input', async () => {
+    renderTasks()
+    await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
+    await waitFor(() => expect(screen.getByTestId('kanban-view')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByTestId('new-task-btn'))
+    await waitFor(() => {
+      const input = screen.getByPlaceholderText('What needs to be done?')
+      expect(input).toHaveFocus()
+    })
   })
 
   it('renders "What should I do next?" AI button in primary row', async () => {

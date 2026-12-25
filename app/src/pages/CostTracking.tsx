@@ -6,6 +6,15 @@ import TimeFilter, { type TimePeriod as Period } from '../components/TimeFilter'
 import { api } from '../lib/api'
 import { reportError } from '../lib/reportError'
 import { useAppStore } from '../stores/app'
+import {
+  PageHeader,
+  PageExplainer,
+  FilterTabs,
+  Button,
+  LoadingState,
+  ErrorBanner,
+  EmptyState,
+} from '../components/ui'
 
 /** Contextual suggestions based on current numbers, ordered by severity. */
 function SuggestionTips({ savings, totalTokens }: { savings: SavingsData; totalTokens: number }) {
@@ -116,7 +125,7 @@ function WhatsWorkingPanel({
 }) {
   return (
     <div className={cardClass} data-testid="whats-working-section">
-      <h2 className="text-lg font-semibold text-white mb-2">What's working</h2>
+      <h2 className="text-lg font-semibold text-slate-900 dark:text-white mb-2">What's working</h2>
       <p className="text-slate-600 dark:text-slate-400 text-sm mb-6">A quick look at what you've been running this week and what to try next.</p>
       {loading ? (
         <p className="text-slate-600 dark:text-slate-400 text-sm">Loading...</p>
@@ -458,12 +467,12 @@ function ExplainPopover({ metric, period, label }: { metric: string; period: str
           data-testid={`explain-popover-${metric}`}
         >
           <div className="flex items-start justify-between mb-2 gap-2">
-            <p className="font-semibold text-white">{label}</p>
+            <p className="font-semibold text-slate-900 dark:text-white">{label}</p>
             <button
               type="button"
               onClick={() => { setOpen(false); triggerRef.current?.focus() }}
               aria-label="Close"
-              className="text-slate-600 dark:text-slate-400 hover:text-white -mt-0.5 -mr-1 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white -mt-0.5 -mr-1 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
               <Icon name="close" size={16} />
             </button>
@@ -1229,47 +1238,35 @@ export default function CostTracking() {
 
   return (
     <PageShell title="Usage">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4 sm:mb-6">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-bold mb-1">Usage</h1>
-            <p className="text-slate-600 dark:text-slate-400">
-              Track usage across agents and chat
-            </p>
-          </div>
-          <button
-            onClick={() => fetchData()}
-            disabled={refreshing}
-            className="text-sm text-slate-600 dark:text-slate-400 hover:text-white transition-colors flex items-center gap-1 disabled:opacity-50"
-          >
-            <Icon name="refresh" size={16} className={refreshing ? 'animate-spin' : ''} />
-            {refreshing ? 'Updating...' : 'Refresh'}
-          </button>
-        </div>
-        {/* Tabs */}
-        <div className="flex gap-1 border-b border-slate-200 dark:border-slate-800 mb-6 sm:mb-8">
-          <button
-            data-testid="tab-spending"
-            onClick={() => setActiveTab('spending')}
-            className={`px-4 py-2 text-sm font-medium transition-colors ${activeTab === 'spending' ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-400' : 'text-slate-600 dark:text-slate-400 hover:text-white'}`}
-          >
-            Spending
-          </button>
-          <button
-            data-testid="tab-whats-working"
-            onClick={() => setActiveTab('whats-working')}
-            className={`px-4 py-2 text-sm font-medium transition-colors ${activeTab === 'whats-working' ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-400' : 'text-slate-600 dark:text-slate-400 hover:text-white'}`}
-          >
-            What's Working
-          </button>
-          <button
-            data-testid="tab-subscription"
-            onClick={() => setActiveTab('subscription')}
-            className={`px-4 py-2 text-sm font-medium transition-colors ${activeTab === 'subscription' ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-400' : 'text-slate-600 dark:text-slate-400 hover:text-white'}`}
-          >
-            Subscription
-          </button>
-        </div>
+        <PageHeader
+          title="Usage"
+          secondaryActions={
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="refresh"
+              loading={refreshing}
+              onClick={() => fetchData()}
+            >
+              {refreshing ? 'Updating...' : 'Refresh'}
+            </Button>
+          }
+        />
+        <PageExplainer
+          description="Track usage across agents and chat"
+          className="mb-6"
+        />
+        <FilterTabs
+          variant="underline"
+          className="mb-6 sm:mb-8"
+          activeId={activeTab}
+          onChange={(id) => setActiveTab(id as 'spending' | 'whats-working' | 'subscription')}
+          items={[
+            { id: 'spending', label: 'Spending', testId: 'tab-spending' },
+            { id: 'whats-working', label: "What's Working", testId: 'tab-whats-working' },
+            { id: 'subscription', label: 'Subscription', testId: 'tab-subscription' },
+          ]}
+        />
 
         <div className={activeTab !== 'spending' ? 'hidden' : ''}>
         {/* AI Summary */}
@@ -1407,28 +1404,23 @@ export default function CostTracking() {
         </div>
 
         {loading && !data ? (
-          <p className="text-slate-500" data-testid="cost-loading">Loading cost data...</p>
-        ) : !loading && !data && fetchFailed ? (
-          <div className={`${cardClass} text-center py-12`} data-testid="cost-error">
-            <Icon name="error_outline" className="text-red-500/60 mx-auto mb-3" size={48} />
-            <p className="text-slate-300 text-lg mb-1">Couldn't load usage data</p>
-            <p className="text-slate-500 text-sm mb-4">The backend didn't respond. It may still be starting up.</p>
-            <button
-              onClick={() => fetchData()}
-              className="text-sm text-blue-400 hover:text-blue-300 transition-colors flex items-center gap-1 mx-auto"
-              aria-label="Retry loading usage data"
-            >
-              <Icon name="refresh" size={16} />
-              Try again
-            </button>
+          <div data-testid="cost-loading">
+            <LoadingState variant="spinner" message="Loading cost data..." />
           </div>
+        ) : !loading && !data && fetchFailed ? (
+          <ErrorBanner
+            testId="cost-error"
+            message="Couldn't load usage data"
+            action={{ label: 'Try again', onClick: () => fetchData() }}
+            actionAriaLabel="Retry loading usage data"
+          />
         ) : !data || data.event_count === 0 ? (
-          <div className={`${cardClass} text-center py-12`}>
-            <Icon name="payments" className="text-slate-600 mx-auto mb-3" size={48} />
-            <p className="text-slate-600 dark:text-slate-400 text-lg mb-1">No spending data yet</p>
-            <p className="text-slate-500 text-sm">
-              Agent runs and chat messages will show up here.
-            </p>
+          <div className={cardClass}>
+            <EmptyState
+              icon="payments"
+              title="No spending data yet"
+              description="Agent runs and chat messages will show up here."
+            />
           </div>
         ) : (
           <>
@@ -1657,7 +1649,7 @@ export default function CostTracking() {
                                 minWidth: dayTokens > 0 ? '2px' : '0',
                               }}
                             />
-                            <span className="absolute inset-0 flex items-center px-3 text-xs font-medium text-white">
+                            <span className="absolute inset-0 flex items-center px-3 text-xs font-medium text-slate-900 dark:text-white">
                               {dayTokens >= 1000 ? `${(dayTokens / 1000).toFixed(0)}K tokens` : `${dayTokens} tokens`} ({day.count} call{day.count !== 1 ? 's' : ''})
                             </span>
                           </div>

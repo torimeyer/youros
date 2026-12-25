@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { TodayDigestPanel, type DigestData } from "./TodayDigestPanel";
 import { useSearchParams, useNavigate } from 'react-router-dom';
-import TopBar from "../components/TopBar";
+import PageShell from "../components/PageShell";
 import Icon from "../components/Icon";
 import TemplateCard from "../components/TemplateCard";
 import { AgentChatThread } from "../components/AgentChatThread";
@@ -21,7 +21,7 @@ import { TimePill } from "../lib/timePill";
 import { type AgentInfo, agentTitleParts, isAgentActive, isUserSpawnedAgent, computeAgentGhostState } from "../lib/agentUtils";
 import { renderMarkdown } from "../lib/markdown";
 import { hasSpeakerPrefixes, parseTranscript } from "../lib/transcript";
-import { Button, EmptyState, Card } from "../components/ui";
+import { Button, EmptyState, Card, PageHeader, PageExplainer, FilterTabs, LoadingState } from "../components/ui";
 import AgentInsights from "../components/AgentInsights";
 import AgentTemplateFileUpload from "../components/AgentTemplateFileUpload";
 import { RoadmapCards } from "../components/RoadmapCards";
@@ -4108,14 +4108,12 @@ export default function Agents() {
 
   return (
     <>
-      <TopBar />
-      <div data-tour="agents" className="px-4 pb-4 sm:px-8 sm:pb-8">
-        {/* Header */}
-        <div className="mb-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <h1 className="text-xl sm:text-2xl font-bold text-white">Agents</h1>
-              {isReconnecting && (
+      <PageShell title="Agents">
+        <div data-tour="agents">
+          <PageHeader
+            title="Agents"
+            badge={
+              isReconnecting ? (
                 <span
                   data-testid="agents-reconnecting-indicator"
                   role="status"
@@ -4124,38 +4122,39 @@ export default function Agents() {
                   <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" aria-hidden="true" />
                   Reconnecting...
                 </span>
-              )}
-            </div>
-            <Button
-              variant="primary"
-              size="md"
-              onClick={() => setShowNewForm(!showNewForm)}
-              data-testid="spawn-agent-btn"
-            >
-              <Icon name="add" className="text-lg" />
-              New Agent
-            </Button>
-          </div>
-          <p data-testid="agents-page-subtitle" className="text-sm text-slate-600 dark:text-slate-400 mt-0.5 mb-4 sm:mb-6">
-            Workers you send off to run jobs. They edit files, run tests, and commit code in the background.
-          </p>
-          <div className="flex gap-2 sm:gap-4 flex-wrap">
-            {tabs.map((tab) => (
-              <button
-                key={tab}
-                onClick={() => setActiveTabWithRef(tab)}
-                data-testid={`tab-${tab.toLowerCase()}`}
-                className={`text-sm pb-1 transition-colors ${
-                  activeTab === tab
-                    ? "text-blue-600 dark:text-blue-400 border-b-2 border-blue-400"
-                    : "text-slate-600 dark:text-slate-400 hover:text-white"
-                }`}
+              ) : undefined
+            }
+            primaryAction={
+              <Button
+                variant="primary"
+                size="md"
+                icon="add"
+                onClick={() => setShowNewForm(!showNewForm)}
+                data-testid="spawn-agent-btn"
               >
-                {tab}
-              </button>
-            ))}
-          </div>
-        </div>
+                New Agent
+              </Button>
+            }
+          />
+
+          <PageExplainer
+            testId="agents-page-subtitle"
+            description="Workers you send off to run jobs. They edit files, run tests, and commit code in the background."
+            chatHint="Add them here or tell an AI to in chat."
+            className="mb-5"
+          />
+
+          <FilterTabs
+            variant="underline"
+            activeId={activeTab}
+            onChange={(id) => setActiveTabWithRef(id)}
+            items={tabs.map((tab) => ({
+              id: tab,
+              label: tab,
+              testId: `tab-${tab.toLowerCase()}`,
+            }))}
+            className="mb-6"
+          />
 
         {/* New Agent Form */}
         {showNewForm && (
@@ -4301,9 +4300,9 @@ export default function Agents() {
             {!agentsLoaded ? (
               <div
                 data-testid="active-agents-loading"
-                className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-slate-600 dark:text-slate-400 mb-8"
+                className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl mb-8"
               >
-                Loading...
+                <LoadingState variant="spinner" message="Loading..." />
               </div>
             ) : (() => {
               // Only show agents that Tori or a subagent explicitly spawned.
@@ -5980,7 +5979,8 @@ export default function Agents() {
             }}
           />
         )}
-      </div>
+        </div>
+      </PageShell>
 
       {/* Transcript viewer modal */}
       {transcriptModal && (

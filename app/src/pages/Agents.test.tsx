@@ -820,6 +820,7 @@ describe('Agents page - page-level subtitle', () => {
       expect(screen.getByTestId('agents-page-subtitle')).toBeInTheDocument()
     })
     expect(screen.getByTestId('agents-page-subtitle')).toHaveTextContent(/workers you send off to run jobs/i)
+    expect(screen.getByTestId('agents-page-subtitle')).toHaveTextContent('Add them here or tell an AI to in chat.')
   })
 
   it('subtitle has no negative top margin (overlap regression)', async () => {

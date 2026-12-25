@@ -1,8 +1,16 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { formatRelative } from '../lib/time';
 import Icon from '../components/Icon';
 import PageShell from '../components/PageShell';
-import { Card, EmptyState, ErrorBanner, LoadingState } from '../components/ui';
+import {
+  Button,
+  EmptyState,
+  ErrorBanner,
+  FilterTabs,
+  LoadingState,
+  PageExplainer,
+  PageHeader,
+} from '../components/ui';
 import { api } from '../lib/api';
 import { reportError } from '../lib/reportError';
 import { useAppStore } from '../stores/app';
@@ -68,6 +76,8 @@ interface BulkDeleteProjectsResponse {
   failed_count: number;
 }
 
+type ProjectsTab = 'all' | 'repos' | 'folders';
+
 const typeConfig: Record<string, { icon: string; color: string; label: string }> = {
   node: { icon: 'javascript', color: 'bg-yellow-500/20 text-yellow-600 dark:text-yellow-400', label: 'Node.js' },
   python: { icon: 'code', color: 'bg-blue-500/20 text-blue-600 dark:text-blue-400', label: 'Python' },
@@ -92,6 +102,8 @@ export default function Projects() {
   const [repoActionError, setRepoActionError] = useState<string | null>(null);
   const [selectedProjectPath, setSelectedProjectPath] = useState<string | null>(null);
   const [copiedProjectPath, setCopiedProjectPath] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeTab, setActiveTab] = useState<ProjectsTab>('all');
   // Org theme list (spec S009 Track 0.2). Empty keeps the theme filter
   // hidden so untagged installs behave exactly as before.
   const [orgPillars, setOrgPillars] = useState<string[]>([]);
@@ -276,9 +288,40 @@ export default function Projects() {
     }
   };
 
-  const visibleProjects = pillarFilter
-    ? projects.filter((p) => p.pillar === pillarFilter)
-    : projects;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const filteredRepos = useMemo(() => {
+    if (!normalizedQuery) return repos;
+    return repos.filter((repo) => {
+      const nameMatch = repo.name.toLowerCase().includes(normalizedQuery);
+      const pathMatch = repo.path.toLowerCase().includes(normalizedQuery);
+      const branchMatch = (repo.branch ?? '').toLowerCase().includes(normalizedQuery);
+      return nameMatch || pathMatch || branchMatch;
+    });
+  }, [repos, normalizedQuery]);
+
+  const visibleProjects = useMemo(() => {
+    return projects.filter((p) => {
+      if (pillarFilter && p.pillar !== pillarFilter) return false;
+      if (!normalizedQuery) return true;
+      const cfg = typeConfig[p.project_type] || typeConfig.folder;
+      return (
+        p.name.toLowerCase().includes(normalizedQuery) ||
+        p.path.toLowerCase().includes(normalizedQuery) ||
+        (p.description ?? '').toLowerCase().includes(normalizedQuery) ||
+        (p.pillar ?? '').toLowerCase().includes(normalizedQuery) ||
+        cfg.label.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [projects, pillarFilter, normalizedQuery]);
+
+  const hasBothSections = repos.length > 0 && projects.length > 0;
+  const showReposSection =
+    repos.length > 0 &&
+    (!hasBothSections || activeTab === 'all' || activeTab === 'repos');
+  const showFoldersSection =
+    projects.length > 0 &&
+    (!hasBothSections || activeTab === 'all' || activeTab === 'folders');
 
   const selectedBulkProjects = visibleProjects.filter((p) => bulkSelected.has(p.name));
 
@@ -425,17 +468,24 @@ export default function Projects() {
     }
   };
 
+  const hasAnyItems = projects.length > 0 || repos.length > 0;
+  const visibleTotalInActiveView =
+    (showReposSection ? filteredRepos.length : 0) +
+    (showFoldersSection ? visibleProjects.length : 0);
+  const isFilteredEmpty =
+    !loading &&
+    !error &&
+    hasAnyItems &&
+    visibleTotalInActiveView === 0 &&
+    (Boolean(normalizedQuery) || Boolean(pillarFilter));
+
   return (
     <PageShell title="Projects">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-6 sm:mb-8">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-bold mb-1">Projects</h1>
-            <p className="text-slate-600 dark:text-slate-400">
-              Local folders on your computer that yourOS can read, chat about, and run agents in.
-            </p>
-          </div>
-          <div className="flex items-center gap-3">
+      <PageHeader
+        title="Projects"
+        className="mb-4"
+        secondaryActions={
+          <div className="flex flex-wrap items-center gap-2">
             {orgPillars.length > 0 && (
               <div data-testid="pillar-filter" className="flex items-center gap-2">
                 <label
@@ -460,135 +510,253 @@ export default function Projects() {
                 </select>
               </div>
             )}
-            <button
-              onClick={fetchProjects}
-              className="flex items-center gap-2 px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-sm text-slate-700 dark:text-slate-300 transition-colors"
-            >
-              <Icon name="refresh" size={16} />
+            <Button variant="secondary" size="sm" icon="refresh" onClick={fetchProjects}>
               Refresh
-            </button>
+            </Button>
           </div>
+        }
+      />
+
+      <PageExplainer
+        description="Local folders on your computer that yourOS can read, chat about, and run agents in."
+        chatHint="Switch folders here or ask an AI to look at any folder in chat."
+        className="mb-4"
+      />
+
+      {/* Search bar */}
+      <div className="relative mb-4">
+        <Icon
+          name="search"
+          size={18}
+          className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 pointer-events-none"
+        />
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Search folders..."
+          aria-label="Search folders"
+          data-testid="projects-search-input"
+          className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl pl-10 pr-9 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-500/60 transition-colors"
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            aria-label="Clear search"
+            data-testid="projects-search-clear"
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <Icon name="close" size={16} />
+          </button>
+        )}
+      </div>
+
+      {/* Section filter pills when both Repositories and Workspace folders exist */}
+      {hasBothSections && (
+        <FilterTabs
+          variant="pills"
+          fullWidth
+          ariaLabel="Filter project sections"
+          activeId={activeTab}
+          onChange={(id) => setActiveTab(id as ProjectsTab)}
+          className="mb-5"
+          items={[
+            {
+              id: 'all',
+              label: 'All',
+              count: filteredRepos.length + visibleProjects.length,
+              testId: 'projects-tab-all',
+            },
+            {
+              id: 'repos',
+              label: 'Repositories',
+              icon: 'commit',
+              count: filteredRepos.length,
+              testId: 'projects-tab-repos',
+            },
+            {
+              id: 'folders',
+              label: 'Folders',
+              icon: 'folder',
+              count: visibleProjects.length,
+              testId: 'projects-tab-folders',
+            },
+          ]}
+        />
+      )}
+
+      {/* Loading state */}
+      {loading && projects.length === 0 && repos.length === 0 && (
+        <LoadingState variant="spinner" message="Loading projects..." />
+      )}
+
+      {/* Error state */}
+      {error && (
+        <div className="mb-6">
+          <ErrorBanner
+            message={error}
+            action={{ label: 'Try again', onClick: fetchProjects }}
+          />
         </div>
+      )}
 
-        {/* Loading state */}
-        {loading && projects.length === 0 && repos.length === 0 && (
-          <LoadingState variant="spinner" message="Loading projects..." />
-        )}
-
-        {/* Error state */}
-        {error && (
-          <div className="mb-6">
-            <ErrorBanner
-              message={error}
-              action={{ label: 'Try again', onClick: fetchProjects }}
+      {/* Delete confirmation banner */}
+      {deleteBanner && (
+        <div
+          data-testid="projects-delete-banner"
+          className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-800 dark:text-emerald-200"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <Icon
+              name="check_circle"
+              size={18}
+              className="shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400"
             />
+            <span>{deleteBanner}</span>
           </div>
-        )}
+          <button
+            type="button"
+            onClick={() => setDeleteBanner(null)}
+            aria-label="Dismiss notification"
+            className="text-emerald-700 dark:text-emerald-300 hover:opacity-80 shrink-0 cursor-pointer"
+          >
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+      )}
 
-        {/* Managed git repositories (matches the sidebar RepoSwitcher dropdown) */}
-        {repos.length > 0 && (
-          <section data-testid="managed-repos-section" className="mb-8">
-            <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
-              <div>
-                <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
-                  Repositories
-                </h2>
-                <p className="text-sm text-slate-600 dark:text-slate-400">
-                  Git folders on your computer that you can switch between or initialize with ostk.
-                </p>
-              </div>
+      {/* Delete error banner */}
+      {deleteError && (
+        <div
+          role="alert"
+          data-testid="projects-delete-error"
+          className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <Icon
+              name="error"
+              size={18}
+              className="shrink-0 mt-0.5 text-red-600 dark:text-red-400"
+            />
+            <span>{deleteError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDeleteError(null)}
+            aria-label="Dismiss error"
+            className="text-red-700 dark:text-red-300 hover:opacity-80 shrink-0 cursor-pointer"
+          >
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+      )}
+
+      {/* Managed git repositories (stacked single-column rows) */}
+      {showReposSection && filteredRepos.length > 0 && (
+        <section data-testid="managed-repos-section" className="mb-8">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Repositories
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Git folders on your computer that you can switch between or initialize with ostk.
+              </p>
             </div>
+          </div>
 
-            {repoActionError && (
-              <div
-                role="alert"
-                data-testid="repo-action-error"
-                className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300"
-              >
-                {repoActionError}
-              </div>
-            )}
+          {repoActionError && (
+            <div
+              role="alert"
+              data-testid="repo-action-error"
+              className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300"
+            >
+              {repoActionError}
+            </div>
+          )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {repos.map((repo) => {
-                const isActive = effectiveActivePath
-                  ? repo.path === effectiveActivePath
-                  : repo.is_active;
-                const isSwitching = switchingPath === repo.path;
-                const isInitializing = initializingPath === repo.path;
+          <div className="space-y-2.5">
+            {filteredRepos.map((repo) => {
+              const isActive = effectiveActivePath
+                ? repo.path === effectiveActivePath
+                : repo.is_active;
+              const isSwitching = switchingPath === repo.path;
+              const isInitializing = initializingPath === repo.path;
 
-                return (
-                  <Card key={repo.path} padding="lg">
-                    <div className="flex items-start justify-between gap-3 mb-3">
-                      <div className="flex items-start gap-3 min-w-0 flex-1">
-                        <div
-                          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                            isActive
-                              ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
-                              : 'bg-slate-500/15 text-slate-600 dark:text-slate-400'
-                          }`}
+              return (
+                <div
+                  key={repo.path}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 px-4 py-3.5 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <div
+                        className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                          isActive
+                            ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                            : 'bg-slate-500/15 text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        <Icon name={isActive ? 'check_circle' : 'folder'} size={18} />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h3 className="text-sm font-mono font-semibold text-slate-900 dark:text-white">
+                          {repo.name}
+                        </h3>
+                        <p
+                          title={repo.path}
+                          className="text-xs font-mono text-slate-500 dark:text-slate-400 break-all mt-0.5"
                         >
-                          <Icon name={isActive ? 'check_circle' : 'folder'} size={20} />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <h3 className="text-base font-mono font-semibold truncate text-slate-900 dark:text-white">
-                            {repo.name}
-                          </h3>
-                          <p
-                            title={repo.path}
-                            className="text-xs text-slate-500 dark:text-slate-400 truncate"
-                          >
-                            {repo.path}
-                          </p>
+                          {repo.path}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2 text-xs mt-2">
+                          {repo.branch && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                              <Icon name="commit" size={13} />
+                              {repo.branch}
+                            </span>
+                          )}
+
+                          {repo.ostk_initialized === true && (
+                            <span
+                              data-testid={`repo-ostk-badge-${repo.name}`}
+                              title={repo.ostk_socket_live ? 'ostk live' : 'ostk initialized'}
+                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
+                            >
+                              {repo.ostk_socket_live && (
+                                <span
+                                  aria-label="ostk live"
+                                  className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
+                                />
+                              )}
+                              <span>ostk</span>
+                            </span>
+                          )}
+
+                          {repo.ostk_initialized === false && (
+                            <span
+                              data-testid={`repo-ostk-badge-${repo.name}`}
+                              title="ostk not initialized"
+                              className="inline-flex items-center px-2 py-0.5 rounded-full font-mono bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700"
+                            >
+                              no .ostk
+                            </span>
+                          )}
                         </div>
                       </div>
+                    </div>
 
+                    <div className="flex flex-wrap items-center gap-2 shrink-0 sm:pl-2">
                       {isActive && (
                         <span
                           data-testid={`repo-active-badge-${repo.name}`}
-                          className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30 shrink-0"
+                          className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30 shrink-0"
                         >
                           Active
                         </span>
                       )}
-                    </div>
 
-                    <div className="flex flex-wrap items-center gap-2 text-xs mb-4">
-                      {repo.branch && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                          <Icon name="commit" size={13} />
-                          {repo.branch}
-                        </span>
-                      )}
-
-                      {repo.ostk_initialized === true && (
-                        <span
-                          data-testid={`repo-ostk-badge-${repo.name}`}
-                          title={repo.ostk_socket_live ? 'ostk live' : 'ostk initialized'}
-                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
-                        >
-                          {repo.ostk_socket_live && (
-                            <span
-                              aria-label="ostk live"
-                              className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
-                            />
-                          )}
-                          <span>ostk</span>
-                        </span>
-                      )}
-
-                      {repo.ostk_initialized === false && (
-                        <span
-                          data-testid={`repo-ostk-badge-${repo.name}`}
-                          title="ostk not initialized"
-                          className="inline-flex items-center px-2 py-0.5 rounded-full font-mono bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700"
-                        >
-                          no .ostk
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
                       {!isActive && (
                         <button
                           type="button"
@@ -597,7 +765,7 @@ export default function Projects() {
                           onClick={() => {
                             void handleSwitchRepo(repo.path);
                           }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-500 hover:bg-blue-600 text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <Icon name="swap_horiz" size={15} />
                           <span>{isSwitching ? 'Switching...' : 'Switch'}</span>
@@ -619,74 +787,56 @@ export default function Projects() {
                         </button>
                       )}
                     </div>
-                  </Card>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        {/* Empty state */}
-        {!loading && !error && projects.length === 0 && repos.length === 0 && (
-          <EmptyState
-            icon="folder_open"
-            title="No projects yet"
-            description="Add a folder to your workspace on this computer and it will appear here."
-          />
-        )}
-
-        {/* Delete confirmation banner */}
-        {deleteBanner && (
-          <div
-            data-testid="projects-delete-banner"
-            className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-800 dark:text-emerald-200"
-          >
-            <div className="flex items-start gap-2 min-w-0">
-              <Icon name="check_circle" size={18} className="shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
-              <span>{deleteBanner}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setDeleteBanner(null)}
-              aria-label="Dismiss notification"
-              className="text-emerald-700 dark:text-emerald-300 hover:opacity-80 shrink-0 cursor-pointer"
-            >
-              <Icon name="close" size={16} />
-            </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
-        )}
+        </section>
+      )}
 
-        {/* Delete error banner */}
-        {deleteError && (
-          <div
-            role="alert"
-            data-testid="projects-delete-error"
-            className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300"
+      {/* Empty state when workspace has no projects or repositories */}
+      {!loading && !error && !hasAnyItems && (
+        <EmptyState
+          icon="folder_open"
+          title="No projects yet"
+          description="Add a folder to your workspace on this computer and it will appear here."
+        />
+      )}
+
+      {/* Filtered empty state when search or theme matches nothing */}
+      {isFilteredEmpty && (
+        <div
+          data-testid="projects-search-empty"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 px-6 py-10 text-center"
+        >
+          <Icon name="search_off" size={28} className="text-slate-400 mx-auto mb-2" />
+          <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+            No folders match your current search or filter.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery('');
+              setPillarFilter(null);
+            }}
+            className="mt-3 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
           >
-            <div className="flex items-start gap-2 min-w-0">
-              <Icon name="error" size={18} className="shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
-              <span>{deleteError}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setDeleteError(null)}
-              aria-label="Dismiss error"
-              className="text-red-700 dark:text-red-300 hover:opacity-80 shrink-0 cursor-pointer"
-            >
-              <Icon name="close" size={16} />
-            </button>
-          </div>
-        )}
+            Clear filters
+          </button>
+        </div>
+      )}
 
-        {/* Workspace folders header and bulk selection toggle */}
-        {visibleProjects.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+      {/* Workspace folders header and bulk selection toggle */}
+      {showFoldersSection && visibleProjects.length > 0 && (
+        <section>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             {repos.length > 0 ? (
               <div>
-                <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
                   Workspace folders
                 </h2>
-                <p className="text-sm text-slate-600 dark:text-slate-400">
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   Folders inside your active workspace on this computer. Click any folder for quick actions.
                 </p>
               </div>
@@ -707,58 +857,56 @@ export default function Projects() {
               <span>{bulkMode ? 'Done selecting' : 'Select multiple'}</span>
             </button>
           </div>
-        )}
 
-        {/* Bulk action bar */}
-        {bulkMode && visibleProjects.length > 0 && (
-          <div
-            data-testid="projects-bulk-bar"
-            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/80 px-4 py-3"
-          >
-            <div className="flex flex-wrap items-center gap-3 text-sm">
-              <span className="font-medium text-slate-800 dark:text-slate-200">
-                {selectedBulkProjects.length} selected
-              </span>
-              <button
-                type="button"
-                onClick={handleSelectAllBulk}
-                className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-              >
-                Select all
-              </button>
-              <button
-                type="button"
-                onClick={handleClearBulk}
-                className="text-xs font-medium text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
-              >
-                Clear
-              </button>
+          {/* Bulk action bar */}
+          {bulkMode && (
+            <div
+              data-testid="projects-bulk-bar"
+              className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/80 px-4 py-3"
+            >
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                <span className="font-medium text-slate-800 dark:text-slate-200">
+                  {selectedBulkProjects.length} selected
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSelectAllBulk}
+                  className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  Select all
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearBulk}
+                  className="text-xs font-medium text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="projects-bulk-delete-btn"
+                  disabled={selectedBulkProjects.length === 0}
+                  onClick={openBulkDeleteModal}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-red-600 hover:bg-red-700 text-white transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Icon name="delete" size={15} />
+                  <span>Move selected to Trash ({selectedBulkProjects.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleBulkMode}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                data-testid="projects-bulk-delete-btn"
-                disabled={selectedBulkProjects.length === 0}
-                onClick={openBulkDeleteModal}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-red-600 hover:bg-red-700 text-white transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <Icon name="delete" size={15} />
-                <span>Move selected to Trash ({selectedBulkProjects.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleToggleBulkMode}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors cursor-pointer"
-              >
-                Done
-              </button>
-            </div>
-          </div>
-        )}
+          )}
 
-        {/* Project cards */}
-        {visibleProjects.length > 0 && (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {/* Stacked expandable workspace folder rows */}
+          <div className="space-y-2.5">
             {visibleProjects.map((project) => {
               const cfg = typeConfig[project.project_type] || typeConfig.folder;
               const isSelected = !bulkMode && selectedProjectPath === project.path;
@@ -787,16 +935,14 @@ export default function Projects() {
                 setChatPrefill(`Let's look at the ${project.name} folder (${project.path}). `);
                 setChatOpen(true);
               };
+
               return (
-                <Card
+                <div
                   key={project.name}
-                  hover
-                  padding="lg"
-                  onClick={handleCardActivate}
-                  className={`cursor-pointer text-left transition-all ${
+                  className={`rounded-xl border bg-white dark:bg-slate-900/50 transition-colors ${
                     isSelected || isBulkChecked
-                      ? 'ring-2 ring-blue-500/50 border-blue-500/40'
-                      : ''
+                      ? 'border-blue-500/50 ring-1 ring-blue-500/30'
+                      : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
                   <div
@@ -804,116 +950,118 @@ export default function Projects() {
                     tabIndex={0}
                     data-testid={`project-card-${project.name}`}
                     aria-expanded={bulkMode ? undefined : isSelected}
+                    onClick={handleCardActivate}
                     onKeyDown={(e: React.KeyboardEvent<HTMLDivElement>) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         handleCardActivate();
                       }
                     }}
-                    className="focus:outline-none"
+                    className="px-4 py-3.5 cursor-pointer focus:outline-none"
                   >
-                  {/* Top row: optional bulk checkbox + icon + name + actions */}
-                  <div className="flex items-start gap-4 mb-4">
-                    {bulkMode && (
-                      <input
-                        type="checkbox"
-                        data-testid={`project-select-checkbox-${project.name}`}
-                        aria-label={`Select ${project.name}`}
-                        checked={isBulkChecked}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={() => handleToggleBulkSelect(project.name)}
-                        className="mt-3.5 h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500 shrink-0 cursor-pointer"
-                      />
-                    )}
-                    <div
-                      className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${cfg.color}`}
-                    >
-                      <Icon name={cfg.icon} size={24} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h3 className="text-lg font-semibold truncate">{project.name}</h3>
-                      <p title={project.path} className="text-sm text-slate-500 truncate">
-                        {project.path}
-                      </p>
-                    </div>
-                    {!bulkMode && (
-                      <div className="flex items-center gap-1 shrink-0 mt-0.5">
-                        <button
-                          type="button"
-                          data-testid={`project-delete-btn-${project.name}`}
-                          aria-label={`Move ${project.name} to Trash`}
-                          title="Move folder to Trash"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openSingleDeleteModal(project);
-                          }}
-                          onKeyDown={(e) => e.stopPropagation()}
-                          className="p-1 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
+                        {bulkMode && (
+                          <input
+                            type="checkbox"
+                            data-testid={`project-select-checkbox-${project.name}`}
+                            aria-label={`Select ${project.name}`}
+                            checked={isBulkChecked}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => handleToggleBulkSelect(project.name)}
+                            className="mt-2.5 h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500 shrink-0 cursor-pointer"
+                          />
+                        )}
+                        <div
+                          className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${cfg.color}`}
                         >
-                          <Icon name="delete" size={16} />
-                        </button>
-                        <Icon
-                          name={isSelected ? 'expand_less' : 'expand_more'}
-                          size={18}
-                          className="text-slate-400 shrink-0"
-                        />
+                          <Icon name={cfg.icon} size={18} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                            {project.name}
+                          </h3>
+                          <p
+                            title={project.path}
+                            className="text-xs font-mono text-slate-500 dark:text-slate-400 break-all mt-0.5"
+                          >
+                            {project.path}
+                          </p>
+                          {project.description && (
+                            <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 line-clamp-2">
+                              {project.description}
+                            </p>
+                          )}
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-2">
+                            <span
+                              className={`px-2 py-0.5 rounded-full font-medium ${cfg.color}`}
+                            >
+                              {cfg.label}
+                            </span>
+
+                            {project.pillar && (
+                              <span
+                                data-testid={`pillar-chip-${project.name}`}
+                                className="px-2 py-0.5 rounded-full font-medium bg-teal-500/20 text-teal-600 dark:text-teal-400"
+                              >
+                                {project.pillar}
+                              </span>
+                            )}
+
+                            <span className="inline-flex items-center gap-1">
+                              <Icon name="description" size={13} />
+                              {project.file_count} {project.file_count === 1 ? 'item' : 'items'}
+                            </span>
+
+                            {project.has_git && (
+                              <span className="inline-flex items-center gap-1 text-green-600 dark:text-green-400">
+                                <Icon name="commit" size={13} />
+                                git
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                    )}
+
+                      <div className="flex items-center gap-2 shrink-0 pt-0.5">
+                        {project.last_modified && (
+                          <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                            {formatRelative(project.last_modified)}
+                          </span>
+                        )}
+                        {!bulkMode && (
+                          <>
+                            <button
+                              type="button"
+                              data-testid={`project-delete-btn-${project.name}`}
+                              aria-label={`Move ${project.name} to Trash`}
+                              title="Move folder to Trash"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openSingleDeleteModal(project);
+                              }}
+                              onKeyDown={(e) => e.stopPropagation()}
+                              className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                            >
+                              <Icon name="delete" size={16} />
+                            </button>
+                            <Icon
+                              name={isSelected ? 'expand_less' : 'expand_more'}
+                              size={18}
+                              className="text-slate-400 shrink-0"
+                            />
+                          </>
+                        )}
+                      </div>
+                    </div>
                   </div>
 
-                  {/* Description */}
-                  {project.description && (
-                    <p className="text-sm text-slate-600 dark:text-slate-400 mb-4 line-clamp-2">
-                      {project.description}
-                    </p>
-                  )}
-
-                  {/* Metadata row */}
-                  <div className="flex items-center gap-4 text-xs text-slate-500">
-                    {/* Type badge */}
-                    <span
-                      className={`px-2 py-0.5 rounded-full font-medium ${cfg.color}`}
-                    >
-                      {cfg.label}
-                    </span>
-
-                    {/* Theme chip, only when the project is tagged */}
-                    {project.pillar && (
-                      <span
-                        data-testid={`pillar-chip-${project.name}`}
-                        className="px-2 py-0.5 rounded-full font-medium bg-teal-500/20 text-teal-600 dark:text-teal-400"
-                      >
-                        {project.pillar}
-                      </span>
-                    )}
-
-                    {/* File count */}
-                    <span className="flex items-center gap-1">
-                      <Icon name="description" size={14} />
-                      {project.file_count} {project.file_count === 1 ? 'item' : 'items'}
-                    </span>
-
-                    {/* Git badge */}
-                    {project.has_git && (
-                      <span className="flex items-center gap-1 text-green-600 dark:text-green-400">
-                        <Icon name="commit" size={14} />
-                        git
-                      </span>
-                    )}
-
-                    {/* Last modified */}
-                    {project.last_modified && (
-                      <span className="ml-auto">{formatRelative(project.last_modified)}</span>
-                    )}
-                  </div>
-                  </div>
-
-                  {/* Expanded quick actions when clicked */}
+                  {/* Expanded quick actions panel */}
                   {isSelected && (
                     <div
                       data-testid={`project-actions-${project.name}`}
                       onClick={(e) => e.stopPropagation()}
-                      className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-700/80 space-y-2.5"
+                      className="px-4 pb-3.5 pt-3 border-t border-slate-200 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-950/40 rounded-b-xl space-y-2.5"
                     >
                       <p className="text-xs text-slate-500 dark:text-slate-400 break-all">
                         <span className="font-medium text-slate-700 dark:text-slate-300">
@@ -926,7 +1074,7 @@ export default function Projects() {
                           type="button"
                           data-testid={`project-ask-chat-${project.name}`}
                           onClick={handleAskInChat}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-500 hover:bg-blue-600 text-white transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer"
                         >
                           <Icon name="chat" size={14} />
                           <span>Ask in chat</span>
@@ -952,7 +1100,10 @@ export default function Projects() {
                           onClick={handleCopyPath}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 transition-colors cursor-pointer"
                         >
-                          <Icon name={copiedProjectPath === project.path ? 'check' : 'content_copy'} size={14} />
+                          <Icon
+                            name={copiedProjectPath === project.path ? 'check' : 'content_copy'}
+                            size={14}
+                          />
                           <span>{copiedProjectPath === project.path ? 'Copied!' : 'Copy path'}</span>
                         </button>
                         <button
@@ -970,91 +1121,92 @@ export default function Projects() {
                       </div>
                     </div>
                   )}
-                </Card>
+                </div>
               );
             })}
           </div>
-        )}
+        </section>
+      )}
 
-        {/* Confirmation modal for moving project folder(s) to Trash */}
-        {deleteModalTargets && deleteModalTargets.length > 0 && (
+      {/* Confirmation modal for moving project folder(s) to Trash */}
+      {deleteModalTargets && deleteModalTargets.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          onClick={closeDeleteModal}
+        >
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
-            onClick={closeDeleteModal}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="project-delete-modal-title"
+            data-testid="project-delete-modal"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 shadow-xl"
           >
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="project-delete-modal-title"
-              data-testid="project-delete-modal"
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 shadow-xl"
-            >
-              <div className="flex items-start gap-3 mb-3">
-                <div className="w-10 h-10 rounded-xl bg-red-500/15 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
-                  <Icon name="delete" size={20} />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2
-                    id="project-delete-modal-title"
-                    className="text-lg font-semibold text-slate-900 dark:text-white"
-                  >
-                    {deleteModalMode === 'single' || deleteModalTargets.length === 1
-                      ? `Move "${deleteModalTargets[0].name}" to Trash?`
-                      : `Move ${deleteModalTargets.length} folders to Trash?`}
-                  </h2>
-                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                    This moves the folder on your computer to your Trash so you can recover it anytime.
-                  </p>
-                </div>
+            <div className="flex items-start gap-3 mb-3">
+              <div className="w-10 h-10 rounded-xl bg-red-500/15 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                <Icon name="delete" size={20} />
               </div>
-
-              <div className="mt-4 mb-6 max-h-48 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-2">
-                {deleteModalTargets.map((target) => (
-                  <div key={target.name} className="text-xs">
-                    <div className="font-semibold text-slate-800 dark:text-slate-200">
-                      {target.name}
-                    </div>
-                    <div className="font-mono text-slate-500 dark:text-slate-400 break-all">
-                      {target.path}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  data-testid="project-delete-cancel-btn"
-                  disabled={deleting}
-                  onClick={closeDeleteModal}
-                  className="px-4 py-2 rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+              <div className="min-w-0 flex-1">
+                <h2
+                  id="project-delete-modal-title"
+                  className="text-lg font-semibold text-slate-900 dark:text-white"
                 >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  data-testid="project-delete-confirm-btn"
-                  disabled={deleting}
-                  onClick={() => {
-                    void handleConfirmDelete();
-                  }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium bg-red-600 hover:bg-red-700 text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  <Icon name="delete" size={16} />
-                  <span>{deleting ? 'Moving...' : 'Move to Trash'}</span>
-                </button>
+                  {deleteModalMode === 'single' || deleteModalTargets.length === 1
+                    ? `Move "${deleteModalTargets[0].name}" to Trash?`
+                    : `Move ${deleteModalTargets.length} folders to Trash?`}
+                </h2>
+                <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                  This moves the folder on your computer to your Trash so you can recover it anytime.
+                </p>
               </div>
             </div>
-          </div>
-        )}
 
-        {/* Summary footer */}
-        {projects.length > 0 && (
-          <div className="mt-8 text-sm text-slate-500 text-center">
-            {projects.length} {projects.length === 1 ? 'project' : 'projects'} in workspace
+            <div className="mt-4 mb-6 max-h-48 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-2">
+              {deleteModalTargets.map((target) => (
+                <div key={target.name} className="text-xs">
+                  <div className="font-semibold text-slate-800 dark:text-slate-200">
+                    {target.name}
+                  </div>
+                  <div className="font-mono text-slate-500 dark:text-slate-400 break-all">
+                    {target.path}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                data-testid="project-delete-cancel-btn"
+                disabled={deleting}
+                onClick={closeDeleteModal}
+                className="px-4 py-2 rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="project-delete-confirm-btn"
+                disabled={deleting}
+                onClick={() => {
+                  void handleConfirmDelete();
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium bg-red-600 hover:bg-red-700 text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Icon name="delete" size={16} />
+                <span>{deleting ? 'Moving...' : 'Move to Trash'}</span>
+              </button>
+            </div>
           </div>
-        )}
+        </div>
+      )}
+
+      {/* Summary footer */}
+      {projects.length > 0 && (
+        <div className="mt-8 text-sm text-slate-500 text-center">
+          {projects.length} {projects.length === 1 ? 'project' : 'projects'} in workspace
+        </div>
+      )}
     </PageShell>
   );
 }
