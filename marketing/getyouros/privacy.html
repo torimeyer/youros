@@ -224,8 +224,8 @@
       <h3>Automatic startup upgrade check</h3>
       <p>On backend startup (and when you open the Settings upgrade panel), yourOS checks <code>api.github.com/repos/os-tack/ostk.ai/releases/latest</code> and git remote tags to see if a newer version of ostk or yourOS is available. The result is cached in <code>~/.youros/upgrade_cache.json</code> for one hour, with zero personal data or installation details sent outbound in that request.</p>
 
-      <h3>UI fonts</h3>
-      <p>The app loads its text font and icons from Google Fonts (<code>fonts.googleapis.com</code> and <code>fonts.gstatic.com</code>) at startup. Like any web request, it shows Google your IP address and browser type. It carries none of your yourOS data.</p>
+      <h3>UI fonts and icons</h3>
+      <p>The app bundles its text font (Inter) and icon font (Material Symbols Outlined) locally. Startup makes zero requests to Google Fonts (<code>fonts.googleapis.com</code> or <code>fonts.gstatic.com</code>).</p>
 
       <div class="callout" role="note" aria-label="Telemetry policy">
         <strong>There is no telemetry: no usage analytics, no crash reports, no error tracking.</strong> Local fleet metrics (agent run counts, token usage, and cost savings) are calculated and stored strictly on disk on your laptop and never leave your machine. The codebase has zero tracking libraries (checked across PostHog, Mixpanel, Segment, Amplitude, Sentry, and Datadog), and the in-app Privacy Policy states the same.
@@ -279,8 +279,6 @@ yourOS backend (localhost:8000)
      |
      +---&gt; api.github.com/repos/os-tack/ostk.ai (automatic startup upgrade check, hourly cache)
      |
-     +---&gt; fonts.googleapis.com, fonts.gstatic.com (text font and icons)
-     |
      +---&gt; web pages you ask chat to read
      |
      +---&gt; your own git location (only if you set up settings sync)
@@ -289,6 +287,7 @@ yourOS backend (localhost:8000)
 
 Credentials:   ~/.youros/ (0700 dir, 0600 secret files)
 Fleet metrics: ~/.youros/ and .ostk/ (strictly local on disk)
+Fonts &amp; icons: bundled locally in the app (zero Google Fonts requests)
 Telemetry:     none
 Repo:          code only</code></pre>
       </div>

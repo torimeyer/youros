@@ -513,10 +513,13 @@ def _build_subprocess_env() -> dict[str, str]:
     """Return a clean environment dict for spawning ``claude``.
 
     We copy the parent env and drop any Anthropic auth variables so the
-    subscription path wins inside the child process.
+    subscription path wins inside the child process, then merge trusted CLI
+    directories into PATH for Finder-launched apps.
     """
     import os
-    return _strip_blocked_env(dict(os.environ))
+    from services.cli_paths import augmented_subprocess_env
+
+    return augmented_subprocess_env(_strip_blocked_env(dict(os.environ)))
 
 
 def clear_detection_cache() -> None:
@@ -980,9 +983,12 @@ class ClaudeCodeRuntimeProvider(DefaultRuntimeProvider):
             logger.warning("skills.run: claude CLI not found for job=%s skill=%s", job_id, skill_id)
             return
 
+        from services.cli_paths import augmented_subprocess_env
+
         env = {**os.environ}
         for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_API_KEY"):
             env.pop(key, None)
+        env = augmented_subprocess_env(env)
 
         _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
         cmd = [claude_bin, "--print", claude_arg]

@@ -103,10 +103,13 @@ async def status() -> dict[str, Any]:
 
 
 def _env(program: str) -> dict[str, str]:
+    from services.cli_paths import augmented_subprocess_env
+
     env = child_env()
     # A program installed with Node needs Node beside it, which apps started
     # outside a terminal do not have on their path.
     env["PATH"] = os.pathsep.join([str(Path(program).parent), env.get("PATH", "")])
+    env = augmented_subprocess_env(env)
     home = youros_home() / "codex-home"
     home.mkdir(parents=True, exist_ok=True)
     home.chmod(0o700)

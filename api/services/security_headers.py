@@ -26,8 +26,8 @@ _PROD_CSP = (
     "img-src 'self' data: blob: https:; "
     "frame-src 'self' blob:; "
     "object-src 'self' blob:; "
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-    "font-src 'self' https://fonts.gstatic.com; "
+    "style-src 'self' 'unsafe-inline'; "
+    "font-src 'self'; "
     "script-src 'self'"
 )
 
@@ -38,8 +38,8 @@ _DEV_CSP = (
     "default-src 'self'; "
     "connect-src 'self' ws: wss: http: https:; "
     "img-src 'self' data: blob: https:; "
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-    "font-src 'self' https://fonts.gstatic.com; "
+    "style-src 'self' 'unsafe-inline'; "
+    "font-src 'self'; "
     "script-src 'self' 'unsafe-inline' 'unsafe-eval'"
 )
 

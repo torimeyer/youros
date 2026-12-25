@@ -8,6 +8,12 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from services.ai_backend import get_ai_client
+from services.workspace_bootstrap import (
+    WorkspaceValidationError,
+    get_three_provider_status,
+    resolve_active_workspace,
+    validate_and_save_workspace,
+)
 
 router = APIRouter(tags=["onboarding"])
 
@@ -285,3 +291,73 @@ async def intent(body: IntentRequest):
         # the Literal but not to _INTENT_PACKS.
         raise HTTPException(status_code=404, detail=f"No starter pack defined for intent '{body.intent}'.")
     return IntentResponse(starter_pack=pack)
+
+
+# --- First-run workspace folder selection & 3-provider summary ---
+
+
+class WorkspaceStatusResponse(BaseModel):
+    configured: bool
+    needs_folder_choice: bool
+    workspace_root: Optional[str] = None
+    source: str
+    suggested_default: str
+
+
+class WorkspaceSaveRequest(BaseModel):
+    path: str
+    create_if_missing: bool = False
+
+
+class WorkspaceSaveResponse(BaseModel):
+    configured: bool
+    needs_folder_choice: bool
+    workspace_root: str
+    created: bool
+    source: str
+
+
+class OnboardingProviderItem(BaseModel):
+    id: Literal["claude", "gemini", "codex"]
+    name: str
+    status: Literal["ready", "needs_sign_in", "install_required"]
+    detected_path: Optional[str] = None
+    plain_status: str
+    action_label: str
+
+
+class OnboardingProvidersResponse(BaseModel):
+    providers: list[OnboardingProviderItem]
+    ready_count: int
+    minimum_required: int = 1
+
+
+@router.get("/onboarding/workspace", response_model=WorkspaceStatusResponse)
+async def get_onboarding_workspace():
+    """Report whether an active project folder is configured or needs first-run selection."""
+    return WorkspaceStatusResponse(**resolve_active_workspace())
+
+
+@router.post("/onboarding/workspace", response_model=WorkspaceSaveResponse)
+async def save_onboarding_workspace(body: WorkspaceSaveRequest):
+    """Validate and save the user's chosen project folder."""
+    try:
+        saved = validate_and_save_workspace(
+            body.path,
+            create_if_missing=body.create_if_missing,
+        )
+    except (WorkspaceValidationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return WorkspaceSaveResponse(**saved)
+
+
+@router.get("/onboarding/providers", response_model=OnboardingProvidersResponse)
+async def get_onboarding_providers():
+    """Return local connection status for Claude, Gemini, and Codex."""
+    items = [OnboardingProviderItem(**item) for item in get_three_provider_status()]
+    ready_count = sum(1 for item in items if item.status == "ready")
+    return OnboardingProvidersResponse(
+        providers=items,
+        ready_count=ready_count,
+        minimum_required=1,
+    )

@@ -81,9 +81,9 @@ This is off until you set it up. Once it is on, yourOS checks the git location y
 
 On backend startup (and when you open the Settings upgrade panel), yourOS runs an automatic upgrade check for `ostk` and `yourOS` releases (querying `api.github.com/repos/os-tack/ostk.ai/releases/latest` and git remote tags). The result is cached in `~/.youros/upgrade_cache.json` for one hour. No personal data or installation details are sent outbound in that request.
 
-### UI fonts
+### UI fonts and icons
 
-The app loads its text font and icons from Google Fonts (`fonts.googleapis.com` and `fonts.gstatic.com`) at startup. Like any web request, it shows Google your IP address and browser type. It carries none of your yourOS data.
+The app bundles its text font (Inter) and icon font (Material Symbols Outlined) locally. Startup makes zero requests to Google Fonts (`fonts.googleapis.com` or `fonts.gstatic.com`).
 
 ### Telemetry and local fleet metrics
 
@@ -134,8 +134,6 @@ yourOS backend (localhost:8000)
      |
      +---> api.github.com/repos/os-tack/ostk.ai (automatic startup upgrade check, hourly cache)
      |
-     +---> fonts.googleapis.com, fonts.gstatic.com (text font and icons)
-     |
      +---> web pages you ask chat to read
      |
      +---> your own git location (only if you set up settings sync)
@@ -144,6 +142,7 @@ yourOS backend (localhost:8000)
 
 Credentials:   ~/.youros/ (0700 dir, 0600 secret files)
 Fleet metrics: ~/.youros/ and .ostk/ (strictly local on disk)
+Fonts & icons: bundled locally in the app (zero Google Fonts requests)
 Telemetry:     none
 Repo:          code only
 ```

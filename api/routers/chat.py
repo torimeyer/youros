@@ -879,9 +879,22 @@ async def get_chat_history():
 
 @router.put("/api/chat/history")
 async def put_chat_history(body: dict):
-    """Replace the saved chat history with the supplied tabs and active id."""
+    """Merge and save chat history using delete-safe tombstones and revisions."""
     saved = chat_history_store.save(body)
-    return {"result": "saved", "data": saved}
+    resp: dict = {"result": "saved", "data": saved, "tabs": saved.get("tabs", [])}
+    if "revision" in saved:
+        resp["revision"] = saved["revision"]
+    return resp
+
+
+@router.delete("/api/chat/history/tabs/{tab_id}")
+async def delete_chat_history_tab(tab_id: str):
+    """Delete a single chat tab and record a tombstone so stale devices cannot resurrect it."""
+    saved = chat_history_store.delete_tab_tombstone(tab_id)
+    resp: dict = {"result": "deleted", "data": saved, "tabs": saved.get("tabs", [])}
+    if "revision" in saved:
+        resp["revision"] = saved["revision"]
+    return resp
 
 
 @router.delete("/api/chat/history")
@@ -1350,12 +1363,23 @@ class _TerminalTrackingWS:
         # Set when the client disconnected mid-turn. The turn keeps running
         # to completion; failed sends are swallowed instead of raising.
         self.client_gone: bool = False
+        # Capture streamed assistant text server-side so completed or partial
+        # replies persist even if the client disconnects or cancels mid-turn.
+        self.collected_tokens: list[str] = []
+
+    @property
+    def collected_text(self) -> str:
+        return "".join(self.collected_tokens)
 
     async def send_json(self, data: dict) -> None:
         # Inject tab_id into every streaming frame so the frontend can filter by tab
         is_terminal = (
             isinstance(data, dict) and data.get("type") in _TERMINAL_FRAME_TYPES
         )
+        if isinstance(data, dict) and data.get("type") in ("token", "text"):
+            chunk = data.get("data")
+            if isinstance(chunk, str) and chunk:
+                self.collected_tokens.append(chunk)
         if isinstance(data, dict) and self._tab_id and "tab_id" not in data:
             data = {**data, "tab_id": self._tab_id}
         # Send first, then flip terminal_sent. The previous order flipped
@@ -1833,6 +1857,11 @@ async def chat_websocket(websocket: WebSocket):
                 await websocket.send_json({"type": "error", "data": "No messages"})
                 continue
 
+            raw_last_message = (
+                dict(messages[-1])
+                if isinstance(messages[-1], dict) and messages[-1].get("role") == "user"
+                else None
+            )
             last_text = messages[-1].get("content", "")
 
             # --- Slash commands: intercept before AI routing ---
@@ -2103,6 +2132,50 @@ async def chat_websocket(websocket: WebSocket):
             # Also inject tab_id into all streaming frames so the frontend
             # can route them to the correct tab.
             tracked_ws = _TerminalTrackingWS(websocket, tab_id=tab_id)
+            turn_state: dict = {
+                "model": mentioned_models[0] if mentioned_models else fallback_model,
+                "reply_text": "",
+                "turn_id": None,
+                "persisted": False,
+            }
+            client_assistant_msg_id = (
+                data.get("assistant_message_id")
+                if isinstance(data.get("assistant_message_id"), str)
+                else ""
+            )
+
+            def _persist_server_turn(*, cancelled: bool = False) -> None:
+                if turn_state["persisted"]:
+                    return
+                if not isinstance(tab_id, str) or not tab_id.strip():
+                    return
+                raw_reply = turn_state["reply_text"]
+                if not (isinstance(raw_reply, str) and raw_reply.strip()):
+                    raw_reply = tracked_ws.collected_text
+                if not (isinstance(raw_reply, str) and raw_reply.strip()):
+                    return
+                assistant_msg: dict = {
+                    "role": "assistant",
+                    "content": raw_reply,
+                }
+                if client_assistant_msg_id.strip():
+                    assistant_msg["id"] = client_assistant_msg_id.strip()
+                    assistant_msg["message_id"] = client_assistant_msg_id.strip()
+                if turn_state.get("turn_id"):
+                    assistant_msg["turn_id"] = turn_state["turn_id"]
+                if cancelled:
+                    assistant_msg["cancelled"] = True
+                try:
+                    chat_history_store.append_server_turn(
+                        tab_id,
+                        raw_last_message,
+                        assistant_msg,
+                        model=turn_state.get("model") or None,
+                        title=data.get("tab_title") if isinstance(data.get("tab_title"), str) else None,
+                    )
+                    turn_state["persisted"] = True
+                except Exception:
+                    _context_log.warning("Failed to persist server chat turn for tab %s", tab_id, exc_info=True)
 
             async def _execute_turn() -> None:
                 if trigger_multi_ai:
@@ -2199,6 +2272,10 @@ async def chat_websocket(websocket: WebSocket):
                     except Exception:
                         _turn_id = None
                     _reply_text = await call_model(model, messages, tracked_ws, label=label, use_tools=use_tools, tab_id=tab_id, claude_tier=claude_tier, plan_mode=plan_mode)
+                    turn_state["model"] = model
+                    turn_state["reply_text"] = _reply_text or ""
+                    turn_state["turn_id"] = _turn_id
+                    _persist_server_turn(cancelled=False)
                     if _turn_id:
                         try:
                             from services.turn_audit_store import turn_audit_store as _turn_audit_store
@@ -2247,8 +2324,9 @@ async def chat_websocket(websocket: WebSocket):
                     except Exception:
                         pass
 
+            turn_was_cancelled = False
             try:
-                await _run_cancellable_turn(_execute_turn(), tracked_ws, tab_id)
+                turn_was_cancelled = await _run_cancellable_turn(_execute_turn(), tracked_ws, tab_id)
             except WebSocketDisconnect:
                 raise
             except BaseException as exc:
@@ -2264,6 +2342,10 @@ async def chat_websocket(websocket: WebSocket):
                 if not isinstance(exc, Exception):
                     raise
             finally:
+                # Persist any completed or non-empty partial assistant reply
+                # server-side (covers disconnect mid-turn, cancel after partial
+                # tokens, and multi-model streams).
+                _persist_server_turn(cancelled=turn_was_cancelled)
                 # Guarantee terminal frame. If the provider reached a
                 # silent exit path (subprocess torn down, cleanup
                 # happened before ``done`` or ``error`` reached the

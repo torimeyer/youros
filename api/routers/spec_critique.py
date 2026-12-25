@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 import config
 from services import spawn_pipeline
-from services.cli_paths import resolve_cli_binary
+from services.cli_paths import augmented_subprocess_env, resolve_cli_binary
 from services.git_receipts import verify_task_receipt
 from services.youros_paths import drafts_dir, specs_dir, youros_home
 
@@ -246,12 +246,16 @@ async def _run_optional_live_critique(
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(repo_root),
-                env=_build_subprocess_env(),
+                env=augmented_subprocess_env(_build_subprocess_env()),
             )
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=20.0)
             if proc.returncode == 0 and out:
                 return out.decode("utf-8", errors="replace").strip()[:1500]
         else:
+            from services.claude_code_provider import (
+                _build_subprocess_env as _build_claude_env,
+            )
+
             claude_bin = resolve_cli_binary("claude")
             if not claude_bin:
                 return None
@@ -282,6 +286,7 @@ async def _run_optional_live_critique(
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(repo_root),
+                env=augmented_subprocess_env(_build_claude_env()),
             )
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=20.0)
             if proc.returncode == 0 and out:

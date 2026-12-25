@@ -1,0 +1,449 @@
+"""Tests for engine ownership record, verified engine identity, and reversible migration."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture
+def isolated_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point engine ownership storage at a temporary directory for each test."""
+    data_dir = tmp_path / "youros_data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("YOUROS_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("YOUROS_INSTALL_METHOD", raising=False)
+    monkeypatch.delenv("YOUROS_BUNDLE_PATH", raising=False)
+    monkeypatch.delenv("YOUROS_TLS_ENABLED", raising=False)
+    monkeypatch.delenv("YOUROS_PROTOCOL", raising=False)
+    monkeypatch.delenv("YOUROS_PORT", raising=False)
+    monkeypatch.delenv("PORT", raising=False)
+    monkeypatch.delenv("UVICORN_PORT", raising=False)
+    return data_dir
+
+
+def _make_sample_identity(**overrides):
+    base = {
+        "service": "youros-engine",
+        "install_method": "terminal",
+        "version": "5.18.1",
+        "api_schema_version": 1,
+        "executable_path": "/usr/local/bin/python3",
+        "bundle_path": None,
+        "protocol": "https",
+        "port": 8000,
+        "pid": 4242,
+        "instance_id": "11111111-2222-4333-8444-555555555555",
+        "started_at": "2026-12-25T20:00:00+00:00",
+    }
+    base.update(overrides)
+    return base
+
+
+class TestEngineOwnerRecordPersistence:
+    def test_write_and_read_owner_record_with_0600_permissions(
+        self, isolated_data_dir: Path
+    ) -> None:
+        from services.engine_ownership import (
+            ENGINE_API_SCHEMA_VERSION,
+            ENGINE_SERVICE_NAME,
+            get_engine_owner_path,
+            read_engine_owner_record,
+            write_engine_owner_record,
+        )
+
+        owner_path = get_engine_owner_path()
+        assert owner_path == isolated_data_dir / "engine_owner.json"
+        assert read_engine_owner_record() is None
+
+        written = write_engine_owner_record()
+        assert owner_path.exists()
+
+        mode = stat.S_IMODE(owner_path.stat().st_mode)
+        assert mode == 0o600
+
+        raw = json.loads(owner_path.read_text(encoding="utf-8"))
+        assert raw == written
+        assert raw["service"] == ENGINE_SERVICE_NAME
+        assert raw["api_schema_version"] == ENGINE_API_SCHEMA_VERSION
+        assert raw["install_method"] in ("terminal", "mac_app")
+        assert isinstance(raw["version"], str) and raw["version"]
+        assert isinstance(raw["executable_path"], str) and raw["executable_path"]
+        assert raw["protocol"] in ("http", "https")
+        assert isinstance(raw["port"], int)
+        assert raw["pid"] == os.getpid()
+        assert isinstance(raw["instance_id"], str) and len(raw["instance_id"]) >= 16
+        assert isinstance(raw["started_at"], str) and "T" in raw["started_at"]
+
+        loaded = read_engine_owner_record()
+        assert loaded == written
+
+    def test_build_current_identity_caches_instance_id_and_started_at(
+        self, isolated_data_dir: Path
+    ) -> None:
+        from services.engine_ownership import build_current_identity
+
+        first = build_current_identity()
+        second = build_current_identity()
+        assert first["instance_id"] == second["instance_id"]
+        assert first["started_at"] == second["started_at"]
+
+    def test_auto_detects_install_method_and_protocol(
+        self, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from services.engine_ownership import build_current_identity
+
+        # Default terminal + http when no certs exist
+        default_id = build_current_identity()
+        assert default_id["install_method"] == "terminal"
+        assert default_id["protocol"] == "http"
+        assert default_id["port"] == 8000
+
+        # Local TLS cert files switch default detection to https
+        (isolated_data_dir / "localhost.crt").write_text("cert", encoding="utf-8")
+        (isolated_data_dir / "localhost.key").write_text("key", encoding="utf-8")
+        tls_id = build_current_identity()
+        assert tls_id["protocol"] == "https"
+
+        # Explicit env overrides take precedence
+        monkeypatch.setenv("YOUROS_INSTALL_METHOD", "mac_app")
+        monkeypatch.setenv("YOUROS_BUNDLE_PATH", "/Applications/yourOS.app")
+        monkeypatch.setenv("YOUROS_TLS_ENABLED", "0")
+        monkeypatch.setenv("YOUROS_PORT", "8002")
+        mac_id = build_current_identity()
+        assert mac_id["install_method"] == "mac_app"
+        assert mac_id["bundle_path"] == "/Applications/yourOS.app"
+        assert mac_id["protocol"] == "http"
+        assert mac_id["port"] == 8002
+
+    def test_detects_bundle_via_app_paths_and_reads_version_fallbacks(
+        self, isolated_data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from services import app_paths
+        from services.engine_ownership import EngineOwnerRecord, build_current_identity
+
+        # .app ancestor in YOUROS_APP_ASSETS_DIR auto-detects mac_app + bundle_path
+        bundle_resources = tmp_path / "yourOS.app" / "Contents" / "Resources"
+        bundle_resources.mkdir(parents=True)
+        (bundle_resources / "VERSION").write_text("6.0.0\n", encoding="utf-8")
+        monkeypatch.setenv("YOUROS_APP_ASSETS_DIR", str(bundle_resources))
+
+        bundled_id = build_current_identity()
+        assert bundled_id["install_method"] == "mac_app"
+        assert bundled_id["bundle_path"] == str(tmp_path / "yourOS.app")
+        assert bundled_id["version"] == "6.0.0"
+
+        # Round-trip through EngineOwnerRecord dataclass
+        rec = EngineOwnerRecord.from_dict(bundled_id)
+        assert rec.to_dict() == bundled_id
+
+        # Missing VERSION and package.json falls back cleanly to 0.1.0
+        empty_assets = tmp_path / "empty_assets"
+        empty_assets.mkdir()
+        monkeypatch.setenv("YOUROS_APP_ASSETS_DIR", str(empty_assets))
+        monkeypatch.setattr(app_paths, "is_bundled_app", lambda: True, raising=False)
+        fallback_id = build_current_identity()
+        assert fallback_id["install_method"] == "mac_app"
+        assert fallback_id["version"] == "0.1.0"
+
+    def test_missing_and_corrupt_owner_record_handled_safely(
+        self, isolated_data_dir: Path
+    ) -> None:
+        from services.engine_ownership import (
+            get_engine_owner_path,
+            read_engine_owner_record,
+        )
+
+        owner_path = get_engine_owner_path()
+        assert read_engine_owner_record() is None
+
+        owner_path.write_text("{corrupt json", encoding="utf-8")
+        assert read_engine_owner_record() is None
+
+        owner_path.write_text('["not", "a", "dict"]', encoding="utf-8")
+        assert read_engine_owner_record() is None
+
+
+class TestEvaluateAdoption:
+    def test_compatible_same_method_adopts_directly(
+        self, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from services.engine_ownership import evaluate_adoption
+
+        monkeypatch.setenv("YOUROS_INSTALL_METHOD", "mac_app")
+        monkeypatch.setenv("YOUROS_TLS_ENABLED", "0")
+
+        remote = _make_sample_identity(
+            install_method="mac_app",
+            bundle_path="/Applications/yourOS.app",
+            protocol="http",
+        )
+        decision = evaluate_adoption(remote)
+        assert decision["status"] == "compatible_same_method"
+        assert decision["can_adopt"] is True
+        assert decision["reversible_migration_available"] is False
+        assert decision["protocol_mismatch"] is False
+        assert decision["summary"]
+
+    def test_terminal_https_to_mac_app_http_recommends_reversible_migration(
+        self, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from services.engine_ownership import evaluate_adoption
+
+        monkeypatch.setenv("YOUROS_INSTALL_METHOD", "mac_app")
+        monkeypatch.setenv("YOUROS_TLS_ENABLED", "0")
+
+        remote = _make_sample_identity(
+            install_method="terminal",
+            protocol="https",
+            port=8000,
+        )
+        decision = evaluate_adoption(remote)
+        assert decision["status"] == "migration_recommended"
+        assert decision["can_adopt"] is False
+        assert decision["reversible_migration_available"] is True
+        assert decision["protocol_mismatch"] is True
+        assert decision["recommended_action"] == "switch_to_mac_app"
+        combined_text = f"{decision['summary']} {decision['reason']}".lower()
+        assert "https" in combined_text
+        assert "http" in combined_text
+        assert "reversible" in combined_text
+
+    def test_mac_app_running_when_terminal_launches_recommends_reversible_migration(
+        self, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from services.engine_ownership import evaluate_adoption
+
+        monkeypatch.setenv("YOUROS_INSTALL_METHOD", "terminal")
+        monkeypatch.setenv("YOUROS_TLS_ENABLED", "1")
+
+        remote = _make_sample_identity(
+            install_method="mac_app",
+            bundle_path="/Applications/yourOS.app",
+            protocol="http",
+            port=8000,
+        )
+        decision = evaluate_adoption(remote)
+        assert decision["status"] == "migration_recommended"
+        assert decision["can_adopt"] is False
+        assert decision["reversible_migration_available"] is True
+        assert decision["protocol_mismatch"] is True
+        assert decision["recommended_action"] == "switch_to_terminal"
+
+    def test_incompatible_schema_version_rejected_with_clear_error(
+        self, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from services.engine_ownership import evaluate_adoption
+
+        monkeypatch.setenv("YOUROS_INSTALL_METHOD", "mac_app")
+
+        remote = _make_sample_identity(
+            install_method="mac_app",
+            api_schema_version=99,
+        )
+        decision = evaluate_adoption(remote, expected_min_schema=1, expected_max_schema=1)
+        assert decision["status"] == "incompatible_version"
+        assert decision["can_adopt"] is False
+        assert decision["reversible_migration_available"] is False
+        assert "99" in decision["summary"] or "99" in decision["reason"]
+
+    @pytest.mark.parametrize(
+        "bad_payload",
+        [
+            None,
+            "not-a-dict",
+            {"status": "ok"},  # bare /api/health response must never be trusted
+            _make_sample_identity(service="other-service"),
+            _make_sample_identity(instance_id=""),
+            _make_sample_identity(install_method="unknown_method"),
+            _make_sample_identity(api_schema_version=True),
+        ],
+    )
+    def test_not_youros_refuses_adoption(
+        self, isolated_data_dir: Path, bad_payload
+    ) -> None:
+        from services.engine_ownership import evaluate_adoption
+
+        decision = evaluate_adoption(bad_payload)
+        assert decision["status"] == "not_youros"
+        assert decision["can_adopt"] is False
+        assert decision["reversible_migration_available"] is False
+
+
+class TestReversibleMigrationSnapshot:
+    def test_record_migration_snapshot_and_get_rollback_plan_round_trip(
+        self, isolated_data_dir: Path
+    ) -> None:
+        from services.engine_ownership import (
+            get_migration_backup_path,
+            get_rollback_plan,
+            record_migration_snapshot,
+        )
+
+        assert get_rollback_plan() is None
+
+        previous_owner = _make_sample_identity(
+            install_method="terminal",
+            version="5.18.0",
+            executable_path="/Users/example/repo/api/.venv/bin/python3.13",
+            protocol="https",
+            port=8000,
+        )
+        new_owner = _make_sample_identity(
+            install_method="mac_app",
+            version="5.18.1",
+            executable_path="/Applications/yourOS.app/Contents/Resources/python/bin/python3",
+            bundle_path="/Applications/yourOS.app",
+            protocol="http",
+            port=8000,
+        )
+
+        snapshot = record_migration_snapshot(
+            previous_owner,
+            new_owner,
+            previous_plist_path="/Users/example/Library/LaunchAgents/com.youros.backend.plist",
+        )
+        backup_path = get_migration_backup_path()
+        assert backup_path == isolated_data_dir / "engine_migration_backup.json"
+        assert backup_path.exists()
+        assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
+        assert snapshot["reversible"] is True
+
+        plan = get_rollback_plan()
+        assert plan is not None
+        assert plan["reversible"] is True
+        assert plan["previous_owner"]["install_method"] == "terminal"
+        assert plan["previous_owner"]["protocol"] == "https"
+        assert plan["previous_owner"]["port"] == 8000
+        assert plan["previous_owner"]["version"] == "5.18.0"
+        assert (
+            plan["previous_owner"]["executable_path"]
+            == "/Users/example/repo/api/.venv/bin/python3.13"
+        )
+        assert (
+            plan["previous_owner"]["plist_path"]
+            == "/Users/example/Library/LaunchAgents/com.youros.backend.plist"
+        )
+        assert plan["new_owner"]["install_method"] == "mac_app"
+        assert plan["rollback_steps"]
+
+    def test_corrupt_migration_backup_returns_none(
+        self, isolated_data_dir: Path
+    ) -> None:
+        from services.engine_ownership import (
+            get_migration_backup_path,
+            get_rollback_plan,
+        )
+
+        get_migration_backup_path().write_text("not json!", encoding="utf-8")
+        assert get_rollback_plan() is None
+
+
+class TestEngineRouter:
+    @pytest.fixture
+    def client(self, isolated_data_dir: Path) -> TestClient:
+        from routers import engine
+
+        test_app = FastAPI()
+        test_app.include_router(engine.router, prefix="/api")
+        return TestClient(test_app)
+
+    def test_get_engine_identity_endpoint(
+        self, client: TestClient, isolated_data_dir: Path
+    ) -> None:
+        from services.engine_ownership import write_engine_owner_record
+
+        resp = client.get("/api/engine/identity")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["service"] == "youros-engine"
+        assert data["api_schema_version"] == 1
+        assert data["instance_id"]
+        assert data["started_at"]
+        assert isinstance(data["uptime_seconds"], (int, float))
+        assert data["uptime_seconds"] >= 0
+        assert data["owner_record_present"] is False
+
+        write_engine_owner_record()
+        resp_after = client.get("/api/engine/identity")
+        assert resp_after.status_code == 200
+        assert resp_after.json()["owner_record_present"] is True
+
+    def test_post_adopt_check_endpoint(
+        self, client: TestClient, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from services.engine_ownership import write_engine_owner_record
+
+        monkeypatch.setenv("YOUROS_INSTALL_METHOD", "mac_app")
+        monkeypatch.setenv("YOUROS_TLS_ENABLED", "0")
+
+        # Candidate Terminal HTTPS engine -> migration_recommended
+        resp = client.post(
+            "/api/engine/adopt-check",
+            json={
+                "candidate_identity": _make_sample_identity(
+                    install_method="terminal",
+                    protocol="https",
+                )
+            },
+        )
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert payload["status"] == "migration_recommended"
+        assert payload["reversible_migration_available"] is True
+        assert payload["summary"]
+
+        # Non-yourOS candidate -> not_youros
+        bad_resp = client.post(
+            "/api/engine/adopt-check",
+            json={"candidate_identity": {"status": "ok"}},
+        )
+        assert bad_resp.status_code == 200
+        assert bad_resp.json()["status"] == "not_youros"
+        assert bad_resp.json()["reversible_migration_available"] is False
+
+        # Empty body evaluates current owner record on disk
+        write_engine_owner_record(
+            _make_sample_identity(install_method="mac_app", protocol="http")
+        )
+        disk_resp = client.post("/api/engine/adopt-check")
+        assert disk_resp.status_code == 200
+        assert disk_resp.json()["status"] == "compatible_same_method"
+
+    def test_get_migration_plan_endpoint(
+        self, client: TestClient, isolated_data_dir: Path
+    ) -> None:
+        from services.engine_ownership import (
+            record_migration_snapshot,
+            write_engine_owner_record,
+        )
+
+        resp_initial = client.get("/api/engine/migration-plan")
+        assert resp_initial.status_code == 200
+        initial = resp_initial.json()
+        assert initial["owner_record"] is None
+        assert initial["rollback_available"] is False
+        assert initial["rollback_plan"] is None
+
+        prev = _make_sample_identity(install_method="terminal", protocol="https")
+        new = _make_sample_identity(
+            install_method="mac_app",
+            protocol="http",
+            bundle_path="/Applications/yourOS.app",
+        )
+        write_engine_owner_record(new)
+        record_migration_snapshot(prev, new)
+
+        resp_after = client.get("/api/engine/migration-plan")
+        assert resp_after.status_code == 200
+        after = resp_after.json()
+        assert after["owner_record"]["install_method"] == "mac_app"
+        assert after["rollback_available"] is True
+        assert after["rollback_plan"]["previous_owner"]["install_method"] == "terminal"
+        assert after["rollback_plan"]["previous_owner"]["protocol"] == "https"
