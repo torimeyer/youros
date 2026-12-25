@@ -8,6 +8,8 @@ export interface RunningAgent {
   needle_id?: string | null
   label?: string | null
   build_state?: 'running' | 'queued' | null
+  pid?: number | null
+  last_heartbeat_at?: string | null
 }
 
 export interface TerminatedAgent {

@@ -262,16 +262,18 @@ describe('Sidebar', () => {
       expect(tasksLink?.textContent).toContain('7')
     })
 
-    // Badge styling must match the Agents badge exactly: green pill,
-    // pulsing green dot, tiny bold text. The dot is a nested rounded-full
-    // element with animate-pulse applied.
+    // Static count badges (Tasks, Specs) use a calm high-contrast neutral slate
+    // pill with no pulsing dot so they stay readable in both light and dark modes.
     const tasksLink = screen.getByText('Tasks').closest('a')
-    const badge = tasksLink?.querySelector('.bg-green-500\\/20')
+    const badge = tasksLink?.querySelector('[data-testid="sidebar-tasks-badge"]')
     expect(badge).not.toBeNull()
-    expect(badge?.className).toContain('text-green-400')
-    expect(badge?.className).toContain('text-[10px]')
-    expect(badge?.className).toContain('font-bold')
-    expect(badge?.querySelector('.animate-pulse')).not.toBeNull()
+    expect(badge?.className).toContain('bg-slate-200/80')
+    expect(badge?.className).toContain('text-slate-700')
+    expect(badge?.className).toContain('dark:bg-slate-800')
+    expect(badge?.className).toContain('dark:text-slate-300')
+    expect(badge?.className).not.toContain('text-green-400')
+    expect(badge?.className).not.toContain('bg-green-500/20')
+    expect(badge?.querySelector('.animate-pulse')).toBeNull()
   })
 
   it('Sidebar does NOT render a count badge on the Tasks nav when the open count is 0', async () => {
@@ -288,9 +290,10 @@ describe('Sidebar', () => {
     })
 
     // Complement of the badge-present test above: with zero open tasks the
-    // green count pill must not render at all.
+    // count pill must not render at all.
     const tasksLink = screen.getByText('Tasks').closest('a')
-    expect(tasksLink?.querySelector('.bg-green-500\\/20')).toBeNull()
+    expect(tasksLink?.querySelector('[data-testid="sidebar-tasks-badge"]')).toBeNull()
+    expect(tasksLink?.querySelector('.rounded-full')).toBeNull()
   })
 
   it('Tasks badge relies on /tasks/counts so the backend filters closed and shelved tasks', async () => {
@@ -588,16 +591,37 @@ describe('Sidebar', () => {
       expect(specsLink?.textContent).toContain('3')
     })
 
-    // Styling must match the Agents badge: green pill, pulsing
-    // green dot, tiny bold text. Guards against one badge drifting out of
-    // visual sync with the others.
+    // Static Specs count uses the same accessible neutral slate pill as Tasks
+    // (no pulsing dot and no low-contrast neon green text on light backgrounds).
     const specsLink = screen.getByText('Specs').closest('a')
-    const badge = specsLink?.querySelector('.bg-green-500\\/20')
+    const badge = specsLink?.querySelector('[data-testid="sidebar-specs-badge"]')
     expect(badge).not.toBeNull()
-    expect(badge?.className).toContain('text-green-400')
-    expect(badge?.className).toContain('text-[10px]')
-    expect(badge?.className).toContain('font-bold')
-    expect(badge?.querySelector('.animate-pulse')).not.toBeNull()
+    expect(badge?.className).toContain('bg-slate-200/80')
+    expect(badge?.className).toContain('text-slate-700')
+    expect(badge?.className).toContain('dark:bg-slate-800')
+    expect(badge?.className).toContain('dark:text-slate-300')
+    expect(badge?.className).not.toContain('text-green-400')
+    expect(badge?.className).not.toContain('bg-green-500/20')
+    expect(badge?.querySelector('.animate-pulse')).toBeNull()
+  })
+
+  it('Sidebar Agents badge uses accessible high-contrast emerald pill with a live pulsing dot', async () => {
+    useRunningAgentsStore.setState({ count: 2, agents: [{ name: 'a1' }, { name: 'a2' }] })
+    renderSidebar()
+
+    await waitFor(() => {
+      const badge = screen.getByTestId('sidebar-agents-badge')
+      expect(badge.textContent).toContain('2')
+      expect(badge.className).toContain('bg-emerald-100')
+      expect(badge.className).toContain('text-emerald-800')
+      expect(badge.className).toContain('dark:bg-emerald-500/20')
+      expect(badge.className).toContain('dark:text-emerald-300')
+      expect(badge.className).not.toContain('text-green-400')
+      expect(badge.className).not.toContain('bg-green-500/20')
+      const dot = badge.querySelector('.animate-pulse')
+      expect(dot).not.toBeNull()
+      expect(dot?.className).toContain('bg-emerald-600')
+    })
   })
 
   it('Sidebar does NOT render a badge on Specs nav when unfinished count is 0', async () => {

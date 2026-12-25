@@ -159,6 +159,18 @@ function HideItemButton({ item, onHide, className = '' }: {
 
 // ------------- SortableNavItem -------------
 
+// Shared accessible badge styles across light and dark modes.
+// Static counts (Specs, Tasks, rolled-up counts) stay calm neutral slate
+// with no pulsing dot; live running Agents use crisp emerald with a live dot.
+const STATIC_COUNT_BADGE_CLASS =
+  'inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded-full text-[11px] font-semibold tabular-nums bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+const LIVE_AGENTS_BADGE_CLASS =
+  'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-semibold tabular-nums bg-emerald-100 text-emerald-800 border border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/30'
+const LIVE_AGENTS_DOT_CLASS =
+  'w-1.5 h-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400 animate-pulse'
+const ALERT_COUNT_BADGE_CLASS =
+  'inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded-full text-[11px] font-semibold tabular-nums bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300'
+
 function SortableNavItem({ item, linkClass, activeAgents, gmailUnread, openTasksCount, unfinishedSpecs, onNavigate, iconFilled, onHide }: {
   item: NavItem
   linkClass: (isActive: boolean) => string
@@ -199,31 +211,28 @@ function SortableNavItem({ item, linkClass, activeAgents, gmailUnread, openTasks
             <span className="text-sm font-medium">{item.label}</span>
             <span className="ml-auto flex items-center gap-1.5">
               {item.badge && activeAgents > 0 && (
-                <span className="flex items-center gap-1 bg-green-500/20 text-green-400 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-                  <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
+                <span data-testid="sidebar-agents-badge" className={LIVE_AGENTS_BADGE_CLASS}>
+                  <span className={LIVE_AGENTS_DOT_CLASS} />
                   {activeAgents}
                 </span>
               )}
               {item.gmailBadge && gmailUnread > 0 && (
-                <span className="bg-red-500/20 text-red-400 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
+                <span className={ALERT_COUNT_BADGE_CLASS}>
                   {gmailUnread}
                 </span>
               )}
               {item.tasksBadge && openTasksCount > 0 && (
-                <span className="flex items-center gap-1 bg-green-500/20 text-green-400 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-                  <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
+                <span data-testid="sidebar-tasks-badge" className={STATIC_COUNT_BADGE_CLASS}>
                   {openTasksCount}
                 </span>
               )}
               {item.specsBadge && unfinishedSpecs > 0 && (
-                <span className="flex items-center gap-1 bg-green-500/20 text-green-400 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-                  <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
+                <span data-testid="sidebar-specs-badge" className={STATIC_COUNT_BADGE_CLASS}>
                   {unfinishedSpecs}
                 </span>
               )}
               {item.backlogBadge && (openTasksCount + unfinishedSpecs) > 0 && (
-                <span className="flex items-center gap-1 bg-green-500/20 text-green-400 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-                  <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
+                <span className={STATIC_COUNT_BADGE_CLASS}>
                   {openTasksCount + unfinishedSpecs}
                 </span>
               )}
@@ -308,19 +317,18 @@ function SidebarGroup({
         <Icon name={group.icon} className="text-base" />
         <span className="text-xs font-semibold uppercase tracking-wider flex-1 text-left">{group.label}</span>
         {(rolledBadge > 0) && (
-          <span className="bg-red-500/20 text-red-400 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
+          <span className={ALERT_COUNT_BADGE_CLASS}>
             {rolledBadge}
           </span>
         )}
         {(rolledAgents > 0) && (
-          <span className="flex items-center gap-1 bg-green-500/20 text-green-400 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-            <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
+          <span className={LIVE_AGENTS_BADGE_CLASS}>
+            <span className={LIVE_AGENTS_DOT_CLASS} />
             {rolledAgents}
           </span>
         )}
         {(rolledSpecs > 0) && (
-          <span className="flex items-center gap-1 bg-green-500/20 text-green-400 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-            <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
+          <span className={STATIC_COUNT_BADGE_CLASS}>
             {rolledSpecs}
           </span>
         )}
@@ -795,20 +803,18 @@ export function Sidebar() {
                 <span className="text-sm font-medium">{item.label}</span>
                 <span className="ml-auto flex items-center gap-1.5">
                   {item.badge && activeAgents > 0 && (
-                    <span className="flex items-center gap-1 bg-green-500/20 text-green-400 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-                      <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
+                    <span data-testid="sidebar-agents-badge" className={LIVE_AGENTS_BADGE_CLASS}>
+                      <span className={LIVE_AGENTS_DOT_CLASS} />
                       {activeAgents}
                     </span>
                   )}
                   {item.tasksBadge && openTasksCount > 0 && (
-                    <span className="flex items-center gap-1 bg-green-500/20 text-green-400 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-                      <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
+                    <span data-testid="sidebar-tasks-badge" className={STATIC_COUNT_BADGE_CLASS}>
                       {openTasksCount}
                     </span>
                   )}
                   {item.specsBadge && Math.max(0, unfinishedSpecs + pendingSpecDelta) > 0 && (
-                    <span className="flex items-center gap-1 bg-green-500/20 text-green-400 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-                      <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
+                    <span data-testid="sidebar-specs-badge" className={STATIC_COUNT_BADGE_CLASS}>
                       {Math.max(0, unfinishedSpecs + pendingSpecDelta)}
                     </span>
                   )}
@@ -1030,14 +1036,14 @@ export function Sidebar() {
             title={dotTooltip}
             className={`inline-block text-xs font-medium px-2 py-0.5 rounded-full w-fit ${
               healthState === null
-                ? 'bg-slate-700 text-slate-400'
+                ? 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
                 : healthState === 'healthy'
-                ? 'bg-green-500/20 text-green-400'
+                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
                 : healthState === 'starting'
-                ? 'bg-slate-700 text-slate-400 animate-pulse'
+                ? 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300 animate-pulse'
                 : healthState === 'checking'
-                ? 'bg-amber-500/20 text-amber-400'
-                : 'bg-red-500/20 text-red-400'
+                ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                : 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300'
             }`}
           >
             Backend {healthState === null ? '' : healthState === 'healthy' ? 'up' : healthState === 'starting' ? 'starting up' : healthState === 'checking' ? 'checking' : 'down'}

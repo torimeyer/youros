@@ -401,6 +401,65 @@ describe('useRunningAgentsFeed (consolidated event stream)', () => {
 
     unmount()
   })
+
+  it('excludes stale ghost agents (null pid or stale heartbeat) so sidebar count matches Agents page', async () => {
+    const now = Date.now()
+    const freshHeartbeat = new Date(now - 20_000).toISOString()
+    const staleHeartbeat = new Date(now - 5 * 60_000).toISOString()
+    const monthsOldHeartbeat = '2026-06-07T23:18:47.155700+00:00'
+
+    mockedGet.mockResolvedValue({
+      agents: [
+        // Stale stalled ghosts (matches real backend rows that Agents.tsx hides)
+        { name: 'ancient-stalled-1', status: 'stalled', pid: null, last_heartbeat_at: monthsOldHeartbeat },
+        { name: 'ancient-stalled-2', status: 'stalled', pid: null, last_heartbeat_at: null },
+        { name: 'stale-running', status: 'running', pid: 4242, last_heartbeat_at: staleHeartbeat },
+        // Genuinely live agents that should still be counted
+        { name: 'live-pid-worker', status: 'running', pid: 9001, last_heartbeat_at: freshHeartbeat },
+        { name: 'live-http-worker', status: 'running', pid: null, last_heartbeat_at: freshHeartbeat },
+        { name: 'live-stalled-retry', status: 'stalled', pid: null, last_heartbeat_at: freshHeartbeat },
+      ],
+    })
+
+    const { unmount } = renderHook(() => useRunningAgentsFeed())
+    const es = FakeEventSource.instances[0]
+
+    await act(async () => {
+      es.serverOpen()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    const state = useRunningAgentsStore.getState()
+    expect(state.count).toBe(3)
+    expect(state.agents.map((a) => a.name)).toEqual([
+      'live-pid-worker',
+      'live-http-worker',
+      'live-stalled-retry',
+    ])
+    unmount()
+  })
+
+  it('reports count 0 when backend only returns months-old stalled ghosts', async () => {
+    mockedGet.mockResolvedValue({
+      agents: [
+        { name: 'pr-e2efix', status: 'stalled', pid: null, last_heartbeat_at: '2026-10-19T16:16:18Z' },
+        { name: 'pr-wallpaper2', status: 'stalled', pid: null, last_heartbeat_at: '2026-11-04T04:42:56Z' },
+      ],
+    })
+
+    const { unmount } = renderHook(() => useRunningAgentsFeed())
+    const es = FakeEventSource.instances[0]
+
+    await act(async () => {
+      es.serverOpen()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    const state = useRunningAgentsStore.getState()
+    expect(state.count).toBe(0)
+    expect(state.agents).toEqual([])
+    unmount()
+  })
 })
 
 describe('Agents page reconnecting indicator (→3109)', () => {

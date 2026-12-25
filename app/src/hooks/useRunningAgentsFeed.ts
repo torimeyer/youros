@@ -1,8 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRunningAgentsStore, type RunningAgent, type TerminatedAgent } from '../stores/runningAgents'
+import { ACTIVE_HEARTBEAT_FRESHNESS_MS } from '../lib/agentUtils'
 import { api } from '../lib/api'
 
 const ACTIVE_STATUSES = new Set(['running', 'spawned', 'starting', 'stalled'])
+
+/**
+ * Exclude dead/stale ghost rows (explicit null PID or heartbeat older than
+ * ACTIVE_HEARTBEAT_FRESHNESS_MS) so the sidebar agent badge matches the
+ * Agents page's Active Sessions list, while still accepting minimal mock
+ * fixtures that omit liveness metadata.
+ */
+export function isLiveFeedAgent(agent: RunningAgent, now: number = Date.now()): boolean {
+  if (!ACTIVE_STATUSES.has(agent.status)) return false
+  if (agent.last_heartbeat_at) {
+    const age = now - Date.parse(agent.last_heartbeat_at)
+    if (!Number.isNaN(age)) {
+      return age <= ACTIVE_HEARTBEAT_FRESHNESS_MS
+    }
+  }
+  if (agent.pid === null) return false
+  return true
+}
 const FALLBACK_DELAY_MS = 3000
 const FALLBACK_POLL_MS = 2000
 // A burst of agent events (spawn wave, sweep) collapses into one refetch.
@@ -57,7 +76,7 @@ export function useRunningAgentsFeed() {
       }
       lastAppliedSeqRef.current = seq
       setPollFailed(false)
-      const running = list.filter((a) => ACTIVE_STATUSES.has(a.status))
+      const running = list.filter((a) => isLiveFeedAgent(a))
       // Skip setSnapshot when the agent list is identical. list.filter()
       // always returns a new array reference, which would cause storeAgents
       // to change every tick even when nothing is running (→1730).
