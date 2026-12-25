@@ -31,7 +31,7 @@ except Exception:
 
 from config import PROJECT_ROOT
 from services import claude_code_provider
-from services import gemini_cli_provider
+from services import antigravity_provider, gemini_cli_provider
 from services.ostk import ostk
 from services.settings_store import settings_store
 from services.template_matcher import match_template, merge_with_built_ins
@@ -426,6 +426,13 @@ def _has_error_hint(hint: str, lowered: str) -> bool:
     return hint.lower() in lowered
 
 
+_ANTIGRAVITY_HELP = {
+    "needs_sign_in": "Gemini needs you to sign in to Antigravity again. Open a terminal, run agy, and sign in.",
+    "not_installed": "Gemini used your Google plan through Antigravity, which is no longer installed. Install it again to keep using Gemini.",
+    "unknown": "yourOS could not reach Antigravity to check your Google sign-in. Please try again in a moment.",
+}
+
+
 def _gemini_plan_problem(error_text: str) -> str:
     """Explain a Gemini plan failure without reaching for a paid key."""
     choice = (
@@ -435,7 +442,7 @@ def _gemini_plan_problem(error_text: str) -> str:
     if "UNSUPPORTED_CLIENT" in error_text or "no longer supported" in error_text:
         return (
             "Google moved personal Gemini plans from Gemini CLI to Antigravity, "
-            "so this sign-in no longer works." + choice
+            "so this sign-in no longer works. Install Antigravity and sign in to use your plan." + choice
         )
     return "Gemini could not answer with your Google sign-in." + choice
 
@@ -3641,6 +3648,24 @@ class ChatService:
             _api_key_hint = await _resolve_api_key("anthropic_api_key")
             _matched_tmpl = await _maybe_match_template(messages, websocket, _api_key_hint)
             system_instruction = _build_gemini_system_prompt(_matched_tmpl, messages)
+
+        # Priority 0: the person's own Google plan, through Antigravity.
+        plan = await antigravity_provider.status()
+        if plan == "ready":
+            if not settings_store.get("gemini_plan_seen", False):
+                settings_store.update({"gemini_plan_seen": True})
+            try:
+                return await antigravity_provider.stream_chat(
+                    messages, websocket, system_prompt=system_instruction, tab_id=str(kwargs.get("tab_id") or "")
+                )
+            except antigravity_provider.AntigravityError as e:
+                _gemini_log.warning("Antigravity failed: %s", e)
+                if not _paid_fallback_allowed():
+                    await websocket.send_json({"type": "error", "data": str(e)})
+                    return ""
+        elif settings_store.get("gemini_plan_seen", False) and not _paid_fallback_allowed():
+            await websocket.send_json({"type": "error", "data": _ANTIGRAVITY_HELP[plan]})
+            return ""
 
         # Priority 1: Vertex AI via Application Default Credentials.
         # detect_vertex_gemini() checks gcloud ADC and never raises.

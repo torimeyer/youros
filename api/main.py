@@ -213,6 +213,8 @@ async def lifespan(app: FastAPI):
     try:
         from services import claude_code_provider
         claude_code_provider.evict_all_warm_procs()
+        from services import antigravity_provider
+        await antigravity_provider.close_all()
     except Exception:
         pass
     # →1569: cancel background tasks started via _keep() so async tests using

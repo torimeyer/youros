@@ -11,6 +11,7 @@ from typing import Optional
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 
+from services import ai_models, chat_revision
 from services.chat_history_store import chat_history_store
 from services.chat_providers import (
     MULTI_AI_DEFAULT_ROUNDS,
@@ -209,12 +210,7 @@ GIPHY_API_KEY = os.environ.get("GIPHY_API_KEY", "").strip()
 
 
 # Map @mention names to provider keys
-MODEL_ALIASES = {
-    "claude": "claude",
-    "anthropic": "claude",
-    "gemini": "gemini",
-    "google": "gemini",
-}
+MODEL_ALIASES = dict(ai_models.ALIASES)
 
 MENTION_RE = re.compile(r"@(\w+)", re.IGNORECASE)
 
@@ -291,7 +287,7 @@ _CONVERSATION_REGEX_PATTERNS: tuple[re.Pattern, ...] = tuple(
 )
 
 # All provider keys available for group broadcast.
-ALL_MODELS: tuple[str, ...] = ("claude", "gemini")
+ALL_MODELS: tuple[str, ...] = ai_models.KEYS
 
 # Patterns that mean the user is addressing multiple AIs as a group.
 # When any of these match (and no debate intent is detected), every AI in
@@ -1900,6 +1896,9 @@ async def chat_websocket(websocket: WebSocket):
                     mentioned_models = [*mentioned_models, inferred]
 
             claude_tier = data.get("claude_tier", "")
+            # Programs that keep their own session compare against the chat as
+            # the person sees it, before background information is added.
+            chat_revision.current_chat.set(list(messages))
             messages = await add_chat_context(messages, last_text, tab_id=tab_id, use_tools=use_tools)
 
             # --- Pattern watcher v2: inject learned-patterns context (→1835 NC-1) ---

@@ -57,6 +57,7 @@ async def test_detect_no_providers():
 
     assert result == {
         "claude_code": False,
+        "antigravity": "not_installed",
         "anthropic_key": False,
         "gemini_key": False,
         "vertex_ai": False,
@@ -647,7 +648,16 @@ async def test_warm_provider_cache_swallows_exceptions():
 
 @pytest.mark.asyncio
 async def test_run_full_detection_concurrent():
-    """All 6 probes run in parallel — total elapsed ≈ one probe, not the sum."""
+    """Every check runs in parallel: total time is about one check, not the sum."""
+
+    async def _slow_trust():
+        # Stand-in: the real one starts ostk, so its speed depended on the machine.
+        await asyncio.sleep(0.2)
+        return {}
+
+    async def _slow_plan():
+        await asyncio.sleep(0.2)
+        return "ready"
 
     async def _slow_false():
         await asyncio.sleep(0.2)
@@ -666,7 +676,9 @@ async def test_run_full_detection_concurrent():
             with patch("services.ostk_secrets.get_anthropic_key", new=_slow_str):
                 with patch("services.ostk_secrets.get_gemini_key", new=_slow_str):
                     with patch("services.provider_detection.detect_vertex_gemini", new=_slow_vx):
-                        with patch("services.provider_detection.detect_bedrock", new=_slow_false):
+                        with patch("services.provider_detection.detect_bedrock", new=_slow_false), patch(
+                            "services.provider_detection.detect_ostk_trust", new=_slow_trust
+                        ), patch("services.antigravity_provider.status", new=_slow_plan):
                             start = time.monotonic()
                             await _pd._run_full_detection()
                             elapsed = time.monotonic() - start

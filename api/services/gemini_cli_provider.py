@@ -1076,7 +1076,11 @@ async def stream_chat(
             )
             if part
         )
-        fallback_api_key = _resolve_gemini_api_key()
+        # Only with permission: a key can cost money (see allow_paid_fallback).
+        from services.settings_store import settings_store as _settings
+        fallback_api_key = (
+            _resolve_gemini_api_key() if _settings.get("allow_paid_fallback", False) is True else ""
+        )
         if fallback_api_key and _is_oauth_auth_or_tier_failure(combined_auth_err):
             _gemini_log.info(
                 "Gemini CLI OAuth failed; retrying once with GEMINI_API_KEY."
