@@ -1077,3 +1077,21 @@ def _fresh_agents_cached_snapshot():
     _agents_mod._cached_snapshot = _empty()
     yield
     _agents_mod._cached_snapshot = _empty()
+
+
+@pytest.fixture(autouse=True)
+def _never_run_the_real_antigravity(monkeypatch):
+    """Tests must not talk to Google through a developer's own sign-in.
+
+    A test that wants the program points ANTIGRAVITY_CLI_PATH at a stand-in.
+    """
+    import os
+
+    from services import antigravity_provider
+
+    monkeypatch.setattr(
+        antigravity_provider, "find_program", lambda: os.environ.get("ANTIGRAVITY_CLI_PATH") or None
+    )
+    antigravity_provider.forget_status()
+    yield
+    antigravity_provider.forget_status()

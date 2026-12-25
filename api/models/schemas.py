@@ -129,6 +129,7 @@ class Settings(BaseModel):
     # Set the first time a Claude plan works here, so signing out later is
     # not mistaken for "this person only has an API key".
     claude_plan_seen: bool = False
+    gemini_plan_seen: bool = False
     briefing_enabled: bool = True
     gmail_unread_at_top: bool = True
     chat_memory_enabled: bool = True

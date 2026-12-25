@@ -277,6 +277,9 @@ async def test_ineligible_tier_oauth_error_retries_once_with_gemini_api_key(monk
         return procs.pop(0)
 
     monkeypatch.setenv("GEMINI_API_KEY", "ai-studio-fallback-key")
+    # The retry spends the person's key, so it needs their permission.
+    from services.settings_store import settings_store
+    settings_store.update({"allow_paid_fallback": True})
     ws = FakeWebSocket()
 
     with (

@@ -185,3 +185,54 @@ async def test_switching_back_sends_only_what_claude_missed():
 async def test_after_a_restart_claude_gets_the_whole_chat():
     text = (await _claude_input(CHAT, resume=False))[0]["text"]
     assert "MARZIPAN" in text and "LANTERN" in text and "What are both codes?" in text
+
+
+# --- Gemini through Antigravity ------------------------------------------------
+
+
+async def _gemini(plan, *, allow=False, seen=True, answer=None):
+    ws, key = _ws(), AsyncMock(return_value="")
+    stream = AsyncMock(return_value="hi") if answer is None else AsyncMock(side_effect=answer)
+    with _settings(allow_paid_fallback=allow, gemini_plan_seen=seen), patch.object(
+        cp.antigravity_provider, "status", new=AsyncMock(return_value=plan)
+    ), patch.object(cp.antigravity_provider, "stream_chat", new=stream), patch(
+        "services.provider_detection.detect_vertex_gemini", new=AsyncMock(return_value={"available": False})
+    ), patch.object(cp.gemini_cli_provider, "is_gemini_cli_available", new=AsyncMock(return_value=False)), patch.object(
+        cp, "_resolve_api_key", new=key
+    ):
+        out = await cp.chat_service.stream_gemini(
+            [{"role": "user", "content": "hi"}], ws, system_instruction="x", tab_id="t9"
+        )
+    used_key = any(c.args == ("gemini_api_key",) for c in key.await_args_list)
+    return out, ws, used_key, stream
+
+
+@pytest.mark.asyncio
+async def test_gemini_uses_the_google_plan_first():
+    out, _, used_key, stream = await _gemini("ready")
+    assert out == "hi" and not used_key
+    assert stream.await_args.kwargs["tab_id"] == "t9"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow", [False, True])
+async def test_a_google_plan_limit_only_uses_the_key_with_permission(allow):
+    err = cp.antigravity_provider.AntigravityError("Your Google plan has reached its limit")
+    _, ws, used_key, _ = await _gemini("ready", allow=allow, answer=err)
+    assert used_key is allow
+    if not allow:
+        assert _sent(ws)[-1] == {"type": "error", "data": "Your Google plan has reached its limit"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plan", ["needs_sign_in", "not_installed", "unknown"])
+async def test_a_lost_google_sign_in_is_explained(plan):
+    _, ws, used_key, stream = await _gemini(plan)
+    assert not used_key and "Antigravity" in _sent(ws)[-1]["data"]
+    stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_key_still_works_for_someone_who_never_had_a_google_plan():
+    _, _, used_key, _ = await _gemini("not_installed", seen=False)
+    assert used_key

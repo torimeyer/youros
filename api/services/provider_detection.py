@@ -8,6 +8,7 @@ from pathlib import Path
 
 from services.network_pool import run_network
 from services.settings_store import settings_store
+from services import antigravity_provider
 from services.claude_code_provider import is_claude_code_available
 from services.gemini_cli_provider import is_gemini_cli_available
 
@@ -707,6 +708,7 @@ async def _run_full_detection() -> dict:
         vx,
         bedrock,
         ostk_trust,
+        antigravity,
     ) = await asyncio.gather(
         is_claude_code_available(),
         is_gemini_cli_available(),
@@ -715,9 +717,11 @@ async def _run_full_detection() -> dict:
         detect_vertex_gemini(),
         detect_bedrock(),
         detect_ostk_trust(),
+        antigravity_provider.status(),
     )
     return {
         "claude_code": claude_code,
+        "antigravity": antigravity,
         "gemini_cli": gemini_cli,
         "anthropic_key": bool(anthropic_key_val),
         "gemini_key": bool(gemini_key_val),
