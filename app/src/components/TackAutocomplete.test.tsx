@@ -59,6 +59,8 @@ describe('TackAutocomplete', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('tack-autocomplete')).toBeInTheDocument()
+      // The key handler is attached just after the list appears.
+      expect(keyHandlerRef.current).not.toBeNull()
     })
 
     // Move down once — index 0 → 1
@@ -82,6 +84,8 @@ describe('TackAutocomplete', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('tack-autocomplete')).toBeInTheDocument()
+      // The key handler is attached just after the list appears.
+      expect(keyHandlerRef.current).not.toBeNull()
     })
 
     act(() => {

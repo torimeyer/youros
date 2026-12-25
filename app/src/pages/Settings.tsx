@@ -1,3 +1,4 @@
+import { GeminiPlanStatus, type AntigravityStatus } from "../components/GeminiPlanStatus";
 import { useState, useEffect, useRef } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useAppStore, PROVIDER_TO_MODEL, type AccentColor } from '../stores/app';
@@ -95,8 +96,8 @@ export default function Settings() {
   // to an API key, which can cost money.
   const [allowPaidFallback, setAllowPaidFallback] = useState(false);
   const [chatBackendPreference, setChatBackendPreference] = useState<'auto' | 'claude_code' | 'anthropic_api'>('auto');
-  const [useGeminiCli, setUseGeminiCli] = useState(false);
   const [claudeCodeReady, setClaudeCodeReady] = useState<boolean | null>(null);
+  const [antigravity, setAntigravity] = useState<AntigravityStatus | null>(null);
   const [geminiCliReady, setGeminiCliReady] = useState<boolean | null>(null);
   const [recheckingClaude, setRecheckingClaude] = useState(false);
   const [recheckingGemini, setRecheckingGemini] = useState(false);
@@ -309,9 +310,6 @@ export default function Settings() {
         if ((data as any).chat_receipts_gate_enabled !== undefined) {
           setChatReceiptsGateEnabled((data as any).chat_receipts_gate_enabled);
         }
-        if ((data as any).use_gemini_cli !== undefined) {
-          setUseGeminiCli((data as any).use_gemini_cli);
-        }
         if (typeof (data as any).standing_instructions === 'string') {
           setStandingInstructions((data as any).standing_instructions);
         }
@@ -355,14 +353,16 @@ export default function Settings() {
       .then((d) => setMemoryOverflow(d))
       .catch(() => {});
     // Check whether the local local subscription programs are ready.
-    api.get<{ claude_code_available?: boolean; gemini_cli_available?: boolean }>('/settings/chat-backend-status')
+    api.get<{ claude_code_available?: boolean; gemini_cli_available?: boolean; antigravity?: AntigravityStatus }>('/settings/chat-backend-status')
       .then((data) => {
         setClaudeCodeReady(!!data.claude_code_available);
         setGeminiCliReady(!!data.gemini_cli_available);
+        setAntigravity(data.antigravity ?? 'unknown');
       })
       .catch(() => {
         setClaudeCodeReady(false);
         setGeminiCliReady(false);
+        setAntigravity('unknown');
       });
     // Load the current Anthropic model list from the server. The server
     // is the single source of truth so one edit updates every client.
@@ -522,7 +522,7 @@ export default function Settings() {
 
   const handleRecheckClaudeStatus = () => {
     setRecheckingClaude(true);
-    api.get<{ claude_code_available?: boolean; gemini_cli_available?: boolean }>('/settings/chat-backend-status')
+    api.get<{ claude_code_available?: boolean; gemini_cli_available?: boolean; antigravity?: AntigravityStatus }>('/settings/chat-backend-status')
       .then((data) => {
         setClaudeCodeReady(!!data.claude_code_available);
         if (data.gemini_cli_available !== undefined) setGeminiCliReady(!!data.gemini_cli_available);
@@ -533,18 +533,14 @@ export default function Settings() {
 
   const handleRecheckGeminiStatus = () => {
     setRecheckingGemini(true);
-    api.get<{ claude_code_available?: boolean; gemini_cli_available?: boolean }>('/settings/chat-backend-status')
+    api.get<{ claude_code_available?: boolean; gemini_cli_available?: boolean; antigravity?: AntigravityStatus }>('/settings/chat-backend-status')
       .then((data) => {
         if (data.claude_code_available !== undefined) setClaudeCodeReady(!!data.claude_code_available);
         setGeminiCliReady(!!data.gemini_cli_available);
+        setAntigravity(data.antigravity ?? 'unknown');
       })
-      .catch(() => setGeminiCliReady(false))
+      .catch(() => { setGeminiCliReady(false); setAntigravity('unknown'); })
       .finally(() => setRecheckingGemini(false));
-  };
-
-  const handleUseGeminiCliToggle = (value: boolean) => {
-    setUseGeminiCli(value);
-    api.patch('/settings', { use_gemini_cli: value }).catch(notifySettingsSaveError);
   };
 
 
@@ -1386,8 +1382,17 @@ export default function Settings() {
               {/* Gemini: subscription note + Advanced toggle for Cloud setup */}
               {selectedProvider === 'Google Gemini' && (
                 <>
+                  <GeminiPlanStatus status={antigravity} />
+                  <button
+                    onClick={handleRecheckGeminiStatus}
+                    disabled={recheckingGemini}
+                    data-testid="gemini-plan-recheck"
+                    className="mb-4 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50"
+                  >
+                    {recheckingGemini ? 'Checking...' : 'Recheck'}
+                  </button>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
-                    A paid Gemini app subscription (Gemini Advanced) doesn't include API access, so it can't be used here. The free key below works with the same Google account.
+                    An API key is separate from your Google plan. You only need one if you don't use Antigravity.
                   </p>
                   <div className="mb-3">
                     <button
@@ -1465,17 +1470,11 @@ export default function Settings() {
                 </>
               )}
 
-              {/* Gemini CLI Toggle */}
+              {/* Gemini CLI: only for organizations with a Code Assist license */}
               {selectedProvider === 'Google Gemini' && (
                 <div className="mb-6 pt-4 border-t border-slate-200 dark:border-slate-800">
-                  <div className="flex items-center justify-between mb-2">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-medium text-slate-800 dark:text-slate-200">Use Gemini CLI</span>
-                    </div>
-                    <Toggle checked={useGeminiCli} onChange={() => handleUseGeminiCliToggle(!useGeminiCli)} testId="gemini-cli-toggle" label="Use Gemini CLI" />
-                  </div>
-                  <p className="text-xs text-slate-500 mb-4">
-                    Routes chat through your local <code>gemini</code> command. Needs a Gemini Code Assist license. Google moved personal plans to Antigravity in June 2026.
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+                    Does your company have a Gemini Code Assist license? yourOS can use its Gemini CLI sign-in when Antigravity isn't set up.
                   </p>
 
                   <div className="flex items-center gap-3 flex-wrap">

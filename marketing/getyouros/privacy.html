@@ -180,11 +180,14 @@
       <p>When you send a message, the text goes only to whichever model provider you picked in Settings:</p>
       <ul>
         <li><strong>Claude via Claude Code (default):</strong> message goes to the local Claude Code process, which uses your existing Claude subscription. No API key is stored by yourOS.</li>
+        <li><strong>Gemini via Antigravity:</strong> message goes to Google's own Antigravity program on your computer, which uses your existing Google plan. yourOS never reads its sign-in. In chat, it runs with every tool turned off, so it cannot open files, run commands, or browse.</li>
         <li><strong>Gemini via Gemini CLI:</strong> message goes to the local Gemini CLI process using your existing Google login. No API key is stored by yourOS.</li>
         <li><strong>Anthropic API key:</strong> message goes to <code>api.anthropic.com</code> using the key you pasted.</li>
         <li><strong>Gemini API key or OAuth:</strong> message goes to Google's Gemini API.</li>
       </ul>
-      <p>yourOS does not see or store the content of your conversations beyond the local chat history in <code>~/.youros/</code>.</p>
+      <p>When you switch models in a chat, the new model receives the conversation so far, including what the other model said. yourOS tells you this the first time.</p>
+      <p>yourOS stores your conversations only in the local chat history in <code>~/.youros/</code>. Claude Code, Antigravity, and Gemini CLI also keep their own history on your computer and with their companies. Deleting a chat in yourOS does not delete those copies.</p>
+      <p>If your plan cannot answer, yourOS says so and stops. It uses an API key instead only if you turn that on in Settings.</p>
 
       <h3>Web search in chat</h3>
       <p>When chat runs a web search tool call, yourOS sends the search query to DuckDuckGo (<code>https://html.duckduckgo.com/html/</code>). No API key or account token is sent with the query, and this only happens when chat actively runs a web search.</p>

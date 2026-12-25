@@ -3,6 +3,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Request
 
+from services import antigravity_provider
 from services import claude_code_provider
 from services import gemini_cli_provider
 from services.ostk import ostk
@@ -276,8 +277,10 @@ async def chat_backend_status():
     # fresh gemini CLI fork. The startup probe + TTL keep this fresh enough for a
     # ready/not-ready indicator, and it no longer wedges the loop (->1806).
     gemini_available = await gemini_cli_provider.is_gemini_cli_available()
+    antigravity = await antigravity_provider.status(force=True)
     preference = settings_store.get("chat_backend_preference", "auto")
     return {
+        "antigravity": antigravity,
         "claude_code_available": claude_available,
         "gemini_cli_available": gemini_available,
         "preference": preference,

@@ -6,13 +6,14 @@ Website: [getyouros.com](https://getyouros.com) · [Install guide](https://getyo
 
 > **Looking for toriOS?** You are in the right place. **yourOS** began as **toriOS**, my personal AI workspace (used to build projects like Treehouse Hideaway). When you install yourOS, you name your own instance during setup (`toriOS`, `alexOS`, or whatever fits you).
 
-## Why yourOS if you already use Claude Code or Gemini CLI?
+## Why yourOS if you already use Claude Code?
 
-Terminal coding tools do great work inside a single window, then lose the broader picture the moment that session closes. yourOS wraps **Claude Code** and **Gemini CLI** in a persistent local workspace powered by [ostk](https://ostk.ai):
+Terminal coding tools do great work inside a single window, then lose the broader picture the moment that session closes. yourOS gives **Claude Code** and **Gemini** a persistent local workspace powered by [ostk](https://ostk.ai):
 
 - **Specs, tasks, and memory that carry across sessions:** Turn rough ideas into structured specs, break specs into dependency-linked tasks, and keep full context across restarts.
 - **Supervise background agents in one place:** Dispatch agents in isolated git worktrees, watch live progress, approve permissions, and inspect commit and test receipts before merging.
-- **Works with the subscriptions you already pay for:** Connect your Claude Code subscription in seconds with no API key. For Gemini, use an API key or a Gemini CLI sign-in with a Gemini Code Assist license (Google moved its free and Google AI Pro and Ultra plans off Gemini CLI in June 2026).
+- **Works with the subscriptions you already pay for:** Connect your Claude Code subscription in seconds with no API key. Gemini uses your Google plan through [Antigravity](https://antigravity.google/download), or an API key.
+- **Switch models mid-conversation:** Start with Claude, ask Gemini for a second opinion, and go back. Each one gets the conversation so far.
 
 ## How it works
 
@@ -159,7 +160,7 @@ Prompts before each destructive step (pass `--yes` to skip confirmation prompts)
 
 Opening yourOS for the first time launches a three-step setup wizard:
 
-1. **Connect:** Automatically detects local **Claude Code** and **Gemini CLI** subscriptions, lets you optionally paste Anthropic or Gemini API keys, and checks `ostk` kernel and `HUMANFILE` signature health.
+1. **Connect:** Automatically detects your **Claude Code** and **Antigravity** sign-ins, lets you optionally paste Anthropic or Gemini API keys, and checks `ostk` kernel and `HUMANFILE` signature health.
 2. **Tracking:** Lets you choose whether background agent tracking stays scoped to `yourOS`, per-project (`youros-track`), or machine-wide.
 3. **Personalize:** Sets your display name, names your OS instance (for example `toriOS` or `alexOS`), and picks Light or Dark mode.
 
@@ -210,7 +211,7 @@ yourOS is built directly on [ostk](https://ostk.ai), a local coordination kernel
 
 ## Connecting AI Providers and Integrations
 
-- **Claude Code & Gemini CLI (no API key; Gemini CLI needs a Gemini Code Assist license):** Install `@anthropic-ai/claude-code` or `@google/gemini-cli` and sign in once from your terminal. yourOS detects active CLI sessions automatically during setup and in **Settings**.
+- **Claude Code & Antigravity (no API key):** Install Claude Code (`@anthropic-ai/claude-code`) or [Antigravity](https://antigravity.google/download) and sign in once from your terminal. Gemini CLI also works with a Gemini Code Assist license. yourOS detects active CLI sessions automatically during setup and in **Settings**.
 - **API Keys:** You can paste an Anthropic API key or Gemini API key directly in **Settings** (or copy `api/.env.example` to `api/.env`).
 - **Google Cloud / Vertex AI:** If you have `gcloud auth application-default login` configured locally, Gemini calls can authenticate through Application Default Credentials without a separate API key.
 - **Google OAuth (optional):** To sign in with your own Google OAuth client, create a Web Application OAuth 2.0 Client ID in [Google Cloud Console](https://console.cloud.google.com/apis/credentials), add `http://localhost:8000/api/auth/google/callback` as an authorized redirect URI, and add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` to `api/.env` (see `api/.env.example`) or upload credentials in **Settings**.

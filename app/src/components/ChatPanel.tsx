@@ -4,6 +4,7 @@ import TackAutocomplete from './TackAutocomplete'
 import Icon from './Icon'
 import ConfirmModal from './ConfirmModal'
 import { useConfirm } from '../hooks/useConfirm'
+import { SwitchNotice } from './SwitchNotice'
 import { useAppStore } from '../stores/app'
 import { useNotificationStore } from '../stores/notifications'
 import { useRunningAgentsStore } from '../stores/runningAgents'
@@ -3470,6 +3471,12 @@ export function ChatPanel() {
             </button>
           </div>
         )}
+
+        <SwitchNotice
+          key={activeTabId}
+          going={sideBySideEnabled ? ['claude', 'gemini'] : [defaultChatModel]}
+          answered={[...new Set(messages.filter((m) => m.role === 'assistant' && !m.isError && m.model).map((m) => m.model as string))]}
+        />
 
         {/* NEEDLE: removed gray box container around input */}
         <div className="flex flex-col gap-1.5">
