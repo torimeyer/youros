@@ -189,6 +189,11 @@ async def lifespan(app: FastAPI):
     # write while holding the global logging lock, freezing the whole loop.
     from services.nonblocking_logging import install_nonblocking_logging
     install_nonblocking_logging()
+    # Before anything calls out: a dead IPv6 route must not stall startup
+    # sweeps or the first chat.
+    from services import network_route
+    network_route.install()
+    _keep(asyncio.create_task(network_route.watch()))
     await install_signal_shutdown_hook()
     # →3190: token files saved by older versions were readable by every
     # local account. Make them owner-only once per start.

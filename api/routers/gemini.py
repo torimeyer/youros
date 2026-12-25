@@ -7,6 +7,8 @@ from typing import Optional
 
 from fastapi import APIRouter
 
+from services.network_pool import run_network
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
@@ -53,7 +55,7 @@ def _verify_gemini_models_reachable(
 
 
 def _detect_gemini_sync() -> dict:
-    """Synchronous credential check — called via asyncio.to_thread to avoid blocking the event loop."""
+    """Synchronous credential check — called via run_network to avoid blocking the event loop."""
     try:
         import google.auth
         import google.auth.transport.requests
@@ -127,7 +129,7 @@ async def _detect_gemini() -> dict:
     # 1. Check for Enterprise/Workspace credentials (ADC)
     try:
         res = await asyncio.wait_for(
-            asyncio.to_thread(_detect_gemini_sync),
+            run_network(_detect_gemini_sync),
             timeout=_DETECT_TIMEOUT,
         )
         if res.get("available"):

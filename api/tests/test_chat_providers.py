@@ -4787,9 +4787,13 @@ class TestStreamGeminiCascadeFallback:
         ), patch(
             "services.gemini_cli_provider.is_gemini_cli_available",
             new=mock_cli_detect,
+        ), patch(
+            # No key, so the turn stops at the "add a key" message. Without this
+            # the test used the developer's own saved key and called Google.
+            "services.chat_providers._resolve_api_key",
+            new=AsyncMock(return_value=""),
         ), patch.dict(os.environ, {"GEMINI_CLI_FALLBACK_ENABLED": "false"}):
-            # Let it fall through to Priority 3 (API key path) and fail naturally —
-            # we only care that the CLI gate was never evaluated.
+            # We only care that the CLI gate was never evaluated.
             try:
                 await service.stream_gemini(messages, websocket)
             except Exception:
