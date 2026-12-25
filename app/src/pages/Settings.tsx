@@ -111,8 +111,6 @@ export default function Settings() {
   const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled);
   const setEnterpriseEnabled = useAppStore((s) => s.setEnterpriseEnabled);
   const instanceMode = useAppStore((s) => s.instanceMode);
-  const compactMode = useAppStore((s) => s.compactMode);
-  const setCompactMode = useAppStore((s) => s.setCompactMode);
   const greetingStyle = useAppStore((s) => s.greetingStyle);
   const setGreetingStyle = useAppStore((s) => s.setGreetingStyle);
   const osLabel = useAppStore((s) => s.displayOsName()) || 'yourOS';
@@ -881,7 +879,7 @@ export default function Settings() {
     if (typeof window === 'undefined') return;
     const hash = window.location.hash;
     if (hash === '#standing-instructions' || hash === '#standing-instructions-suggest') {
-      setActiveSection('section-instructions');
+      setActiveSection('section-preferences');
       if (hash === '#standing-instructions-suggest') {
         window.setTimeout(() => handleSuggestStandingInstructions(), 0);
       }
@@ -970,6 +968,9 @@ export default function Settings() {
   const connectionSectionHeaderClass =
     'text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3';
 
+  const prefCardClass =
+    'bg-white dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 rounded-xl hover:border-slate-200 dark:hover:border-slate-700 transition-colors';
+
   const navItems = [
     { id: 'section-connections', label: 'Connections', icon: 'hub' },
     { id: 'section-preferences', label: 'Preferences', icon: 'palette' },
@@ -987,418 +988,14 @@ export default function Settings() {
         onChange={setActiveSection}
       />
 
-      {/* Main content */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-
-          {/* How yourOS works */}
-          <div className={`lg:col-span-2 ${activeSection !== 'section-preferences' ? 'hidden' : ''}`}>
-          <div className={cardClass}>
-            <h2 className="text-lg font-semibold mb-4">How {osLabel} works</h2>
-            <div className="space-y-4">
-              {/* Plans -> specs toggle */}
-              <div className="flex items-center justify-between">
-                <div className="pr-3">
-                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Turn plans into specs automatically</p>
-                  <p className="text-xs text-slate-500">When on, approved plans become tracked spec documents instead of one-off files.</p>
-                </div>
-                <Toggle checked={plansBecomesSpecs} onChange={() => {
-                  const next = !plansBecomesSpecs;
-                  setPlansBecomesSpecs(next);
-                  api.patch('/settings', { plans_become_specs: next }).catch(notifySettingsSaveError);
-                }} testId="plans-become-specs-toggle" label="Turn plans into specs automatically" />
-              </div>
-              {/* Files location */}
-              <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
-                <label htmlFor="files-dir-input" className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-1 block">Where files are saved</label>
-                <p className="text-xs text-slate-500 mb-2">{osLabel} saves documents, exports, and attachments here.</p>
-                <div className="flex gap-2">
-                  <input
-                    id="files-dir-input"
-                    type="text"
-                    value={filesDir}
-                    onChange={(e) => setFilesDir(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') api.patch('/settings', { files_dir: filesDir }).catch(notifySettingsSaveError); }}
-                    placeholder="~/.youros/files"
-                    data-testid="files-dir-input"
-                    className="flex-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white font-mono focus:outline-none focus:border-blue-500 transition-colors"
-                  />
-                  <button
-                    onClick={() => api.patch('/settings', { files_dir: filesDir }).catch(notifySettingsSaveError)}
-                    data-testid="files-dir-save"
-                    className="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors"
-                  >
-                    Save
-                  </button>
-                </div>
-              </div>
-              {/* Projects location */}
-              <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
-                <label htmlFor="projects-dir-input" className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-1 block">Where projects are saved</label>
-                <p className="text-xs text-slate-500 mb-2">{osLabel} looks here for your project docs and recent files.</p>
-                <div className="flex gap-2">
-                  <input
-                    id="projects-dir-input"
-                    type="text"
-                    value={projectsDir}
-                    onChange={(e) => setProjectsDir(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') api.patch('/settings', { projects_dir: projectsDir }).catch(notifySettingsSaveError); }}
-                    placeholder="~/.youros/projects"
-                    data-testid="projects-dir-input"
-                    className="flex-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white font-mono focus:outline-none focus:border-blue-500 transition-colors"
-                  />
-                  <button
-                    onClick={() => api.patch('/settings', { projects_dir: projectsDir }).catch(notifySettingsSaveError)}
-                    data-testid="projects-dir-save"
-                    className="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors"
-                  >
-                    Save
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-          </div>
-
-          {/* ── AI behavior ──────────────────────── */}
-          <div id="section-instructions" className={`lg:col-span-2 ${activeSection !== 'section-preferences' ? 'hidden' : ''}`}>
-          <div
-            ref={standingSectionRef}
-            id="standing-instructions"
-            className={cardClass}
-            data-testid="standing-instructions-section"
-          >
-          <h2 className="text-lg font-semibold mb-4">AI behavior</h2>
-          <p className="text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Your instructions</p>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">
-            Write instructions once and every chat, agent run, and task will follow them. Examples: your preferred tone, what apps to prefer, how you want code explained.
-          </p>
-          <div className="mb-3">
-            <button
-              type="button"
-              onClick={handleSuggestStandingInstructions}
-              disabled={suggestLoading}
-              data-testid="standing-instructions-suggest"
-              className="px-3 py-1.5 bg-purple-600 hover:bg-purple-500 disabled:opacity-60 rounded-lg text-white text-sm font-medium transition-colors"
-            >
-              {suggestLoading ? 'Thinking...' : 'Suggest for me'}
-            </button>
-            <span className="ml-3 text-xs text-slate-500">
-              Draft from your recent chats, corrections, and connected apps.
-            </span>
-          </div>
-          {suggestError && (
-            <div
-              data-testid="standing-instructions-suggest-error"
-              role="alert"
-              className="mb-3 text-sm text-red-600 dark:text-red-400"
-            >
-              {suggestError}
-            </div>
-          )}
-          {suggestions.length > 0 && (
-            <div
-              data-testid="standing-instructions-suggestions"
-              className="mb-4 p-3 bg-slate-50/60 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2"
-            >
-              <p className="text-sm text-slate-700 dark:text-slate-300 mb-2">
-                Uncheck or edit any you do not want, then save.
-              </p>
-              {suggestions.map((s, i) => (
-                <div
-                  key={i}
-                  className="flex items-start gap-2"
-                  data-testid={`standing-instructions-suggestion-row-${i}`}
-                >
-                  <input
-                    type="checkbox"
-                    aria-label={`Include suggestion ${i + 1}`}
-                    checked={s.checked}
-                    onChange={(e) => {
-                      const next = [...suggestions];
-                      next[i] = { ...next[i], checked: e.target.checked };
-                      setSuggestions(next);
-                    }}
-                    data-testid={`standing-instructions-suggestion-check-${i}`}
-                    className="mt-1"
-                  />
-                  <input
-                    type="text"
-                    aria-label={`Edit suggestion ${i + 1}`}
-                    value={s.text}
-                    onChange={(e) => {
-                      const next = [...suggestions];
-                      next[i] = { ...next[i], text: e.target.value };
-                      setSuggestions(next);
-                    }}
-                    data-testid={`standing-instructions-suggestion-text-${i}`}
-                    className="flex-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-              ))}
-              <div className="flex items-center gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={handleSaveCheckedSuggestions}
-                  data-testid="standing-instructions-save-checked"
-                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded-lg text-white text-sm font-medium transition-colors"
-                >
-                  Save all checked
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setSuggestions([]); setSuggestError(null); }}
-                  data-testid="standing-instructions-dismiss-suggestions"
-                  className="px-3 py-1.5 bg-slate-200 dark:bg-slate-700 hover:bg-slate-600 rounded-lg text-slate-900 dark:text-white text-sm font-medium transition-colors"
-                >
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          )}
-          <textarea
-            aria-label="Your standing instructions"
-            value={standingInstructions}
-            onChange={(e) => setStandingInstructions(e.target.value)}
-            rows={6}
-            data-testid="standing-instructions-textarea"
-            placeholder="For example: always explain things in plain language, prefer Google Calendar over iCal, keep replies short unless I ask for detail."
-            className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 transition-colors"
-          />
-          <div className="flex items-center gap-3 mt-3">
-            <button
-              type="button"
-              onClick={handleSaveStandingInstructions}
-              disabled={standingInstructions === savedStandingInstructions}
-              data-testid="standing-instructions-save"
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-500 disabled:cursor-not-allowed rounded-lg text-white text-sm font-medium transition-colors"
-            >
-              Save
-            </button>
-            {standingSaveStatus && (
-              <span
-                data-testid="standing-instructions-status"
-                role={standingSaveIsError ? 'alert' : 'status'}
-                className={`text-sm ${standingSaveIsError ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}
-              >
-                {standingSaveStatus}
-              </span>
-            )}
-          </div>
-
-          {/* Rules link (E) */}
-          <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
-            <div>
-              <p className="text-sm text-slate-700 dark:text-slate-300">Rules</p>
-              <p className="text-xs text-slate-500">The rules your agents always follow.</p>
-            </div>
-            <NavLink
-              to="/settings/rules"
-              data-testid="settings-rules-link"
-              className="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-600 text-slate-800 dark:text-slate-200 transition-colors"
-            >
-              Open
-            </NavLink>
-          </div>
-          </div>
-          </div>
-
-          {/* Agent & Chat Permissions */}
-          <div id="section-agent-permissions" className={`lg:col-span-2 ${activeSection !== 'section-preferences' ? 'hidden' : ''}`}>
-          <div className={cardClass} data-testid="agent-permissions-card">
-            <div className="flex items-center justify-between gap-3 mb-2">
-              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Agent &amp; Chat Permissions</h2>
-              {agentPermissionSaveStatus && (
-                <span
-                  data-testid="agent-permissions-status"
-                  role={agentPermissionSaveIsError ? 'alert' : 'status'}
-                  className={`text-xs font-medium ${
-                    agentPermissionSaveIsError
-                      ? 'text-red-600 dark:text-red-400'
-                      : 'text-emerald-600 dark:text-emerald-400'
-                  }`}
-                >
-                  {agentPermissionSaveStatus}
-                </span>
-              )}
-            </div>
-            <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">
-              Choose whether agents and Claude chat run commands and edit files automatically or pause to ask first.
-            </p>
-            <div
-              role="radiogroup"
-              aria-label="Agent & Chat Permissions"
-              className="space-y-3"
-            >
-              {AGENT_PERMISSION_OPTIONS.map((opt) => {
-                const selected = agentPermissionMode === opt.value;
-                return (
-                  <label
-                    key={opt.value}
-                    data-testid={`agent-permission-option-${opt.value}`}
-                    className={`flex items-start gap-3 p-3.5 rounded-lg border cursor-pointer transition-colors ${
-                      selected
-                        ? 'accent-border accent-highlight'
-                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 hover:border-slate-300 dark:hover:border-slate-600'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="agent-permission-mode"
-                      value={opt.value}
-                      checked={selected}
-                      onChange={() => handleAgentPermissionModeChange(opt.value)}
-                      data-testid={`agent-permission-radio-${opt.value}`}
-                      className="mt-1 accent-blue-500"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100">{opt.label}</p>
-                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{opt.description}</p>
-                    </div>
-                  </label>
-                );
-              })}
-            </div>
-            <p
-              data-testid="agent-permissions-footnote"
-              className="mt-3 text-xs text-slate-500 dark:text-slate-400"
-            >
-              Built-in yourOS shell and email tools always ask for a one-time confirmation in chat.
-            </p>
-          </div>
-          </div>
-
-
-
-          {/* ── 2. Appearance ───────────────────────── */}
-          <div id="section-appearance" className={`space-y-6${activeSection !== 'section-preferences' ? ' hidden' : ''}`}>
-          <div className={cardClass}>
-            <h2 className="text-lg font-semibold mb-5">Appearance</h2>
-
-            {/* Accent Color */}
-            <div className="mb-5">
-              <label className="text-sm text-slate-600 dark:text-slate-400 mb-2 block">Accent Color</label>
-              <div className="flex gap-3">
-                {accentColors.map((c) => (
-                  <button
-                    key={c.name}
-                    type="button"
-                    aria-label={`Accent color ${c.name}`}
-                    aria-pressed={accentColor === c.name}
-                    onClick={() => handleAccentColor(c.name)}
-                    className={`w-8 h-8 rounded-full ${c.color} flex items-center justify-center transition-transform hover:scale-110`}
-                  >
-                    {accentColor === c.name && (
-                      <Icon name="check" className="text-white" size={16} />
-                    )}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* OS Identifier */}
-            <div className="mb-5">
-              <label htmlFor="os-identifier-input" className="text-sm text-slate-600 dark:text-slate-400 mb-2 block">OS Identifier</label>
-              <input
-                id="os-identifier-input"
-                type="text"
-                value={osName}
-                onChange={(e) => { setOsName(e.target.value); lastQueuedOsName = e.target.value; }}
-                onBlur={handleOsNameBlur}
-                onKeyDown={(e) => { if (e.key === "Enter") handleOsNameBlur(); }}
-                className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors"
-              />
-            </div>
-
-            {/* Compact Mode */}
-            <div className="mb-5">
-              <label className="text-sm text-slate-600 dark:text-slate-400 mb-2 block">Compact Mode</label>
-              <p className="text-xs text-slate-500 mb-2">Tighter spacing and smaller text throughout the app.</p>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => setCompactMode(false)}
-                  className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                    !compactMode
-                      ? 'accent-bg !text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Normal
-                </button>
-                <button
-                  onClick={() => setCompactMode(true)}
-                  className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                    compactMode
-                      ? 'accent-bg !text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Compact
-                </button>
-              </div>
-            </div>
-
-            {/* Greeting Style */}
-            <div className="mb-5">
-              <label className="text-sm text-slate-600 dark:text-slate-400 mb-2 block">Home Greeting</label>
-              <div className="flex gap-2">
-                {(['time', 'quote', 'none'] as const).map((style) => (
-                  <button
-                    key={style}
-                    onClick={() => setGreetingStyle(style)}
-                    className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                      greetingStyle === style
-                        ? 'accent-bg !text-white'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {style === 'time' ? 'Time of day' : style === 'quote' ? 'Quote' : 'None'}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-          </div>
-
-          </div>
-
-          {/* ── Power user (G) ────────────────────── */}
-          <div className={activeSection !== 'section-preferences' ? 'hidden' : 'space-y-6'}>
-          <div className={cardClass}>
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2">
-                <h2 className="text-lg font-semibold">Power user mode</h2>
-                <div className="group relative">
-                  <Icon name="help_outline" size={16} className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 cursor-help" />
-                  <div className="absolute left-0 top-full mt-1 w-80 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-700 dark:text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg z-10">
-                    <p className="font-semibold text-slate-900 dark:text-white mb-1">What this unlocks</p>
-                    <p className="mb-2"><strong>Delegate tab:</strong> see suggested tasks an agent could pick up and hand them off with one click.</p>
-                    <p className="mb-2"><strong>Shared Workspace tab:</strong> a message board where multiple agents leave each other notes mid-task, so they can build on each other's findings.</p>
-                    <p className="mb-2"><strong>ostk browser:</strong> read-only view of the underlying kernel files (decisions, tasks history, audit log) for verifying what actually happened.</p>
-                    <p>Both are useful when you run multiple agents in parallel. Most people will not need them.</p>
-                  </div>
-                </div>
-              </div>
-              <Toggle checked={powerUserMode} onChange={() => setPowerUserMode(!powerUserMode)} testId="power-user-toggle" label="Power user mode" />
-            </div>
-            <p className="text-xs text-slate-500">Shows advanced agent tabs (Delegate, Shared Workspace) and the ostk browser in the sidebar.</p>
-          </div>
-
-          <div className={cardClass} data-testid="enterprise-extension-card">
-            <div className="flex items-center justify-between mb-2">
-              <h2 className="text-lg font-semibold">Enterprise and Work extension</h2>
-              <Toggle
-                checked={enterpriseEnabled}
-                onChange={() => setEnterpriseEnabled(!enterpriseEnabled)}
-                testId="enterprise-extension-toggle"
-                label="Enterprise and Work extension"
-              />
-            </div>
-            <p className="text-xs text-slate-500">
-              Turns on optional Portfolio, Executive Summary, Slack, Jira, Confluence, and Admin surfaces. Restart the backend after turning this on so Work API routes and sync jobs start.
-            </p>
-          </div>
-          </div>
-
+      {/* Connections & Team Admin content */}
+      <div
+        className={
+          activeSection === 'section-preferences'
+            ? 'hidden'
+            : 'grid grid-cols-1 lg:grid-cols-2 gap-6 items-start'
+        }
+      >
           {/* Connections Tab */}
           <div id="section-connections" className={`lg:col-span-2 space-y-8${activeSection !== 'section-connections' ? ' hidden' : ''}`}>
 
@@ -2319,186 +1916,180 @@ export default function Settings() {
           </div>
           )}
 
-          {/* ── Preferences Tab extra cards ────────────────────────── */}
-          {/* Notifications */}
-          <div id="section-notifications" className={activeSection !== 'section-preferences' ? 'hidden' : ''}>
-            <div className={cardClass}>
-              <h2 className="text-lg font-semibold mb-5">Notifications</h2>
-              {pushSupported && (
-                <div className="flex items-center justify-between py-2">
-                  <div className="pr-3">
-                    <p className="text-sm text-slate-700 dark:text-slate-300">Desktop notifications</p>
-                    <p className="text-xs text-slate-500">Get alerts even when the browser tab is closed</p>
-                  </div>
-                  <Toggle checked={settingsPushEnabled} onChange={handlePushToggle} testId="push-toggle" disabled={pushToggling} label="Desktop notifications" />
-                </div>
-              )}
-              {pushMessage && (
-                <p data-testid="push-help-message" role="alert" className="text-xs text-amber-700 dark:text-amber-400 mt-1">
-                  {pushMessage}
+      </div>
+
+      {/* Preferences Tab: 2-column balanced vertical stacks (zero row-height voids) */}
+      <div
+        data-testid="preferences-masonry-grid"
+        className={
+          activeSection !== 'section-preferences'
+            ? 'hidden'
+            : 'grid grid-cols-1 lg:grid-cols-2 gap-4 items-start'
+        }
+      >
+        {/* Left Column */}
+        <div className="space-y-4">
+          {/* 1. AI Instructions (unified Standing Instructions + Saved Memory) */}
+          <div
+            ref={standingSectionRef}
+            id="standing-instructions"
+            className={prefCardClass}
+            data-testid="standing-instructions-section"
+          >
+            <h2 className="text-base font-semibold mb-2.5 text-slate-900 dark:text-white">AI Instructions</h2>
+
+            {/* Standing instructions sub-block */}
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div>
+                <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Standing instructions</p>
+                <p className="text-xs text-slate-500">
+                  Instructions every chat, agent run, and task will follow.
                 </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSuggestStandingInstructions}
+                  disabled={suggestLoading}
+                  data-testid="standing-instructions-suggest"
+                  className="px-2.5 py-1.5 bg-purple-600 hover:bg-purple-500 disabled:opacity-60 rounded-lg text-white text-xs font-medium transition-colors"
+                >
+                  {suggestLoading ? 'Thinking...' : 'Suggest for me'}
+                </button>
+                <NavLink
+                  to="/settings/rules"
+                  data-testid="settings-rules-link"
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 text-slate-700 dark:text-slate-200 transition-colors"
+                >
+                  Rules
+                </NavLink>
+              </div>
+            </div>
+
+            {suggestError && (
+              <div
+                data-testid="standing-instructions-suggest-error"
+                role="alert"
+                className="mb-2.5 text-sm text-red-600 dark:text-red-400"
+              >
+                {suggestError}
+              </div>
+            )}
+
+            {suggestions.length > 0 && (
+              <div
+                data-testid="standing-instructions-suggestions"
+                className="mb-3 p-3 bg-slate-50/60 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2"
+              >
+                <p className="text-xs text-slate-700 dark:text-slate-300 mb-1">
+                  Uncheck or edit any you do not want, then save.
+                </p>
+                {suggestions.map((s, i) => (
+                  <div
+                    key={i}
+                    className="flex items-start gap-2"
+                    data-testid={`standing-instructions-suggestion-row-${i}`}
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label={`Include suggestion ${i + 1}`}
+                      checked={s.checked}
+                      onChange={(e) => {
+                        const next = [...suggestions];
+                        next[i] = { ...next[i], checked: e.target.checked };
+                        setSuggestions(next);
+                      }}
+                      data-testid={`standing-instructions-suggestion-check-${i}`}
+                      className="mt-1"
+                    />
+                    <input
+                      type="text"
+                      aria-label={`Edit suggestion ${i + 1}`}
+                      value={s.text}
+                      onChange={(e) => {
+                        const next = [...suggestions];
+                        next[i] = { ...next[i], text: e.target.value };
+                        setSuggestions(next);
+                      }}
+                      data-testid={`standing-instructions-suggestion-text-${i}`}
+                      className="flex-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                ))}
+                <div className="flex items-center gap-2.5 pt-1.5">
+                  <button
+                    type="button"
+                    onClick={handleSaveCheckedSuggestions}
+                    data-testid="standing-instructions-save-checked"
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded-lg text-white text-xs font-medium transition-colors"
+                  >
+                    Save all checked
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setSuggestions([]); setSuggestError(null); }}
+                    data-testid="standing-instructions-dismiss-suggestions"
+                    className="px-3 py-1.5 bg-slate-200 dark:bg-slate-700 hover:bg-slate-600 rounded-lg text-slate-900 dark:text-white text-xs font-medium transition-colors"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <textarea
+              aria-label="Your standing instructions"
+              value={standingInstructions}
+              onChange={(e) => setStandingInstructions(e.target.value)}
+              rows={4}
+              data-testid="standing-instructions-textarea"
+              placeholder="For example: always explain things in plain language, prefer Google Calendar over iCal, keep replies short unless I ask for detail."
+              className="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-500 resize-y focus:outline-none focus:border-blue-500 transition-colors"
+            />
+            <div className="flex items-center gap-3 mt-2.5">
+              <button
+                type="button"
+                onClick={handleSaveStandingInstructions}
+                disabled={standingInstructions === savedStandingInstructions}
+                data-testid="standing-instructions-save"
+                className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-500 disabled:cursor-not-allowed rounded-lg text-white text-sm font-medium transition-colors"
+              >
+                Save
+              </button>
+              {standingSaveStatus && (
+                <span
+                  data-testid="standing-instructions-status"
+                  role={standingSaveIsError ? 'alert' : 'status'}
+                  className={`text-sm ${standingSaveIsError ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}
+                >
+                  {standingSaveStatus}
+                </span>
               )}
-              <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">
-                <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-3">What triggers notifications</p>
-                <div className="space-y-3">
-                  {notifications.map((n, index) => (
-                    <div key={n.label} className="flex items-center justify-between py-1">
-                      <span className="text-sm text-slate-700 dark:text-slate-300">{n.label}</span>
-                      <Toggle checked={n.enabled} onChange={() => handleNotificationToggle(index)} label={n.label} />
-                    </div>
-                  ))}
-                </div>
-              </div>
-              <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            </div>
+
+            {/* Saved memory sub-block */}
+            <div id="memory" className="pt-3.5 mt-3.5 border-t border-slate-200 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-3 mb-2.5">
                 <div>
-                  <p className="text-sm text-slate-700 dark:text-slate-300">Quiet Hours</p>
-                  <p className="text-xs text-slate-500">10pm - 7am. Pauses non-urgent push alerts (approvals and failures still come through).</p>
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Saved memory</p>
+                  <p className="text-xs text-slate-500">
+                    Facts you ask {osLabel} to remember across sessions.
+                  </p>
                 </div>
-                <Toggle checked={quietHours} onChange={handleQuietHoursToggle} testId="quiet-hours-toggle" label="Quiet Hours" />
-              </div>
-            </div>
-          </div>
-
-          {/* Sidebar Features */}
-          <div className={activeSection !== 'section-preferences' ? 'hidden' : ''}>
-            <div className={cardClass} data-testid="sidebar-features-section">
-              <h2 className="text-lg font-semibold mb-1">Sidebar Features</h2>
-              <p className="text-xs text-slate-500 mb-4">
-                Choose which pages appear in your sidebar. Turn back on any item you hid.
-              </p>
-              <div className="space-y-3">
-                {[
-                  { featureLabel: 'Specs', displayLabel: 'Specs' },
-                  { featureLabel: 'Tasks', displayLabel: 'Tasks' },
-                  { featureLabel: 'Agents', displayLabel: 'Agents' },
-                  { featureLabel: 'Recall', displayLabel: 'Recall' },
-                  { featureLabel: 'Projects', displayLabel: 'Projects' },
-                  { featureLabel: 'Activity', displayLabel: 'Activity' },
-                  { featureLabel: 'The Arcade', displayLabel: 'The Arcade' },
-                  { featureLabel: 'Cost Tracking', displayLabel: 'Usage' },
-                  ...(powerUserMode ? [{ featureLabel: 'ostk', displayLabel: 'ostk' }] : []),
-                  ...(enterpriseEnabled
-                    ? [
-                        { featureLabel: 'Portfolio', displayLabel: 'Portfolio' },
-                        { featureLabel: 'Executive Summary', displayLabel: 'Executive Summary' },
-                        { featureLabel: 'Slack', displayLabel: 'Slack' },
-                        { featureLabel: 'Jira', displayLabel: 'Jira' },
-                        { featureLabel: 'Confluence', displayLabel: 'Confluence' },
-                      ]
-                    : []),
-                ].map((item) => {
-                  const feature = features.find((f) => f.label === item.featureLabel);
-                  const enabled = feature ? feature.enabled : true;
-                  const slug = item.featureLabel.toLowerCase().replace(/\s+/g, '-');
-                  return (
-                    <div key={item.featureLabel} className="flex items-center justify-between py-1">
-                      <span className="text-sm text-slate-700 dark:text-slate-300">{item.displayLabel}</span>
-                      <Toggle
-                        checked={enabled}
-                        onChange={() => (enabled ? hideFeature(item.featureLabel) : showFeature(item.featureLabel))}
-                        testId={`feature-toggle-${slug}`}
-                        label={`Show ${item.displayLabel} in sidebar`}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* Assistant features */}
-          <div className={`${activeSection !== 'section-preferences' ? 'hidden' : ''}`}>
-            <div className={cardClass}>
-              <h2 className="text-lg font-semibold mb-5">Assistant features</h2>
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="pr-3">
-                    <p className="text-sm text-slate-700 dark:text-slate-300">Pick the right agent automatically</p>
-                    <p className="text-xs text-slate-500">When you ask a question, yourOS chooses the best built-in or saved agent for the job.</p>
-                  </div>
-                  <Toggle checked={autoTemplateMatching} onChange={handleAutoTemplateMatchingToggle} testId="auto-template-toggle" label="Pick the right agent automatically" />
-                </div>
-                <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
-                  <div className="pr-3">
-                    <p className="text-sm text-slate-700 dark:text-slate-300">Daily briefing</p>
-                    <p className="text-xs text-slate-500">Show a short summary of your day on the dashboard.</p>
-                  </div>
-                  <Toggle checked={briefingEnabled} onChange={handleBriefingToggle} testId="briefing-toggle" label="Daily briefing" />
-                </div>
-                <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
-                  <div className="pr-3">
-                    <label htmlFor="briefing-morning-time" className="block text-sm text-slate-700 dark:text-slate-300">
-                      Morning briefing time
-                    </label>
-                    <p className="text-xs text-slate-500">When your morning briefing is ready on the dashboard.</p>
-                  </div>
-                  <input
-                    id="briefing-morning-time"
-                    type="time"
-                    value={briefingMorningTime}
-                    onChange={(e) => handleBriefingMorningTimeChange(e.target.value)}
-                    data-testid="briefing-morning-time-input"
-                    aria-label="Morning briefing time"
-                    className="px-2.5 py-1.5 rounded-lg text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                  />
-                </div>
-                <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
-                  <div className="pr-3">
-                    <p className="text-sm text-slate-700 dark:text-slate-300">Daily wrap-up</p>
-                    <p className="text-xs text-slate-500">Show an end-of-day recap with what finished, what carries over, and tomorrow's first event.</p>
-                  </div>
-                  <Toggle checked={briefingWrapupEnabled} onChange={handleBriefingWrapupToggle} testId="briefing-wrapup-toggle" label="Daily wrap-up" />
-                </div>
-                <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
-                  <div className="pr-3">
-                    <label htmlFor="briefing-evening-time" className="block text-sm text-slate-700 dark:text-slate-300">
-                      Evening wrap-up time
-                    </label>
-                    <p className="text-xs text-slate-500">When the dashboard switches from your morning briefing to your daily wrap-up.</p>
-                  </div>
-                  <input
-                    id="briefing-evening-time"
-                    type="time"
-                    value={briefingEveningTime}
-                    onChange={(e) => handleBriefingEveningTimeChange(e.target.value)}
-                    data-testid="briefing-evening-time-input"
-                    aria-label="Evening wrap-up time"
-                    className="px-2.5 py-1.5 rounded-lg text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                  />
-                </div>
-                <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
-                  <div className="pr-3">
-                    <p className="text-sm text-slate-700 dark:text-slate-300">Chat memory</p>
-                    <p className="text-xs text-slate-500">Let the AI remember what you talked about in your previous chat.</p>
-                  </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-xs text-slate-500 dark:text-slate-400">Chat memory</span>
                   <Toggle checked={chatMemoryEnabled} onChange={handleChatMemoryToggle} testId="chat-memory-toggle" label="Chat memory" />
                 </div>
-                <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
-                  <div className="pr-3">
-                    <p className="text-sm text-slate-700 dark:text-slate-300">Warn when the model claims done without evidence</p>
-                    <p className="text-xs text-slate-500">Shows a pill on messages that say "done" or "fixed" without a commit hash, test output, or file reference.</p>
-                  </div>
-                  <Toggle checked={chatReceiptsGateEnabled} onChange={handleReceiptsGateToggle} testId="receipts-gate-toggle" label="Warn when the model claims done without evidence" />
-                </div>
               </div>
-            </div>
-          </div>
 
-          {/* Memory editor */}
-          <div id="memory" className={activeSection !== 'section-preferences' ? 'hidden' : ''}>
-            <div className={cardClass}>
-              <h2 className="text-lg font-semibold mb-1">Memory</h2>
-              <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">
-                Things you tell me to remember show up here. You can edit or remove them anytime.
-              </p>
               {memoryOverflow?.hard_cap && (
-                <div data-testid="memory-hard-cap-banner" className="mb-4 rounded-lg bg-red-900/40 border border-red-700 px-4 py-3 text-sm text-red-200">
+                <div data-testid="memory-hard-cap-banner" className="mb-3 rounded-lg bg-red-900/40 border border-red-700 px-3.5 py-2.5 text-xs text-red-200">
                   Your memory file is very large ({memoryOverflow.total_kb.toFixed(0)} KB). Go through it and remove anything outdated.
                 </div>
               )}
               {!memoryOverflow?.hard_cap && memoryOverflow?.overflowed && (
-                <div data-testid="memory-overflow-banner" className="mb-4 rounded-lg bg-amber-900/30 border border-amber-700 px-4 py-3">
-                  <p className="text-sm text-amber-200 mb-2">
+                <div data-testid="memory-overflow-banner" className="mb-3 rounded-lg bg-amber-900/30 border border-amber-700 px-3.5 py-2.5">
+                  <p className="text-xs text-amber-200 mb-2">
                     Your memory file is getting large ({memoryOverflow.reason === 'kb' ? `${memoryOverflow.kb.toFixed(0)} KB` : `${memoryOverflow.lines} lines`}). Want to organize it into topic files?
                   </p>
                   <button
@@ -2507,29 +2098,29 @@ export default function Settings() {
                     disabled={suggestTopicsLoading}
                     className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-medium transition-colors"
                   >
-                    {suggestTopicsLoading ? 'Thinking…' : 'Suggest topics'}
+                    {suggestTopicsLoading ? 'Thinking...' : 'Suggest topics'}
                   </button>
                   {suggestedTopics !== null && suggestedTopics.length === 0 && (
                     <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">No groupings suggested. Your memory looks well-organized already.</p>
                   )}
                   {suggestedTopics && suggestedTopics.length > 0 && (
-                    <div data-testid="suggested-topics-list" className="mt-3 space-y-3">
+                    <div data-testid="suggested-topics-list" className="mt-2.5 space-y-2.5">
                       {suggestedTopics.map(({ topic, bullets }) => {
                         const selected = selectedSplitBullets[topic] ?? [];
                         return (
-                          <div key={topic} className="bg-amber-500/5 rounded-lg p-3 border border-amber-500/10">
-                            <div className="flex items-center justify-between mb-2">
+                          <div key={topic} className="bg-amber-500/5 rounded-lg p-2.5 border border-amber-500/10">
+                            <div className="flex items-center justify-between mb-1.5">
                               <p className="text-xs font-semibold text-amber-100 uppercase tracking-wider">{topic}</p>
                               <button
                                 data-testid={`apply-split-${topic}`}
                                 onClick={() => handleApplySplits(selected, topic)}
                                 disabled={selected.length === 0}
-                                className="shrink-0 px-3 py-1 rounded bg-amber-700 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-medium transition-colors"
+                                className="shrink-0 px-2.5 py-1 rounded bg-amber-700 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-medium transition-colors"
                               >
                                 Move {selected.length > 0 ? selected.length : ''} {selected.length === 1 ? 'bullet' : 'bullets'}
                               </button>
                             </div>
-                            <ul className="space-y-1.5">
+                            <ul className="space-y-1">
                               {bullets.map((bullet) => (
                                 <li key={bullet} className="flex items-start gap-2 group">
                                   <input
@@ -2552,11 +2143,12 @@ export default function Settings() {
                   )}
                 </div>
               )}
+
               {(() => {
                 const bullets = parseMemoryProvenance(memoryContent);
                 if (bullets.length > 0) {
                   return (
-                    <ul data-testid="memory-bullet-list" className="mb-4 space-y-2">
+                    <ul data-testid="memory-bullet-list" className="mb-2.5 space-y-1.5 max-h-36 overflow-y-auto pr-1">
                       {bullets.map((bullet, i) => {
                         const label = bullet.added
                           ? `added ${new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(bullet.added)}`
@@ -2578,22 +2170,23 @@ export default function Settings() {
                 }
                 return null;
               })()}
+
               <textarea
                 aria-label="Saved memory"
                 data-testid="memory-editor"
                 value={memoryContent}
                 onChange={(e) => setMemoryContent(e.target.value)}
-                placeholder="Things you tell me to remember will show up here."
-                rows={10}
+                placeholder="Facts you ask me to remember will show up here."
+                rows={5}
                 className="w-full rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-800 dark:text-slate-200 px-3 py-2 font-mono resize-y focus:outline-none focus:ring-1 focus:ring-blue-500"
               />
-              <div className="mt-3 flex items-center gap-3">
+              <div className="mt-2.5 flex items-center gap-3">
                 <button
                   type="button"
                   data-testid="memory-save-button"
                   onClick={handleSaveMemory}
                   disabled={memoryContent === savedMemoryContent}
-                  className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-500 disabled:cursor-not-allowed text-white text-sm font-medium transition-colors"
+                  className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-500 disabled:cursor-not-allowed text-white text-sm font-medium transition-colors"
                 >
                   Save
                 </button>
@@ -2604,72 +2197,458 @@ export default function Settings() {
             </div>
           </div>
 
-          {/* Focus */}
-          <div className={`${activeSection !== 'section-preferences' ? 'hidden' : ''}`}>
-            <div className={cardClass}>
-              <div className="flex items-center gap-3 mb-2">
-                <h2 className="text-lg font-semibold">ADHD mode</h2>
-                <Toggle checked={adhdEnabled} onChange={handleAdhdToggle} testId="adhd-toggle" label="ADHD mode" />
+          {/* 2. Appearance */}
+          <div id="section-appearance" className={prefCardClass}>
+            <h2 className="text-base font-semibold mb-2.5">Appearance</h2>
+            <div className="space-y-3.5">
+              {/* Accent Color */}
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 block">Accent Color</label>
+                <div className="flex gap-2.5">
+                  {accentColors.map((c) => (
+                    <button
+                      key={c.name}
+                      type="button"
+                      aria-label={`Accent color ${c.name}`}
+                      aria-pressed={accentColor === c.name}
+                      onClick={() => handleAccentColor(c.name)}
+                      className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full ${c.color} flex items-center justify-center transition-transform hover:scale-110`}
+                    >
+                      {accentColor === c.name && (
+                        <Icon name="check" className="text-white" size={16} />
+                      )}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <p className="text-sm text-slate-600 dark:text-slate-400 mb-5">Get regular check-ins while agents work, see where you left off when you come back, and get one clear recommendation instead of a list.</p>
-              <div className={`space-y-5 ${adhdEnabled ? '' : 'opacity-40 pointer-events-none'}`}>
-                <div>
-                  <label htmlFor="adhd-interval-slider" className="text-sm text-slate-700 dark:text-slate-300 mb-1 block">Check-in interval</label>
-                  <p className="text-xs text-slate-500 mb-3">How often to show you what your agents are doing</p>
-                  <div className="flex items-center gap-4">
-                    <input
-                      id="adhd-interval-slider"
-                      aria-label="Check-in interval in seconds"
-                      type="range"
-                      min={10}
-                      max={120}
-                      step={5}
-                      value={adhdCheckInSeconds}
-                      onChange={(e) => handleAdhdIntervalChange(Number(e.target.value))}
-                      className="flex-1 accent-blue-500"
-                      data-testid="adhd-interval-slider"
-                    />
-                    <span className="text-sm text-slate-700 dark:text-slate-300 w-16 text-right font-mono">{adhdCheckInSeconds}s</span>
-                  </div>
-                </div>
-                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                  <div className="pr-3">
-                    <p className="text-sm text-slate-700 dark:text-slate-300">Welcome back summary</p>
-                    <p className="text-xs text-slate-500">When you return after 5+ minutes, show you where you left off</p>
-                  </div>
-                  <div className="w-2 h-2 rounded-full bg-green-400 flex-shrink-0" title="Always on when focus mode is active" />
-                </div>
-                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                  <div className="pr-3">
-                    <p className="text-sm text-slate-700 dark:text-slate-300">Reduce choices</p>
-                    <p className="text-xs text-slate-500">Show one recommendation instead of a list. Less deciding, more doing.</p>
-                  </div>
-                  <Toggle checked={adhdFocusMode} onChange={handleAdhdFocusModeToggle} testId="adhd-focus-toggle" label="Reduce choices" />
+
+              {/* OS Identifier */}
+              <div>
+                <label htmlFor="os-identifier-input" className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 block">OS Identifier</label>
+                <input
+                  id="os-identifier-input"
+                  type="text"
+                  value={osName}
+                  onChange={(e) => { setOsName(e.target.value); lastQueuedOsName = e.target.value; }}
+                  onBlur={handleOsNameBlur}
+                  onKeyDown={(e) => { if (e.key === 'Enter') handleOsNameBlur(); }}
+                  className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors"
+                />
+              </div>
+
+              {/* Home Greeting */}
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 block">Home Greeting</label>
+                <div className="flex flex-wrap gap-2">
+                  {(['time', 'quote', 'none'] as const).map((style) => (
+                    <button
+                      key={style}
+                      type="button"
+                      onClick={() => setGreetingStyle(style)}
+                      className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+                        greetingStyle === style
+                          ? 'accent-bg !text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {style === 'time' ? 'Time of day' : style === 'quote' ? 'Quote' : 'None'}
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
           </div>
 
-          {/* ── Danger Zone ────────────────────────── */}
-          <div className={activeSection !== 'section-preferences' ? 'hidden' : ''}>
-            <div className={cardClass}>
-              <h2 className="text-lg font-semibold mb-2 text-red-600 dark:text-red-400">Danger zone</h2>
-              <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">
-                Permanently delete all your tasks, chats, and agent history. Your settings are kept so the app still works after.
+          {/* 3. Notifications */}
+          <div id="section-notifications" className={prefCardClass}>
+            <h2 className="text-base font-semibold mb-2.5">Notifications</h2>
+            {pushSupported && (
+              <div className="flex items-center justify-between py-1">
+                <div className="pr-3">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Desktop notifications</p>
+                  <p className="text-xs text-slate-500">Get alerts even when the browser tab is closed</p>
+                </div>
+                <Toggle checked={settingsPushEnabled} onChange={handlePushToggle} testId="push-toggle" disabled={pushToggling} label="Desktop notifications" />
+              </div>
+            )}
+            {pushMessage && (
+              <p data-testid="push-help-message" role="alert" className="text-xs text-amber-700 dark:text-amber-400 mt-1">
+                {pushMessage}
               </p>
-              {wipeDataError && (
-                <p className="text-sm text-red-600 dark:text-red-400 mb-3">{wipeDataError}</p>
+            )}
+            <div className={pushSupported ? 'mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800' : ''}>
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">What triggers notifications</p>
+              <div className="space-y-2">
+                {notifications.map((n, index) => (
+                  <div key={n.label} className="flex items-center justify-between py-0.5">
+                    <span className="text-sm text-slate-700 dark:text-slate-300">{n.label}</span>
+                    <Toggle checked={n.enabled} onChange={() => handleNotificationToggle(index)} label={n.label} />
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="pr-3">
+                <p className="text-sm text-slate-700 dark:text-slate-300">Quiet Hours</p>
+                <p className="text-xs text-slate-500">10pm - 7am. Pauses non-urgent push alerts (approvals and failures still come through).</p>
+              </div>
+              <Toggle checked={quietHours} onChange={handleQuietHoursToggle} testId="quiet-hours-toggle" label="Quiet Hours" />
+            </div>
+          </div>
+
+          {/* 4. ADHD mode */}
+          <div className={prefCardClass}>
+            <div className="flex items-center justify-between gap-3 mb-1.5">
+              <h2 className="text-base font-semibold">ADHD mode</h2>
+              <Toggle checked={adhdEnabled} onChange={handleAdhdToggle} testId="adhd-toggle" label="ADHD mode" />
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+              Get regular check-ins while agents work, see where you left off when you come back, and get one clear recommendation instead of a list.
+            </p>
+            <div className={`space-y-2.5 ${adhdEnabled ? '' : 'opacity-40 pointer-events-none'}`}>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="adhd-interval-slider" className="text-sm text-slate-700 dark:text-slate-300">Check-in interval</label>
+                  <span className="text-xs text-slate-600 dark:text-slate-300 font-mono">{adhdCheckInSeconds}s</span>
+                </div>
+                <input
+                  id="adhd-interval-slider"
+                  aria-label="Check-in interval in seconds"
+                  type="range"
+                  min={10}
+                  max={120}
+                  step={5}
+                  value={adhdCheckInSeconds}
+                  onChange={(e) => handleAdhdIntervalChange(Number(e.target.value))}
+                  className="w-full accent-blue-500"
+                  data-testid="adhd-interval-slider"
+                />
+              </div>
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div className="pr-3">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Welcome back summary</p>
+                  <p className="text-xs text-slate-500">When you return after 5+ minutes, show you where you left off</p>
+                </div>
+                <div className="w-2 h-2 rounded-full bg-green-400 flex-shrink-0" title="Always on when focus mode is active" />
+              </div>
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div className="pr-3">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Reduce choices</p>
+                  <p className="text-xs text-slate-500">Show one recommendation instead of a list. Less deciding, more doing.</p>
+                </div>
+                <Toggle checked={adhdFocusMode} onChange={handleAdhdFocusModeToggle} testId="adhd-focus-toggle" label="Reduce choices" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Right Column */}
+        <div className="space-y-4">
+          {/* 1. How {osLabel} works (including Power user mode & Enterprise extension) */}
+          <div className={prefCardClass}>
+            <h2 className="text-base font-semibold mb-2.5">How {osLabel} works</h2>
+            <div className="space-y-2.5">
+              {/* Plans -> specs toggle */}
+              <div className="flex items-center justify-between">
+                <div className="pr-3">
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Turn plans into specs automatically</p>
+                  <p className="text-xs text-slate-500">When on, approved plans become tracked spec documents instead of one-off files.</p>
+                </div>
+                <Toggle
+                  checked={plansBecomesSpecs}
+                  onChange={() => {
+                    const next = !plansBecomesSpecs;
+                    setPlansBecomesSpecs(next);
+                    api.patch('/settings', { plans_become_specs: next }).catch(notifySettingsSaveError);
+                  }}
+                  testId="plans-become-specs-toggle"
+                  label="Turn plans into specs automatically"
+                />
+              </div>
+
+              {/* Files location */}
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                <label htmlFor="files-dir-input" className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-0.5 block">Where files are saved</label>
+                <p className="text-xs text-slate-500 mb-1.5">{osLabel} saves documents, exports, and attachments here.</p>
+                <div className="flex gap-2">
+                  <input
+                    id="files-dir-input"
+                    type="text"
+                    value={filesDir}
+                    onChange={(e) => setFilesDir(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') api.patch('/settings', { files_dir: filesDir }).catch(notifySettingsSaveError); }}
+                    placeholder="~/.youros/files"
+                    data-testid="files-dir-input"
+                    className="flex-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-900 dark:text-white font-mono focus:outline-none focus:border-blue-500 transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => api.patch('/settings', { files_dir: filesDir }).catch(notifySettingsSaveError)}
+                    data-testid="files-dir-save"
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+
+              {/* Projects location */}
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                <label htmlFor="projects-dir-input" className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-0.5 block">Where projects are saved</label>
+                <p className="text-xs text-slate-500 mb-1.5">{osLabel} looks here for your project docs and recent files.</p>
+                <div className="flex gap-2">
+                  <input
+                    id="projects-dir-input"
+                    type="text"
+                    value={projectsDir}
+                    onChange={(e) => setProjectsDir(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') api.patch('/settings', { projects_dir: projectsDir }).catch(notifySettingsSaveError); }}
+                    placeholder="~/.youros/projects"
+                    data-testid="projects-dir-input"
+                    className="flex-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-900 dark:text-white font-mono focus:outline-none focus:border-blue-500 transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => api.patch('/settings', { projects_dir: projectsDir }).catch(notifySettingsSaveError)}
+                    data-testid="projects-dir-save"
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+
+              {/* Power user mode */}
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div className="pr-3">
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Power user mode</p>
+                    <div className="group relative">
+                      <Icon name="help_outline" size={15} className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 cursor-help" />
+                      <div className="absolute left-0 top-full mt-1 w-80 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-700 dark:text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg z-10">
+                        <p className="font-semibold text-slate-900 dark:text-white mb-1">What this unlocks</p>
+                        <p className="mb-2"><strong>Delegate tab:</strong> see suggested tasks an agent could pick up and hand them off with one click.</p>
+                        <p className="mb-2"><strong>Shared Workspace tab:</strong> a message board where multiple agents leave each other notes mid-task, so they can build on each other's findings.</p>
+                        <p className="mb-2"><strong>ostk browser:</strong> read-only view of the underlying kernel files (decisions, tasks history, audit log) for verifying what actually happened.</p>
+                        <p>Both are useful when you run multiple agents in parallel. Most people will not need them.</p>
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-500">Shows advanced agent tabs (Delegate, Shared Workspace) and the ostk browser in the sidebar.</p>
+                </div>
+                <Toggle checked={powerUserMode} onChange={() => setPowerUserMode(!powerUserMode)} testId="power-user-toggle" label="Power user mode" />
+              </div>
+
+              {/* Enterprise and Work extension */}
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between" data-testid="enterprise-extension-card">
+                <div className="pr-3">
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Enterprise and Work extension</p>
+                  <p className="text-xs text-slate-500">
+                    Turns on optional Portfolio, Executive Summary, Slack, Jira, Confluence, and Admin surfaces. Restart the backend after turning this on.
+                  </p>
+                </div>
+                <Toggle
+                  checked={enterpriseEnabled}
+                  onChange={() => setEnterpriseEnabled(!enterpriseEnabled)}
+                  testId="enterprise-extension-toggle"
+                  label="Enterprise and Work extension"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* 2. Agent & Chat Permissions */}
+          <div id="section-agent-permissions" className={prefCardClass} data-testid="agent-permissions-card">
+            <div className="flex items-center justify-between gap-3 mb-1.5">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">Agent &amp; Chat Permissions</h2>
+              {agentPermissionSaveStatus && (
+                <span
+                  data-testid="agent-permissions-status"
+                  role={agentPermissionSaveIsError ? 'alert' : 'status'}
+                  className={`text-xs font-medium ${
+                    agentPermissionSaveIsError
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {agentPermissionSaveStatus}
+                </span>
               )}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-2.5">
+              Choose whether agents and Claude chat run commands and edit files automatically or pause to ask first.
+            </p>
+            <div
+              role="radiogroup"
+              aria-label="Agent & Chat Permissions"
+              className="space-y-2"
+            >
+              {AGENT_PERMISSION_OPTIONS.map((opt) => {
+                const selected = agentPermissionMode === opt.value;
+                return (
+                  <label
+                    key={opt.value}
+                    data-testid={`agent-permission-option-${opt.value}`}
+                    className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer transition-colors ${
+                      selected
+                        ? 'accent-border accent-highlight'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 hover:border-slate-300 dark:hover:border-slate-600'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="agent-permission-mode"
+                      value={opt.value}
+                      checked={selected}
+                      onChange={() => handleAgentPermissionModeChange(opt.value)}
+                      data-testid={`agent-permission-radio-${opt.value}`}
+                      className="mt-0.5 accent-blue-500"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100">{opt.label}</p>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{opt.description}</p>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+            <p
+              data-testid="agent-permissions-footnote"
+              className="mt-2.5 text-xs text-slate-500 dark:text-slate-400"
+            >
+              Built-in yourOS shell and email tools always ask for a one-time confirmation in chat.
+            </p>
+          </div>
+
+          {/* 3. Assistant features */}
+          <div className={prefCardClass}>
+            <h2 className="text-base font-semibold mb-2.5">Assistant features</h2>
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="pr-3">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Pick the right agent automatically</p>
+                  <p className="text-xs text-slate-500">When you ask a question, yourOS chooses the best built-in or saved agent for the job.</p>
+                </div>
+                <Toggle checked={autoTemplateMatching} onChange={handleAutoTemplateMatchingToggle} testId="auto-template-toggle" label="Pick the right agent automatically" />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                <div className="min-w-0">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Daily briefing</p>
+                  <p className="text-xs text-slate-500">Morning summary of your day on the dashboard.</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <input
+                    id="briefing-morning-time"
+                    type="time"
+                    value={briefingMorningTime}
+                    onChange={(e) => handleBriefingMorningTimeChange(e.target.value)}
+                    data-testid="briefing-morning-time-input"
+                    aria-label="Morning briefing time"
+                    className="px-2 py-1 rounded-lg text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                  />
+                  <Toggle checked={briefingEnabled} onChange={handleBriefingToggle} testId="briefing-toggle" label="Daily briefing" />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                <div className="min-w-0">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Daily wrap-up</p>
+                  <p className="text-xs text-slate-500">End-of-day recap with finished work, carry-overs, and tomorrow's first event.</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <input
+                    id="briefing-evening-time"
+                    type="time"
+                    value={briefingEveningTime}
+                    onChange={(e) => handleBriefingEveningTimeChange(e.target.value)}
+                    data-testid="briefing-evening-time-input"
+                    aria-label="Evening wrap-up time"
+                    className="px-2 py-1 rounded-lg text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                  />
+                  <Toggle checked={briefingWrapupEnabled} onChange={handleBriefingWrapupToggle} testId="briefing-wrapup-toggle" label="Daily wrap-up" />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                <div className="pr-3">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Warn when the model claims done without evidence</p>
+                  <p className="text-xs text-slate-500">Shows a pill on messages that say "done" or "fixed" without a commit hash, test output, or file reference.</p>
+                </div>
+                <Toggle checked={chatReceiptsGateEnabled} onChange={handleReceiptsGateToggle} testId="receipts-gate-toggle" label="Warn when the model claims done without evidence" />
+              </div>
+            </div>
+          </div>
+
+          {/* 4. Sidebar Features (2-column compact grid) */}
+          <div className={prefCardClass} data-testid="sidebar-features-section">
+            <h2 className="text-base font-semibold mb-1">Sidebar Features</h2>
+            <p className="text-xs text-slate-500 mb-3">
+              Choose which pages appear in your sidebar. Turn back on any item you hid.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
+              {[
+                { featureLabel: 'Specs', displayLabel: 'Specs' },
+                { featureLabel: 'Tasks', displayLabel: 'Tasks' },
+                { featureLabel: 'Agents', displayLabel: 'Agents' },
+                { featureLabel: 'Recall', displayLabel: 'Recall' },
+                { featureLabel: 'Projects', displayLabel: 'Projects' },
+                { featureLabel: 'Activity', displayLabel: 'Activity' },
+                { featureLabel: 'The Arcade', displayLabel: 'The Arcade' },
+                { featureLabel: 'Cost Tracking', displayLabel: 'Usage' },
+                ...(powerUserMode ? [{ featureLabel: 'ostk', displayLabel: 'ostk' }] : []),
+                ...(enterpriseEnabled
+                  ? [
+                      { featureLabel: 'Portfolio', displayLabel: 'Portfolio' },
+                      { featureLabel: 'Executive Summary', displayLabel: 'Executive Summary' },
+                      { featureLabel: 'Slack', displayLabel: 'Slack' },
+                      { featureLabel: 'Jira', displayLabel: 'Jira' },
+                      { featureLabel: 'Confluence', displayLabel: 'Confluence' },
+                    ]
+                  : []),
+              ].map((item) => {
+                const feature = features.find((f) => f.label === item.featureLabel);
+                const enabled = feature ? feature.enabled : true;
+                const slug = item.featureLabel.toLowerCase().replace(/\s+/g, '-');
+                return (
+                  <div key={item.featureLabel} className="flex items-center justify-between py-0.5">
+                    <span className="text-sm text-slate-700 dark:text-slate-300">{item.displayLabel}</span>
+                    <Toggle
+                      checked={enabled}
+                      onChange={() => (enabled ? hideFeature(item.featureLabel) : showFeature(item.featureLabel))}
+                      testId={`feature-toggle-${slug}`}
+                      label={`Show ${item.displayLabel} in sidebar`}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 5. Danger zone */}
+          <div className={prefCardClass}>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-red-600 dark:text-red-400">Danger zone</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Permanently delete all your tasks, chats, and agent history. Your settings are kept so the app still works after.
+                </p>
+                {wipeDataError && (
+                  <p className="text-xs text-red-600 dark:text-red-400 mt-1">{wipeDataError}</p>
+                )}
+              </div>
               <button
+                type="button"
                 onClick={handleDeleteAllData}
                 data-testid="delete-all-data-button"
-                className="flex items-center gap-2 px-4 py-2.5 bg-red-900/30 border border-red-800 rounded-lg text-sm text-red-600 dark:text-red-400 hover:bg-red-900/50 hover:text-red-700 dark:hover:text-red-300 transition-colors"
+                className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-900/30 border border-red-800 rounded-lg text-sm text-red-600 dark:text-red-400 hover:bg-red-900/50 hover:text-red-700 dark:hover:text-red-300 transition-colors"
               >
-                <Icon name="delete_forever" size={18} />
+                <Icon name="delete_forever" size={16} />
                 Delete all data
               </button>
             </div>
           </div>
+        </div>
       </div>
       <ConfirmModal {...confirmProps} />
     </PageShell>
