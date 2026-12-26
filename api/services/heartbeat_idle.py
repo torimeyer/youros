@@ -48,6 +48,23 @@ SPAWN_AGE_CEILING_SECONDS = 900  # 15 minutes
 
 # Repo root: api/services/heartbeat_idle.py -> api/services -> api -> repo
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_DEFAULT_REPO_ROOT = _REPO_ROOT
+
+
+def _effective_repo_root() -> Path:
+    """Return active workspace root when bundled, else _REPO_ROOT."""
+    try:
+        from services.app_paths import is_bundled_app, is_inside_app_bundle
+
+        if _REPO_ROOT != _DEFAULT_REPO_ROOT and not is_inside_app_bundle(_REPO_ROOT):
+            return Path(_REPO_ROOT)
+        if is_bundled_app() or is_inside_app_bundle(_REPO_ROOT):
+            import config as _cfg
+
+            return _cfg.get_active_repo_path()
+    except Exception:
+        pass
+    return Path(_REPO_ROOT)
 
 
 def _project_label(repo_root: Path) -> str:
@@ -93,7 +110,7 @@ def find_transcript(name: str, repo_root: Optional[Path] = None) -> Optional[Pat
        whose first line references the agent name.
     3. <repo_root>/transcripts/<name>.md (legacy).
     """
-    root = repo_root or _REPO_ROOT
+    root = repo_root or _effective_repo_root()
     label = f"-{_project_label(root)}"
 
     best: Optional[tuple[float, Path]] = None
@@ -177,7 +194,15 @@ def find_transcript(name: str, repo_root: Optional[Path] = None) -> Optional[Pat
         return best[1]
 
     # 3. Legacy markdown.
-    md = root / "transcripts" / f"{name}.md"
+    if repo_root is None:
+        try:
+            from services.app_paths import get_transcripts_dir
+
+            md = get_transcripts_dir(root) / f"{name}.md"
+        except Exception:
+            md = root / "transcripts" / f"{name}.md"
+    else:
+        md = root / "transcripts" / f"{name}.md"
     if md.exists():
         try:
             if md.stat().st_size > 0:

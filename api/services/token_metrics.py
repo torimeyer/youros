@@ -29,11 +29,11 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from config import PROJECT_ROOT
+from config import OSTK_DIR, PROJECT_ROOT
 
 # Same path the Rust `ostk metrics` command reads from. The squasher
 # also writes here under the "squash" event type.
-_METRICS_PATH = Path(PROJECT_ROOT) / ".ostk" / "metrics.jsonl"
+_METRICS_PATH = Path(OSTK_DIR) / "metrics.jsonl"
 
 # TTL cache for get_ostk_savings(): (timestamp, result). The ostk binary
 # subprocess is ~100 ms. Caching for 30 seconds means concurrent requests
@@ -54,7 +54,7 @@ _METRICS_TOTALS_CACHE: Optional[tuple[int, int, int, int, int, int]] = None
 # every in-memory update. If metrics.jsonl grew since the last save we do a
 # fast tail-read (milliseconds); if the inode changed we fall through to the
 # full re-read and overwrite the disk cache.
-_METRICS_DISK_CACHE_PATH = Path(PROJECT_ROOT) / ".ostk" / "metrics_totals_cache.json"
+_METRICS_DISK_CACHE_PATH = Path(OSTK_DIR) / "metrics_totals_cache.json"
 
 
 def _load_metrics_disk_cache() -> None:

@@ -9,15 +9,24 @@ and returns a JSON-serialisable report. Used by:
 from __future__ import annotations
 
 import os
+import pwd
 import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
+from services.app_paths import is_bundled_app, is_inside_app_bundle
+from services.youros_paths import specs_dir
+
 try:
     import yaml
 except ImportError:
     yaml = None  # type: ignore[assignment]
+
+try:
+    _REAL_OS_HOME: Path | None = Path(pwd.getpwuid(os.getuid()).pw_dir)
+except Exception:
+    _REAL_OS_HOME = None
 
 
 def _find_repo_root() -> Path:
@@ -25,13 +34,23 @@ def _find_repo_root() -> Path:
 
     Resolution order:
       1. MYOS_REPO_ROOT env var (explicit override)
-      2. git rev-parse --show-toplevel (reliable when inside a git repo)
-      3. Walk up from this file looking for CLAUDE.md or pyproject.toml
-      4. CWD as last resort
+      2. config.get_active_repo_path() when running bundled or inside .app
+      3. git rev-parse --show-toplevel (reliable when inside a git repo)
+      4. Walk up from this file looking for CLAUDE.md or pyproject.toml
+      5. config.get_active_repo_path() / CWD as last resort
     """
     env_root = os.environ.get("MYOS_REPO_ROOT")
     if env_root:
         return Path(env_root).resolve()
+
+    here = Path(__file__).resolve()
+    if is_bundled_app() or is_inside_app_bundle(here):
+        try:
+            import config as _cfg
+
+            return _cfg.get_active_repo_path()
+        except Exception:
+            pass
 
     try:
         result = subprocess.run(
@@ -39,24 +58,32 @@ def _find_repo_root() -> Path:
             capture_output=True,
             text=True,
             timeout=5,
-            cwd=Path(__file__).parent,
+            cwd=here.parent,
         )
         if result.returncode == 0:
-            return Path(result.stdout.strip()).resolve()
+            resolved_git = Path(result.stdout.strip()).resolve()
+            if not is_inside_app_bundle(resolved_git):
+                return resolved_git
     except Exception:
         pass
 
     # Walk up from this file's location.
-    candidate = Path(__file__).resolve().parent
+    candidate = here.parent
     for _ in range(10):
         if (candidate / "CLAUDE.md").exists() or (candidate / "pyproject.toml").exists():
-            return candidate
+            if not is_inside_app_bundle(candidate):
+                return candidate
         parent = candidate.parent
         if parent == candidate:
             break
         candidate = parent
 
-    return Path.cwd()
+    try:
+        import config as _cfg
+
+        return _cfg.get_active_repo_path()
+    except Exception:
+        return Path.cwd()
 
 
 # Resolved once at import time so callers don't pay the subprocess cost per request.
@@ -313,10 +340,28 @@ def audit_all_specs(
 ) -> dict[str, Any]:
     """Walk spec directories and return the full audit report."""
     if spec_dirs is None:
-        home = Path.home()
+        user_specs = specs_dir()
+        current_home = Path.home()
+        if (
+            not is_bundled_app()
+            and _REAL_OS_HOME is not None
+            and current_home != _REAL_OS_HOME
+            and (current_home / ".youros" / "specs").is_dir()
+            and not str(user_specs).startswith(str(current_home))
+        ):
+            user_specs = current_home / ".youros" / "specs"
+
+        repo_root = _REPO_ROOT
+        if is_bundled_app() or is_inside_app_bundle(repo_root):
+            try:
+                import config as _cfg
+
+                repo_root = _cfg.get_active_repo_path()
+            except Exception:
+                pass
         spec_dirs = [
-            home / ".youros" / "specs",
-            _REPO_ROOT / "docs" / "spec",
+            user_specs,
+            repo_root / "docs" / "spec",
         ]
 
     results: list[dict[str, Any]] = []

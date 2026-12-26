@@ -251,9 +251,11 @@ async def delete_org_template(template_id: str):
 async def export_audit():
     """Export the audit trail for compliance. Returns all audit events."""
     from pathlib import Path
-    from config import PROJECT_ROOT
+    from config import OSTK_DIR, PROJECT_ROOT
+    from services.app_paths import get_engine_ostk_dir, is_bundled_app
 
-    audit_path = PROJECT_ROOT / ".ostk" / "audit.jsonl"
+    ostk_dir = get_engine_ostk_dir(PROJECT_ROOT) if is_bundled_app() else Path(OSTK_DIR)
+    audit_path = ostk_dir / "audit.jsonl"
     events = []
     if audit_path.exists():
         import json

@@ -1,0 +1,658 @@
+import Foundation
+
+public enum TrampolineError: Error, LocalizedError, Sendable, Equatable {
+    case mountedDiskImageLocation(String)
+    case invalidBundleLocation(String)
+    case backupNotFound(String)
+    case plistEncodingFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .mountedDiskImageLocation(let path):
+            return "yourOS cannot install background services while running from a mounted disk image ('\(path)'). Move yourOS to Applications first."
+        case .invalidBundleLocation(let path):
+            return "Application bundle location '\(path)' is invalid or inside Trash."
+        case .backupNotFound(let path):
+            return "No saved Terminal LaunchAgent backup was found at '\(path)'."
+        case .plistEncodingFailed(let label):
+            return "Could not encode LaunchAgent property list for '\(label)'."
+        }
+    }
+}
+
+public struct BundleLocationRecord: Sendable, Codable, Equatable {
+    public let bundlePath: String
+    public let bundleIdentifier: String
+    public let version: String
+    public let updatedAt: String
+
+    public enum CodingKeys: String, CodingKey {
+        case bundlePath = "bundle_path"
+        case bundleIdentifier = "bundle_identifier"
+        case version
+        case updatedAt = "updated_at"
+    }
+
+    public init(bundlePath: String, bundleIdentifier: String, version: String, updatedAt: String) {
+        self.bundlePath = bundlePath
+        self.bundleIdentifier = bundleIdentifier
+        self.version = version
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct TrampolineInstallReceipts: Sendable, Equatable {
+    public let bundleLocationJSONURL: URL
+    public let runEngineScriptURL: URL
+    public let runWatchdogScriptURL: URL
+    public let backendPlistURL: URL
+    public let watchdogPlistURL: URL
+
+    public init(
+        bundleLocationJSONURL: URL,
+        runEngineScriptURL: URL,
+        runWatchdogScriptURL: URL,
+        backendPlistURL: URL,
+        watchdogPlistURL: URL
+    ) {
+        self.bundleLocationJSONURL = bundleLocationJSONURL
+        self.runEngineScriptURL = runEngineScriptURL
+        self.runWatchdogScriptURL = runWatchdogScriptURL
+        self.backendPlistURL = backendPlistURL
+        self.watchdogPlistURL = watchdogPlistURL
+    }
+}
+
+public struct TerminalPlistBackup: Sendable, Codable, Equatable {
+    public let createdAt: String
+    public let backedUpBackendPlistPath: String?
+    public let backedUpWatchdogPlistPath: String?
+    public let originalBackendPlistPath: String
+    public let originalWatchdogPlistPath: String
+
+    public var hasAnyPlist: Bool {
+        backedUpBackendPlistPath != nil || backedUpWatchdogPlistPath != nil
+    }
+
+    public init(
+        createdAt: String,
+        backedUpBackendPlistPath: String?,
+        backedUpWatchdogPlistPath: String?,
+        originalBackendPlistPath: String,
+        originalWatchdogPlistPath: String
+    ) {
+        self.createdAt = createdAt
+        self.backedUpBackendPlistPath = backedUpBackendPlistPath
+        self.backedUpWatchdogPlistPath = backedUpWatchdogPlistPath
+        self.originalBackendPlistPath = originalBackendPlistPath
+        self.originalWatchdogPlistPath = originalWatchdogPlistPath
+    }
+}
+
+public struct CodeSignatureInfo: Sendable, Equatable {
+    public let isValidStrictSignature: Bool
+    public let bundleIdentifier: String?
+    public let teamIdentifier: String?
+    public let shortVersionString: String?
+
+    public init(
+        isValidStrictSignature: Bool,
+        bundleIdentifier: String?,
+        teamIdentifier: String?,
+        shortVersionString: String?
+    ) {
+        self.isValidStrictSignature = isValidStrictSignature
+        self.bundleIdentifier = bundleIdentifier
+        self.teamIdentifier = teamIdentifier
+        self.shortVersionString = shortVersionString
+    }
+}
+
+public enum RelocationResolution: Sendable, Equatable {
+    case uniqueVerified(URL)
+    case ambiguous([URL])
+    case noneFound
+}
+
+public struct TrampolineInstaller: Sendable {
+    public let profile: RuntimeProfile
+
+    public init(profile: RuntimeProfile) {
+        self.profile = profile
+    }
+
+    public var bundleLocationJSONURL: URL {
+        profile.appSupportDirectory.appendingPathComponent("bundle-location.json", isDirectory: false)
+    }
+
+    public var runEngineScriptURL: URL {
+        profile.appSupportDirectory.appendingPathComponent("run-engine.sh", isDirectory: false)
+    }
+
+    public var runWatchdogScriptURL: URL {
+        profile.appSupportDirectory.appendingPathComponent("run-watchdog.sh", isDirectory: false)
+    }
+
+    public var migrationBackupDirectoryURL: URL {
+        profile.appSupportDirectory.appendingPathComponent("migration-backup", isDirectory: true)
+    }
+
+    public var migrationBackupManifestURL: URL {
+        migrationBackupDirectoryURL.appendingPathComponent("manifest.json", isDirectory: false)
+    }
+
+    public static func validateBundleLocation(_ bundleURL: URL) throws -> URL {
+        let rawPath = bundleURL.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawPath.isEmpty, rawPath.hasPrefix("/") else {
+            throw TrampolineError.invalidBundleLocation(rawPath)
+        }
+
+        let standardized = bundleURL.standardizedFileURL
+        let resolved = standardized.resolvingSymlinksInPath()
+
+        for candidatePath in [standardized.path, resolved.path] {
+            if candidatePath == "/Volumes" || candidatePath.hasPrefix("/Volumes/") {
+                throw TrampolineError.mountedDiskImageLocation(candidatePath)
+            }
+            if candidatePath.contains("/.Trash/") ||
+                candidatePath.hasSuffix("/.Trash") ||
+                candidatePath.contains("/AppTranslocation/") {
+                throw TrampolineError.invalidBundleLocation(candidatePath)
+            }
+        }
+
+        guard standardized.pathExtension.lowercased() == "app" else {
+            throw TrampolineError.invalidBundleLocation(standardized.path)
+        }
+
+        return standardized
+    }
+
+    @discardableResult
+    public func refreshBundleLocation(
+        bundleURL: URL,
+        version: String = "0.1.0"
+    ) throws -> BundleLocationRecord {
+        let validatedURL = try Self.validateBundleLocation(bundleURL)
+        try FileManager.default.createDirectory(
+            at: profile.appSupportDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+
+        let record = BundleLocationRecord(
+            bundlePath: validatedURL.path,
+            bundleIdentifier: profile.bundleIdentifier,
+            version: version,
+            updatedAt: ISO8601DateFormatter().string(from: Date())
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(record)
+        try writeAtomically(data: data, to: bundleLocationJSONURL, permissions: 0o600)
+        return record
+    }
+
+    @discardableResult
+    public func installTrampoline(
+        bundleURL: URL,
+        version: String = "0.1.0"
+    ) throws -> TrampolineInstallReceipts {
+        try profile.validateTargetLabel(profile.backendLabel)
+        try profile.validateTargetLabel(profile.watchdogLabel)
+        let validatedURL = try Self.validateBundleLocation(bundleURL)
+
+        let fm = FileManager.default
+        try fm.createDirectory(
+            at: profile.appSupportDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try fm.createDirectory(
+            at: profile.logsDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try fm.createDirectory(
+            at: profile.yourosHomeDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try fm.createDirectory(
+            at: profile.launchAgentsDirectory,
+            withIntermediateDirectories: true
+        )
+
+        try refreshBundleLocation(bundleURL: validatedURL, version: version)
+
+        let engineScript = buildRunEngineScript()
+        try writeAtomically(
+            data: Data(engineScript.utf8),
+            to: runEngineScriptURL,
+            permissions: 0o755
+        )
+
+        let watchdogScript = buildRunWatchdogScript()
+        try writeAtomically(
+            data: Data(watchdogScript.utf8),
+            to: runWatchdogScriptURL,
+            permissions: 0o755
+        )
+
+        let backendPlistData = try buildLaunchAgentPlist(
+            label: profile.backendLabel,
+            programPath: runEngineScriptURL.path,
+            stdoutPath: profile.logsDirectory.appendingPathComponent("backend.out").path,
+            stderrPath: profile.logsDirectory.appendingPathComponent("backend.err").path,
+            processType: "Interactive"
+        )
+        try writeAtomically(data: backendPlistData, to: profile.backendPlistURL, permissions: 0o644)
+
+        let watchdogPlistData = try buildLaunchAgentPlist(
+            label: profile.watchdogLabel,
+            programPath: runWatchdogScriptURL.path,
+            stdoutPath: profile.logsDirectory.appendingPathComponent("watchdog.out").path,
+            stderrPath: profile.logsDirectory.appendingPathComponent("watchdog.err").path,
+            processType: "Background"
+        )
+        try writeAtomically(data: watchdogPlistData, to: profile.watchdogPlistURL, permissions: 0o644)
+
+        return TrampolineInstallReceipts(
+            bundleLocationJSONURL: bundleLocationJSONURL,
+            runEngineScriptURL: runEngineScriptURL,
+            runWatchdogScriptURL: runWatchdogScriptURL,
+            backendPlistURL: profile.backendPlistURL,
+            watchdogPlistURL: profile.watchdogPlistURL
+        )
+    }
+
+    @discardableResult
+    public func backupExistingTerminalPlists() throws -> TerminalPlistBackup {
+        try profile.validateTargetLabel(profile.backendLabel)
+        try profile.validateTargetLabel(profile.watchdogLabel)
+
+        let fm = FileManager.default
+        try fm.createDirectory(
+            at: migrationBackupDirectoryURL,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+
+        var backedUpBackend: String?
+        if fm.fileExists(atPath: profile.backendPlistURL.path) {
+            let dest = migrationBackupDirectoryURL.appendingPathComponent("backend.plist.bak", isDirectory: false)
+            let data = try Data(contentsOf: profile.backendPlistURL)
+            try writeAtomically(data: data, to: dest, permissions: 0o600)
+            backedUpBackend = dest.path
+        }
+
+        var backedUpWatchdog: String?
+        if fm.fileExists(atPath: profile.watchdogPlistURL.path) {
+            let dest = migrationBackupDirectoryURL.appendingPathComponent("watchdog.plist.bak", isDirectory: false)
+            let data = try Data(contentsOf: profile.watchdogPlistURL)
+            try writeAtomically(data: data, to: dest, permissions: 0o600)
+            backedUpWatchdog = dest.path
+        }
+
+        let backup = TerminalPlistBackup(
+            createdAt: ISO8601DateFormatter().string(from: Date()),
+            backedUpBackendPlistPath: backedUpBackend,
+            backedUpWatchdogPlistPath: backedUpWatchdog,
+            originalBackendPlistPath: profile.backendPlistURL.path,
+            originalWatchdogPlistPath: profile.watchdogPlistURL.path
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let manifestData = try encoder.encode(backup)
+        try writeAtomically(data: manifestData, to: migrationBackupManifestURL, permissions: 0o600)
+        return backup
+    }
+
+    @discardableResult
+    public func restoreTerminalPlists() throws -> TerminalPlistBackup {
+        try profile.validateTargetLabel(profile.backendLabel)
+        try profile.validateTargetLabel(profile.watchdogLabel)
+
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: migrationBackupManifestURL.path) else {
+            throw TrampolineError.backupNotFound(migrationBackupManifestURL.path)
+        }
+
+        let manifestData = try Data(contentsOf: migrationBackupManifestURL)
+        let backup = try JSONDecoder().decode(TerminalPlistBackup.self, from: manifestData)
+
+        try fm.createDirectory(at: profile.launchAgentsDirectory, withIntermediateDirectories: true)
+
+        if let backendBackupPath = backup.backedUpBackendPlistPath,
+           fm.fileExists(atPath: backendBackupPath) {
+            let data = try Data(contentsOf: URL(fileURLWithPath: backendBackupPath))
+            try writeAtomically(data: data, to: profile.backendPlistURL, permissions: 0o644)
+        } else if fm.fileExists(atPath: profile.backendPlistURL.path) {
+            try fm.removeItem(at: profile.backendPlistURL)
+        }
+
+        if let watchdogBackupPath = backup.backedUpWatchdogPlistPath,
+           fm.fileExists(atPath: watchdogBackupPath) {
+            let data = try Data(contentsOf: URL(fileURLWithPath: watchdogBackupPath))
+            try writeAtomically(data: data, to: profile.watchdogPlistURL, permissions: 0o644)
+        } else if fm.fileExists(atPath: profile.watchdogPlistURL.path) {
+            try fm.removeItem(at: profile.watchdogPlistURL)
+        }
+
+        return backup
+    }
+
+    public func evaluateRelocationCandidates(
+        _ candidates: [URL],
+        expectedBundleID: String,
+        expectedTeamID: String?,
+        minimumVersion: String,
+        signatureChecker: (URL) -> CodeSignatureInfo?
+    ) -> RelocationResolution {
+        Self.evaluateRelocationCandidates(
+            candidates,
+            expectedBundleID: expectedBundleID,
+            expectedTeamID: expectedTeamID,
+            minimumVersion: minimumVersion,
+            signatureChecker: signatureChecker
+        )
+    }
+
+    public static func evaluateRelocationCandidates(
+        _ candidates: [URL],
+        expectedBundleID: String,
+        expectedTeamID: String?,
+        minimumVersion: String,
+        signatureChecker: (URL) -> CodeSignatureInfo?
+    ) -> RelocationResolution {
+        var seenPaths = Set<String>()
+        var verified: [URL] = []
+
+        for rawCandidate in candidates {
+            guard let validatedURL = try? validateBundleLocation(rawCandidate) else {
+                continue
+            }
+            let canonicalPath = validatedURL.resolvingSymlinksInPath().standardizedFileURL.path
+            guard !seenPaths.contains(canonicalPath) else {
+                continue
+            }
+            seenPaths.insert(canonicalPath)
+
+            guard let sigInfo = signatureChecker(validatedURL),
+                  sigInfo.isValidStrictSignature else {
+                continue
+            }
+            guard sigInfo.bundleIdentifier == expectedBundleID else {
+                continue
+            }
+            if let requiredTeam = expectedTeamID?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !requiredTeam.isEmpty {
+                guard sigInfo.teamIdentifier == requiredTeam else {
+                    continue
+                }
+            }
+            guard let candidateVersion = sigInfo.shortVersionString?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !candidateVersion.isEmpty,
+                  SemanticVersion.compare(candidateVersion, minimumVersion) != .orderedAscending else {
+                continue
+            }
+
+            verified.append(validatedURL)
+        }
+
+        if verified.isEmpty {
+            return .noneFound
+        }
+        if verified.count == 1 {
+            return .uniqueVerified(verified[0])
+        }
+        let sorted = verified.sorted { $0.path < $1.path }
+        return .ambiguous(sorted)
+    }
+
+    public static func inspectLiveBundleSignature(at bundleURL: URL) -> CodeSignatureInfo? {
+        let verifyProc = Process()
+        verifyProc.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        verifyProc.arguments = ["--verify", "--deep", "--strict", bundleURL.path]
+        verifyProc.standardOutput = Pipe()
+        verifyProc.standardError = Pipe()
+        do {
+            try verifyProc.run()
+            verifyProc.waitUntilExit()
+        } catch {
+            return nil
+        }
+        guard verifyProc.terminationStatus == 0 else {
+            return CodeSignatureInfo(
+                isValidStrictSignature: false,
+                bundleIdentifier: nil,
+                teamIdentifier: nil,
+                shortVersionString: nil
+            )
+        }
+
+        let detailProc = Process()
+        detailProc.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        detailProc.arguments = ["-dv", "--verbose=2", bundleURL.path]
+        let errPipe = Pipe()
+        detailProc.standardOutput = Pipe()
+        detailProc.standardError = errPipe
+        var teamID: String?
+        var signedIdentifier: String?
+        if (try? detailProc.run()) != nil {
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            detailProc.waitUntilExit()
+            let output = String(data: errData, encoding: .utf8) ?? ""
+            for line in output.splitlines() {
+                if line.hasPrefix("TeamIdentifier=") {
+                    let value = String(line.dropFirst("TeamIdentifier=".count)).trimmingCharacters(in: .whitespaces)
+                    if !value.isEmpty && value != "not set" {
+                        teamID = value
+                    }
+                } else if line.hasPrefix("Identifier=") {
+                    let value = String(line.dropFirst("Identifier=".count)).trimmingCharacters(in: .whitespaces)
+                    if !value.isEmpty {
+                        signedIdentifier = value
+                    }
+                }
+            }
+        }
+
+        let infoPlistURL = bundleURL
+            .appendingPathComponent("Contents", isDirectory: true)
+            .appendingPathComponent("Info.plist", isDirectory: false)
+        var plistDict: [String: Any] = [:]
+        if let plistData = try? Data(contentsOf: infoPlistURL),
+           let parsed = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any] {
+            plistDict = parsed
+        }
+        let bundleID = (plistDict["CFBundleIdentifier"] as? String) ?? signedIdentifier
+        let shortVersion = (plistDict["CFBundleShortVersionString"] as? String) ?? (plistDict["CFBundleVersion"] as? String)
+
+        return CodeSignatureInfo(
+            isValidStrictSignature: true,
+            bundleIdentifier: bundleID,
+            teamIdentifier: teamID,
+            shortVersionString: shortVersion
+        )
+    }
+
+    public func buildRunEngineScript() -> String {
+        let bundleJSONPath = shellSingleQuote(bundleLocationJSONURL.path)
+        let yourosHomePath = shellSingleQuote(profile.yourosHomeDirectory.path)
+        let portString = String(profile.port)
+
+        var extraExports: [String] = []
+        if profile.port != RuntimeProfile.releasePort {
+            let corsOrigins = "http://127.0.0.1:\(profile.port),http://localhost:\(profile.port)"
+            extraExports.append("export CORS_ALLOWED_ORIGINS=\(shellSingleQuote(corsOrigins))")
+        }
+        if profile.disableExternalDispatch {
+            extraExports.append("export YOUROS_DISABLE_EXTERNAL_DISPATCH=1")
+        }
+        if let defaultWorkspace = profile.defaultWorkspaceDirectory {
+            let quotedWorkspace = shellSingleQuote(defaultWorkspace.path)
+            extraExports.append("if [ -z \"${OSTK_PROJECT_ROOT:-}\" ]; then")
+            extraExports.append("    export OSTK_PROJECT_ROOT=\(quotedWorkspace)")
+            extraExports.append("fi")
+            extraExports.append("/bin/mkdir -p \"$OSTK_PROJECT_ROOT\"")
+        }
+
+        let extraExportsBlock = extraExports.isEmpty ? "" : (extraExports.joined(separator: "\n") + "\n")
+
+        return """
+        #!/bin/bash
+        set -euo pipefail
+
+        BUNDLE_JSON=\(bundleJSONPath)
+        if [ ! -f "$BUNDLE_JSON" ]; then
+            echo "yourOS bundle location file is missing at $BUNDLE_JSON" >&2
+            exit 78
+        fi
+
+        BUNDLE_PATH="$(/usr/bin/plutil -extract bundle_path raw -o - "$BUNDLE_JSON" 2>/dev/null || true)"
+        if [ -z "$BUNDLE_PATH" ]; then
+            echo "yourOS bundle_path entry is empty in $BUNDLE_JSON" >&2
+            exit 78
+        fi
+
+        case "$BUNDLE_PATH" in
+            /Volumes/*|/Volumes|*/.Trash/*|*/.Trash|*/AppTranslocation/*)
+                echo "Refusing to launch engine from invalid bundle path: $BUNDLE_PATH" >&2
+                exit 78
+                ;;
+        esac
+
+        if [ ! -d "$BUNDLE_PATH" ] || [ ! -x "$BUNDLE_PATH/Contents/MacOS/yourOS" ]; then
+            echo "Verified yourOS application bundle was not found at $BUNDLE_PATH" >&2
+            exit 78
+        fi
+
+        PYTHON_BIN="$BUNDLE_PATH/Contents/Resources/runtime/python/bin/python3.13"
+        if [ ! -x "$PYTHON_BIN" ]; then
+            PYTHON_BIN="$BUNDLE_PATH/Contents/Resources/runtime/python/bin/python3"
+        fi
+        if [ ! -x "$PYTHON_BIN" ]; then
+            echo "Bundled Python 3.13 runtime was not found inside $BUNDLE_PATH" >&2
+            exit 78
+        fi
+
+        export YOUROS_BUNDLE_MODE=1
+        export YOUROS_INSTALL_METHOD=mac_app
+        export YOUROS_BUNDLE_PATH="$BUNDLE_PATH"
+        export YOUROS_HOME=\(yourosHomePath)
+        export YOUROS_DIST_DIR="$BUNDLE_PATH/Contents/Resources/app/dist"
+        export YOUROS_APP_ASSETS_DIR="$BUNDLE_PATH/Contents/Resources/assets"
+        export YOUROS_MIGRATIONS_DIR="$BUNDLE_PATH/Contents/Resources/api/migrations"
+        export PORT=\(portString)
+        export YOUROS_PORT=\(portString)
+        \(extraExportsBlock)export PATH="$BUNDLE_PATH/Contents/Resources/runtime/bin:$BUNDLE_PATH/Contents/Resources/runtime/python/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        export PYTHONPATH="$BUNDLE_PATH/Contents/Resources/api"
+        export PYTHONDONTWRITEBYTECODE=1
+
+        /bin/mkdir -p "$YOUROS_HOME"
+        cd "$YOUROS_HOME"
+        exec "$PYTHON_BIN" -m uvicorn main:app --host 127.0.0.1 --port \(portString)
+        """ + "\n"
+    }
+
+    public func buildRunWatchdogScript() -> String {
+        let bundleJSONPath = shellSingleQuote(bundleLocationJSONURL.path)
+        let yourosHomePath = shellSingleQuote(profile.yourosHomeDirectory.path)
+        let watchdogStateDir = shellSingleQuote(
+            profile.appSupportDirectory.appendingPathComponent("watchdog-state", isDirectory: true).path
+        )
+        let portString = String(profile.port)
+        let healthURL = shellSingleQuote("http://127.0.0.1:\(profile.port)/api/health")
+
+        return """
+        #!/bin/bash
+        set -euo pipefail
+
+        BUNDLE_JSON=\(bundleJSONPath)
+        if [ ! -f "$BUNDLE_JSON" ]; then
+            echo "yourOS bundle location file is missing at $BUNDLE_JSON" >&2
+            exit 78
+        fi
+
+        BUNDLE_PATH="$(/usr/bin/plutil -extract bundle_path raw -o - "$BUNDLE_JSON" 2>/dev/null || true)"
+        if [ -z "$BUNDLE_PATH" ]; then
+            echo "yourOS bundle_path entry is empty in $BUNDLE_JSON" >&2
+            exit 78
+        fi
+
+        case "$BUNDLE_PATH" in
+            /Volumes/*|/Volumes|*/.Trash/*|*/.Trash|*/AppTranslocation/*)
+                echo "Refusing to launch watchdog from invalid bundle path: $BUNDLE_PATH" >&2
+                exit 78
+                ;;
+        esac
+
+        WATCHDOG_SCRIPT="$BUNDLE_PATH/Contents/Resources/scripts/backend_watchdog.sh"
+        if [ ! -f "$WATCHDOG_SCRIPT" ]; then
+            echo "Bundled watchdog script was not found at $WATCHDOG_SCRIPT" >&2
+            exit 78
+        fi
+
+        export YOUROS_HOME=\(yourosHomePath)
+        export YOUROS_WATCHDOG_KILL_ONLY=1
+        export YOUROS_WATCHDOG_BACKEND_PORT=\(portString)
+        export YOUROS_WATCHDOG_HEALTH_URL=\(healthURL)
+        export YOUROS_WATCHDOG_STATE_DIR=\(watchdogStateDir)
+
+        /bin/mkdir -p "$YOUROS_HOME" "$YOUROS_WATCHDOG_STATE_DIR"
+        exec /bin/bash "$WATCHDOG_SCRIPT"
+        """ + "\n"
+    }
+
+    private func buildLaunchAgentPlist(
+        label: String,
+        programPath: String,
+        stdoutPath: String,
+        stderrPath: String,
+        processType: String
+    ) throws -> Data {
+        let plist: [String: Any] = [
+            "Label": label,
+            "ProgramArguments": [programPath],
+            "RunAtLoad": true,
+            "KeepAlive": true,
+            "WorkingDirectory": profile.yourosHomeDirectory.path,
+            "StandardOutPath": stdoutPath,
+            "StandardErrorPath": stderrPath,
+            "ProcessType": processType,
+        ]
+        do {
+            return try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        } catch {
+            throw TrampolineError.plistEncodingFailed(label)
+        }
+    }
+
+    private func writeAtomically(data: Data, to destinationURL: URL, permissions: Int) throws {
+        let fm = FileManager.default
+        let parent = destinationURL.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+
+        let tempURL = parent.appendingPathComponent(".\(destinationURL.lastPathComponent).\(UUID().uuidString).tmp")
+        try data.write(to: tempURL, options: .atomic)
+        try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: tempURL.path)
+        if fm.fileExists(atPath: destinationURL.path) {
+            _ = try fm.replaceItemAt(destinationURL, withItemAt: tempURL)
+        } else {
+            try fm.moveItem(at: tempURL, to: destinationURL)
+        }
+        try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: destinationURL.path)
+    }
+
+    private func shellSingleQuote(_ value: String) -> String {
+        let escaped = value.replacingOccurrences(of: "'", with: "'\"'\"'")
+        return "'\(escaped)'"
+    }
+}
+
+private extension String {
+    func splitlines() -> [String] {
+        components(separatedBy: .newlines)
+    }
+}

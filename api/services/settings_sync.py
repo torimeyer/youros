@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -19,6 +20,16 @@ from services.atomic_io import SECRET_FILE_MODE, atomic_write_json
 from services.youros_paths import youros_home
 
 logger = logging.getLogger(__name__)
+
+
+def _external_dispatch_disabled() -> bool:
+    """Return True when isolated dev mode disables remote sync mutations."""
+    return os.environ.get("YOUROS_DISABLE_EXTERNAL_DISPATCH", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
 
 MYOS_DIR = youros_home()
 SYNC_CONFIG_PATH = MYOS_DIR / "sync_config.json"
@@ -148,6 +159,9 @@ def configure(repo_url: str) -> None:
 
 def push() -> dict:
     """Copy user state files into the sync repo, commit, and push."""
+    if _external_dispatch_disabled():
+        return {"result": "disabled", "files": []}
+
     if not is_configured():
         raise RuntimeError("Sync is not configured. Call configure() first.")
 
@@ -217,6 +231,9 @@ def push() -> dict:
 
 def pull() -> dict:
     """Fetch the remote, merge, and copy files back to ~/.youros/."""
+    if _external_dispatch_disabled():
+        return {"result": "disabled", "files": []}
+
     if not is_configured():
         raise RuntimeError("Sync is not configured. Call configure() first.")
 

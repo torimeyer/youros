@@ -131,9 +131,12 @@ describe('QuickCaptureModal', () => {
       target: { value: 'Remind me to call the dentist at 3pm' },
     })
 
+    const expectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone
+
     await waitFor(() => {
       expect(mockedApiPost).toHaveBeenCalledWith('/capture/classify', {
         text: 'Remind me to call the dentist at 3pm',
+        ...(expectedTz ? { time_zone: expectedTz } : {}),
       })
     })
 
@@ -242,9 +245,12 @@ describe('QuickCaptureModal', () => {
     fireEvent.click(micBtn)
     expect(rec.stop).toHaveBeenCalledTimes(1)
 
+    const expectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone
+
     await waitFor(() => {
       expect(mockedApiPost).toHaveBeenCalledWith('/capture/classify', {
         text: 'Remember I prefer short bullet summaries',
+        ...(expectedTz ? { time_zone: expectedTz } : {}),
       })
     })
 
@@ -337,12 +343,15 @@ describe('QuickCaptureModal', () => {
     const input = screen.getByTestId('quick-capture-input') as HTMLTextAreaElement
     expect(input.value).toBe('Fix login spinner')
 
+    const expectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone
+
     await waitFor(() => {
       expect(mockedApiPost).toHaveBeenCalledWith('/capture/classify', {
         text: 'Fix login spinner',
         url: 'https://example.com/issue/7',
         app_name: 'Safari',
         repo_path: '/repos/demo',
+        ...(expectedTz ? { time_zone: expectedTz } : {}),
       })
     })
   })
@@ -376,6 +385,11 @@ describe('QuickCaptureModal', () => {
       )
     })
 
+    expect(
+      (screen.getByLabelText('When should this remind you?') as HTMLInputElement)
+        .value,
+    ).toBe('Today at 6:00 PM')
+
     fireEvent.click(screen.getByTestId('quick-capture-save-btn'))
 
     await waitFor(() => {
@@ -390,6 +404,195 @@ describe('QuickCaptureModal', () => {
     })
 
     expect(await screen.findByText('Reminder set')).toBeInTheDocument()
+  })
+
+  it('passes browser IANA time_zone and initialContext.repoPath in both classify and commit payloads', async () => {
+    const resolvedTz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    expect(Boolean(resolvedTz)).toBe(true)
+
+    mockedApiPost.mockImplementation(async (path: string) => {
+      if (path === '/capture/classify') {
+        return {
+          kind: 'task',
+          title: 'Polish outfit selector spacing',
+          priority: 'P1',
+          repo_path: '/repos/pepper-runway',
+          repo_name: 'pepper-runway',
+          confidence: 'medium',
+        }
+      }
+      if (path === '/capture/commit') {
+        return { ok: true, kind: 'task', id: 'task-99' }
+      }
+      return {}
+    })
+
+    render(
+      <QuickCaptureModal
+        open={true}
+        onClose={vi.fn()}
+        initialContext={{ repoPath: '/repos/pepper-runway' }}
+      />,
+    )
+
+    fireEvent.change(screen.getByTestId('quick-capture-input'), {
+      target: { value: 'Urgent: polish outfit selector spacing' },
+    })
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/capture/classify', {
+        text: 'Urgent: polish outfit selector spacing',
+        time_zone: resolvedTz,
+        repo_path: '/repos/pepper-runway',
+      })
+    })
+
+    fireEvent.click(screen.getByTestId('quick-capture-save-btn'))
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/capture/commit',
+        expect.objectContaining({
+          kind: 'task',
+          text: 'Urgent: polish outfit selector spacing',
+          priority: 'P1',
+          time_zone: resolvedTz,
+          repo_path: '/repos/pepper-runway',
+        }),
+      )
+    })
+  })
+
+  it('formats a human-readable local time preview from fire_at_local with string confidence when time_label is absent', async () => {
+    let callCount = 0
+    mockedApiPost.mockImplementation(async (path: string) => {
+      if (path === '/capture/classify') {
+        callCount += 1
+        if (callCount === 1) {
+          return {
+            kind: 'reminder',
+            title: 'Call the Tokyo office',
+            fire_at_utc: '2026-06-01T06:00:00+00:00',
+            fire_at_local: '2026-06-01T15:00:00+09:00',
+            confidence: 'high',
+          }
+        }
+        return {
+          kind: 'reminder',
+          title: 'Send status note',
+          fire_at_utc: null,
+          fire_at_local: 'Tomorrow at 9:00 AM',
+          confidence: 'medium',
+        }
+      }
+      return {}
+    })
+
+    render(<QuickCaptureModal open={true} onClose={vi.fn()} />)
+
+    fireEvent.change(screen.getByTestId('quick-capture-input'), {
+      target: { value: 'Remind me to call the Tokyo office at 3pm' },
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('capture-kind-reminder')).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+    })
+
+    const timeInput = screen.getByLabelText(
+      'When should this remind you?',
+    ) as HTMLInputElement
+    expect(timeInput.value).toContain('Jun 1')
+    expect(timeInput.value).toMatch(/3:00\s*PM/i)
+
+    fireEvent.change(screen.getByTestId('quick-capture-input'), {
+      target: { value: 'Send status note tomorrow morning' },
+    })
+
+    await waitFor(() => {
+      expect(timeInput.value).toBe('Tomorrow at 9:00 AM')
+    })
+  })
+
+  it('surfaces plain-English speech recognition error messages and ignores benign aborted or no-speech stops', async () => {
+    const instances: MockSpeechInstance[] = []
+
+    class FakeWebkitSpeechRecognition {
+      lang = ''
+      interimResults = false
+      maxAlternatives = 1
+      continuous = false
+      onresult: ((event: SpeechRecognitionEvent) => void) | null = null
+      onend: (() => void) | null = null
+      onerror: ((event: Event) => void) | null = null
+      start = vi.fn()
+      stop = vi.fn()
+      abort = vi.fn()
+
+      constructor() {
+        instances.push(this)
+      }
+    }
+
+    Object.defineProperty(window, 'webkitSpeechRecognition', {
+      configurable: true,
+      writable: true,
+      value: FakeWebkitSpeechRecognition,
+    })
+
+    render(<QuickCaptureModal open={true} onClose={vi.fn()} />)
+
+    const micBtn = screen.getByTestId('quick-capture-mic-btn')
+
+    // 1. Benign no-speech and aborted stops do not surface error alerts
+    fireEvent.click(micBtn)
+    act(() => {
+      instances[0].onerror?.({ error: 'no-speech' } as unknown as Event)
+    })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    fireEvent.click(micBtn)
+    act(() => {
+      instances[1].onerror?.({ error: 'aborted' } as unknown as Event)
+    })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    // 2. Blocked microphone (not-allowed and service-not-allowed)
+    fireEvent.click(micBtn)
+    act(() => {
+      instances[2].onerror?.({ error: 'not-allowed' } as unknown as Event)
+    })
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Microphone access is blocked. Allow microphone access or type your note below.',
+    )
+
+    fireEvent.click(micBtn)
+    act(() => {
+      instances[3].onerror?.({ error: 'service-not-allowed' } as unknown as Event)
+    })
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Microphone access is blocked. Allow microphone access or type your note below.',
+    )
+
+    // 3. Missing microphone (audio-capture)
+    fireEvent.click(micBtn)
+    act(() => {
+      instances[4].onerror?.({ error: 'audio-capture' } as unknown as Event)
+    })
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'No microphone was detected. Type your note below.',
+    )
+
+    // 4. Offline speech service (network)
+    fireEvent.click(micBtn)
+    act(() => {
+      instances[5].onerror?.({ error: 'network' } as unknown as Event)
+    })
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Voice transcription could not reach speech service. Type your note below.',
+    )
   })
 })
 

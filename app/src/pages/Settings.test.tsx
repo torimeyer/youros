@@ -1050,22 +1050,42 @@ describe('Settings - Enter key submit', () => {
   })
 
   describe('Standing instructions', () => {
-    it('renders the Standing instructions section with a textarea and Save button', () => {
+    it('renders the unified AI Instructions card combining Standing instructions and Saved memory', () => {
       renderSettings()
       const section = screen.getByTestId('standing-instructions-section')
       expect(section).toBeInTheDocument()
-      // The standing-instructions content was merged into the "AI behavior" card
-      // during the Settings reorg; the heading now reads "AI behavior". Scope the
-      // lookup to the section because a hidden legacy copy also carries the text.
-      expect(within(section).getByText('AI behavior')).toBeInTheDocument()
-      expect(screen.getByTestId('standing-instructions-textarea')).toBeInTheDocument()
-      expect(screen.getByTestId('standing-instructions-save')).toBeInTheDocument()
+      expect(within(section).getByRole('heading', { name: 'AI Instructions' })).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'AI behavior' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Memory' })).not.toBeInTheDocument()
+      expect(within(section).getByTestId('standing-instructions-textarea')).toBeInTheDocument()
+      expect(within(section).getByTestId('standing-instructions-save')).toBeInTheDocument()
+      expect(within(section).getByTestId('settings-rules-link')).toBeInTheDocument()
+      expect(within(section).getByTestId('memory-editor')).toBeInTheDocument()
+      expect(within(section).getByTestId('memory-save-button')).toBeInTheDocument()
+      expect(within(section).getByTestId('chat-memory-toggle')).toBeInTheDocument()
+      expect(section.querySelector('#memory')).not.toBeNull()
     })
 
     it('uses the standing-instructions id so the Usage page link can deep-link to it', () => {
       renderSettings()
       const section = screen.getByTestId('standing-instructions-section')
       expect(section.id).toBe('standing-instructions')
+    })
+
+    it('opens the Preferences tab so standing-instructions is visible when URL hash is #standing-instructions', () => {
+      const previousHash = window.location.hash
+      window.location.hash = '#standing-instructions'
+      try {
+        renderSettings()
+        const section = screen.getByTestId('standing-instructions-section')
+        let node: HTMLElement | null = section
+        while (node) {
+          expect(node.className).not.toContain('hidden')
+          node = node.parentElement
+        }
+      } finally {
+        window.location.hash = previousHash
+      }
     })
 
     it('saves standing_instructions via PATCH when the Save button is clicked', async () => {
@@ -1544,6 +1564,24 @@ describe('Settings page: Push notifications toggle', () => {
       switchToPreferences()
       expect(screen.queryByRole('heading', { name: 'Shortcuts' })).not.toBeInTheDocument()
       expect(screen.queryByText('Add shortcut')).not.toBeInTheDocument()
+    })
+
+    it('the Compact Mode toggle (Normal / Compact) is gone from Appearance', () => {
+      renderSettings()
+      switchToPreferences()
+      expect(screen.queryByText('Compact Mode')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Normal' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Compact' })).not.toBeInTheDocument()
+    })
+
+    it('Preferences uses two independent vertical stacks and a 2-column Sidebar Features list', () => {
+      renderSettings()
+      switchToPreferences()
+      const prefsGrid = screen.getByTestId('preferences-masonry-grid')
+      expect(prefsGrid).toBeInTheDocument()
+      expect(prefsGrid.children.length).toBe(2)
+      const sidebarSection = screen.getByTestId('sidebar-features-section')
+      expect(sidebarSection.innerHTML).toContain('sm:grid-cols-2')
     })
   })
 })

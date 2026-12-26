@@ -16,8 +16,27 @@ from typing import Any, Optional
 
 from fastapi import WebSocket
 
+from services.app_paths import (
+    get_agents_bundle_dir,
+    get_readonly_policy_path as _app_paths_readonly_policy_path,
+    is_bundled_app,
+    is_inside_app_bundle,
+)
+
 _REPO_ROOT: Path = Path(__file__).resolve().parent.parent.parent
+_DEFAULT_REPO_ROOT: Path = _REPO_ROOT
 _gemini_log = logging.getLogger("myos.chat.gemini_cli")
+
+
+def _effective_workspace_cwd() -> Path:
+    """Return the workspace working directory for Gemini CLI subprocesses."""
+    if _REPO_ROOT != _DEFAULT_REPO_ROOT and not is_inside_app_bundle(_REPO_ROOT):
+        return Path(_REPO_ROOT)
+    if is_bundled_app() or is_inside_app_bundle(_REPO_ROOT):
+        import config as _cfg
+
+        return _cfg.get_active_repo_path()
+    return Path(_REPO_ROOT)
 
 # Env vars that might force API key usage or interfere with CLI OAuth auth.
 BLOCKED_AUTH_ENV_KEYS: frozenset[str] = frozenset({
@@ -130,12 +149,16 @@ def _can_resume_session(tab_id: str, stored_sid: str, messages: list[dict]) -> b
 
 def get_adhoc_agentfile_path() -> Path:
     """Return the path to the model-neutral fallback ad-hoc Agentfile."""
-    return _REPO_ROOT / "agents" / "adhoc-default.agent"
+    if _REPO_ROOT != _DEFAULT_REPO_ROOT and not is_inside_app_bundle(_REPO_ROOT):
+        return Path(_REPO_ROOT) / "agents" / "adhoc-default.agent"
+    return get_agents_bundle_dir() / "adhoc-default.agent"
 
 
 def get_readonly_policy_path() -> Path:
     """Return the path to the Gemini 0.57.0 admin-tier read-only policy TOML."""
-    return _REPO_ROOT / ".gemini" / "policies" / "readonly-critique.toml"
+    if _REPO_ROOT != _DEFAULT_REPO_ROOT and not is_inside_app_bundle(_REPO_ROOT):
+        return Path(_REPO_ROOT) / ".gemini" / "policies" / "readonly-critique.toml"
+    return _app_paths_readonly_policy_path()
 
 
 def build_gemini_readonly_args() -> list[str]:
@@ -691,7 +714,7 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
             logger.warning("skills.run: gemini CLI not found for skill=%s", sid)
             return
 
-        repo_root = Path(__file__).resolve().parent.parent.parent
+        repo_root = _effective_workspace_cwd()
         cmd = [gemini_bin, "-p", prompt, "--skip-trust"]
         logger.info("skills.run: gemini skill=%s recipe=%s", sid, recipe_path.name)
         try:
@@ -827,7 +850,7 @@ async def stream_chat(
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=_build_subprocess_env(api_key=api_key),
-                cwd=str(_REPO_ROOT),
+                cwd=str(_effective_workspace_cwd()),
                 limit=32 * 1024 * 1024,
             )
         except Exception as exc:

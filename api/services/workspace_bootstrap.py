@@ -12,8 +12,10 @@ import stat
 from pathlib import Path
 from typing import Any, Optional
 
+from services.app_paths import is_inside_app_bundle
 from services.atomic_io import SECRET_FILE_MODE, atomic_write_json
 from services.cli_paths import resolve_cli_binary
+from services.youros_paths import youros_home
 
 
 class WorkspaceValidationError(ValueError):
@@ -29,23 +31,6 @@ _FORBIDDEN_SYSTEM_ROOTS = (
     Path("/bin"),
     Path("/sbin"),
 )
-
-
-def is_inside_app_bundle(path: Path) -> bool:
-    """Return True when ``path`` is a macOS ``.app`` bundle or lives inside one."""
-    candidates = [Path(path).expanduser()]
-    try:
-        resolved = candidates[0].resolve(strict=False)
-        if resolved != candidates[0]:
-            candidates.append(resolved)
-    except OSError:
-        pass
-
-    for candidate in candidates:
-        for part in candidate.parts:
-            if part.lower().endswith(".app"):
-                return True
-    return False
 
 
 def _is_forbidden_system_path(path: Path) -> bool:
@@ -81,24 +66,37 @@ def _is_writable_dir(path: Path) -> bool:
 
 
 def _settings_file_path(settings_dir: Optional[Path] = None) -> Path:
-    """Resolve the active ``settings.json`` path cleanly for prod and tests."""
+    """Resolve the active ``settings.json`` path cleanly for prod and tests.
+
+    Prioritizes ``YOUROS_HOME`` (``youros_home()``) as the primary data directory,
+    keeping ``YOUROS_DATA_DIR`` only as a legacy fallback when ``YOUROS_HOME``
+    has not been explicitly pointed at a profile directory.
+    """
     if settings_dir is not None:
         return Path(settings_dir).expanduser() / "settings.json"
 
+    youros_home_env = os.environ.get("YOUROS_HOME", "").strip()
     data_dir_env = os.environ.get("YOUROS_DATA_DIR", "").strip()
-    if data_dir_env:
-        return Path(data_dir_env).expanduser() / "settings.json"
 
     try:
         from services import settings_store as _settings_store
 
-        youros_home_env = os.environ.get("YOUROS_HOME", "").strip()
-        if youros_home_env and Path(youros_home_env).expanduser() != _settings_store._YOUROS_HOME:
-            return Path(youros_home_env).expanduser() / "settings.json"
+        if youros_home_env:
+            expanded_home = Path(youros_home_env).expanduser()
+            if expanded_home != _settings_store._YOUROS_HOME:
+                return expanded_home / "settings.json"
+            if not data_dir_env:
+                return Path(_settings_store.SETTINGS_PATH)
+
+        if data_dir_env:
+            return Path(data_dir_env).expanduser() / "settings.json"
+
         return Path(_settings_store.SETTINGS_PATH)
     except Exception:
-        from services.youros_paths import youros_home
-
+        if youros_home_env:
+            return Path(youros_home_env).expanduser() / "settings.json"
+        if data_dir_env:
+            return Path(data_dir_env).expanduser() / "settings.json"
         return youros_home() / "settings.json"
 
 

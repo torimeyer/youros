@@ -53,20 +53,27 @@ class TestEngineOwnerRecordPersistence:
         from services.engine_ownership import (
             ENGINE_API_SCHEMA_VERSION,
             ENGINE_SERVICE_NAME,
+            get_engine_auth_secret_path,
             get_engine_owner_path,
             read_engine_owner_record,
             write_engine_owner_record,
         )
 
         owner_path = get_engine_owner_path()
+        secret_path = get_engine_auth_secret_path()
         assert owner_path == isolated_data_dir / "engine_owner.json"
+        assert secret_path == isolated_data_dir / "engine_auth_secret"
         assert read_engine_owner_record() is None
 
         written = write_engine_owner_record()
         assert owner_path.exists()
+        assert secret_path.exists()
 
         mode = stat.S_IMODE(owner_path.stat().st_mode)
         assert mode == 0o600
+        assert stat.S_IMODE(secret_path.stat().st_mode) == 0o600
+        secret_val = secret_path.read_text(encoding="utf-8").strip()
+        assert len(secret_val) == 64
 
         raw = json.loads(owner_path.read_text(encoding="utf-8"))
         assert raw == written
@@ -83,6 +90,32 @@ class TestEngineOwnerRecordPersistence:
 
         loaded = read_engine_owner_record()
         assert loaded == written
+
+    def test_youros_home_used_when_data_dir_override_unset(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from services import app_paths
+        from services.engine_ownership import (
+            get_engine_auth_secret_path,
+            get_engine_owner_path,
+        )
+
+        custom_home = tmp_path / "custom_youros_home"
+        custom_home.mkdir(parents=True, exist_ok=True)
+        fallback_dir = tmp_path / "app_paths_fallback"
+        fallback_dir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(app_paths, "get_data_dir", lambda: fallback_dir, raising=False)
+
+        monkeypatch.delenv("YOUROS_DATA_DIR", raising=False)
+        monkeypatch.setenv("YOUROS_HOME", str(custom_home))
+        assert get_engine_owner_path() == custom_home / "engine_owner.json"
+        assert get_engine_auth_secret_path() == custom_home / "engine_auth_secret"
+
+        # Explicit YOUROS_DATA_DIR override still wins when set
+        explicit_dir = tmp_path / "explicit_override"
+        monkeypatch.setenv("YOUROS_DATA_DIR", str(explicit_dir))
+        assert get_engine_owner_path() == explicit_dir / "engine_owner.json"
+        assert get_engine_auth_secret_path() == explicit_dir / "engine_auth_secret"
 
     def test_build_current_identity_caches_instance_id_and_started_at(
         self, isolated_data_dir: Path
@@ -236,6 +269,27 @@ class TestEvaluateAdoption:
         assert decision["protocol_mismatch"] is True
         assert decision["recommended_action"] == "switch_to_terminal"
 
+    def test_terminal_http_to_mac_app_http_recommends_reversible_migration(
+        self, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from services.engine_ownership import evaluate_adoption
+
+        monkeypatch.setenv("YOUROS_INSTALL_METHOD", "mac_app")
+        monkeypatch.setenv("YOUROS_TLS_ENABLED", "0")
+
+        remote = _make_sample_identity(
+            install_method="terminal",
+            protocol="http",
+            port=8000,
+        )
+        decision = evaluate_adoption(remote)
+        assert decision["status"] == "migration_recommended"
+        assert decision["can_adopt"] is False
+        assert decision["reversible_migration_available"] is True
+        assert decision["protocol_mismatch"] is False
+        assert decision["recommended_action"] == "switch_to_mac_app"
+        assert "reversible" in decision["summary"].lower()
+
     def test_incompatible_schema_version_rejected_with_clear_error(
         self, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -251,7 +305,28 @@ class TestEvaluateAdoption:
         assert decision["status"] == "incompatible_version"
         assert decision["can_adopt"] is False
         assert decision["reversible_migration_available"] is False
+        assert decision["recommended_action"] == "downgrade_blocked"
         assert "99" in decision["summary"] or "99" in decision["reason"]
+        combined = f"{decision['summary']} {decision['reason']}".lower()
+        assert "newer youros data" in combined
+        assert "blocked" in combined
+
+    def test_older_schema_version_requests_upgrade_instead_of_downgrade_block(
+        self, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from services.engine_ownership import evaluate_adoption
+
+        monkeypatch.setenv("YOUROS_INSTALL_METHOD", "mac_app")
+
+        remote = _make_sample_identity(
+            install_method="mac_app",
+            api_schema_version=1,
+        )
+        decision = evaluate_adoption(remote, expected_min_schema=2, expected_max_schema=3)
+        assert decision["status"] == "incompatible_version"
+        assert decision["can_adopt"] is False
+        assert decision["reversible_migration_available"] is False
+        assert decision["recommended_action"] == "upgrade_required"
 
     @pytest.mark.parametrize(
         "bad_payload",
@@ -447,3 +522,65 @@ class TestEngineRouter:
         assert after["rollback_available"] is True
         assert after["rollback_plan"]["previous_owner"]["install_method"] == "terminal"
         assert after["rollback_plan"]["previous_owner"]["protocol"] == "https"
+
+    def test_verify_challenge_endpoint_proves_hmac_and_rejects_invalid_nonces(
+        self, client: TestClient, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import hashlib
+        import hmac
+
+        from services.engine_ownership import (
+            compute_challenge_hmac,
+            get_engine_auth_secret_path,
+            get_or_create_engine_auth_secret,
+        )
+
+        monkeypatch.setenv("YOUROS_PORT", "18765")
+        monkeypatch.setenv("YOUROS_PROTOCOL", "http")
+
+        secret = get_or_create_engine_auth_secret()
+        secret_path = get_engine_auth_secret_path()
+        assert secret_path.is_file()
+        assert stat.S_IMODE(secret_path.stat().st_mode) == 0o600
+        assert len(secret) == 64
+        assert int(secret, 16) >= 0
+        # Calling again returns the exact same persisted secret
+        assert get_or_create_engine_auth_secret() == secret
+
+        nonce = "a1b2c3d4e5f60718293a4b5c6d7e8f90_URL-safe"
+        resp = client.post("/api/engine/verify-challenge", json={"nonce": nonce})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["service"] == "youros-engine"
+        assert body["pid"] == os.getpid()
+        assert body["port"] == 18765
+        assert body["protocol"] == "http"
+        assert body["api_schema_version"] == 1
+        assert body["instance_id"]
+
+        expected_msg = f"{nonce}:{body['instance_id']}:18765".encode("utf-8")
+        expected_hmac = hmac.new(
+            secret.encode("utf-8"), expected_msg, hashlib.sha256
+        ).hexdigest()
+        assert body["hmac_sha256"] == expected_hmac
+        assert compute_challenge_hmac(nonce, body["instance_id"], 18765) == expected_hmac
+
+        # Invalid nonces must return HTTP 400
+        for bad_nonce in (
+            "",
+            "too_short_15chr",
+            "x" * 129,
+            "has spaces inside 1234567890",
+            "has:colon:inside:1234567890",
+            "trailing_newline_123456\n",
+            "non_ascii_unicode_12345\u00e9",
+        ):
+            bad_resp = client.post(
+                "/api/engine/verify-challenge", json={"nonce": bad_nonce}
+            )
+            assert bad_resp.status_code == 400, f"Expected 400 for {bad_nonce!r}"
+            with pytest.raises(ValueError):
+                compute_challenge_hmac(bad_nonce, body["instance_id"], 18765)
+
+        missing_resp = client.post("/api/engine/verify-challenge", json={})
+        assert missing_resp.status_code == 400

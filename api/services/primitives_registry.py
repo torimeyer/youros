@@ -16,8 +16,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from services.app_paths import get_app_assets_dir
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+
+REPO_ROOT = get_app_assets_dir()
 
 
 @dataclass(frozen=True)

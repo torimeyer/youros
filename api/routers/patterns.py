@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -22,11 +23,23 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from services.pattern_watcher import promote_tier, store_tier, load_tiers
+from services.youros_paths import youros_home
 
 _log = logging.getLogger(__name__)
 router = APIRouter(tags=["patterns"])
 
-_OBS_DIR = Path.home() / "myos" / "observations"
+_DEFAULT_LEGACY_OBS_DIR = Path.home() / "myos" / "observations"
+_OBS_DIR = _DEFAULT_LEGACY_OBS_DIR
+
+
+def _resolve_obs_dir() -> Path:
+    """Resolve observation directory dynamically, isolating YOUROS_HOME while honoring test overrides."""
+    if _OBS_DIR != _DEFAULT_LEGACY_OBS_DIR:
+        return _OBS_DIR
+    candidate = youros_home() / "observations"
+    if os.environ.get("YOUROS_HOME") or candidate.exists():
+        return candidate
+    return _DEFAULT_LEGACY_OBS_DIR
 
 # ---------------------------------------------------------------------------
 # Parsing and topic-clustering helpers
@@ -59,7 +72,7 @@ _TOPIC_STOPWORDS: frozenset[str] = frozenset({
     "if", "as", "am", "ll", "re", "ve", "don", "doesn", "didn", "can",
     "won", "isn", "aren",
     # Observation boilerplate words
-    "reason", "tori", "later", "defer", "deferred", "another", "time", "day",
+    "reason", "later", "defer", "deferred", "another", "time", "day",
     "skip", "park", "hold", "off", "task", "tasks", "again", "always",
     "having", "blocked", "blocking", "failing", "failed", "fail", "stuck",
     "still", "before", "after", "first", "over", "priority", "low",
@@ -102,7 +115,10 @@ def _extract_topic_tokens(rest: str) -> frozenset[str]:
         if phrase_match:
             source_text = phrase_match.group(1)
         else:
-            source_text = re.sub(r"\breason=", " ", rest)
+            # Drop speaker attribution ("reason=<name> said ...") so whoever
+            # deferred the task never becomes a shared clustering token.
+            source_text = re.sub(r"\breason=[\"']?\w+\s+said\b", " ", rest)
+            source_text = re.sub(r"\breason=", " ", source_text)
 
     tokens = {
         tok
@@ -244,8 +260,11 @@ def _time_ago(iso: str) -> str:
 @router.get("/patterns/clusters")
 async def get_clusters():
     """Return observation clusters for the review panel."""
+    obs_dir = _resolve_obs_dir()
+    if not obs_dir.exists():
+        return {"clusters": []}
     all_bullets: list[dict] = []
-    for md in _OBS_DIR.glob("*.md"):
+    for md in obs_dir.glob("*.md"):
         all_bullets.extend(_parse_bullets(md))
 
     if not all_bullets:

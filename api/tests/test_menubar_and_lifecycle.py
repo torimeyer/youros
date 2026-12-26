@@ -22,18 +22,155 @@ from fastapi.testclient import TestClient
 def test_stop_engine_commands_unload_watchdog_before_backend():
     from services.engine_lifecycle import (
         BACKEND_LAUNCHD_LABEL,
+        DEV_BACKEND_LAUNCHD_LABEL,
+        DEV_WATCHDOG_LAUNCHD_LABEL,
         WATCHDOG_LAUNCHD_LABEL,
         build_stop_engine_commands,
     )
 
     assert BACKEND_LAUNCHD_LABEL == "com.youros.backend"
     assert WATCHDOG_LAUNCHD_LABEL == "com.youros.watchdog"
+    assert DEV_BACKEND_LAUNCHD_LABEL == "com.youros.dev.backend"
+    assert DEV_WATCHDOG_LAUNCHD_LABEL == "com.youros.dev.watchdog"
 
     cmds = build_stop_engine_commands(uid=501)
     assert cmds == [
+        ["launchctl", "disable", "gui/501/com.youros.watchdog"],
         ["launchctl", "bootout", "gui/501/com.youros.watchdog"],
+        ["launchctl", "disable", "gui/501/com.youros.backend"],
         ["launchctl", "bootout", "gui/501/com.youros.backend"],
     ]
+
+    dev_cmds = build_stop_engine_commands(
+        uid=501,
+        backend_label=DEV_BACKEND_LAUNCHD_LABEL,
+        watchdog_label=DEV_WATCHDOG_LAUNCHD_LABEL,
+    )
+    assert dev_cmds == [
+        ["launchctl", "disable", "gui/501/com.youros.dev.watchdog"],
+        ["launchctl", "bootout", "gui/501/com.youros.dev.watchdog"],
+        ["launchctl", "disable", "gui/501/com.youros.dev.backend"],
+        ["launchctl", "bootout", "gui/501/com.youros.dev.backend"],
+    ]
+
+
+def test_start_engine_commands_enable_without_destructive_kill():
+    from services.engine_lifecycle import (
+        DEV_BACKEND_LAUNCHD_LABEL,
+        DEV_WATCHDOG_LAUNCHD_LABEL,
+        build_start_engine_commands,
+    )
+
+    # With plist paths: enable + bootstrap (never kickstart -k)
+    bootstrap_cmds = build_start_engine_commands(
+        uid=501,
+        backend_plist_path="/Users/demo/Library/LaunchAgents/com.youros.backend.plist",
+        watchdog_plist_path="/Users/demo/Library/LaunchAgents/com.youros.watchdog.plist",
+    )
+    assert bootstrap_cmds == [
+        ["launchctl", "enable", "gui/501/com.youros.backend"],
+        [
+            "launchctl",
+            "bootstrap",
+            "gui/501",
+            "/Users/demo/Library/LaunchAgents/com.youros.backend.plist",
+        ],
+        ["launchctl", "enable", "gui/501/com.youros.watchdog"],
+        [
+            "launchctl",
+            "bootstrap",
+            "gui/501",
+            "/Users/demo/Library/LaunchAgents/com.youros.watchdog.plist",
+        ],
+    ]
+    for cmd in bootstrap_cmds:
+        assert "-k" not in cmd
+
+    # Without plist paths: enable + kickstart WITHOUT -k
+    kickstart_cmds = build_start_engine_commands(
+        uid=501,
+        backend_label=DEV_BACKEND_LAUNCHD_LABEL,
+        watchdog_label=DEV_WATCHDOG_LAUNCHD_LABEL,
+    )
+    assert kickstart_cmds == [
+        ["launchctl", "enable", "gui/501/com.youros.dev.backend"],
+        ["launchctl", "kickstart", "gui/501/com.youros.dev.backend"],
+        ["launchctl", "enable", "gui/501/com.youros.dev.watchdog"],
+        ["launchctl", "kickstart", "gui/501/com.youros.dev.watchdog"],
+    ]
+    for cmd in kickstart_cmds:
+        assert "-k" not in cmd
+
+    # Backend-only start when include_watchdog=False
+    backend_only = build_start_engine_commands(uid=501, include_watchdog=False)
+    assert backend_only == [
+        ["launchctl", "enable", "gui/501/com.youros.backend"],
+        ["launchctl", "kickstart", "gui/501/com.youros.backend"],
+    ]
+
+
+def test_validate_profile_labels_blocks_dev_profile_from_production_labels():
+    from services.engine_lifecycle import (
+        BACKEND_LAUNCHD_LABEL,
+        DEV_BACKEND_LAUNCHD_LABEL,
+        DEV_WATCHDOG_LAUNCHD_LABEL,
+        WATCHDOG_LAUNCHD_LABEL,
+        validate_profile_labels,
+    )
+
+    # Valid release and dev combinations succeed
+    validate_profile_labels(
+        is_dev_profile=False,
+        backend_label=BACKEND_LAUNCHD_LABEL,
+        watchdog_label=WATCHDOG_LAUNCHD_LABEL,
+    )
+    validate_profile_labels(
+        is_dev_profile=True,
+        backend_label=DEV_BACKEND_LAUNCHD_LABEL,
+        watchdog_label=DEV_WATCHDOG_LAUNCHD_LABEL,
+    )
+
+    # Dev profile targeting either production label raises ValueError
+    with pytest.raises(ValueError, match="com.youros.backend"):
+        validate_profile_labels(
+            is_dev_profile=True,
+            backend_label=BACKEND_LAUNCHD_LABEL,
+            watchdog_label=DEV_WATCHDOG_LAUNCHD_LABEL,
+        )
+    with pytest.raises(ValueError, match="com.youros.watchdog"):
+        validate_profile_labels(
+            is_dev_profile=True,
+            backend_label=DEV_BACKEND_LAUNCHD_LABEL,
+            watchdog_label=WATCHDOG_LAUNCHD_LABEL,
+        )
+
+
+def test_lifecycle_operation_lock_enforces_0600_and_flock_exclusion(tmp_path: Path):
+    import fcntl
+    import stat
+
+    from services.engine_lifecycle import lifecycle_operation_lock
+
+    lock_dir = tmp_path / "app_support"
+    with lifecycle_operation_lock(lock_dir) as lock_path:
+        assert lock_path == lock_dir / "lifecycle.lock"
+        assert lock_path.is_file()
+        assert stat.S_IMODE(lock_path.stat().st_mode) == 0o600
+
+        probe_fd = os.open(str(lock_path), os.O_RDWR)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(probe_fd)
+
+    # Lock is released cleanly on context exit
+    probe_fd = os.open(str(lock_dir / "lifecycle.lock"), os.O_RDWR)
+    try:
+        fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(probe_fd, fcntl.LOCK_UN)
+    finally:
+        os.close(probe_fd)
 
 
 def test_restart_engine_commands_kickstart_backend_and_watchdog():
@@ -133,7 +270,9 @@ def test_execute_stop_engine_runs_watchdog_then_backend_when_idle_or_forced():
     assert idle_res["ok"] is True
     assert idle_res["executed"] is True
     assert called == [
+        ["launchctl", "disable", "gui/501/com.youros.watchdog"],
         ["launchctl", "bootout", "gui/501/com.youros.watchdog"],
+        ["launchctl", "disable", "gui/501/com.youros.backend"],
         ["launchctl", "bootout", "gui/501/com.youros.backend"],
     ]
 
@@ -147,9 +286,11 @@ def test_execute_stop_engine_runs_watchdog_then_backend_when_idle_or_forced():
     )
     assert forced_res["status"] == "stopped"
     assert forced_res["executed"] is True
-    assert len(called) == 2
+    assert len(called) == 4
     assert called[0][-1].endswith("com.youros.watchdog")
-    assert called[1][-1].endswith("com.youros.backend")
+    assert called[1][-1].endswith("com.youros.watchdog")
+    assert called[2][-1].endswith("com.youros.backend")
+    assert called[3][-1].endswith("com.youros.backend")
 
 
 def test_execute_stop_and_restart_dry_run_never_invokes_runner():
@@ -165,7 +306,9 @@ def test_execute_stop_and_restart_dry_run_never_invokes_runner():
     assert stop_dry["status"] == "dry_run"
     assert stop_dry["executed"] is False
     assert stop_dry["commands"] == [
+        ["launchctl", "disable", "gui/501/com.youros.watchdog"],
         ["launchctl", "bootout", "gui/501/com.youros.watchdog"],
+        ["launchctl", "disable", "gui/501/com.youros.backend"],
         ["launchctl", "bootout", "gui/501/com.youros.backend"],
     ]
     assert called == []

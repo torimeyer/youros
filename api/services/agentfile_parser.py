@@ -37,18 +37,19 @@ from pathlib import Path
 from typing import Optional
 
 from config import PROJECT_ROOT
+from services.app_paths import get_agents_bundle_dir
 from services.youros_paths import youros_home
 
 logger = logging.getLogger(__name__)
 
-AGENTS_DIR = PROJECT_ROOT / "agents"
+AGENTS_DIR = get_agents_bundle_dir()
 # Marketplace and custom agentfiles live outside the built-in dir so the
 # resolver has to look in all three. Without this, agentfile flags like
 # ``LIMIT quick_mode true`` set on a marketplace template (e.g. Roadmap)
 # would be silently ignored because ``get_agent_config_by_template`` only
 # checked ``agents/``. See regression test
 # ``test_roadmap_template_uses_quick_mode``.
-MARKETPLACE_DIR = PROJECT_ROOT / "agents" / "marketplace"
+MARKETPLACE_DIR = AGENTS_DIR / "marketplace"
 try:
     CUSTOM_DIR = youros_home() / "agents" / "custom"
 except Exception:

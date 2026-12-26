@@ -1,19 +1,41 @@
-"""Durable macOS launchd lifecycle helpers for stopping and restarting yourOS.
+"""Durable macOS launchd lifecycle command builders and profile isolation guards.
 
-Stopping the engine must unload ``com.youros.watchdog`` BEFORE
-``com.youros.backend`` so the watchdog does not immediately respawn the
-backend while shutting down. Both stop and restart refuse to run while
-agents are active or approvals are waiting unless ``force=True``.
+Swift's ``LaunchdController`` is the sole runtime executor of ``launchctl`` in
+the native Mac app, while Python's ``build_*`` functions define the canonical
+command sequences locked to Swift in parity unit tests.
+
+Stopping the engine persistently runs ``launchctl disable`` + ``launchctl bootout``
+on ``com.youros.watchdog`` FIRST and ``com.youros.backend`` SECOND so the
+watchdog cannot kill or respawn the backend mid-stop and ``RunAtLoad`` stays
+disabled across login restarts until ``Start Engine`` runs ``launchctl enable``
+plus ``bootstrap`` (or non-destructive ``kickstart`` without ``-k``).
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
-from typing import Any, Callable, Optional
+from pathlib import Path
+from typing import Any, Callable, Iterator, Optional
+
+try:
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - Windows has msvcrt instead of fcntl
+    _fcntl = None  # type: ignore[assignment]
+
+try:
+    import msvcrt as _msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    _msvcrt = None  # type: ignore[assignment]
 
 BACKEND_LAUNCHD_LABEL = "com.youros.backend"
 WATCHDOG_LAUNCHD_LABEL = "com.youros.watchdog"
+DEV_BACKEND_LAUNCHD_LABEL = "com.youros.dev.backend"
+DEV_WATCHDOG_LAUNCHD_LABEL = "com.youros.dev.watchdog"
+PRODUCTION_LAUNCHD_LABELS = frozenset({BACKEND_LAUNCHD_LABEL, WATCHDOG_LAUNCHD_LABEL})
+LIFECYCLE_LOCK_FILENAME = "lifecycle.lock"
+LIFECYCLE_LOCK_MODE = 0o600
 
 _DEFAULT_COMMAND_TIMEOUT_S = 10.0
 
@@ -27,35 +49,140 @@ _NOT_LOADED_MARKERS = (
 
 
 def _resolve_uid(uid: Optional[int]) -> int:
-    return os.getuid() if uid is None else int(uid)
+    if uid is not None:
+        return int(uid)
+    getuid = getattr(os, "getuid", None)
+    return int(getuid()) if callable(getuid) else 0
+
+
+def _domain_target(uid: int) -> str:
+    return f"gui/{uid}"
 
 
 def _service_target(uid: int, label: str) -> str:
     return f"gui/{uid}/{label}"
 
 
-def build_stop_engine_commands(uid: Optional[int] = None) -> list[list[str]]:
-    """Build ``launchctl bootout`` commands stopping watchdog FIRST, then backend."""
+def validate_profile_labels(
+    *,
+    is_dev_profile: bool,
+    backend_label: str,
+    watchdog_label: str,
+) -> None:
+    """Reject empty launchd labels and block dev profiles from production labels."""
+    clean_backend = (backend_label or "").strip()
+    clean_watchdog = (watchdog_label or "").strip()
+    if not clean_backend or not clean_watchdog:
+        raise ValueError("Both backend_label and watchdog_label must be non-empty strings.")
+    if clean_backend == clean_watchdog:
+        raise ValueError("backend_label and watchdog_label must be distinct launchd labels.")
+    if is_dev_profile:
+        for candidate in (clean_backend, clean_watchdog):
+            if candidate in PRODUCTION_LAUNCHD_LABELS:
+                raise ValueError(
+                    f"Development profile refuses to target production launchd label '{candidate}'."
+                )
+
+
+@contextlib.contextmanager
+def lifecycle_operation_lock(lock_dir: Path) -> Iterator[Path]:
+    """Acquire an exclusive flock on ``lock_dir / 'lifecycle.lock'`` (mode 0600)."""
+    resolved_dir = Path(lock_dir).expanduser()
+    resolved_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = resolved_dir / LIFECYCLE_LOCK_FILENAME
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, LIFECYCLE_LOCK_MODE)
+    try:
+        if hasattr(os, "fchmod"):
+            try:
+                os.fchmod(fd, LIFECYCLE_LOCK_MODE)
+            except OSError:
+                pass
+        if _fcntl is not None:
+            _fcntl.flock(fd, _fcntl.LOCK_EX)
+        elif _msvcrt is not None:
+            os.lseek(fd, 0, os.SEEK_SET)
+            _msvcrt.locking(fd, _msvcrt.LK_LOCK, 1)
+        try:
+            yield lock_path
+        finally:
+            try:
+                if _fcntl is not None:
+                    _fcntl.flock(fd, _fcntl.LOCK_UN)
+                elif _msvcrt is not None:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    _msvcrt.locking(fd, _msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+    finally:
+        os.close(fd)
+
+
+def build_stop_engine_commands(
+    uid: Optional[int] = None,
+    *,
+    backend_label: str = BACKEND_LAUNCHD_LABEL,
+    watchdog_label: str = WATCHDOG_LAUNCHD_LABEL,
+) -> list[list[str]]:
+    """Build persistent 4-command stop sequence (watchdog FIRST, backend SECOND)."""
     effective_uid = _resolve_uid(uid)
+    watchdog_target = _service_target(effective_uid, watchdog_label)
+    backend_target = _service_target(effective_uid, backend_label)
     return [
-        ["launchctl", "bootout", _service_target(effective_uid, WATCHDOG_LAUNCHD_LABEL)],
-        ["launchctl", "bootout", _service_target(effective_uid, BACKEND_LAUNCHD_LABEL)],
+        ["launchctl", "disable", watchdog_target],
+        ["launchctl", "bootout", watchdog_target],
+        ["launchctl", "disable", backend_target],
+        ["launchctl", "bootout", backend_target],
     ]
+
+
+def build_start_engine_commands(
+    uid: Optional[int] = None,
+    *,
+    backend_plist_path: Optional[str] = None,
+    watchdog_plist_path: Optional[str] = None,
+    backend_label: str = BACKEND_LAUNCHD_LABEL,
+    watchdog_label: str = WATCHDOG_LAUNCHD_LABEL,
+    include_watchdog: bool = True,
+) -> list[list[str]]:
+    """Build non-destructive start commands (enable + bootstrap or kickstart without -k)."""
+    effective_uid = _resolve_uid(uid)
+    domain = _domain_target(effective_uid)
+    backend_target = _service_target(effective_uid, backend_label)
+
+    commands: list[list[str]] = [
+        ["launchctl", "enable", backend_target],
+    ]
+    if backend_plist_path:
+        commands.append(["launchctl", "bootstrap", domain, str(backend_plist_path)])
+    else:
+        commands.append(["launchctl", "kickstart", backend_target])
+
+    if include_watchdog:
+        watchdog_target = _service_target(effective_uid, watchdog_label)
+        commands.append(["launchctl", "enable", watchdog_target])
+        if watchdog_plist_path:
+            commands.append(["launchctl", "bootstrap", domain, str(watchdog_plist_path)])
+        else:
+            commands.append(["launchctl", "kickstart", watchdog_target])
+
+    return commands
 
 
 def build_restart_engine_commands(
     uid: Optional[int] = None,
     *,
     include_watchdog: bool = True,
+    backend_label: str = BACKEND_LAUNCHD_LABEL,
+    watchdog_label: str = WATCHDOG_LAUNCHD_LABEL,
 ) -> list[list[str]]:
     """Build ``launchctl kickstart -k`` commands for backend (and watchdog when present)."""
     effective_uid = _resolve_uid(uid)
     commands: list[list[str]] = [
-        ["launchctl", "kickstart", "-k", _service_target(effective_uid, BACKEND_LAUNCHD_LABEL)],
+        ["launchctl", "kickstart", "-k", _service_target(effective_uid, backend_label)],
     ]
     if include_watchdog:
         commands.append(
-            ["launchctl", "kickstart", "-k", _service_target(effective_uid, WATCHDOG_LAUNCHD_LABEL)]
+            ["launchctl", "kickstart", "-k", _service_target(effective_uid, watchdog_label)]
         )
     return commands
 

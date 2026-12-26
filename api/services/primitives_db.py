@@ -25,6 +25,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 from pathlib import Path
+from services.app_paths import get_migrations_dir
 from services.youros_paths import youros_home
 
 # ---------------------------------------------------------------------------
@@ -37,7 +38,7 @@ PRIMITIVES_DB_PATH: Path = youros_home() / "primitives.db"
 # Migration catalogue
 # ---------------------------------------------------------------------------
 
-_MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
+_MIGRATIONS_DIR = get_migrations_dir()
 
 # Ordered list of (target_version, sql_filename) pairs.
 # A migration at index i bumps PRAGMA user_version from i to i+1.
