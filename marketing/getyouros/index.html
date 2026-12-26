@@ -203,12 +203,12 @@ cd ~/youros
       </figure>
 
       <details class="tour" style="margin-top: 1.5rem;">
-        <summary class="btn btn-secondary" style="display: inline-flex; cursor: pointer; list-style: none;">Watch full demo (1:45, with narration)</summary>
+        <summary class="btn btn-secondary" style="display: inline-flex; cursor: pointer; list-style: none;">Watch full demo (1:10, with narration)</summary>
         <figure style="margin-top: 1rem;">
-          <video controls playsinline preload="none" poster="/assets/app/specs-v2.webp" width="1280" height="720" aria-label="Full 1 minute 45 second narrated demo of yourOS">
-            <source src="/assets/demo/youros-demo-v1.mp4" type="video/mp4">
+          <video controls playsinline preload="none" poster="/assets/demo/youros-demo-v2.webp" width="1920" height="1080" aria-label="Full 70-second narrated demo of yourOS">
+            <source src="/assets/demo/youros-demo-v2.mp4" type="video/mp4">
           </video>
-          <figcaption class="showcase-note">Full 1:45 narrated walkthrough with captions: Claude, Gemini, and Codex in one thread, structured specs, parallel agents, test receipts, and safe Undo.</figcaption>
+          <figcaption class="showcase-note">Follow a checkout feature from a shared AI conversation to parallel agents, tests, and Undo. Includes narration and captions.</figcaption>
         </figure>
       </details>
     </div>
@@ -271,35 +271,99 @@ cd ~/youros
   <section class="section" id="features" aria-labelledby="features-title">
     <div class="container">
       <div class="section-header">
-        <span class="section-eyebrow">What is inside</span>
-        <h2 class="section-title" id="features-title">Built for how you actually ship</h2>
-        <p class="section-subtitle">Your AI tools are powerful individually. yourOS gives them a shared local workspace to plan, collaborate, execute, and verify work without losing context.</p>
+        <span class="section-eyebrow">Inside yourOS</span>
+        <h2 class="section-title" id="features-title">From first idea to final review</h2>
+        <p class="section-subtitle">Keep your conversations, plans, and agents together in one local workspace.</p>
       </div>
 
       <div class="grid-features">
-        <article class="feature-card">
-          <h3>One conversation. Multiple AIs.</h3>
-          <p>Switch between Claude, Gemini, and Codex inside a chat tab while retaining conversation context, plus read-only repo structure and secret-filtered source excerpts.</p>
+        <article class="feature-card feature-chat">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path class="bubble" d="M44 15h63a9 9 0 0 1 9 9v21a9 9 0 0 1-9 9H62L48 64V54h-4a9 9 0 0 1-9-9V24a9 9 0 0 1 9-9Z"/>
+              <path d="M51 29h45M51 38h23"/>
+              <path class="focus" d="M94 36h61a9 9 0 0 1 9 9v18a9 9 0 0 1-9 9h-4v10l-14-10H94a9 9 0 0 1-9-9V45a9 9 0 0 1 9-9Z"/>
+              <path class="dots" d="M110 54h.1m14 0h.1m14 0h.1"/>
+            </svg>
+          </div>
+          <h3>One chat, three AIs</h3>
+          <p>Switch between Claude, Gemini, and Codex mid-conversation without repeating your question or losing context.</p>
         </article>
-        <article class="feature-card">
-          <h3>From idea to execution</h3>
-          <p>Turn rough thoughts into structured specs with 8 templates and clear acceptance criteria, then link dependencies and target tasks to specific repos.</p>
+        <article class="feature-card feature-plan">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="41" y="17" width="47" height="60" rx="7"/>
+              <path d="M53 32h22M53 42h16M53 52h10M88 47h17m-5-5 5 5-5 5"/>
+              <rect class="focus" x="118" y="10" width="51" height="22" rx="6"/>
+              <path d="m125 21 3 3 6-7m6 4h20"/>
+              <rect x="118" y="37" width="51" height="22" rx="6"/>
+              <rect x="118" y="64" width="51" height="22" rx="6"/>
+              <path d="M128 48h3m9 0h20m-32 27h3m9 0h14"/>
+            </svg>
+          </div>
+          <h3>Turn an idea into a plan</h3>
+          <p>Choose from eight spec templates, define what success looks like, and see which tasks need to happen first.</p>
         </article>
-        <article class="feature-card">
-          <h3>Parallel agents</h3>
-          <p>Run Claude Code background agents in isolated git worktrees with live checklists, or use <strong>Continue with another AI</strong> on Agents to hand work off with a note.</p>
+        <article class="feature-card feature-parallel">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M49 48h19q8 0 8-8V25q0-8 8-8h16M68 48h32M68 48q8 0 8 8v15q0 8 8 8h16"/>
+              <circle class="focus" cx="36" cy="48" r="14"/>
+              <path d="m31 43 5 5-5 5m8 0h4"/>
+              <rect x="100" y="7" width="77" height="20" rx="7"/>
+              <path d="M111 17h43" stroke-width="5"/>
+              <path d="M111 17h54" opacity=".2" stroke-width="5"/>
+              <rect x="100" y="38" width="77" height="20" rx="7"/>
+              <path d="M111 48h24" stroke-width="5"/>
+              <path d="M111 48h54" opacity=".2" stroke-width="5"/>
+              <rect x="100" y="69" width="77" height="20" rx="7"/>
+              <path d="M111 79h34" stroke-width="5"/>
+              <path d="M111 79h54" opacity=".2" stroke-width="5"/>
+            </svg>
+          </div>
+          <h3>Run agents in parallel</h3>
+          <p>Give Claude Code agents separate tasks and follow their live checklists while you work on something else.</p>
         </article>
-        <article class="feature-card">
-          <h3>Stay in control</h3>
-          <p>Choose your permission defaults, inspect commit and test receipts before merging, and undo supported agent commits and chat file edits with a secret-redacted diff preview.</p>
+        <article class="feature-card feature-control">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M24 48h152" stroke-dasharray="3 6"/>
+              <circle cx="32" cy="48" r="7"/>
+              <circle cx="168" cy="48" r="7"/>
+              <path class="focus" d="M100 10q14 11 32 12v22q0 26-32 40-32-14-32-40V22q18-1 32-12Z"/>
+              <path d="m86 46 10 10 19-21" stroke-width="4"/>
+            </svg>
+          </div>
+          <h3>Choose what to approve</h3>
+          <p>Set agent permissions, check test results before merging, and preview supported edits before you undo them.</p>
         </article>
-        <article class="feature-card">
-          <h3>Never lose your place</h3>
-          <p>Search saved AI sessions in Recall, start with Morning Briefings and Quick Capture, and keep your workspace state across restarts.</p>
+        <article class="feature-card feature-recall">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="58" y="12" width="98" height="48" rx="8"/>
+              <rect x="48" y="22" width="98" height="48" rx="8"/>
+              <rect x="38" y="32" width="98" height="48" rx="8"/>
+              <path d="M52 47h42M52 56h30M52 65h38"/>
+              <circle class="focus" cx="130" cy="55" r="21"/>
+              <path d="m145 70 16 15" stroke-width="5"/>
+            </svg>
+          </div>
+          <h3>Pick up where you left off</h3>
+          <p>Find a past conversation with Recall or start your day with a Morning Briefing on work in progress.</p>
         </article>
-        <article class="feature-card">
+        <article class="feature-card feature-tools">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M57 48h86" stroke-dasharray="3 5"/>
+              <rect x="16" y="30" width="38" height="36" rx="10"/>
+              <rect x="146" y="30" width="38" height="36" rx="10"/>
+              <path d="m31 42-6 6 6 6m8-12 6 6-6 6m118 1v-5m8 5V40m8 15V45"/>
+              <rect class="focus" x="75" y="23" width="50" height="50" rx="14"/>
+              <path d="M93 40v-7m14 7v-7m-19 8h24m-22 0v7a10 10 0 0 0 20 0v-7m-10 17v6"/>
+            </svg>
+          </div>
           <h3>Bring your own tools</h3>
-          <p>Use your existing AI accounts, write shared Custom Chat Rules once across providers, import existing AI tool configs, and connect hosted tools like Vercel and PostHog without local server setup.</p>
+          <p>Reuse chat rules across providers, import your AI settings, and connect tools like Vercel and PostHog.</p>
         </article>
       </div>
     </div>
@@ -481,11 +545,11 @@ cd ~/youros
   "@context": "https://schema.org",
   "@type": "VideoObject",
   "name": "yourOS full narrated demo",
-  "description": "A 1 minute 45 second narrated walkthrough of yourOS covering multi-AI chat, structured specs, parallel Claude Code worktree agents, test receipts, safe Undo, and Recall.",
-  "thumbnailUrl": "https://getyouros.com/assets/app/specs-v2.webp",
-  "uploadDate": "2026-12-25T00:00:00Z",
-  "contentUrl": "https://getyouros.com/assets/demo/youros-demo-v1.mp4",
-  "duration": "PT1M45S"
+  "description": "A 70-second narrated walkthrough of yourOS covering multi-AI chat, structured specs, parallel Claude Code worktree agents, checkout tests, Undo, and saved sessions.",
+  "thumbnailUrl": "https://getyouros.com/assets/demo/youros-demo-v2.webp",
+  "uploadDate": "2026-12-26T00:00:00Z",
+  "contentUrl": "https://getyouros.com/assets/demo/youros-demo-v2.mp4",
+  "duration": "PT1M10S"
 }
 </script>
 

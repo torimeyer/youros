@@ -246,9 +246,9 @@ Run `scripts/youros-doctor.sh` for an automated health check with exact fix comm
 
 ## Roadmap & Status
 
-- **Available today:** Multi-provider chat across Claude, Gemini (Antigravity or CLI), and Codex (chat-only; parallel background agents run on Claude Code), honest 4-bucket usage and billing display, self-hosted local fonts, Host-header protection, and multi-device chat sync foundation.
-- **Next up:** A downloadable native **Mac app (`.dmg`)** with menu-bar status, bundled Python runtime, and guided onboarding, plus a **private iPhone and iPad companion** over Tailscale with per-device pairing, push notifications, and remote approvals.
-- **Later:** Cross-provider agent handoff and local OpenAI-compatible endpoints (Ollama and LM Studio).
+- **Available today:** Chat with Claude, Gemini, or Codex, reuse chat rules and connect tools, find past conversations with Recall, turn specs into tasks, run Claude Code agents in parallel, and track usage and costs.
+- **Next up:** Install the Mac app, check progress from the menu bar, run yourOS on Windows, review changes line by line before merging, and resume work after a usage limit resets.
+- **Later:** Ideas under consideration include Codex background tasks, a second opinion from another AI, local models, shared project decisions across agents, scheduled reviews, and approvals from your phone.
 
 View the live roadmap at [getyouros.com/roadmap](https://getyouros.com/roadmap).
 
