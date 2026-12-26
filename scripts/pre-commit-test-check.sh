@@ -111,11 +111,8 @@ fi
 # plus generic "PRIVATE KEY" PEM blocks. A false positive blocks the
 # commit and can be bypassed with `git commit --no-verify` after the
 # user confirms the string is a test fixture, not a real secret.
-SECRETS_PATTERN='AIza[0-9A-Za-z_-]{35}|AQ\.Ab[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|sk-ant-[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z_-]{40,}|-----BEGIN [A-Z ]*PRIVATE KEY-----'
-SECRETS_HITS="$(git diff --cached -U0 | grep -E "^\+" | grep -E "${SECRETS_PATTERN}" || true)"
-if [ -n "${SECRETS_HITS}" ]; then
+if ! git diff --cached -U0 | bash "$REPO_DIR/scripts/scan-secrets.sh"; then
   fail "secret-looking string detected in staged diff."
-  echo "${SECRETS_HITS}" | head -5 | sed 's/^/    /'
   fail "Move the secret to .env or a gitignored config file, then re-stage."
   fail "If this is genuinely not a secret (e.g. a test fixture), bypass with:"
   fail "    git commit --no-verify"

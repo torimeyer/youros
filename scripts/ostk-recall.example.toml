@@ -1,0 +1,5 @@
+# Append this source to the local ostk-recall config to index observations.
+[[sources]]
+kind = "markdown"
+project = "observations"
+paths = ["~/myos/observations"]

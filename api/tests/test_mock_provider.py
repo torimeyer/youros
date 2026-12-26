@@ -75,3 +75,23 @@ async def test_call_model_routes_to_mock_when_env_set(monkeypatch):
     assert full.strip()
     assert any(m["type"] == "token" for m in ws.sent)
     assert ws.sent[-1]["type"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_group_chats_use_the_mock_when_env_set(monkeypatch):
+    """Two-AI chats and broadcasts must not reach a real provider either."""
+    from services import chat_providers as cp
+
+    async def _boom(*a, **k):
+        raise AssertionError("real provider called despite YOUROS_MOCK_LLM")
+
+    monkeypatch.setenv("YOUROS_MOCK_LLM", "1")
+    for name in ("stream_anthropic", "agent_anthropic", "stream_gemini"):
+        monkeypatch.setattr(cp.chat_service, name, _boom)
+
+    ws = FakeWS()
+    await cp.stream_multi_ai_conversation(
+        websocket=ws, models=["claude", "gemini"], user_message="hello both", rounds=1
+    )
+    assert [m for m in ws.sent if m["type"] == "token"]
+    assert not [m for m in ws.sent if m["type"] == "error"]

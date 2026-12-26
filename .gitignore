@@ -22,6 +22,10 @@ __pycache__/
 !.gemini/settings.json
 !.gemini/policies/
 !.gemini/policies/**
+.codex/*
+.agents/
+test-results/
+plans/
 # .mcp.json is gitignored because it contains a per-user Stitch API key.
 # The tracked template is .mcp.json.example. install.sh copies it into
 # place on first install so every user gets a working config skeleton

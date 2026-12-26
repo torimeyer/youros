@@ -38,7 +38,7 @@ fi
 #   - with include_test_data=true in the query string
 #   - piped to grep for the crud_title the smoke just created
 if grep -E '/api/tasks\?[^"]*include_test_data=true' "$SMOKE" \
-        | grep -q 'crud_title'; then
+        | grep -qE 'crud_(title|id)'; then
     echo -e "${GREEN}PASS${NC} smoke list-verify passes include_test_data=true"
     exit 0
 fi

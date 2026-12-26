@@ -67,6 +67,12 @@ STORE_PATH_CONSTANTS = {
     "services.pillar_store": "PILLARS_PATH",
 }
 
+# Stores that work out their location on every call instead of at import time.
+# Map of store module name -> the function that returns the storage path.
+STORE_PATH_FUNCTIONS = {
+    "services.user_rules_store": "rules_dir",
+}
+
 _IN_MEMORY_STORES = frozenset({
     "services.plan_mode_store",
 })
@@ -95,6 +101,15 @@ def test_store_path_is_outside_repo(module_name: str, const_name: str):
     )
 
 
+@pytest.mark.parametrize("module_name,func_name", list(STORE_PATH_FUNCTIONS.items()))
+def test_store_path_function_is_outside_repo(module_name: str, func_name: str):
+    """Same guarantee for stores that resolve their path when asked."""
+    path = getattr(importlib.import_module(module_name), func_name)()
+    assert isinstance(path, Path)
+    assert not _is_inside_repo(path)
+    assert path.resolve().is_relative_to(youros_home().resolve())
+
+
 def test_every_services_store_module_is_covered():
     """Fail if a new *_store.py is added to api/services/ but not listed above.
 
@@ -106,7 +121,7 @@ def test_every_services_store_module_is_covered():
         f"services.{p.stem}"
         for p in services_dir.glob("*_store.py")
     )
-    covered = sorted(STORE_PATH_CONSTANTS.keys())
+    covered = sorted({*STORE_PATH_CONSTANTS, *STORE_PATH_FUNCTIONS})
     missing = set(found_stores) - set(covered) - _IN_MEMORY_STORES
     assert not missing, (
         f"New store modules are not covered by the data-safety check: {sorted(missing)}. "

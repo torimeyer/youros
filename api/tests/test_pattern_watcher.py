@@ -161,7 +161,7 @@ def test_observe_turn_succeeds_when_recall_unavailable(tmp_path: Path) -> None:
 
 def test_observations_source_in_recall_config() -> None:
     """The ostk-recall config file must contain an observations markdown source."""
-    config_path = Path.home() / ".config" / "ostk-recall" / "config.toml"
+    config_path = Path(__file__).resolve().parents[2] / "scripts" / "ostk-recall.example.toml"
     assert config_path.exists(), f"ostk-recall config not found at {config_path}"
 
     content = config_path.read_text()

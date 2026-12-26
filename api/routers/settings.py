@@ -367,19 +367,22 @@ async def patch_settings(body: dict, request: Request = None):
 
 
 @router.get("/settings/chat-backend-status")
-async def chat_backend_status():
+async def chat_backend_status(force: bool = False):
     """Report whether local subscription programs (Claude, Gemini) are ready.
 
     The Settings page uses this to show live ready/not-ready indicators
     next to the backend options so the user can see at a glance whether
     they can flip to the subscription pathway.
     """
-    claude_available = await claude_code_provider.is_claude_code_available(force=True)
-    # No force=True: honor the cached result so a Settings poll never triggers a
-    # fresh gemini CLI fork. The startup probe + TTL keep this fresh enough for a
-    # ready/not-ready indicator, and it no longer wedges the loop (->1806).
-    gemini_available = await gemini_cli_provider.is_gemini_cli_available()
-    antigravity = await antigravity_provider.status(force=True)
+    import asyncio
+
+    # Run all three readiness probes concurrently, honoring the Gemini CLI and
+    # Antigravity TTL caches on routine Settings polls unless force=True is requested.
+    claude_available, gemini_available, antigravity = await asyncio.gather(
+        claude_code_provider.is_claude_code_available(force=True),
+        gemini_cli_provider.is_gemini_cli_available(force=force),
+        antigravity_provider.status(force=force),
+    )
     preference = settings_store.get("chat_backend_preference", "auto")
     return {
         "antigravity": antigravity,
