@@ -93,6 +93,9 @@ async def test_notifications_mutations_publish_snapshots_and_quarantine_corrupt(
 
     async with bus.subscribe() as q:
         created = svc.add(type="info", title="Hello", body="World")
+        ev_live = await asyncio.wait_for(q.get(), timeout=1.0)
+        assert ev_live.type == "notification_added"
+        assert ev_live.payload["notification"]["id"] == created.id
         ev_add = await asyncio.wait_for(q.get(), timeout=1.0)
         assert ev_add.type == "snapshot"
         assert isinstance(ev_add.payload["notifications"], list)
@@ -106,7 +109,11 @@ async def test_notifications_mutations_publish_snapshots_and_quarantine_corrupt(
         assert ev_read.payload["notifications"][0]["read"] is True
 
         second = svc.add(type="info", title="Two", body="Body")
-        _ = await asyncio.wait_for(q.get(), timeout=1.0)
+        ev_second_live = await asyncio.wait_for(q.get(), timeout=1.0)
+        assert ev_second_live.type == "notification_added"
+        assert ev_second_live.payload["notification"]["id"] == second.id
+        ev_second_snap = await asyncio.wait_for(q.get(), timeout=1.0)
+        assert ev_second_snap.type == "snapshot"
 
         svc.mark_all_read()
         ev_all = await asyncio.wait_for(q.get(), timeout=1.0)

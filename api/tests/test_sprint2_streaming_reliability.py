@@ -386,10 +386,11 @@ class TestWebSocketCancelAndShortcuts:
         empty_user_specs.mkdir()
         monkeypatch.setenv("MYOS_USER_SPECS_DIR", str(empty_user_specs))
 
-        # Create a temporary draft inside the real repo's docs/draft/ and clean it up.
-        repo_root = Path(chat_router.__file__).resolve().parents[2]
-        draft_dir = repo_root / "docs" / "draft"
+        # Create a temporary draft inside the active project's docs/draft/.
+        active_project = tmp_path / "active-project"
+        draft_dir = active_project / "docs" / "draft"
         draft_dir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv("OSTK_PROJECT_ROOT", str(active_project))
         slug = "sprint2-track2c-probe-spec"
         draft_file = draft_dir / f"{slug}.md"
         draft_file.write_text("---\ntitle: probe\n---\n\n- [ ] item\n")

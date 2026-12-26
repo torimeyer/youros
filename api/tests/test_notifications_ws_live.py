@@ -53,8 +53,11 @@ def test_notifications_ws_receives_snapshot_and_live_added_and_updated_events(
             assert live_added["notification"]["id"] == added.id
             assert live_added["notification"]["title"] == "Agent finished"
             assert live_added["notification"]["action_url"] == "/agents"
+            snap_after_add = ws.receive_json()
+            assert snap_after_add["type"] == "snapshot"
+            assert snap_after_add["notifications"][0]["id"] == added.id
 
-            # Target dedup update emits notification_updated with bumped count
+            # Target dedup update emits notification_updated with bumped count, then snapshot
             updated = notif_mod.notifications_service.add(
                 type="agent",
                 title="Agent finished again",
@@ -67,8 +70,11 @@ def test_notifications_ws_receives_snapshot_and_live_added_and_updated_events(
             assert live_updated["type"] == "notification_updated"
             assert live_updated["notification"]["id"] == added.id
             assert live_updated["notification"]["metadata"]["count"] == 2
+            snap_after_update = ws.receive_json()
+            assert snap_after_update["type"] == "snapshot"
+            assert snap_after_update["notifications"][0]["metadata"]["count"] == 2
 
-            # Singleton roadmap_ready dedup also emits notification_updated
+            # Singleton roadmap_ready dedup also emits notification_updated, then snapshot
             first_rm = notif_mod.notifications_service.add(
                 type="roadmap_ready",
                 title="Roadmap ready",
@@ -78,6 +84,9 @@ def test_notifications_ws_receives_snapshot_and_live_added_and_updated_events(
             rm_added_frame = ws.receive_json()
             assert rm_added_frame["type"] == "notification_added"
             assert rm_added_frame["notification"]["id"] == first_rm.id
+            rm_added_snap = ws.receive_json()
+            assert rm_added_snap["type"] == "snapshot"
+            assert rm_added_snap["notifications"][0]["id"] == first_rm.id
 
             second_rm = notif_mod.notifications_service.add(
                 type="roadmap_ready",
@@ -90,6 +99,9 @@ def test_notifications_ws_receives_snapshot_and_live_added_and_updated_events(
             assert rm_updated_frame["type"] == "notification_updated"
             assert rm_updated_frame["notification"]["id"] == first_rm.id
             assert rm_updated_frame["notification"]["metadata"]["count"] == 2
+            rm_updated_snap = ws.receive_json()
+            assert rm_updated_snap["type"] == "snapshot"
+            assert rm_updated_snap["notifications"][0]["metadata"]["count"] == 2
 
 
 def test_notifications_ws_live_publish_from_worker_thread_and_safe_without_loop(
@@ -135,3 +147,7 @@ def test_notifications_ws_live_publish_from_worker_thread_and_safe_without_loop(
             assert frame["type"] == "notification_added"
             assert frame["notification"]["id"] == created_holder[0].id
             assert frame["notification"]["type"] == "approval_needed"
+
+            snap_after_worker = ws.receive_json()
+            assert snap_after_worker["type"] == "snapshot"
+            assert snap_after_worker["notifications"][0]["id"] == created_holder[0].id

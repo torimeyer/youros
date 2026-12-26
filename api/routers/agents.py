@@ -1947,7 +1947,7 @@ def _close_orphan_plan_transcript(name: str) -> bool:
     try:
         from config import PROJECT_ROOT as _root
         from services.ostk import ostk as _ostk
-        t_path = get_transcripts_dir(_Path(_root)) / f"{name}.md"
+        t_path = get_transcripts_dir(Path(_root)) / f"{name}.md"
         if not t_path.exists():
             return False
         text = t_path.read_text(errors="replace")

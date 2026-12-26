@@ -1483,8 +1483,12 @@ class TestChatWebSocketHandshakeNeverBlocksEventLoop:
 
         async def fake_stream_anthropic(self, messages, websocket, tab_id="", claude_tier=""):
             # Mock: send two tokens and the done event to match the shape
-            # production emits on success.
+            # production emits on success. Yield briefly between tokens so
+            # the event-loop ticker records ticks during the live turn even
+            # on fast runners where handshake finishes in < tick_interval
+            # before TestClient cancels the ASGI task on websocket close.
             await websocket.send_json({"type": "token", "data": "hi "})
+            await asyncio.sleep(tick_interval * 2.5)
             await websocket.send_json({"type": "token", "data": "there"})
             await websocket.send_json({
                 "type": "done",
@@ -1510,11 +1514,16 @@ class TestChatWebSocketHandshakeNeverBlocksEventLoop:
                     tick_gaps.append(loop.time() - t0 - tick_interval)
 
             ticker_task = loop.create_task(ticker())
+            await asyncio.sleep(0)
             try:
                 await app(scope, receive, send)
             finally:
                 stop.set()
-                await ticker_task
+                ticker_task.cancel()
+                try:
+                    await ticker_task
+                except asyncio.CancelledError:
+                    pass
 
         with patch.object(
             ChatService, "stream_anthropic", new=fake_stream_anthropic

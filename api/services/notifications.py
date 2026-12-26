@@ -117,27 +117,39 @@ class NotificationsService:
     def _capture_running_loop(self) -> Optional[asyncio.AbstractEventLoop]:
         return _capture_running_loop()
 
-    def _publish_snapshot(self) -> None:
-        """Best-effort broadcast of the latest notification snapshot onto the WS bus."""
+    def _publish_bus_events(self, events: list[tuple[str, dict]]) -> None:
+        """Best-effort non-blocking ordered publish onto the notifications WS bus."""
+        if not events:
+            return
         try:
             from services.notifications_events import bus
 
-            payload = {"notifications": [n.to_dict() for n in self.list_all()]}
-
             async def _emit() -> None:
-                try:
-                    await bus.publish("snapshot", payload)
-                except Exception:
-                    pass
+                for event_type, payload in events:
+                    try:
+                        await bus.publish(event_type, payload)
+                    except Exception:
+                        pass
 
-            loop = self._capture_running_loop()
-            if loop is not None:
-                loop.create_task(_emit())
+            running_loop = self._capture_running_loop()
+            if running_loop is not None:
+                running_loop.create_task(_emit())
                 return
-            if _captured_loop is not None and _captured_loop.is_running():
-                _captured_loop.call_soon_threadsafe(lambda: _captured_loop.create_task(_emit()))
+            target_loop = _active_event_loop or _captured_loop
+            if (
+                target_loop is not None
+                and not target_loop.is_closed()
+                and target_loop.is_running()
+            ):
+                asyncio.run_coroutine_threadsafe(_emit(), target_loop)
         except Exception:
             pass
+
+    def _publish_snapshot(self, notifications: Optional[list[Notification]] = None) -> None:
+        """Best-effort broadcast of the latest notification snapshot onto the WS bus."""
+        items = notifications if notifications is not None else self.list_all()
+        payload = {"notifications": [n.to_dict() for n in items]}
+        self._publish_bus_events([("snapshot", payload)])
 
     def _load(self) -> list[Notification]:
         self._capture_running_loop()
@@ -282,8 +294,9 @@ class NotificationsService:
                         "count": prev_count + 1,
                     }
                     self._save(notifications)
-                    self._publish_snapshot()
-                    self._publish_live_event("notification_updated", existing)
+                    self._publish_live_and_snapshot(
+                        "notification_updated", existing, notifications
+                    )
                     return existing
 
             # Dedup: if a notification with the same (type, target) already
@@ -316,8 +329,9 @@ class NotificationsService:
                             "count": prev_count + 1,
                         }
                         self._save(notifications)
-                        self._publish_snapshot()
-                        self._publish_live_event("notification_updated", existing)
+                        self._publish_live_and_snapshot(
+                            "notification_updated", existing, notifications
+                        )
                         return existing
 
             notifications.insert(0, n)
@@ -328,37 +342,35 @@ class NotificationsService:
                 notifications = notifications[:MAX_NOTIFICATIONS]
 
             self._save(notifications)
-            self._publish_snapshot()
+            snapshot_items = list(notifications)
 
         # Fire a web push notification so the user sees it even when
         # the browser tab is in the background or closed.
         self._send_push(n)
-        self._publish_live_event("notification_added", n)
+        # Emit the single-item live event before the full snapshot so native
+        # Mac NotificationBridge evaluates deduplication and alerts first, then
+        # reconciles unreadCount from the snapshot (and Web applies snapshot).
+        self._publish_live_and_snapshot("notification_added", n, snapshot_items)
 
         return n
 
+    def _publish_live_and_snapshot(
+        self,
+        event_type: str,
+        notification: "Notification",
+        notifications: list["Notification"],
+    ) -> None:
+        """Publish a live single-item event followed deterministically by a snapshot."""
+        self._publish_bus_events(
+            [
+                (event_type, {"notification": notification.to_dict()}),
+                ("snapshot", {"notifications": [item.to_dict() for item in notifications]}),
+            ]
+        )
+
     def _publish_live_event(self, event_type: str, notification: "Notification") -> None:
         """Best-effort non-blocking publish to the live notifications WebSocket bus."""
-        try:
-            from services.notifications_events import bus
-
-            payload = {"notification": notification.to_dict()}
-            running_loop = _capture_running_loop()
-            if running_loop is not None:
-                running_loop.create_task(bus.publish(event_type, payload))
-                return
-            target_loop = _active_event_loop
-            if (
-                target_loop is not None
-                and not target_loop.is_closed()
-                and target_loop.is_running()
-            ):
-                asyncio.run_coroutine_threadsafe(
-                    bus.publish(event_type, payload),
-                    target_loop,
-                )
-        except Exception:
-            pass
+        self._publish_bus_events([(event_type, {"notification": notification.to_dict()})])
 
     _URGENT_NOTIFICATION_TYPES = frozenset({
         "approval_needed",
