@@ -111,6 +111,12 @@ class TestApprovalTokens:
         def _collect_paths(route_list, prefix=""):
             found = set()
             for r in route_list:
+                if hasattr(r, "effective_route_contexts"):
+                    for ctx in r.effective_route_contexts():
+                        ctx_path = getattr(ctx, "path", "") or getattr(getattr(ctx, "starlette_route", None), "path", "") or getattr(getattr(ctx, "original_route", None), "path", "")
+                        if ctx_path:
+                            found.add(ctx_path)
+                    continue
                 path = getattr(r, "path", "") or ""
                 full = f"{prefix.rstrip('/')}/{path.lstrip('/')}" if prefix and path else (prefix or path)
                 nested = getattr(r, "routes", None)

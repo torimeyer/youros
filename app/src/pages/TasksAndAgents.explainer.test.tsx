@@ -88,18 +88,15 @@ describe('Agents page plain-English explainer and empty state', () => {
     mockedApiPost.mockResolvedValue({ ok: true })
   })
 
-  it('renders the plain-English subtitle under Active Sessions', async () => {
+  it('renders the Active Sessions heading without duplicating the top Agents banner', async () => {
     render(
       <MemoryRouter>
         <Agents />
       </MemoryRouter>
     )
 
-    const explainer = await screen.findByTestId('agents-explainer')
-    expect(explainer).toBeInTheDocument()
-    expect(explainer).toHaveTextContent(/Background workers that finish tasks on their own/i)
-    expect(explainer).toHaveTextContent(/separate copy of your project/i)
-    expect(explainer.textContent).not.toContain('\u2014')
+    expect(await screen.findByText('Active Sessions')).toBeInTheDocument()
+    expect(screen.queryByTestId('agents-explainer')).not.toBeInTheDocument()
   })
 
   it('replaces broken template copy with a 3-point When to use an agent guide and Start an agent CTA', async () => {

@@ -41,6 +41,15 @@ def _ws_paths() -> list[str]:
 
     def _walk(routes, prefix: str = "") -> None:
         for route in routes:
+            if hasattr(route, "effective_route_contexts"):
+                for ctx in route.effective_route_contexts():
+                    orig = getattr(ctx, "original_route", None)
+                    star = getattr(ctx, "starlette_route", None)
+                    if isinstance(orig, WebSocketRoute) or isinstance(star, WebSocketRoute):
+                        full = getattr(ctx, "path", "") or getattr(star, "path", "") or getattr(orig, "path", "")
+                        if full:
+                            paths.append(re.sub(r"\{[^}]+\}", "x", full))
+                continue
             if isinstance(route, WebSocketRoute):
                 full = (
                     (prefix.rstrip("/") + "/" + route.path.lstrip("/"))
