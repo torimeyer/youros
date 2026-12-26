@@ -582,7 +582,7 @@ async def test_calendar_create_event_success(client, tmp_path):
 
     fake_event = {
         "id": "new-event-1",
-        "summary": "Pepper magic show field trip",
+        "summary": "Alex Rivera magic show field trip",
         "start": {"date": "2026-04-28"},
         "end": {"date": "2026-04-29"},
         "htmlLink": "https://calendar.google.com/event?eid=abc123",
@@ -598,7 +598,7 @@ async def test_calendar_create_event_success(client, tmp_path):
         resp = await client.post(
             "/api/calendar/events",
             json={
-                "summary": "Pepper magic show field trip",
+                "summary": "Alex Rivera magic show field trip",
                 "start": "2026-04-28",
                 "all_day": True,
             },
@@ -607,7 +607,7 @@ async def test_calendar_create_event_success(client, tmp_path):
     assert resp.status_code == 200
     data = resp.json()
     assert data["ok"] is True
-    assert data["event"]["summary"] == "Pepper magic show field trip"
+    assert data["event"]["summary"] == "Alex Rivera magic show field trip"
     assert data["event"]["id"] == "new-event-1"
 
 
@@ -749,7 +749,7 @@ async def test_tool_create_calendar_event_success(tmp_path):
 
     fake_event = {
         "id": "new-ev-42",
-        "summary": "Pepper magic show field trip",
+        "summary": "Alex Rivera magic show field trip",
         "start": {"date": "2026-04-28"},
         "end": {"date": "2026-04-29"},
         "htmlLink": "https://calendar.google.com/event?eid=xyz",
@@ -763,12 +763,12 @@ async def test_tool_create_calendar_event_success(tmp_path):
         ),
     ):
         result = await execute_tool("create_calendar_event", {
-            "title": "Pepper magic show field trip",
+            "title": "Alex Rivera magic show field trip",
             "start": "2026-04-28",
             "all_day": True,
         })
 
-    assert "Pepper magic show field trip" in result
+    assert "Alex Rivera magic show field trip" in result
     assert "2026-04-28" in result
 
 

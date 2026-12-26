@@ -8736,7 +8736,7 @@ async def test_list_agents_user_spawned_only_excludes_main_session():
         "status": "running",
         "source": "claude-code",
         "model": "sonnet",
-        "description": "Claude Code session (cwd: /Users/tori/claude/torios)",
+        "description": "Claude Code session (cwd: /Users/alex/projects/youros)",
         "spawned_at": now_iso,
         "last_heartbeat_at": now_iso,
     }
@@ -8744,7 +8744,7 @@ async def test_list_agents_user_spawned_only_excludes_main_session():
         "status": "running",
         "source": "claude-code",
         "model": "sonnet",
-        "description": "Claude Code session (cwd: /Users/tori/claude/torios)",
+        "description": "Claude Code session (cwd: /Users/alex/projects/youros)",
         "spawned_at": now_iso,
         "last_heartbeat_at": now_iso,
     }

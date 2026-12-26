@@ -1,11 +1,11 @@
 ---
 name: pre-design-audit
-description: Run before proposing any new file, component, or service. Checks three signals (codebase literal, codebase semantic, git log, needles/specs) and produces a clearance report. MATCH FOUND or POSSIBLE MATCH blocks design until reuse or justification is written.
+description: Run before proposing any new file, component, or service. Checks four signals (codebase literal, codebase semantic, git log, needles/specs) and produces a clearance report. MATCH FOUND or POSSIBLE MATCH blocks design until reuse or justification is written.
 ---
 
 # Pre-design audit
 
-Run this before creating any new file, component, or service. Catches things that already exist before the design conversation begins — including same-purpose components with different names.
+Run this before creating any new file, component, or service. Catches things that already exist before the design conversation begins, including same-purpose components with different names.
 
 ## When to invoke
 
@@ -18,14 +18,14 @@ Run this before creating any new file, component, or service. Catches things tha
 Run the audit script for each proposed concept name:
 
 ```bash
-python3 ~/.myos/pre-design-audit.py "<ConceptName>" --repo-root "$(git rev-parse --show-toplevel)"
+python3 scripts/pre-design-audit.py "<ConceptName>" --repo-root "$(git rev-parse --show-toplevel)"
 ```
 
 The script checks:
-1. **Codebase (literal)** — filename glob + grep in `app/src/`, `frontend/src/`, `api/` for the exact concept name (excluding test files)
-2. **Codebase (semantic)** — splits the concept name into camelCase tokens, expands with synonyms, and searches filenames for same-purpose components with different names
-3. **Git log** — last 30 commits on `origin/main` for the concept name
-4. **Needles/Specs** — `docs/spec/` and `~/.myos/specs/` for any mention
+1. **Codebase (literal)**: filename glob + grep in `app/src/`, `api/`, and `scripts/` for the exact concept name (excluding test files)
+2. **Codebase (semantic)**: splits the concept name into camelCase tokens, expands with synonyms, and searches filenames for same-purpose components with different names
+3. **Git log**: last 30 commits on `origin/main` for the concept name
+4. **Needles/Specs**: `~/.youros/specs/` (`$YOUROS_HOME/specs`), `docs/spec/`, and `~/.myos/specs/` for matching spec files
 
 ## Clearance report format
 
@@ -41,7 +41,7 @@ The script outputs a table like this:
 | Git log  | none |
 | Needles/Specs | none |
 
-POSSIBLE MATCH — a different-named component may serve the same purpose.
+POSSIBLE MATCH: a different-named component may serve the same purpose.
 Review the semantic hits above and choose before proceeding:
 - [ ] Reuse the existing component (state which file and how)
 - [ ] Confirm these are genuinely different (state the distinction)
@@ -49,15 +49,15 @@ Review the semantic hits above and choose before proceeding:
 
 If a literal match exists: `MATCH FOUND` (hard block).
 If only semantic hits exist: `POSSIBLE MATCH` (soft block requiring written review).
-If no signals fire: `CLEAR — no existing equivalent found. Proceed with design.`
+If no signals fire: `CLEAR: no existing equivalent found. Proceed with design.`
 
 ## How semantic matching works
 
 The semantic signal splits the concept name at camelCase boundaries:
-- `SourceBadge` → tokens `["source", "badge"]`
-- `ClaimSourceChip` → tokens `["claim", "source", "chip"]`
+- `SourceBadge` -> tokens `["source", "badge"]`
+- `ClaimSourceChip` -> tokens `["claim", "source", "chip"]`
 
-Each token is expanded with synonyms (e.g., `badge` → `chip, pill, tag, indicator`). A file is a POSSIBLE MATCH when:
+Each token is expanded with synonyms (e.g., `badge` -> `chip, pill, tag, indicator`). A file is a POSSIBLE MATCH when:
 - Its filename stem contains **2+ expanded terms**, AND
 - At least **1 original (un-expanded) token** is present in the stem
 
@@ -86,7 +86,7 @@ If the script can't be run (no shell access, offline), perform the check manuall
 search(query="<ComponentName>", scope="code")
 search(query="<purpose description>", mode="semantic", scope="code")
 git fetch origin main && git log --oneline -30 origin/main | grep -i "<concept>"
-grep -rl "<concept>" docs/spec/
+grep -rl "<concept>" ~/.youros/specs/ docs/spec/ 2>/dev/null
 ```
 
 Produce the same clearance table from the results. For the semantic check, search for synonyms of each camelCase token manually.
@@ -94,6 +94,6 @@ Produce the same clearance table from the results. For the semantic check, searc
 ## Integration points
 
 This skill is invoked by:
-1. **Brainstorming** — at Step 1 ("Explore project context"), before asking clarifying questions
-2. **Writing-plans** — before listing any file as `Create:` in the file structure section
-3. **Subagent briefs** — before writing any new file to disk (per `feedback_subagent_prompt_template.md` Rule 6)
+1. **Brainstorming**: at Step 1 ("Explore project context"), before asking clarifying questions
+2. **Writing-plans**: before listing any file as `Create:` in the file structure section
+3. **Subagent briefs**: before writing any new file to disk (per `feedback_subagent_prompt_template.md` Rule 6)

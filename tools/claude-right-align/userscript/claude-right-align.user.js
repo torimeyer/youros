@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         Claude Right-Align User Messages
-// @namespace    https://github.com/myos/claude-right-align
+// @namespace    https://github.com/youros/claude-right-align
 // @version      1.0.0
 // @description  Right-aligns your messages in claude.ai so they appear on the right side, like in iMessage or WhatsApp.
-// @author       myOS
+// @author       yourOS
 // @match        https://claude.ai/*
 // @grant        GM_addStyle
 // @run-at       document-idle

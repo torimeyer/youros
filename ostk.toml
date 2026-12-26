@@ -1,14 +1,14 @@
-# ostk.toml — myOS
+# ostk.toml: yourOS
 # Derived from os-tack/ostk.ai bail
 
 [project]
-name = "myos"
+name = "youros"
 bail = "os-tack/ostk.ai"
 
-# ostk.toml — myOS kernel configuration
-# os-tack/ostk.ai — the distributed OS seed repository
+# ostk.toml: yourOS kernel configuration
+# os-tack/ostk.ai: the distributed OS seed repository
 
-kernel = ">=3.2.0, <4.0.0"
+kernel = ">=3.2.0, <8.0.0"
 
 [authorization]
 # Trust is GPG web-of-trust, not platform accounts.
@@ -42,7 +42,7 @@ steps = [
   "environment-detect",   # git repo, GPG key, identity
   "humanfile-create",     # governance document
   "os-init",              # .ostk/ with isolation + default pin
-  "import-offer"          # git history → audit trail
+  "import-offer"          # git history -> audit trail
 ]
 
 [pins]

@@ -71,7 +71,7 @@ async def test_locks_event_bus_subscriber_count():
 
 @pytest.mark.asyncio
 async def test_locks_event_bus_queue_full_does_not_raise():
-    """A full subscriber queue is silently skipped — publish never raises."""
+    """A full subscriber queue is silently skipped, publish never raises."""
     from services.locks_events import LocksEventBus
 
     bus = LocksEventBus()
@@ -81,6 +81,10 @@ async def test_locks_event_bus_queue_full_does_not_raise():
             q.put_nowait([{"name": f"lock-{i}"}])
         # This publish should not raise even though the queue is full
         await bus.publish([{"name": "overflow-lock"}])
+        assert bus.cached == [{"name": "overflow-lock"}]
+        assert q.full()
+        assert q.qsize() == 100
+        assert q.get_nowait() == [{"name": "lock-0"}]
 
 
 # ---------------------------------------------------------------------------

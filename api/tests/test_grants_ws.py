@@ -41,16 +41,17 @@ def client():
 @pytest.mark.asyncio
 async def test_grants_ws_snapshot_on_connect():
     """Connecting to /ws/grants/state receives a snapshot frame immediately."""
+    from starlette.testclient import TestClient
+
     with patch("routers.agents.ostk") as mock_ostk:
         mock_ostk.list_grants = AsyncMock(return_value=[RAW_GRANT])
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
-            async with c.stream("GET", "/api/ws/grants/state",
-                                headers={"upgrade": "websocket",
-                                         "connection": "upgrade",
-                                         "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
-                                         "sec-websocket-version": "13"}):
-                pass  # just test it does not raise on import / routing
+        tc = TestClient(app)
+        with tc.websocket_connect("/api/ws/grants/state") as ws:
+            frame = ws.receive_json()
+
+    mock_ostk.list_grants.assert_awaited_once()
+    assert frame["type"] == "snapshot"
+    assert frame["grants"] == [NORMALIZED_GRANT]
 
 
 @pytest.mark.asyncio

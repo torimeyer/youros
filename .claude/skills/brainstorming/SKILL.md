@@ -15,21 +15,21 @@ Do NOT invoke any implementation skill, write any code, scaffold any project, or
 
 ## Anti-Pattern: "This Is Too Simple To Need A Design"
 
-Every project goes through this process. A todo list, a single-function utility, a config change — all of them. "Simple" projects are where unexamined assumptions cause the most wasted work. The design can be short (a few sentences for truly simple projects), but you MUST present it and get approval.
+Every project goes through this process. A todo list, a single-function utility, a config change: all of them. "Simple" projects are where unexamined assumptions cause the most wasted work. The design can be short (a few sentences for truly simple projects), but you MUST present it and get approval.
 
 ## Checklist
 
 You MUST create a task for each of these items and complete them in order:
 
-1. **Run pre-design audit (MANDATORY FIRST STEP)** — Extract every proposed name from the user's request: each component, service, file, or feature name mentioned. For each extracted name, invoke the `pre-design-audit` skill to run the full four-signal check (codebase literal, codebase semantic, git log, needles/specs). Produce the clearance report for each name. You MUST resolve any MATCH FOUND or POSSIBLE MATCH — in writing, with a checkbox confirming reuse or a written justification for a genuinely different thing — BEFORE asking any clarifying questions. Do not skip this step to "get started faster". Only after all names are CLEAR (or resolved) do you check general project context (files, docs, recent commits) and proceed.
-2. **Offer visual companion** (if topic will involve visual questions) — this is its own message, not combined with a clarifying question. See the Visual Companion section below.
-3. **Ask clarifying questions** — one at a time, understand purpose/constraints/success criteria
-4. **Propose 2-3 approaches** — with trade-offs and your recommendation
-5. **Present design** — in sections scaled to their complexity, get user approval after each section
-6. **Write design doc** — save to `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md` and commit
-7. **Spec self-review** — quick inline check for placeholders, contradictions, ambiguity, scope (see below)
-8. **User reviews written spec** — ask user to review the spec file before proceeding
-9. **Transition to implementation** — invoke writing-plans skill to create implementation plan
+1. **Run pre-design audit (MANDATORY FIRST STEP)**: Extract every proposed name from the user's request: each component, service, file, or feature name mentioned. For each extracted name, invoke the `pre-design-audit` skill (`python3 scripts/pre-design-audit.py "<ConceptName>"`) to run the full four-signal check (codebase literal, codebase semantic, git log, needles/specs). Produce the clearance report for each name. You MUST resolve any MATCH FOUND or POSSIBLE MATCH in writing, with a checkbox confirming reuse or a written justification for a genuinely different thing, BEFORE asking any clarifying questions. Do not skip this step to "get started faster". Only after all names are CLEAR (or resolved) do you check general project context (files, docs, recent commits) and proceed.
+2. **Offer visual companion** (if topic will involve visual questions): this is its own message, not combined with a clarifying question. See the Visual Companion section below.
+3. **Ask clarifying questions**: one at a time, understand purpose/constraints/success criteria
+4. **Propose 2-3 approaches**: with trade-offs and your recommendation
+5. **Present design**: in sections scaled to their complexity, get user approval after each section
+6. **Write design doc**: save user specs to `~/.youros/specs/YYYY-MM-DD-<topic>.md` (via `/api/specs` or `ostk doc promote`, outside the git repo; never commit specs or plans to gitignored `docs/superpowers/`)
+7. **Spec self-review**: quick inline check for placeholders, contradictions, ambiguity, scope (see below)
+8. **User reviews written spec**: ask user to review the spec file before proceeding
+9. **Transition to implementation**: invoke writing-plans skill to create a local implementation plan in `plans/YYYY-MM-DD-<topic>.md`
 
 ## Process Flow
 
@@ -71,10 +71,10 @@ digraph brainstorming {
 
 - Check out the current project state first (files, docs, recent commits)
 - Before asking detailed questions, assess scope: if the request describes multiple independent subsystems (e.g., "build a platform with chat, file storage, billing, and analytics"), flag this immediately. Don't spend questions refining details of a project that needs to be decomposed first.
-- If the project is too large for a single spec, help the user decompose into sub-projects: what are the independent pieces, how do they relate, what order should they be built? Then brainstorm the first sub-project through the normal design flow. Each sub-project gets its own spec → plan → implementation cycle.
+- If the project is too large for a single spec, help the user decompose into sub-projects: what are the independent pieces, how do they relate, what order should they be built? Then brainstorm the first sub-project through the normal design flow. Each sub-project gets its own spec -> plan -> implementation cycle.
 - For appropriately-scoped projects, ask questions one at a time to refine the idea
 - Prefer multiple choice questions when possible, but open-ended is fine too
-- Only one question per message - if a topic needs more exploration, break it into multiple questions
+- Only one question per message: if a topic needs more exploration, break it into multiple questions
 - Focus on understanding: purpose, constraints, success criteria
 
 **Exploring approaches:**
@@ -96,22 +96,21 @@ digraph brainstorming {
 - Break the system into smaller units that each have one clear purpose, communicate through well-defined interfaces, and can be understood and tested independently
 - For each unit, you should be able to answer: what does it do, how do you use it, and what does it depend on?
 - Can someone understand what a unit does without reading its internals? Can you change the internals without breaking consumers? If not, the boundaries need work.
-- Smaller, well-bounded units are also easier for you to work with - you reason better about code you can hold in context at once, and your edits are more reliable when files are focused. When a file grows large, that's often a signal that it's doing too much.
+- Smaller, well-bounded units are also easier for you to work with: you reason better about code you can hold in context at once, and your edits are more reliable when files are focused. When a file grows large, that's often a signal that it's doing too much.
 
 **Working in existing codebases:**
 
 - Explore the current structure before proposing changes. Follow existing patterns.
-- Where existing code has problems that affect the work (e.g., a file that's grown too large, unclear boundaries, tangled responsibilities), include targeted improvements as part of the design - the way a good developer improves code they're working in.
+- Where existing code has problems that affect the work (e.g., a file that's grown too large, unclear boundaries, tangled responsibilities), include targeted improvements as part of the design, the way a good developer improves code they're working in.
 - Don't propose unrelated refactoring. Stay focused on what serves the current goal.
 
 ## After the Design
 
 **Documentation:**
 
-- Write the validated design (spec) to `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md`
-  - (User preferences for spec location override this default)
+- Write the validated design (spec) to `~/.youros/specs/YYYY-MM-DD-<topic>.md` (or via `/api/specs` / `ostk doc promote`).
+  - User specs live outside the git repository in `~/.youros/specs/` (`$YOUROS_HOME/specs`), and local plans live in `plans/YYYY-MM-DD-<topic>.md`. Never commit specs or plans into `docs/superpowers/` or `main`.
 - Use elements-of-style:writing-clearly-and-concisely skill if available
-- Commit the design document to git
 
 **Spec Self-Review:**
 After writing the spec document, look at it with fresh eyes:
@@ -121,18 +120,18 @@ After writing the spec document, look at it with fresh eyes:
 3. **Scope check:** Is this focused enough for a single implementation plan, or does it need decomposition?
 4. **Ambiguity check:** Could any requirement be interpreted two different ways? If so, pick one and make it explicit.
 
-Fix any issues inline. No need to re-review — just fix and move on.
+Fix any issues inline. No need to re-review; just fix and move on.
 
 **User Review Gate:**
 After the spec review loop passes, ask the user to review the written spec before proceeding:
 
-> "Spec written and committed to `<path>`. Please review it and let me know if you want to make any changes before we start writing out the implementation plan."
+> "Spec saved to `<path>`. Please review it and let me know if you want to make any changes before we start writing out the implementation plan."
 
 Wait for the user's response. If they request changes, make them and re-run the spec review loop. Only proceed once the user approves.
 
 **Implementation:**
 
-- Invoke the writing-plans skill to create a detailed implementation plan
+- Invoke the writing-plans skill to create a detailed implementation plan in `plans/YYYY-MM-DD-<topic>.md`
 - Do NOT invoke any other skill. writing-plans is the next step.
 
 ## Key Principles
@@ -146,7 +145,7 @@ Wait for the user's response. If they request changes, make them and re-run the 
 
 ## Visual Companion
 
-A browser-based companion for showing mockups, diagrams, and visual options during brainstorming. Available as a tool — not a mode. Accepting the companion means it's available for questions that benefit from visual treatment; it does NOT mean every question goes through the browser.
+A browser-based companion for showing mockups, diagrams, and visual options during brainstorming. Available as a tool, not a mode. Accepting the companion means it's available for questions that benefit from visual treatment; it does NOT mean every question goes through the browser.
 
 **Offering the companion:** When you anticipate that upcoming questions will involve visual content (mockups, layouts, diagrams), offer it once for consent:
 > "Some of what we're working on might be easier to explain if I can show it to you in a web browser. I can put together mockups, diagrams, comparisons, and other visuals as we go. This feature is still new and can be token-intensive. Want to try it? (Requires opening a local URL)"
@@ -155,18 +154,14 @@ A browser-based companion for showing mockups, diagrams, and visual options duri
 
 **Per-question decision:** Even after the user accepts, decide FOR EACH QUESTION whether to use the browser or the terminal. The test: **would the user understand this better by seeing it than reading it?**
 
-- **Use the browser** for content that IS visual — mockups, wireframes, layout comparisons, architecture diagrams, side-by-side visual designs
-- **Use the terminal** for content that is text — requirements questions, conceptual choices, tradeoff lists, A/B/C/D text options, scope decisions
+- **Use the browser** for content that IS visual: mockups, wireframes, layout comparisons, architecture diagrams, side-by-side visual designs
+- **Use the terminal** for content that is text: requirements questions, conceptual choices, tradeoff lists, A/B/C/D text options, scope decisions
 
-A question about a UI topic is not automatically a visual question. "What does personality mean in this context?" is a conceptual question — use the terminal. "Which wizard layout works better?" is a visual question — use the browser.
+A question about a UI topic is not automatically a visual question. "What does personality mean in this context?" is a conceptual question; use the terminal. "Which wizard layout works better?" is a visual question; use the browser.
 
 If they agree to the companion, read the detailed guide before proceeding:
 `skills/brainstorming/visual-companion.md`
 
 ## Project-local override note
 
-This skill overrides the upstream `superpowers/5.1.0` brainstorming skill. The sole change is Step 1: the pre-design audit is now explicitly mandatory before clarifying questions, with an expanded description that names all four signals and requires resolving both MATCH FOUND and POSSIBLE MATCH in writing before proceeding.
-
-All other steps are unchanged from upstream.
-
-See spec: `docs/spec/pre-design-audit-catch-existing-patterns-before-proposing-new-infrastructure.md`
+This skill overrides the upstream `superpowers/5.1.0` brainstorming skill for yourOS. Step 1 requires running `python3 scripts/pre-design-audit.py` before clarifying questions and resolving both MATCH FOUND and POSSIBLE MATCH in writing, and Step 6 stores user specs in `~/.youros/specs/` rather than committing design files into the git repository.

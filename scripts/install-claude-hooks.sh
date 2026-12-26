@@ -179,12 +179,25 @@ if any(entry_matches(e) for e in pretool):
     print("ALREADY_WIRED")
     sys.exit(0)
 
-# Remove any stale Agent-matcher entries that point at a different
-# register-agent.sh path (e.g. an older $CLAUDE_PROJECT_DIR one).
-pretool[:] = [
-    e for e in pretool
-    if not (isinstance(e, dict) and e.get("matcher") == "Agent")
-]
+# Remove only stale Agent-matcher hooks that reference register-agent.sh
+# (e.g. an older $CLAUDE_PROJECT_DIR path), preserving unrelated user Agent hooks.
+cleaned_pretool = []
+for e in pretool:
+    if isinstance(e, dict) and e.get("matcher") == "Agent" and isinstance(e.get("hooks"), list):
+        orig_hooks = e["hooks"]
+        kept_hooks = [
+            h for h in orig_hooks
+            if not (isinstance(h, dict) and "register-agent.sh" in str(h.get("command", "")))
+        ]
+        if kept_hooks:
+            e_copy = dict(e)
+            e_copy["hooks"] = kept_hooks
+            cleaned_pretool.append(e_copy)
+        elif not orig_hooks:
+            cleaned_pretool.append(e)
+    else:
+        cleaned_pretool.append(e)
+pretool[:] = cleaned_pretool
 
 pretool.append({
     "matcher": "Agent",
@@ -220,8 +233,9 @@ case "$MERGE_STATUS" in
 esac
 
 # --- Record torios_repo in ~/.youros/config.json -----------------------
-CONFIG="$HOME/.youros/config.json"
-mkdir -p "$HOME/.youros"
+YOUROS_DATA_DIR="${YOUROS_HOME:-$HOME/.youros}"
+CONFIG="$YOUROS_DATA_DIR/config.json"
+mkdir -p "$YOUROS_DATA_DIR"
 CONFIG_STATUS=$(CONFIG="$CONFIG" REPO="$CANONICAL_REPO" python3 <<'PY'
 import json, os, sys
 

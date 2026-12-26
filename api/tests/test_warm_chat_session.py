@@ -281,8 +281,14 @@ class TestReapWarmProc:
 
     def test_reap_is_noop_for_missing_tab(self):
         """_reap_warm_proc on a tab that has no entry is a no-op."""
-        # Must not raise
+        existing = FakeWarmProcess([[]])
+        _warm_procs["tab-keep"] = existing
+
         _reap_warm_proc("tab-does-not-exist")
+
+        assert "tab-does-not-exist" not in _warm_procs
+        assert _warm_procs.get("tab-keep") is existing
+        assert existing.returncode is None
 
 
 # ---------------------------------------------------------------------------
@@ -303,7 +309,14 @@ class TestEvictWarmProc:
 
     def test_evict_is_noop_for_missing_tab(self):
         """evict_warm_proc on a missing tab is a no-op."""
+        existing = FakeWarmProcess([[]])
+        _warm_procs["tab-keep"] = existing
+
         evict_warm_proc("tab-does-not-exist")
+
+        assert "tab-does-not-exist" not in _warm_procs
+        assert _warm_procs.get("tab-keep") is existing
+        assert existing.returncode is None
 
 
 # ---------------------------------------------------------------------------

@@ -7,6 +7,18 @@ import type { CostData, UsageProvidersResponse } from '../src/pages/usage/types'
 
 const DAY = 86_400
 const NOW = Date.parse('2026-12-25T18:00:00Z')
+const NOW_EPOCH_SECONDS = Math.floor(NOW / 1000)
+const installedClockPages = new WeakSet<Page>()
+
+async function ensurePinnedClock(page: Page) {
+  if (installedClockPages.has(page)) return
+  installedClockPages.add(page)
+  await page.clock.install({ time: NOW })
+}
+
+test.beforeEach(async ({ page }) => {
+  await ensurePinnedClock(page)
+})
 
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900 },
@@ -79,8 +91,8 @@ const costs: CostData = {
   by_project: [
     {
       project_id: 'repo-1',
-      label: 'pepper-runway',
-      repo_path: '/Users/someone/a/rather/deeply/nested/folder/for/projects/pepper-runway',
+      label: 'demo-web-app',
+      repo_path: '/Users/someone/a/rather/deeply/nested/folder/for/projects/demo-web-app',
       requests: 16_024,
       agent_runs: 53,
       total_tokens: 2_794_484_288,
@@ -103,7 +115,7 @@ const costs: CostData = {
   by_journey: [],
   agents: Array.from({ length: 60 }, (_, i) => ({
     id: `row-${i}`,
-    name: `pepper-runway session with a long descriptive name ${i}`,
+    name: `demo-web-app session with a long descriptive name ${i}`,
     event: 'chat.completion',
     provider: 'claude' as const,
     runtime: 'claude_cli',
@@ -118,7 +130,7 @@ const costs: CostData = {
     billing_kind: 'plan' as const,
     billing_method: 'subscription' as const,
     project_id: 'repo-1',
-    project_label: 'pepper-runway',
+    project_label: 'demo-web-app',
   })),
   billing_breakdown: {
     subscription_tokens: 5_422_600_000,
@@ -183,9 +195,9 @@ const plans: UsageProvidersResponse = {
       label: ['5-hour window', '7-day window'][i],
       status: 'ok' as const,
       used_percent: [14, 99][i],
-      resets_at_epoch: Math.floor(Date.now() / 1000) + 2 * DAY,
+      resets_at_epoch: NOW_EPOCH_SECONDS + 2 * DAY,
       resets_at_iso: null,
-      observed_at_epoch: Math.floor(Date.now() / 1000) - 3600,
+      observed_at_epoch: NOW_EPOCH_SECONDS - 3600,
       observed_at_iso: null,
       is_expired: false,
     })),
@@ -193,6 +205,7 @@ const plans: UsageProvidersResponse = {
 }
 
 async function openUsage(page: Page, tab: (typeof TABS)[number], dark = false) {
+  await ensurePinnedClock(page)
   await page.route('**/api/costs?*', (route) => route.fulfill({ json: costs }))
   await page.route('**/api/costs/savings*', (route) =>
     route.fulfill({ json: { available: true, compression_pct: 12.5 } })

@@ -228,41 +228,59 @@ echo ""
 # Tests are fine. Production code and the frontend are not. The clone-target
 # URL in install.sh is a repo address, not a local filesystem path.
 #
+# --- 6. No hardcoded personal paths ---
+#
 # We scan ONLY files that git is tracking, so we skip .venv/, .ostk/,
-# .coverage, node_modules, and other runtime state.
+# .coverage, node_modules, and other runtime state. Allow synthetic fixture
+# home directories (alice, alex, bob, dev, exampleuser, test, user, etc.)
+# while rejecting real personal macOS home paths.
 
 echo "--- No hardcoded personal paths ---"
 
-# Git-tracked api/ source files (python/shell/yaml/toml/json), minus tests.
-API_LEAKS=$(git -C "$DIR" ls-files 'api/' 2>/dev/null \
-    | grep -vE '(^|/)tests?/|(^|/)test_|_test\.py$|\.test\.' \
-    | while read -r f; do
-        if [ -f "$DIR/$f" ]; then
-            grep -HnE '/Users/torimeyer' "$DIR/$f" 2>/dev/null || true
-        fi
-    done)
+check_personal_paths() {
+    python3 - "$DIR" "$@" <<'PYEOF'
+import pathlib, re, subprocess, sys
+
+repo = pathlib.Path(sys.argv[1])
+prefixes = sys.argv[2:]
+allowed = {
+    "...", "alice", "alex", "bob", "charlie", "demo", "dev", "example",
+    "exampleuser", "foo", "jane", "john", "me", "other", "runner",
+    "someone", "test", "tester", "user", "you", "yourname",
+}
+pat = re.compile(r"/Users/([A-Za-z0-9._-]+)")
+files = subprocess.check_output(
+    ["git", "-C", str(repo), "ls-files", *prefixes], text=True
+).splitlines()
+for rel in files:
+    if rel.endswith("test_docs_and_site_alignment.py"):
+        continue
+    p = repo / rel
+    if not p.is_file():
+        continue
+    for idx, line in enumerate(p.read_text(errors="replace").splitlines(), 1):
+        for m in pat.finditer(line):
+            if m.group(1).lower() not in allowed:
+                print(f"{rel}:{idx}: {line.strip()[:140]}")
+PYEOF
+}
+
+API_LEAKS=$(check_personal_paths 'api/')
 
 if [ -z "$API_LEAKS" ]; then
-    assert "api/ has no hardcoded /Users/torimeyer paths (outside tests)" 0
+    assert "api/ has no hardcoded personal macOS home paths" 0
 else
     echo "$API_LEAKS" | head -5 | sed 's/^/    /'
-    assert "api/ has no hardcoded /Users/torimeyer paths (outside tests)" 1
+    assert "api/ has no hardcoded personal macOS home paths" 1
 fi
 
-# Git-tracked app/src/ source files, minus test files.
-APP_LEAKS=$(git -C "$DIR" ls-files 'app/src/' 2>/dev/null \
-    | grep -vE '\.test\.|__tests__|\.spec\.' \
-    | while read -r f; do
-        if [ -f "$DIR/$f" ]; then
-            grep -HnE '/Users/torimeyer' "$DIR/$f" 2>/dev/null || true
-        fi
-    done)
+APP_LEAKS=$(check_personal_paths 'app/src/' 'app/e2e/')
 
 if [ -z "$APP_LEAKS" ]; then
-    assert "app/src/ has no hardcoded /Users/torimeyer paths (outside tests)" 0
+    assert "app/ has no hardcoded personal macOS home paths" 0
 else
     echo "$APP_LEAKS" | head -5 | sed 's/^/    /'
-    assert "app/src/ has no hardcoded /Users/torimeyer paths (outside tests)" 1
+    assert "app/ has no hardcoded personal macOS home paths" 1
 fi
 
 echo ""

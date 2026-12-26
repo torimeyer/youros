@@ -138,7 +138,7 @@ capture_original_os_name() {
             | python3 -c "import sys,json; print(json.load(sys.stdin).get('os_name',''))" 2>/dev/null)
         if [ -n "$ORIGINAL_OS_NAME" ]; then
             if [ "$ORIGINAL_OS_NAME" = "e2e-browser-os" ]; then
-                echo -e "  ${YELLOW}WARN${NC}  captured OS name is 'e2e-browser-os' — this is the e2e test value, not the user's real name; a previous run leaked it into settings. Skipping restore so the test value is not re-planted as the original." >&2
+                echo -e "  ${YELLOW}WARN${NC}  captured OS name is 'e2e-browser-os': this is the e2e test value, not the user's real name; a previous run leaked it into settings. Skipping restore so the test value is not re-planted as the original." >&2
                 ORIGINAL_OS_NAME=""
                 OS_NAME_CAPTURE_FAILED=1
                 return 1
@@ -242,7 +242,7 @@ PERL_EOF
 # Returns 0 (run the journey) when healthy.
 _ab_journey_guard() {
     if [ "$_AB_STALE_DAEMON" = "1" ]; then
-        phase_skip "$1: stale agent-browser daemon — previous close did not kill it"
+        phase_skip "$1: stale agent-browser daemon, previous close did not kill it"
         return 1
     fi
     if [ -s "${_AB_TIMEOUT_FLAG:-}" ]; then
@@ -344,7 +344,7 @@ header "Journey 1: Dashboard loads with real data"
 if _ab_journey_guard "Journey 1"; then
 
 ab open "$FRONTEND_URL" > /dev/null 2>&1
-# →2739c: allow 20s on first load — a cold helper + browser takes longer than
+# ->2739c: allow 20s on first load: a cold helper + browser takes longer than
 # the default 15s. Same criteria; wider window only for this first open().
 if wait_for_content "open|tasks|focus|agents|Home" 20; then
     phase_pass "dashboard shows real content (not blank)"
@@ -444,7 +444,7 @@ elif ensure_no_onboarding_wizard "Journey 3"; then
     # Wrap every ab eval block in an IIFE (() => { ... })() so consecutive eval calls
     # on the same page never collide on top-level const/let declarations.
     _j3_set_out=$(ab eval "(() => {
-      const inp = document.querySelector('input[placeholder=\"What needs to be done?\"]');
+      const inp = document.querySelector('[data-testid=\"quick-add-task-input\"], input[placeholder=\"What needs to be done?\"]');
       if (!inp) return 'missing-input';
       const s = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
       s.call(inp, '${TASK_TITLE}');
@@ -456,8 +456,8 @@ elif ensure_no_onboarding_wizard "Journey 3"; then
     fi
     ab wait 400 > /dev/null 2>&1
     _j3_click_out=$(ab eval "(() => {
-      const inp = document.querySelector('input[placeholder=\"What needs to be done?\"]');
-      const btn = inp && inp.parentElement && inp.parentElement.nextElementSibling;
+      const inp = document.querySelector('[data-testid=\"quick-add-task-input\"], input[placeholder=\"What needs to be done?\"]');
+      const btn = document.querySelector('[data-testid=\"quick-add-task-submit\"]') || (inp && inp.parentElement && inp.parentElement.nextElementSibling);
       if (!btn) return 'missing-btn';
       btn.click();
       return 'clicked';
@@ -519,7 +519,7 @@ elif ensure_no_onboarding_wizard "Journey 4"; then
     _chat_deadline=$(($(date +%s) + 20))
     while true; do
         _eval_rc=0
-        chat_btn_check=$(ab eval "!!document.querySelector('[data-testid=\"topbar-toggle-chat-btn\"], button[title*=\"Toggle Chat\"], button[title*=\"Open Chat\"], button[aria-label=\"Close chat\"]')" 2>&1) || _eval_rc=$?
+        chat_btn_check=$(ab eval "!!document.querySelector('[data-testid=\"topbar-toggle-chat-btn\"], button[title*=\"Chat\"], button[aria-label=\"Close chat\"]')" 2>&1) || _eval_rc=$?
         [ "$_eval_rc" -eq 124 ] && break
         echo "$chat_btn_check" | grep -q "true" && break
         [ "$(date +%s)" -ge "$_chat_deadline" ] && break
@@ -532,14 +532,14 @@ elif ensure_no_onboarding_wizard "Journey 4"; then
         # If chat started open, close it first so clicking open exercises the toggle cleanly.
         ab eval "(() => {
           const closeFirst = document.querySelector('button[aria-label=\"Close chat\"]');
-          if (closeFirst && !document.querySelector('button[title*=\"Open Chat\"], button[title*=\"Toggle Chat\"]')) {
+          if (closeFirst && !document.querySelector('[data-testid=\"topbar-toggle-chat-btn\"], button[title*=\"Chat\"]')) {
             closeFirst.click();
           }
         })()" > /dev/null 2>&1
         ab wait 500 > /dev/null 2>&1
 
         ab eval "(() => {
-          const openBtn = document.querySelector('button[title*=\"Open Chat\"], button[title*=\"Toggle Chat\"], button[aria-label=\"Close chat\"]');
+          const openBtn = document.querySelector('[data-testid=\"topbar-toggle-chat-btn\"], button[title*=\"Chat\"], button[aria-label=\"Close chat\"]');
           if (openBtn) openBtn.click();
         })()" > /dev/null 2>&1
         ab wait 2000 > /dev/null 2>&1
@@ -560,7 +560,7 @@ elif ensure_no_onboarding_wizard "Journey 4"; then
 
         # Close the chat panel
         ab eval "(() => {
-          const closeBtn = document.querySelector('button[aria-label=\"Close chat\"], button[title*=\"Toggle Chat\"]');
+          const closeBtn = document.querySelector('button[aria-label=\"Close chat\"], [data-testid=\"topbar-toggle-chat-btn\"], button[title*=\"Chat\"]');
           if (closeBtn) closeBtn.click();
         })()" > /dev/null 2>&1
         ab wait 500 > /dev/null 2>&1
@@ -644,7 +644,7 @@ elif ensure_no_onboarding_wizard "Journey 5"; then
         # event, so osName state is not committed until after the event handler returns.
         # Firing blur in the same eval means handleOsNameBlur reads the OLD osName.
         ab eval "(() => {
-          const inp = Array.from(document.querySelectorAll('input[type=text]')).find(i => {
+          const inp = document.querySelector('#os-identifier-input') || Array.from(document.querySelectorAll('input[type=text]')).find(i => {
             const label = i.closest('div.mb-5')?.querySelector('label');
             return label && label.textContent.includes('OS Identifier');
           });
@@ -688,7 +688,7 @@ elif ensure_no_onboarding_wizard "Journey 5"; then
         # →2777 diagnostics dump (only with E2E_SPY=1): what the page actually
         # sent, what the input holds now, and where focus is.
         if [ "${E2E_SPY:-0}" = "1" ]; then
-            echo "SPY-INPUT: $(ab eval "(Array.from(document.querySelectorAll('input[type=text]')).find(i => i.closest('div.mb-5')?.querySelector('label')?.textContent?.includes('OS Identifier')) || {}).value" 2>&1 | tail -1)"
+            echo "SPY-INPUT: $(ab eval "(document.querySelector('#os-identifier-input') || Array.from(document.querySelectorAll('input[type=text]')).find(i => i.closest('div.mb-5')?.querySelector('label')?.textContent?.includes('OS Identifier')) || {}).value" 2>&1 | tail -1)"
             echo "SPY-FOCUS: $(ab eval "document.activeElement ? document.activeElement.tagName : 'none'" 2>&1 | tail -1)"
             echo "SPY-REQS: $(ab eval 'JSON.stringify(window.__spy)' 2>&1 | tail -1)"
         fi

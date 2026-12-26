@@ -6,7 +6,7 @@ Populates .ostk/file_cache.jsonl with Anthropic Files API file_ids.
 
 PREREQUISITES
 -------------
-- ANTHROPIC_API_KEY env var set (or subscription OAuth — test first)
+- ANTHROPIC_API_KEY env var set (or subscription OAuth: test first)
 - Files to upload must be >= 512 bytes (proxy min_size_threshold)
 
 USAGE
@@ -44,19 +44,19 @@ ANTHROPIC_BETA = "files-api-2025-04-14"
 
 MIN_SIZE_BYTES = 512  # proxy min_size_threshold default
 
-# Default candidate files (highest savings value from →1335 retro)
+# Default candidate files (highest savings value from ->1335 retro)
 HOME = Path.home()
 # Claude Code keys per-project memory by the project path with '/' -> '-'.
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _PROJECT_SLUG = str(_REPO_ROOT).replace("/", "-")
 DEFAULT_FILES = [
     HOME / f".claude/projects/{_PROJECT_SLUG}/memory/MEMORY.md",
-    HOME / "claude/CLAUDE.md",
-    HOME / "claude/torios/CLAUDE.md",
+    _REPO_ROOT.parent / "CLAUDE.md",
+    _REPO_ROOT / "CLAUDE.md",
 ]
 
-# .ostk/ directory — relative to this script's repo root or explicit OSTK_DIR
-OSTK_DIR = Path(os.environ.get("OSTK_DIR", Path(__file__).parent.parent / ".ostk"))
+# .ostk/ directory: relative to this script's repo root or explicit OSTK_DIR
+OSTK_DIR = Path(os.environ.get("OSTK_DIR", _REPO_ROOT / ".ostk"))
 CACHE_FILE = OSTK_DIR / "file_cache.jsonl"
 
 # ---- helpers ----------------------------------------------------------------

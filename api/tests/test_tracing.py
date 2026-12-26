@@ -7,19 +7,32 @@ from unittest.mock import patch
 
 def test_trace_event_does_not_throw(tmp_path):
     """trace_event must never raise regardless of bad inputs."""
+    import services.tracing as tracing_mod
     from services.tracing import trace_event
 
-    # Normal call
-    trace_event("test_event", key="value")
+    with patch.object(tracing_mod, "PROJECT_ROOT", tmp_path):
+        # Normal call
+        assert trace_event("test_event", key="value") is None
 
-    # Bad values that could trip json.dumps
-    trace_event("bad_value", obj=object())
+        # Bad values that could trip json.dumps
+        assert trace_event("bad_value", obj=object()) is None
 
-    # Empty name
-    trace_event("")
+        # Empty name
+        assert trace_event("") is None
 
-    # No kwargs
-    trace_event("plain")
+        # No kwargs
+        assert trace_event("plain") is None
+
+    audit_file = tmp_path / ".ostk" / "audit.jsonl"
+    assert audit_file.exists()
+    records = [json.loads(line) for line in audit_file.read_text(encoding="utf-8").splitlines()]
+    assert [r["event"] for r in records] == ["test_event", "bad_value", "", "plain"]
+
+    # Unwritable path (regular file blocking directory creation) still never raises
+    blocker = tmp_path / "not_a_dir"
+    blocker.write_text("file", encoding="utf-8")
+    with patch.object(tracing_mod, "PROJECT_ROOT", blocker):
+        assert trace_event("blocked_write") is None
 
 
 def test_trace_event_writes_jsonl(tmp_path):

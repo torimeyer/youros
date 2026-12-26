@@ -127,8 +127,10 @@ class TestProgress:
         assert s.eta_sec < 100  # must have decayed
 
     def test_progress_unknown_op_does_not_raise(self, tp):
-        """Progress on an unknown op_id should not crash."""
+        """Progress on an unknown op_id should not crash or fabricate a row."""
         tp.progress("nonexistent-op", 10.0)  # no-op, no exception
+        assert tp.status("nonexistent-op") is None
+        assert tp.all_running() == []
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +294,21 @@ class TestAllRunning:
 
 class TestTimeStatus:
     def test_timestatus_is_importable(self):
-        from services.time_primitive import TimeStatus  # noqa: F401
+        import dataclasses
+        from services.time_primitive import TimeStatus
+
+        assert dataclasses.is_dataclass(TimeStatus)
+        field_names = {f.name for f in dataclasses.fields(TimeStatus)}
+        assert field_names >= {
+            "op_id",
+            "op_kind",
+            "started_at",
+            "elapsed_sec",
+            "eta_sec",
+            "progress_pct",
+            "current_step",
+            "status",
+        }
 
     def test_timestatus_fields(self, tp):
         tp.start("ts-f", "agent_spawn", hint_sec=60)

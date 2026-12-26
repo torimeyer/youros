@@ -2,13 +2,13 @@
 """Pre-design audit: check existing patterns before proposing new infrastructure.
 
 Usage:
-    python3 ~/.myos/pre-design-audit.py <concept> [<concept2>...] [--repo-root PATH]
+    python3 scripts/pre-design-audit.py <concept> [<concept2>...] [--repo-root PATH]
 
-Runs three signals for each concept name:
+Runs four signals for each concept name:
   1. Codebase search (literal filename glob + grep in src dirs)
   1b. Semantic search (camelCase splitting + synonym expansion across filenames)
   2. Recent git log on origin/main (last N commits)
-  3. Needle/spec ledger (docs/spec/ and ~/.myos/specs/)
+  3. Needle/spec ledger (docs/spec/, ~/.youros/specs/, and ~/.myos/specs/)
 
 Outputs a clearance report. Exits 0 in all cases (report is the output).
 """
@@ -27,7 +27,7 @@ from pathlib import Path
 # Signal 1: codebase search
 # ---------------------------------------------------------------------------
 
-_SRC_DIRS = ["app/src", "frontend/src", "api", "scripts"]
+_SRC_DIRS = ["app/src", "api", "scripts"]
 _SRC_EXTS = {".tsx", ".ts", ".py", ".js", ".jsx", ".sh", ".md"}
 
 
@@ -42,7 +42,7 @@ def search_codebase(concept: str, repo_root: Path) -> list[dict]:
 
     repo_root = Path(repo_root)
 
-    # 1a. Filename glob restricted to known src dirs — keeps transcripts, logs,
+    # 1a. Filename glob restricted to known src dirs: keeps transcripts, logs,
     # and spec/draft files out of the literal signal.
     for rel_dir in _SRC_DIRS:
         src_dir = repo_root / rel_dir
@@ -346,14 +346,22 @@ def search_specs(concept: str, spec_root: Path) -> list[str]:
 
 
 def _find_spec_dirs(repo_root: Path) -> list[Path]:
-    """Return spec search dirs: docs/spec/ in repo + ~/.myos/specs/."""
-    dirs = []
-    repo_spec = repo_root / "docs" / "spec"
-    if repo_spec.is_dir():
-        dirs.append(repo_spec)
-    user_spec = Path.home() / ".myos" / "specs"
-    if user_spec.is_dir():
-        dirs.append(user_spec)
+    """Return spec search dirs: docs/spec/, YOUROS_HOME/specs (~/.youros/specs), and ~/.myos/specs."""
+    candidates: list[Path] = [repo_root / "docs" / "spec"]
+    if os.environ.get("YOUROS_USER_SPECS_DIR"):
+        candidates.append(Path(os.environ["YOUROS_USER_SPECS_DIR"]))
+    youros_home = Path(os.environ.get("YOUROS_HOME") or (Path.home() / ".youros"))
+    candidates.append(youros_home / "specs")
+    candidates.append(Path.home() / ".myos" / "specs")
+
+    dirs: list[Path] = []
+    seen: set[Path] = set()
+    for cand in candidates:
+        if cand.is_dir():
+            resolved = cand.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                dirs.append(cand)
     return dirs
 
 
@@ -495,12 +503,12 @@ def format_report(report: dict) -> str:
             lines.append("- [ ] Reuse the existing component (state which file and how)")
             lines.append("- [ ] Justify why a new implementation is needed (state the gap)")
         elif semantic_only:
-            lines.append("**POSSIBLE MATCH** — a different-named component may serve the same purpose.")
+            lines.append("**POSSIBLE MATCH**: a different-named component may serve the same purpose.")
             lines.append("Review the semantic hits above and choose before proceeding:")
             lines.append("- [ ] Reuse the existing component (state which file and how)")
             lines.append("- [ ] Confirm these are genuinely different (state the distinction)")
         else:
-            lines.append("**CLEAR** — no existing equivalent found. Proceed with design.")
+            lines.append("**CLEAR**: no existing equivalent found. Proceed with design.")
 
         lines.append("")
 

@@ -31,9 +31,10 @@ fi
 
 # Check for updates
 # Detect whether launchd is managing the backend (macOS after install).
-# When it is, skip the auto git pull (update.sh handles that safely).
+# When YOUROS_HOME is explicitly set, run an isolated profile instead of
+# kickstarting the user's real launchd service.
 LAUNCHD_MANAGED=0
-if [ "$(uname)" = "Darwin" ]; then
+if [ "$(uname)" = "Darwin" ] && [ -z "${YOUROS_HOME:-}" ]; then
     _uid=$(id -u)
     if [ -f "$HOME/Library/LaunchAgents/com.youros.backend.plist" ]; then
         LAUNCHD_MANAGED=1
@@ -72,31 +73,34 @@ else
     echo "Updates are handled by 'youros-update'. Skipping auto pull."
 fi
 
-# Update ostk if a newer version is available (best-effort, 5s timeout)
+# Update ostk if a newer version is available (never downgrade a newer local binary)
+if [ -f "$DIR/scripts/lib/install-ostk.sh" ]; then
+    # shellcheck disable=SC1091
+    . "$DIR/scripts/lib/install-ostk.sh"
+fi
 if command -v ostk &> /dev/null; then
     echo "Checking ostk..."
     OSTK_CURRENT=$(ostk --version 2>/dev/null | awk '{print $2}' | sed 's/^v//' || echo "unknown")
     OSTK_REPO="os-tack/ostk.ai"
-    OSTK_LATEST=$(curl --connect-timeout 3 -m 5 -fsSL "https://api.github.com/repos/${OSTK_REPO}/releases/latest" 2>/dev/null \
+    OSTK_LATEST=$(curl --connect-timeout 5 -m 30 -fsSL "https://api.github.com/repos/${OSTK_REPO}/releases/latest" 2>/dev/null \
         | grep '"tag_name"' | head -1 | cut -d'"' -f4 || echo "")
     OSTK_LATEST_NUM="${OSTK_LATEST#v}"
-    if [ -n "$OSTK_LATEST_NUM" ] && [ "$OSTK_LATEST_NUM" != "$OSTK_CURRENT" ]; then
+    if [ -n "$OSTK_LATEST_NUM" ] && ostk_version_lt "$OSTK_CURRENT" "$OSTK_LATEST_NUM"; then
         echo -e "${YELLOW}Updating ostk to ${OSTK_LATEST}...${NC}"
         ARCH=$(uname -m); case "$ARCH" in arm64) ARCH="aarch64" ;; esac
         OS_TAG=$(uname -s); case "$OS_TAG" in Linux) OS_TAG="unknown-linux-musl" ;; Darwin) OS_TAG="apple-darwin" ;; esac
         OSTK_TMP=$(mktemp -d)
         TARBALL="ostk-${OSTK_LATEST_NUM}-${ARCH}-${OS_TAG}.tar.gz"
-        if curl --connect-timeout 5 -m 15 -fsSL "https://github.com/${OSTK_REPO}/releases/download/${OSTK_LATEST}/${TARBALL}" \
+        if curl --connect-timeout 5 -m 30 -fsSL "https://github.com/${OSTK_REPO}/releases/download/${OSTK_LATEST}/${TARBALL}" \
             -o "$OSTK_TMP/$TARBALL" 2>/dev/null; then
             # Validate the download is actually a gzip file (not an HTML error page)
-            if ! file "$OSTK_TMP/$TARBALL" | grep -q "gzip"; then
+            if ! ostk_verify_gzip_tarball "$OSTK_TMP/$TARBALL"; then
                 echo -e "${YELLOW}Downloaded file is not a valid tarball. Skipping update.${NC}"
-                rm -rf "$OSTK_TMP"
             else
-            tar -xzf "$OSTK_TMP/$TARBALL" -C "$OSTK_TMP"
-            [ -f "$OSTK_TMP/ostk" ] && install -m 755 "$OSTK_TMP/ostk" "$(which ostk)" 2>/dev/null \
-                && echo -e "${GREEN}ostk updated to ${OSTK_LATEST}.${NC}" \
-                || echo -e "${YELLOW}Could not update ostk binary. Continuing.${NC}"
+                tar -xzf "$OSTK_TMP/$TARBALL" -C "$OSTK_TMP"
+                [ -f "$OSTK_TMP/ostk" ] && install -m 755 "$OSTK_TMP/ostk" "$(which ostk)" 2>/dev/null \
+                    && echo -e "${GREEN}ostk updated to ${OSTK_LATEST}.${NC}" \
+                    || echo -e "${YELLOW}Could not update ostk binary. Continuing.${NC}"
             fi
         else
             echo -e "${YELLOW}Could not download ostk update. Continuing.${NC}"

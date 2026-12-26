@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Install the ostk passive-claim post-commit hook (→1427) into a git repo.
+# Install the ostk passive-claim post-commit hook (->1427) into a git repo.
 #
 # Checks core.hooksPath first (resolving relative paths against the repo root)
-# and falls back to the repo's .git/hooks/post-commit when unset.
+# and falls back to the repo's common .git/hooks/post-commit when unset.
+# Never mutates git-tracked .githooks/post-commit (which invokes
+# ostk_post_commit_hook.sh natively).
 # Accepts an optional target repo path as $1 (defaults to the repo containing
 # this script). Safe to run multiple times (idempotent).
 
@@ -43,22 +45,31 @@ fi
 
 DEST="${HOOKS_DIR}/post-commit"
 
+chmod +x "$HOOK_SRC" 2>/dev/null || true
+
+# Never mutate a git-tracked hook file (such as .githooks/post-commit).
+TRACKED_HOOK_PATH="${REPO_ROOT}/.githooks/post-commit"
+if [[ -f "$DEST" && ! -L "$DEST" ]]; then
+    if grep -q "ostk_post_commit_hook" "$DEST" 2>/dev/null; then
+        echo "[install-post-commit-hook] Already invokes ostk_post_commit_hook.sh in $DEST, no-op."
+        exit 0
+    fi
+    if [[ "$DEST" -ef "$TRACKED_HOOK_PATH" ]] || git -C "${REPO_ROOT}" ls-files --error-unmatch "$DEST" >/dev/null 2>&1; then
+        echo "[install-post-commit-hook] Refusing to modify git-tracked hook $DEST, no-op."
+        exit 0
+    fi
+fi
+
 mkdir -p "$HOOKS_DIR"
-chmod +x "$HOOK_SRC"
 
 if [[ -f "$DEST" && ! -L "$DEST" ]]; then
-    # Existing non-symlink hook: chain instead of overwriting.
-    if ! grep -q "ostk_post_commit_hook" "$DEST" 2>/dev/null; then
-        {
-            echo ""
-            echo "# ostk passive-claim hook (→1427)"
-            echo "\"${HOOK_SRC}\" || true"
-        } >> "$DEST"
-        chmod +x "$DEST"
-        echo "[install-post-commit-hook] Chained into existing $DEST"
-    else
-        echo "[install-post-commit-hook] Already chained in $DEST, no-op."
-    fi
+    {
+        echo ""
+        echo "# ostk passive-claim hook (->1427)"
+        echo "\"${HOOK_SRC}\" || true"
+    } >> "$DEST"
+    chmod +x "$DEST"
+    echo "[install-post-commit-hook] Chained into existing $DEST"
 elif [[ -L "$DEST" ]]; then
     CURRENT_TARGET=$(readlink "$DEST" 2>/dev/null || true)
     if [[ "$CURRENT_TARGET" == "$HOOK_SRC" ]]; then

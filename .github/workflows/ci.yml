@@ -52,6 +52,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check frontend UI files for em-dashes
+        if: matrix.shard == 1
+        run: bash scripts/check-no-emdash-frontend.sh --ui
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -160,9 +164,76 @@ jobs:
       - name: Run full backend suite in ordered partitions
         run: python scripts/run_backend_tests.py --workers 2 --part ${{ matrix.shard }}/4
 
+  enterprise-backend-tests:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: Backend Enterprise Mode Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: api/requirements.txt
+
+      - name: Install Python dependencies
+        run: pip install -r api/requirements.txt pytest pytest-asyncio httpx
+
+      - name: Cache pinned ostk binary
+        id: cache-ostk
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/ostk
+          key: ostk-${{ runner.os }}-${{ runner.arch }}-${{ env.OSTK_VERSION }}
+
+      - name: Install pinned ostk binary
+        if: steps.cache-ostk.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          mkdir -p "$HOME/.local/bin"
+          ARCH="$(uname -m)"
+          [ "$ARCH" = "arm64" ] && ARCH="aarch64"
+          VER="${OSTK_VERSION}"
+          curl -fsSL --connect-timeout 5 -m 20 \
+            "https://github.com/os-tack/ostk.ai/releases/download/${VER}/ostk-${VER#v}-${ARCH}-unknown-linux-musl.tar.gz" \
+            -o /tmp/ostk.tgz
+          tar -xzf /tmp/ostk.tgz -C /tmp
+          install -m 755 /tmp/ostk "$HOME/.local/bin/ostk"
+
+      - name: Expose cached ostk on PATH
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Create yourOS data directory
+        run: mkdir -p ~/.youros
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run enterprise backend tests and verify non-zero pass count
+        working-directory: api
+        run: |
+          set -eo pipefail
+          python -m pytest tests/ -m enterprise -q --tb=short --timeout=60 --timeout-method=thread | tee /tmp/enterprise-pytest.log
+          python - <<'PY'
+          import re, sys
+          text = open("/tmp/enterprise-pytest.log", encoding="utf-8").read()
+          m = re.search(r"(\d+)\s+passed\b", text)
+          passed = int(m.group(1)) if m else 0
+          if passed <= 0:
+              print(f"Expected > 0 enterprise backend tests to pass, got {passed}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified {passed} enterprise backend tests passed.")
+          PY
+
   backend:
     name: Backend Core, Security, and Migration Tests
-    needs: [changes, backend-shards]
+    needs: [changes, backend-shards, enterprise-backend-tests]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -179,6 +250,10 @@ jobs:
           fi
           if [ "${{ needs.backend-shards.result }}" != "success" ]; then
             echo "One or more backend shards failed."
+            exit 1
+          fi
+          if [ "${{ needs.enterprise-backend-tests.result }}" != "success" ]; then
+            echo "Enterprise backend tests failed."
             exit 1
           fi
 

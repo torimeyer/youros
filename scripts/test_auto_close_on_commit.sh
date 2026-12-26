@@ -1,108 +1,112 @@
 #!/usr/bin/env bash
-# Test the auto-close-needle-on-commit hook functionality.
+# Test the auto-close-needle-on-commit hook in an isolated temporary git repo.
 #
-# Tests:
-# 1. Hook runs and greps for →NNNN pattern in commit message
-# 2. Hook calls ostk work close for each pattern found
-# 3. Hook exits 0 even if close fails (doesn't block commits)
-# 4. Hook skips commits without arrow patterns
+# Verifies:
+# 1. fix/feat/perf/refactor commits extract every ->NNNN reference and call ostk work close
+# 2. non-closing commit types (such as test:) do not auto-close needles
+# 3. commits without needle references do not call ostk work close
+# 4. hook exits 0 even if ostk work close fails (never blocks git commit)
+# 5. live working tree is never modified
 
-set -eu
+set -euo pipefail
 
-REPO_DIR="$(git rev-parse --show-toplevel)"
-TEST_DIR="${REPO_DIR}/tmp"
-TEST_ID="auto_close_test_$$"
-TEST_FILE="${TEST_DIR}/${TEST_ID}.txt"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_REPO="$(cd "${SCRIPT_DIR}/.." && pwd)"
+HOOK_SRC="${SRC_REPO}/.githooks/post-commit"
 
+if [ ! -f "${HOOK_SRC}" ]; then
+  echo "ERROR: post-commit hook not found at ${HOOK_SRC}" >&2
+  exit 1
+fi
+
+TMP_ROOT="$(mktemp -d)"
 cleanup() {
-  # Revert test commits
-  git reset --hard HEAD 2>/dev/null || true
-  rm -f "${TEST_FILE}" 2>/dev/null || true
+  rm -rf "${TMP_ROOT}"
 }
-
 trap cleanup EXIT
 
-echo "=== Auto-close hook test ==="
-echo ""
+REPO_DIR="${TMP_ROOT}/repo"
+FAKE_BIN="${TMP_ROOT}/bin"
+OSTK_LOG="${TMP_ROOT}/ostk_calls.log"
+COMMIT_LOG="${TMP_ROOT}/commit_output.log"
+export YOUROS_HOME="${TMP_ROOT}/youros_home"
+export API_PORT=19999
 
-# Create test directory
-mkdir -p "${TEST_DIR}"
+mkdir -p "${REPO_DIR}/.claude/hooks/lib" "${FAKE_BIN}" "${YOUROS_HOME}"
+if [ -f "${SRC_REPO}/.claude/hooks/lib/default-rules.json" ]; then
+  cp "${SRC_REPO}/.claude/hooks/lib/default-rules.json" "${REPO_DIR}/.claude/hooks/lib/default-rules.json"
+fi
 
-# Test 1: Commit with multiple arrow patterns to verify extraction
-echo "Test 1: Testing hook with multiple arrow patterns..."
-echo "test file - $(date)" > "${TEST_FILE}"
-git add "${TEST_FILE}"
-
-# Capture stderr to see hook output
-if git commit -m "test: →001 and →002 multi-needle test" 2>&1 | tee /tmp/commit_output_$$.log; then
-  echo "  ✓ Commit succeeded"
-else
-  echo "  ✗ ERROR: Commit failed" >&2
+cat > "${FAKE_BIN}/ostk" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "${OSTK_LOG_PATH}"
+if [ "${OSTK_FAKE_FAIL:-0}" = "1" ]; then
   exit 1
 fi
-
-# Check if hook ran and attempted to close needles
-if grep -q "Auto-closed" /tmp/commit_output_$$.log 2>/dev/null || grep -q "ostk work close" /tmp/commit_output_$$.log 2>/dev/null; then
-  echo "  ✓ Hook executed close command"
-else
-  # Hook might not print if needles don't exist, but it should still run
-  echo "  ✓ Hook executed (no output = needles don't exist, which is ok)"
+if [ "${1:-}" = "work" ] && [ "${2:-}" = "close" ]; then
+  echo "closed ${3:-}"
+  exit 0
 fi
-
-# Verify the commit actually happened (hook didn't block it)
-commit_count=$(git rev-list --count HEAD)
-if [ "$commit_count" -gt 0 ]; then
-  echo "  ✓ Commit was not blocked by hook"
-else
-  echo "  ✗ ERROR: Commit was blocked" >&2
-  exit 1
-fi
-
-# Verify hook exits 0 by checking commit success
-echo "  ✓ Hook exited cleanly (exit code 0)"
-
-# Check the commit message was recorded correctly
-msg=$(git log -1 --pretty=%B)
-if echo "$msg" | grep -q "→001"; then
-  echo "  ✓ Commit message contains arrow pattern →001"
-else
-  echo "  ✗ ERROR: Commit message lost" >&2
-  exit 1
-fi
-
-# Revert the commit
-echo "Test 2: Reverting test commit..."
-git reset --hard HEAD~1 >/dev/null
-rm -f "${TEST_FILE}" /tmp/commit_output_$$.log
-echo "  ✓ Test commit reverted"
-
-# Test 3: Commit without arrow should run hook but not attempt close
-echo "Test 3: Testing commit without arrow pattern..."
-mkdir -p "${TEST_DIR}"  # Recreate directory after reset
-echo "test without arrow - $(date)" > "${TEST_FILE}"
-git add "${TEST_FILE}"
-
-if git commit -m "test: regular commit message without needle reference" 2>&1 | tee /tmp/commit_output_$$.log; then
-  echo "  ✓ Commit succeeded"
-else
-  echo "  ✗ ERROR: Commit failed" >&2
-  exit 1
-fi
-
-# Hook should still run but not attempt any closes
-if ! grep -q "Auto-closed" /tmp/commit_output_$$.log 2>/dev/null; then
-  echo "  ✓ No auto-close for commit without arrow"
-else
-  echo "  ✗ ERROR: Hook tried to close a non-existent needle" >&2
-  exit 1
-fi
-
-echo "  ✓ Hook exited cleanly"
-
-# Final cleanup
-git reset --hard HEAD~1 >/dev/null
-rm -f "${TEST_FILE}" /tmp/commit_output_$$.log
-
-echo ""
-echo "✓ All tests passed!"
 exit 0
+EOF
+chmod +x "${FAKE_BIN}/ostk"
+
+export OSTK_LOG_PATH="${OSTK_LOG}"
+export PATH="${FAKE_BIN}:${PATH}"
+
+cd "${REPO_DIR}"
+git init -q
+git config user.name "Test Runner"
+git config user.email "test@example.com"
+cp "${HOOK_SRC}" "${REPO_DIR}/.git/hooks/post-commit"
+chmod +x "${REPO_DIR}/.git/hooks/post-commit"
+
+echo "=== Isolated auto-close post-commit hook test ==="
+
+# Test 1: fix commit with multiple arrow patterns closes both needles
+echo "seed 1" > sample.txt
+git add sample.txt
+: > "${OSTK_LOG}"
+git commit -m "fix: →001 and →002 multi-needle test" > "${COMMIT_LOG}" 2>&1
+
+grep -q "Auto-closed →001" "${COMMIT_LOG}" || { echo "FAIL: missing Auto-closed →001" >&2; cat "${COMMIT_LOG}" >&2; exit 1; }
+grep -q "Auto-closed →002" "${COMMIT_LOG}" || { echo "FAIL: missing Auto-closed →002" >&2; cat "${COMMIT_LOG}" >&2; exit 1; }
+grep -q "^work close →001$" "${OSTK_LOG}" || { echo "FAIL: ostk not called for →001" >&2; exit 1; }
+grep -q "^work close →002$" "${OSTK_LOG}" || { echo "FAIL: ostk not called for →002" >&2; exit 1; }
+echo "  PASS: fix commit auto-closed multiple needles"
+
+# Test 2: test: commit with arrow pattern does NOT auto-close needles
+echo "seed 2" > sample.txt
+git add sample.txt
+: > "${OSTK_LOG}"
+git commit -m "test: →003 non-closing commit type" > "${COMMIT_LOG}" 2>&1
+if [ -s "${OSTK_LOG}" ] || grep -q "Auto-closed" "${COMMIT_LOG}"; then
+  echo "FAIL: non-closing commit type triggered auto-close" >&2
+  exit 1
+fi
+echo "  PASS: non-closing commit type skipped auto-close"
+
+# Test 3: fix commit without arrow pattern does NOT call ostk work close
+echo "seed 3" > sample.txt
+git add sample.txt
+: > "${OSTK_LOG}"
+git commit -m "fix: regular commit message without needle reference" > "${COMMIT_LOG}" 2>&1
+if [ -s "${OSTK_LOG}" ] || grep -q "Auto-closed" "${COMMIT_LOG}"; then
+  echo "FAIL: arrow-free commit triggered auto-close" >&2
+  exit 1
+fi
+echo "  PASS: commit without needle reference skipped auto-close"
+
+# Test 4: failing ostk work close never blocks git commit
+echo "seed 4" > sample.txt
+git add sample.txt
+: > "${OSTK_LOG}"
+OSTK_FAKE_FAIL=1 git commit -m "fix: →004 fail-open check" > "${COMMIT_LOG}" 2>&1
+commit_count="$(git rev-list --count HEAD)"
+if [ "${commit_count}" -ne 4 ]; then
+  echo "FAIL: expected 4 commits in isolated repo, got ${commit_count}" >&2
+  exit 1
+fi
+echo "  PASS: hook exited 0 even when ostk close failed"
+
+echo "All isolated auto-close hook checks passed"

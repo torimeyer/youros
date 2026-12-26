@@ -36,6 +36,8 @@ _user_drafts = _fake_root / "docs" / "draft"
 _user_specs.mkdir(parents=True, exist_ok=True)
 _user_drafts.mkdir(parents=True, exist_ok=True)
 
+os.environ["YOUROS_USER_SPECS_DIR"] = str(_user_specs)
+os.environ["YOUROS_USER_DRAFTS_DIR"] = str(_user_drafts)
 os.environ.setdefault("MYOS_USER_SPECS_DIR", str(_user_specs))
 os.environ.setdefault("MYOS_USER_DRAFTS_DIR", str(_user_drafts))
 
@@ -210,6 +212,144 @@ async def client():
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
+
+
+class _FakeProcStdin:
+    """Reusable mock for asyncio.subprocess.Process.stdin."""
+
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+        self.writes: list[bytes] = []
+        self.closed: bool = False
+        self.drained: int = 0
+
+    @property
+    def written(self) -> bytes:
+        return bytes(self._buffer)
+
+    def write(self, data: bytes | str) -> None:
+        chunk = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+        self._buffer.extend(chunk)
+        self.writes.append(chunk)
+
+    async def drain(self) -> None:
+        self.drained += 1
+
+    def close(self) -> None:
+        self.closed = True
+
+    def is_closing(self) -> bool:
+        return self.closed
+
+    async def wait_closed(self) -> None:
+        return None
+
+
+class _FakeProcStream:
+    """Reusable async stream reader mock for stdout/stderr bytes."""
+
+    def __init__(self, data: bytes = b"") -> None:
+        self.raw_bytes = bytes(data)
+        self._offset = 0
+
+    async def read(self, n: int = -1) -> bytes:
+        if self._offset >= len(self.raw_bytes):
+            return b""
+        if n is None or n < 0:
+            chunk = self.raw_bytes[self._offset:]
+            self._offset = len(self.raw_bytes)
+            return chunk
+        end = min(len(self.raw_bytes), self._offset + n)
+        chunk = self.raw_bytes[self._offset:end]
+        self._offset = end
+        return chunk
+
+    async def readline(self) -> bytes:
+        if self._offset >= len(self.raw_bytes):
+            return b""
+        nl = self.raw_bytes.find(b"\n", self._offset)
+        if nl == -1:
+            chunk = self.raw_bytes[self._offset:]
+            self._offset = len(self.raw_bytes)
+            return chunk
+        chunk = self.raw_bytes[self._offset:nl + 1]
+        self._offset = nl + 1
+        return chunk
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self) -> bytes:
+        line = await self.readline()
+        if not line:
+            raise StopAsyncIteration
+        return line
+
+
+class _CanonicalFakeProc:
+    """Canonical asyncio.subprocess.Process double shared across backend tests."""
+
+    def __init__(
+        self,
+        *,
+        returncode: int | None = 0,
+        pid: int = 42424,
+        stdout: bytes | str = b"",
+        stderr: bytes | str = b"",
+    ) -> None:
+        self.returncode: int | None = returncode
+        self._final_returncode: int = 0 if returncode is None else returncode
+        self.pid: int = pid
+        self._stdout_bytes = stdout.encode("utf-8") if isinstance(stdout, str) else bytes(stdout)
+        self._stderr_bytes = stderr.encode("utf-8") if isinstance(stderr, str) else bytes(stderr)
+        self.stdout = _FakeProcStream(self._stdout_bytes)
+        self.stderr = _FakeProcStream(self._stderr_bytes)
+        self.stdin = _FakeProcStdin()
+        self.killed: bool = False
+        self.terminated: bool = False
+
+    async def communicate(self, input: bytes | str | None = None) -> tuple[bytes, bytes]:
+        if input is not None:
+            self.stdin.write(input)
+            self.stdin.close()
+        if self.returncode is None:
+            self.returncode = self._final_returncode
+        return (self._stdout_bytes, self._stderr_bytes)
+
+    async def wait(self) -> int:
+        if self.returncode is None:
+            self.returncode = self._final_returncode
+        return self.returncode
+
+    def kill(self) -> None:
+        self.killed = True
+        self.returncode = -9
+
+    def terminate(self) -> None:
+        self.terminated = True
+        if self.returncode is None:
+            self.returncode = -15
+
+
+@pytest.fixture
+def make_fake_proc():
+    """Factory fixture returning a canonical fake async subprocess."""
+
+    def _factory(
+        *,
+        returncode: int | None = 0,
+        pid: int = 42424,
+        stdout: bytes | str = b"",
+        stderr: bytes | str = b"",
+    ) -> _CanonicalFakeProc:
+        return _CanonicalFakeProc(
+            returncode=returncode,
+            pid=pid,
+            stdout=stdout,
+            stderr=stderr,
+        )
+
+    return _factory
 
 
 @pytest_asyncio.fixture

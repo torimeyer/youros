@@ -7,7 +7,7 @@ many calls in a tight loop without hitting the async TestClient.
 import pytest
 from fastapi import HTTPException
 
-from services.rate_limit import LIMITS, _reset_all, rate_limit_check
+from services.rate_limit import LIMITS, _buckets, _reset_all, rate_limit_check
 
 
 class _FakeClient:
@@ -66,11 +66,17 @@ def test_separate_ips_do_not_interfere():
         rate_limit_check(a, "agents.spawn")
     # b should not be blocked by a's usage.
     rate_limit_check(b, "agents.spawn")
+    assert len(_buckets[("10.0.0.1", "agents.spawn")]) == limit
+    assert len(_buckets[("10.0.0.2", "agents.spawn")]) == 1
+    with pytest.raises(HTTPException) as exc:
+        rate_limit_check(a, "agents.spawn")
+    assert exc.value.status_code == 429
 
 
 def test_disable_env_var_bypasses(monkeypatch):
     monkeypatch.setenv("MYOS_DISABLE_RATE_LIMIT", "1")
     req = _FakeRequest()
-    # Exceed the limit. Must not raise.
+    # Exceed the limit. Must not raise or record hits.
     for _ in range(LIMITS["agents.spawn"][0] + 5):
         rate_limit_check(req, "agents.spawn")
+    assert len(_buckets) == 0

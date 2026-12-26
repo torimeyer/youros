@@ -307,7 +307,7 @@ async def test_export_usage_csv_and_markdown_reconcile_with_costs(client, tmp_pa
             "input_tokens": 4_000,
             "output_tokens": 1_000,
             "session_id": "sess-api-1",
-            "cwd": "/Users/test/claude/pepper-runway",
+            "cwd": "/Users/test/claude/demo-web-app",
             "timestamp": _now_iso(0),
         },
     ]

@@ -24,6 +24,9 @@ __pycache__/
 !.gemini/policies/**
 .codex/*
 .agents/
+/AGENTS.md
+.youros/
+.wrangler/
 test-results/
 plans/
 # .mcp.json is gitignored because it contains a per-user Stitch API key.
@@ -31,34 +34,22 @@ plans/
 # place on first install so every user gets a working config skeleton
 # with their own key pasted in. Never commit .mcp.json itself.
 .mcp.json
-lego-app/
-taxes/
 transcripts/
 workspaces/
 .coverage
 coverage/
 e2e-screenshots/*.png
 
-# User-local specs live in ~/.youros/specs/, not in the repo (→1377)
-# Use `ostk doc promote` to write there; never commit docs/spec/ contents.
-docs/spec/
-
-# workspace-export bundles live outside the repo (~/.youros/) — never commit
+# workspace-export bundles live outside the repo (~/.youros/): never commit
 *workspaces-saved/
-frontend/test-results/
 
-# ostk-cache local telemetry — never committed
-.ostk/memory/ledger.jsonl
-.ostk/rewrite-events.jsonl
-.ostk/file_cache.jsonl
+# ostk-cache local state: never committed
 .l1.5/
 
-docs/spec/
-
-# user runtime data (custom verbs, etc.) — not committed
+# user runtime data (custom verbs, etc.): not committed
 config/
 
-# transient scratch dumps (Drive exports, session notes); never commit
+# transient scratch dumps (Drive exports, session notes): never commit
 .tmp/
 
 # User-local specs and drafts live in ~/.youros/specs/. Never commit (->1377, fresh-install leak).
@@ -66,16 +57,14 @@ config/
 docs/spec/
 docs/draft/
 
-# Session/user working-state that must never reach the public repo (→privacy)
-# Verified gaps 2026-06-03: these were NOT covered before.
-.ostk/needles/
+# Session/user working-state that must never reach the public repo (->privacy)
 docs/superpowers/
 
 # Local-only personal files (never commit)
 tori.zsh
 HUMANFILE
 
-# Personal projects live inside torios but are NEVER committed or pushed.
+# Personal projects live inside the local checkout and are NEVER committed or pushed.
 # Holds real bank statements, tax forms, and Plaid tokens. Every project under
 # projects/ is git-ignored from the moment it is created (2026-07-21).
 projects/

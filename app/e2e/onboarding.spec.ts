@@ -1,19 +1,53 @@
 import { test, expect } from '@playwright/test'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { homedir } from 'node:os'
 
-const hasCerts = existsSync(join(homedir(), '.youros', 'localhost.key'))
-const API_BASE = hasCerts
-  ? 'https://127.0.0.1:8000'
-  : 'http://127.0.0.1:8000'
+function resolveApiBase(): string {
+  if (process.env.E2E_API_BASE_URL) {
+    return process.env.E2E_API_BASE_URL.replace(/\/+$/, '')
+  }
+  if (process.env.E2E_BASE_URL) {
+    const parsed = new URL(process.env.E2E_BASE_URL)
+    if (process.env.E2E_API_PORT) {
+      return `${parsed.protocol}//${parsed.hostname}:${process.env.E2E_API_PORT}`
+    }
+    return parsed.origin
+  }
+  const apiPort = Number(process.env.E2E_API_PORT || 18000)
+  const yourosHome = process.env.YOUROS_HOME
+  const hasCerts = Boolean(
+    yourosHome &&
+      existsSync(join(yourosHome, 'localhost.key')) &&
+      existsSync(join(yourosHome, 'localhost.crt')),
+  )
+  const scheme = hasCerts ? 'https' : 'http'
+  return `${scheme}://127.0.0.1:${apiPort}`
+}
+
+const API_BASE = resolveApiBase()
+let preTestSettingsSnapshot: Record<string, unknown> | null = null
 
 test.beforeEach(async ({ request }) => {
-  await request.patch(`${API_BASE}/api/settings`, { data: { onboarded: false } })
+  const snapshotRes = await request.get(`${API_BASE}/api/settings`)
+  expect(snapshotRes.ok()).toBeTruthy()
+  preTestSettingsSnapshot = (await snapshotRes.json()) as Record<string, unknown>
+
+  const resetRes = await request.patch(`${API_BASE}/api/settings`, {
+    data: { onboarded: false },
+  })
+  expect(resetRes.ok()).toBeTruthy()
 })
 
 test.afterEach(async ({ request }) => {
-  await request.patch(`${API_BASE}/api/settings`, { data: { onboarded: true } })
+  if (!preTestSettingsSnapshot) return
+  const restorePayload: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(preTestSettingsSnapshot)) {
+    if (key.startsWith('has_')) continue
+    if (typeof value === 'string' && value.startsWith('****')) continue
+    restorePayload[key] = value
+  }
+  await request.patch(`${API_BASE}/api/settings`, { data: restorePayload })
+  preTestSettingsSnapshot = null
 })
 
 // ---------------------------------------------------------------------------
@@ -52,8 +86,8 @@ test('personal onboarding happy path', async ({ page }) => {
 
 test('skip-through flow completes without filling anything', async ({ page }) => {
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
   await expect(page.getByTestId('onboarding-wizard')).toBeVisible()
+  await expect(page.getByTestId('step-connect')).toBeVisible()
 
   const skippableSteps = ['step-connect', 'step-tracking']
   for (const stepId of skippableSteps) {
@@ -72,8 +106,9 @@ test('skip-through flow completes without filling anything', async ({ page }) =>
 
 test('progress dots advance with each step', async ({ page }) => {
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await expect(page.getByTestId('onboarding-wizard')).toBeVisible()
   await expect(page.getByTestId('step-connect')).toBeVisible()
+  await expect(page.getByTestId('progress-dots')).toBeVisible()
 
   const dots = page.getByTestId('progress-dots').locator('div')
   const dotCount = await dots.count()
@@ -83,6 +118,7 @@ test('progress dots advance with each step', async ({ page }) => {
   expect(firstDotClasses).toContain('bg-blue-500')
 
   await page.getByTestId('next-button').click()
+  await expect(page.getByTestId('step-tracking')).toBeVisible()
 
   const secondDotClasses = await dots.nth(1).getAttribute('class')
   expect(secondDotClasses).toContain('bg-blue-500')
@@ -94,7 +130,7 @@ test('progress dots advance with each step', async ({ page }) => {
 
 test('onboarding uses plain language throughout', async ({ page }) => {
   await page.goto('/')
-  await page.waitForLoadState('networkidle')
+  await expect(page.getByTestId('onboarding-wizard')).toBeVisible()
 
   const jargonTerms = [
     'SWR', 'Monte Carlo', 'real return', 'API endpoint',
@@ -135,7 +171,9 @@ test('back button returns to previous step', async ({ page }) => {
 
 test('enter key finishes onboarding from OS name input', async ({ page }) => {
   await page.goto('/')
+  await expect(page.getByTestId('step-connect')).toBeVisible()
   await page.getByTestId('next-button').click()
+  await expect(page.getByTestId('step-tracking')).toBeVisible()
   await page.getByTestId('next-button').click()
 
   await expect(page.getByTestId('step-personalize')).toBeVisible()

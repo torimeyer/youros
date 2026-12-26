@@ -12,14 +12,14 @@ async def test_create_task_with_approved_repo_path_targets_repo_without_flipping
     client, tmp_path: Path
 ):
     active_repo = tmp_path / "torios"
-    target_repo = tmp_path / "pepper-runway"
+    target_repo = tmp_path / "demo-web-app"
     active_repo.mkdir()
     target_repo.mkdir()
 
     fake_repos = {
         "repos": [
             {"name": "torios", "path": str(active_repo), "is_active": True},
-            {"name": "pepper-runway", "path": str(target_repo), "is_active": False},
+            {"name": "demo-web-app", "path": str(target_repo), "is_active": False},
         ],
         "active_repo_path": str(active_repo),
     }
@@ -134,13 +134,13 @@ async def test_capture_context_auto_commit_forwards_repo_path_to_ostk_add_task(
     client, tmp_path: Path
 ):
     repo_a = tmp_path / "torios"
-    repo_b = tmp_path / "pepper-runway"
+    repo_b = tmp_path / "demo-web-app"
     repo_a.mkdir()
     repo_b.mkdir()
 
     fake_repos = [
         {"name": "torios", "path": str(repo_a), "is_active": True},
-        {"name": "pepper-runway", "path": str(repo_b), "is_active": False},
+        {"name": "demo-web-app", "path": str(repo_b), "is_active": False},
     ]
 
     mock_add = AsyncMock(return_value="Created →5005")
@@ -153,7 +153,7 @@ async def test_capture_context_auto_commit_forwards_repo_path_to_ostk_add_task(
         resp = await client.post(
             "/api/capture/context",
             json={
-                "text": "Fix bedroom wallpaper zoom in pepper-runway",
+                "text": "Fix bedroom wallpaper zoom in demo-web-app",
                 "app_name": "Safari",
                 "auto_commit": True,
             },
@@ -162,5 +162,5 @@ async def test_capture_context_auto_commit_forwards_repo_path_to_ostk_add_task(
     assert resp.status_code == 200
     body = resp.json()
     assert body["committed"] is True
-    assert body["repo_name"] == "pepper-runway"
+    assert body["repo_name"] == "demo-web-app"
     assert mock_add.call_args.kwargs.get("repo_path") == str(repo_b)

@@ -40,7 +40,7 @@ class TestCleanTranscriptText:
 
     def test_strips_locks_prefix_with_user_home_path(self):
         raw = (
-            "Locks: [/Users/torimeyer/.youros/roundtable/torios-2026-12-19/features.md] "
+            "Locks: [/Users/alex/.youros/roundtable/youros-2026-12-19/features.md] "
             "You are reviewing the features area for launch readiness. "
             "Focus on rough edges a real person notices right away."
         )
@@ -53,7 +53,7 @@ class TestCleanTranscriptText:
     def test_strips_locks_and_repo_prefix_and_extracts_repo_label(self):
         raw = (
             "Locks: [/tmp/auto-fix-catalog-sizes-and-beds.log] "
-            "Repo: /Users/torimeyer/claude/pepper-runway "
+            "Repo: /Users/alex/claude/demo-web-app "
             "Resize catalog thumbnails and fix bed placement across rooms."
         )
         result = clean_transcript_text(raw)
@@ -61,7 +61,7 @@ class TestCleanTranscriptText:
         assert "Repo:" not in result["title"]
         assert "/Users/" not in result["title"]
         assert result["title"] == "Resize catalog thumbnails and fix bed placement across rooms."
-        assert result["repo"] == "pepper-runway"
+        assert result["repo"] == "demo-web-app"
 
     def test_strips_repo_line_and_xml_wrapper_tags(self):
         raw = (
@@ -145,7 +145,7 @@ class TestListTranscriptsFriendlyOutput:
         # Session 2: raw Locks + /Users/ path prefix, single short sentence
         (project_dir / "sess-roundtable.jsonl").write_text(
             _make_user_entry(
-                "Locks: [/Users/torimeyer/.youros/roundtable/torios-2026-12-19/features.md] "
+                "Locks: [/Users/alex/.youros/roundtable/youros-2026-12-19/features.md] "
                 "Review the features page for launch readiness."
             )
             + "\n"
@@ -212,12 +212,12 @@ class TestListTranscriptsFriendlyOutput:
         cache_file = tmp_path / "transcript_titles.json"
         # Simulate a stale cached title cut off inside a Locks path
         cache_file.write_text(json.dumps({
-            "sess-stale-lock": "Locks: [/Users/torimeyer/.youros/roundtable/torios-2026-12-1",
+            "sess-stale-lock": "Locks: [/Users/alex/.youros/roundtable/youros-2026-12-1",
         }))
 
         (project_dir / "sess-stale-lock.jsonl").write_text(
             _make_user_entry(
-                "Locks: [/Users/torimeyer/.youros/roundtable/torios-2026-12-19/features.md] "
+                "Locks: [/Users/alex/.youros/roundtable/youros-2026-12-19/features.md] "
                 "Audit the transcripts list formatting."
             )
             + "\n"

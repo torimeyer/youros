@@ -10,7 +10,7 @@
 # processes are touched (see own_watchdog_pids).
 #
 # Usage:
-#   ./scripts/stop.sh
+#   ./stop.sh
 #
 # Environment:
 #   PORT / UVICORN_PORT  backend port (default 8000)
