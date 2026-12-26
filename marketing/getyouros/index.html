@@ -127,7 +127,7 @@
 
       <div class="quick-install">
         <div class="quick-install-header">
-          <span class="quick-install-label">Quick start (macOS and Linux)</span>
+          <span class="quick-install-label">Quick start (macOS, Linux, and Windows via WSL2)</span>
           <button type="button" class="copy-btn" data-copy-target="#hero-install-cmd" aria-label="Copy quick start install commands">Copy</button>
         </div>
         <pre id="hero-install-cmd"><code>git clone https://github.com/torimeyer/youros.git ~/youros
@@ -262,26 +262,34 @@ cd ~/youros
     <div class="container">
       <div class="section-header">
         <span class="section-eyebrow">What is inside</span>
-        <h2 class="section-title" id="features-title">And the everyday things</h2>
-        <p class="section-subtitle">Every screen reads from the same place, so your notes, tasks, and agents stay in step.</p>
+        <h2 class="section-title" id="features-title">Built for how you actually ship</h2>
+        <p class="section-subtitle">Your AI tools are powerful individually. yourOS gives them a shared local workspace to plan, collaborate, execute, and verify work without losing context.</p>
       </div>
 
-      <div class="grid-4">
+      <div class="grid-features">
         <article class="feature-card">
-          <h3>Switch models, keep the conversation</h3>
-          <p>Switch between Claude, Gemini, and Codex inside a chat tab with full conversation context, or use <strong>Continue with another AI</strong> on Agents to launch a separate background worker with a handoff note.</p>
+          <h3>One conversation. Multiple AIs.</h3>
+          <p>Switch between Claude, Gemini, and Codex inside a chat tab while retaining conversation context, plus read-only repo structure and secret-filtered source excerpts.</p>
         </article>
         <article class="feature-card">
-          <h3>Ideas to tasks</h3>
-          <p>Save a thought before it slips away, then promote it to a plan or a task when it is ready.</p>
+          <h3>From idea to execution</h3>
+          <p>Turn rough thoughts into structured specs with 8 templates and clear acceptance criteria, then link dependencies and target tasks to specific repos.</p>
         </article>
         <article class="feature-card">
-          <h3>Search everything</h3>
-          <p>Find past plans, tasks, and decisions from one search box.</p>
+          <h3>Parallel agents</h3>
+          <p>Run Claude Code background agents in isolated git worktrees with live checklists, or use <strong>Continue with another AI</strong> on Agents to hand work off with a note.</p>
         </article>
         <article class="feature-card">
-          <h3>Honest usage</h3>
-          <p>Separates flat-rate subscriptions from metered API use across Overview, Plans, and History, with local cost estimates clearly labeled against your provider billing.</p>
+          <h3>Stay in control</h3>
+          <p>Choose your permission defaults, inspect commit and test receipts before merging, and undo supported agent commits and chat file edits with a secret-redacted diff preview.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Never lose your place</h3>
+          <p>Search saved AI sessions in Recall, start with Morning Briefings and Quick Capture, and keep your workspace state across restarts.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Bring your own tools</h3>
+          <p>Use your existing AI accounts, write shared Custom Chat Rules once across providers, import existing AI tool configs, and connect hosted tools like Vercel and PostHog without local server setup.</p>
         </article>
       </div>
     </div>
@@ -368,7 +376,7 @@ cd ~/youros
       <div class="section-header">
         <span class="section-eyebrow">Get started</span>
         <h2 class="section-title" id="cta-title">Run your own personal AI workspace today</h2>
-        <p class="section-subtitle">Install yourOS locally on macOS or Linux in a few minutes, or explore the source code and documentation on GitHub.</p>
+        <p class="section-subtitle">Install yourOS locally on macOS, Linux, or Windows via WSL2 in a few minutes, or explore the source code and documentation on GitHub.</p>
       </div>
       <div class="hero-actions">
         <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
