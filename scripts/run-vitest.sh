@@ -113,7 +113,11 @@ fi
 # log file avoids the anonymous pipe entirely: escaped workers only hold a
 # regular-file fd, which is harmless.  The captured output is streamed to
 # stdout below, after wait returns.
-if command -v perl >/dev/null 2>&1; then
+if [ -n "${VITEST_BIN:-}" ]; then
+  # Stand-in command used by scripts/run-vitest.test.sh to test the lock
+  # without running the real suite.
+  "${VITEST_BIN}" "$@" >> "${LOG_FILE}" 2>&1 &
+elif command -v perl >/dev/null 2>&1; then
   perl -MPOSIX=setsid -e 'setsid(); exec @ARGV' -- \
     bash -c 'cd "$1" && shift && exec npx vitest run \
       --testTimeout '"${TEST_TIMEOUT_MS}"' \

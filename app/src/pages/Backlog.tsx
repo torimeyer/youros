@@ -8,6 +8,7 @@ import ConflictDialog from '../components/ConflictDialog'
 import { ClampedDescription } from '../components/ClampedDescription'
 import PageShell from '../components/PageShell'
 import { PageHeader, PageExplainer } from '../components/ui'
+import { pathBasename } from '../lib/platform'
 
 interface Spec {
   path: string
@@ -64,7 +65,7 @@ function taskDisplayStatus(s: string): string {
 function SpecCard({ spec, onBuild }: { spec: Spec; onBuild: (s: Spec) => void }) {
   const ds = formatSpecPill(spec)
   const specSlug =
-    (spec.filename || spec.path?.split('/').pop())?.replace(/\.md$/, '') ||
+    (spec.filename || (spec.path && pathBasename(spec.path)))?.replace(/\.md$/, '') ||
     spec.spec_id ||
     spec.id ||
     spec.title

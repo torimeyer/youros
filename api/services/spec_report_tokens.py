@@ -9,7 +9,6 @@ written to storage.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import hmac
 import json
@@ -20,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator, Optional
 
-from services.atomic_io import SECRET_FILE_MODE, atomic_write_json
+from services.atomic_io import SECRET_FILE_MODE, atomic_write_json, exclusive_file_lock
 from services.youros_paths import youros_home
 
 TOKEN_PREFIX = "yos_spec_"
@@ -84,13 +83,8 @@ def _public_metadata(record: dict) -> dict:
 def _locked_store(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_name(f".{path.name}.lock")
-    with _TOKEN_STORE_LOCK:
-        with open(lock_path, "a+", encoding="utf-8") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    with _TOKEN_STORE_LOCK, exclusive_file_lock(lock_path):
+        yield
 
 
 def _read_records(path: Path) -> list[dict]:

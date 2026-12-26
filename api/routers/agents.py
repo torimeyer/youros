@@ -32,7 +32,10 @@ from services.event_bus import (
     AGENT_COMPLETED,
 )
 from services.grants_events import GrantsEventBus
-from services.youros_paths import youros_home
+from services import process_control
+from services.cli_paths import prepare_subprocess_argv
+from services.platform_helpers import create_dir_link
+from services.youros_paths import encode_claude_project_slug, youros_home
 
 try:
     from services import time_primitive as _time_primitive
@@ -721,8 +724,7 @@ def _prune_reaped_worktree_agents() -> int:
         pid = meta.get("pid")
         if pid:
             try:
-                import os as _os
-                _os.kill(int(pid), 0)
+                process_control.probe_pid(int(pid))
                 continue  # alive: PermissionError or success both mean the PID exists
             except (ProcessLookupError, OSError):
                 pass  # dead — fall through to prune
@@ -1585,9 +1587,8 @@ def reload_agent_state_from_disk() -> int:
 
 def _is_pid_alive(pid: int) -> bool:
     """Check if a process with the given PID is still running."""
-    import os
     try:
-        os.kill(pid, 0)
+        process_control.probe_pid(pid)
         return True
     except (ProcessLookupError, PermissionError):
         return False
@@ -1608,19 +1609,7 @@ def _is_pid_my_child(pid: int) -> bool:
 
     Added for →1453 defense-in-depth.
     """
-    import os
-    import subprocess
-    try:
-        result = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "ppid="],
-            capture_output=True, text=True, timeout=2,
-        )
-        if result.returncode != 0:
-            return False
-        ppid = int(result.stdout.strip())
-        return ppid == os.getpid()
-    except (subprocess.SubprocessError, ValueError, OSError):
-        return False
+    return process_control.get_parent_pid(pid) == os.getpid()
 
 
 # Grace period (seconds) between SIGTERM and SIGKILL when cancelling an
@@ -1638,6 +1627,13 @@ async def _terminate_with_sigkill_fallback(proc) -> bool:
     Runs entirely in the background so the caller is not blocked.
     """
     import signal
+
+    if process_control.is_windows() and isinstance(getattr(proc, "pid", None), int):
+        # Ending only the agent process would leave its children running, and
+        # Windows has no polite signal to try first, so end the whole tree.
+        if getattr(proc, "returncode", None) is not None:
+            return False
+        return await _terminate_pid_with_sigkill_fallback(proc.pid)
 
     try:
         proc.terminate()  # SIGTERM
@@ -1665,15 +1661,16 @@ async def _terminate_with_sigkill_fallback(proc) -> bool:
                 if hasattr(proc, 'kill'):
                     proc.kill()  # SIGKILL to the process
                 elif hasattr(proc, 'pid'):
-                    import os
-                    os.kill(proc.pid, signal.SIGKILL)
+                    process_control.force_kill_pid(proc.pid)
             except (ProcessLookupError, OSError):
                 pass
             # Kill the entire process group so children (e.g. a pytest run
             # spawned directly by the agent subprocess) are not left as
             # ppid=1 orphans. With start_new_session=True the agent's pgid
             # equals its own pid; os.getpgid raises OSError if already gone.
-            if hasattr(proc, 'pid'):
+            if hasattr(proc, 'pid') and process_control.is_windows():
+                await process_control.kill_process_tree_async(proc.pid)
+            elif hasattr(proc, 'pid'):
                 try:
                     import os as _os
                     _os.killpg(_os.getpgid(proc.pid), signal.SIGKILL)
@@ -1698,13 +1695,10 @@ async def _terminate_pid_with_sigkill_fallback(pid: int) -> bool:
     time of the call). Escalates to SIGKILL in the background after
     ``CANCEL_SIGKILL_GRACE_SECONDS``.
     """
-    import os
-    import signal as _signal
-
     if not pid or pid <= 0 or not _is_pid_alive(pid):
         return False
     try:
-        os.kill(pid, _signal.SIGTERM)
+        await asyncio.to_thread(process_control.terminate_pid, pid)
     except (ProcessLookupError, PermissionError, OSError):
         return False
 
@@ -1715,12 +1709,27 @@ async def _terminate_pid_with_sigkill_fallback(pid: int) -> bool:
                 return
             await asyncio.sleep(0.1)
         try:
-            os.kill(pid, _signal.SIGKILL)
+            await asyncio.to_thread(process_control.force_kill_pid, pid)
         except (ProcessLookupError, PermissionError, OSError):
             pass
 
     asyncio.create_task(_ensure_dead_pid())
     return True
+
+
+def _fire_prompt_cleanup(proc, prompt_path: str) -> None:
+    """Delete a prompt temp file once the agent reading it has exited."""
+
+    async def _cleanup() -> None:
+        try:
+            await proc.wait()
+            os.unlink(prompt_path)
+        except Exception:
+            pass
+
+    task = asyncio.create_task(_cleanup())
+    _startup_watchdog_tasks.add(task)
+    task.add_done_callback(_startup_watchdog_tasks.discard)
 
 
 async def _startup_deadline_watchdog(
@@ -3180,11 +3189,10 @@ def _recover_stale_agents():
         # the Active Sessions list does not show phantoms.
         # →2640 fix 6(b): build a reason, send SIGTERM to reap any zombie,
         # and record the outcome in terminated_reason so the user can see why.
-        import signal as _signal
         _stale_reason = "backend restart: no liveness signals"
         if pid and pid > 0:
             try:
-                os.kill(pid, _signal.SIGTERM)
+                process_control.terminate_pid(pid)
                 _stale_reason = f"backend restart: SIGTERM sent to pid={pid}"
             except ProcessLookupError:
                 _stale_reason = f"backend restart: pid={pid} already dead"
@@ -3569,7 +3577,9 @@ def _claude_code_tasks_root() -> Path:
     """
     import os
     import tempfile
-    uid = os.getuid() if hasattr(os, "getuid") else 0
+    if not hasattr(os, "getuid"):
+        return Path(tempfile.gettempdir()) / "claude"
+    uid = os.getuid()
     return Path(tempfile.gettempdir()) / f"claude-{uid}"
 
 
@@ -3930,8 +3940,7 @@ def _resolve_transcript_source_uncached(name: str, skip_transcript_path: bool = 
     if m:
         stem_prefix = m.group(1)
         projects_dir = _claude_code_projects_dir()
-        project_label = str(PROJECT_ROOT).replace("/", "-").lstrip("-")
-        project_dir = projects_dir / f"-{project_label}"
+        project_dir = projects_dir / encode_claude_project_slug(PROJECT_ROOT)
         if project_dir.exists():
             try:
                 for candidate in project_dir.glob("*.jsonl"):
@@ -4018,8 +4027,8 @@ def _resolve_transcript_source_uncached(name: str, skip_transcript_path: bool = 
     #    matching PROJECT_ROOT so we do not surface a transcript
     #    from an unrelated repo.
     projects_dir = _claude_code_projects_dir()
-    project_label = str(PROJECT_ROOT).replace("/", "-").lstrip("-")
-    project_dir = projects_dir / f"-{project_label}"
+    project_label = encode_claude_project_slug(PROJECT_ROOT)
+    project_dir = projects_dir / project_label
     needle = name.lower()
 
     subagent_hit: Optional[Path] = None
@@ -4066,8 +4075,7 @@ def _resolve_transcript_source_uncached(name: str, skip_transcript_path: bool = 
     if subagent_hit is None:
         _wt_path_str = (agent_metadata.get(name) or {}).get("worktree_path")
         if _wt_path_str:
-            _wt_project_label = str(_wt_path_str).replace("/", "-").lstrip("-")
-            _wt_project_dir = projects_dir / f"-{_wt_project_label}"
+            _wt_project_dir = projects_dir / encode_claude_project_slug(_wt_path_str)
             if _wt_project_dir.exists() and _wt_project_dir != project_dir:
                 subagent_hit = _find_freshest_matching_jsonl(
                     _wt_project_dir,
@@ -4085,7 +4093,7 @@ def _resolve_transcript_source_uncached(name: str, skip_transcript_path: bool = 
 
     # 4. Scan /private/tmp/claude-<uid>/... tasks output files.
     tasks_root = _claude_code_tasks_root()
-    tasks_project_dir = tasks_root / f"-{project_label}"
+    tasks_project_dir = tasks_root / project_label
     if tasks_project_dir.exists():
         hit = _find_freshest_matching_jsonl(
             tasks_project_dir,
@@ -4539,8 +4547,7 @@ def _autodiscover_recent_transcript_path(max_age_seconds: int = 300) -> Optional
     import time
     from config import PROJECT_ROOT
 
-    project_label = str(PROJECT_ROOT).replace("/", "-").lstrip("-")
-    tasks_root = _claude_code_tasks_root() / f"-{project_label}"
+    tasks_root = _claude_code_tasks_root() / encode_claude_project_slug(PROJECT_ROOT)
     if not tasks_root.exists():
         return None
 
@@ -5685,7 +5692,7 @@ def _infer_cc_sessions(agents_map: dict, cutoff: datetime) -> None:
     try:
         from pathlib import Path as _Path
         from config import PROJECT_ROOT as _PROJECT_ROOT
-        projects_dir = _Path.home() / ".claude" / "projects" / str(_PROJECT_ROOT).replace("/", "-")
+        projects_dir = _Path.home() / ".claude" / "projects" / encode_claude_project_slug(_PROJECT_ROOT)
         if not projects_dir.is_dir():
             return
         for jsonl in projects_dir.glob("*.jsonl"):
@@ -6942,7 +6949,9 @@ async def _provision_worktree_isolation(
                 "spawn.ostk_socket_env.set name=%s socket=%s",
                 name, _main_sock,
             )
-            if not _wt_sock.exists():  # always symlink, even if daemon not yet running
+            # Windows needs extra rights to link a file, and OSTK_SOCKET above
+            # already points the agent at the main daemon, so skip it there.
+            if not process_control.is_windows() and not _wt_sock.exists():  # always symlink, even if daemon not yet running
                 try:
                     os.symlink(str(_main_sock), str(_wt_sock))
                     logger.info(
@@ -6966,7 +6975,8 @@ async def _provision_worktree_isolation(
             _wt_needles = _wt_path / ".ostk" / "needles"
             if _main_needles.exists() and not _wt_needles.exists():
                 try:
-                    os.symlink(str(_main_needles), str(_wt_needles))
+                    if not create_dir_link(_main_needles, _wt_needles):
+                        raise OSError("could not create the folder link")
                     logger.info(
                         "spawn.ostk_needles_symlink.created name=%s target=%s",
                         name, _main_needles,
@@ -7755,13 +7765,13 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             _stdin_source = _prompt_fh
 
         proc = await asyncio.create_subprocess_exec(
-            *cmd,
+            *prepare_subprocess_argv(cmd),
             stdin=_stdin_source,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=_spawn_cwd,
             env=_spawn_env,
-            start_new_session=True,
+            **process_control.detached_subprocess_kwargs(),
         )
 
         if _prompt_fh is not None:
@@ -7769,6 +7779,9 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
         if _prompt_temp_path:
             try:
                 os.unlink(_prompt_temp_path)
+            except PermissionError:
+                # Windows keeps the file until the agent stops reading it.
+                _fire_prompt_cleanup(proc, _prompt_temp_path)
             except Exception:
                 pass
 
@@ -7994,6 +8007,9 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
                                 name, silent_for, hang_kind,
                             )
                             import signal as _sig
+                            if process_control.is_windows():
+                                await process_control.kill_process_tree_async(p.pid)
+                                break
                             try:
                                 _pgid = os.getpgid(p.pid)
                                 _own_pgid = os.getpgid(os.getpid())
@@ -8275,14 +8291,15 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
                 # Update module-level CLAUDE_BIN so later spawns in this
                 # process hit the fresh path directly instead of retry.
                 globals()["CLAUDE_BIN"] = fresh_claude
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=open(str(transcript_path), "w"),
-                    stderr=asyncio.subprocess.PIPE,
-                    cwd=str(PROJECT_ROOT),
-                    start_new_session=True,
-                )
+                with open(str(transcript_path), "w", encoding="utf-8") as _out_fh:
+                    proc = await asyncio.create_subprocess_exec(
+                        *prepare_subprocess_argv(cmd),
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=_out_fh,
+                        stderr=asyncio.subprocess.PIPE,
+                        cwd=str(PROJECT_ROOT),
+                        **process_control.detached_subprocess_kwargs(),
+                    )
                 active_agents[body.name] = proc
                 now_iso = datetime.now(timezone.utc).isoformat()
                 agent_metadata[body.name] = {
@@ -8380,8 +8397,7 @@ def _link_session_jsonl(name: str, meta: dict, register_time_iso: str) -> bool:
 
     cwd = meta.get("worktree_path") or str(PROJECT_ROOT)
     projects_dir = _claude_code_projects_dir()
-    encoded = str(cwd).replace("/", "-").lstrip("-")
-    project_dir = projects_dir / f"-{encoded}"
+    project_dir = projects_dir / encode_claude_project_slug(cwd)
     if not project_dir.exists():
         return False
 
@@ -9573,7 +9589,7 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
     _spawn_pid = existing_meta.get("pid")
     if _spawn_pid is not None:
         try:
-            os.kill(int(_spawn_pid), 0)
+            process_control.probe_pid(int(_spawn_pid))
             # Subprocess is still running. Defer this /complete so the agent
             # keeps working. Return 200 so the caller (idle sweep) does not retry.
             # →2953: keep the posted summary. Deferring used to drop

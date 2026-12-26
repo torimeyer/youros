@@ -30,10 +30,10 @@ describe('Typography root scale and light-mode dark-button contrast', () => {
     const css = readFileSync(indexCssPath, 'utf8')
 
     const textWhiteRule = css
-      .split('\n')
+      .split(/\r?\n/)
       .find((line) => line.startsWith('[data-theme="light"] .text-white:not('))
     const hoverTextWhiteRule = css
-      .split('\n')
+      .split(/\r?\n/)
       .find((line) => line.startsWith('[data-theme="light"] .hover\\:text-white:hover:not('))
 
     expect(textWhiteRule, 'Missing light-mode .text-white override rule').toBeDefined()
@@ -55,7 +55,7 @@ describe('Typography root scale and light-mode dark-button contrast', () => {
     expect(buttonMatch![0]).toContain('text-white')
 
     const textWhiteRule = css
-      .split('\n')
+      .split(/\r?\n/)
       .find((line) => line.startsWith('[data-theme="light"] .text-white:not('))
     expect(textWhiteRule).toContain(':not([class*="bg-black"])')
   })

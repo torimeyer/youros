@@ -15,7 +15,6 @@ with:
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import sqlite3
@@ -45,6 +44,7 @@ from services.usage_adapters.projects import (
     resolve_project_from_cwd,
 )
 from services.usage_pricing import PRICING_VERSION, calculate_token_cost_usd
+from services.atomic_io import exclusive_file_lock
 from services.youros_paths import data_path, youros_home
 
 SCHEMA_VERSION = 1
@@ -428,12 +428,8 @@ class UsageLedger:
         p = self.lock_path
         p.parent.mkdir(parents=True, exist_ok=True)
         with self._thread_lock:
-            with open(p, "a+", encoding="utf-8") as lock_fh:
-                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-                try:
-                    yield
-                finally:
-                    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            with exclusive_file_lock(p):
+                yield
 
     def ensure_initialized(self) -> None:
         target = self.db_path

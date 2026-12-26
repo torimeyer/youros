@@ -25,7 +25,7 @@ describe('service worker registration (main.tsx)', () => {
 
     // There must NOT be an unconditional registration that only checks
     // for serviceWorker support without a production guard
-    const lines = mainTsx.split('\n')
+    const lines = mainTsx.split(/\r?\n/)
     const regLine = lines.find(l => l.includes("serviceWorker.register"))
     expect(regLine).toBeDefined()
 
@@ -46,7 +46,7 @@ describe('service worker fetch strategy (sw.js)', () => {
     const navigateSection = swJs.substring(
       swJs.indexOf("event.request.mode === 'navigate'")
     )
-    const nextRespondWith = navigateSection.split('\n').find(l =>
+    const nextRespondWith = navigateSection.split(/\r?\n/).find(l =>
       l.includes('respondWith')
     )
     expect(nextRespondWith).toContain('networkFirstThenCache')

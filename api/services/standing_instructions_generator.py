@@ -28,14 +28,14 @@ from pathlib import Path
 from typing import Any, Optional
 
 from config import PROJECT_ROOT
-from services.youros_paths import youros_home
+from services.youros_paths import encode_claude_project_slug, youros_home
 
 MYOS_DIR = youros_home()
 CHAT_HISTORY_PATH = MYOS_DIR / "chat_history.json"
 # Claude Code stores per-project memory under ~/.claude/projects/<slug>/memory
-# where <slug> is the absolute repo path with "/" replaced by "-" (so it
+# where <slug> is the absolute repo path with punctuation replaced by "-" (so it
 # keeps the leading dash from the leading "/" of the absolute path).
-_PROJECT_SLUG = str(PROJECT_ROOT).replace("/", "-")
+_PROJECT_SLUG = encode_claude_project_slug(PROJECT_ROOT)
 MEMORY_DIR = (
     Path.home()
     / ".claude"

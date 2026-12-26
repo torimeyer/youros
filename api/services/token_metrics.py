@@ -21,6 +21,8 @@ so this data is not at risk from ``git pull``.
 
 from __future__ import annotations
 
+from services.platform_helpers import is_windows
+
 import json
 import os
 import subprocess
@@ -310,9 +312,12 @@ def _run_ostk_metrics_json() -> Optional[dict]:
     Returns ``None`` on any failure (missing binary, timeout, non-zero
     exit, unparseable output). Never raises and never invents data.
     """
+    from services.cli_paths import resolve_cli_binary
+
+    ostk_bin = resolve_cli_binary("ostk") or os.path.expanduser("~/.local/bin/ostk")
     try:
         result = subprocess.run(
-            [os.path.expanduser("~/.local/bin/ostk"), "os", "metrics", "--json"],
+            [ostk_bin, "os", "metrics", "--json"],
             capture_output=True,
             text=True,
             timeout=5,

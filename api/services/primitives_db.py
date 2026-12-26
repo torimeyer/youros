@@ -65,6 +65,18 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
         current = target_version
 
 
+def close_db() -> None:
+    """Close the per-thread cached SQLite connection if open."""
+    cached = getattr(_local, "conn", None)
+    if cached is not None:
+        try:
+            cached.close()
+        except Exception:
+            pass
+    _local.conn = None
+    _local.db_path = None
+
+
 def get_db() -> sqlite3.Connection:
     """Return a per-thread open connection to ``PRIMITIVES_DB_PATH``.
 
@@ -74,7 +86,7 @@ def get_db() -> sqlite3.Connection:
 
     Tests should monkeypatch ``PRIMITIVES_DB_PATH`` on this module AND call
     ``get_db()`` after the patch; the returned connection is cached per
-    thread, so a reload or re-import is needed to pick up a new path.
+    thread, so switching paths or calling ``close_db()`` closes the old handle.
     """
     # Use the module-level name so tests that monkeypatch it take effect.
     db_path: Path = PRIMITIVES_DB_PATH
@@ -83,12 +95,20 @@ def get_db() -> sqlite3.Connection:
     # points at the current DB path.
     cached = getattr(_local, "conn", None)
     cached_path = getattr(_local, "db_path", None)
-    if cached is not None and cached_path == db_path:
-        try:
-            cached.execute("SELECT 1")
-            return cached
-        except sqlite3.ProgrammingError:
-            pass  # closed; fall through
+    if cached is not None:
+        if cached_path == db_path:
+            try:
+                cached.execute("SELECT 1")
+                return cached
+            except sqlite3.ProgrammingError:
+                pass  # closed; fall through
+        else:
+            try:
+                cached.close()
+            except Exception:
+                pass
+            _local.conn = None
+            _local.db_path = None
 
     # Ensure parent directory exists.
     db_path.parent.mkdir(parents=True, exist_ok=True)

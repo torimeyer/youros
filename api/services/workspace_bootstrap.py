@@ -344,11 +344,18 @@ def _claude_local_signed_in(home: Path) -> bool:
 
 
 def _gemini_local_signed_in(home: Path) -> bool:
+    from services import cli_paths
+    from services.platform_helpers import is_windows
+
     if _is_nonempty_json_dict(home / ".gemini" / "oauth_creds.json"):
         return True
     creds_env = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
     if creds_env and Path(creds_env).is_file():
         return True
+    if is_windows() or cli_paths._is_windows():
+        appdata = os.environ.get("APPDATA", "").strip() or str(home / "AppData" / "Roaming")
+        if (Path(appdata) / "gcloud" / "application_default_credentials.json").is_file():
+            return True
     if (home / ".config" / "gcloud" / "application_default_credentials.json").is_file():
         return True
     return False

@@ -14,7 +14,7 @@
 #      while expired chunks older than CHUNK_RETENTION_MINUTES (24h default) are
 #      pruned.
 #   4. Real end-to-end `npm run build` in app/ with DIST_DIR redirected to a
-#      temp directory succeeds (exit 0) via build-frontend-atomic.sh, produces
+#      temp directory succeeds (exit 0) via build-frontend-atomic.mjs, produces
 #      valid index.html + assets/ + .build-manifest, and leaves live app/dist
 #      completely untouched.
 #   5. Manifest-based chunk retention: previous build's lazy chunks older than
@@ -286,8 +286,8 @@ assert_no_swap_leftovers "$CASE3_DIR" "dist" "Scenario 3b"
 # Scenario 4: Real end-to-end `npm run build` in app/ isolated via DIST_DIR
 # ---------------------------------------------------------------------------
 echo "=== Scenario 4: Real end-to-end npm run build in app/ (isolated DIST_DIR) ==="
-if grep -q 'build-frontend-atomic\.sh' "$REPO_ROOT/app/package.json"; then
-  pass "Scenario 4: app/package.json wires build script to build-frontend-atomic.sh"
+if grep -q 'build-frontend-atomic\.mjs' "$REPO_ROOT/app/package.json"; then
+  pass "Scenario 4: app/package.json wires build script to build-frontend-atomic.mjs"
   CASE4_DIR="$TMP_ROOT/case4"
   CASE4_DIST="$CASE4_DIR/dist"
   mkdir -p "$CASE4_DIR"
@@ -339,7 +339,7 @@ if grep -q 'build-frontend-atomic\.sh' "$REPO_ROOT/app/package.json"; then
 
   assert_no_swap_leftovers "$CASE4_DIR" "dist" "Scenario 4"
 else
-  fail "Scenario 4: app/package.json build script does not invoke build-frontend-atomic.sh"
+  fail "Scenario 4: app/package.json build script does not invoke build-frontend-atomic.mjs"
 fi
 
 # ---------------------------------------------------------------------------

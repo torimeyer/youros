@@ -4,6 +4,7 @@ import PageShell from "../components/PageShell";
 import { api } from "../lib/api";
 import { LoadingState, ErrorBanner, PageHeader, PageExplainer } from "../components/ui";
 import { TodayDigestPanel, type DigestData } from "./TodayDigestPanel";
+import { pathBasename } from "../lib/platform";
 
 interface SessionRow {
   id: string;
@@ -99,7 +100,7 @@ function ConflictsStrip({ conflicts }: { conflicts: ConflictRow[] }) {
             className="font-mono text-amber-700 dark:text-amber-400 truncate max-w-[200px]"
             title={c.path}
           >
-            {c.path.split("/").pop() || c.path}
+            {pathBasename(c.path) || c.path}
           </span>
           <span className="text-slate-500">written by</span>
           <span data-testid="conflict-sessions">
@@ -157,7 +158,7 @@ function SessionsColumn({ sessions }: { sessions: SessionRow[] }) {
                       className="text-[10px] font-mono px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 truncate max-w-[120px]"
                       title={f}
                     >
-                      {f.split("/").pop()}
+                      {pathBasename(f)}
                     </span>
                   ))}
                 </div>

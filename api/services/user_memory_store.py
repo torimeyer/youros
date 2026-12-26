@@ -12,17 +12,17 @@ The file is plain markdown with two optional top-level sections::
 Each bullet may have an HTML comment with a UTC timestamp for provenance:
     - Some preference <!-- added 2026-05-17T01:23Z -->
 
-Writes use fcntl.flock for process-level safety on concurrent tab writes.
+Writes use a file lock for process-level safety on concurrent tab writes.
 Reads use an mtime-based cache so disk is not hit on every chat turn.
 """
 
 from __future__ import annotations
 
-import fcntl
 import logging
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from services.atomic_io import exclusive_file_lock
 from services.youros_paths import youros_home
 
 _log = logging.getLogger(__name__)
@@ -76,8 +76,8 @@ def read() -> str:
 def append_bullet(section: str, text: str) -> None:
     """Append a bullet under *section* (e.g. "Preferences" or "Facts").
 
-    Creates the file and directory structure on first write. Uses fcntl.flock
-    for an exclusive write lock. Appends an HTML comment with UTC timestamp.
+    Creates the file and directory structure on first write. Uses a
+    file lock for an exclusive write. Appends an HTML comment with UTC timestamp.
     Logs a warning when the file exceeds the 50 KB soft threshold.
     """
     path = _memory_path()
@@ -88,18 +88,14 @@ def append_bullet(section: str, text: str) -> None:
     heading = f"# {section}"
 
     # Open in append+read mode so the file is created if absent.
-    with open(path, "a+", encoding="utf-8") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            fh.seek(0)
-            content = fh.read()
-            content = _ensure_section(content, section)
-            content = _insert_bullet(content, heading, bullet)
-            fh.seek(0)
-            fh.truncate()
-            fh.write(content)
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+    with _write_lock(path), open(path, "a+", encoding="utf-8") as fh:
+        fh.seek(0)
+        content = fh.read()
+        content = _ensure_section(content, section)
+        content = _insert_bullet(content, heading, bullet)
+        fh.seek(0)
+        fh.truncate()
+        fh.write(content)
 
     with _cache_lock:
         _reset_cache()
@@ -130,28 +126,24 @@ def remove_bullet(query: str) -> "str | list[str] | None":
     if not path.exists():
         return None
 
-    with open(path, "r+", encoding="utf-8") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            content = fh.read()
-            bullets = _extract_bullets(content)
-            q_lower = query.lower()
-            # Fuzzy: any keyword in query (≥3 chars) appears in bullet text
-            matches = [b for b in bullets if _fuzzy_match(q_lower, b.lower())]
+    with _write_lock(path), open(path, "r+", encoding="utf-8") as fh:
+        content = fh.read()
+        bullets = _extract_bullets(content)
+        q_lower = query.lower()
+        # Fuzzy: any keyword in query (≥3 chars) appears in bullet text
+        matches = [b for b in bullets if _fuzzy_match(q_lower, b.lower())]
 
-            if not matches:
-                return None
-            if len(matches) > 1:
-                return [_strip_provenance(b) for b in matches]
+        if not matches:
+            return None
+        if len(matches) > 1:
+            return [_strip_provenance(b) for b in matches]
 
-            # Single match: remove it and save undo snapshot.
-            _undo_snapshot = content
-            new_content = _remove_line_containing(content, matches[0])
-            fh.seek(0)
-            fh.truncate()
-            fh.write(new_content)
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+        # Single match: remove it and save undo snapshot.
+        _undo_snapshot = content
+        new_content = _remove_line_containing(content, matches[0])
+        fh.seek(0)
+        fh.truncate()
+        fh.write(new_content)
 
     with _cache_lock:
         _reset_cache()
@@ -233,34 +225,30 @@ def split_into_topic(bullet_text: str, topic_name: str) -> bool:
     if not path.exists():
         return False
 
-    with open(path, "r+", encoding="utf-8") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            content = fh.read()
-            bullets = _extract_bullets(content)
-            q_lower = bullet_text.lower()
-            matches = [b for b in bullets if _fuzzy_match(q_lower, b.lower())]
-            if not matches:
-                return False
+    with _write_lock(path), open(path, "r+", encoding="utf-8") as fh:
+        content = fh.read()
+        bullets = _extract_bullets(content)
+        q_lower = bullet_text.lower()
+        matches = [b for b in bullets if _fuzzy_match(q_lower, b.lower())]
+        if not matches:
+            return False
 
-            target = matches[0]
-            _undo_snapshot = content
+        target = matches[0]
+        _undo_snapshot = content
 
-            # Remove the matched bullet from the index.
-            new_content = _remove_line_containing(content, target)
+        # Remove the matched bullet from the index.
+        new_content = _remove_line_containing(content, target)
 
-            # Append topic link to index if not already present.
-            link = f"[{topic_name}](memory/{topic_name}.md)"
-            if link not in new_content:
-                if not new_content.endswith("\n"):
-                    new_content += "\n"
-                new_content += f"\n{link}\n"
+        # Append topic link to index if not already present.
+        link = f"[{topic_name}](memory/{topic_name}.md)"
+        if link not in new_content:
+            if not new_content.endswith("\n"):
+                new_content += "\n"
+            new_content += f"\n{link}\n"
 
-            fh.seek(0)
-            fh.truncate()
-            fh.write(new_content)
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+        fh.seek(0)
+        fh.truncate()
+        fh.write(new_content)
 
     # Write bullet to topic file (create if absent).
     topic_dir = _TOPIC_DIR
@@ -326,23 +314,24 @@ def read_for_context(context_keywords: "list[str]") -> str:
 def replace_all(text: str) -> None:
     """Replace the entire memory file with *text*.
 
-    Creates parent directories if they do not exist. Uses fcntl.flock.
+    Creates parent directories if they do not exist. Uses a file lock.
     """
     path = _memory_path()
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    with open(path, "w", encoding="utf-8") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            fh.write(text)
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+    with _write_lock(path), open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
 
     with _cache_lock:
         _reset_cache()
 
 
 # ── private helpers ───────────────────────────────────────────────────────────
+
+
+def _write_lock(path: Path):
+    """Lock beside the memory file: Windows blocks readers of a locked file."""
+    return exclusive_file_lock(path.with_name(f".{path.name}.lock"))
 
 
 def _extract_bullets(content: str) -> list[str]:

@@ -6,7 +6,6 @@ import http.server
 import json
 import os
 import shutil
-import sys
 import threading
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -16,6 +15,8 @@ import pytest_asyncio
 
 from services import chat_programs, chat_revision, chatgpt_sign_in
 from services import codex_provider as cx
+from services.process_control import is_pid_alive
+from tests.fake_cli import write_fake_cli
 
 REAL_CODEX = shutil.which("codex")
 
@@ -33,10 +34,7 @@ class Socket:
 
 @pytest_asyncio.fixture
 async def codex(tmp_path, monkeypatch):
-    program = tmp_path / "codex"
-    fake = Path(__file__).with_name("fake_codex.py")
-    program.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
-    program.chmod(0o755)
+    program = write_fake_cli(tmp_path, "codex", Path(__file__).with_name("fake_codex.py"))
     log = tmp_path / "log.jsonl"
     log.touch()
     monkeypatch.setenv("CODEX_CLI_PATH", str(program))
@@ -80,11 +78,7 @@ async def say(chat, tab="t1", system=None):
 
 
 def gone(pid):
-    try:
-        os.kill(pid, 0)
-        return False
-    except ProcessLookupError:
-        return True
+    return not is_pid_alive(pid)
 
 
 @pytest.mark.asyncio
@@ -130,7 +124,9 @@ async def test_chat_is_locked_down(codex, monkeypatch):
     assert "features.shell_tool=false" in start["start"] and "agents.enabled=false" in start["start"]
     assert not any("token-one" in a for a in start["start"]), "the token must not be visible in the process list"
     assert not {"OPENAI_API_KEY", "CODEX_API_KEY"} & set(start["env"])
-    assert Path(start["home"]).name == "codex-home" and (os.stat(start["home"]).st_mode & 0o777) == 0o700
+    assert Path(start["home"]).name == "codex-home"
+    if os.name != "nt":  # Windows uses an access list, not permission bits
+        assert (os.stat(start["home"]).st_mode & 0o777) == 0o700
     assert os.listdir(start["cwd"]) == []
     thread = codex.rows("thread")[0]["thread"]
     assert (thread["approvalPolicy"], thread["sandbox"], thread["ephemeral"]) == ("never", "read-only", True)

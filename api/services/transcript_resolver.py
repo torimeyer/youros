@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Optional
 
 from services.spawn_isolation import worktrees_root
+from services.youros_paths import encode_claude_project_slug
 
 __all__ = ["resolve_transcript", "expected_project_dir_fragment", "clear_cache"]
 
@@ -52,12 +53,12 @@ def expected_project_dir_fragment(agent_name: str) -> str:
 
     The workspace lives at ``worktrees_root()/agent-<name>``; the runtime
     turns that absolute path into a project directory name by replacing
-    every ``/`` and ``.`` with ``-``. The fragment always ends with
+    every character except letters, digits, and ``-`` with ``-``. The fragment always ends with
     ``agent-<name>``, so any directory matching it also matches the loose
     fallback needle in ``_resolve_uncached`` -- resolution behavior with
     the default root is unchanged.
     """
-    root_slug = str(worktrees_root()).replace("/", "-").replace(".", "-")
+    root_slug = encode_claude_project_slug(worktrees_root())
     return f"{root_slug}-agent-{agent_name}"
 
 

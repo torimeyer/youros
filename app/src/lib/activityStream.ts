@@ -8,6 +8,8 @@
  * drawer.
  */
 
+import { pathBasename } from './platform'
+
 // ─── Raw event shape from GET /api/activity ────────────────────────────────
 
 export interface RawActivityEvent {
@@ -202,7 +204,7 @@ export function curateEvent(ev: RawActivityEvent, index: number): StreamEntry | 
     // ── Specs ──────────────────────────────────────────────────────────────
     case "spec.promoted": {
       const from = extractField(detail, "from") || detail;
-      const fileName = from.split("/").pop()?.replace(/\.md$/, "") || from;
+      const fileName = pathBasename(from).replace(/\.md$/, "") || from;
       return {
         key,
         kind: "spec.promoted",
@@ -218,7 +220,7 @@ export function curateEvent(ev: RawActivityEvent, index: number): StreamEntry | 
       // "N tasks from spec" event
       const count = extractField(detail, "count") || "";
       const spec = extractField(detail, "spec") || "";
-      const specName = spec.split("/").pop()?.replace(/\.md$/, "") || spec;
+      const specName = pathBasename(spec).replace(/\.md$/, "") || spec;
       const countStr = count ? `${count} tasks` : "tasks";
       const fromStr = specName ? ` from ${slugToTitle(specName)}` : "";
       return {

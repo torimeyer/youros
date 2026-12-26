@@ -35,6 +35,8 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, List, Optional, Tuple
 
+from services import process_control
+
 logger = logging.getLogger(__name__)
 
 STUCK_THRESHOLD_SECONDS = 180    # 3 min without progress → declare stuck
@@ -81,7 +83,7 @@ def _pid_alive(pid: object) -> Optional[bool]:
     except (ValueError, TypeError):
         return None
     try:
-        os.kill(pid_int, 0)
+        process_control.probe_pid(pid_int)
         return True
     except ProcessLookupError:
         return False

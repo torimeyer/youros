@@ -5,6 +5,8 @@ Modeled after claude_code_provider.py.
 
 from __future__ import annotations
 
+from services.platform_helpers import is_windows
+
 import asyncio
 import json
 import logging
@@ -805,31 +807,42 @@ async def stream_chat(
         attempt_session_args: list[str],
         api_key: Optional[str] = None,
     ) -> dict[str, Any]:
+        from services import chat_programs, cli_paths
+
         t_start = time.perf_counter()
-        args: list[str] = [
-            gemini_path,
-            "-p",
-            attempt_prompt,
+        use_stdin = cli_paths._is_windows() or len(attempt_prompt.encode("utf-8")) > 8000
+        args: list[str] = [gemini_path]
+        if not use_stdin:
+            args.extend(["-p", attempt_prompt])
+        args.extend([
             "--output-format",
             "stream-json",
             "--skip-trust",
             "--approval-mode",
             "yolo",
-        ]
+        ])
         if resolved_model is not None:
             args.extend(["-m", resolved_model])
         if attempt_session_args:
             args.extend(attempt_session_args)
 
+        exec_kwargs: dict[str, Any] = {
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.PIPE,
+            "env": _build_subprocess_env(api_key=api_key),
+            "cwd": str(_REPO_ROOT),
+            "limit": 32 * 1024 * 1024,
+        }
+        if use_stdin:
+            exec_kwargs["stdin"] = asyncio.subprocess.PIPE
+
         try:
             proc = await asyncio.create_subprocess_exec(
-                *args,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=_build_subprocess_env(api_key=api_key),
-                cwd=str(_REPO_ROOT),
-                limit=32 * 1024 * 1024,
+                *cli_paths.prepare_subprocess_argv(args),
+                **exec_kwargs,
             )
+            if use_stdin:
+                chat_programs.send_prompt(proc, attempt_prompt)
         except Exception as exc:
             return {
                 "start_error": f"Failed to start Gemini CLI: {exc}",

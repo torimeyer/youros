@@ -7,13 +7,19 @@ hammering GitHub on every page load.
 
 from __future__ import annotations
 
+from services.platform_helpers import is_windows
+
 import asyncio
+import hashlib
+import io
 import json
 import os
 import re
 import signal
 import subprocess
+import tarfile
 import tempfile
+import zipfile
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
@@ -22,6 +28,7 @@ import httpx
 
 from config import PROJECT_ROOT
 from services.atomic_io import atomic_write_json
+from services.process_control import find_pids_matching, kill_process_tree_sync
 from services.youros_paths import youros_home
 
 MYOS_DIR = youros_home()
@@ -270,29 +277,88 @@ def _restart_stale_daemon(new_version: str) -> None:
     if not pid:
         return
 
+    if is_windows():
+        if int(pid) in find_pids_matching("ostk"):
+            kill_process_tree_sync(int(pid))
+        return
+
     try:
         os.kill(pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
         pass  # Already stopped or not ours to kill
 
 
+def _ostk_asset_spec(system: str, machine: str, version: str) -> tuple[str, str]:
+    """Return ``(asset_filename, binary_name)`` for the target platform."""
+    norm_machine = machine.lower()
+    if system == "Windows":
+        # Windows on ARM64 runs the x86_64 MSVC build seamlessly.
+        return f"ostk-{version}-x86_64-pc-windows-msvc.zip", "ostk.exe"
+    arch = "aarch64" if norm_machine in ("arm64", "aarch64") else "x86_64"
+    if system == "Darwin":
+        return f"ostk-{version}-{arch}-apple-darwin.tar.gz", "ostk"
+    if system == "Linux":
+        return f"ostk-{version}-{arch}-unknown-linux-musl.tar.gz", "ostk"
+    raise ValueError(f"unsupported platform {system}")
+
+
+def _extract_ostk_binary(archive: bytes, asset_name: str, binary_name: str) -> bytes:
+    """Safely validate and extract only ``binary_name`` from an ostk archive."""
+    try:
+        if asset_name.endswith(".zip"):
+            with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    if info.filename.replace("\\", "/").rsplit("/", 1)[-1] == binary_name:
+                        return zf.read(info)
+        else:
+            with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tf:
+                for member in tf.getmembers():
+                    if member.isfile() and member.name.rsplit("/", 1)[-1] == binary_name:
+                        handle = tf.extractfile(member)
+                        if handle is not None:
+                            return handle.read()
+    except (zipfile.BadZipFile, tarfile.TarError, OSError) as exc:
+        raise ValueError(f"invalid archive ({exc})") from exc
+    raise ValueError(f"{binary_name} not found in archive")
+
+
+def _place_binary(staged: Path, dest: Path) -> None:
+    """Atomically swap ``staged`` into ``dest``, rolling back on Windows swap failure."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    old = dest.with_name(f"{dest.name}.old")
+    try:
+        old.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    if is_windows():
+        try:
+            os.replace(staged, dest)
+            return
+        except PermissionError:
+            if not dest.exists():
+                raise
+            os.replace(dest, old)
+            try:
+                os.replace(staged, dest)
+            except OSError:
+                os.replace(old, dest)
+                raise
+            return
+
+    staged.chmod(0o755)
+    os.replace(staged, dest)
+
+
 async def _upgrade_ostk() -> str:
-    """Download and install the latest ostk binary from GitHub releases."""
+    """Download, verify, and install the latest ostk binary from GitHub releases."""
     import platform as _platform
 
     try:
-        # Determine platform strings
-        machine = _platform.machine().lower()
-        arch = "aarch64" if machine in ("arm64", "aarch64") else "x86_64"
         system = _platform.system()
-        if system == "Darwin":
-            os_tag = "apple-darwin"
-        elif system == "Linux":
-            os_tag = "unknown-linux-musl"
-        else:
-            return f"Error updating ostk: unsupported platform {system}"
-
-        platform_str = f"{arch}-{os_tag}"
+        machine = _platform.machine()
 
         # Fetch latest release info
         async with httpx.AsyncClient(timeout=15) as client:
@@ -307,42 +373,52 @@ async def _upgrade_ostk() -> str:
             if not version:
                 return "Error updating ostk: could not determine latest version"
 
-            tarball_name = f"ostk-{version}-{platform_str}.tar.gz"
+            try:
+                asset_name, binary_name = _ostk_asset_spec(system, machine, version)
+            except ValueError as exc:
+                return f"Error updating ostk: {exc}"
+
             download_url = (
                 f"https://github.com/{OSTK_REPO}/releases/download/"
-                f"v{version}/{tarball_name}"
+                f"v{version}/{asset_name}"
             )
 
-            # Download the tarball
+            # Download the archive into memory first so a bad download never touches ~/.local/bin
+            chunks: list[bytes] = []
             async with client.stream("GET", download_url, follow_redirects=True) as stream:
                 if stream.status_code != 200:
                     return f"Error updating ostk: download failed (HTTP {stream.status_code})"
-                with tempfile.TemporaryDirectory() as tmpdir:
-                    tmp_path = Path(tmpdir)
-                    tarball_path = tmp_path / tarball_name
-                    with open(tarball_path, "wb") as f:
-                        async for chunk in stream.aiter_bytes(8192):
-                            f.write(chunk)
+                async for chunk in stream.aiter_bytes(8192):
+                    chunks.append(chunk)
+            archive_bytes = b"".join(chunks)
 
-                    # Extract and install
-                    result = await asyncio.to_thread(
-                        subprocess.run,
-                        ["tar", "-xzf", str(tarball_path), "-C", tmpdir],
-                        capture_output=True,
-                        timeout=30,
-                    )
-                    if result.returncode != 0:
-                        return "Error updating ostk: could not extract tarball"
+            # Verify published .sha256 checksum when present (404 means none published).
+            sum_resp = await client.get(f"{download_url}.sha256")
+            if sum_resp.status_code != 404:
+                if sum_resp.status_code != 200:
+                    return f"Error updating ostk: could not read checksum (HTTP {sum_resp.status_code})"
+                match = re.match(r"\s*([0-9a-fA-F]{64})\b", sum_resp.text or "")
+                if not match:
+                    return "Error updating ostk: published checksum is not readable"
+                expected_sha = match.group(1).lower()
+                actual_sha = hashlib.sha256(archive_bytes).hexdigest()
+                if actual_sha != expected_sha:
+                    return "Error updating ostk: checksum mismatch"
 
-                    binary = tmp_path / "ostk"
-                    if not binary.exists():
-                        return "Error updating ostk: binary not found in tarball"
+        try:
+            binary_bytes = _extract_ostk_binary(archive_bytes, asset_name, binary_name)
+        except ValueError as exc:
+            return f"Error updating ostk: {exc}"
 
-                    bin_dir = Path.home() / ".local" / "bin"
-                    bin_dir.mkdir(parents=True, exist_ok=True)
-                    dest = bin_dir / "ostk"
-                    binary.chmod(0o755)
-                    binary.replace(dest)
+        bin_dir = Path.home() / ".local" / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        dest = bin_dir / binary_name
+        staged = bin_dir / f".{binary_name}.staged-{os.getpid()}"
+        try:
+            staged.write_bytes(binary_bytes)
+            _place_binary(staged, dest)
+        finally:
+            staged.unlink(missing_ok=True)
 
         # Restart any stale daemon so the boot splash and --version agree.
         _restart_stale_daemon(version)

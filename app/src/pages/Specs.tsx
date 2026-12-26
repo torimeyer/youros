@@ -20,6 +20,7 @@ import { Button, EmptyState, ErrorBanner, PageHeader, PageExplainer, FilterTabs 
 import { SpecDriveSync } from "../components/SpecDriveSync";
 import SpecWizard from "../components/SpecWizard";
 import ReceiptPanel from "../components/ReceiptPanel";
+import { copyTextSafely, encodeDocUrlPath } from "../lib/platform";
 import SpecDeliveryPanel from "../components/SpecDeliveryPanel";
 
 // --- Data types ---
@@ -700,7 +701,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   // server then tries to open a file literally named "foo%2Fbar.md".
   // Encode each segment so special characters are safe but slashes stay.
   const encodeDocPath = (path: string) =>
-    path.split("/").map(encodeURIComponent).join("/");
+    encodeDocUrlPath(path);
 
   const handleSaveBody = async (doc: Spec) => {
     setEditSaving(true);
@@ -748,9 +749,13 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     } else {
       text += "No acceptance criteria yet.\n";
     }
-    navigator.clipboard.writeText(text)
-      .then(() => showMessage("Spec copied to clipboard!"))
-      .catch((e) => reportError("copy spec", e));
+    void copyTextSafely(text).then((copied) => {
+      if (copied) {
+        showMessage("Spec copied to clipboard!");
+      } else {
+        reportError("copy spec", new Error("Clipboard is unavailable on this page"));
+      }
+    });
   };
 
   // →2233: the review step lets the person tick the criteria they confirm
@@ -795,7 +800,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
 
   const handleToggleNoAcNeeded = async (doc: Spec, val: boolean) => {
     try {
-      const encodedPath = doc.path.split("/").map(encodeURIComponent).join("/");
+      const encodedPath = encodeDocUrlPath(doc.path);
       await api.patch(`/specs/${encodedPath}/no-ac-needed`, { no_ac_needed: val });
       setDocs((prev) =>
         prev.map((d) => (d.path === doc.path ? { ...d, no_ac_needed: val } : d))
@@ -1105,7 +1110,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const handleUnlock = async (path: string) => {
     setLoading(true);
     try {
-      const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+      const encodedPath = encodeDocUrlPath(path);
       await api.post<{ result: string; path: string }>(`/specs/${encodedPath}/unlock`);
       await fetchDocs();
       showMessage("Spec reopened. You can now change the acceptance criteria.");

@@ -5,6 +5,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _unix_commands(monkeypatch):
+    """These check the command itself. test_windows_providers.py covers how
+    Windows wraps it."""
+    monkeypatch.setattr("services.cli_paths._is_windows", lambda: False)
+
+
 def _mock_ok_result(stdout: str = "") -> MagicMock:
     res = MagicMock()
     res.returncode = 0
@@ -301,7 +308,7 @@ async def test_install_org_path_tool_passes_custom_and_default_path(client):
         "/usr/local/bin/npx",
         "-y",
         "@org/mcp-server-docs",
-        "/tmp/workspace",
+        str(Path("/tmp/workspace")),
     ]
     default_cmd = mock_run.call_args_list[1].args[0]
     assert default_cmd[-1] == str(Path.home())
@@ -647,9 +654,9 @@ async def test_install_all_catalog_tools_succeed_with_valid_commands(client):
             assert cmd[-1] == "postgresql://user:pass@localhost:5432/testdb"
         elif entry["input_kind"] == "path":
             if entry.get("env_var"):
-                assert f"{entry['env_var']}=/tmp/test-folder" in cmd[:sep_idx]
+                assert f"{entry['env_var']}={Path('/tmp/test-folder')}" in cmd[:sep_idx]
             else:
-                assert cmd[-1] == "/tmp/test-folder"
+                assert cmd[-1] == str(Path("/tmp/test-folder"))
 
 
 @pytest.mark.asyncio

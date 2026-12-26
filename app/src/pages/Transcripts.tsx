@@ -16,6 +16,7 @@ import {
 } from "../components/ui";
 import { TEAM_MODE_VISIBLE, useAppStore } from "../stores/app";
 import { formatDate, formatRelative } from "../lib/time";
+import { isOsPathLike, pathBasename } from "../lib/platform";
 
 interface MessageCounts {
   user: number;
@@ -73,17 +74,8 @@ const LEADING_REPO_ONLY_RE = /^\s*repo\s*:\s*(.+?)\s*$/i;
 function normalizeRepoLabel(rawRepo: string): string {
   const cleaned = rawRepo.trim().replace(/^["']|["']$/g, "");
   if (!cleaned) return "";
-  if (
-    cleaned.startsWith("/") ||
-    cleaned.startsWith("~/") ||
-    cleaned.startsWith("~\\") ||
-    cleaned.startsWith("./") ||
-    cleaned.startsWith(".\\") ||
-    cleaned.startsWith("\\\\") ||
-    /^[A-Za-z]:[\\/]/.test(cleaned)
-  ) {
-    const parts = cleaned.replace(/[\\/]+$/, "").split(/[\\/]/);
-    return parts[parts.length - 1] || cleaned;
+  if (isOsPathLike(cleaned)) {
+    return pathBasename(cleaned) || cleaned;
   }
   return cleaned;
 }

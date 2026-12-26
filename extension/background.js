@@ -4,42 +4,55 @@
  * falling back from HTTPS to HTTP on loopback when local TLS certificates are not active.
  */
 
-const DEFAULT_BACKEND_URL = 'https://127.0.0.1:8000';
+// HTTPS first. A backend without a local certificate (the usual case on
+// Windows and Linux) serves plain HTTP. Both stay on this computer.
+const DEFAULT_BACKEND_URLS = ['https://127.0.0.1:8000', 'http://127.0.0.1:8000'];
 
-async function postCaptureTurn(backendUrl, token, payload) {
-  const requestInit = {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-  };
+// Returns the first address that answers the health check, or null. The token
+// is only ever sent to an address that answered.
+async function findBackendUrl(savedUrl) {
+  const saved = (savedUrl || '').replace(/\/$/, '');
+  // Earlier versions saved the default address, so treat it as "automatic".
+  const candidates = !saved || DEFAULT_BACKEND_URLS.includes(saved) ? DEFAULT_BACKEND_URLS : [saved];
 
-  try {
-    return await fetch(`${backendUrl}/api/gemini-capture`, requestInit);
-  } catch (primaryErr) {
-    if (/^https:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(backendUrl)) {
-      const httpFallbackUrl = backendUrl.replace(/^https:\/\//i, 'http://');
-      return await fetch(`${httpFallbackUrl}/api/gemini-capture`, requestInit);
+  for (const url of candidates) {
+    try {
+      const response = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(3000) });
+      // 403 is also yourOS answering: the backend refuses extension origins
+      // everywhere except the capture route.
+      if (response.ok || response.status === 403) return url;
+    } catch {
+      // Try the next address.
     }
-    throw primaryErr;
   }
+  return null;
 }
 
 chrome.runtime.onMessage.addListener((message) => {
   if (message.type !== 'capture-turn') return;
 
-  chrome.storage.local.get(['authToken', 'backendUrl'], (result) => {
+  chrome.storage.local.get(['authToken', 'backendUrl'], async (result) => {
     const token = result.authToken || '';
-    const backendUrl = (result.backendUrl || DEFAULT_BACKEND_URL).replace(/\/$/, '');
 
     if (!token) {
       console.warn('[yourOS Capture] No auth token configured. Open Options to set one.');
       return;
     }
 
-    postCaptureTurn(backendUrl, token, message.payload).catch((err) => {
+    const backendUrl = await findBackendUrl(result.backendUrl);
+    if (!backendUrl) {
+      console.warn('[yourOS Capture] The local backend did not answer. Turn not sent.');
+      return;
+    }
+
+    fetch(`${backendUrl}/api/gemini-capture`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`,
+      },
+      body: JSON.stringify(message.payload),
+    }).catch((err) => {
       console.error('[yourOS Capture] Failed to send turn:', err);
     });
   });

@@ -125,7 +125,7 @@ def test_does_not_reap_agent_with_live_pid(tmp_path):
     assert result == [], "agent with live PID must not be reaped"
 
 
-def test_does_not_reap_worktree_with_commits_ahead_of_main(tmp_path):
+def test_does_not_reap_worktree_with_commits_ahead_of_main(tmp_path, monkeypatch):
     """Agent with worktree commits ahead of main must not be reaped (→1505).
 
     Even when the heartbeat is stale and the transcript is 0 bytes, if the
@@ -133,6 +133,8 @@ def test_does_not_reap_worktree_with_commits_ahead_of_main(tmp_path):
     The reaper must leave the registry entry alone.
     """
     import subprocess
+    for _var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        monkeypatch.delenv(_var, raising=False)
 
     repo = tmp_path / "repo"
     repo.mkdir(exist_ok=True)
@@ -180,13 +182,15 @@ def test_does_not_reap_worktree_with_commits_ahead_of_main(tmp_path):
     )
 
 
-def test_reaps_worktree_agent_with_no_commits(tmp_path):
+def test_reaps_worktree_agent_with_no_commits(tmp_path, monkeypatch):
     """Agent with a worktree that has NO commits ahead of main is still reaped.
 
     The worktree-commits guard should only fire when there ARE commits ahead
     of main.  A scaffold-only agent with no commits is a ghost.
     """
     import subprocess
+    for _var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        monkeypatch.delenv(_var, raising=False)
 
     repo = tmp_path / "repo2"
     repo.mkdir(exist_ok=True)

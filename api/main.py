@@ -19,7 +19,22 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 # itself does nothing until the signal arrives.
 import faulthandler as _faulthandler
 import signal as _signal
-_faulthandler.register(_signal.SIGUSR1, all_threads=True)
+
+
+def _register_optional_stack_dump_signal() -> bool:
+    """Register SIGUSR1 stack dump on POSIX; skip cleanly on Windows."""
+    sig_usr1 = getattr(_signal, "SIGUSR1", None)
+    reg_fn = getattr(_faulthandler, "register", None)
+    if sig_usr1 is None or not callable(reg_fn):
+        return False
+    try:
+        reg_fn(sig_usr1, all_threads=True)
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+_register_optional_stack_dump_signal()
 
 # Outbound HTTPS (Google's token endpoint, etc.) must be able to verify TLS
 # certificates. The macOS framework Python ships with no system CA bundle, so
@@ -637,11 +652,11 @@ async def fix_audit_watermark():
     if audit_file.exists() and size_file.exists():
         actual = os.path.getsize(audit_file)
         try:
-            expected = int(size_file.read_text().strip())
+            expected = int(size_file.read_text(encoding="utf-8").strip())
         except (ValueError, OSError):
             expected = actual
         if actual != expected:
-            size_file.write_text(str(actual))
+            size_file.write_text(str(actual), encoding="utf-8")
 
 
 async def schedule_upgrade_check():
@@ -1085,7 +1100,7 @@ async def backfill_stuck_in_progress_tasks():
                     override.pop("closed_at", None)
                     override.pop("closed_reason", None)
                     try:
-                        with open(issues_path, "a") as fh:
+                        with open(issues_path, "a", encoding="utf-8") as fh:
                             fh.write(json.dumps(override, ensure_ascii=False) + "\n")
                     except Exception:
                         pass

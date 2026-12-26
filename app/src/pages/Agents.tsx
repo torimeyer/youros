@@ -32,6 +32,7 @@ import { VirtualList } from "../components/VirtualList";
 import ReceiptPanel, { type ReceiptData } from "../components/ReceiptPanel";
 import { LiveTaskPlan } from "../components/TodoListPanel";
 import HandoffRuntimeModal from "../components/HandoffRuntimeModal";
+import { copyTextSafely, pathBasename } from "../lib/platform";
 
 type AgentWithTaskMeta = AgentInfo & {
   task_id?: string | null;
@@ -1812,7 +1813,7 @@ const statusColor = (status: string) => {
 };
 
 function tryBrowserNotification(agentName: string, status: string) {
-  if (!("Notification" in window)) return;
+  if (typeof window === "undefined" || !("Notification" in window)) return;
   const messages: Record<string, string> = {
     completed: "finished successfully",
     failed: "failed",
@@ -1821,14 +1822,24 @@ function tryBrowserNotification(agentName: string, status: string) {
   };
   const msg = messages[status];
   if (!msg) return;
-  if (Notification.permission === "granted") {
-    new Notification(`${agentName} ${msg}`, { silent: true });
-  } else if (Notification.permission !== "denied") {
-    Notification.requestPermission().then((perm) => {
-      if (perm === "granted") {
-        new Notification(`${agentName} ${msg}`, { silent: true });
-      }
-    });
+  try {
+    if (Notification.permission === "granted") {
+      new Notification(`${agentName} ${msg}`, { silent: true });
+    } else if (Notification.permission !== "denied") {
+      Promise.resolve(Notification.requestPermission())
+        .then((perm) => {
+          if (perm === "granted") {
+            try {
+              new Notification(`${agentName} ${msg}`, { silent: true });
+            } catch {
+              // Ignored when browser blocks Notification construction over HTTP
+            }
+          }
+        })
+        .catch(() => {});
+    }
+  } catch {
+    // Ignored when notifications are unavailable or blocked over HTTP
   }
 }
 function PMTemplateEditorForm({
@@ -2020,7 +2031,7 @@ function ConflictsStrip({ conflicts }: { conflicts: ConflictEntry[] }) {
             className="font-mono text-amber-400 truncate max-w-[200px]"
             title={c.path}
           >
-            {c.path.split(/[\\/]/).pop() || c.path}
+            {pathBasename(c.path) || c.path}
           </span>
           <span className="text-slate-500">written by</span>
           <span data-testid="conflict-sessions">
@@ -4077,7 +4088,7 @@ export default function Agents() {
                                       className="text-[10px] font-mono px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 truncate max-w-[120px]"
                                       title={f}
                                     >
-                                      {f.split(/[\\/]/).pop()}
+                                      {pathBasename(f)}
                                     </span>
                                   ))}
                                 </div>
@@ -4566,7 +4577,7 @@ export default function Agents() {
                             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">Files produced</p>
                             <div className="flex flex-col gap-1">
                               {agent.artifacts.map((artifactPath) => {
-                                const fileName = artifactPath.split(/[\\/]/).pop() || artifactPath;
+                                const fileName = pathBasename(artifactPath) || artifactPath;
                                 return (
                                   <button
                                     key={artifactPath}
@@ -4665,7 +4676,7 @@ export default function Agents() {
                                 const agentName = pickerAction.label.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') + '-' + Date.now();
                                 const spawnPrompt = google
                                   ? `Using fcp-slides, create a slide deck presentation from the following content. Export it as a Google Slides presentation to Google Drive.\n\n${context || pickerAction.prompt}`
-                                  : `Using fcp-slides, create a slide deck presentation from the following content. Save the .pptx file to ~/myos/files/.\n\n${context || pickerAction.prompt}`;
+                                  : `Using fcp-slides, create a slide deck presentation from the following content. Save the .pptx file to ~/.youros/files/.\n\n${context || pickerAction.prompt}`;
                                 setSlidePickerFor(null);
                                 handleSpawn(agentName, spawnPrompt, undefined, undefined, undefined, undefined, 'none');
                                 navigate('/agents');
@@ -5207,7 +5218,7 @@ export default function Agents() {
                               <div className="flex items-center gap-2">
                                 <code className="text-xs text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-slate-900/80 px-2 py-1 rounded font-mono flex-1 break-all">{entry.setupCommand}</code>
                                 <button
-                                  onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(entry.setupCommand); }}
+                                  onClick={(e) => { e.stopPropagation(); void copyTextSafely(entry.setupCommand); }}
                                   className="p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors flex-shrink-0"
                                   title="Copy command"
                                   aria-label="Copy command"

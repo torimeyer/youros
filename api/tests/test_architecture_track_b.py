@@ -362,7 +362,7 @@ async def test_terminal_statuses_shared_and_wallclock_reaper_skips_completed_or_
         del agents_router.agent_metadata["deleted-during-grace"]
 
     with (
-        patch("services.ghost_reaper.os.kill", side_effect=_fake_kill),
+        patch("services.process_control.os.kill", side_effect=_fake_kill),
         patch("services.ghost_reaper.asyncio.sleep", side_effect=_grace_sleep),
         patch("routers.agents._save_agent_state"),
     ):

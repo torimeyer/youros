@@ -8,7 +8,7 @@ edit their parameters, and view recent firings without hand-editing JSON.
 Atomic write pattern for `~/.youros/rules.json`:
   1. Read current file (or {} if missing).
   2. Merge new fields into rules.<key>.
-  3. Write to .tmp sibling, then os.rename → atomic on POSIX.
+  3. Write to .tmp sibling, then os.replace → atomic everywhere.
 
 Reading is fail-soft. Writes raise HTTP 500 on filesystem errors so the
 frontend can surface the failure rather than silently dropping the change.
@@ -93,7 +93,7 @@ def _atomic_write(path: Path, payload: dict) -> None:
         f.write(text)
         f.flush()
         os.fsync(f.fileno())
-    os.rename(tmp, path)
+    os.replace(tmp, path)
 
 
 def _build_row(

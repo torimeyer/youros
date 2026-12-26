@@ -10,6 +10,8 @@ connected tools, plugins, and Codex sign-in.
 """
 from __future__ import annotations
 
+from services.platform_helpers import is_windows
+
 import asyncio
 import json
 import logging
@@ -63,11 +65,16 @@ _versions: dict[tuple[str, float], tuple[int, ...]] = {}
 
 
 async def _version(program: str) -> tuple[int, ...]:
+    from services.cli_paths import prepare_subprocess_argv
+
     key = (program, os.path.getmtime(program))
     if key not in _versions:
         proc = await asyncio.create_subprocess_exec(
-            program, "--version", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, env=_env(program),
+            *prepare_subprocess_argv([program, "--version"]),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=_env(program),
         )
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), 10)
