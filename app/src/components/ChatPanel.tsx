@@ -8,6 +8,7 @@ import { SwitchNotice } from './SwitchNotice'
 import {
   ChatModelPicker,
   CLAUDE_PATHWAY_STORAGE_KEY,
+  FALLBACK_CHAT_OPTIONS,
   GEMINI_PATHWAY_STORAGE_KEY,
   claudeTierFromModelId,
   getModelStorageKey,
@@ -17,6 +18,7 @@ import {
   type ClaudePathway,
   type ClaudeTier,
   type GeminiPathway,
+  type PickerProvider,
 } from './ChatModelPicker'
 import { describeModel, isChatModel, modelsForAll, useChatModels, type ChatModel } from '../lib/chatModels'
 import { useAppStore } from '../stores/app'
@@ -85,6 +87,15 @@ const LEGACY_CLAUDE_TIER_MODELS: Record<ClaudeTier, string> = {
 const MODEL_BG: Record<string, string> = {
   claude: 'bg-blue-500/10 border-blue-500/30',
   gemini: 'bg-emerald-500/10 border-emerald-500/30',
+}
+
+/** Returns the short model label for a specific model ID (e.g. "claude-sonnet-4-6" -> "Sonnet 4.6"). */
+function specificModelLabel(provider: string, modelId: string | undefined): string | null {
+  if (!modelId) return null
+  const providerOptions = FALLBACK_CHAT_OPTIONS[provider as PickerProvider]
+  if (!providerOptions) return null
+  const match = providerOptions.models.find((m) => m.id === modelId)
+  return match?.label ?? null
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -3809,9 +3820,16 @@ export function ChatPanel() {
                 {msg.role === 'assistant' && (
                   <div className="flex items-center gap-1.5 mb-1">
                     {msg.model && (
-                      <span className={`text-[10px] font-bold uppercase ${MODEL_COLORS[msg.model] ?? 'text-slate-500'}`}>
-                        {msg.model}
-                      </span>
+                      <>
+                        <span className={`text-[10px] font-bold uppercase ${MODEL_COLORS[msg.model] ?? 'text-slate-500'}`}>
+                          {msg.model}
+                        </span>
+                        {specificModelLabel(msg.model, selectedModels[msg.model]) && (
+                          <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                            {specificModelLabel(msg.model, selectedModels[msg.model])}
+                          </span>
+                        )}
+                      </>
                     )}
                     {!msg.model && (
                       <span className="text-[10px] text-slate-500 font-bold uppercase">Assistant</span>

@@ -2543,7 +2543,9 @@ async def chat_websocket(websocket: WebSocket):
                                 )
                         except Exception:
                             pass
-                    label = model.capitalize() if len(mentioned_models) > 0 else ""
+                    # Always label which model is responding so single-model chats
+                    # show the provider name, not "Assistant".
+                    label = model.capitalize()
                     try:
                         from config import get_active_repo_path
                         from services.turn_audit_store import turn_audit_store as _turn_audit_store
