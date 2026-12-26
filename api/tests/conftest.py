@@ -1091,6 +1091,72 @@ def _guard_real_store_writes():
 
 
 @pytest.fixture(autouse=True)
+def _guard_os_kill_in_tests(monkeypatch):
+    """Prevent tests with fake hardcoded PIDs from signalling unrelated OS processes.
+
+    On fresh Linux CI VMs, system/runner processes (such as GitHub Actions'
+    Runner.Worker) occupy low PIDs (1000-5000) that collide with hardcoded fake
+    PIDs in tests (e.g. 4242, 1234, 3131). Sending SIGTERM/SIGKILL to such a
+    PID kills the CI runner itself and hangs the job until the 20m watchdog.
+    Only allow non-zero signals to processes that are descendants of the
+    current pytest process; treat any other PID as absent (ProcessLookupError).
+    """
+    real_kill = os.kill
+    real_killpg = getattr(os, "killpg", None)
+    my_pid = os.getpid()
+
+    def _is_descendant(target_pid: int) -> bool:
+        if target_pid <= 0 or target_pid == my_pid:
+            return False
+        cur = target_pid
+        seen = set()
+        for _ in range(16):
+            if cur in seen or cur <= 1:
+                return False
+            seen.add(cur)
+            ppid = None
+            stat_path = Path(f"/proc/{cur}/stat")
+            if stat_path.exists():
+                try:
+                    raw = stat_path.read_text(encoding="utf-8", errors="replace")
+                    rparen = raw.rfind(")")
+                    if rparen != -1:
+                        fields = raw[rparen + 2:].split()
+                        if len(fields) >= 2:
+                            ppid = int(fields[1])
+                except Exception:
+                    ppid = None
+            if ppid is None:
+                try:
+                    out = subprocess.run(
+                        ["ps", "-o", "ppid=", "-p", str(cur)],
+                        capture_output=True, text=True, timeout=2,
+                    ).stdout.strip()
+                    ppid = int(out) if out else None
+                except Exception:
+                    return False
+            if ppid is None:
+                return False
+            if ppid == my_pid:
+                return True
+            cur = ppid
+        return False
+
+    def _safe_kill(pid: int, sig: int):
+        if sig != 0 and not _is_descendant(int(pid)):
+            raise ProcessLookupError(f"Blocked non-zero signal {sig} to non-child PID {pid} in test")
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(os, "kill", _safe_kill)
+    if real_killpg is not None:
+        def _safe_killpg(pgid: int, sig: int):
+            if sig != 0 and not _is_descendant(int(pgid)):
+                raise ProcessLookupError(f"Blocked non-zero signal {sig} to non-child PGID {pgid} in test")
+            return real_killpg(pgid, sig)
+        monkeypatch.setattr(os, "killpg", _safe_killpg)
+
+
+@pytest.fixture(autouse=True)
 def _preflight_no_live_agents(request):
     """Block test execution if live claude-code agents are running.
 

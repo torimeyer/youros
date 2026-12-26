@@ -1704,7 +1704,7 @@ async def _terminate_pid_with_sigkill_fallback(pid: int) -> bool:
     import os
     import signal as _signal
 
-    if not _is_pid_alive(pid):
+    if not pid or pid <= 0 or not _is_pid_alive(pid):
         return False
     try:
         os.kill(pid, _signal.SIGTERM)
@@ -3186,7 +3186,7 @@ def _recover_stale_agents():
         # and record the outcome in terminated_reason so the user can see why.
         import signal as _signal
         _stale_reason = "backend restart: no liveness signals"
-        if pid:
+        if pid and pid > 0:
             try:
                 os.kill(pid, _signal.SIGTERM)
                 _stale_reason = f"backend restart: SIGTERM sent to pid={pid}"
