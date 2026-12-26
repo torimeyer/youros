@@ -218,18 +218,24 @@ function loadChatOptionsOnce(): Promise<ChatOptionsCatalog> {
     return Promise.resolve(FALLBACK_CHAT_OPTIONS)
   }
 
+  // Only a real answer from the backend is cached. A failed or non-ok
+  // response (for example while the engine is still starting) shows the
+  // fallback list for now and the next mount or picker open tries again.
   inFlightCatalog = Promise.resolve()
     .then(() => fetch('/api/models/chat-options'))
     .then(async (res) => {
-      if (!res || !res.ok) return FALLBACK_CHAT_OPTIONS
+      if (!res || !res.ok) return null
       const json = await res.json()
       return parseChatOptionsResponse(json)
     })
-    .catch(() => FALLBACK_CHAT_OPTIONS)
+    .catch(() => null)
     .then((catalog) => {
-      cachedCatalog = catalog
       inFlightCatalog = null
-      return catalog
+      if (catalog) {
+        cachedCatalog = catalog
+        return catalog
+      }
+      return FALLBACK_CHAT_OPTIONS
     })
 
   return inFlightCatalog
@@ -292,6 +298,18 @@ export function ChatModelPicker({
       active = false
     }
   }, [hidden])
+
+  // Retry the model list when the picker opens if no real answer is cached yet.
+  useEffect(() => {
+    if (!open || hidden || cachedCatalog) return
+    let active = true
+    loadChatOptionsOnce().then((loaded) => {
+      if (active) setCatalog(loaded)
+    })
+    return () => {
+      active = false
+    }
+  }, [open, hidden])
 
   // Close popover when switching providers or entering All mode.
   useEffect(() => {

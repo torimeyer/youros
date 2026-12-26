@@ -347,6 +347,45 @@ async def test_capture_classify_rejects_blank_text(capture_client):
     assert resp.status_code == 400
 
 
+@pytest.mark.asyncio
+async def test_capture_classify_overrides_with_approved_repo_path_and_rejects_unapproved(
+    capture_client, fake_repos
+):
+    resp = await capture_client.post(
+        "/api/capture/classify",
+        json={
+            "text": "Clean up sidebar spacing",
+            "url": "https://github.com/acme/torios/issues/1",
+            "repo_path": fake_repos[1]["path"],
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["kind"] == "task"
+    assert data["repo_path"] == fake_repos[1]["path"]
+    assert data["repo_name"] == "pepper-runway"
+
+    blank_repo = await capture_client.post(
+        "/api/capture/classify",
+        json={
+            "text": "Clean up sidebar spacing",
+            "repo_path": "   ",
+        },
+    )
+    assert blank_repo.status_code == 200
+    assert blank_repo.json()["repo_name"] == "torios"
+
+    unapproved = await capture_client.post(
+        "/api/capture/classify",
+        json={
+            "text": "Clean up sidebar spacing",
+            "repo_path": "/etc",
+        },
+    )
+    assert unapproved.status_code == 400
+    assert "approved" in unapproved.json()["detail"].lower()
+
+
 # ---------------------------------------------------------------------------
 # POST /api/capture/commit
 # ---------------------------------------------------------------------------

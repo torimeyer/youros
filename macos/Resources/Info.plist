@@ -31,7 +31,7 @@
   <key>NSMicrophoneUsageDescription</key>
   <string>yourOS uses your microphone only when you press the voice capture button in Quick Capture or Chat.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
-  <string>yourOS transcribes voice notes locally when you use voice Quick Capture.</string>
+  <string>yourOS turns your speech into text when you use voice Quick Capture.</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

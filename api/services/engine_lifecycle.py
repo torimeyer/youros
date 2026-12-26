@@ -14,11 +14,20 @@ plus ``bootstrap`` (or non-destructive ``kickstart`` without ``-k``).
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import os
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
+
+try:
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - Windows has msvcrt instead of fcntl
+    _fcntl = None  # type: ignore[assignment]
+
+try:
+    import msvcrt as _msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    _msvcrt = None  # type: ignore[assignment]
 
 BACKEND_LAUNCHD_LABEL = "com.youros.backend"
 WATCHDOG_LAUNCHD_LABEL = "com.youros.watchdog"
@@ -40,7 +49,10 @@ _NOT_LOADED_MARKERS = (
 
 
 def _resolve_uid(uid: Optional[int]) -> int:
-    return os.getuid() if uid is None else int(uid)
+    if uid is not None:
+        return int(uid)
+    getuid = getattr(os, "getuid", None)
+    return int(getuid()) if callable(getuid) else 0
 
 
 def _domain_target(uid: int) -> str:
@@ -80,16 +92,25 @@ def lifecycle_operation_lock(lock_dir: Path) -> Iterator[Path]:
     lock_path = resolved_dir / LIFECYCLE_LOCK_FILENAME
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, LIFECYCLE_LOCK_MODE)
     try:
-        try:
-            os.fchmod(fd, LIFECYCLE_LOCK_MODE)
-        except OSError:
-            pass
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        if hasattr(os, "fchmod"):
+            try:
+                os.fchmod(fd, LIFECYCLE_LOCK_MODE)
+            except OSError:
+                pass
+        if _fcntl is not None:
+            _fcntl.flock(fd, _fcntl.LOCK_EX)
+        elif _msvcrt is not None:
+            os.lseek(fd, 0, os.SEEK_SET)
+            _msvcrt.locking(fd, _msvcrt.LK_LOCK, 1)
         try:
             yield lock_path
         finally:
             try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                if _fcntl is not None:
+                    _fcntl.flock(fd, _fcntl.LOCK_UN)
+                elif _msvcrt is not None:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    _msvcrt.locking(fd, _msvcrt.LK_UNLCK, 1)
             except OSError:
                 pass
     finally:

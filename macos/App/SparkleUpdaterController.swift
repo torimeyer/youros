@@ -7,22 +7,14 @@ import YourOSCore
 /// and automatic rollback if the updated engine fails post-update auth).
 @MainActor
 public final class SparkleUpdaterController: ObservableObject {
-    public enum UpdateState: Sendable, Equatable {
-        case idle
-        case checking
-        case upToDate(currentVersion: String)
-        case updateAvailable(version: String, downloadURL: URL, releaseNotes: String)
-        case deferredForActiveWork(version: String, reason: String)
-        case backingUpAndApplying(version: String)
-        case rolledBackAfterFailure(reason: String)
-        case failed(reason: String)
-    }
+    public typealias UpdateState = AppUpdateState
 
     @Published public private(set) var state: UpdateState = .idle
 
     private let profile: RuntimeProfile
     private let apiClient: EngineProbing
     private let backupRunner: PreUpdateBackupRunning
+    private let coordinator: AppUpdateCoordinator
 
     public init(
         profile: RuntimeProfile,
@@ -32,69 +24,120 @@ public final class SparkleUpdaterController: ObservableObject {
         self.profile = profile
         self.apiClient = apiClient
         self.backupRunner = backupRunner
+        self.coordinator = AppUpdateCoordinator(
+            profile: profile,
+            apiClient: apiClient,
+            backupRunner: backupRunner
+        )
     }
 
     /// Evaluates whether an available update can be installed right now or must
-    /// defer until running agents and pending approvals finish.
+    /// defer until running agents and pending approvals finish (fail-closed if
+    /// engine status cannot be verified).
     public func evaluateAndPrepareUpdate(
         targetVersion: String,
         currentVersion: String,
         verifiedOrigin: URL?,
         userConfirmedOverride: Bool = false
     ) async -> UpdateDecision {
-        var lifecycle = LifecycleCheck(
-            safe: true,
-            requiresConfirmation: false,
-            runningAgents: 0,
-            pendingApprovals: 0,
-            warning: nil
-        )
-        if let origin = verifiedOrigin,
-           let liveCheck = try? await apiClient.fetchLifecycleCheck(baseURL: origin) {
-            lifecycle = liveCheck
-        }
-
-        let decision = UpdateDeferralPolicy.evaluate(
-            lifecycleCheck: lifecycle,
+        let decision = await coordinator.evaluateAndPrepareUpdate(
+            targetVersion: targetVersion,
+            currentVersion: currentVersion,
+            verifiedOrigin: verifiedOrigin,
             userConfirmedOverride: userConfirmedOverride
         )
+        state = coordinator.state
+        return decision
+    }
 
-        switch decision {
-        case .deferUpdate(let reason):
-            state = .deferredForActiveWork(version: targetVersion, reason: reason)
-            return decision
+    /// Applies a staged candidate `.app` bundle using `CoordinatedUpgradeManager`
+    /// reusing the single verified snapshot from `evaluateAndPrepareUpdate` when
+    /// present, so any startup or authentication failure restores both the previous
+    /// `.app` bundle and the verified selective data snapshot automatically.
+    public func applyStagedUpgradeWithRollback(
+        installedAppURL: URL,
+        candidateAppURL: URL,
+        currentVersion: String,
+        targetVersion: String,
+        stopEngine: @escaping () async throws -> Void,
+        startAndVerifyEngine: @escaping (URL) async throws -> Void
+    ) async {
+        await coordinator.applyStagedUpgradeWithRollback(
+            installedAppURL: installedAppURL,
+            candidateAppURL: candidateAppURL,
+            currentVersion: currentVersion,
+            targetVersion: targetVersion,
+            stopEngine: stopEngine,
+            startAndVerifyEngine: startAndVerifyEngine
+        )
+        state = coordinator.state
+    }
 
-        case .proceedWithSelectiveBackup:
-            state = .backingUpAndApplying(version: targetVersion)
-            do {
-                _ = try await backupRunner.createPreUpdateBackup(
-                    appVersion: currentVersion,
-                    yourosHome: profile.yourosHomeDirectory
-                )
-                return .proceedWithSelectiveBackup
-            } catch {
-                let msg = "Update aborted because pre-update backup failed: \(error.localizedDescription)"
-                state = .failed(reason: msg)
-                return .deferUpdate(reason: msg)
+    /// Checks a Sparkle appcast feed or staged local release, enforces fail-closed
+    /// active-work deferral, takes one verified snapshot, and installs with rollback.
+    public func checkForUpdatesFromMenu(
+        currentVersion: String,
+        verifiedOrigin: URL?,
+        installedAppURL: URL,
+        fetchFeedXML: () async throws -> String,
+        stageCandidateBundle: (AppcastUpdateItem) async throws -> URL,
+        stopEngine: @escaping () async throws -> Void,
+        startAndVerifyEngine: @escaping (URL) async throws -> Void,
+        userConfirmedOverride: Bool = false
+    ) async {
+        await coordinator.checkForUpdatesAndInstall(
+            currentVersion: currentVersion,
+            verifiedOrigin: verifiedOrigin,
+            installedAppURL: installedAppURL,
+            fetchFeedXML: fetchFeedXML,
+            stageCandidateBundle: stageCandidateBundle,
+            stopEngine: stopEngine,
+            startAndVerifyEngine: startAndVerifyEngine,
+            userConfirmedOverride: userConfirmedOverride
+        )
+        state = coordinator.state
+    }
+
+    /// Recovers on startup if power loss or crash interrupted an earlier upgrade
+    /// between app bundle replacement and startup health verification.
+    public func recoverInterruptedUpgradeOnStartup(
+        stopEngine: @escaping () async throws -> Void,
+        startAndVerifyEngine: @escaping (URL) async throws -> Void
+    ) async {
+        let manager = CoordinatedUpgradeManager(
+            profile: profile,
+            createBackup: { [backupRunner] version, home in
+                try await backupRunner.createPreUpdateBackup(appVersion: version, yourosHome: home)
+            },
+            restoreBackup: { [backupRunner] snap, home in
+                try await backupRunner.restorePreUpdateBackup(snapshotDirectory: snap, yourosHome: home)
+            },
+            stopEngine: stopEngine,
+            startAndVerifyEngine: startAndVerifyEngine
+        )
+        do {
+            if let recovery = try await manager.recoverInterruptedUpgradeIfNeeded() {
+                switch recovery {
+                case .completedPendingVerification(let version):
+                    state = .upToDate(currentVersion: version)
+                case .rolledBack(_, _, let reason):
+                    state = .rolledBackAfterFailure(
+                        reason: "Recovered from an interrupted update (\(reason)). Previous app and data snapshot were restored."
+                    )
+                }
             }
+        } catch {
+            state = .failed(reason: "Interrupted update recovery failed: \(error.localizedDescription)")
         }
     }
 
     /// Executes automatic rollback of user state from a verified selective snapshot
     /// if a newly installed version fails post-update startup verification.
     public func rollbackFailedUpgrade(snapshotDirectory: URL, failureReason: String) async {
-        do {
-            try await backupRunner.restorePreUpdateBackup(
-                snapshotDirectory: snapshotDirectory,
-                yourosHome: profile.yourosHomeDirectory
-            )
-            state = .rolledBackAfterFailure(
-                reason: "The update did not pass startup verification (\(failureReason)). Your previous yourOS data snapshot was restored safely."
-            )
-        } catch {
-            state = .failed(
-                reason: "Update failed (\(failureReason)) and automatic snapshot restore reported an error: \(error.localizedDescription)"
-            )
-        }
+        await coordinator.rollbackFailedUpgrade(
+            snapshotDirectory: snapshotDirectory,
+            failureReason: failureReason
+        )
+        state = coordinator.state
     }
 }

@@ -175,6 +175,20 @@ final class YourOSShellState: ObservableObject {
     }
 
     func startOrVerifyEngine() async {
+        await updaterController.recoverInterruptedUpgradeOnStartup(
+            stopEngine: { [weak self] in
+                guard let self else { return }
+                try await self.coordinator.launchdController.stopEngine()
+            },
+            startAndVerifyEngine: { [weak self] bundleURL in
+                guard let self else { return }
+                try self.coordinator.trampolineInstaller.installTrampoline(
+                    bundleURL: bundleURL,
+                    version: self.coordinator.appVersion
+                )
+                try await self.coordinator.launchdController.restartEngine()
+            }
+        )
         await coordinator.bootstrap()
         syncPostCoordinatorState()
     }
@@ -206,9 +220,9 @@ final class YourOSShellState: ObservableObject {
 
     func handleIncomingURLs(_ urls: [URL]) {
         for url in urls {
-            guard let action = NavigationContract.parseDeepLink(url) else { continue }
+            guard let validated = try? NavigationContract.validate(url: url) else { continue }
             focusMainWindow()
-            navigationModel.navigate(to: NavigationContract.path(for: action))
+            navigationModel.navigate(to: validated.frontendPath)
         }
     }
 
@@ -322,6 +336,100 @@ final class YourOSShellState: ObservableObject {
         }
     }
 
+    func checkForUpdatesFromMenu() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let currentVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+                ?? coordinator.appVersion
+            let verifiedOrigin: URL?
+            if case .ready(_, let origin) = coordinator.state {
+                verifiedOrigin = origin
+            } else {
+                verifiedOrigin = nil
+            }
+
+            let stagedDir = profile.yourosHomeDirectory.appendingPathComponent("staged_updates", isDirectory: true)
+            let localFeedURL = stagedDir.appendingPathComponent("appcast.xml")
+            let plistFeedURLString = Bundle.main.infoDictionary?["SUFeedURL"] as? String
+            let installedAppURL = Bundle.main.bundleURL
+
+            await updaterController.checkForUpdatesFromMenu(
+                currentVersion: currentVersion,
+                verifiedOrigin: verifiedOrigin,
+                installedAppURL: installedAppURL,
+                fetchFeedXML: { [apiClient] in
+                    if FileManager.default.fileExists(atPath: localFeedURL.path) {
+                        return try String(contentsOf: localFeedURL, encoding: .utf8)
+                    }
+                    if let raw = plistFeedURLString, let url = URL(string: raw) {
+                        let (data, _) = try await apiClient.session.data(from: url)
+                        return String(data: data, encoding: .utf8) ?? ""
+                    }
+                    return "<rss version=\"2.0\"><channel></channel></rss>"
+                },
+                stageCandidateBundle: { item in
+                    if item.downloadURL.isFileURL {
+                        return item.downloadURL
+                    }
+                    let candidate = stagedDir.appendingPathComponent("yourOS-\(item.version).app", isDirectory: true)
+                    if FileManager.default.fileExists(atPath: candidate.path) {
+                        return candidate
+                    }
+                    throw CoordinatedUpgradeError.candidateNotFound(candidate.path)
+                },
+                stopEngine: {
+                    try await self.coordinator.launchdController.stopEngine()
+                },
+                startAndVerifyEngine: { appURL in
+                    let candidateInfo = Bundle(url: appURL)?.infoDictionary
+                    let targetVer = candidateInfo?["CFBundleShortVersionString"] as? String ?? currentVersion
+                    try self.coordinator.trampolineInstaller.installTrampoline(bundleURL: appURL, version: targetVer)
+                    try await self.coordinator.launchdController.restartEngine()
+                    await self.coordinator.bootstrap()
+                    guard case .ready = self.coordinator.state else {
+                        throw NSError(
+                            domain: "com.getyouros.desktop.update",
+                            code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: "Updated engine failed startup verification."]
+                        )
+                    }
+                }
+            )
+            syncPostCoordinatorState()
+            presentUpdateResultAlert()
+        }
+    }
+
+    private func presentUpdateResultAlert() {
+        let alert = NSAlert()
+        switch updaterController.state {
+        case .upToDate(let version):
+            alert.alertStyle = .informational
+            alert.messageText = "yourOS is up to date"
+            alert.informativeText = "Version \(version) is the newest version available."
+        case .deferredForActiveWork(let version, let reason):
+            alert.alertStyle = .informational
+            alert.messageText = "Update \(version) is waiting"
+            alert.informativeText = reason
+        case .rolledBackAfterFailure(let reason):
+            alert.alertStyle = .warning
+            alert.messageText = "Update rolled back safely"
+            alert.informativeText = reason
+        case .failed(let reason):
+            alert.alertStyle = .warning
+            alert.messageText = "Could not complete update"
+            alert.informativeText = reason
+        case .updateAvailable(let version, _, let notes):
+            alert.alertStyle = .informational
+            alert.messageText = "Update \(version) available"
+            alert.informativeText = notes.isEmpty ? "A new version of yourOS is ready." : notes
+        case .idle, .checking, .backingUpAndApplying:
+            return
+        }
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
     private func refreshMigrationBackupFlag() {
         let backupFile = profile.yourosHomeDirectory.appendingPathComponent("engine_migration_backup.json")
         hasTerminalMigrationBackup = FileManager.default.fileExists(atPath: backupFile.path)
@@ -403,6 +511,13 @@ struct YourOSApp: App {
             }
         }
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates...") {
+                    shell.focusMainWindow()
+                    shell.checkForUpdatesFromMenu()
+                }
+            }
+
             CommandGroup(after: .newItem) {
                 Button("Quick Capture") {
                     shell.focusMainWindow()
@@ -539,8 +654,8 @@ struct YourOSApp: App {
                     NSApplication.shared.activate(ignoringOtherApps: true)
                 },
                 onCheckForUpdates: {
-                    openWindow(id: "main")
                     shell.focusMainWindow()
+                    shell.checkForUpdatesFromMenu()
                 },
                 onStartEngine: {
                     Task { @MainActor in

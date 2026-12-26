@@ -731,3 +731,249 @@ async def test_ws_chat_forwards_model_id_and_claude_pathway_with_settings_fallba
 
     assert len(codex_calls) == 1
     assert codex_calls[0]["model_id"] == "gpt-6.3-astra"
+
+
+def test_resolve_codex_dir_honors_codex_home_youros_home_and_dev_profile_isolation(tmp_path, monkeypatch):
+    from services import codex_models
+
+    fake_home = tmp_path / "fake-user-home"
+    personal_codex = fake_home / ".codex"
+    personal_codex.mkdir(parents=True)
+    (personal_codex / "models_cache.json").write_text(
+        json.dumps(
+            {
+                "models": [
+                    {
+                        "slug": "gpt-personal-leak",
+                        "display_name": "Personal Leak Model",
+                        "visibility": "list",
+                        "supported_in_api": True,
+                        "priority": 1,
+                        "input_modalities": ["text"],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (personal_codex / "config.toml").write_text('model = "gpt-personal-leak"\n', encoding="utf-8")
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: fake_home))
+
+    explicit_dir = tmp_path / "explicit-codex"
+    explicit_dir.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "env-codex-home"))
+    assert codex_models._resolve_codex_dir(explicit_dir) == explicit_dir
+
+    # CODEX_HOME set and non-empty wins over YOUROS_HOME and ~/.codex (with ~ expansion).
+    env_codex_dir = fake_home / "custom-codex-home"
+    env_codex_dir.mkdir(parents=True)
+    monkeypatch.setenv("CODEX_HOME", "~/custom-codex-home")
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path / "profile-home"))
+    assert codex_models._resolve_codex_dir() == env_codex_dir
+
+    # Blank CODEX_HOME is ignored; when youros_home()/codex-home has models_cache.json or config.toml, use it.
+    monkeypatch.setenv("CODEX_HOME", "   ")
+    profile_home = tmp_path / "profile-home"
+    profile_codex = profile_home / "codex-home"
+    profile_codex.mkdir(parents=True)
+    (profile_codex / "config.toml").write_text('model = "gpt-profile-model"\n', encoding="utf-8")
+    monkeypatch.delenv("YOUROS_RUNTIME_PROFILE", raising=False)
+    assert codex_models._resolve_codex_dir() == profile_codex
+    assert codex_models.default_codex_model() == "gpt-profile-model"
+
+    (profile_codex / "config.toml").unlink()
+    (profile_codex / "models_cache.json").write_text(
+        json.dumps(
+            {
+                "models": [
+                    {
+                        "slug": "gpt-profile-cached",
+                        "display_name": "Profile Cached",
+                        "visibility": "list",
+                        "supported_in_api": True,
+                        "priority": 1,
+                        "input_modalities": ["text"],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert codex_models._resolve_codex_dir() == profile_codex
+    assert [m["id"] for m in codex_models.list_codex_models()] == ["gpt-profile-cached"]
+
+    # Dev runtime profile with YOUROS_HOME set never leaks ~/.codex even when codex-home is empty.
+    empty_dev_home = tmp_path / "dev-youros-home"
+    empty_dev_home.mkdir()
+    monkeypatch.setenv("YOUROS_HOME", str(empty_dev_home))
+    monkeypatch.setenv("YOUROS_RUNTIME_PROFILE", "development")
+    assert codex_models._resolve_codex_dir() == empty_dev_home / "codex-home"
+    assert codex_models.list_codex_models() == codex_models.FALLBACK_CODEX_MODELS
+    assert codex_models.default_codex_model() == codex_models.FALLBACK_CODEX_MODELS[0]["id"]
+
+    # Non-dev profile without cache/config in youros_home()/codex-home falls back to ~/.codex.
+    monkeypatch.delenv("YOUROS_RUNTIME_PROFILE", raising=False)
+    assert codex_models._resolve_codex_dir() == personal_codex
+    assert [m["id"] for m in codex_models.list_codex_models()] == ["gpt-personal-leak"]
+
+
+@pytest.mark.asyncio
+async def test_ws_chat_never_sends_cross_provider_model_id_across_single_multi_and_broadcast():
+    from fastapi import WebSocketDisconnect
+    import routers.chat as chat_router
+    from services import codex_provider
+
+    claude_calls: list[dict] = []
+    gemini_calls: list[dict] = []
+    codex_calls: list[dict] = []
+
+    async def fake_stream_anthropic(messages, websocket, **kwargs):
+        claude_calls.append(kwargs)
+        await websocket.send_json({"type": "token", "data": "c-reply"})
+        await websocket.send_json({"type": "done"})
+        return "c-reply"
+
+    async def fake_stream_gemini(messages, websocket, **kwargs):
+        gemini_calls.append(kwargs)
+        await websocket.send_json({"type": "token", "data": "g-reply"})
+        await websocket.send_json({"type": "done"})
+        return "g-reply"
+
+    async def fake_stream_codex(messages, websocket, **kwargs):
+        codex_calls.append(kwargs)
+        await websocket.send_json({"type": "token", "data": "x-reply"})
+        await websocket.send_json({"type": "done"})
+        return "x-reply"
+
+    class _InteractiveWS:
+        def __init__(self, frames: list[dict]):
+            self._queue = list(frames)
+            self.sent: list[dict] = []
+
+        async def accept(self):
+            pass
+
+        async def receive_json(self):
+            if not self._queue:
+                raise WebSocketDisconnect()
+            return self._queue.pop(0)
+
+        async def send_json(self, data):
+            self.sent.append(data)
+            if isinstance(data, dict) and data.get("type") == "peer_chat_turns_required":
+                await chat_router.start_peer_chat(
+                    {"pending_id": data["pending_id"], "turns": 1}
+                )
+
+        async def close(self):
+            pass
+
+    # Phase 1: no stored fallback models in settings_store.
+    # Verify a Claude model_id ("claude-sonnet-4-6") is ONLY forwarded to Claude,
+    # never leaked to Gemini or Codex in single-mention, broadcast, or multi-AI turns.
+    ws_no_stored = _InteractiveWS([
+        {
+            "model": "@claude",
+            "tab_id": "t-cross-single",
+            "model_id": "claude-sonnet-4-6",
+            "messages": [{"role": "user", "content": "@gemini quick check"}],
+        },
+        {
+            "model": "@claude",
+            "tab_id": "t-cross-broadcast",
+            "model_id": "claude-sonnet-4-6",
+            "side_by_side": True,
+            "messages": [{"role": "user", "content": "hello everyone"}],
+        },
+        {
+            "model": "@claude",
+            "tab_id": "t-cross-multi",
+            "model_id": "claude-sonnet-4-6",
+            "messages": [{"role": "user", "content": "@claude chat with @gemini about tea"}],
+        },
+    ])
+
+    with (
+        patch.object(chat_router.settings_store, "get", side_effect=lambda k, d=None: d),
+        patch.object(chat_router, "ALL_MODELS", ("claude", "gemini", "codex")),
+        patch.object(chat_router, "MODEL_ALIASES", {**chat_router.MODEL_ALIASES, "codex": "codex"}),
+        patch.object(codex_provider, "status", new=AsyncMock(return_value={"state": "ready"})),
+        patch.object(chat_router, "add_chat_context", new=AsyncMock(side_effect=lambda m, *_a, **_k: m)),
+        patch.object(chat_router, "_resolve_chat_backend", new=AsyncMock(return_value="claude_code")),
+        patch.object(chat_router, "_send_backend_active", new=AsyncMock()),
+        patch.object(chat_router, "_handle_memory_trigger", new=AsyncMock()),
+        patch.object(chat_router.chat_service, "stream_anthropic", new=fake_stream_anthropic),
+        patch.object(chat_router.chat_service, "stream_gemini", new=fake_stream_gemini),
+        patch.object(chat_router.chat_service, "stream_codex", new=fake_stream_codex),
+        patch("routers.agents.register_chat_session", new=AsyncMock()),
+        patch("routers.agents.complete_chat_session", new=AsyncMock()),
+    ):
+        await chat_router.chat_websocket(ws_no_stored)
+
+    # Single @gemini + broadcast + 1-round multi-AI -> 3 gemini calls, 2 claude calls, 1 codex call.
+    assert len(claude_calls) == 2
+    assert all(c.get("model_id") == "claude-sonnet-4-6" for c in claude_calls)
+
+    assert len(gemini_calls) == 3
+    assert all(c.get("model_id") is None for c in gemini_calls)
+
+    assert len(codex_calls) == 1
+    assert codex_calls[0].get("model_id") is None
+
+    # Phase 2: Codex o3-mini active in payload while Claude and Gemini have stored models.
+    claude_calls.clear()
+    gemini_calls.clear()
+    codex_calls.clear()
+
+    stored = {
+        "claude_model": "claude-opus-4-7",
+        "gemini_model": "gemini-3.5-flash",
+        "codex_model": "gpt-6.3-astra",
+    }
+    ws_with_stored = _InteractiveWS([
+        {
+            "model": "@codex",
+            "tab_id": "t-codex-broadcast",
+            "model_id": "o3-mini",
+            "side_by_side": True,
+            "messages": [{"role": "user", "content": "compare approaches"}],
+        },
+        {
+            "model": "@gemini",
+            "tab_id": "t-gemini-multi",
+            "model_id": "gemini-3.1-pro",
+            "messages": [{"role": "user", "content": "@gemini chat with @codex about testing"}],
+        },
+    ])
+
+    with (
+        patch.object(
+            chat_router.settings_store,
+            "get",
+            side_effect=lambda k, d=None: stored.get(k, d),
+        ),
+        patch.object(chat_router, "ALL_MODELS", ("claude", "gemini", "codex")),
+        patch.object(chat_router, "MODEL_ALIASES", {**chat_router.MODEL_ALIASES, "codex": "codex"}),
+        patch.object(codex_provider, "status", new=AsyncMock(return_value={"state": "ready"})),
+        patch.object(chat_router, "add_chat_context", new=AsyncMock(side_effect=lambda m, *_a, **_k: m)),
+        patch.object(chat_router, "_resolve_chat_backend", new=AsyncMock(return_value="claude_code")),
+        patch.object(chat_router, "_send_backend_active", new=AsyncMock()),
+        patch.object(chat_router, "_handle_memory_trigger", new=AsyncMock()),
+        patch.object(chat_router.chat_service, "stream_anthropic", new=fake_stream_anthropic),
+        patch.object(chat_router.chat_service, "stream_gemini", new=fake_stream_gemini),
+        patch.object(chat_router.chat_service, "stream_codex", new=fake_stream_codex),
+        patch("routers.agents.register_chat_session", new=AsyncMock()),
+        patch("routers.agents.complete_chat_session", new=AsyncMock()),
+    ):
+        await chat_router.chat_websocket(ws_with_stored)
+
+    assert len(claude_calls) == 1
+    assert claude_calls[0].get("model_id") == "claude-opus-4-7"
+
+    assert len(gemini_calls) == 2
+    assert gemini_calls[0].get("model_id") == "gemini-3.5-flash"
+    assert gemini_calls[1].get("model_id") == "gemini-3.1-pro"
+
+    assert len(codex_calls) == 2
+    assert codex_calls[0].get("model_id") == "o3-mini"
+    assert codex_calls[1].get("model_id") == "gpt-6.3-astra"

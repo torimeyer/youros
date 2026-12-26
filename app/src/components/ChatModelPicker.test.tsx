@@ -274,4 +274,97 @@ describe('ChatModelPicker', () => {
     expect(popover.className).toContain('right-0')
     expect(popover.className).not.toContain('left-0')
   })
+
+  it('does not cache fallback options permanently when initial fetch fails, retrying on open and remount', async () => {
+    const customCatalog = {
+      ...MOCK_CHAT_OPTIONS,
+      claude: {
+        default: 'claude-custom-live',
+        models: [
+          { id: 'claude-custom-live', label: 'Claude Custom Live', tier: 'opus' },
+          ...MOCK_CHAT_OPTIONS.claude.models,
+        ],
+      },
+    }
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new Error('backend still starting'))
+      .mockResolvedValue({
+        ok: true,
+        json: async () => customCatalog,
+      } as Response)
+
+    const { unmount } = render(
+      <ChatModelPicker
+        provider="claude"
+        selectedModelId=""
+        onSelectModel={vi.fn()}
+        claudePathway="auto"
+        onSelectClaudePathway={vi.fn()}
+        geminiPathway="auto"
+        onSelectGeminiPathway={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
+    const trigger = screen.getByTestId('chat-model-picker-trigger')
+    // Uses fallback on initial failed load.
+    expect(trigger).toHaveTextContent('Sonnet 5.5')
+
+    // Opening the picker after the backend finishes starting retries /api/models/chat-options.
+    fireEvent.click(trigger)
+    await screen.findByTestId('chat-model-option-claude-custom-live')
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    expect(trigger).toHaveTextContent('Claude Custom Live')
+
+    // Once a real response succeeds, subsequent opens reuse cachedCatalog without extra fetches.
+    fireEvent.click(trigger)
+    fireEvent.click(trigger)
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    unmount()
+
+    // Also verify HTTP 503 non-ok response does not poison cachedCatalog across remounts.
+    resetChatOptionsCacheForTests()
+    fetchSpy.mockReset()
+    fetchSpy
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        json: async () => ({}),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => MOCK_CHAT_OPTIONS,
+      } as Response)
+
+    const firstMount = render(
+      <ChatModelPicker
+        provider="codex"
+        selectedModelId=""
+        onSelectModel={vi.fn()}
+        claudePathway="auto"
+        onSelectClaudePathway={vi.fn()}
+        geminiPathway="auto"
+        onSelectGeminiPathway={vi.fn()}
+      />,
+    )
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
+    firstMount.unmount()
+
+    render(
+      <ChatModelPicker
+        provider="codex"
+        selectedModelId=""
+        onSelectModel={vi.fn()}
+        claudePathway="auto"
+        onSelectClaudePathway={vi.fn()}
+        geminiPathway="auto"
+        onSelectGeminiPathway={vi.fn()}
+      />,
+    )
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+    expect(await screen.findByTestId('chat-model-option-gpt-5.3-codex')).toBeInTheDocument()
+  })
 })

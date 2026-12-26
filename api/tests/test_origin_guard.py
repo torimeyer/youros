@@ -134,3 +134,30 @@ def test_extension_origin_allowed_only_for_gemini_capture(client):
     # Any other route stays closed to extension origins.
     other = client.post("/api/agents/cancel-all", headers={"origin": ext})
     assert other.status_code == 403
+
+
+def test_backend_served_app_origin_allowed_on_configured_port(monkeypatch):
+    """The backend serving its own web app on a non-default port (the Mac app's
+    isolated dev profile uses 18765) must accept its own origin, while foreign
+    origins and other loopback ports stay blocked."""
+    from config import build_local_allowed_origins
+
+    monkeypatch.setenv("PORT", "18765")
+    monkeypatch.delenv("YOUROS_PORT", raising=False)
+    monkeypatch.delenv("UVICORN_PORT", raising=False)
+    monkeypatch.delenv("CORS_ALLOWED_ORIGINS", raising=False)
+    origins = build_local_allowed_origins()
+    for origin in (
+        "http://127.0.0.1:18765",
+        "http://localhost:18765",
+        "https://127.0.0.1:18765",
+        "https://localhost:18765",
+    ):
+        assert origin in origins
+    assert "https://localhost:3010" in origins
+    assert "http://127.0.0.1:8000" in origins
+    assert "http://127.0.0.1:18766" not in origins
+    assert FOREIGN not in origins
+
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", " https://team.example.com ,")
+    assert "https://team.example.com" in build_local_allowed_origins()

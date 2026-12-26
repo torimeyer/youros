@@ -4670,6 +4670,7 @@ async def _run_multi_ai_turn(
     round_index: int,
     gemini_pathway: Optional[str] = None,
     claude_pathway: Optional[str] = None,
+    model_id: Optional[str] = None,
 ) -> str:
     """Stream one model's turn and return the concatenated reply text.
 
@@ -4692,17 +4693,24 @@ async def _run_multi_ai_turn(
     messages = [{"role": "user", "content": prompt}]
     try:
         if model == "gemini":
+            _gemini_kwargs: dict[str, Any] = {}
             if gemini_pathway is not None and _accepts_kwarg(chat_service.stream_gemini, "gemini_pathway"):
-                await chat_service.stream_gemini(messages, proxy, gemini_pathway=gemini_pathway)  # type: ignore[arg-type]
-            else:
-                await chat_service.stream_gemini(messages, proxy)  # type: ignore[arg-type]
+                _gemini_kwargs["gemini_pathway"] = gemini_pathway
+            if model_id is not None and _accepts_kwarg(chat_service.stream_gemini, "model_id"):
+                _gemini_kwargs["model_id"] = model_id
+            await chat_service.stream_gemini(messages, proxy, **_gemini_kwargs)  # type: ignore[arg-type]
         elif model == "claude":
+            _claude_kwargs: dict[str, Any] = {}
             if claude_pathway is not None and _accepts_kwarg(chat_service.stream_anthropic, "claude_pathway"):
-                await chat_service.stream_anthropic(messages, proxy, claude_pathway=claude_pathway)  # type: ignore[arg-type]
-            else:
-                await chat_service.stream_anthropic(messages, proxy)  # type: ignore[arg-type]
+                _claude_kwargs["claude_pathway"] = claude_pathway
+            if model_id is not None and _accepts_kwarg(chat_service.stream_anthropic, "model_id"):
+                _claude_kwargs["model_id"] = model_id
+            await chat_service.stream_anthropic(messages, proxy, **_claude_kwargs)  # type: ignore[arg-type]
         elif model == "codex":
-            await chat_service.stream_codex(messages, proxy)  # type: ignore[arg-type]
+            _codex_kwargs: dict[str, Any] = {}
+            if model_id is not None and _accepts_kwarg(chat_service.stream_codex, "model_id"):
+                _codex_kwargs["model_id"] = model_id
+            await chat_service.stream_codex(messages, proxy, **_codex_kwargs)  # type: ignore[arg-type]
         else:
             await websocket.send_json(
                 {"type": "error", "data": f"Unknown model: {model}"}
@@ -4724,6 +4732,7 @@ async def stream_multi_ai_conversation(
     rounds: int = MULTI_AI_DEFAULT_ROUNDS,
     gemini_pathway: Optional[str] = None,
     claude_pathway: Optional[str] = None,
+    model_ids: Optional[dict[str, str]] = None,
 ) -> None:
     """Run a real back and forth between two AI models.
 
@@ -4783,6 +4792,7 @@ async def stream_multi_ai_conversation(
                     round_index=round_index,
                     gemini_pathway=gemini_pathway,
                     claude_pathway=claude_pathway,
+                    model_id=(model_ids or {}).get(model),
                 )
                 if reply_text.strip():
                     transcript.append({"model": model, "text": reply_text})
@@ -4851,6 +4861,7 @@ async def stream_group_broadcast(
     use_tools: bool = False,
     gemini_pathway: Optional[str] = None,
     claude_pathway: Optional[str] = None,
+    model_ids: Optional[dict[str, str]] = None,
 ) -> None:
     """Each model in *models* responds in parallel to the same message.
 
@@ -4903,18 +4914,23 @@ async def stream_group_broadcast(
         # Each model gets a transformed view: the other model's prior assistant
         # turns become user-role context with a [ModelName]: prefix.
         provider_messages = _transform_messages_for_provider(messages, model)
+        own_model_id = (model_ids or {}).get(model)
         try:
             if model == "gemini":
+                _gemini_kwargs: dict[str, Any] = {}
                 if gemini_pathway is not None and _accepts_kwarg(chat_service.stream_gemini, "gemini_pathway"):
-                    await chat_service.stream_gemini(provider_messages, proxy, gemini_pathway=gemini_pathway)  # type: ignore[arg-type]
-                else:
-                    await chat_service.stream_gemini(provider_messages, proxy)  # type: ignore[arg-type]
+                    _gemini_kwargs["gemini_pathway"] = gemini_pathway
+                if own_model_id is not None and _accepts_kwarg(chat_service.stream_gemini, "model_id"):
+                    _gemini_kwargs["model_id"] = own_model_id
+                await chat_service.stream_gemini(provider_messages, proxy, **_gemini_kwargs)  # type: ignore[arg-type]
             elif model == "claude":
                 if use_tools:
+                    _agent_kwargs: dict[str, Any] = {}
                     if claude_pathway is not None and _accepts_kwarg(chat_service.agent_anthropic, "claude_pathway"):
-                        await chat_service.agent_anthropic(provider_messages, proxy, claude_pathway=claude_pathway)  # type: ignore[arg-type]
-                    else:
-                        await chat_service.agent_anthropic(provider_messages, proxy)  # type: ignore[arg-type]
+                        _agent_kwargs["claude_pathway"] = claude_pathway
+                    if own_model_id is not None and _accepts_kwarg(chat_service.agent_anthropic, "model_id"):
+                        _agent_kwargs["model_id"] = own_model_id
+                    await chat_service.agent_anthropic(provider_messages, proxy, **_agent_kwargs)  # type: ignore[arg-type]
                 else:
                     # Pass disable_tools=True so the Claude Code CLI
                     # backend runs in pure text mode. Without this the
@@ -4926,14 +4942,17 @@ async def stream_group_broadcast(
                     # that made Claude's first token arrive tens of
                     # seconds after Gemini's. See stream_anthropic for
                     # the fallback behavior when no key is present.
+                    _stream_kwargs: dict[str, Any] = {"disable_tools": True, "force_api": True}
                     if claude_pathway is not None and _accepts_kwarg(chat_service.stream_anthropic, "claude_pathway"):
-                        await chat_service.stream_anthropic(
-                            provider_messages, proxy, disable_tools=True, force_api=True, claude_pathway=claude_pathway
-                        )  # type: ignore[arg-type]
-                    else:
-                        await chat_service.stream_anthropic(provider_messages, proxy, disable_tools=True, force_api=True)  # type: ignore[arg-type]
+                        _stream_kwargs["claude_pathway"] = claude_pathway
+                    if own_model_id is not None and _accepts_kwarg(chat_service.stream_anthropic, "model_id"):
+                        _stream_kwargs["model_id"] = own_model_id
+                    await chat_service.stream_anthropic(provider_messages, proxy, **_stream_kwargs)  # type: ignore[arg-type]
             elif model == "codex":
-                await chat_service.stream_codex(provider_messages, proxy)  # type: ignore[arg-type]
+                _codex_kwargs: dict[str, Any] = {}
+                if own_model_id is not None and _accepts_kwarg(chat_service.stream_codex, "model_id"):
+                    _codex_kwargs["model_id"] = own_model_id
+                await chat_service.stream_codex(provider_messages, proxy, **_codex_kwargs)  # type: ignore[arg-type]
             else:
                 await _safe_send(
                     {"type": "error", "data": f"Unknown model: {model}", "model": model}

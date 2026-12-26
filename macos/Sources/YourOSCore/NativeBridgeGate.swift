@@ -171,16 +171,26 @@ public final class NativeBridgeGate: @unchecked Sendable {
     public func makeBootstrapUserScriptSource() throws -> String {
         stateLock.lock()
         let isUnlocked = authenticated
+        let currentOrigin = verifiedOriginURL
         let token = activeToken
         stateLock.unlock()
 
-        guard isUnlocked, let token, !token.isEmpty else {
+        guard isUnlocked, let currentOrigin, let token, !token.isEmpty else {
             throw NativeBridgeRejection.engineNotAuthenticated
         }
+
+        let scheme = (currentOrigin.scheme ?? "http").lowercased()
+        let host = (currentOrigin.host ?? "127.0.0.1").lowercased()
+        let port = currentOrigin.port ?? BridgeFrameContext.defaultPort(forScheme: scheme)
+        let isDefaultPort = (scheme == "http" && port == 80) || (scheme == "https" && port == 443)
+        let expectedJSOrigin = isDefaultPort ? "\(scheme)://\(host)" : "\(scheme)://\(host):\(port)"
 
         return """
         (function() {
             "use strict";
+            if (window.location.origin !== "\(expectedJSOrigin)") {
+                return;
+            }
             const bridgeToken = "\(token)";
             const pendingCallbacks = Object.create(null);
             let nextSeq = 1;

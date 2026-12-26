@@ -377,7 +377,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
   <key>NSMicrophoneUsageDescription</key>
   <string>yourOS uses your microphone only when you press the voice capture button in Quick Capture or Chat.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
-  <string>yourOS transcribes voice notes locally when you use voice Quick Capture.</string>
+  <string>yourOS turns your speech into text when you use voice Quick Capture.</string>
   <key>YOUROSBuildMode</key>
   <string>${MODE}</string>
   <key>YOUROSOstkMode</key>
@@ -545,10 +545,10 @@ BAD_LINKS="$(
           otool -L "$f" 2>/dev/null || true
         fi
       done \
-    | grep -E '/opt/homebrew|/Users/|/usr/local/Cellar' || true
+    | grep -E '/opt/homebrew|/Users/|/usr/local/Cellar|/usr/local/opt|/usr/local/lib' || true
 )"
 if [ -n "$BAD_LINKS" ]; then
-  echo "ERROR: Found non-relocatable Homebrew or personal dynamic library links inside bundle:" >&2
+  echo "ERROR: Found non-relocatable Homebrew, /usr/local, or personal dynamic library links inside bundle:" >&2
   echo "$BAD_LINKS" >&2
   exit 1
 fi
@@ -561,6 +561,9 @@ echo "[5/8] Copying git-tracked backend source, frontend dist, and read-only ass
 git -C "$REPO_ROOT" ls-files -z -- api | while IFS= read -r -d '' relpath; do
   case "$relpath" in
     api/tests/*|api/.venv/*|api/.pytest_cache/*) continue ;;
+    # Developer setup sample; the app never reads it and the secret gate below
+    # rejects every .env* file on purpose.
+    api/.env.example) continue ;;
   esac
   src="$REPO_ROOT/$relpath"
   [ -f "$src" ] || continue
@@ -742,9 +745,20 @@ for helper in "$MACOS_DIR"/*; do
   codesign --force --options runtime "$TS_FLAG" --sign "$SIGN_IDENTITY" "$helper"
 done
 
-codesign --force --options runtime "$TS_FLAG" --sign "$SIGN_IDENTITY" "$MACOS_DIR/yourOS"
-codesign --force --options runtime "$TS_FLAG" --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+# Hardened Runtime silently denies the microphone unless the main app is signed
+# with the audio-input entitlement, so voice capture needs this file.
+APP_ENTITLEMENTS="$REPO_ROOT/macos/Resources/yourOS.entitlements"
+codesign --force --options runtime "$TS_FLAG" --entitlements "$APP_ENTITLEMENTS" --sign "$SIGN_IDENTITY" "$MACOS_DIR/yourOS"
+codesign --force --options runtime "$TS_FLAG" --entitlements "$APP_ENTITLEMENTS" --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
+SIGNED_ENTITLEMENTS="$(codesign -d --entitlements - --xml "$APP_BUNDLE" 2>/dev/null || true)"
+case "$SIGNED_ENTITLEMENTS" in
+  *com.apple.security.device.audio-input*) ;;
+  *)
+    echo "ERROR: Signed yourOS.app is missing the microphone entitlement, so voice capture would not work." >&2
+    exit 1
+    ;;
+esac
 
 if [ "$SIGN_IDENTITY" != "-" ]; then
   OUTER_TEAM_ID="$(codesign -dv "$APP_BUNDLE" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2; exit}')"
@@ -808,9 +822,16 @@ else
   echo "[8/8] Skipping DMG creation (--skip-dmg)."
 fi
 
-echo "--- Artifact Summary ---"
+echo "--- Artifact Summary (Static Only, Bundle Never Launched) ---"
 du -sh "$RUNTIME_DIR/python" "$RUNTIME_DIR/site-packages" "$RESOURCES/api" "$RESOURCES/dist" "$APP_BUNDLE"
 if [ "$SKIP_DMG" -eq 0 ] && [ -f "$DMG_PATH" ]; then
   du -sh "$DMG_PATH"
+fi
+if [ -x "$REPO_ROOT/scripts/verify-mac-bundle-static.sh" ]; then
+  if [ "$MODE" = "public-release" ]; then
+    bash "$REPO_ROOT/scripts/verify-mac-bundle-static.sh" --mode public-release "$APP_BUNDLE"
+  else
+    bash "$REPO_ROOT/scripts/verify-mac-bundle-static.sh" --mode "$MODE" "$APP_BUNDLE"
+  fi
 fi
 echo "Successfully built native macOS bundle at: $APP_BUNDLE"

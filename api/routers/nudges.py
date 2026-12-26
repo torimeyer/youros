@@ -17,6 +17,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -25,7 +26,7 @@ from routers import patterns as patterns_router
 from services import agent_patterns as agent_patterns_service
 from services import task_suggestions
 from services.atomic_io import SECRET_FILE_MODE, atomic_write_json
-from services.ostk import OstkError
+from services.ostk import OstkError, ostk
 from services.youros_paths import youros_home
 
 _log = logging.getLogger(__name__)
@@ -366,18 +367,37 @@ async def apply_nudge(nudge_id: str):
             except Exception:
                 _log.debug("nudges: best-effort tier confirm skipped", exc_info=True)
 
+        result_msg = "Pattern action recorded"
+        created_task_out: Optional[str] = None
+        if matched_cluster is not None and str(matched_cluster.get("kind") or "") == "blocker:recurring":
+            label = str(matched_cluster.get("label") or "").strip()
+            task_title = f"Investigate {label}" if label else f"Investigate recurring blocker ({cluster_id})"
+            try:
+                created_task_out = await ostk.add_task(
+                    task_title[:120],
+                    priority="P1",
+                    description=f"Created from Smart Suggestions for recurring blocker pattern {cluster_id}.",
+                )
+                result_msg = "Created P1 root-cause task."
+            except (OstkError, Exception):
+                _log.debug("nudges: best-effort root-cause task creation skipped", exc_info=True)
+
         if nudge_id not in state["applied"]:
             state["applied"].append(nudge_id)
         state["snoozed"].pop(nudge_id, None)
         _save_state(state)
-        return {
+        payload: dict[str, Any] = {
             "ok": True,
             "id": nudge_id,
             "source": "patterns",
-            "result": "Pattern action recorded",
+            "result": result_msg,
         }
+        if created_task_out:
+            payload["task_output"] = created_task_out
+        return payload
 
     if nudge_id.startswith("agent:"):
+        template_id = nudge_id[len("agent:"):].strip()
         if nudge_id not in state["applied"]:
             state["applied"].append(nudge_id)
         state["snoozed"].pop(nudge_id, None)
@@ -386,7 +406,8 @@ async def apply_nudge(nudge_id: str):
             "ok": True,
             "id": nudge_id,
             "source": "agent_patterns",
-            "result": "Template marked ready to reuse",
+            "result": "Opening agent template",
+            "redirect_url": f"/agents?template={quote(template_id, safe='')}",
         }
 
     raise HTTPException(status_code=404, detail="Nudge not found")

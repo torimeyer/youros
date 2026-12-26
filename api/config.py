@@ -191,6 +191,42 @@ def get_local_api_port() -> int:
     return DEFAULT_LOCAL_API_PORT
 
 
+_STATIC_LOCAL_ORIGINS: tuple[str, ...] = (
+    "https://localhost:3010",
+    "https://127.0.0.1:3010",
+    "http://localhost:3010",
+    "http://127.0.0.1:3010",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "https://localhost:8000",
+    "https://127.0.0.1:8000",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+)
+
+
+def build_local_allowed_origins() -> list[str]:
+    """Return the browser origins allowed to call this backend.
+
+    Always includes the dev frontend and default backend origins, plus the
+    origins of the port this backend actually listens on (so the web app it
+    serves itself, for example the Mac app's isolated dev profile on 18765,
+    is not refused as foreign), plus any ``CORS_ALLOWED_ORIGINS`` extras.
+    """
+    origins: list[str] = list(_STATIC_LOCAL_ORIGINS)
+    port = get_local_api_port()
+    for scheme in ("https", "http"):
+        for host in ("localhost", "127.0.0.1"):
+            origin = f"{scheme}://{host}:{port}"
+            if origin not in origins:
+                origins.append(origin)
+    for extra in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(","):
+        extra = extra.strip()
+        if extra and extra not in origins:
+            origins.append(extra)
+    return origins
+
+
 def get_local_api_base_url(
     host: str = "127.0.0.1",
     *,

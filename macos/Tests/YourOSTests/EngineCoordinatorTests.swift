@@ -111,6 +111,7 @@ private final class MockEngineProbe: EngineProbing, @unchecked Sendable {
     var probeOutcome: PortProbeOutcome = .unreachable
     var secret: String
     var tamperHMAC = false
+    var lifecycleCheckError: Error?
     var lifecycleCheck = LifecycleCheck(
         safe: true,
         requiresConfirmation: false,
@@ -179,7 +180,11 @@ private final class MockEngineProbe: EngineProbing, @unchecked Sendable {
     }
 
     func fetchLifecycleCheck(origin: URL) async throws -> LifecycleCheck {
-        lock.withLock { lifecycleCheck }
+        let (err, check) = lock.withLock { (lifecycleCheckError, lifecycleCheck) }
+        if let err {
+            throw err
+        }
+        return check
     }
 
     func saveWorkspace(
@@ -550,6 +555,17 @@ final class EngineCoordinatorTests: XCTestCase {
         )
         XCTAssertEqual(upgradedCoordinator.deferredManualUpdateReason, "2 agents are still running.")
         XCTAssertTrue(backupRunner.calls.isEmpty)
+
+        // If lifecycle status check fails/is unreadable, must ALSO fail closed (defer, zero backups)!
+        probe.lifecycleCheckError = EngineAPIError.unexpectedHTTPStatus(503, "engine busy")
+        await upgradedCoordinator.bootstrap(forceManualUpdateWhenBusy: false)
+        XCTAssertEqual(
+            upgradedCoordinator.state,
+            .ready(identity: olderRunning, verifiedOrigin: URL(string: "http://127.0.0.1:18765")!)
+        )
+        XCTAssertTrue(upgradedCoordinator.deferredManualUpdateReason?.localizedCaseInsensitiveContains("engine status") == true)
+        XCTAssertTrue(backupRunner.calls.isEmpty)
+        probe.lifecycleCheckError = nil
 
         // Once idle (or forced), creates selective backup BEFORE restarting into 0.3.0!
         probe.lifecycleCheck = LifecycleCheck(

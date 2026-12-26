@@ -1106,14 +1106,7 @@ public final class EngineCoordinator: ObservableObject {
         // Running engine is a verified mac_app engine. Check if .app binary was manually updated.
         if SemanticVersion.compare(appVersion, remoteIdentity.version) == .orderedDescending {
             let activeOrigin = profile.originURL(scheme: scheme, portOverride: remoteIdentity.port)
-            let lifecycle = (try? await probe.fetchLifecycleCheck(origin: activeOrigin))
-                ?? LifecycleCheck(
-                    safe: true,
-                    requiresConfirmation: false,
-                    runningAgents: 0,
-                    pendingApprovals: 0,
-                    warning: nil
-                )
+            let lifecycle = try? await probe.fetchLifecycleCheck(origin: activeOrigin)
             let updateDecision = UpdateDeferralPolicy.evaluate(
                 lifecycleCheck: lifecycle,
                 override: forceManualUpdateWhenBusy

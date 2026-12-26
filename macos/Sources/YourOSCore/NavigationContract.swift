@@ -13,7 +13,7 @@ public enum NavigationRoute: Sendable, Equatable {
         case .openWorkspace:
             return "/"
         case .quickCapture:
-            return "/tasks?new=1"
+            return "/capture"
         case .openTask(let id):
             let encoded = NavigationContract.percentEncodeQueryValue(id)
             return "/tasks?focus=\(encoded)"
@@ -32,18 +32,40 @@ public struct ValidatedDeepLink: Sendable, Equatable {
     public let frontendPath: String
     public let clampedText: String?
     public let attachedURL: URL?
+    public let sourceApp: String?
     public let autoSubmit: Bool
 
     public init(
         route: NavigationRoute,
         clampedText: String? = nil,
-        attachedURL: URL? = nil
+        attachedURL: URL? = nil,
+        sourceApp: String? = nil
     ) {
         self.route = route
-        self.frontendPath = route.frontendPath
         self.clampedText = clampedText
         self.attachedURL = attachedURL
+        self.sourceApp = sourceApp
         self.autoSubmit = false
+
+        if route == .quickCapture {
+            var pairs: [String] = []
+            if let text = clampedText, !text.isEmpty {
+                pairs.append("text=\(NavigationContract.percentEncodeQueryValue(text))")
+            }
+            if let url = attachedURL {
+                pairs.append("url=\(NavigationContract.percentEncodeQueryValue(url.absoluteString))")
+            }
+            if let app = sourceApp, !app.isEmpty {
+                pairs.append("app=\(NavigationContract.percentEncodeQueryValue(app))")
+            }
+            if pairs.isEmpty {
+                self.frontendPath = route.frontendPath
+            } else {
+                self.frontendPath = "\(route.frontendPath)?\(pairs.joined(separator: "&"))"
+            }
+        } else {
+            self.frontendPath = route.frontendPath
+        }
     }
 }
 
@@ -160,11 +182,19 @@ public enum NavigationContract {
                 validatedURL = try validateEmbeddedHTTPURL(rawEmbeddedURL)
             }
 
+            let rawApp = firstQueryValue(named: "app", in: queryItems)
+            let clampedApp: String? = rawApp.flatMap { raw -> String? in
+                let sanitized = sanitizeAndClampText(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmed = String(sanitized.prefix(120))
+                return trimmed.isEmpty ? nil : trimmed
+            }
+
             // Never honor any auto-submit parameter from untrusted deep links.
             return ValidatedDeepLink(
                 route: .quickCapture,
                 clampedText: clampedText,
-                attachedURL: validatedURL
+                attachedURL: validatedURL,
+                sourceApp: clampedApp
             )
 
         case "approvals":
@@ -264,6 +294,8 @@ public enum NavigationContract {
             if rawAction.hasPrefix("/"),
                let components = URLComponents(string: "http://127.0.0.1" + rawAction) {
                 switch components.path {
+                case "/capture":
+                    return .quickCapture
                 case "/agents":
                     return .reviewApprovals
                 case "/settings":

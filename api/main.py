@@ -355,19 +355,11 @@ class _StandbySpawnBlockMiddleware:
 # credentialed requests to the local API while the backend is running.
 # In production/enterprise deployments set CORS_ALLOWED_ORIGINS to a
 # comma-separated list of additional allowed origins.
-_CORS_EXTRA = [o.strip() for o in _os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()]
-_CORS_ORIGINS = [
-    "https://localhost:3010",
-    "https://127.0.0.1:3010",
-    "http://localhost:3010",
-    "http://127.0.0.1:3010",
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "https://localhost:8000",
-    "https://127.0.0.1:8000",
-    "http://localhost:8000",
-    "http://127.0.0.1:8000",
-] + _CORS_EXTRA
+from config import build_local_allowed_origins as _build_local_allowed_origins
+
+# Includes the port this backend listens on (PORT / YOUROS_PORT) so the web
+# app it serves itself is never refused as a foreign origin.
+_CORS_ORIGINS = _build_local_allowed_origins()
 
 app.add_middleware(_StandbySpawnBlockMiddleware)
 # →3190: CORS does not cover websockets or body-less "simple" POSTs, so
