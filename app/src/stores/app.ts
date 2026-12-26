@@ -218,8 +218,6 @@ interface AppState {
   toggleCommandPalette: () => void
   showTour: boolean
   setShowTour: (show: boolean) => void
-  useOstkTerms: boolean
-  setUseOstkTerms: (v: boolean) => void
   tourComplete: boolean
   setTourComplete: (v: boolean) => void
   enterpriseEnabled: boolean
@@ -295,7 +293,6 @@ const LS_KEYS = {
   instanceName: 'myos-instance-name',
   defaultChatModel: 'myos-default-chat-model',
   sideBySideEnabled: 'myos-side-by-side-enabled',
-  useOstkTerms: 'myos-use-ostk-terms',
   tourComplete: 'myos-tour-complete',
   enterpriseEnabled: 'myos-enterprise-enabled',
   activeRepoPath: 'myos-active-repo-path',
@@ -474,7 +471,6 @@ const initialOsName = lsGet(LS_KEYS.osName) || 'yourOS'
 const initialInstanceName = lsGet(LS_KEYS.instanceName) || 'yourOS'
 const initialDefaultChatModel = lsGet(LS_KEYS.defaultChatModel) || 'claude'
 const initialSideBySideEnabled = lsGet(LS_KEYS.sideBySideEnabled) === 'true'
-const initialUseOstkTerms = lsGet(LS_KEYS.useOstkTerms) === 'true'
 const initialTourComplete = lsGet(LS_KEYS.tourComplete) === 'true'
 const initialEnterpriseEnabled = lsGet(LS_KEYS.enterpriseEnabled) === 'true'
 const initialActiveRepoPath = lsGet(LS_KEYS.activeRepoPath) || null
@@ -703,12 +699,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   toggleCommandPalette: () => set((s) => ({ commandPaletteOpen: !s.commandPaletteOpen })),
   showTour: false,
   setShowTour: (showTour) => set({ showTour }),
-  useOstkTerms: initialUseOstkTerms,
-  setUseOstkTerms: (useOstkTerms) => {
-    lsSet(LS_KEYS.useOstkTerms, String(useOstkTerms))
-    set({ useOstkTerms })
-    patchServer({ use_ostk_terms: useOstkTerms })
-  },
   tourComplete: initialTourComplete,
   setTourComplete: (tourComplete) => {
     lsSet(LS_KEYS.tourComplete, String(tourComplete))
@@ -1093,17 +1083,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     } else if (state.sideBySideEnabled && !fetchedSettingsValueIsStale('side_by_side_enabled', fetchStartedAt)) {
       backfill.side_by_side_enabled = state.sideBySideEnabled
-    }
-
-    // use_ostk_terms
-    if (hasValue(server.use_ostk_terms)) {
-      if (!fetchedSettingsValueIsStale('use_ostk_terms', fetchStartedAt)) {
-        const v = Boolean(server.use_ostk_terms)
-        updates.useOstkTerms = v
-        lsSet(LS_KEYS.useOstkTerms, String(v))
-      }
-    } else if (state.useOstkTerms && !fetchedSettingsValueIsStale('use_ostk_terms', fetchStartedAt)) {
-      backfill.use_ostk_terms = state.useOstkTerms
     }
 
     // tour_complete

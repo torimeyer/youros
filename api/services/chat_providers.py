@@ -345,7 +345,7 @@ _GEMINI_SYSTEM_INSTRUCTION_TEMPLATE = (
     "directions. Keep replies conversational and concise. "
     "Never use em-dashes. "
     "IMPORTANT: You can see the project state and read-only active repository context "
-    "provided in your context (open tasks, needles, fleet status, recent activity, "
+    "provided in your context (open tasks, fleet status, recent activity, "
     "repository manifest, and matched file excerpts) and describe or plan against them. "
     "However, you cannot take actions: no creating calendar events, sending emails, "
     "editing files, or modifying tasks. "
@@ -358,7 +358,7 @@ _CODEX_SYSTEM_INSTRUCTION_TEMPLATE = (
     "You are Codex, chatting inside {instance_name}. "
     "Answer in plain text. Never use em-dashes. "
     "IMPORTANT: You can see the project state and read-only active repository context "
-    "provided in your context (open tasks, needles, fleet status, recent activity, "
+    "provided in your context (open tasks, fleet status, recent activity, "
     "repository manifest, and matched file excerpts) and describe or plan against them. "
     "However, you have no tools here: you cannot open files, run commands, browse, "
     "or change anything. "
@@ -1960,7 +1960,7 @@ def _system_prompt() -> str:
         "to connect Google in the yourOS Settings page: go to Settings, select Google Gemini "
         "as the chat provider, then click 'Sign in with Google'.\n\n"
         "TASK CREATION: When the user says 'create tasks for all of it', 'turn this into tasks', "
-        "'break this down into tasks', 'make needles for this', or anything that implies converting "
+        "'break this down into tasks', 'make tasks for this', or anything that implies converting "
         "a plan or list into trackable work items, you MUST actually create the tasks, not just "
         "describe them in text. Do NOT list tasks without creating them. "
         "If you have a create_task tool available, call it once per task and report the created IDs. "
@@ -1976,7 +1976,7 @@ def _system_prompt() -> str:
         "yourOS VOCABULARY: In yourOS, a 'spec' means a row on the Specs page (app/src/pages/Specs.tsx). "
         "Users track product specs and requirements there. When the user says 'spec' or 'specs', "
         "they mean a Specs page entry unless they say 'technical spec', 'openapi spec', or similar "
-        "that clearly refers to something else. A 'needle' is a task in the ostk task tracker. "
+        "that clearly refers to something else. Always call them tasks. If the user says 'needle', they mean a task. "
         "'saa' means spawn agent(s). "
         "'tack' means remember this forever. 'nvrfgt' means never forget.\n\n"
         "WHEN TO SUGGEST A SPEC: Only suggest creating a spec when the work is genuinely large — "
@@ -3740,7 +3740,7 @@ class ChatService:
                         # so the UI always gets a response at the cap boundary.
                         fallback = (
                             f"I've used {MAX_TOOL_ROUNDS} search rounds on this and I'm not yet done. "
-                            "Tell me the specific file, doc, or needle to look at and I'll go straight there."
+                            "Tell me the specific file, doc, or task to look at and I'll go straight there."
                         )
                         forced_text_parts = [fallback]
                     for t in forced_text_parts:

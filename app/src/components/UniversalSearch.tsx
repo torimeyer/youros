@@ -188,7 +188,7 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
       },
       {
         id: 'new-task',
-        label: 'Create New Needle',
+        label: 'Create New Task',
         icon: 'add_task',
         shortcut: `${modKey}N`,
         fn: () => { navigate('/tasks?new=1'); onClose() },
@@ -667,11 +667,11 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
           {/* Tasks */}
           {q && (
             tasksLoading
-              ? spinnerRow('Searching needles...', 'tasks-loading')
+              ? spinnerRow('Searching tasks...', 'tasks-loading')
               : tasksResults.length > 0
                 ? (
                   <div data-testid="section-tasks">
-                    {sectionHeader('Needles', 'text-pink-600 dark:text-pink-400')}
+                    {sectionHeader('Tasks', 'text-pink-600 dark:text-pink-400')}
                     {tasksResults.map((t, i) => {
                       const idx = tasksOffset + i
                       const sel = idx === selectedIndex

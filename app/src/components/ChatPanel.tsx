@@ -619,7 +619,6 @@ export function ChatPanel() {
   const chatPrefill = useAppStore((s) => s.chatPrefill)
   const setChatPrefill = useAppStore((s) => s.setChatPrefill)
   const sidebarPosition = useAppStore((s) => s.sidebarPosition)
-  const useOstkTerms = useAppStore((s) => s.useOstkTerms)
   const displayOsName = useAppStore((s) => s.displayOsName())
 
   // One-time "New" pulse on the All pill after a Build-it feature lands.
@@ -2654,7 +2653,7 @@ export function ChatPanel() {
               ? {
                   ...m,
                   content:
-                    'I could not create needles from the roadmap: ' +
+                    'I could not create tasks from the roadmap: ' +
                     (err?.message || 'unknown error'),
                   isError: true,
                 }
@@ -3272,11 +3271,11 @@ export function ChatPanel() {
                 { icon: 'checklist', text: 'Help me plan my week', send: true },
                 {
                   icon: 'bolt',
-                  text: useOstkTerms ? 'Break this into needles' : 'Break this into tasks',
+                  text: 'Break this into tasks',
                   send: false,
                   label: 'What project or goal?',
                   placeholder: 'e.g. Launch the new onboarding flow',
-                  prefix: useOstkTerms ? 'Break this into needles: ' : 'Break this into tasks: ',
+                  prefix: 'Break this into tasks: ',
                 },
                 { icon: 'summarize', text: 'Write a status update', send: false, label: 'About what?', placeholder: 'e.g. last week\'s sprint', prefix: 'Write a status update about ' },
               ].map((s) => (

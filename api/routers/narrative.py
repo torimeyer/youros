@@ -235,7 +235,7 @@ def _build_context_block(sources: list[dict]) -> str:
     # Closed needles (shipped work)
     needles = [s for s in sources if s["kind"] == "closed_needle"]
     if needles:
-        lines.append("RECENTLY SHIPPED (closed needles):")
+        lines.append("RECENTLY SHIPPED (closed tasks):")
         for s in needles[:10]:
             lines.append(f"  - {s['title']}")
         lines.append("")

@@ -2544,7 +2544,7 @@ async def promote_draft(body: SpecPromote):
         "Acceptance criteria": "- [ ] ",
         "USER FEEDBACK": "*(Reserved for your overrides and decisions.)*",
         "DECISION": "*(Final calls on open questions will be recorded here.)*",
-        "References": "<!-- Related specs, needles (→NNN), or files -->",
+        "References": "<!-- Related specs, tasks (→NNN), or files -->",
     }
     try:
         _promote_path = _effective_repo_root() / body.path

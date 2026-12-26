@@ -156,7 +156,7 @@ def _parse_issue_to_needle(issue: dict) -> dict:
 
 @router.post("/github/issue-to-needle/{issue_number}")
 async def github_issue_to_needle(issue_number: int, req: IssueToNeedleRequest):
-    """Create a yourOS needle from a GitHub issue, with optional field edits."""
+    """Create a yourOS task from a GitHub issue, with optional field edits."""
     if not github_service.is_connected():
         raise HTTPException(status_code=401, detail="Not connected to GitHub.")
     try:
@@ -173,14 +173,14 @@ async def github_issue_to_needle(issue_number: int, req: IssueToNeedleRequest):
     description = req.description if req.description is not None else parsed["description"]
     criteria = req.acceptance_criteria if req.acceptance_criteria is not None else parsed["acceptance_criteria"]
     priority = req.priority or parsed["priority"]
-    ac_text = "\n".join(c for c in criteria if c.strip()) or "Needle is complete and verified."
+    ac_text = "\n".join(c for c in criteria if c.strip()) or "Task is complete and verified."
 
     try:
         result = await ostk.add_task(
             title=title, priority=priority, description=description, ac=ac_text,
         )
     except Exception as exc:  # OstkError or transport
-        raise HTTPException(status_code=500, detail=f"Could not create needle: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"Could not create task: {exc}") from exc
     return {"ok": True, "result": result}
 
 
@@ -222,7 +222,7 @@ async def github_sync(mode: str = "tasks"):
         try:
             if as_needle:
                 parsed = _parse_issue_to_needle(issue)
-                ac_text = "\n".join(c for c in parsed["acceptance_criteria"] if c.strip()) or "Needle is complete and verified."
+                ac_text = "\n".join(c for c in parsed["acceptance_criteria"] if c.strip()) or "Task is complete and verified."
                 await ostk.add_task(title=parsed["title"], priority="P2",
                                     description=parsed["description"], ac=ac_text)
             else:

@@ -16,7 +16,7 @@ from typing import Any
 TOOLS: list[dict] = [
     {
         "name": "task.list",
-        "description": "List yourOS tasks (needles). Optionally filter by status or priority.",
+        "description": "List yourOS tasks. Optionally filter by status or priority.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -33,7 +33,7 @@ TOOLS: list[dict] = [
     },
     {
         "name": "task.add",
-        "description": "Create a new yourOS task (needle).",
+        "description": "Create a new yourOS task.",
         "inputSchema": {
             "type": "object",
             "properties": {

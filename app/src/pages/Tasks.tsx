@@ -267,13 +267,13 @@ function writeTasksCache(tasks: Task[]) {
   }
 }
 
-const STALE_DAYS = 7;
+const OLD_TASK_DAYS = 90;
 
-function isStale(task: Task): boolean {
+function isOldTask(task: Task): boolean {
   if (task.status !== "open") return false;
   const created = new Date(task.created_at).getTime();
   const now = Date.now();
-  return now - created > STALE_DAYS * 24 * 60 * 60 * 1000;
+  return now - created > OLD_TASK_DAYS * 24 * 60 * 60 * 1000;
 }
 
 interface SortableTaskWrapperProps {
@@ -1681,13 +1681,13 @@ export default function Tasks() {
     const availableLabels = labels.filter((l) => !taskLabelIds.includes(l.id));
 
     return (
-      <div className="relative">
+      <div className="relative flex items-center">
         <button
           onClick={(e) => {
             e.stopPropagation();
             setOpenLabelDropdown(openLabelDropdown === task.id ? null : task.id);
           }}
-          className="p-1 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
+          className="flex items-center justify-center w-7 h-7 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
           title="Add a label"
         >
           <Icon name="label" className="text-sm" />
@@ -1733,14 +1733,14 @@ export default function Tasks() {
     );
 
     return (
-      <div className="relative">
+      <div className="relative flex items-center">
         <button
           onClick={(e) => {
             e.stopPropagation();
             setOpenLinkDropdown(openLinkDropdown === task.id ? null : task.id);
             setLinkTarget("");
           }}
-          className="p-1 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
+          className="flex items-center justify-center w-7 h-7 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
           title="Add a dependency"
         >
           <Icon name="account_tree" className="text-sm" />
@@ -1751,7 +1751,7 @@ export default function Tasks() {
             onClick={(e) => e.stopPropagation()}
           >
             <p className="px-3 pb-1.5 text-[10px] font-semibold text-slate-500 uppercase tracking-wide">
-              Link to another needle
+              Link to another task
             </p>
             <div className="px-3 pb-2">
               <input
@@ -2308,7 +2308,7 @@ export default function Tasks() {
                             className="text-sm bg-slate-100 dark:bg-slate-800 border border-blue-500 rounded px-1.5 py-1 w-full focus:outline-none text-slate-800 dark:text-slate-200 resize-none leading-snug"
                           />
                         ) : (
-                          <>
+                          <span className="flex items-center gap-1.5 min-w-0 max-w-full">
                             <span
                               data-testid={`task-title-${task.id}`}
                               className={`text-sm line-clamp-2 break-words min-w-0 cursor-text ${task.status === "closed" ? "line-through text-slate-500" : ""} ${task.status === "shelved" ? "text-slate-500" : ""}`}
@@ -2336,7 +2336,7 @@ export default function Tasks() {
                             >
                               <Icon name="edit" className="text-xs" />
                             </button>
-                          </>
+                          </span>
                         )}
                         {task.status === "shelved" && (
                           <span
@@ -2391,12 +2391,6 @@ export default function Tasks() {
                             {new Date(task.closed_at).toLocaleDateString([], { month: 'short', day: 'numeric' })}
                           </span>
                         )}
-                        {isStale(task) && (
-                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-                            <Icon name="schedule" className="text-[11px] text-slate-500" />
-                            stale
-                          </span>
-                        )}
                         {waveAssignments[task.id] != null && (
                           <span
                             data-testid={`wave-badge-${task.id}`}
@@ -2414,6 +2408,14 @@ export default function Tasks() {
                           </span>
                         )}
                         {renderDependencyPills(task)}
+                      {task.unblocks && task.unblocks > 0 && (
+                        <span
+                          className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
+                          title={`Completing this task unblocks ${task.unblocks} other tasks`}
+                        >
+                          unblocks {task.unblocks}
+                        </span>
+                      )}
                       </div>
                       {renderTaskLabels(task)}
                       {task.description && (
@@ -2446,8 +2448,8 @@ export default function Tasks() {
                           autoLabelTask(task.id);
                         }}
                         disabled={autoLabelingTaskId === task.id}
-                        className="p-1 text-slate-600 hover:text-purple-600 dark:hover:text-purple-400 disabled:opacity-50 transition-colors"
-                        title="Auto-label this needle"
+                        className="flex items-center justify-center w-7 h-7 shrink-0 text-slate-600 hover:text-purple-600 dark:hover:text-purple-400 disabled:opacity-50 transition-colors"
+                        title="Auto-label this task"
                       >
                         {autoLabelingTaskId === task.id ? (
                           <Icon name="hourglass_empty" className="text-sm animate-spin" />
@@ -2457,13 +2459,13 @@ export default function Tasks() {
                       </button>
                     )}
                     {/* Action menu (plan / implement / break down) */}
-                    <div className="relative">
+                    <div className="relative flex items-center">
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
                           setOpenActionMenu(openActionMenu === task.id ? null : task.id);
                         }}
-                        className="p-1 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
+                        className="flex items-center justify-center w-7 h-7 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
                         title="Actions"
                       >
                         <Icon name="more_vert" className="text-sm text-slate-600 dark:text-slate-400" />
@@ -2523,7 +2525,7 @@ export default function Tasks() {
                               <p>Comprehensive build spawns an agent that works the way you would want it to:</p>
                               <ol className="list-decimal list-inside space-y-0.5">
                                 <li>Loads workspace context.</li>
-                                <li>Reads the needle and plans the approach.</li>
+                                <li>Reads the task and plans the approach.</li>
                                 <li>Builds the solution.</li>
                                 <li>Writes tests.</li>
                                 <li>Runs the tests and fixes anything red.</li>
@@ -2605,7 +2607,17 @@ export default function Tasks() {
                         </div>
                       )}
                     </div>
-                    <div className="relative">
+                    <div className="relative flex flex-col items-center justify-center gap-1 w-8 shrink-0">
+                      {isOldTask(task) && (
+                        <span
+                          role="img"
+                          className="flex text-amber-600 dark:text-amber-400"
+                          title={`Over ${OLD_TASK_DAYS} days old, time to review`}
+                          aria-label={`Over ${OLD_TASK_DAYS} days old, time to review`}
+                        >
+                          <Icon name="error" className="text-base" />
+                        </span>
+                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -2618,14 +2630,6 @@ export default function Tasks() {
                       >
                         {task.priority}
                       </button>
-                      {task.unblocks && task.unblocks > 0 && (
-                        <span
-                          className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
-                          title={`Completing this needle unblocks ${task.unblocks} other needles`}
-                        >
-                          unblocks {task.unblocks}
-                        </span>
-                      )}
                       {openPriorityDropdown === task.id && (
                         <div className="absolute right-0 top-full mt-1 z-50 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-1 min-w-[80px]">
                           {PRIORITIES.map((p) => (
@@ -2658,8 +2662,8 @@ export default function Tasks() {
                         e.stopPropagation();
                         deleteTask(task.id);
                       }}
-                      className="p-1 rounded text-slate-500 opacity-60 hover:opacity-100 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors shrink-0"
-                      title="Delete needle permanently"
+                      className="flex items-center justify-center w-7 h-7 rounded text-slate-500 opacity-60 hover:opacity-100 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors shrink-0"
+                      title="Delete task permanently"
                       aria-label={`Delete task ${task.title}`}
                     >
                       <Icon name="delete" className="text-sm" />
@@ -2750,7 +2754,7 @@ export default function Tasks() {
                                 </div>
                               )}
                               {!task.description && (
-                                <p className="text-slate-500">No briefing available for this needle.</p>
+                                <p className="text-slate-500">No briefing available for this task.</p>
                               )}
                             </div>
                           )}
@@ -2849,7 +2853,7 @@ export default function Tasks() {
 
                               {briefing.neighbors.length > 0 && (
                                 <div>
-                                  <h4 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide mb-1">Related needles</h4>
+                                  <h4 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide mb-1">Related tasks</h4>
                                   <ul className="space-y-1">
                                     {briefing.neighbors.map((n, i) => (
                                       <li key={i} className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
@@ -2862,7 +2866,7 @@ export default function Tasks() {
                               )}
 
                               {briefing.blocked_by.length === 0 && briefing.unblocks.length === 0 && briefing.neighbors.length === 0 && (
-                                <p className="text-slate-500">This needle is standalone. No blockers, no dependencies, no related needles.</p>
+                                <p className="text-slate-500">This task is standalone. No blockers, no dependencies, no related tasks.</p>
                               )}
                             </div>
                           )}
@@ -2933,7 +2937,7 @@ export default function Tasks() {
                             </div>
                           )}
                           {!traceLoading && !trace && (
-                            <p className="text-slate-500">No history available for this needle.</p>
+                            <p className="text-slate-500">No history available for this task.</p>
                           )}
                           {!traceLoading && trace && (
                             <div className="space-y-3">
@@ -3115,7 +3119,7 @@ export default function Tasks() {
                               )}
 
                               {linkedContext.emails.length === 0 && linkedContext.events.length === 0 && linkedContext.files.length === 0 && (
-                                <p className="text-slate-500">No related emails, events, or files found for this needle.</p>
+                                <p className="text-slate-500">No related emails, events, or files found for this task.</p>
                               )}
                             </div>
                           )}
@@ -3150,7 +3154,7 @@ export default function Tasks() {
                       <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800">
                         {commitTaskId === task.id ? (
                           <div className="space-y-2">
-                            <h4 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide">Link a commit to this needle</h4>
+                            <h4 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide">Link a commit to this task</h4>
                             <div className="flex items-center gap-2">
                               <input
                                 type="text"
@@ -3196,7 +3200,7 @@ export default function Tasks() {
                             data-testid="commit-trigger-btn"
                           >
                             <Icon name="commit" className="text-sm" />
-                            Link a commit to this needle
+                            Link a commit to this task
                           </button>
                         )}
                       </div>
@@ -3247,7 +3251,7 @@ export default function Tasks() {
 
               </div>
               <span className="text-slate-600 text-xs">
-                Press <kbd className="px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 rounded text-slate-600 dark:text-slate-400">/</kbd> for new needle
+                Press <kbd className="px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 rounded text-slate-600 dark:text-slate-400">/</kbd> for new task
               </span>
             </div>
           </>
@@ -3274,8 +3278,8 @@ export default function Tasks() {
 
       <ConfirmModal
         open={deleteAllConfirmOpen}
-        title={`Delete all ${filteredTasks.length} needle${filteredTasks.length === 1 ? "" : "s"}?`}
-        message="This removes every needle currently visible with your filters. It cannot be undone."
+        title={`Delete all ${filteredTasks.length} task${filteredTasks.length === 1 ? "" : "s"}?`}
+        message="This removes every task currently visible with your filters. It cannot be undone."
         confirmLabel="Delete all"
         danger
         onConfirm={executeDeleteAll}
@@ -3389,7 +3393,7 @@ export default function Tasks() {
           data-testid="undo-delete-task-toast"
           className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-800 dark:text-slate-200 px-4 py-3 rounded-xl shadow-lg"
         >
-          <span>Needle deleted.</span>
+          <span>Task deleted.</span>
           <button
             data-testid="undo-delete-task-button"
             onClick={handleUndo}

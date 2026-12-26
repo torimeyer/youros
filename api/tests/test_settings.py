@@ -290,7 +290,6 @@ async def test_get_settings_returns_new_user_state_fields_after_patch(client, se
             "onboarded": True,
             "accent_color": "purple",
             "default_model": "@gemini",
-            "use_ostk_terms": True,
         })
         resp = await client.get("/api/settings")
 
@@ -298,7 +297,6 @@ async def test_get_settings_returns_new_user_state_fields_after_patch(client, se
     assert data["onboarded"] is True
     assert data["accent_color"] == "purple"
     assert data["default_model"] == "@gemini"
-    assert data["use_ostk_terms"] is True
 
 
 @pytest.mark.asyncio
@@ -313,7 +311,6 @@ async def test_fresh_settings_file_includes_onboarded(tmp_path):
         data = json.loads(fresh_path.read_text())
 
     assert data["onboarded"] is False
-    assert data["use_ostk_terms"] is False
     assert data["accent_color"] == "blue"
     assert data["default_model"] == "@claude"
 
@@ -325,7 +322,6 @@ async def test_default_settings_include_onboarded_false():
     from models.schemas import Settings
     defaults = Settings()
     assert defaults.onboarded is False
-    assert defaults.use_ostk_terms is False
     assert defaults.accent_color == "blue"
     assert defaults.default_model == "@claude"
 
@@ -342,16 +338,6 @@ async def test_patch_onboarded_then_accent_preserves_both(client, settings_file)
     data = resp.json()
     assert data["onboarded"] is True
     assert data["accent_color"] == "purple"
-
-
-@pytest.mark.asyncio
-async def test_patch_use_ostk_terms_persists(client, settings_file):
-    """Toggling ostk terms should persist on the server."""
-    with patch("services.settings_store.SETTINGS_PATH", settings_file):
-        await client.patch("/api/settings", json={"use_ostk_terms": True})
-        resp = await client.get("/api/settings")
-
-    assert resp.json()["use_ostk_terms"] is True
 
 
 # --- Tour, What's New, and custom agent templates persistence ---

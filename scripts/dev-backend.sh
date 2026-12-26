@@ -470,10 +470,13 @@ fi
 # connection turns that pool into a corpse farm, and saves written into a
 # half-closed connection vanish without an error. 75s means the pool's
 # sockets stay live across normal interaction gaps.
+# The graceful-shutdown cap matters on reload: without it uvicorn waits
+# forever for open live-update sockets and the backend stops answering.
 exec uvicorn main:app \
     --host 127.0.0.1 \
     --port $UVICORN_PORT \
     --timeout-keep-alive 75 \
+    --timeout-graceful-shutdown 5 \
     --reload \
     --reload-dir "$API_DIR" \
     --reload-exclude 'api/tests/*' \

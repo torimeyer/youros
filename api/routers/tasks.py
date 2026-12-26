@@ -585,7 +585,7 @@ async def find_duplicate_tasks(threshold: float = 0.8):
 
 @router.get("/tasks/audit")
 async def audit_tasks():
-    """Comprehensive task audit: duplicates, stale tasks, and potential redundancies.
+    """Comprehensive task audit: duplicates, old tasks, and potential redundancies.
 
     Returns categorized findings the user can act on.
     """
@@ -616,7 +616,7 @@ async def audit_tasks():
                     "task_ids": [a.get("id"), b.get("id")],
                 })
 
-    # 2. Stale tasks (open > 7 days, P2 only since P0/P1 are intentional)
+    # 2. Old tasks (open > 90 days, P2 only since P0/P1 are intentional)
     for t in tasks:
         created = t.get("created_at", "")
         if not created:
@@ -625,7 +625,7 @@ async def audit_tasks():
             age = (now - datetime.fromisoformat(created)).days
         except (ValueError, TypeError):
             continue
-        if age > 7 and t.get("priority") == "P2":
+        if age > 90 and t.get("priority") == "P2":
             findings.append({
                 "type": "stale",
                 "severity": "info",
@@ -1003,7 +1003,7 @@ async def get_task_by_needle(needle_id: str):
     if task is None:
         raise HTTPException(
             status_code=404,
-            detail=f"No task found for needle {needle_arrow}",
+            detail=f"No task found for {needle_arrow}",
         )
 
     raw_id = task.get("id", "")

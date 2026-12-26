@@ -47,7 +47,6 @@ describe('useAppStore', () => {
       darkMode: true,
       accentColor: 'blue',
       defaultChatModel: 'claude',
-      useOstkTerms: false,
       tourComplete: false,
       whatsNewLastSeen: '',
       customAgentTemplates: [],
@@ -323,11 +322,6 @@ describe('useAppStore', () => {
       expect(api.patch).toHaveBeenCalledWith('/settings', { default_model: '@gemini' })
     })
 
-    it('setUseOstkTerms writes to the server', () => {
-      useAppStore.getState().setUseOstkTerms(true)
-      expect(api.patch).toHaveBeenCalledWith('/settings', { use_ostk_terms: true })
-    })
-
     it('hideFeature turns one feature off and writes the whole features list to the server', () => {
       useAppStore.setState({
         features: [
@@ -432,7 +426,6 @@ describe('useAppStore', () => {
         dark_mode: false,
         accent_color: 'purple',
         default_model: '@gemini',
-        use_ostk_terms: true,
       })
 
       await useAppStore.getState().hydrateFromServer()
@@ -443,7 +436,6 @@ describe('useAppStore', () => {
       expect(state.darkMode).toBe(false)
       expect(state.accentColor).toBe('purple')
       expect(state.defaultChatModel).toBe('gemini')
-      expect(state.useOstkTerms).toBe(true)
     })
 
     it('translates server @claude model format to plain claude', async () => {
@@ -667,19 +659,6 @@ describe('useAppStore', () => {
         expect(useAppStore.getState().defaultChatModel).toBe('gemini')
       } finally {
         recordSettingsWriteSettled(['default_model'])
-        cancelHydrationRetry()
-      }
-    })
-
-    it('a hydration reply never overwrites use_ostk_terms whose save is still on the wire (→2778)', async () => {
-      recordSettingsWriteStart(['use_ostk_terms'])
-      try {
-        useAppStore.setState({ useOstkTerms: true })
-        vi.mocked(api.get).mockResolvedValueOnce({ onboarded: true, use_ostk_terms: false })
-        await useAppStore.getState().hydrateFromServer()
-        expect(useAppStore.getState().useOstkTerms).toBe(true)
-      } finally {
-        recordSettingsWriteSettled(['use_ostk_terms'])
         cancelHydrationRetry()
       }
     })

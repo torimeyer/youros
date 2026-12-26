@@ -16,7 +16,7 @@ const STATIC_SUGGESTIONS: Suggestion[] = [
   { value: ':compile', type: 'command' },
   { value: ':status', type: 'command' },
   { value: '/help', type: 'query' },
-  { value: '→needle', type: 'needle' },
+  { value: '→task', type: 'needle' },
   { value: '::target', type: 'focus' },
 ]
 

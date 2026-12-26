@@ -272,7 +272,6 @@ export default function Settings() {
       const fetchStartedAt = Date.now();
       const accentColorBeforeFetch = useAppStore.getState().accentColor;
       const defaultChatModelBeforeFetch = useAppStore.getState().defaultChatModel;
-      const useOstkTermsBeforeFetch = useAppStore.getState().useOstkTerms;
       try {
         const data = await api.get<SettingsData>('/settings');
         if (data.accent_color && useAppStore.getState().accentColor === accentColorBeforeFetch && !fetchedSettingsValueIsStale('accent_color', fetchStartedAt)) {
@@ -380,14 +379,6 @@ export default function Settings() {
         if (typeof (data as any).standing_instructions === 'string') {
           setStandingInstructions((data as any).standing_instructions);
           setSavedStandingInstructions((data as any).standing_instructions);
-        }
-        if ((data as any).use_ostk_terms !== undefined && useAppStore.getState().useOstkTerms === useOstkTermsBeforeFetch && !fetchedSettingsValueIsStale('use_ostk_terms', fetchStartedAt)) {
-          // Same treatment as accent color above: setUseOstkTerms PATCHes
-          // back to the server, so apply the fetched toggle directly (→2778).
-          // Barrier guard (→2778) additionally discards replies whose fetch
-          // started after a save had already landed.
-          localStorage.setItem('myos-use-ostk-terms', String((data as any).use_ostk_terms));
-          useAppStore.setState({ useOstkTerms: (data as any).use_ostk_terms });
         }
         const prefRaw = (data as any).chat_backend_preference;
         if (prefRaw === 'auto' || prefRaw === 'claude_code' || prefRaw === 'anthropic_api') {

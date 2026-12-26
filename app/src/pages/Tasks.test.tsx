@@ -618,7 +618,7 @@ describe('Tasks page', () => {
     const labelsRow = screen.getByTestId('task-labels-row-1')
     // Labels row must be a sibling below the title container, not inside the title row
     expect(titleEl.parentElement?.contains(labelsRow)).toBe(false)
-    expect(titleEl.parentElement?.nextElementSibling).toBe(labelsRow)
+    expect(labelsRow.previousElementSibling?.contains(titleEl)).toBe(true)
 
     // Task without labels renders no empty labels row
     expect(screen.queryByTestId('task-labels-row-2')).not.toBeInTheDocument()
@@ -706,8 +706,8 @@ describe('Tasks page', () => {
 
   // --- Stale Indicator ---
 
-  it('shows stale indicator on open tasks older than 7 days', async () => {
-    const oldDate = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString()
+  it('shows stale indicator on open tasks older than 90 days, labeled by age', async () => {
+    const oldDate = new Date(Date.now() - 100 * 24 * 60 * 60 * 1000).toISOString()
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/tasks' || path.startsWith('/tasks?')) return Promise.resolve({
         tasks: [
@@ -725,7 +725,7 @@ describe('Tasks page', () => {
       expect(screen.getByText('Old open task')).toBeInTheDocument()
     })
 
-    const staleLabels = screen.getAllByText('stale')
+    const staleLabels = screen.getAllByLabelText('Over 90 days old, time to review')
     expect(staleLabels).toHaveLength(1)
   })
 
@@ -753,11 +753,11 @@ describe('Tasks page', () => {
       expect(screen.getByText('Old closed task')).toBeInTheDocument()
     })
 
-    expect(screen.queryByText('stale')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Over 90 days old, time to review')).not.toBeInTheDocument()
   })
 
-  it('does not show stale indicator on tasks created less than 7 days ago', async () => {
-    const recentDate = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString()
+  it('does not show stale indicator on tasks created less than 90 days ago', async () => {
+    const recentDate = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString()
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/tasks' || path.startsWith('/tasks?')) return Promise.resolve({
         tasks: [
@@ -774,7 +774,7 @@ describe('Tasks page', () => {
       expect(screen.getByText('Recent task')).toBeInTheDocument()
     })
 
-    expect(screen.queryByText('stale')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Over 90 days old, time to review')).not.toBeInTheDocument()
   })
 
   // --- Labels tab ---
@@ -1201,7 +1201,7 @@ describe('Tasks page', () => {
     fireEvent.click(screen.getByTestId('task-row-1'))
 
     await waitFor(() => {
-      expect(screen.getByText('This needle is standalone. No blockers, no dependencies, no related needles.')).toBeInTheDocument()
+      expect(screen.getByText('This task is standalone. No blockers, no dependencies, no related tasks.')).toBeInTheDocument()
     })
   })
 
@@ -1755,7 +1755,7 @@ describe('Tasks page', () => {
       // The popover dialog appears with the plain-language copy.
       const dialog = await screen.findByRole('dialog', { name: 'What does this do?' })
       expect(dialog).toBeInTheDocument()
-      expect(dialog).toHaveTextContent('Reads the needle and plans the approach')
+      expect(dialog).toHaveTextContent('Reads the task and plans the approach')
       expect(dialog).toHaveTextContent('Runs pytest and tsc to catch regressions')
       expect(dialog).toHaveTextContent('Only reports done when everything is green')
 
@@ -2753,7 +2753,7 @@ describe('Tasks page - simplified toolbar (2-layer layout)', () => {
     fireEvent.click(screen.getByTestId('overflow-delete-all'))
     expect(screen.getByTestId('confirm-modal-backdrop')).toBeInTheDocument()
     // The modal title contains "Delete all N tasks?"
-    expect(screen.getByText(/Delete all \d+ needles?/i)).toBeInTheDocument()
+    expect(screen.getByText(/Delete all \d+ tasks?/i)).toBeInTheDocument()
   })
 
   it('confirming Delete all calls the delete endpoint with current filters', async () => {
@@ -3095,8 +3095,8 @@ describe('Tasks page - live updates (bus + 3s poll)', () => {
     // the sibling task's delete button.
     const row = screen.getByText('Delete me please').closest('[data-testid^="task-row"], [role="listitem"], li, div')!
     const deleteBtn = Array.from(row.querySelectorAll('button')).find(
-      (b) => b.getAttribute('title') === 'Delete needle permanently'
-    ) ?? screen.getAllByTitle('Delete needle permanently')[0]
+      (b) => b.getAttribute('title') === 'Delete task permanently'
+    ) ?? screen.getAllByTitle('Delete task permanently')[0]
     fireEvent.click(deleteBtn)
 
     // Task is optimistically removed right away.
@@ -3136,7 +3136,7 @@ describe('Tasks page - live updates (bus + 3s poll)', () => {
       expect(screen.getByText('Task to undo delete')).toBeInTheDocument()
     })
 
-    const deleteBtn = screen.getByTitle('Delete needle permanently')
+    const deleteBtn = screen.getByTitle('Delete task permanently')
     fireEvent.click(deleteBtn)
 
     // Undo toast appears immediately after clicking delete.
