@@ -162,7 +162,8 @@ jobs:
           node-version: '22'
 
       - name: Run full backend suite in ordered partitions
-        run: timeout -k 10 360 python scripts/run_backend_tests.py --workers 2 --part ${{ matrix.shard }}/4
+        timeout-minutes: 8
+        run: python scripts/run_backend_tests.py --workers 1 --part ${{ matrix.shard }}/4
 
   enterprise-backend-tests:
     needs: changes

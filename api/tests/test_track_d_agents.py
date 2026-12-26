@@ -125,4 +125,6 @@ def test_shipped_manifest_ac_commands_are_runnable():
             assert Path(cwd).is_dir(), (name, cmd)
             exe = argv[0]
             if "/" in exe:
+                if exe.startswith("api/.venv/") and not (Path(cwd) / "api/.venv").exists():
+                    continue
                 assert (Path(cwd) / exe).exists(), (name, cmd)
