@@ -230,10 +230,10 @@ async def test_put_is_atomic_on_filesystem_failure(http, isolated_paths, monkeyp
     isolated_paths["user"].write_text(json.dumps(original))
     original_bytes = isolated_paths["user"].read_bytes()
 
-    # Make os.rename inside the router raise.
+    # Make os.replace inside the router raise.
     def _boom(*args, **kwargs):
         raise OSError("simulated rename failure")
-    monkeypatch.setattr(rules_router.os, "rename", _boom)
+    monkeypatch.setattr(rules_router.os, "replace", _boom)
 
     resp = await http.put("/api/rules/saa_must_spawn", json={"enabled": True})
     assert resp.status_code == 500

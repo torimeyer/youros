@@ -38,7 +38,7 @@ const SAMPLE_SOURCES = {
       available: false,
       path_hint: '~/.codex',
       item_count: 0,
-      summary: 'Not installed on this Mac',
+      summary: 'Not installed on this computer',
     },
   ],
 }
@@ -128,7 +128,7 @@ describe('AiToolImporter', () => {
       expect(mockApiGet).toHaveBeenCalledWith('/import/sources')
       expect(claudeBtn).toHaveTextContent('12 items found')
       expect(antigravityBtn).toHaveTextContent('1 item found')
-      expect(codexBtn).toHaveTextContent('Not found on this Mac')
+      expect(codexBtn).toHaveTextContent('Not found on this computer')
     })
   })
 
@@ -205,7 +205,7 @@ describe('AiToolImporter', () => {
     render(<AiToolImporter />)
 
     await waitFor(() => {
-      expect(screen.getByTestId('import-source-codex')).toHaveTextContent('Not found on this Mac')
+      expect(screen.getByTestId('import-source-codex')).toHaveTextContent('Not found on this computer')
     })
 
     // Still clickable when unavailable locally
@@ -283,9 +283,9 @@ describe('AiToolImporter', () => {
     const { unmount } = render(<AiToolImporter />)
 
     await waitFor(() => {
-      expect(screen.getByTestId('import-source-claude')).toHaveTextContent('Not found on this Mac')
-      expect(screen.getByTestId('import-source-antigravity')).toHaveTextContent('Not found on this Mac')
-      expect(screen.getByTestId('import-source-codex')).toHaveTextContent('Not found on this Mac')
+      expect(screen.getByTestId('import-source-claude')).toHaveTextContent('Not found on this computer')
+      expect(screen.getByTestId('import-source-antigravity')).toHaveTextContent('Not found on this computer')
+      expect(screen.getByTestId('import-source-codex')).toHaveTextContent('Not found on this computer')
     })
     unmount()
 
@@ -294,7 +294,7 @@ describe('AiToolImporter', () => {
     render(<AiToolImporter />)
 
     await waitFor(() => {
-      expect(screen.getByTestId('import-source-claude')).toHaveTextContent('Not found on this Mac')
+      expect(screen.getByTestId('import-source-claude')).toHaveTextContent('Not found on this computer')
     })
 
     fireEvent.click(screen.getByTestId('import-source-claude'))

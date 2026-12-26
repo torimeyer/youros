@@ -617,8 +617,31 @@ def _run_mcp_add(
             *header_flags,
         ]
     else:
+        from services import cli_paths
+
+        npx_args = ["-y", npm_package, *positional_args]
+        if cli_paths._is_windows():
+            has_cmd_meta = any(
+                any(ch in str(tok) for ch in ("&", "|", "^", "<", ">", "%", "\n", "\r"))
+                for tok in (*env_flags, *npx_args)
+            )
+            if has_cmd_meta:
+                unwrapped = cli_paths.unwrap_windows_cmd_shim(npx_bin)
+                if unwrapped is not None:
+                    npx_cmd = [*unwrapped, *npx_args]
+                else:
+                    node_bin = cli_paths.resolve_cli_binary("node")
+                    npx_cli = Path(npx_bin).parent / "node_modules" / "npm" / "bin" / "npx-cli.js"
+                    if node_bin and npx_cli.is_file():
+                        npx_cmd = [node_bin, str(npx_cli), *npx_args]
+                    else:
+                        npx_cmd = [npx_bin, *npx_args]
+            else:
+                npx_cmd = ["cmd", "/c", "npx", *npx_args]
+        else:
+            npx_cmd = [npx_bin, *npx_args]
         cmd = [
-            claude_bin,
+            *cli_paths.prepare_subprocess_argv([claude_bin]),
             "mcp",
             "add",
             "--transport",
@@ -626,10 +649,7 @@ def _run_mcp_add(
             slug,
             *env_flags,
             "--",
-            npx_bin,
-            "-y",
-            npm_package,
-            *positional_args,
+            *npx_cmd,
         ]
 
     try:

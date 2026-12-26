@@ -92,7 +92,7 @@ describe('PrivacyPolicy page', () => {
 
 describe('PrivacyPolicy stays aligned with root PRIVACY.md', () => {
   const headings = privacyMd
-    .split('\n')
+    .split(/\r?\n/)
     .filter((line) => /^#{1,3} /.test(line))
     .map((line) => line.replace(/^#+ /, '').trim())
 

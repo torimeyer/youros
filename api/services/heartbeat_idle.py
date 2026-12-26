@@ -37,6 +37,14 @@ import time
 from pathlib import Path
 from typing import Optional
 
+try:
+    from services import process_control
+    from services.youros_paths import encode_claude_project_slug
+except ImportError:
+    # The heartbeat hook runs this file directly, so its folder is the import root.
+    import process_control
+    from youros_paths import encode_claude_project_slug
+
 TRANSCRIPT_IDLE_SECONDS = 120
 
 # Hard ceiling on agent lifetime regardless of transcript signal. If an agent
@@ -51,7 +59,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def _project_label(repo_root: Path) -> str:
-    return str(repo_root).replace("/", "-").lstrip("-")
+    return encode_claude_project_slug(repo_root)
 
 
 def _claude_projects_dir() -> Path:
@@ -59,7 +67,9 @@ def _claude_projects_dir() -> Path:
 
 
 def _tasks_root() -> Path:
-    uid = os.getuid() if hasattr(os, "getuid") else 0
+    if not hasattr(os, "getuid"):
+        return Path(tempfile.gettempdir()) / "claude"
+    uid = os.getuid()
     return Path(tempfile.gettempdir()) / f"claude-{uid}"
 
 
@@ -94,7 +104,7 @@ def find_transcript(name: str, repo_root: Optional[Path] = None) -> Optional[Pat
     3. <repo_root>/transcripts/<name>.md (legacy).
     """
     root = repo_root or _REPO_ROOT
-    label = f"-{_project_label(root)}"
+    label = _project_label(root)
 
     best: Optional[tuple[float, Path]] = None
 
@@ -164,7 +174,7 @@ def find_transcript(name: str, repo_root: Optional[Path] = None) -> Optional[Pat
                     continue
                 for f in tasks_dir.glob("*.output"):
                     try:
-                        with open(f, "r", errors="replace") as fh:
+                        with open(f, "r", encoding="utf-8", errors="replace") as fh:
                             first = fh.readline(512)
                         if _name_appears(name, first):
                             _check_newer(f)
@@ -204,7 +214,7 @@ def _pid_is_alive(pid) -> Optional[bool]:
     if pid_int <= 0:
         return None
     try:
-        os.kill(pid_int, 0)
+        process_control.probe_pid(pid_int)
         return True
     except ProcessLookupError:
         return False
@@ -249,7 +259,7 @@ def transcript_grew_since_last_check(
 
     prev: Optional[dict] = None
     try:
-        with open(state_file, "r") as fh:
+        with open(state_file, "r", encoding="utf-8") as fh:
             prev = json.load(fh)
     except (OSError, ValueError):
         prev = None
@@ -263,7 +273,7 @@ def transcript_grew_since_last_check(
     try:
         sdir.mkdir(parents=True, exist_ok=True)
         tmp = state_file.with_suffix(".json.tmp")
-        with open(tmp, "w") as fh:
+        with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(
                 {"path": str(transcript_path), "size": size, "checked_at": time.time()},
                 fh,

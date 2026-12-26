@@ -21,12 +21,12 @@ alive (so it did not exit normally).
 """
 from __future__ import annotations
 
-import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from . import process_control
 from .heartbeat_idle import find_transcript
 
 STALL_THRESHOLD_SECONDS = 90
@@ -92,7 +92,7 @@ class AgentWatchdog:
         pid_alive: Optional[bool] = None
         if self.pid is not None:
             try:
-                os.kill(self.pid, 0)
+                process_control.probe_pid(self.pid)
                 pid_alive = True
             except (ProcessLookupError, OSError):
                 pid_alive = False

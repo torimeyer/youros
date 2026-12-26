@@ -414,6 +414,24 @@ else
     assert "README has a macOS install section" 1
 fi
 
+if grep -q '^### On Windows$' "$DIR/README.md"; then
+    assert "README has a native Windows install section" 0
+else
+    assert "README has a native Windows install section" 1
+fi
+
+if [ -f "$DIR/install.ps1" ]; then
+    assert "install.ps1 exists for Windows" 0
+else
+    assert "install.ps1 exists for Windows" 1
+fi
+
+if grep -q '^/install\.ps1 https://raw\.githubusercontent\.com/torimeyer/youros/main/install\.ps1 302$' "$DIR/marketing/getyouros/_redirects"; then
+    assert "getyouros.com/install.ps1 redirects to the repo installer" 0
+else
+    assert "getyouros.com/install.ps1 redirects to the repo installer" 1
+fi
+
 # --- Public docs & script accuracy guards ---
 
 if grep -q 'Migrating configuration from ~/.youros to ~/.youros' "$DIR/start.sh"; then
@@ -500,6 +518,17 @@ if [ -n "$VERSION" ]; then
         assert "ostk Linux x86_64 tarball downloads (HTTP 200)" 0
     else
         assert "ostk Linux x86_64 tarball downloads (HTTP $HTTP_CODE_LINUX)" 1
+    fi
+
+    # Check Windows binary (x86_64 also serves ARM64 Windows)
+    ZIP_WINDOWS="ostk-${VERSION_NUMBER}-x86_64-pc-windows-msvc.zip"
+    URL_WINDOWS="https://github.com/${OSTK_REPO}/releases/download/${VERSION}/${ZIP_WINDOWS}"
+    HTTP_CODE_WINDOWS=$(curl -sIL --connect-timeout 5 -m 15 -o /dev/null -w "%{http_code}" "$URL_WINDOWS" 2>/dev/null)
+    [ -z "$HTTP_CODE_WINDOWS" ] && HTTP_CODE_WINDOWS="000"
+    if [ "$HTTP_CODE_WINDOWS" = "200" ]; then
+        assert "ostk Windows x86_64 zip downloads (HTTP 200)" 0
+    else
+        assert "ostk Windows x86_64 zip downloads (HTTP $HTTP_CODE_WINDOWS)" 1
     fi
 else
     assert "ostk latest release exists" 1

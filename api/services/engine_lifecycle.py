@@ -1,9 +1,16 @@
-"""Durable macOS launchd lifecycle helpers for stopping and restarting yourOS.
+"""Durable lifecycle helpers for stopping and restarting yourOS.
+
+macOS uses launchd. Windows uses the per-user Scheduled Tasks that
+``scripts/youros_ctl.py register-tasks`` creates.
 
 Stopping the engine must unload ``com.youros.watchdog`` BEFORE
 ``com.youros.backend`` so the watchdog does not immediately respawn the
 backend while shutting down. Both stop and restart refuse to run while
 agents are active or approvals are waiting unless ``force=True``.
+
+On Windows a restart runs the separate ``Restart`` task instead of ending and
+starting ``Backend`` from here. This code runs inside ``Backend``, so ending
+that task would also end whatever was about to start it again.
 """
 
 from __future__ import annotations
@@ -12,8 +19,15 @@ import os
 import subprocess
 from typing import Any, Callable, Optional
 
+from services import platform_helpers
+
 BACKEND_LAUNCHD_LABEL = "com.youros.backend"
 WATCHDOG_LAUNCHD_LABEL = "com.youros.watchdog"
+
+# Must match the names in scripts/youros_ctl.py, which creates these tasks.
+BACKEND_TASK_NAME = "\\yourOS\\Backend"
+WATCHDOG_TASK_NAME = "\\yourOS\\Watchdog"
+RESTART_TASK_NAME = "\\yourOS\\Restart"
 
 _DEFAULT_COMMAND_TIMEOUT_S = 10.0
 
@@ -25,6 +39,15 @@ _NOT_LOADED_MARKERS = (
     "service cannot be found",
 )
 
+_WINDOWS_NOT_MANAGED_MESSAGE = (
+    "yourOS was started from a terminal window, so it has to be stopped or "
+    "restarted there. Close that window, then run youros again."
+)
+
+
+def _is_windows() -> bool:
+    return platform_helpers.is_windows()
+
 
 def _resolve_uid(uid: Optional[int]) -> int:
     return os.getuid() if uid is None else int(uid)
@@ -35,7 +58,12 @@ def _service_target(uid: int, label: str) -> str:
 
 
 def build_stop_engine_commands(uid: Optional[int] = None) -> list[list[str]]:
-    """Build ``launchctl bootout`` commands stopping watchdog FIRST, then backend."""
+    """Build the commands stopping watchdog FIRST, then backend."""
+    if _is_windows():
+        return [
+            ["schtasks", "/End", "/TN", WATCHDOG_TASK_NAME],
+            ["schtasks", "/End", "/TN", BACKEND_TASK_NAME],
+        ]
     effective_uid = _resolve_uid(uid)
     return [
         ["launchctl", "bootout", _service_target(effective_uid, WATCHDOG_LAUNCHD_LABEL)],
@@ -48,7 +76,10 @@ def build_restart_engine_commands(
     *,
     include_watchdog: bool = True,
 ) -> list[list[str]]:
-    """Build ``launchctl kickstart -k`` commands for backend (and watchdog when present)."""
+    """Build the commands restarting backend (and watchdog when present)."""
+    if _is_windows():
+        # The Restart task always handles both, whatever include_watchdog says.
+        return [["schtasks", "/Run", "/TN", RESTART_TASK_NAME]]
     effective_uid = _resolve_uid(uid)
     commands: list[list[str]] = [
         ["launchctl", "kickstart", "-k", _service_target(effective_uid, BACKEND_LAUNCHD_LABEL)],
@@ -97,9 +128,34 @@ def _default_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
         cmd,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=_DEFAULT_COMMAND_TIMEOUT_S,
         check=False,
     )
+
+
+def _windows_tasks_registered(runner: Optional[Callable[[list[str]], Any]]) -> bool:
+    # schtasks reports every problem as exit code 1 with text in the user's own
+    # language, so ask a yes/no question instead of reading the message.
+    query = _run_commands([["schtasks", "/Query", "/TN", BACKEND_TASK_NAME]], runner)
+    return query[0]["returncode"] == 0
+
+
+def _not_managed_response(
+    action: str, commands: list[list[str]], safety: dict[str, Any]
+) -> dict[str, Any]:
+    return {
+        "action": action,
+        "status": "not_managed",
+        "ok": False,
+        "executed": False,
+        "dry_run": False,
+        "commands": commands,
+        "results": [],
+        "message": _WINDOWS_NOT_MANAGED_MESSAGE,
+        **safety,
+    }
 
 
 def _is_not_loaded_result(returncode: int, stderr: str) -> bool:
@@ -152,7 +208,7 @@ def execute_stop_engine(
     uid: Optional[int] = None,
     runner: Optional[Callable[[list[str]], Any]] = None,
 ) -> dict[str, Any]:
-    """Stop both watchdog (first) and backend (second) via launchctl bootout."""
+    """Stop both watchdog (first) and backend (second)."""
     safety = check_safe_to_restart_or_stop(running_agents, pending_approvals)
     commands = build_stop_engine_commands(uid=uid)
 
@@ -180,9 +236,16 @@ def execute_stop_engine(
             **safety,
         }
 
+    if _is_windows() and not _windows_tasks_registered(runner):
+        return _not_managed_response("stop", commands, safety)
+
     results = _run_commands(commands, runner)
     hard_failure = any(
-        r["returncode"] != 0 and not _is_not_loaded_result(r["returncode"], r["stderr"])
+        r["returncode"] != 0
+        and not _is_not_loaded_result(r["returncode"], r["stderr"])
+        # schtasks also fails when a task is registered but idle, which is what
+        # we want for the watchdog. The backend is this very process.
+        and r["command"][-1] != WATCHDOG_TASK_NAME
         for r in results
     )
     return {
@@ -206,7 +269,7 @@ def execute_restart_engine(
     uid: Optional[int] = None,
     runner: Optional[Callable[[list[str]], Any]] = None,
 ) -> dict[str, Any]:
-    """Restart backend (and watchdog if present) via launchctl kickstart -k."""
+    """Restart backend (and watchdog if present)."""
     safety = check_safe_to_restart_or_stop(running_agents, pending_approvals)
     commands = build_restart_engine_commands(uid=uid)
 
@@ -233,6 +296,9 @@ def execute_restart_engine(
             "results": [],
             **safety,
         }
+
+    if _is_windows() and not _windows_tasks_registered(runner):
+        return _not_managed_response("restart", commands, safety)
 
     results = _run_commands(commands, runner)
     backend_failed = False

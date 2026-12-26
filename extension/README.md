@@ -14,15 +14,19 @@ The extension icon should appear in your toolbar.
 ## Setup
 
 1. **Get your auth token**
-   Open a terminal and run:
+   On macOS or Linux, open a terminal and run:
    ```
    cat ~/.youros/extension_token
+   ```
+   On Windows, open PowerShell and run:
+   ```powershell
+   Get-Content "$HOME\.youros\extension_token"
    ```
    If the file doesn't exist, start the yourOS backend once and it'll be created automatically.
 
 2. **Configure the extension**
    Click the extension icon, then click **Settings**.
-   - **Backend URL**: leave as `https://127.0.0.1:8000` (default)
+   - **Backend URL**: leave blank. The extension tries `https://127.0.0.1:8000` first, then `http://127.0.0.1:8000`, and sends nothing until one of them answers.
    - **Auth token**: paste the value from step 1
    - Click **Save**
 
@@ -34,7 +38,7 @@ The extension icon should appear in your toolbar.
 - The extension watches the Gemini page for new conversation turns.
 - When a turn completes (user submit or model stream done), it's sent to `POST /api/gemini-capture` on your local yourOS backend.
 - Captured conversations appear in the **Gemini Captures** section on the My Gems page in yourOS.
-- Capture is **off by default** — you control it from the popup.
+- Capture is **off by default**: you control it from the popup.
 
 ## Privacy
 

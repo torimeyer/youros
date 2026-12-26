@@ -45,14 +45,15 @@
   <h1>myOS Gemini Capture Settings</h1>
 
   <label for="backendUrl">Backend URL</label>
-  <input type="text" id="backendUrl" placeholder="http://127.0.0.1:8000" />
-  <p class="hint">The address of your local myOS backend. Default: http://127.0.0.1:8000</p>
+  <input type="text" id="backendUrl" placeholder="Automatic" />
+  <p class="hint">Leave blank to find your local myOS backend automatically: <code>https://127.0.0.1:8000</code> first, then <code>http://127.0.0.1:8000</code>.</p>
 
   <label for="authToken">Auth token</label>
   <input type="password" id="authToken" placeholder="Paste your token here" />
   <p class="hint">
-    Find your token at <code>~/.youros/extension_token</code> on your Mac.
-    It's created automatically when the backend starts.
+    Your token is created automatically when the backend starts. To show it,
+    run <code>cat ~/.youros/extension_token</code> on macOS or Linux, or
+    <code>Get-Content "$HOME\.youros\extension_token"</code> in Windows PowerShell.
   </p>
 
   <button id="save">Save</button>

@@ -498,7 +498,7 @@ def _extract_owner_snapshot(
     """Extract the portable ownership metadata needed for clean rollback."""
     method = str(owner.get("install_method", "terminal"))
     resolved_plist = plist_path or owner.get("plist_path")
-    if resolved_plist is None and method == "terminal":
+    if resolved_plist is None and method == "terminal" and sys.platform == "darwin":
         resolved_plist = str(
             Path.home() / "Library" / "LaunchAgents" / "com.youros.backend.plist"
         )

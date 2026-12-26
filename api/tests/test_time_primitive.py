@@ -23,17 +23,12 @@ def db_path(tmp_path):
 @pytest.fixture()
 def pdb_mod(db_path, monkeypatch):
     """Return primitives_db with its DB path redirected to a temp file."""
-    import importlib
     import services.primitives_db as pdb
 
+    pdb.close_db()
     monkeypatch.setattr(pdb, "PRIMITIVES_DB_PATH", db_path)
-
-    # Clear the per-thread connection cache so get_db() opens a fresh
-    # connection to the new path rather than returning the cached one.
-    import services.primitives_db as _pdb_local
-    _pdb_local._local.__dict__.clear()
-
-    return pdb
+    yield pdb
+    pdb.close_db()
 
 
 @pytest.fixture()

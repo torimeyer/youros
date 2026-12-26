@@ -70,7 +70,34 @@ _KERNEL_TRAILER = "[ostk:telemetry]"
 _SOCKET_TOOL_ERROR_RE = re.compile(r"^Tool '[^']*' error: ", re.DOTALL)
 
 
-def _strip_kernel_trailer(text: str) -> str:
+def _redact_cmd(cmd: list[str]) -> tuple[list[str], list[str]]:
+    """Return ``(safe_cmd, secret_values)`` with ``--value`` payloads redacted."""
+    safe: list[str] = []
+    secrets: list[str] = []
+    hide_next = False
+    for tok in cmd:
+        if hide_next:
+            secrets.append(tok)
+            safe.append("[REDACTED]")
+            hide_next = False
+        elif tok == "--value":
+            safe.append(tok)
+            hide_next = True
+        elif tok.startswith("--value="):
+            val = tok.split("=", 1)[1]
+            if val:
+                secrets.append(val)
+            safe.append("--value=[REDACTED]")
+        else:
+            safe.append(tok)
+    return safe, secrets
+
+
+def _redact_text(text: str, secrets: list[str]) -> str:
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "[REDACTED]")
+    return text
     """Drop the kernel's telemetry trailer from a socket reply."""
     if text.startswith(_KERNEL_TRAILER):
         return ""
@@ -1064,6 +1091,7 @@ class OstkService:
         # Fallback to subprocess
         import subprocess
         cmd = ["ostk", *args]
+        safe_cmd, secret_vals = _redact_cmd(cmd)
         try:
             result = await asyncio.to_thread(
                 subprocess.run,
@@ -1075,7 +1103,7 @@ class OstkService:
                 stdin=subprocess.DEVNULL,
             )
         except subprocess.TimeoutExpired:
-            raise OstkError(f"ostk command timed out: {' '.join(cmd)}")
+            raise OstkError(f"ostk command timed out: {' '.join(safe_cmd)}")
         except (FileNotFoundError, PermissionError):
             # The installer promises chat, tasks, and settings work without
             # ostk, and callers already handle OstkError.
@@ -1091,7 +1119,7 @@ class OstkService:
             if any(output.startswith(c) or f"\n{c}" in output for c in confirmations):
                 _maybe_invalidate_after_write(args)
                 return output
-            err = result.stderr.strip() or output
+            err = _redact_text(result.stderr.strip() or output, secret_vals)
             raise OstkError(err)
         _maybe_invalidate_after_write(args)
         return output

@@ -14,6 +14,8 @@ from about twelve seconds to about two.
 """
 from __future__ import annotations
 
+from services.platform_helpers import is_windows
+
 import asyncio
 import json
 import logging
@@ -55,10 +57,9 @@ class AntigravityError(ProgramError):
 
 
 def find_program() -> Optional[str]:
-    override = os.environ.get("ANTIGRAVITY_CLI_PATH", "")
-    candidates = [override, shutil.which("agy") or "", str(Path.home() / ".local/bin/agy"),
-                  "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
-    return next((c for c in candidates if c and os.access(c, os.X_OK)), None)
+    from services.cli_paths import resolve_cli_binary
+
+    return resolve_cli_binary("agy", env_override="ANTIGRAVITY_CLI_PATH")
 
 
 def chat_folder() -> Path:
@@ -89,9 +90,15 @@ async def status(force: bool = False) -> str:
     result = "unknown"
     proc = None
     try:
+        from services.cli_paths import prepare_subprocess_argv
+
         proc = await asyncio.create_subprocess_exec(
-            program, "models", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT, env=child_env(), cwd=str(chat_folder()),
+            *prepare_subprocess_argv([program, "models"]),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=child_env(),
+            cwd=str(chat_folder()),
         )
         out, _ = await asyncio.wait_for(proc.communicate(), SIGN_IN_CHECK_S)
         if proc.returncode == 0:

@@ -10,6 +10,8 @@ connected tools, plugins, and Codex sign-in.
 """
 from __future__ import annotations
 
+from services.platform_helpers import is_windows
+
 import asyncio
 import json
 import logging
@@ -54,22 +56,25 @@ class CodexError(ProgramError):
 
 
 def find_program() -> Optional[str]:
-    override = os.environ.get("CODEX_CLI_PATH", "")
-    nvm = sorted((Path.home() / ".nvm/versions/node").glob("*/bin/codex"), reverse=True)
-    candidates = [override, shutil.which("codex") or "", *map(str, nvm), str(Path.home() / ".local/bin/codex"),
-                  "/opt/homebrew/bin/codex", "/usr/local/bin/codex"]
-    return next((c for c in candidates if c and os.access(c, os.X_OK)), None)
+    from services.cli_paths import resolve_cli_binary
+
+    return resolve_cli_binary("codex", env_override="CODEX_CLI_PATH")
 
 
 _versions: dict[tuple[str, float], tuple[int, ...]] = {}
 
 
 async def _version(program: str) -> tuple[int, ...]:
+    from services.cli_paths import prepare_subprocess_argv
+
     key = (program, os.path.getmtime(program))
     if key not in _versions:
         proc = await asyncio.create_subprocess_exec(
-            program, "--version", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, env=_env(program),
+            *prepare_subprocess_argv([program, "--version"]),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=_env(program),
         )
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), 10)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import stat
 import sys
@@ -20,8 +21,12 @@ from typing import Optional, Sequence
 
 _REAL_SHUTIL_WHICH = shutil.which
 _WINDOWS_EXECUTABLE_EXTS: tuple[str, ...] = (".exe", ".cmd", ".bat", ".com")
-_NPM_CMD_JS_RE = re.compile(
-    r'"(?:%~dp0|%dp0%)[\\/]+([^"\r\n]+?\.(?:m?js|cjs))"',
+_NPM_CMD_TARGET_RE = re.compile(
+    r'"(?:%~dp0|%dp0%)[\\/]+([^"\r\n]+?\.(?:m?js|cjs|exe|com))"',
+    re.IGNORECASE,
+)
+_NPM_NODE_FLAGS_RE = re.compile(
+    r'(?:"%_prog%"|"%~dp0[\\/]+node\.exe"|"%dp0%[\\/]+node\.exe"|\bnode(?:\.exe)?)\s+(.*)$',
     re.IGNORECASE,
 )
 
@@ -255,10 +260,10 @@ def unwrap_windows_cmd_shim(
     cmd_path: str | Path,
     *,
     extra_dirs: Optional[Sequence[Path]] = None,
-) -> Optional[tuple[str, str]]:
+) -> Optional[list[str]]:
     """If ``cmd_path`` is an npm ``.cmd`` / ``.bat`` launcher on Windows, return
-    ``(node_exe_path, js_entry_path)`` so callers can invoke ``node.exe`` directly
-    without ``cmd.exe`` mangling multiline arguments or orphaning child processes.
+    the direct executable argv (e.g. ``[node_exe, *flags, js_entry]`` or
+    ``[native_exe]``) so callers never go through ``cmd.exe``.
     """
     if not _is_windows():
         return None
@@ -270,14 +275,29 @@ def unwrap_windows_cmd_shim(
     except OSError:
         return None
 
-    matches = _NPM_CMD_JS_RE.findall(raw)
+    matches = list(_NPM_CMD_TARGET_RE.finditer(raw))
     if not matches:
         return None
 
-    rel_js = matches[-1].replace("\\", "/").lstrip("/")
-    js_path = p.parent.joinpath(*rel_js.split("/"))
-    if not js_path.is_file():
+    last_match = matches[-1]
+    rel_target = last_match.group(1).replace("\\", "/").lstrip("/")
+    target_path = p.parent.joinpath(*rel_target.split("/"))
+    if not target_path.is_file():
         return None
+
+    if target_path.suffix.lower() in (".exe", ".com"):
+        return [str(target_path)]
+
+    flags: list[str] = []
+    prefix_line = raw[: last_match.start()].splitlines()[-1] if last_match.start() > 0 else ""
+    flag_match = _NPM_NODE_FLAGS_RE.search(prefix_line)
+    if flag_match:
+        raw_flags = flag_match.group(1).strip()
+        if raw_flags:
+            try:
+                flags = [tok for tok in shlex.split(raw_flags, posix=True) if tok]
+            except ValueError:
+                flags = [tok for tok in raw_flags.split() if tok]
 
     sibling_node = p.parent / "node.exe"
     if sibling_node.is_file():
@@ -286,7 +306,7 @@ def unwrap_windows_cmd_shim(
         node_bin = resolve_cli_binary("node", extra_dirs=extra_dirs)
     if not node_bin:
         return None
-    return (node_bin, str(js_path))
+    return [node_bin, *flags, str(target_path)]
 
 
 def prepare_subprocess_argv(
@@ -313,8 +333,7 @@ def prepare_subprocess_argv(
 
     unwrapped = unwrap_windows_cmd_shim(resolved, extra_dirs=extra_dirs)
     if unwrapped is not None:
-        node_bin, js_entry = unwrapped
-        return [node_bin, js_entry, *tail]
+        return [*unwrapped, *tail]
     return [resolved, *tail]
 
 

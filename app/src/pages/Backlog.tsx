@@ -7,6 +7,7 @@ import ConflictDialog from '../components/ConflictDialog'
 import { ClampedDescription } from '../components/ClampedDescription'
 import PageShell from '../components/PageShell'
 import { PageHeader, PageExplainer } from '../components/ui'
+import { pathBasename } from '../lib/platform'
 
 interface Spec {
   id: string
@@ -57,7 +58,7 @@ function taskDisplayStatus(s: string): string {
 
 function SpecCard({ spec, onBuild }: { spec: Spec; onBuild: (s: Spec) => void }) {
   const ds = displayStatus(spec.status)
-  const specSlug = spec.path?.split('/').pop()?.replace('.md', '') ?? spec.id
+  const specSlug = spec.path ? pathBasename(spec.path).replace('.md', '') : spec.id
   return (
     <div
       data-testid={`kanban-card-${spec.id}`}

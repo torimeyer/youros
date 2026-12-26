@@ -35,6 +35,7 @@ import CustomVerbs from '../components/CustomVerbs';
 import McpInstaller from '../components/McpInstaller';
 import AiToolImporter from '../components/AiToolImporter';
 import { parseMemoryProvenance } from '../lib/parseMemoryProvenance';
+import { isMacOs } from '../lib/platform';
 
 
 type AgentPermissionMode = 'autonomous' | 'ask_before_edits';
@@ -1478,7 +1479,7 @@ export default function Settings() {
                   data-testid="work-mode-ai-disclosure"
                   className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
                 >
-                  Work data stays on your Mac until you ask AI to summarize, chat about, or draft a reply to an item. Selected content is then sent to the AI provider you choose under that account's terms. Make sure your workplace policies allow using your connected AI accounts with work content.
+                  Work data stays on your computer until you ask AI to summarize, chat about, or draft a reply to an item. Selected content is then sent to the AI provider you choose under that account's terms. Make sure your workplace policies allow using your connected AI accounts with work content.
                 </div>
               </div>
             )}
@@ -1640,7 +1641,9 @@ export default function Settings() {
                         </button>
                       </div>
                       <p className="text-xs text-slate-500 mt-2">
-                        Keys are stored securely in your system keychain, not in a file.
+                        {isMacOs()
+                          ? 'Keys are stored securely in your system keychain, not in a file.'
+                          : 'Keys are stored on this computer, in your system credential store when one is available.'}
                       </p>
                     </>
                   );
@@ -1701,7 +1704,7 @@ export default function Settings() {
                               <div className="mt-3 p-3 rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 text-sm text-slate-700 dark:text-slate-300" data-testid="claude-login-instructions">
                                 <p className="font-medium text-slate-900 dark:text-white mb-1.5">To sign in with Claude Pro or Max</p>
                                 <ol className="list-decimal list-inside space-y-1 text-sm">
-                                  <li>Open the Terminal app on your computer.</li>
+                                  <li>Open a terminal (Terminal or PowerShell) on your computer.</li>
                                   <li>Type <code className="px-1 py-0.5 bg-slate-100 dark:bg-slate-900 rounded text-green-600 dark:text-green-400 font-mono text-xs">claude</code> and press Enter.</li>
                                   <li>A browser window opens. Sign in with the same Claude account you use for your Pro or Max plan.</li>
                                   <li>Come back here and click Re-check.</li>

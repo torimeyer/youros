@@ -14,6 +14,7 @@ import {
   finishTeamOnboarding,
   type TeamOnboardingData,
 } from './TeamOnboardingSteps'
+import { exampleHomePath, exampleProjectsPlaceholder } from '../lib/platform'
 
 const PERSONAL_STEPS = ['Fork', 'Connect', 'Tracking', 'Personalize'] as const
 const PERSONAL_STEPS_NO_FORK = ['Connect', 'Tracking', 'Personalize'] as const
@@ -1112,7 +1113,7 @@ function TrackingStep({
             data-testid="tracking-folder-input"
             value={repoPath}
             onChange={(e) => onRepoPath(e.target.value)}
-            placeholder="/Users/you/work/myproject"
+            placeholder={exampleHomePath(['work', 'myproject'])}
             className="text-sm w-full px-3 py-2 rounded-lg border border-slate-600 bg-transparent"
           />
         </div>
@@ -1431,7 +1432,7 @@ function ConnectStep({
         >
           <p className={sectionDivider}>Choose your project folder</p>
           <p className={`text-xs mb-3 ${subtextCls}`}>
-            Pick a folder on your Mac where yourOS should keep project files. You can change this later in Settings.
+            Pick a folder on your computer where yourOS should keep project files. You can change this later in Settings.
           </p>
           <div className="flex gap-2 mb-2">
             <input
@@ -1441,7 +1442,7 @@ function ConnectStep({
                 setWorkspacePath(e.target.value)
                 if (workspaceError) setWorkspaceError(null)
               }}
-              placeholder="/Users/you/Projects"
+              placeholder={exampleProjectsPlaceholder()}
               className={`flex-1 border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 transition-colors ${inputCls}`}
               data-testid="workspace-folder-input"
             />

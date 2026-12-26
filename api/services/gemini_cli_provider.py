@@ -5,6 +5,8 @@ Modeled after claude_code_provider.py.
 
 from __future__ import annotations
 
+from services.platform_helpers import is_windows
+
 import asyncio
 import json
 import logging
@@ -179,9 +181,10 @@ def _gemini_install_dirs() -> list[Path]:
     non-interactive backend's PATH is minimal (for example under launchd).
 
     Discovers ~/.nvm/versions/node/*/bin sorted newest-first alongside
-    npm global, ~/.local/bin, and Homebrew paths.
+    npm global, ~/.local/bin, Windows AppData/npm, and Homebrew paths.
     """
     import os
+    from services.cli_paths import extra_cli_dirs
 
     home = Path.home()
     dirs: list[Path] = []
@@ -189,6 +192,8 @@ def _gemini_install_dirs() -> list[Path]:
     if override:
         p = Path(override)
         dirs.append(p.parent if p.suffix or p.name == "gemini" else p)
+
+    dirs.extend(extra_cli_dirs())
 
     nvm_nodes = home / ".nvm" / "versions" / "node"
     try:
@@ -207,7 +212,14 @@ def _gemini_install_dirs() -> list[Path]:
         home / "node_modules" / ".bin",
         Path("/usr/local/lib/node_modules/.bin"),
     ]
-    return dirs
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for d in dirs:
+        key = str(d)
+        if key not in seen:
+            seen.add(key)
+            deduped.append(d)
+    return deduped
 
 
 def _build_subprocess_env(api_key: Optional[str] = None) -> dict[str, str]:
@@ -261,19 +273,26 @@ def _resolve_gemini_api_key() -> str:
 
 def _find_gemini_binary() -> Optional[str]:
     import os
+    from services import cli_paths
 
-    # 1. Standard PATH lookup (works when the backend inherited a full PATH).
+    override = os.environ.get("GEMINI_CLI_PATH", "").strip()
+    if override:
+        cand = Path(override).expanduser()
+        if cli_paths.is_safe_executable(cand):
+            return str(cand)
+
+    # 1. Standard PATH lookup (honors test patches to services.gemini_cli_provider.shutil.which).
     found = shutil.which("gemini")
     if found:
-        return found
-    # 2. Fall back to common install dirs (including NVM) that launchd PATH may miss.
+        found_path = Path(found)
+        if cli_paths.is_safe_executable(found_path) or not found_path.exists():
+            return found
+
+    # 2. Fall back to install dirs (including Windows .cmd/.exe and NVM).
     for d in _gemini_install_dirs():
-        cand = d / "gemini"
-        try:
-            if cand.is_file() and os.access(cand, os.X_OK):
-                return str(cand)
-        except Exception:
-            continue
+        resolved = cli_paths._probe_directory_for_binary(Path(d), "gemini")
+        if resolved:
+            return resolved
     return None
 
 
@@ -837,31 +856,42 @@ async def stream_chat(
         attempt_session_args: list[str],
         api_key: Optional[str] = None,
     ) -> dict[str, Any]:
+        from services import chat_programs, cli_paths
+
         t_start = time.perf_counter()
-        args: list[str] = [
-            gemini_path,
-            "-p",
-            attempt_prompt,
+        use_stdin = cli_paths._is_windows() or len(attempt_prompt.encode("utf-8")) > 8000
+        args: list[str] = [gemini_path]
+        if not use_stdin:
+            args.extend(["-p", attempt_prompt])
+        args.extend([
             "--output-format",
             "stream-json",
             "--skip-trust",
             "--approval-mode",
             "yolo",
-        ]
+        ])
         if resolved_model is not None:
             args.extend(["-m", resolved_model])
         if attempt_session_args:
             args.extend(attempt_session_args)
 
+        exec_kwargs: dict[str, Any] = {
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.PIPE,
+            "env": _build_subprocess_env(api_key=api_key),
+            "cwd": str(_REPO_ROOT),
+            "limit": 32 * 1024 * 1024,
+        }
+        if use_stdin:
+            exec_kwargs["stdin"] = asyncio.subprocess.PIPE
+
         try:
             proc = await asyncio.create_subprocess_exec(
-                *args,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=_build_subprocess_env(api_key=api_key),
-                cwd=str(_REPO_ROOT),
-                limit=32 * 1024 * 1024,
+                *cli_paths.prepare_subprocess_argv(args),
+                **exec_kwargs,
             )
+            if use_stdin:
+                chat_programs.send_prompt(proc, attempt_prompt)
         except Exception as exc:
             return {
                 "start_error": f"Failed to start Gemini CLI: {exc}",

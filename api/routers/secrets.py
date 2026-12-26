@@ -3,10 +3,32 @@ import json
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel
 
+from services import ostk_secrets
 from services.ostk import ostk, OstkError
 from services.settings_store import settings_store
 
 router = APIRouter(tags=["secrets"])
+
+
+def _is_no_store_error(message: str) -> bool:
+    low = (message or "").lower()
+    if "ostk is not installed" in low:
+        return True
+    if "org.freedesktop.secrets" in low and "was not provided" in low:
+        return True
+    if "secret-tool" in low and (
+        "program not found" in low
+        or "no such file or directory" in low
+        or "not found" in low
+    ):
+        return True
+    return False
+
+
+def _redact_secret(text: str, secret: str) -> str:
+    if secret:
+        return text.replace(secret, "[REDACTED]")
+    return text
 
 
 class SecretSetRequest(BaseModel):
@@ -20,41 +42,106 @@ async def list_secrets():
 
     Never returns actual secret values.
     """
-    secrets = await ostk.secret_list()
+    secrets = [dict(s) for s in await ostk.secret_list()]
+    local_names = ostk_secrets.local_secret_names()
+    local_set = set(local_names)
+    seen: set[str] = set()
+    for item in secrets:
+        name = item.get("name", "")
+        if name:
+            seen.add(name)
+        if not item.get("available") and name in local_set:
+            item["available"] = True
+            item["storage"] = "local_file"
+    for name in local_names:
+        if name not in seen:
+            secrets.append({
+                "name": name,
+                "available": True,
+                "tag": "",
+                "storage": "local_file",
+            })
     return {"secrets": secrets}
 
 
 @router.post("/secrets")
 async def set_secret(body: SecretSetRequest):
-    """Store a secret in the system keychain."""
+    """Store a secret in the system keychain, or a private local file if no store exists."""
     key = body.key.strip()
     value = body.value.strip()
     if not key or not value:
         raise HTTPException(status_code=422, detail="Both key and value are required.")
+    storage = "keychain"
+    message: str | None = None
     try:
         await ostk.secret_set(key, value)
+        try:
+            ostk_secrets.delete_local_secret(key)
+        except (OSError, ostk_secrets.DamagedSecretsFileError):
+            pass
     except OstkError as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        if not _is_no_store_error(str(exc)):
+            raise HTTPException(status_code=500, detail=_redact_secret(str(exc), value))
+        try:
+            ostk_secrets.save_local_secret(key, value)
+        except (OSError, ostk_secrets.DamagedSecretsFileError) as save_exc:
+            raise HTTPException(status_code=500, detail=_redact_secret(str(save_exc), value))
+        storage = "local_file"
+        message = (
+            "Saved to a private local file (not encrypted because no system "
+            "credential store is available)."
+        )
     from services.chat_providers import _clear_api_key_cache
     _clear_api_key_cache()
-    return {"result": "saved", "key": key}
+    ostk_secrets._clear_cache()
+    result: dict = {"result": "saved", "key": key, "storage": storage}
+    if message:
+        result["message"] = message
+    return result
+
+
+@router.delete("/secrets/{key}")
+async def delete_secret(key: str):
+    """Delete a secret stored in the private local file."""
+    cleaned = key.strip()
+    local_names = set(ostk_secrets.local_secret_names())
+    if cleaned in local_names:
+        try:
+            ostk_secrets.delete_local_secret(cleaned)
+        except (OSError, ostk_secrets.DamagedSecretsFileError) as exc:
+            raise HTTPException(status_code=500, detail=str(exc))
+        from services.chat_providers import _clear_api_key_cache
+        _clear_api_key_cache()
+        ostk_secrets._clear_cache()
+        return {"result": "deleted", "key": cleaned, "storage": "local_file"}
+
+    secrets = await ostk.secret_list()
+    if any(s.get("name") == cleaned and s.get("available") for s in secrets):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{cleaned} is stored in the system credential store and cannot be deleted here.",
+        )
+    raise HTTPException(status_code=404, detail=f"Secret {cleaned} not found.")
 
 
 @router.get("/secrets/key-status")
 async def key_status():
     """Return which AI providers have keys available, without exposing values.
 
-    Checks the system keychain via ostk, then falls back to environment
-    variables.
+    Checks the system keychain via ostk, then the private local file, then
+    environment variables.
     """
     import os
 
     secrets = await ostk.secret_list()
     secret_names = {s["name"] for s in secrets if s.get("available")}
+    local_names = set(ostk_secrets.local_secret_names())
 
     def _source(keychain_name: str, env_var: str) -> str:
         if keychain_name in secret_names:
             return "keychain"
+        if keychain_name in local_names:
+            return "local_file"
         if os.environ.get(env_var, ""):
             return "env"
         return "none"

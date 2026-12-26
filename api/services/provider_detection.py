@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from services.platform_helpers import is_windows
+
 import asyncio
 import os
 import subprocess
@@ -42,17 +44,30 @@ def _get_providers_lock() -> asyncio.Lock:
     return _providers_lock
 
 
+def _gcloud_adc_paths() -> list[Path]:
+    paths: list[Path] = []
+    if is_windows():
+        appdata = os.environ.get("APPDATA", "").strip() or str(Path.home() / "AppData" / "Roaming")
+        paths.append(Path(appdata) / "gcloud" / "application_default_credentials.json")
+    paths.append(Path.home() / ".config" / "gcloud" / "application_default_credentials.json")
+    return paths
+
+
 async def detect_vertex_ai() -> bool:
+    from services.cli_paths import resolve_cli_binary
+
     creds_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "")
     if creds_path and Path(creds_path).is_file():
         return True
-    adc = Path.home() / ".config" / "gcloud" / "application_default_credentials.json"
-    if adc.exists():
+    if any(p.is_file() for p in _gcloud_adc_paths()):
         return True
+    gcloud_bin = resolve_cli_binary("gcloud")
+    if not gcloud_bin:
+        return False
     try:
         r = await asyncio.to_thread(
             subprocess.run,
-            ["gcloud", "auth", "application-default", "print-access-token"],
+            [gcloud_bin, "auth", "application-default", "print-access-token"],
             capture_output=True,
             timeout=3,
         )
@@ -64,10 +79,13 @@ async def detect_vertex_ai() -> bool:
 
 
 async def _resolve_gcloud_default_project() -> str | None:
+    from services.cli_paths import resolve_cli_binary
+
+    gcloud_bin = resolve_cli_binary("gcloud") or "gcloud"
     try:
         r = await asyncio.to_thread(
             subprocess.run,
-            ["gcloud", "config", "get-value", "project"],
+            [gcloud_bin, "config", "get-value", "project"],
             capture_output=True,
             timeout=3,
             text=True,
@@ -221,7 +239,7 @@ async def detect_ostk_trust(force: bool = False, cwd: Path | None = None) -> dic
     of unsigned local edits that block secret injection.
     """
     global _ostk_trust_cache_value, _ostk_trust_cache_ts
-    import shutil
+    from services.cli_paths import resolve_cli_binary
 
     now = time.monotonic()
     if (
@@ -232,7 +250,7 @@ async def detect_ostk_trust(force: bool = False, cwd: Path | None = None) -> dic
     ):
         return dict(_ostk_trust_cache_value)
 
-    ostk_bin = shutil.which("ostk")
+    ostk_bin = resolve_cli_binary("ostk")
     if not ostk_bin:
         res = {
             "ostk_available": False,

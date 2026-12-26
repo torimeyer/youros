@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { renderMarkdown } from '../lib/markdown'
+import { pathBasename } from '../lib/platform'
 
 // ---------------------------------------------------------------------------
 // Drive preview types (consolidated here from deleted DrivePreview.tsx)
@@ -86,7 +87,7 @@ function fileExt(path: string): string {
 }
 
 function basename(path: string): string {
-  return path.split('/').pop() ?? path
+  return pathBasename(path) || path
 }
 
 function classify(fileType: string, filePath: string): ViewKind {

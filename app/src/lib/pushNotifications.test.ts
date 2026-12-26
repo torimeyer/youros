@@ -113,6 +113,15 @@ describe('pushNotifications', () => {
       const result = await isSubscribed()
       expect(result).toBe(false)
     })
+    it('returns false when serviceWorker.ready rejects on insecure HTTP', async () => {
+      setupPushEnv({ hasPushManager: true, permission: 'granted' })
+      Object.defineProperty(navigator, 'serviceWorker', {
+        value: { ready: Promise.reject(new Error('insecure origin')) },
+        configurable: true,
+        writable: true,
+      })
+      await expect(isSubscribed()).resolves.toBe(false)
+    })
   })
 
   describe('subscribe', () => {
@@ -131,6 +140,16 @@ describe('pushNotifications', () => {
       })
       const result = await subscribe()
       expect(result).toEqual({ ok: false, reason: 'blocked' })
+    })
+
+    it('reports blocked without throwing when Notification.requestPermission rejects over HTTP', async () => {
+      const mockReg = { pushManager: { subscribe: vi.fn() } }
+      setupPushEnv({
+        hasPushManager: true,
+        requestPermission: vi.fn().mockRejectedValue(new Error('Only secure origins allowed')) as unknown as () => Promise<string>,
+        swReady: mockReg,
+      })
+      await expect(subscribe()).resolves.toEqual({ ok: false, reason: 'blocked' })
     })
 
     it('reports dismissed when the permission popup is closed without an answer', async () => {

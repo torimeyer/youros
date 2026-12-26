@@ -5,6 +5,7 @@ import { useAppStore } from '../stores/app'
 import { api } from '../lib/api'
 import { reportError } from '../lib/reportError'
 import { AGENT_MARKETPLACE } from '../data/agentMarketplace'
+import { modKeyPrefix } from '../lib/platform'
 
 interface TaskResult {
   id: string
@@ -71,10 +72,7 @@ export interface UniversalSearchProps {
   onClose: () => void
 }
 
-const isMac = () =>
-  navigator.platform.toUpperCase().includes('MAC') ||
-  navigator.userAgent.toUpperCase().includes('MAC OS')
-const modKey = isMac() ? '⌘' : 'Ctrl+'
+const modKey = modKeyPrefix()
 
 const priorityColor = (p: string) => {
   if (p === 'P0') return 'text-pink-600 dark:text-pink-400'

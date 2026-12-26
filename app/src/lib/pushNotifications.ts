@@ -31,9 +31,13 @@ export function getPermissionState(): NotificationPermission {
  */
 export async function isSubscribed(): Promise<boolean> {
   if (!isPushSupported()) return false
-  const reg = await navigator.serviceWorker.ready
-  const sub = await reg.pushManager.getSubscription()
-  return sub !== null
+  try {
+    const reg = await navigator.serviceWorker.ready
+    const sub = await reg.pushManager.getSubscription()
+    return sub !== null
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -57,7 +61,12 @@ export async function subscribe(): Promise<SubscribeResult> {
   if (!isPushSupported()) return { ok: false, reason: 'unsupported' }
 
   // Ask permission
-  const permission = await Notification.requestPermission()
+  let permission: NotificationPermission
+  try {
+    permission = await Notification.requestPermission()
+  } catch {
+    return { ok: false, reason: 'blocked' }
+  }
   if (permission === 'denied') return { ok: false, reason: 'blocked' }
   if (permission !== 'granted') return { ok: false, reason: 'dismissed' }
 

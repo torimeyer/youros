@@ -441,13 +441,25 @@ describe('TopBar Quick Capture trigger and shortcut', () => {
 
     const btn = screen.getByTestId('quick-capture-btn')
     expect(btn).toHaveAttribute('aria-label', 'Quick capture')
-    expect(btn).toHaveAttribute('title', 'Quick capture (Cmd+Shift+K)')
+    expect(btn).toHaveAttribute('title', 'Quick capture (Ctrl+Shift+K)')
 
     fireEvent.click(btn)
     expect(screen.getByTestId('quick-capture-modal')).toBeInTheDocument()
 
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByTestId('quick-capture-modal')).not.toBeInTheDocument()
+  })
+
+  it('labels the quick capture shortcut with Cmd on a Mac', async () => {
+    const platformSpy = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    render(
+      <BrowserRouter>
+        <TopBar />
+      </BrowserRouter>,
+    )
+    await act(async () => {})
+    expect(screen.getByTestId('quick-capture-btn')).toHaveAttribute('title', 'Quick capture (Cmd+Shift+K)')
+    platformSpy.mockRestore()
   })
 
   it('opens QuickCaptureModal when pressing Cmd+Shift+K', async () => {

@@ -3,6 +3,7 @@ import Icon from './Icon'
 import { api } from '../lib/api'
 import { TodayDigestPanel, type DigestData } from '../pages/TodayDigestPanel'
 import TrustSignModal, { type TrustSignResult } from './TrustSignModal'
+import { pathBasename } from '../lib/platform'
 
 interface RawSeat {
   id?: string
@@ -191,10 +192,7 @@ interface NormalizedConflict {
 
 function extractBasename(rawPath: string | undefined): string | null {
   if (!rawPath) return null
-  const trimmed = rawPath.trim().replace(/\/+$/, '')
-  if (!trimmed) return null
-  const parts = trimmed.split('/')
-  return parts[parts.length - 1] || trimmed
+  return pathBasename(rawPath.trim()) || null
 }
 
 function detectRuntimeBadge(seat: RawSeat): string {
@@ -995,7 +993,7 @@ export default function MissionControlFleetStrip() {
                         title={file}
                         className="rounded-md border border-slate-200/70 dark:border-slate-700/60 bg-white/80 dark:bg-slate-900/60 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:text-slate-400 truncate max-w-[160px]"
                       >
-                        {file.split('/').pop() || file}
+                        {pathBasename(file) || file}
                       </span>
                     ))}
                   </div>

@@ -79,6 +79,11 @@ def _replace_with_retry(src: Path, dst: Path) -> None:
             time.sleep(0.015 * (attempt + 1))
 
 
+def replace_file(src: Union[str, Path], dst: Union[str, Path]) -> None:
+    """``os.replace`` that waits out another program briefly holding ``dst`` on Windows."""
+    _replace_with_retry(Path(src), Path(dst))
+
+
 def atomic_write_bytes(
     path: Union[str, Path], content: bytes, *, mode: Optional[int] = None
 ) -> None:

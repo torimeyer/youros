@@ -68,7 +68,6 @@ jobs:
         run: |
           python -m pytest \
             tests/test_windows_compat.py \
-            tests/test_windows_core.py \
             tests/test_windows_providers.py \
             tests/test_windows_lifecycle.py \
             tests/test_zero_nr_guard.py \

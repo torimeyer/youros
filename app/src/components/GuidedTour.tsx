@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAppStore } from '../stores/app'
+import { isMacOs } from '../lib/platform'
 
 interface GuidedTourProps {
   onComplete: () => void
@@ -54,7 +55,7 @@ function getTourSteps(useOstkTerms: boolean): TourStep[] {
     {
       selector: '[data-tour="search"]',
       title: 'Search',
-      description: `Press Cmd+K to search across all your ${itemPlural} and jump anywhere fast. That is the tour. Try asking the chat a question next.`,
+      description: `Press ${isMacOs() ? 'Cmd+K' : 'Ctrl+K'} to search across all your ${itemPlural} and jump anywhere fast. That is the tour. Try asking the chat a question next.`,
       route: '/',
       position: 'bottom',
     },

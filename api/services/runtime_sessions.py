@@ -23,7 +23,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, Sequence
 
+from services import process_control
 from services.cli_paths import resolve_cli_binary
+from services.youros_paths import encode_claude_project_slug
 
 CLAUDE_DISCOVERY_TIMEOUT_SECONDS = 3.0
 RUNTIME_CACHE_TTL_SECONDS = 5.0
@@ -82,7 +84,7 @@ def _is_pid_alive(pid: object) -> bool:
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
     try:
-        os.kill(pid, 0)
+        process_control.probe_pid(pid)
         return True
     except PermissionError:
         return True
@@ -109,7 +111,7 @@ def _find_claude_binary(
 
 def sanitize_claude_project_cwd(cwd: str) -> str:
     """Encode a cwd path the way Claude Code names ~/.claude/projects/<dir>."""
-    return re.sub(r"[^a-zA-Z0-9-]", "-", cwd)
+    return encode_claude_project_slug(cwd)
 
 
 def _claude_transcript_mtime(

@@ -34,11 +34,12 @@ def db_path(tmp_path):
 
 @pytest.fixture()
 def pdb_mod(db_path, monkeypatch):
-    """Point primitives_db at a temp file and clear the thread-local cache."""
+    """Point primitives_db at a temp file and close the thread-local handle on teardown."""
     import services.primitives_db as pdb
+    pdb.close_db()
     monkeypatch.setattr(pdb, "PRIMITIVES_DB_PATH", db_path)
-    pdb._local.__dict__.clear()
-    return pdb
+    yield pdb
+    pdb.close_db()
 
 
 @pytest.fixture()

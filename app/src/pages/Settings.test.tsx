@@ -371,7 +371,7 @@ describe('Settings', () => {
 
         const disclosure = screen.getByTestId('work-mode-ai-disclosure')
         expect(disclosure).toHaveTextContent(
-          "Work data stays on your Mac until you ask AI to summarize, chat about, or draft a reply to an item. Selected content is then sent to the AI provider you choose under that account's terms. Make sure your workplace policies allow using your connected AI accounts with work content."
+          "Work data stays on your computer until you ask AI to summarize, chat about, or draft a reply to an item. Selected content is then sent to the AI provider you choose under that account's terms. Make sure your workplace policies allow using your connected AI accounts with work content."
         )
       } finally {
         mockedApiGet.mockResolvedValue({})
@@ -989,7 +989,7 @@ describe('Settings', () => {
       await waitFor(() => {
         expect(screen.getByTestId('claude-login-instructions')).toBeInTheDocument()
       })
-      expect(screen.getByText(/open the terminal app/i)).toBeInTheDocument()
+      expect(screen.getByText(/open a terminal \(terminal or powershell\)/i)).toBeInTheDocument()
     })
 
     it('does not show sign-in instructions when Claude is signed in', async () => {

@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fastapi import HTTPException
 from main import app
 from services.ostk import OstkService, OstkError, OSTK_DIR, ostk
+from services.youros_paths import encode_claude_project_slug
 
 
 @pytest.fixture(autouse=True)
@@ -3158,8 +3159,7 @@ def test_resolve_transcript_finds_jsonl_in_claude_projects(tmp_path):
     fake_home = tmp_path / "home"
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     project_dir.mkdir(parents=True, exist_ok=True)
     jsonl = _write_subagent_jsonl(project_dir, "audit-test-coverage")
 
@@ -3188,8 +3188,7 @@ def test_resolve_transcript_picks_freshest_matching_jsonl(tmp_path):
     fake_home = tmp_path / "home"
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     project_dir.mkdir(parents=True, exist_ok=True)
 
     older = _write_subagent_jsonl(project_dir, "scout-agent", session="session-older")
@@ -3224,8 +3223,7 @@ async def test_view_transcript_endpoint_returns_jsonl_for_claude_code_agent(tmp_
     fake_home = tmp_path / "home"
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     project_dir.mkdir(parents=True, exist_ok=True)
     _write_subagent_jsonl(project_dir, "end-to-end-agent")
 
@@ -3266,8 +3264,7 @@ def test_transcript_metrics_reads_jsonl_for_claude_code_agent(tmp_path):
     fake_home = tmp_path / "home"
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     project_dir.mkdir(parents=True, exist_ok=True)
     jsonl = _write_subagent_jsonl(project_dir, "metrics-jsonl-agent")
     body = jsonl.read_text()
@@ -3294,8 +3291,7 @@ async def test_share_snapshot_includes_jsonl_for_claude_code_agent(tmp_path):
     fake_home = tmp_path / "home"
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     project_dir.mkdir(parents=True, exist_ok=True)
     _write_subagent_jsonl(project_dir, "share-jsonl-agent")
 
@@ -3350,12 +3346,11 @@ async def test_view_transcript_discovers_tasks_output_for_claude_code_agent(tmp_
     fake_home = tmp_path / "home"
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     project_dir.mkdir(parents=True, exist_ok=True)
 
     fake_tasks_root = tmp_path / "tasks-root"
-    tasks_project_dir = fake_tasks_root / f"-{project_label}"
+    tasks_project_dir = fake_tasks_root / encode_claude_project_slug(fake_repo)
     _write_tasks_output(tasks_project_dir, "test-real-fallback")
 
     transport = ASGITransport(app=app)
@@ -3405,8 +3400,7 @@ async def test_complete_does_not_clobber_real_transcript_with_stub(tmp_path):
     fake_home = tmp_path / "home"
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     project_dir.mkdir(parents=True, exist_ok=True)
     _write_subagent_jsonl(project_dir, "clobber-test-agent")
 
@@ -3529,8 +3523,7 @@ def test_resolve_transcript_rejects_stub_markdown(tmp_path):
     stub.write_text("Agent 'stub-agent' completed (registered externally).\n")
 
     # Real subagent jsonl at the Claude Code path.
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     project_dir.mkdir(parents=True, exist_ok=True)
     real = _write_subagent_jsonl(project_dir, "stub-agent")
 
@@ -3561,8 +3554,7 @@ def test_resolve_transcript_falls_back_to_stub_when_no_real_transcript(tmp_path)
     stub = transcripts_dir / "lonely-agent.md"
     stub.write_text("Agent 'lonely-agent' completed (registered externally).\n")
 
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     project_dir.mkdir(parents=True, exist_ok=True)
     # No real subagent jsonl anywhere.
 
@@ -3599,8 +3591,7 @@ def test_resolve_transcript_skips_orchestrator_session_jsonl(tmp_path):
     fake_home = tmp_path / "home"
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     project_dir.mkdir(parents=True, exist_ok=True)
 
     # Orchestrator session JSONL: a direct child of project_dir (no subagents/).
@@ -3657,8 +3648,7 @@ def test_resolve_transcript_returns_not_found_when_no_subagent_jsonl_exists(tmp_
     fake_home = tmp_path / "home"
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     project_dir.mkdir(parents=True, exist_ok=True)
 
     # Only the orchestrator session JSONL exists; no subagent file.
@@ -3700,8 +3690,7 @@ def test_register_autodiscovers_transcript_path_from_tasks_root(tmp_path):
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
     fake_tasks_root = tmp_path / "tasks-root"
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    tasks_project_dir = fake_tasks_root / f"-{project_label}"
+    tasks_project_dir = fake_tasks_root / encode_claude_project_slug(fake_repo)
     recent_out = _write_tasks_output(tasks_project_dir, "discover-me", session="sess-fresh")
 
     with patch.object(agents_module, "_claude_code_tasks_root", return_value=fake_tasks_root), \
@@ -3720,8 +3709,7 @@ def test_register_autodiscover_ignores_stale_files(tmp_path):
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
     fake_tasks_root = tmp_path / "tasks-root"
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    tasks_project_dir = fake_tasks_root / f"-{project_label}"
+    tasks_project_dir = fake_tasks_root / encode_claude_project_slug(fake_repo)
     old_out = _write_tasks_output(tasks_project_dir, "stale-agent", session="sess-old")
     import os, time
     old_time = time.time() - 3600  # one hour ago
@@ -8442,8 +8430,7 @@ async def test_transcript_path_plain_text_falls_through_to_subagent_scan(tmp_pat
     fake_projects_root = tmp_path / "projects"
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_projects_root / f"-{project_label}"
+    project_dir = fake_projects_root / encode_claude_project_slug(fake_repo)
     session_dir = project_dir / "session-aabbcc"
     subagent_dir = session_dir / "subagents"
     subagent_dir.mkdir(parents=True, exist_ok=True)
@@ -11128,8 +11115,7 @@ async def test_live_jsonl_beats_stale_legacy_md_in_resolver(tmp_path, monkeypatc
     os.utime(str(legacy_md), (old_mtime, old_mtime))
 
     # Live subagent JSONL: freshly written, first line references the agent name.
-    project_label = str(project_root).replace("/", "-").lstrip("-")
-    session_dir = cc_projects / f"-{project_label}" / "session-abc" / "subagents"
+    session_dir = cc_projects / encode_claude_project_slug(project_root) / "session-abc" / "subagents"
     session_dir.mkdir(parents=True, exist_ok=True)
     live_jsonl = session_dir / "agent-xyz.jsonl"
     first_line = json.dumps({
@@ -11189,8 +11175,7 @@ async def test_autocomplete_does_not_complete_running_agent_with_live_jsonl(tmp_
     os.utime(str(legacy_md), (old_mtime, old_mtime))
 
     # Live subagent JSONL (mtime = now).
-    project_label = str(project_root).replace("/", "-").lstrip("-")
-    session_dir = cc_projects / f"-{project_label}" / "session-live" / "subagents"
+    session_dir = cc_projects / encode_claude_project_slug(project_root) / "session-live" / "subagents"
     session_dir.mkdir(parents=True, exist_ok=True)
     live_jsonl = session_dir / "agent-live.jsonl"
     first_line = json.dumps({
@@ -11657,8 +11642,7 @@ def test_stale_sweep_summary_reflects_work_done(tmp_path):
     fake_home = tmp_path / "home"
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     project_dir.mkdir(parents=True, exist_ok=True)
     _write_stale_sweep_jsonl(project_dir, "fix-edit-agent", with_edit=True)
 
@@ -11696,8 +11680,7 @@ def test_stale_sweep_summary_when_nothing_done(tmp_path):
     fake_home = tmp_path / "home"
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     project_dir.mkdir(parents=True, exist_ok=True)
     _write_stale_sweep_jsonl(project_dir, "read-only-agent", with_edit=False)
 
@@ -11930,8 +11913,7 @@ def test_resolve_transcript_description_match_rescues_name_divergence(tmp_path):
     fake_home = tmp_path / "home"
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     subagents_dir = project_dir / "session-x" / "subagents"
     subagents_dir.mkdir(parents=True, exist_ok=True)
 
@@ -12002,8 +11984,7 @@ def test_resolve_transcript_description_match_ignores_wrong_description(tmp_path
     fake_home = tmp_path / "home"
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir(exist_ok=True)
-    project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    project_dir = fake_home / ".claude" / "projects" / f"-{project_label}"
+    project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     subagents_dir = project_dir / "session-x" / "subagents"
     subagents_dir.mkdir(parents=True, exist_ok=True)
 
@@ -12726,9 +12707,8 @@ async def test_register_preserves_spawn_transcript_path_over_autodiscovery(tmp_p
 
     # Drop a fresh parent-session Monitor task output file that
     # autodiscovery would normally pick up.
-    project_label = str(tmp_path / "repo").replace("/", "-").lstrip("-")
     fake_tasks_root = tmp_path / "tasks-root"
-    tasks_project_dir = fake_tasks_root / f"-{project_label}"
+    tasks_project_dir = fake_tasks_root / encode_claude_project_slug(tmp_path / "repo")
     monitor_out = _write_tasks_output(tasks_project_dir, "bhjjmu8i5", session="parent-sess")
     # Make sure it is fresh enough to pass the cutoff.
     now = time.time()
@@ -12794,9 +12774,8 @@ def test_bridge_spawn_transcript_path_never_contains_parent_task_id(tmp_path):
     }
 
     # Drop a fresh parent-session task output that autodiscovery would find.
-    project_label = str(tmp_path).replace("/", "-").lstrip("-")
     fake_tasks_root = tmp_path / "tasks-root"
-    tasks_project_dir = fake_tasks_root / f"-{project_label}"
+    tasks_project_dir = fake_tasks_root / encode_claude_project_slug(tmp_path)
     monitor_out = _write_tasks_output(tasks_project_dir, "bhjjmu8i5", session="parent-sess")
     import os, time
     os.utime(monitor_out, (time.time(), time.time()))
@@ -13000,14 +12979,12 @@ def test_resolve_transcript_finds_jsonl_in_worktree_project_dir(tmp_path):
     fake_worktree.mkdir(parents=True, exist_ok=True)
 
     # Main project dir (where resolver looked before the fix).
-    main_project_label = str(fake_repo).replace("/", "-").lstrip("-")
-    main_project_dir = fake_home / ".claude" / "projects" / f"-{main_project_label}"
+    main_project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_repo)
     main_project_dir.mkdir(parents=True, exist_ok=True)
     # No JSONL in main project dir -- simulates the bug condition.
 
     # Worktree project dir (where Claude Code actually writes for worktree agents).
-    wt_project_label = str(fake_worktree).replace("/", "-").lstrip("-")
-    wt_project_dir = fake_home / ".claude" / "projects" / f"-{wt_project_label}"
+    wt_project_dir = fake_home / ".claude" / "projects" / encode_claude_project_slug(fake_worktree)
     wt_project_dir.mkdir(parents=True, exist_ok=True)
     wt_jsonl = _write_subagent_jsonl(wt_project_dir, "wt-test-agent")
 

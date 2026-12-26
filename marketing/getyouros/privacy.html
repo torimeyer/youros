@@ -124,7 +124,8 @@
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>1. What lives on your laptop</h2>
-      <p>All user data stays outside the git repository in <code>~/.youros/</code> (owner-only <code>0700</code> directory, with credential and token files locked to owner-only <code>0600</code>) and is never committed to source control. Local credential files rely on operating-system owner-only file permissions (<code>0600</code>) rather than a separate local encryption layer, except Atlassian tokens which are stored in the macOS keychain. Here is every file and folder stored there:</p>
+      <p>All user data stays outside the git repository in <code>~/.youros/</code> (owner-only <code>0700</code> directory, with credential and token files locked to owner-only <code>0600</code>) and is never committed to source control. Local credential files rely on operating-system owner-only file permissions (<code>0600</code>) rather than a separate local encryption layer, except Atlassian tokens, which yourOS saves with <code>ostk secret</code> (the macOS keychain on a Mac). Here is every file and folder stored there:</p>
+      <p>On Windows, the folder is <code>%USERPROFILE%\.youros</code>. Windows does not use <code>0700</code> or <code>0600</code> permissions, so yourOS sets a Windows access list on the folder instead: inherited access is removed, and only your user account, the Windows SYSTEM account, and local Administrators are granted access. Files inside inherit that list. If Windows refuses the change, yourOS logs a warning and still starts.</p>
 
       <div class="data-table-wrap">
         <table>

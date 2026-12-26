@@ -23,9 +23,14 @@ Design notes:
 
 from __future__ import annotations
 
+from services.platform_helpers import is_windows
+
 import asyncio
+import hashlib
 import json
 import logging
+import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -437,6 +442,33 @@ def _cli_registered_servers() -> dict[str, dict]:
     return found
 
 
+def _wrap_windows_mcp_server(cfg: dict) -> dict:
+    """Wrap ``npx`` / ``.cmd`` / ``.bat`` stdio servers with ``cmd /c`` on Windows."""
+    from services import cli_paths
+
+    if not cli_paths._is_windows():
+        return cfg
+    cmd = str(cfg.get("command") or "").strip()
+    if not cmd:
+        return cfg
+    low = cmd.lower()
+    base = low.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+    if base in ("cmd", "cmd.exe"):
+        return cfg
+    needs_cmd = base in ("npx", "npm") or low.endswith((".cmd", ".bat"))
+    if not needs_cmd:
+        return cfg
+    orig_args = list(cfg.get("args") or []) if isinstance(cfg.get("args"), list) else []
+    wrapped: dict = {
+        "type": cfg.get("type") or "stdio",
+        "command": "cmd",
+        "args": ["/c", cmd, *orig_args],
+    }
+    if isinstance(cfg.get("env"), dict):
+        wrapped["env"] = dict(cfg["env"])
+    return wrapped
+
+
 def _chat_mcp_config() -> Optional[str]:
     """Return the --mcp-config JSON for chat-approved servers, or None.
 
@@ -473,14 +505,14 @@ def _chat_mcp_config() -> Optional[str]:
         if not name:
             continue
         if isinstance(entry.get("config"), dict):
-            servers[name] = entry["config"]
+            servers[name] = _wrap_windows_mcp_server(entry["config"])
         elif entry.get("command"):
             definition: dict = {"type": "stdio", "command": entry["command"]}
             if isinstance(entry.get("args"), list):
                 definition["args"] = entry["args"]
             if isinstance(entry.get("env"), dict):
                 definition["env"] = entry["env"]
-            servers[name] = definition
+            servers[name] = _wrap_windows_mcp_server(definition)
         elif entry.get("url"):
             definition = {
                 "type": entry.get("transport") or "http",
@@ -494,7 +526,7 @@ def _chat_mcp_config() -> Optional[str]:
                 cli_servers = _cli_registered_servers()
             cfg = cli_servers.get(name)
             if cfg:
-                servers[name] = cfg
+                servers[name] = _wrap_windows_mcp_server(cfg)
             else:
                 _claude_log.warning(
                     "chat_mcp_allowlist: no definition found for %r; "
@@ -538,7 +570,9 @@ def clear_detection_cache() -> None:
 
 def _find_claude_binary() -> Optional[str]:
     """Return the absolute path to the ``claude`` program or None."""
-    return shutil.which("claude")
+    from services.cli_paths import resolve_cli_binary
+
+    return resolve_cli_binary("claude", env_override="CLAUDE_CLI_PATH")
 
 
 async def _run_auth_status(claude_path: str) -> Optional[dict]:
@@ -857,6 +891,43 @@ def _handle_stream_event(
     return None, False, None, None
 
 
+_LONG_PROMPT_THRESHOLD = 8000
+
+
+def _should_use_stdin(prompt: str) -> bool:
+    from services import cli_paths
+
+    return cli_paths._is_windows() or len(prompt.encode("utf-8")) > _LONG_PROMPT_THRESHOLD
+
+
+def _system_prompt_args(system_prompt: str, scope: str = "chat") -> list[str]:
+    """Pass long system prompts via a private file on Windows to stay under command limits."""
+    if not is_windows() or len(system_prompt.encode("utf-8")) <= _LONG_PROMPT_THRESHOLD:
+        return ["--append-system-prompt", system_prompt]
+
+    from services.atomic_io import SECRET_FILE_MODE, atomic_write_text
+    from services.youros_paths import youros_home
+
+    prompt_dir = youros_home() / "cache" / "system-prompts"
+    prompt_dir.mkdir(parents=True, exist_ok=True)
+    cutoff = time.time() - 2 * 86400
+    try:
+        for old_file in prompt_dir.glob("*.txt"):
+            try:
+                if old_file.stat().st_mtime < cutoff:
+                    old_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+    safe_scope = re.sub(r"[^a-zA-Z0-9_.-]+", "_", scope or "chat")[:40] or "chat"
+    digest = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()[:12]
+    target = prompt_dir / f"{safe_scope}-{digest}.txt"
+    atomic_write_text(target, system_prompt, mode=SECRET_FILE_MODE)
+    return ["--append-system-prompt-file", str(target)]
+
+
 async def complete(
     messages: list[dict],
     system: Optional[str] = None,
@@ -871,6 +942,8 @@ async def complete(
     Returns the response text on success, or ``None`` if the CLI is
     unavailable, returns a non-zero exit code, or times out.
     """
+    from services.cli_paths import prepare_subprocess_argv
+
     claude_path = _find_claude_binary()
     if not claude_path:
         _claude_log.debug("claude_complete: claude binary not found")
@@ -878,6 +951,7 @@ async def complete(
 
     env = _build_subprocess_env()
     prompt = _messages_to_prompt(messages, system)
+    use_stdin = _should_use_stdin(prompt)
     args = [
         claude_path,
         "-p",
@@ -893,23 +967,26 @@ async def complete(
         "--disable-slash-commands",
         "--no-session-persistence",
         "--strict-mcp-config",
-        "--",
-        prompt,
     ]
+    if not use_stdin:
+        args.extend(["--", prompt])
+    args = prepare_subprocess_argv(args)
     import subprocess
+    run_kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "timeout": 30,
+        "env": env,
+        "cwd": str(_REPO_ROOT),
+    }
+    if use_stdin:
+        run_kwargs["input"] = prompt.encode("utf-8")
     try:
         # ->1806: run the fork+wait inside a worker thread. Forking the heavy
         # backend via create_subprocess_exec ON the event-loop thread stalls
         # TLS handshakes and wedges the worker. subprocess.run releases the GIL
         # across fork/exec/wait, so the loop stays responsive while this runs.
         result = await asyncio.to_thread(
-            lambda: subprocess.run(
-                args,
-                capture_output=True,
-                timeout=30,
-                env=env,
-                cwd=str(_REPO_ROOT),
-            )
+            lambda: subprocess.run(args, **run_kwargs)
         )
         if result.returncode != 0:
             _claude_log.warning("claude_complete: CLI exited %d", result.returncode)
@@ -1197,15 +1274,18 @@ async def stream_chat(
         else:
             args.extend(["--session-id", session_uuid])
             if system_prompt:
-                args.extend(["--append-system-prompt", system_prompt])
+                args.extend(_system_prompt_args(system_prompt, tab_id or "chat"))
         _known_sessions.add(session_uuid)
     else:
         args.append("--no-session-persistence")
 
     # Separate option flags (used by warm stream-json stdin mode) from the
-    # cold-spawn argv, which terminates options with "--" before the prompt.
+    # cold-spawn argv, which terminates options with "--" before the prompt
+    # unless the prompt is sent over stdin (Windows or long prompts).
     _flag_args = list(args)
-    args.extend(["--", prompt])
+    _use_cold_stdin = _should_use_stdin(prompt)
+    if not _use_cold_stdin:
+        args.extend(["--", prompt])
 
     env = _build_subprocess_env()
 
@@ -1333,31 +1413,41 @@ async def stream_chat(
                 _release_warm_lock()
 
         if not _is_warm_turn:
+            from services import chat_programs
+            from services.cli_paths import prepare_subprocess_argv
+
+            cold_exec_kwargs: dict[str, Any] = {
+                "stdout": asyncio.subprocess.PIPE,
+                "stderr": asyncio.subprocess.PIPE,
+                "env": env,
+                # Run from the repo root so the Claude Code CLI picks up
+                # .claude/settings.json (PreToolUse hooks including
+                # ostk-first.sh) and .mcp.json (ostk MCP server) from
+                # the project root. Without this the CWD is the api/
+                # directory inherited from uvicorn and neither file is
+                # found directly, so hooks never fire and ostk MCP tools
+                # are unavailable, causing the model to fall back to
+                # native Grep/Read.
+                "cwd": str(_REPO_ROOT),
+                # A single Claude Code stream event (e.g. a tool_result
+                # containing a large Read or Grep output) can be much
+                # larger than asyncio's default 64 KiB StreamReader limit.
+                # When that happens, proc.stdout.readline() raises
+                # LimitOverrunError("Separator is found, but chunk is
+                # longer than limit") and the whole chat turn dies with
+                # that message surfaced to the UI. 32 MiB comfortably
+                # absorbs anything the CLI emits on one line.
+                "limit": 32 * 1024 * 1024,
+            }
+            if _use_cold_stdin:
+                cold_exec_kwargs["stdin"] = asyncio.subprocess.PIPE
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    *args,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    env=env,
-                    # Run from the repo root so the Claude Code CLI picks up
-                    # .claude/settings.json (PreToolUse hooks including
-                    # ostk-first.sh) and .mcp.json (ostk MCP server) from
-                    # the project root. Without this the CWD is the api/
-                    # directory inherited from uvicorn and neither file is
-                    # found directly, so hooks never fire and ostk MCP tools
-                    # are unavailable, causing the model to fall back to
-                    # native Grep/Read.
-                    cwd=str(_REPO_ROOT),
-                    # A single Claude Code stream event (e.g. a tool_result
-                    # containing a large Read or Grep output) can be much
-                    # larger than asyncio's default 64 KiB StreamReader limit.
-                    # When that happens, proc.stdout.readline() raises
-                    # LimitOverrunError("Separator is found, but chunk is
-                    # longer than limit") and the whole chat turn dies with
-                    # that message surfaced to the UI. 32 MiB comfortably
-                    # absorbs anything the CLI emits on one line.
-                    limit=32 * 1024 * 1024,
+                    *prepare_subprocess_argv(args),
+                    **cold_exec_kwargs,
                 )
+                if _use_cold_stdin:
+                    chat_programs.send_prompt(proc, prompt)
                 _t_spawn = time.perf_counter()
                 _claude_log.info(
                     "claude_phase=spawned ms=%.0f resume=%s",

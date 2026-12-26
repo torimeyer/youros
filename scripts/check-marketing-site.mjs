@@ -171,6 +171,30 @@ try {
       page.off('pageerror', onPageError);
       page.off('response', onResponse);
     }
+
+    // The Windows install steps sit in a hidden tab, so the pass above never
+    // lays them out.
+    await page.goto(`${baseUrl}/install`, { waitUntil: 'networkidle' });
+    await page.locator('#tab-windows').click();
+    const windowsPanel = await page.evaluate(() => {
+      const panel = document.getElementById('panel-windows');
+      // Code blocks scroll inside themselves, so only the boxes are measured.
+      const boxes = [panel, ...panel.querySelectorAll('h3, p, ul, .code-block')];
+      return {
+        visible: !panel.hidden && panel.offsetHeight > 0,
+        offScreen: boxes.some((el) => {
+          const r = el.getBoundingClientRect();
+          return r.left < -1 || r.right > window.innerWidth + 1;
+        }),
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      };
+    });
+    if (windowsPanel.visible && !windowsPanel.offScreen && windowsPanel.scrollWidth <= windowsPanel.innerWidth + 1) {
+      pass(`[${vp.name}] /install Windows tab shows with no horizontal overflow`);
+    } else {
+      fail(`[${vp.name}] /install Windows tab problem: ${JSON.stringify(windowsPanel)}`);
+    }
     await ctx.close();
   }
 

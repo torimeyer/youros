@@ -1,6 +1,6 @@
 # yourOS
 
-Your local-first personal AI operating system for macOS and Linux, built on [ostk](https://ostk.ai).
+Your local-first personal AI operating system for macOS, Linux, and Windows, built on [ostk](https://ostk.ai).
 
 Website: [getyouros.com](https://getyouros.com) · [Install guide](https://getyouros.com/install) · [Privacy](https://getyouros.com/privacy) · [Roadmap](https://getyouros.com/roadmap)
 
@@ -15,15 +15,15 @@ Terminal coding tools do great work inside a single window, then lose the broade
 
 ## How it works
 
-yourOS runs entirely on your computer with no hosted yourOS server, no cloud account, and zero telemetry. You open it in your browser at `https://localhost:8000` (protected by Host-header validation to block cross-origin DNS rebinding requests on localhost).
+yourOS runs entirely on your computer with no hosted yourOS server, no cloud account, and zero telemetry. You open it in your browser at `https://localhost:8000` (`http://localhost:8000` on Windows; protected by Host-header validation to block cross-origin DNS rebinding requests on localhost).
 
-All of your personal data (settings, chat history, specs, drafts, and local task state) lives in `~/.youros/` (owner-only `0700` directory with `0600` credential files), outside the repository directory. Pulling updates never touches your data. Nothing leaves your machine except messages sent to the AI provider you selected and requests to external tools you explicitly connect and enable. See [PRIVACY.md](PRIVACY.md) for the full breakdown.
+All of your personal data (settings, chat history, specs, drafts, and local task state) lives in `~/.youros/` (owner-only `0700` directory with `0600` credential files; on Windows, `%USERPROFILE%\.youros` with a Windows access list instead), outside the repository directory. Pulling updates never touches your data. Nothing leaves your machine except messages sent to the AI provider you selected and requests to external tools you explicitly connect and enable. See [PRIVACY.md](PRIVACY.md) for the full breakdown.
 
 Icons and UI fonts (Inter and Material Symbols Outlined) are bundled locally inside the app, so startup works offline and makes zero requests to Google Fonts.
 
 ## Install
 
-You need **Python 3.11 or newer**, **Node 18 or newer**, `curl`, and `git`. Installing yourOS does not require Homebrew. yourOS runs on macOS and Linux.
+You need **Python 3.11 or newer**, **Node 18 or newer**, `curl`, and `git`. Installing yourOS does not require Homebrew. yourOS runs on macOS, Linux, and Windows. Native Windows support is new.
 
 ### On macOS
 
@@ -78,12 +78,37 @@ nvm install 22
 
 For contributors who already have a GitHub SSH key set up: `git clone git@github.com:torimeyer/youros.git ~/youros`
 
-### On Windows (via WSL2)
+### On Windows
 
-Native Windows is not supported yet, but Windows users can run yourOS inside [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) (Windows Subsystem for Linux):
+Native Windows support is new. yourOS installs and runs in PowerShell, with no WSL2 needed.
 
-1. Open your WSL2 Ubuntu terminal and follow the **Ubuntu or Debian** steps under **On Linux** above.
-2. Run `youros` inside WSL2, then open `http://localhost:8000` in your Windows browser.
+Install the prerequisites with `winget`, then close PowerShell and open it again so it can find them:
+
+```powershell
+winget install --id Git.Git -e
+winget install --id Python.Python.3.13 -e
+winget install --id OpenJS.NodeJS.LTS -e
+```
+
+Then clone and run the installer. `-ExecutionPolicy Bypass` lets this one script run without changing your Windows settings:
+
+```powershell
+git clone https://github.com/torimeyer/youros.git "$HOME\youros"
+cd "$HOME\youros"
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Or use the one-liner, which downloads the same script from GitHub:
+
+```powershell
+irm https://getyouros.com/install.ps1 | iex
+```
+
+Open a new PowerShell window afterwards and run `youros`. It opens `http://localhost:8000` in your browser.
+
+`install.ps1` accepts `-WithClaudeHooks` (track agents from every Claude Code session), `-WithoutAutoStart` (do not start the backend automatically when you sign in), and `-Help`.
+
+If you prefer [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install), that works too: open your Ubuntu terminal, follow the **Ubuntu or Debian** steps under **On Linux** above, run `youros`, and open `http://localhost:8000` in your Windows browser.
 
 ### Subagent tracking in other repositories (optional)
 
@@ -93,7 +118,7 @@ When you spawn Claude Code subagents, yourOS can register them on its **Agents**
 |---|---|---|
 | **Per-repo** | `cd some-project && youros-track` | Enables persistent tracking in that repository by writing `.claude/settings.local.json`. Run `youros-track --remove` to reverse it. |
 | **Per-session** | `cd some-project && youros-claude` | Launches a single tracked Claude Code session and cleans up on exit, leaving subsequent plain `claude` runs untracked. |
-| **Machine-wide** | `./install.sh --with-claude-hooks` | Installs a hook in `~/.claude/hooks/register-agent.sh` so every Claude Code session on your machine reports to yourOS. `./uninstall.sh` removes it. |
+| **Machine-wide** | `./install.sh --with-claude-hooks` | Installs a hook in `~/.claude/hooks/register-agent.sh` so every Claude Code session on your machine reports to yourOS. `./uninstall.sh` removes it. On Windows, run `install.ps1 -WithClaudeHooks` instead. |
 
 All three options point at `~/.youros/hooks/register-agent.sh`, which `install.sh` stages automatically.
 
@@ -113,7 +138,13 @@ Or directly from the repository directory:
 ./start.sh
 ```
 
-Your browser opens automatically to `https://localhost:8000` (or `http://localhost:8000` if local TLS certificates were skipped).
+On Windows, run `youros`, or from the repository folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\start.ps1
+```
+
+Your browser opens automatically to `https://localhost:8000` (or `http://localhost:8000` on Windows, or if local TLS certificates were skipped).
 
 For active frontend development with Vite hot reload, run the backend and frontend in separate terminals instead:
 
@@ -130,6 +161,14 @@ scripts/dev-frontend.sh     # Vite dev server on https://localhost:3010
 
 On macOS (`launchd`) and in dev mode (`backend_watchdog.sh`), a supervisor restarts `uvicorn` automatically if it exits unexpectedly, so pressing `Ctrl+C` alone can leave port `8000` running. `./stop.sh` unloads the supervisor cleanly before stopping ports `8000` and `3010`.
 
+On Windows:
+
+```powershell
+youros-stop
+```
+
+Or from the repository folder, `powershell -ExecutionPolicy Bypass -File .\stop.ps1`.
+
 ### Update
 
 ```bash
@@ -144,6 +183,8 @@ cd ~/youros
 ```
 
 `update.sh` pulls the latest code, refreshes Python and Node dependencies, rebuilds the frontend, and upgrades `ostk` when a newer release is available. Your data in `~/.youros/` is never modified by updates.
+
+On Windows, `youros-update` works too, or run `powershell -ExecutionPolicy Bypass -File .\update.ps1` from the repository folder.
 
 ### Uninstall
 
@@ -160,6 +201,13 @@ To wipe everything including `~/.youros/` (permanently deletes local user data),
 ```
 
 Prompts before each destructive step (pass `--yes` to skip confirmation prompts). Remove the cloned repository folder itself with `rm -rf ~/youros` when finished.
+
+On Windows, run one of these from the repository folder. The first keeps your data, and the second also deletes it after asking (add `-Yes` to skip the questions):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
+powershell -ExecutionPolicy Bypass -File .\uninstall.ps1 -Purge
+```
 
 ## First Run
 
@@ -208,12 +256,15 @@ yourOS is built directly on [ostk](https://ostk.ai), a local coordination kernel
 
 ## Keyboard Shortcuts
 
-| Shortcut | Action |
-|---|---|
-| `Cmd+K` | Command palette and workspace search |
-| `Cmd+L` | Toggle chat panel |
-| `Cmd+N` | Create a new task |
-| `Cmd+1` to `Cmd+8` | Jump between workspace pages |
+| macOS | Windows and Linux | Action |
+|---|---|---|
+| `Cmd+K` | `Ctrl+K` | Command palette and workspace search |
+| `Cmd+L` | `Ctrl+L` | Toggle chat panel |
+| `Cmd+N` | `Ctrl+N` | Create a new task |
+| `Cmd+Shift+K` | `Ctrl+Shift+K` | Quick capture |
+| `Cmd+1` to `Cmd+8` | `Ctrl+1` to `Ctrl+8` | Jump between workspace pages |
+
+Some browsers keep a few of these, such as `Ctrl+N`, for themselves.
 
 ## Connecting AI Providers and Integrations
 
@@ -237,11 +288,12 @@ Any existing local pre-commit hook is preserved as `.git/hooks/pre-commit.local`
 
 ## Troubleshooting
 
-Run `scripts/youros-doctor.sh` for an automated health check with exact fix commands, or see [docs/recovery.md](docs/recovery.md) to back up and restore your workspace with `scripts/youros-bail.sh`.
+Run `scripts/youros-doctor.sh` (on Windows, `youros-doctor`) for an automated health check with exact fix commands, or see [docs/recovery.md](docs/recovery.md) to back up and restore your workspace with `scripts/youros-bail.sh`.
 
-- **Icons render as text labels (`home`, `checklist`, `drag_indicator`):** The Material Symbols font failed to load, usually from a stale browser cache after an update. Hard refresh with `Cmd+Shift+R` (macOS) or `Ctrl+Shift+R` (Linux). If needed, rebuild the frontend with `cd app && npm run build` and restart.
+- **Icons render as text labels (`home`, `checklist`, `drag_indicator`):** The Material Symbols font failed to load, usually from a stale browser cache after an update. Hard refresh with `Cmd+Shift+R` (macOS) or `Ctrl+Shift+R` (Windows and Linux). If needed, rebuild the frontend with `cd app && npm run build` and restart.
 - **`localhost:8000` still responds after closing the terminal:** `launchd` (macOS) or `backend_watchdog.sh` keeps the backend alive in the background. Run `./stop.sh` to shut everything down cleanly.
-- **Port 8000 is already in use:** Run `./stop.sh`. If another process is still bound to port 8000, run `lsof -nP -iTCP:8000 -sTCP:LISTEN` to inspect it.
+- **Windows says running scripts is disabled:** Use `powershell -ExecutionPolicy Bypass -File .\install.ps1` (and the same form for the other `.ps1` scripts).
+- **Port 8000 is already in use:** Run `./stop.sh`. If another process is still bound to port 8000, run `lsof -nP -iTCP:8000 -sTCP:LISTEN` to inspect it (on Windows, `Get-NetTCPConnection -LocalPort 8000 -State Listen`).
 - **`ostk` reports an invalid `HUMANFILE` signature:** Run `ostk boot` in your terminal to inspect trust status and re-sign your `HUMANFILE` after local edits, then click **Re-check** in Onboarding or Settings.
 
 ## Roadmap & Status

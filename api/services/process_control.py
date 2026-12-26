@@ -7,7 +7,6 @@ Windows), ``signal.SIGKILL``, ``os.getpgid`` / ``os.killpg``, and ``ps`` /
 
 from __future__ import annotations
 
-import asyncio
 import ctypes
 import errno
 import os
@@ -22,6 +21,11 @@ _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _ERROR_ACCESS_DENIED = 5
 
 
+def is_windows() -> bool:
+    """One switch for every caller, so tests can patch a single function."""
+    return sys.platform == "win32"
+
+
 def _kernel32():
     """kernel32 with 64-bit-safe handle types and a reliable last-error value."""
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
@@ -31,6 +35,24 @@ def _kernel32():
     k32.GetExitCodeProcess.restype = ctypes.c_int
     k32.CloseHandle.argtypes = [ctypes.c_void_p]
     return k32
+
+
+def _windows_pid_state(pid: int) -> str:
+    """``alive``, ``gone``, or ``denied`` (exists but belongs to someone else)."""
+    if pid <= 0:
+        return "gone"
+    kernel32 = _kernel32()
+    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        denied = ctypes.get_last_error() == _ERROR_ACCESS_DENIED
+        return "denied" if denied else "gone"
+    try:
+        exit_code = ctypes.c_ulong(0)
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return "gone"
+        return "alive" if exit_code.value == _STILL_ACTIVE else "gone"
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def is_pid_alive(pid: Optional[int]) -> bool:
@@ -44,20 +66,8 @@ def is_pid_alive(pid: Optional[int]) -> bool:
     if pid_int <= 0:
         return False
 
-    if sys.platform == "win32":
-        kernel32 = _kernel32()
-        handle = kernel32.OpenProcess(
-            _PROCESS_QUERY_LIMITED_INFORMATION, False, pid_int
-        )
-        if not handle:
-            return ctypes.get_last_error() == _ERROR_ACCESS_DENIED
-        try:
-            exit_code = ctypes.c_ulong(0)
-            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
-                return False
-            return exit_code.value == _STILL_ACTIVE
-        finally:
-            kernel32.CloseHandle(handle)
+    if is_windows():
+        return _windows_pid_state(pid_int) != "gone"
 
     try:
         os.kill(pid_int, 0)
@@ -68,6 +78,49 @@ def is_pid_alive(pid: Optional[int]) -> bool:
         return True
     except OSError as exc:
         return exc.errno == errno.EPERM
+
+
+def probe_pid(pid: int) -> None:
+    """``os.kill(pid, 0)`` with the same outcomes on every OS.
+
+    Returns when the process exists, raises ``ProcessLookupError`` when it is
+    gone and ``PermissionError`` when it belongs to someone else. Callers that
+    treat those cases differently use this; the rest use ``is_pid_alive``.
+    """
+    if not is_windows():
+        os.kill(pid, 0)
+        return
+    state = _windows_pid_state(pid)
+    if state == "gone":
+        raise ProcessLookupError(errno.ESRCH, "No such process")
+    if state == "denied":
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+
+def terminate_pid(pid: int) -> None:
+    """``os.kill(pid, SIGTERM)``. On Windows there is no polite signal for a
+    background process, and ``os.kill`` would end only the one process, so the
+    whole process tree is ended instead. Raises the same errors as ``os.kill``.
+    """
+    if not is_windows():
+        os.kill(pid, signal.SIGTERM)
+        return
+    _windows_end_tree(pid)
+
+
+def force_kill_pid(pid: int) -> None:
+    """``os.kill(pid, SIGKILL)``, or ending the whole process tree on Windows."""
+    if not is_windows():
+        os.kill(pid, signal.SIGKILL)
+        return
+    _windows_end_tree(pid)
+
+
+def _windows_end_tree(pid: int) -> None:
+    if not is_pid_alive(pid):
+        raise ProcessLookupError(errno.ESRCH, "No such process")
+    if not kill_process_tree_sync(pid):
+        raise PermissionError(errno.EPERM, "Could not end process")
 
 
 def detached_subprocess_kwargs(platform_name: Optional[str] = None) -> dict:
@@ -82,7 +135,7 @@ def detached_subprocess_kwargs(platform_name: Optional[str] = None) -> dict:
 
 def get_parent_pid(pid: int) -> Optional[int]:
     """Return the parent PID of ``pid``, or None if unavailable."""
-    if sys.platform == "win32":
+    if is_windows():
         try:
             res = subprocess.run(
                 [
@@ -124,7 +177,7 @@ def _scan_command_lines(substring: str) -> Optional[list[int]]:
     necessarily contains the text being searched for.
     """
     my_pid = os.getpid()
-    if sys.platform == "win32":
+    if is_windows():
         escaped = substring.replace("'", "''")
         cmd = [
             "powershell.exe",
@@ -159,7 +212,7 @@ def _scan_command_lines(substring: str) -> Optional[list[int]]:
     if res.returncode != 0:
         return None
     lines = (res.stdout or "").splitlines()
-    if sys.platform == "win32":
+    if is_windows():
         return [int(line.strip()) for line in lines if line.strip().isdigit()]
     pids: list[int] = []
     for line in lines:
@@ -190,7 +243,10 @@ def kill_process_tree_sync(pid: int, *, grace_seconds: float = 2.0) -> bool:
     """Terminate ``pid`` and all descendant processes synchronously."""
     if not is_pid_alive(pid):
         return True
-    if sys.platform == "win32":
+    if is_windows():
+        # Windows reuses process numbers quickly, so a stale one can be ours.
+        if int(pid) == os.getpid():
+            return False
         try:
             subprocess.run(
                 ["taskkill", "/PID", str(int(pid)), "/T", "/F"],
@@ -200,7 +256,13 @@ def kill_process_tree_sync(pid: int, *, grace_seconds: float = 2.0) -> bool:
             )
         except Exception:
             pass
-        return not is_pid_alive(pid)
+        # Windows can take a moment to finish ending a process.
+        deadline = time.monotonic() + max(0.0, grace_seconds)
+        while is_pid_alive(pid):
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+        return True
 
     sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
     my_pgid = os.getpgid(os.getpid()) if hasattr(os, "getpgid") else -1
@@ -237,6 +299,9 @@ def kill_process_tree_sync(pid: int, *, grace_seconds: float = 2.0) -> bool:
 
 
 async def kill_process_tree_async(pid: int, *, grace_seconds: float = 3.0) -> bool:
+    # Imported here so the heartbeat hook, which runs on every beat, stays quick.
+    import asyncio
+
     return await asyncio.to_thread(
         kill_process_tree_sync, pid, grace_seconds=grace_seconds
     )

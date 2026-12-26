@@ -813,7 +813,7 @@ async def test_detect_ostk_trust_modified_since_signed_warns():
 async def test_detect_ostk_trust_missing_binary():
     from services.provider_detection import detect_ostk_trust
 
-    with patch("shutil.which", return_value=None):
+    with patch("services.cli_paths.resolve_cli_binary", return_value=None):
         res = await detect_ostk_trust()
 
     assert res["ostk_available"] is False

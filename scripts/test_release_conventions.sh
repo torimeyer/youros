@@ -211,6 +211,22 @@ else
             assert "ostk ${PLATFORM} tarball HTTP ${HTTP_CODE} (expected 200)" 1
         fi
     done
+
+    ZIP="ostk-${VERSION_NUMBER}-x86_64-pc-windows-msvc.zip"
+    URL="https://github.com/${OSTK_REPO}/releases/download/${VERSION}/${ZIP}"
+    HTTP_CODE=$(curl --connect-timeout 5 -m 15 -sIL -o /dev/null -w "%{http_code}" "$URL" 2>/dev/null)
+    [ -z "$HTTP_CODE" ] && HTTP_CODE="000"
+    if [ "$HTTP_CODE" = "200" ]; then
+        assert "ostk x86_64-pc-windows-msvc zip HTTP 200" 0
+    else
+        assert "ostk x86_64-pc-windows-msvc zip HTTP ${HTTP_CODE} (expected 200)" 1
+    fi
+
+    if grep -q '^### On Windows$' "$DIR/README.md" && [ -f "$DIR/install.ps1" ]; then
+        assert "README documents native Windows install and install.ps1 exists" 0
+    else
+        assert "README documents native Windows install and install.ps1 exists" 1
+    fi
 fi
 
 echo ""
