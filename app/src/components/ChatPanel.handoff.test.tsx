@@ -135,6 +135,7 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
       ],
     })
 
+    await screen.findByTestId('chat-pill-codex')
     const trigger = await screen.findByTestId('chat-handoff-trigger')
     expect(screen.queryByTestId('chat-handoff-bar')).toBeNull()
     const toolbar = screen.getByTestId('chat-composer-toolbar')
@@ -177,9 +178,10 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
       ],
     })
 
+    await screen.findByTestId('chat-pill-codex')
     const trigger = await screen.findByTestId('chat-handoff-trigger')
     fireEvent.click(trigger)
-    expect(screen.getByTestId('chat-handoff-claude')).toHaveTextContent('Hand off to Claude')
+    expect(await screen.findByTestId('chat-handoff-claude')).toHaveTextContent('Hand off to Claude')
     expect(screen.getByTestId('chat-handoff-codex')).toHaveTextContent('Hand off to Codex')
     expect(screen.queryByTestId('chat-handoff-gemini')).toBeNull()
   })
@@ -194,9 +196,10 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
       ],
     })
 
+    await screen.findByTestId('chat-pill-codex')
     const trigger = await screen.findByTestId('chat-handoff-trigger')
     fireEvent.click(trigger)
-    expect(screen.getByTestId('chat-handoff-claude')).toHaveTextContent('Hand off to Claude')
+    expect(await screen.findByTestId('chat-handoff-claude')).toHaveTextContent('Hand off to Claude')
     expect(screen.getByTestId('chat-handoff-gemini')).toHaveTextContent('Hand off to Gemini')
     expect(screen.queryByTestId('chat-handoff-codex')).toBeNull()
   })
@@ -254,9 +257,10 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
       ],
     })
 
+    await screen.findByTestId('chat-pill-codex')
     const trigger = await screen.findByTestId('chat-handoff-trigger')
     fireEvent.click(trigger)
-    const geminiHandoffBtn = screen.getByTestId('chat-handoff-gemini')
+    const geminiHandoffBtn = await screen.findByTestId('chat-handoff-gemini')
     fireEvent.click(geminiHandoffBtn)
 
     expect(useAppStore.getState().defaultChatModel).toBe('gemini')
@@ -296,9 +300,10 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
       ],
     })
 
+    await screen.findByTestId('chat-pill-codex')
     const trigger = await screen.findByTestId('chat-handoff-trigger')
     fireEvent.click(trigger)
-    const codexHandoffBtn = screen.getByTestId('chat-handoff-codex')
+    const codexHandoffBtn = await screen.findByTestId('chat-handoff-codex')
     fireEvent.click(codexHandoffBtn)
 
     expect(useAppStore.getState().defaultChatModel).toBe('codex')
