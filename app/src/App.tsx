@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, lazy, Suspense, memo } from 'react'
+import { useEffect, useState, useCallback, useRef, lazy, Suspense, memo } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useNotificationStore } from './stores/notifications'
 import { Layout } from './components/Layout'
@@ -123,6 +123,16 @@ export default function App() {
   const bootText = darkMode ? '#9ca3af' : '#475569'
   const [remoteSession, setRemoteSession] = useState<RemoteSessionState | null>(null)
   const [remoteRevokedMessage, setRemoteRevokedMessage] = useState<string | null>(null)
+  const autoOpenedMobileChatRef = useRef(false)
+
+  const maybeAutoOpenMobileChat = useCallback((allowPairPath = false) => {
+    if (autoOpenedMobileChatRef.current) return
+    if (typeof window === 'undefined' || window.innerWidth >= 1024) return
+    const path = window.location.pathname
+    if (path !== '/' && !(allowPairPath && path === '/pair')) return
+    autoOpenedMobileChatRef.current = true
+    useAppStore.getState().setChatOpen(true)
+  }, [])
 
   const checkRemoteAndHydrate = useCallback(async () => {
     const session = await fetchRemoteSession()
@@ -141,9 +151,12 @@ export default function App() {
         setRemoteCsrfToken(session.csrf_token)
       }
       setRemoteSessionActive(true)
+      if (session.is_remote === true && session.authenticated === true) {
+        maybeAutoOpenMobileChat(false)
+      }
     }
     hydrateFromServer()
-  }, [hydrateFromServer])
+  }, [hydrateFromServer, maybeAutoOpenMobileChat])
 
   // Check remote companion session first on boot (fail-open for local Mac),
   // then pull the latest settings from the server so the server is the source
@@ -189,9 +202,10 @@ export default function App() {
         label: paired.label,
         permission: paired.permission,
       })
+      maybeAutoOpenMobileChat(true)
       hydrateFromServer()
     },
-    [hydrateFromServer],
+    [hydrateFromServer, maybeAutoOpenMobileChat],
   )
 
   // OAuth callback cleanup: strip ?atlassian_connected=true and surface
@@ -373,6 +387,7 @@ export default function App() {
         }>
         <Routes>
           <Route path="/pair" element={<RemotePairingScreen onPaired={() => { window.location.href = '/' }} />} />
+          <Route path="/approvals/*" element={<Navigate to="/" replace />} />
           {TEAM_MODE_VISIBLE && enterpriseEnabled && (
             <>
               <Route path="share/:token" element={<ShareView />} />

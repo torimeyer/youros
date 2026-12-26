@@ -346,7 +346,14 @@ export function Layout() {
         }}
       >
         <div className="flex-1">
-          <div className="px-4 pt-3 space-y-2 empty:hidden">
+          <div
+            data-testid="layout-banners"
+            className={
+              !isDesktop && chatOpen
+                ? 'fixed top-[calc(env(safe-area-inset-top,0px)+3.25rem)] left-0 right-0 z-[55] px-3 space-y-2 empty:hidden pointer-events-auto'
+                : 'px-4 pt-3 space-y-2 empty:hidden'
+            }
+          >
             <MacAvailabilityBanner
               status={macStatus}
               lastSeenAt={lastSeenAt}

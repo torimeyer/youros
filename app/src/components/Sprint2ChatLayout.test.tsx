@@ -180,7 +180,7 @@ describe('Sprint 2 Track 2A: ChatPanel ergonomics, Stop button, contrast, and ac
     expect(talkingToGemini.className).toContain('dark:text-emerald-400')
   })
 
-  it('uses valid sibling buttons for chat tabs, keeps active tab close visible, and labels action buttons', () => {
+  it('uses valid sibling buttons for chat sessions, keeps delete buttons visible in the switcher, and labels action buttons', () => {
     Object.defineProperty(window, 'SpeechRecognition', {
       writable: true,
       configurable: true,
@@ -193,28 +193,30 @@ describe('Sprint 2 Track 2A: ChatPanel ergonomics, Stop button, contrast, and ac
       </MemoryRouter>
     )
 
-    // Add a second tab so close buttons render
+    // Add a second session and open the session switcher sheet
     fireEvent.click(screen.getByTestId('new-tab-button'))
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
 
     const tabBar = screen.getByTestId('tab-bar')
+    const sheet = screen.getByTestId('chat-sessions-sheet')
     // No nested [role="button"] inside any <button>
     expect(tabBar.querySelector('button [role="button"]')).toBeNull()
     expect(tabBar.querySelector('button button')).toBeNull()
+    expect(sheet.querySelector('button [role="button"]')).toBeNull()
+    expect(sheet.querySelector('button button')).toBeNull()
 
-    const closeTabButtons = Array.from(tabBar.querySelectorAll('[data-testid^="close-tab-"]'))
+    const closeTabButtons = Array.from(sheet.querySelectorAll('[data-testid^="close-tab-"]'))
     expect(closeTabButtons).toHaveLength(2)
     closeTabButtons.forEach((btn) => {
       expect(btn.tagName).toBe('BUTTON')
-      expect(btn.getAttribute('aria-label')).toMatch(/close tab/i)
+      expect(btn.getAttribute('aria-label')).toMatch(/delete/i)
+      // Delete buttons must be visible without hover (not opacity-0)
+      expect(btn.className).not.toContain('opacity-0')
     })
-
-    // Second tab is active, so its close button must be visible without hover (not opacity-0)
-    expect(closeTabButtons[1].className).toContain('opacity-100')
-    expect(closeTabButtons[1].className).not.toContain('opacity-0')
 
     // Action buttons carry descriptive aria-labels
     expect(screen.getByRole('button', { name: /clear.*history/i })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /close chat/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Close chat' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /attach a file/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /voice input/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /send message/i })).toBeInTheDocument()
@@ -287,9 +289,9 @@ describe('Sprint 2 Track 2A: Layout lazy ChatPanel, skip link, and synced Cmd+1.
     })
     expect(mockedGet).toHaveBeenCalledWith('/chat/history')
 
-    // Create a second tab, close chat, re-open chat -> tab state is preserved
+    // Create a second session, close chat, re-open chat -> session state is preserved
     fireEvent.click(screen.getByTestId('new-tab-button'))
-    expect(screen.getAllByTestId(/^close-tab-/)).toHaveLength(2)
+    expect(screen.getByTestId('session-count-badge')).toHaveTextContent('2')
 
     await act(async () => {
       useAppStore.setState({ chatOpen: false })
@@ -302,6 +304,8 @@ describe('Sprint 2 Track 2A: Layout lazy ChatPanel, skip link, and synced Cmd+1.
     await waitFor(() => {
       expect(screen.getByTestId('chat-input')).toBeInTheDocument()
     })
+    expect(screen.getByTestId('session-count-badge')).toHaveTextContent('2')
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
     expect(screen.getAllByTestId(/^close-tab-/)).toHaveLength(2)
   })
 

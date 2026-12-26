@@ -1349,6 +1349,7 @@ describe('ChatPanel', () => {
         expect(await screen.findByText('Saved plan')).toBeVisible()
         expect(screen.getAllByText('One saved reply')).toHaveLength(1)
         expect(get.mock.calls.filter(([url]) => url.startsWith('/task-plan/chat'))).toHaveLength(1)
+        fireEvent.click(screen.getByTestId('session-switcher-trigger'))
         fireEvent.click(screen.getByText('Separate'))
         expect(screen.queryByText('Saved plan')).toBeNull()
       } finally {
@@ -1372,6 +1373,8 @@ describe('ChatPanel', () => {
       vi.mocked(api.delete).mockRejectedValueOnce(new Error('offline'))
       try {
         render(<ChatPanel />)
+        await screen.findByTestId('session-count-badge')
+        fireEvent.click(screen.getByTestId('session-switcher-trigger'))
         fireEvent.click(await screen.findByTestId('close-tab-gone'))
         expect(screen.queryByText('Close me')).toBeNull()
         expect(api.delete).toHaveBeenCalledWith('/chat/history/tabs/gone')
@@ -1800,12 +1803,14 @@ describe('ChatPanel', () => {
     it('multi-ai status pill clears when switching to an existing tab', async () => {
       const { rerender } = render(<ChatPanel />)
 
-      // Open a second tab first so there are two tabs in the bar.
+      // Open a second session first so there are two sessions in the switcher.
       fireEvent.click(screen.getByTestId('new-tab-button'))
 
-      // Switch back to the first tab (index 0).
-      const tabs = screen.getAllByTestId(/^tab-/)
-      fireEvent.click(tabs[0])
+      // Switch back to the first session (index 0).
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      const firstSheet = screen.getByTestId('chat-sessions-sheet')
+      const firstRows = Array.from(firstSheet.querySelectorAll('[data-testid^="tab-"]'))
+      fireEvent.click(firstRows[0])
 
       // Drive a multi-AI conversation on tab 0.
       mockLastMessage = {
@@ -1820,8 +1825,11 @@ describe('ChatPanel', () => {
       rerender(<ChatPanel />)
       expect(screen.getByTestId('multi-ai-status-pill')).toBeTruthy()
 
-      // Switch to the second tab — pill must vanish.
-      fireEvent.click(tabs[1])
+      // Switch to the second session: pill must vanish.
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      const secondSheet = screen.getByTestId('chat-sessions-sheet')
+      const secondRows = Array.from(secondSheet.querySelectorAll('[data-testid^="tab-"]'))
+      fireEvent.click(secondRows[1])
       await waitFor(() => {
         expect(screen.queryByTestId('multi-ai-status-pill')).toBeNull()
       })
@@ -3976,6 +3984,161 @@ describe('ChatPanel', () => {
       fireEvent.change(searchInput, { target: { value: '' } })
       expect(screen.queryByRole('status')).toBeNull()
       expect(screen.getByText('Type to search for GIFs')).toBeTruthy()
+    })
+  })
+
+  describe('persistent connection, per-session state, queued watchdog, and rename', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('keeps WebSocket connected when chatOpen becomes false and preserves tokens received while hidden', async () => {
+      const { rerender } = render(<ChatPanel />)
+
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'Work in background' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      const sentPayload = mockSend.mock.calls.find(c => c[0]?.messages)?.[0]
+      expect(sentPayload?.tab_id).toBeTruthy()
+
+      mockDisconnect.mockClear()
+
+      // Hide chat panel (switching to Tasks or Agents on mobile)
+      act(() => {
+        useAppStore.setState({ chatOpen: false })
+      })
+      rerender(<ChatPanel />)
+
+      expect(screen.queryByTestId('chat-input')).toBeNull()
+      expect(mockDisconnect).not.toHaveBeenCalled()
+
+      // Tokens arrive while hidden
+      mockLastMessage = { type: 'token', data: 'Completed while hidden.', tab_id: sentPayload.tab_id } as unknown as { type: string; data?: unknown }
+      rerender(<ChatPanel />)
+      mockLastMessage = { type: 'done', tab_id: sentPayload.tab_id } as unknown as { type: string; data?: unknown }
+      rerender(<ChatPanel />)
+
+      // Return to Chat: completed reply is immediately visible
+      act(() => {
+        useAppStore.setState({ chatOpen: true })
+      })
+      rerender(<ChatPanel />)
+
+      expect(screen.getByText('Completed while hidden.')).toBeTruthy()
+    })
+
+    it('preserves unsent composer draft per session when switching away and back', () => {
+      render(<ChatPanel />)
+
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'Unsent draft for session one' } })
+      expect(input).toHaveValue('Unsent draft for session one')
+
+      // Create second session: composer is cleared for the new session
+      fireEvent.click(screen.getByTestId('new-tab-button'))
+      expect(screen.getByTestId('chat-input')).toHaveValue('')
+
+      fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'Draft two' } })
+      expect(screen.getByTestId('chat-input')).toHaveValue('Draft two')
+
+      // Switch back to session one: original draft is restored
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      const sheetOne = screen.getByTestId('chat-sessions-sheet')
+      const rows = Array.from(sheetOne.querySelectorAll('[data-testid^="tab-"]'))
+      fireEvent.click(rows[0])
+      expect(screen.getByTestId('chat-input')).toHaveValue('Unsent draft for session one')
+
+      // Switch back to session two: second draft is also preserved
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      const sheetTwo = screen.getByTestId('chat-sessions-sheet')
+      const rowsAgain = Array.from(sheetTwo.querySelectorAll('[data-testid^="tab-"]'))
+      fireEvent.click(rowsAgain[1])
+      expect(screen.getByTestId('chat-input')).toHaveValue('Draft two')
+    })
+
+    it('marks session B as queued while session A is working and does not fire the 10s disconnect watchdog', () => {
+      vi.useFakeTimers()
+      const { rerender } = render(<ChatPanel />)
+
+      // Start streaming in session A
+      const inputA = screen.getByTestId('chat-input')
+      fireEvent.change(inputA, { target: { value: 'Session A task' } })
+      fireEvent.keyDown(inputA, { key: 'Enter' })
+
+      const sentA = mockSend.mock.calls.find(c => c[0]?.messages)?.[0]
+      expect(sentA?.tab_id).toBeTruthy()
+
+      // Acknowledge server event on A so A itself is actively streaming
+      mockLastMessage = { type: 'thinking', tab_id: sentA.tab_id } as unknown as { type: string; data?: unknown }
+      rerender(<ChatPanel />)
+
+      // Open session B and send a message while A is still working
+      fireEvent.click(screen.getByTestId('new-tab-button'))
+      const inputB = screen.getByTestId('chat-input')
+      fireEvent.change(inputB, { target: { value: 'Session B follow-up' } })
+      fireEvent.keyDown(inputB, { key: 'Enter' })
+      rerender(<ChatPanel />)
+
+      // Session B shows "Waiting for <session A name>"
+      const indicator = screen.getByTestId('queued-session-indicator')
+      expect(indicator.textContent).toContain('Waiting for Session A task')
+
+      // Advance past the 10-second watchdog: must NOT disconnect or show timeout error
+      mockDisconnect.mockClear()
+      act(() => {
+        vi.advanceTimersByTime(15_000)
+      })
+      rerender(<ChatPanel />)
+
+      expect(mockDisconnect).not.toHaveBeenCalled()
+      expect(screen.queryByText(/No response after 10 seconds/i)).toBeNull()
+      expect(screen.getByTestId('queued-session-indicator')).toBeTruthy()
+    })
+
+    it('renames a session and persists the new title to history save', async () => {
+      const { api } = await import('../lib/api')
+      const get = vi.mocked(api.get)
+      const original = get.getMockImplementation()!
+      get.mockImplementation(async (path) =>
+        path === '/chat/history'
+          ? {
+              active_tab_id: 'tab-rename',
+              tabs: [{ id: 'tab-rename', name: 'Old title', messages: [] }],
+            }
+          : {},
+      )
+      try {
+        render(<ChatPanel />)
+        await waitFor(() => {
+          expect(screen.getByTestId('session-switcher-trigger')).toHaveTextContent('Old title')
+        })
+
+        // Open switcher, start rename, enter new title, and submit with Enter
+        fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+        fireEvent.click(screen.getByTestId('rename-session-tab-rename'))
+        const renameInput = screen.getByTestId('rename-input-tab-rename')
+        fireEvent.change(renameInput, { target: { value: 'Weekly plan' } })
+        fireEvent.keyDown(renameInput, { key: 'Enter' })
+
+        expect(screen.getByTestId('session-switcher-trigger')).toHaveTextContent('Weekly plan')
+
+        await waitFor(
+          () => {
+            const putCall = vi.mocked(api.put).mock.calls
+              .filter(([p]) => p === '/chat/history')
+              .at(-1)
+            expect(putCall?.[1]).toMatchObject({
+              tabs: expect.arrayContaining([
+                expect.objectContaining({ id: 'tab-rename', name: 'Weekly plan' }),
+              ]),
+            })
+          },
+          { timeout: 2000 },
+        )
+      } finally {
+        get.mockImplementation(original)
+      }
     })
   })
 

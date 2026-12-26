@@ -51,127 +51,135 @@ beforeEach(() => {
 })
 
 describe('ChatPanel tabs', () => {
-  it('renders one tab by default', () => {
+  it('renders one session by default', () => {
     render(<ChatPanel />)
     const tabBar = screen.getByTestId('tab-bar')
-    // One tab text + one "+" button visible (no close button when single tab)
-    expect(within(tabBar).getByText('New Chat')).toBeInTheDocument()
+    // Active session trigger shows "New chat" and "+" button is visible
+    expect(within(tabBar).getByTestId('session-switcher-trigger')).toHaveTextContent('New chat')
     expect(within(tabBar).getByTestId('new-tab-button')).toBeInTheDocument()
+    expect(within(tabBar).queryByTestId('session-count-badge')).toBeNull()
   })
 
-  it('default tab is named "New Chat"', () => {
+  it('default session displays as "New chat"', () => {
     render(<ChatPanel />)
-    expect(screen.getByText('New Chat')).toBeInTheDocument()
+    expect(screen.getByTestId('session-switcher-trigger')).toHaveTextContent('New chat')
   })
 
-  it('creates a new tab when the "+" button is clicked', async () => {
+  it('creates a new session when the "+" button is clicked', async () => {
     const user = userEvent.setup()
     render(<ChatPanel />)
     const newTabBtn = screen.getByTestId('new-tab-button')
     await user.click(newTabBtn)
 
-    // Two tabs should now exist
-    const tabButtons = screen.getAllByText('New Chat')
-    expect(tabButtons.length).toBe(2)
+    // Session count badge shows 2, and opening the switcher shows 2 session rows
+    expect(screen.getByTestId('session-count-badge')).toHaveTextContent('2')
+    await user.click(screen.getByTestId('session-switcher-trigger'))
+    const sheet = screen.getByTestId('chat-sessions-sheet')
+    const rows = sheet.querySelectorAll('[data-testid^="tab-"]')
+    expect(rows.length).toBe(2)
   })
 
-  it('switches between tabs', async () => {
+  it('switches between sessions', async () => {
     const user = userEvent.setup()
     render(<ChatPanel />)
 
-    // Create a second tab
+    // Create a second session
     const newTabBtn = screen.getByTestId('new-tab-button')
     await user.click(newTabBtn)
 
-    // Both tabs named "New Chat" but we have 2 of them
-    const tabButtons = screen.getAllByText('New Chat')
-    expect(tabButtons.length).toBe(2)
+    await user.click(screen.getByTestId('session-switcher-trigger'))
+    const sheet = screen.getByTestId('chat-sessions-sheet')
+    const rows = Array.from(sheet.querySelectorAll('[data-testid^="tab-"]'))
+    expect(rows.length).toBe(2)
 
-    // Click the first tab
-    await user.click(tabButtons[0])
-    // No error means switching works
+    // Click the first session row to switch back
+    await user.click(rows[0])
+    expect(screen.queryByTestId('chat-sessions-sheet')).toBeNull()
   })
 
-  it('does not show close button when only one tab exists', () => {
+  it('does not show inline close buttons in the collapsed trigger bar', () => {
     render(<ChatPanel />)
     const tabBar = screen.getByTestId('tab-bar')
-    // The close-tab button should not exist
     const closeButtons = tabBar.querySelectorAll('[data-testid^="close-tab-"]')
     expect(closeButtons.length).toBe(0)
   })
 
-  it('shows close buttons when multiple tabs exist', async () => {
+  it('shows delete buttons for each session inside the switcher when multiple sessions exist', async () => {
     const user = userEvent.setup()
     render(<ChatPanel />)
 
-    // Add a second tab
+    // Add a second session
     await user.click(screen.getByTestId('new-tab-button'))
+    await user.click(screen.getByTestId('session-switcher-trigger'))
 
-    const tabBar = screen.getByTestId('tab-bar')
-    const closeButtons = tabBar.querySelectorAll('[data-testid^="close-tab-"]')
+    const sheet = screen.getByTestId('chat-sessions-sheet')
+    const closeButtons = sheet.querySelectorAll('[data-testid^="close-tab-"]')
     expect(closeButtons.length).toBe(2)
   })
 
-  it('closes a tab when its close button is clicked', async () => {
+  it('deletes a session when its delete button is clicked', async () => {
     const user = userEvent.setup()
     render(<ChatPanel />)
 
-    // Add a second tab
+    // Add a second session
     await user.click(screen.getByTestId('new-tab-button'))
+    await user.click(screen.getByTestId('session-switcher-trigger'))
 
-    const tabBar = screen.getByTestId('tab-bar')
-    let closeButtons = tabBar.querySelectorAll('[data-testid^="close-tab-"]')
+    const sheet = screen.getByTestId('chat-sessions-sheet')
+    let closeButtons = sheet.querySelectorAll('[data-testid^="close-tab-"]')
     expect(closeButtons.length).toBe(2)
 
-    // Close the first tab
+    // Delete the first (empty) session
     await user.click(closeButtons[0])
 
-    // Now only one tab, so close buttons disappear
-    closeButtons = tabBar.querySelectorAll('[data-testid^="close-tab-"]')
-    expect(closeButtons.length).toBe(0)
-
-    // One tab + "+" button = 2 buttons
-    const buttons = within(tabBar).getAllByRole('button')
-    expect(buttons.length).toBe(2)
+    // Only one session remains, so count badge disappears
+    expect(screen.queryByTestId('session-count-badge')).toBeNull()
+    closeButtons = sheet.querySelectorAll('[data-testid^="close-tab-"]')
+    expect(closeButtons.length).toBe(1)
   })
 
-  it('cannot close the last remaining tab', async () => {
+  it('cannot delete the last remaining session', async () => {
+    const user = userEvent.setup()
     render(<ChatPanel />)
-    const tabBar = screen.getByTestId('tab-bar')
-    const closeButtons = tabBar.querySelectorAll('[data-testid^="close-tab-"]')
-    // No close button rendered for a single tab
-    expect(closeButtons.length).toBe(0)
+    await user.click(screen.getByTestId('session-switcher-trigger'))
+    const sheet = screen.getByTestId('chat-sessions-sheet')
+    const closeButtons = sheet.querySelectorAll('[data-testid^="close-tab-"]')
+    expect(closeButtons.length).toBe(1)
+
+    await user.click(closeButtons[0])
+    expect(sheet.querySelectorAll('[data-testid^="tab-"]').length).toBe(1)
   })
 
-  it('each tab has independent messages', async () => {
+  it('each session has independent messages', async () => {
     const user = userEvent.setup()
     render(<ChatPanel />)
 
-    // Type a message in the first tab input
+    // Type a message in the first session input
     const input = screen.getByTestId('chat-input')
     await user.type(input, 'Hello from tab one')
-    // The input should have the text
     expect(input).toHaveValue('Hello from tab one')
 
-    // Create a new tab
+    // Create a new session
     await user.click(screen.getByTestId('new-tab-button'))
 
-    // The new tab should show the empty state message since it has no messages.
+    // The new session should show the empty state message and a fresh composer
     expect(screen.getByText(/Talking to/)).toBeInTheDocument()
+    expect(screen.getByTestId('chat-input')).toHaveValue('')
   })
 
-  it('active tab is visually distinct with white text', async () => {
+  it('active session is visually distinct inside the switcher', async () => {
     const user = userEvent.setup()
     render(<ChatPanel />)
 
-    // Add a second tab
+    // Add a second session
     await user.click(screen.getByTestId('new-tab-button'))
+    await user.click(screen.getByTestId('session-switcher-trigger'))
 
-    // The second tab (newly created) should be active and have white text class
-    const tabButtons = screen.getAllByText('New Chat')
-    // The second one is the new active tab (themed: slate-900 in light, white in dark)
-    expect(tabButtons[1].closest('button')).toHaveClass('dark:text-white')
-    // The first one should be inactive
-    expect(tabButtons[0].closest('button')).toHaveClass('text-slate-500')
+    const sheet = screen.getByTestId('chat-sessions-sheet')
+    const rows = Array.from(sheet.querySelectorAll('[data-testid^="tab-"]'))
+    expect(rows.length).toBe(2)
+    // The second session (newly created) is active and highlighted
+    expect(rows[1].className).toContain('border-blue-500/40')
+    expect(rows[0].className).toContain('border-transparent')
   })
 })

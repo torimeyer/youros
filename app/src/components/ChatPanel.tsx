@@ -48,6 +48,8 @@ import SpecWizard from './SpecWizard'
 import MemoryPill from './MemoryPill'
 import ReceiptsPill, { type ReceiptsStatus } from './ReceiptsPill'
 import { createSlashCommands, filterCommands } from '../lib/slashCommands'
+import { ChatSessionsBar, type ChatSessionItem } from './ChatSessionsBar'
+import { useMobileKeyboardOpen } from '../hooks/useMobileKeyboardOpen'
 
 // Local cache key. The server is the source of truth for chat history.
 // We still mirror to localStorage so the very first paint after a hard
@@ -205,6 +207,102 @@ export interface ChatTab {
   messages: Message[]
   /** ISO timestamp of the last message or tab creation. Used to prune old tabs. */
   updatedAt?: string
+  /** When true, the conversation is hidden from the main list but preserved in history. */
+  archived?: boolean
+}
+
+function mergeTabMessages(localMessages: Message[], serverMessages: Message[]): Message[] {
+  const reconciledServer = reconcileLegacyReplies(serverMessages)
+  if (localMessages.length === 0) return reconciledServer
+  if (reconciledServer.length === 0) return reconcileLegacyReplies(localMessages)
+
+  const seenIds = new Set<string>()
+  const merged: Message[] = []
+  const localById = new Map(localMessages.map(m => [m.id, m]))
+
+  for (const srvMsg of reconciledServer) {
+    seenIds.add(srvMsg.id)
+    const localMatch = localById.get(srvMsg.id)
+    // Prefer server message when it has content, preserving any local-only fields like imageUrl.
+    if (localMatch && localMatch.imageUrl && !srvMsg.imageUrl) {
+      merged.push({ ...srvMsg, imageUrl: localMatch.imageUrl })
+    } else {
+      merged.push(srvMsg)
+    }
+  }
+
+  for (const localMsg of localMessages) {
+    if (!seenIds.has(localMsg.id)) {
+      // Avoid duplicating an empty placeholder if server already saved a completed reply
+      // after the same user message.
+      const isEmptyAssistant =
+        localMsg.role === 'assistant' &&
+        !localMsg.content?.trim() &&
+        !localMsg.toolCalls?.length &&
+        !localMsg.gifUrl &&
+        !localMsg.imageUrl
+      if (isEmptyAssistant) {
+        const lastMerged = merged[merged.length - 1]
+        if (lastMerged && lastMerged.role === 'assistant' && lastMerged.content?.trim()) {
+          continue
+        }
+      }
+      merged.push(localMsg)
+      seenIds.add(localMsg.id)
+    }
+  }
+
+  return reconcileLegacyReplies(merged)
+}
+
+function mergeServerHistoryTabs(
+  localTabs: ChatTab[],
+  serverTabs: ChatTab[],
+  closedTabIds: Record<string, string>,
+  streamingByTab: Record<string, boolean>,
+): ChatTab[] {
+  const localById = new Map(localTabs.map(t => [t.id, t]))
+  const merged: ChatTab[] = []
+  const seenTabIds = new Set<string>()
+
+  for (const srvTab of serverTabs) {
+    if (srvTab.id in closedTabIds) continue
+    seenTabIds.add(srvTab.id)
+    const localTab = localById.get(srvTab.id)
+    if (!localTab) {
+      merged.push({
+        ...srvTab,
+        messages: reconcileLegacyReplies(srvTab.messages ?? []),
+      })
+      continue
+    }
+    if (streamingByTab[srvTab.id]) {
+      // Do not clobber an actively streaming local tab.
+      merged.push(localTab)
+      continue
+    }
+    const mergedMessages = mergeTabMessages(localTab.messages, srvTab.messages ?? [])
+    const srvTime = srvTab.updatedAt ? new Date(srvTab.updatedAt).getTime() : 0
+    const localTime = localTab.updatedAt ? new Date(localTab.updatedAt).getTime() : 0
+    const useLocalMeta = localTime > srvTime
+    merged.push({
+      ...srvTab,
+      ...localTab,
+      name: useLocalMeta ? localTab.name : (srvTab.name || localTab.name),
+      archived: useLocalMeta ? localTab.archived : (srvTab.archived ?? localTab.archived),
+      updatedAt: useLocalMeta ? localTab.updatedAt : (srvTab.updatedAt ?? localTab.updatedAt),
+      messages: mergedMessages,
+    })
+  }
+
+  // Keep any local tabs not yet persisted on the server.
+  for (const localTab of localTabs) {
+    if (!seenTabIds.has(localTab.id) && !(localTab.id in closedTabIds)) {
+      merged.push(localTab)
+    }
+  }
+
+  return merged.length > 0 ? merged : localTabs
 }
 
 function genId(): string {
@@ -810,16 +908,97 @@ export function ChatPanel() {
     typeof window !== 'undefined' &&
     ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window)
   )
-  const [isStreaming, setIsStreaming] = useState(false)
-  // Gate for the "instant thinking dots" indicator. Set synchronously in
-  // the send handlers so the ThinkingDots render in the same React commit
-  // as the user's bubble. Cleared as soon as the first server event for
-  // this turn lands (thinking, token, multi-AI status, turn start, tool
-  // use, done, error). Without this, the assistant bubble briefly paints
-  // with just the model label and no dots while the socket hop to the
-  // server completes.
-  const [placeholderAwaitingServer, setPlaceholderAwaitingServer] = useState(false)
-  const [currentModel, setCurrentModel] = useState<string | null>(null)
+  const mobileKeyboardOpen = useMobileKeyboardOpen()
+  const [streamingByTab, setStreamingByTab] = useState<Record<string, boolean>>({})
+  const streamingByTabRef = useRef<Record<string, boolean>>({})
+  streamingByTabRef.current = streamingByTab
+  const [queuedByTab, setQueuedByTab] = useState<Record<string, boolean>>({})
+  const queuedByTabRef = useRef<Record<string, boolean>>({})
+  queuedByTabRef.current = queuedByTab
+  // Gate for the "instant thinking dots" indicator, tracked per tab so
+  // switching tabs never loses a pending turn's indicator.
+  const [awaitingServerByTab, setAwaitingServerByTab] = useState<Record<string, boolean>>({})
+  const awaitingServerByTabRef = useRef<Record<string, boolean>>({})
+  awaitingServerByTabRef.current = awaitingServerByTab
+  const [progressByTab, setProgressByTab] = useState<Record<string, { step: number; maxSteps: number } | null>>({})
+  const [modelByTab, setModelByTab] = useState<Record<string, string | null>>({})
+  const modelByTabRef = useRef<Record<string, string | null>>({})
+  modelByTabRef.current = modelByTab
+  const [draftByTab, setDraftByTab] = useState<Record<string, string>>({})
+
+  const isStreaming = Boolean(streamingByTab[activeTabId])
+  const isQueued = Boolean(queuedByTab[activeTabId])
+  const placeholderAwaitingServer = Boolean(awaitingServerByTab[activeTabId])
+  const stepProgress = progressByTab[activeTabId] ?? null
+  const currentModel = modelByTab[activeTabId] ?? null
+
+  const setTabStreaming = useCallback((tabId: string, value: boolean) => {
+    setStreamingByTab(prev => {
+      if (Boolean(prev[tabId]) === value) return prev
+      if (!value) {
+        const next = { ...prev }
+        delete next[tabId]
+        return next
+      }
+      return { ...prev, [tabId]: true }
+    })
+  }, [])
+
+  const setTabQueued = useCallback((tabId: string, value: boolean) => {
+    setQueuedByTab(prev => {
+      if (Boolean(prev[tabId]) === value) return prev
+      if (!value) {
+        const next = { ...prev }
+        delete next[tabId]
+        return next
+      }
+      return { ...prev, [tabId]: true }
+    })
+  }, [])
+
+  const setTabAwaitingServer = useCallback((tabId: string, value: boolean) => {
+    setAwaitingServerByTab(prev => {
+      if (Boolean(prev[tabId]) === value) return prev
+      if (!value) {
+        const next = { ...prev }
+        delete next[tabId]
+        return next
+      }
+      return { ...prev, [tabId]: true }
+    })
+  }, [])
+
+  const setTabProgress = useCallback((tabId: string, value: { step: number; maxSteps: number } | null) => {
+    setProgressByTab(prev => {
+      if (value === null) {
+        if (!(tabId in prev)) return prev
+        const next = { ...prev }
+        delete next[tabId]
+        return next
+      }
+      return { ...prev, [tabId]: value }
+    })
+  }, [])
+
+  const setTabModel = useCallback((tabId: string, value: string | null) => {
+    setModelByTab(prev => {
+      if (value === null) {
+        if (!(tabId in prev)) return prev
+        const next = { ...prev }
+        delete next[tabId]
+        return next
+      }
+      return { ...prev, [tabId]: value }
+    })
+  }, [])
+
+  const setIsStreaming = useCallback((value: boolean) => {
+    setTabStreaming(activeTabIdRef.current, value)
+  }, [setTabStreaming])
+
+  const setPlaceholderAwaitingServer = useCallback((value: boolean) => {
+    setTabAwaitingServer(activeTabIdRef.current, value)
+  }, [setTabAwaitingServer])
 
   const [activeTemplate, setActiveTemplate] = useState<{ name: string; description?: string } | null>(null)
   // Which pathway is powering this response: the local Claude subscription
@@ -1054,11 +1233,11 @@ export function ChatPanel() {
   // grace window fires and 0 tokens were received, we know the model
   // produced no content and should show a retry prompt, not "Done.".
   const bubbleGotTokensRef = useRef<Set<string>>(new Set())
-  // Track whether we have received any real server event (token, thinking,
-  // tool_use, multi_ai_status, etc.) for the current turn. This prevents
-  // the dead-backend timer from firing after the server has started
+  // Track per-tab whether we have received any real server event (token,
+  // thinking, tool_use, multi_ai_status, etc.) for the current turn. This
+  // prevents the dead-backend timer from firing after the server has started
   // responding but before text tokens have landed.
-  const receivedAnyServerEventRef = useRef(false)
+  const receivedAnyServerEventByTabRef = useRef<Record<string, boolean>>({})
   // ETA tracking for the countdown shown during AI response generation.
   // turnStartRef: timestamp when the current send fired.
   // turnDurationHistoryRef: rolling last-5 completed turn durations (ms).
@@ -1087,7 +1266,6 @@ export function ChatPanel() {
   // feedback regression seen on optimize-inline-chat-speed.
   type TrackedAgent = { name: string }
   const [trackedAgents, setTrackedAgents] = useState<TrackedAgent[]>([])
-  const [stepProgress, setStepProgress] = useState<{ step: number; maxSteps: number } | null>(null)
   const [parkedTasks, setParkedTasks] = useState<ParkedTask[]>([])
   // →1733: live status during streaming
   const [liveElapsedSec, setLiveElapsedSec] = useState<number | null>(null)
@@ -1121,15 +1299,15 @@ export function ChatPanel() {
 
   const findMessage = useCallback((id: string) => messages.find(m => m.id === id), [messages])
 
-  // Connect when the chat panel opens; disconnect when it closes.
+  // Connect when the chat panel opens and keep the live WebSocket connected
+  // when chatOpen becomes false so switching to Agents, Tasks, or Home never
+  // drops an in-flight AI reply.
   // Do NOT depend on isConnected here: that would re-trigger connect()
   // on every failed attempt and create an immediate-retry storm.
   // The hook's own exponential backoff handles reconnects after errors.
   useEffect(() => {
     if (chatOpen) {
       connect()
-    } else {
-      disconnect()
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatOpen])
@@ -1138,18 +1316,15 @@ export function ChatPanel() {
     if (!lastMessage) return
 
     // Route streaming frames to their owning tab. Frames tagged with a tab_id
-    // go to that tab's messages regardless of which tab is currently visible.
-    // UI-only state updates (isStreaming, labels, etc.) only apply for the active tab.
+    // go to that tab's messages and per-tab state regardless of which tab is visible.
     const messageTabId = (lastMessage as unknown as { tab_id?: string }).tab_id
-    const targetTabId = messageTabId || activeTabId
-    const isForActiveTab = !messageTabId || messageTabId === activeTabId
+    const currentActiveTabId = activeTabIdRef.current
+    const targetTabId = messageTabId || currentActiveTabId
+    const isForActiveTab = !messageTabId || messageTabId === currentActiveTabId
 
-    // Deduplicate: the effect fires when currentModel changes but
-    // lastMessage has not changed (same object reference). Processing
-    // the same event twice causes a stale `done` from the previous turn
-    // to start a grace timer against the new turn's assistant bubble,
-    // producing a premature "No response received" error while Claude's
-    // first token is still ~5s away.
+    // Deduplicate: processing the same event twice causes a stale `done` from
+    // the previous turn to start a grace timer against the new turn's assistant
+    // bubble, producing a premature "No response received" error.
     if (lastMessage === processedMessageRef.current) return
     processedMessageRef.current = lastMessage
 
@@ -1169,23 +1344,19 @@ export function ChatPanel() {
       }
     }
 
-    // The server has spoken for this turn. Drop the instant-dots gate so
-    // the render falls back to the normal isStreaming driven indicator.
-    // Only update for the active tab; non-active tab events must not clear
-    // the active tab's waiting gate or dead-backend timer.
-    if (isForActiveTab) {
-      setPlaceholderAwaitingServer(false)
+    // The server has spoken for this turn. Drop the instant-dots gate and
+    // queued flag for the owning tab.
+    if (targetTabId) {
+      setTabAwaitingServer(targetTabId, false)
+      if (lastMessage.type !== 'history_trimmed') {
+        setTabQueued(targetTabId, false)
+      }
     }
 
-    // Track that the backend is alive. Any event except bare `done` proves
-    // the server is processing this turn and resets the dead-backend timer.
-    // Previously model_label/template_matched/backend_active were excluded,
-    // which caused a false "no response in 30 seconds" error when the backend
-    // routed quickly but Anthropic's first token took >30s (slow prompt / high
-    // load). Those events still do not count as "real streaming content" for
-    // the ThinkingDots display; that uses isStreaming/placeholderAwaitingServer.
-    if (isForActiveTab && lastMessage.type !== 'done') {
-      receivedAnyServerEventRef.current = true
+    // Track per-tab that the backend is alive. Any event except bare `done`
+    // proves the server is processing this turn and prevents the dead-backend timer.
+    if (targetTabId && lastMessage.type !== 'done') {
+      receivedAnyServerEventByTabRef.current[targetTabId] = true
     }
 
     if (lastMessage.type === 'history_trimmed') {
@@ -1208,7 +1379,7 @@ export function ChatPanel() {
 
     if (isForActiveTab) {
     if (lastMessage.type === 'model_label') {
-      setCurrentModel((lastMessage.data as string) ?? null)
+      setTabModel(targetTabId, (lastMessage.data as string) ?? null)
     } else if (lastMessage.type === 'template_matched') {
       const data = lastMessage.data as unknown as { name: string; description?: string }
       if (data?.name) {
@@ -1221,13 +1392,14 @@ export function ChatPanel() {
       }
     } else if (lastMessage.type === 'thinking') {
       // Ensure streaming state is active so ThinkingDots shows
-      setIsStreaming(true)
+      setTabStreaming(targetTabId, true)
     } else if (lastMessage.type === 'step_progress') {
       const data = lastMessage.data as { step: number; max_steps: number }
       if (data?.step && data?.max_steps) {
-        setStepProgress({ step: data.step, maxSteps: data.max_steps })
+        setTabProgress(targetTabId, { step: data.step, maxSteps: data.max_steps })
       }
     } else if (lastMessage.type === 'token') {
+      setTabStreaming(targetTabId, true)
       // Accumulate streamed char count for →1733 live token estimate.
       setLiveStreamedChars(c => c + ((lastMessage.data as string)?.length ?? 0))
       // Model-tagged tokens (sent by parallel broadcast) must route to
@@ -1774,7 +1946,9 @@ export function ChatPanel() {
         }
         return updated
       })
-      setIsStreaming(false)
+      setTabStreaming(targetTabId, false)
+      setTabQueued(targetTabId, false)
+      setTabAwaitingServer(targetTabId, false)
       // Record turn duration for the ETA rolling average; clear countdown.
       if (turnStartRef.current !== null) {
         const elapsed = Date.now() - turnStartRef.current
@@ -1783,8 +1957,8 @@ export function ChatPanel() {
         turnStartRef.current = null
       }
       setEtaMs(null)
-      setCurrentModel(null)
-      setStepProgress(null)
+      setTabModel(targetTabId, null)
+      setTabProgress(targetTabId, null)
       // →1733: clear live status
       setLiveElapsedSec(null)
       setLiveStreamedChars(0)
@@ -1875,10 +2049,12 @@ export function ChatPanel() {
         Array.from(bubbleIdByModelRef.current.keys()).some(m => m !== errorModel)
 
       if (!hasOtherModelStreaming) {
-        setIsStreaming(false)
-        setPlaceholderAwaitingServer(false)
+        setTabStreaming(targetTabId, false)
+        setTabQueued(targetTabId, false)
+        setTabAwaitingServer(targetTabId, false)
         setEtaMs(null)
-        setCurrentModel(null)
+        setTabModel(targetTabId, null)
+        setTabProgress(targetTabId, null)
         setMultiAiStatus(null)
         currentBubbleIdRef.current = null
       }
@@ -1891,10 +2067,10 @@ export function ChatPanel() {
         }
         const target = updated[idx]
         if (target && target.role === 'assistant') {
-          // Guard: only mark error on an active streaming bubble.
+          // Guard: only mark error on an active streaming or queued bubble.
           // If we are not currently streaming (idle between turns), a background
           // WS reconnect failure must not overwrite a completed response.
-          if (!isStreaming && !placeholderAwaitingServer) return prev
+          if (!isStreaming && !placeholderAwaitingServer && !isQueued) return prev
           // Flag the bubble so the UI renders an inline Retry button.
           // Re-send logic: the Retry button finds the last user message
           // in this tab and replays its content through sendMessage, so
@@ -1915,10 +2091,19 @@ export function ChatPanel() {
       })
     }
     } else {
-      // Non-active tab: write only to that tab's messages; skip all UI-state
-      // updates so the active tab's streaming indicators are not disturbed.
-      // This preserves the response in its source tab while the user views another.
-      if (lastMessage.type === 'token') {
+      // Non-active tab: update that tab's messages and per-tab state maps
+      // without disturbing the active tab's UI overlays.
+      if (lastMessage.type === 'model_label') {
+        setTabModel(targetTabId, (lastMessage.data as string) ?? null)
+      } else if (lastMessage.type === 'thinking') {
+        setTabStreaming(targetTabId, true)
+      } else if (lastMessage.type === 'step_progress') {
+        const data = lastMessage.data as { step: number; max_steps: number }
+        if (data?.step && data?.max_steps) {
+          setTabProgress(targetTabId, { step: data.step, maxSteps: data.max_steps })
+        }
+      } else if (lastMessage.type === 'token') {
+        setTabStreaming(targetTabId, true)
         setMessagesForTab(targetTabId, prev => {
           const updated = [...prev]
           const last = updated[updated.length - 1]
@@ -1933,12 +2118,13 @@ export function ChatPanel() {
           return updated
         })
       } else if (lastMessage.type === 'done') {
+        const tabModel = modelByTabRef.current[targetTabId] ?? null
         setMessagesForTab(targetTabId, prev => {
           const updated = [...prev]
           const last = updated[updated.length - 1]
           if (last && last.role === 'assistant') {
-            const withModel = currentModel && !last.model
-              ? { ...last, model: currentModel }
+            const withModel = tabModel && !last.model
+              ? { ...last, model: tabModel }
               : last
             const resolvedCalls = withModel.toolCalls?.map(tc =>
               tc.result === undefined ? { ...tc, result: '' } : tc,
@@ -1947,6 +2133,11 @@ export function ChatPanel() {
           }
           return updated
         })
+        setTabStreaming(targetTabId, false)
+        setTabQueued(targetTabId, false)
+        setTabAwaitingServer(targetTabId, false)
+        setTabProgress(targetTabId, null)
+        setTabModel(targetTabId, null)
       } else if (lastMessage.type === 'error') {
         setMessagesForTab(targetTabId, prev => {
           const updated = [...prev]
@@ -1962,6 +2153,11 @@ export function ChatPanel() {
           }
           return updated
         })
+        setTabStreaming(targetTabId, false)
+        setTabQueued(targetTabId, false)
+        setTabAwaitingServer(targetTabId, false)
+        setTabProgress(targetTabId, null)
+        setTabModel(targetTabId, null)
       }
     }
   }, [lastMessage, currentModel])
@@ -1971,19 +2167,31 @@ export function ChatPanel() {
   // OPEN but the backend restarted and dropped the TCP connection without
   // a close frame). Disconnect to kill the stale socket so the next send
   // reconnects cleanly, then surface the error.
+  // Skip this watchdog when the active session is queued waiting on another
+  // streaming session on the shared socket.
   useEffect(() => {
+    const targetTabId = activeTabId
     if (!placeholderAwaitingServer && !isStreaming) return
+    const anotherTabStreaming = Object.entries(streamingByTab).some(
+      ([id, s]) => id !== targetTabId && s,
+    )
+    if (isQueued || anotherTabStreaming) return
     // Only start the dead-backend timer when we are waiting and have
     // NOT yet received any real server event for this turn.
-    if (receivedAnyServerEventRef.current) return
+    if (receivedAnyServerEventByTabRef.current[targetTabId]) return
     const deadTimer = setTimeout(() => {
-      // Re-check: if a real event arrived in the meantime, abort.
-      if (receivedAnyServerEventRef.current) return
+      // Re-check: if a real event arrived or another tab is streaming, abort.
+      if (receivedAnyServerEventByTabRef.current[targetTabId]) return
+      const otherStreamingNow = Object.entries(streamingByTabRef.current).some(
+        ([id, s]) => id !== targetTabId && s,
+      )
+      if (queuedByTabRef.current[targetTabId] || otherStreamingNow) return
       // Kill any zombie WebSocket so the next send reconnects fresh.
       disconnect()
-      setIsStreaming(false)
-      setPlaceholderAwaitingServer(false)
-      setMessages(prev => {
+      setTabStreaming(targetTabId, false)
+      setTabQueued(targetTabId, false)
+      setTabAwaitingServer(targetTabId, false)
+      setMessagesForTab(targetTabId, prev => {
         const updated = [...prev]
         const last = updated[updated.length - 1]
         if (last && last.role === 'assistant' && !last.content?.trim()) {
@@ -2000,7 +2208,7 @@ export function ChatPanel() {
       })
     }, 10_000)
     return () => clearTimeout(deadTimer)
-  }, [placeholderAwaitingServer, isStreaming, disconnect])
+  }, [activeTabId, placeholderAwaitingServer, isStreaming, isQueued, streamingByTab, disconnect, setTabStreaming, setTabQueued, setTabAwaitingServer, setMessagesForTab])
 
   // Countdown ticker: ticks every 250ms while a turn is in flight,
   // computing remaining seconds from the send timestamp and etaMs.
@@ -2045,27 +2253,24 @@ export function ChatPanel() {
     if (next !== undefined) sendMessageRef.current(next)
   }, [isStreaming, placeholderAwaitingServer])
 
-  // Reset all per-turn streaming state when the active tab changes.
-  // Without this, switching tabs carries over multiAiStatus ("Claude is
-  // speaking round X of Y"), isStreaming, stepProgress, etc. from the
-  // previous tab onto the new one, causing phantom indicators and empty
-  // bubbles on the first message in the new tab.
+  // Reset panel-local overlays when the active tab changes while preserving
+  // per-tab streaming, queued, progress, model, and draft state maps.
   useEffect(() => {
-    setIsStreaming(false)
-    setPlaceholderAwaitingServer(false)
     setActiveTemplate(null)
     setActiveBackend(null)
     setMultiAiStatus(null)
     setPeerChatPending(null)
     setInlinePrompt(null)
     setActiveStreamingBubbleIds(new Set())
-    setStepProgress(null)
     currentBubbleIdRef.current = null
     bubbleIdByModelRef.current.clear()
     turnQueueRef.current = []
     setQueuedMessages([])  // UAT item 11: tab switch clears the queue
-    turnInFlightRef.current = false
-    receivedAnyServerEventRef.current = false
+    turnInFlightRef.current = Boolean(
+      streamingByTabRef.current[activeTabId] ||
+      awaitingServerByTabRef.current[activeTabId] ||
+      queuedByTabRef.current[activeTabId],
+    )
     setEtaMs(null)
     turnStartRef.current = null
     turnDurationHistoryRef.current = []
@@ -2100,6 +2305,47 @@ export function ChatPanel() {
       cancelled = true
     }
   }, [])
+
+  // Re-fetch and revision-safely merge /api/chat/history when the WebSocket
+  // reconnects (false -> true after mount) or when chatOpen returns (false -> true)
+  // so any server-saved replies while disconnected appear immediately.
+  const prevConnectedRef = useRef(isConnected)
+  const prevChatOpenRef = useRef(chatOpen)
+  const syncHistoryFromServer = useCallback(() => {
+    api
+      .get<ChatHistoryPayload>('/chat/history')
+      .then((data) => {
+        const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
+        if (serverTabs.length === 0) return
+        setTabs(prev =>
+          mergeServerHistoryTabs(
+            prev,
+            serverTabs,
+            closedTabIdsRef.current,
+            streamingByTabRef.current,
+          ),
+        )
+      })
+      .catch(() => {
+        // Server unreachable; keep current local tabs.
+      })
+  }, [])
+
+  useEffect(() => {
+    const wasConnected = prevConnectedRef.current
+    prevConnectedRef.current = isConnected
+    if (!wasConnected && isConnected) {
+      syncHistoryFromServer()
+    }
+  }, [isConnected, syncHistoryFromServer])
+
+  useEffect(() => {
+    const wasOpen = prevChatOpenRef.current
+    prevChatOpenRef.current = chatOpen
+    if (!wasOpen && chatOpen) {
+      syncHistoryFromServer()
+    }
+  }, [chatOpen, syncHistoryFromServer])
 
   // Sync chat model and pathway settings from backend on mount if not already changed locally.
   useEffect(() => {
@@ -2197,14 +2443,14 @@ export function ChatPanel() {
         if (!tab.updatedAt) return true
         return new Date(tab.updatedAt) >= cutoff
       })
-      // Keep at most 10 tabs. If the active tab would be cut, preserve it.
-      if (tabsToSave.length > 10) {
+      // Keep at most 25 tabs. If the active tab would be cut, preserve it.
+      if (tabsToSave.length > 25) {
         const sorted = [...tabsToSave].sort((a, b) => {
           const ta = a.updatedAt ? new Date(a.updatedAt).getTime() : 0
           const tb = b.updatedAt ? new Date(b.updatedAt).getTime() : 0
           return tb - ta
         })
-        const kept = sorted.slice(0, 10)
+        const kept = sorted.slice(0, 25)
         if (!kept.find((t) => t.id === activeTabId)) {
           const active = tabsToSave.find((t) => t.id === activeTabId)
           if (active) kept[kept.length - 1] = active
@@ -2565,13 +2811,23 @@ export function ChatPanel() {
       thread_id: replyThreadId,
       timestamp: nowIso,
     }
+    const targetTabId = activeTabId
+    const anotherTabStreaming = Object.entries(streamingByTabRef.current).some(
+      ([id, s]) => id !== targetTabId && s,
+    )
     setMessages([...updatedMessages, assistantMessage])
-    setIsStreaming(true)
-    setPlaceholderAwaitingServer(true)
+    if (anotherTabStreaming) {
+      setTabQueued(targetTabId, true)
+      setTabStreaming(targetTabId, false)
+    } else {
+      setTabQueued(targetTabId, false)
+      setTabStreaming(targetTabId, true)
+    }
+    setTabAwaitingServer(targetTabId, true)
     // →1733: reset live status for new turn
     setLiveElapsedSec(0)
     setLiveStreamedChars(0)
-    setCurrentModel(detectedModel)
+    setTabModel(targetTabId, detectedModel)
     setReplyingTo(null)
     setPendingImage(null)
     setPendingAttachment(null)
@@ -2581,7 +2837,7 @@ export function ChatPanel() {
     // stale lastMessage object from the previous turn will be the same
     // reference, so the dedup guard in the useEffect skips it. The new
     // turn's first real WebSocket event will be a different object.
-    receivedAnyServerEventRef.current = false
+    receivedAnyServerEventByTabRef.current[targetTabId] = false
     turnStartRef.current = Date.now()
     setEtaMs(computeEta())
 
@@ -2808,13 +3064,23 @@ export function ChatPanel() {
     }
     const assistantMessage: Message = { id: genId(), role: 'assistant', content: '', model: defaultChatModel, timestamp: gifNowIso }
     const updatedMessages = [...messages, userMessage]
+    const targetTabId = activeTabId
+    const anotherTabStreaming = Object.entries(streamingByTabRef.current).some(
+      ([id, s]) => id !== targetTabId && s,
+    )
     setMessages([...updatedMessages, assistantMessage])
-    setIsStreaming(true)
-    setPlaceholderAwaitingServer(true)
-    setCurrentModel(defaultChatModel)
+    if (anotherTabStreaming) {
+      setTabQueued(targetTabId, true)
+      setTabStreaming(targetTabId, false)
+    } else {
+      setTabQueued(targetTabId, false)
+      setTabStreaming(targetTabId, true)
+    }
+    setTabAwaitingServer(targetTabId, true)
+    setTabModel(targetTabId, defaultChatModel)
     setShowGiphy(false)
     setReplyingTo(null)
-    receivedAnyServerEventRef.current = false
+    receivedAnyServerEventByTabRef.current[targetTabId] = false
     turnStartRef.current = Date.now()
     setEtaMs(computeEta())
     // →1733: reset live status for new turn
@@ -2856,8 +3122,22 @@ export function ChatPanel() {
    * - immediately after whitespace (Slack-style)
    * Mid-word slashes (e.g. "foo/bar") do NOT open it.
    */
-  const handleInputChange = (value: string) => {
+  const setInputForActiveTab = (value: string) => {
     setInput(value)
+    const tabId = activeTabIdRef.current
+    setDraftByTab(prev => {
+      if (!value) {
+        if (!(tabId in prev)) return prev
+        const next = { ...prev }
+        delete next[tabId]
+        return next
+      }
+      return { ...prev, [tabId]: value }
+    })
+  }
+
+  const handleInputChange = (value: string) => {
+    setInputForActiveTab(value)
     const m = value.match(/(^|\s)(\/(\w*))$/)
     if (m) {
       // m[3] is the query after the slash (may be empty string)
@@ -2873,7 +3153,7 @@ export function ChatPanel() {
     const cmd = visibleSlashCommands[idx]
     if (!cmd) return
     // Strip the slash+query from the input before running.
-    setInput(prev => prev.replace(/(^|\s)\/\w*$/, ''))
+    setInputForActiveTab(input.replace(/(^|\s)\/\w*$/, ''))
     setSlashQuery(null)
     cmd.trigger()
   }
@@ -2891,37 +3171,45 @@ export function ChatPanel() {
       if (savedTurns) {
         preSelectedTurnsRef.current = parseInt(savedTurns, 10)
         sendMessage(input.trim())
-        setInput('')
+        setInputForActiveTab('')
         return
       }
       setPendingPeerChatText(input.trim())
-      setInput('')
+      setInputForActiveTab('')
       return
     }
     sendMessage(input)
-    setInput('')
+    setInputForActiveTab('')
+  }
+
+  const handleStopTab = (tabId: string) => {
+    // Scope the stop to this tab so the server only cancels this tab's turn,
+    // and remember that one cancelled-done ack is still on its way.
+    send({ type: 'cancel', tab_id: tabId })
+    pendingCancelAcksRef.current.set(
+      tabId,
+      (pendingCancelAcksRef.current.get(tabId) ?? 0) + 1,
+    )
+    setTabStreaming(tabId, false)
+    setTabQueued(tabId, false)
+    setTabAwaitingServer(tabId, false)
+    setTabProgress(tabId, null)
+    setTabModel(tabId, null)
+    if (tabId === activeTabIdRef.current) {
+      setMultiAiStatus(null)
+      setEtaMs(null)
+      setActiveStreamingBubbleIds(new Set())
+      currentBubbleIdRef.current = null
+      bubbleIdByModelRef.current.clear()
+      turnInFlightRef.current = false
+      turnQueueRef.current = []
+      setQueuedMessages([])
+      clearAllDoneGraceTimers()
+    }
   }
 
   const handleStopStreaming = () => {
-    // Scope the stop to this tab so the server only cancels this tab's turn,
-    // and remember that one cancelled-done ack is still on its way.
-    send({ type: 'cancel', tab_id: activeTabId })
-    pendingCancelAcksRef.current.set(
-      activeTabId,
-      (pendingCancelAcksRef.current.get(activeTabId) ?? 0) + 1,
-    )
-    setIsStreaming(false)
-    setPlaceholderAwaitingServer(false)
-    setMultiAiStatus(null)
-    setEtaMs(null)
-    setStepProgress(null)
-    setActiveStreamingBubbleIds(new Set())
-    currentBubbleIdRef.current = null
-    bubbleIdByModelRef.current.clear()
-    turnInFlightRef.current = false
-    turnQueueRef.current = []
-    setQueuedMessages([])
-    clearAllDoneGraceTimers()
+    handleStopTab(activeTabId)
   }
 
   // →1593: Ask the active running agent what it's currently doing.
@@ -3039,21 +3327,27 @@ export function ChatPanel() {
   }
 
   const handleNewConversation = () => {
+    const prevTabId = activeTabId
+    setDraftByTab(prev => {
+      if (!input) {
+        if (!(prevTabId in prev)) return prev
+        const next = { ...prev }
+        delete next[prevTabId]
+        return next
+      }
+      return { ...prev, [prevTabId]: input }
+    })
     const newTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
     setTabs(prev => [...prev, newTab])
     setActiveTabId(newTab.id)
-    setIsStreaming(false)
+    setInput('')
     setMultiAiStatus(null)
-    setPlaceholderAwaitingServer(false)
     setActiveTemplate(null)
     setActiveBackend(null)
     setPeerChatPending(null)
     setActiveStreamingBubbleIds(new Set())
-    setStepProgress(null)
     currentBubbleIdRef.current = null
     bubbleIdByModelRef.current.clear()
-    receivedAnyServerEventRef.current = false
-    setCurrentModel(null)
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
@@ -3072,8 +3366,14 @@ export function ChatPanel() {
     setTabs([freshTab])
     setActiveTabId(freshTab.id)
     setHistoryTrimNoticeByTab({})
-    setIsStreaming(false)
-    setCurrentModel(null)
+    setStreamingByTab({})
+    setQueuedByTab({})
+    setAwaitingServerByTab({})
+    setProgressByTab({})
+    setModelByTab({})
+    setDraftByTab({})
+    receivedAnyServerEventByTabRef.current = {}
+    setInput('')
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
@@ -3093,12 +3393,15 @@ export function ChatPanel() {
     api.delete(`/chat/history/tabs/${encodeURIComponent(tabId)}`).catch(() => {
       /* the next save repeats it */
     })
+    let nextActiveId = activeTabId
     setTabs(prev => {
       const remaining = prev.filter(t => t.id !== tabId)
       if (activeTabId === tabId) {
         const closedIndex = prev.findIndex(t => t.id === tabId)
         const newActive = remaining[Math.min(closedIndex, remaining.length - 1)]
+        nextActiveId = newActive.id
         setActiveTabId(newActive.id)
+        setInput(draftByTab[newActive.id] ?? '')
       }
       return remaining
     })
@@ -3108,32 +3411,102 @@ export function ChatPanel() {
       delete next[tabId]
       return next
     })
-    setIsStreaming(false)
-    setCurrentModel(null)
-    setReplyingTo(null)
-    setShowGiphy(false)
-    clearAllDoneGraceTimers()
+    setTabStreaming(tabId, false)
+    setTabQueued(tabId, false)
+    setTabAwaitingServer(tabId, false)
+    setTabProgress(tabId, null)
+    setTabModel(tabId, null)
+    setDraftByTab(prev => {
+      if (!(tabId in prev)) return prev
+      const next = { ...prev }
+      delete next[tabId]
+      return next
+    })
+    delete receivedAnyServerEventByTabRef.current[tabId]
+    if (nextActiveId !== activeTabId) {
+      setReplyingTo(null)
+      setShowGiphy(false)
+      clearAllDoneGraceTimers()
+    }
   }
 
   const handleSwitchTab = (tabId: string) => {
     if (tabId === activeTabId) return
+    const prevTabId = activeTabId
+    setDraftByTab(prev => {
+      if (!input) {
+        if (!(prevTabId in prev)) return prev
+        const next = { ...prev }
+        delete next[prevTabId]
+        return next
+      }
+      return { ...prev, [prevTabId]: input }
+    })
+    setInput(draftByTab[tabId] ?? '')
     setActiveTabId(tabId)
-    setIsStreaming(false)
     setMultiAiStatus(null)
-    setPlaceholderAwaitingServer(false)
     setActiveTemplate(null)
     setActiveBackend(null)
     setPeerChatPending(null)
     setActiveStreamingBubbleIds(new Set())
-    setStepProgress(null)
     currentBubbleIdRef.current = null
     bubbleIdByModelRef.current.clear()
-    receivedAnyServerEventRef.current = false
-    setCurrentModel(null)
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
     setPendingImage(null)
+  }
+
+  const handleRenameTab = (tabId: string, newName: string) => {
+    const trimmed = newName.trim()
+    if (!trimmed) return
+    setTabs(prev =>
+      prev.map(tab =>
+        tab.id === tabId
+          ? { ...tab, name: trimmed, updatedAt: new Date().toISOString() }
+          : tab,
+      ),
+    )
+  }
+
+  const handleArchiveTab = (tabId: string, archived: boolean) => {
+    if (archived && activeTabId === tabId) {
+      const remainingUnarchived = tabs.filter(t => t.id !== tabId && !t.archived)
+      if (remainingUnarchived.length > 0) {
+        handleSwitchTab(remainingUnarchived[0].id)
+      } else {
+        const prevTabId = activeTabId
+        setDraftByTab(prev => {
+          if (!input) {
+            if (!(prevTabId in prev)) return prev
+            const next = { ...prev }
+            delete next[prevTabId]
+            return next
+          }
+          return { ...prev, [prevTabId]: input }
+        })
+        const newTab: ChatTab = {
+          id: genId(),
+          name: 'New Chat',
+          messages: [],
+          updatedAt: new Date().toISOString(),
+        }
+        setTabs(prev => [
+          ...prev.map(t =>
+            t.id === tabId ? { ...t, archived: true, updatedAt: new Date().toISOString() } : t,
+          ),
+          newTab,
+        ])
+        setInput('')
+        setActiveTabId(newTab.id)
+        return
+      }
+    }
+    setTabs(prev =>
+      prev.map(t =>
+        t.id === tabId ? { ...t, archived, updatedAt: new Date().toISOString() } : t,
+      ),
+    )
   }
 
   const handleReply = (messageId: string) => {
@@ -3199,10 +3572,38 @@ export function ChatPanel() {
   }
   const multiAiPillText = formatMultiAiPill()
 
+  const workingTab = tabs.find(t => Boolean(streamingByTab[t.id]) && !queuedByTab[t.id]) ?? null
+  const workingSessionDisplayName = workingTab
+    ? (workingTab.name.trim() === 'New Chat' ? 'New chat' : workingTab.name.trim())
+    : null
+
+  const sessionItems: ChatSessionItem[] = tabs.map(tab => {
+    const tabQueued = Boolean(queuedByTab[tab.id])
+    const tabWorking = Boolean(streamingByTab[tab.id]) && !tabQueued
+    const lastModelMsg = [...tab.messages]
+      .reverse()
+      .find(m => m.role === 'assistant' && isChatModel(m.model))
+    const provider = modelByTab[tab.id] ?? lastModelMsg?.model ?? null
+    return {
+      id: tab.id,
+      name: tab.name,
+      archived: Boolean(tab.archived),
+      messageCount: tab.messages.length,
+      lastUpdatedAt: tab.updatedAt,
+      provider,
+      status: tabQueued ? 'waiting' : tabWorking ? 'working' : 'idle',
+      waitingForName: tabQueued ? (workingTab?.name ?? null) : null,
+    }
+  })
+
   return (
     <div
       data-tour="chat"
-      className={`fixed inset-0 lg:inset-auto lg:top-0 lg:h-dvh bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 z-50 flex flex-col ${
+      className={`fixed top-0 left-0 right-0 ${
+        mobileKeyboardOpen
+          ? 'bottom-0'
+          : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))]'
+      } lg:bottom-0 lg:inset-auto lg:top-0 lg:h-dvh bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 z-50 flex flex-col ${
         sidebarPosition === 'right'
           ? 'lg:left-0 lg:right-auto lg:border-r lg:border-l-0'
           : 'lg:right-0 lg:border-l'
@@ -3216,33 +3617,35 @@ export function ChatPanel() {
         className={`hidden lg:block absolute ${sidebarPosition === 'right' ? 'right-0' : 'left-0'} top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/30 transition-colors z-10`}
       />
 
-      <div className="flex items-center justify-between p-4 border-b border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-2">
-          <Icon name="chat" className="text-blue-600 dark:text-blue-400" />
-          <span className="font-bold text-white">{displayOsName} Chat</span>
-          {isConnected && (
-            <span className="w-1.5 h-1.5 rounded-full bg-green-400" />
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleClearHistory}
-            className="p-1 text-slate-500 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-            aria-label="Clear chat history"
-            title="Clear all chat history"
-            data-testid="clear-history-button"
-          >
-            <Icon name="delete_sweep" />
-          </button>
-          <button
-            type="button"
-            onClick={toggleChat}
-            aria-label="Close chat"
-            className="p-1 text-slate-600 dark:text-slate-400 hover:text-white transition-colors"
-          >
-            <Icon name="close" />
-          </button>
+      <div className="pt-[env(safe-area-inset-top,0px)] lg:pt-0 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-center justify-between px-4 py-2 sm:py-3 [@media(max-height:500px)]:py-1.5">
+          <div className="flex items-center gap-2">
+            <Icon name="chat" className="text-blue-600 dark:text-blue-400" />
+            <span className="font-bold text-slate-900 dark:text-white">{displayOsName} Chat</span>
+            {isConnected && (
+              <span className="w-1.5 h-1.5 rounded-full bg-green-400" />
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleClearHistory}
+              className="p-1 text-slate-500 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+              aria-label="Clear chat history"
+              title="Clear all chat history"
+              data-testid="clear-history-button"
+            >
+              <Icon name="delete_sweep" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleChat}
+              aria-label="Close chat"
+              className="hidden lg:inline-flex p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
+            >
+              <Icon name="close" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -3251,62 +3654,16 @@ export function ChatPanel() {
         onCancelled={id => setParkedTasks(prev => prev.filter(t => t.id !== id))}
       />
 
-      {/* Tab bar */}
-      <div className="flex items-center gap-0.5 px-2 pt-1 pb-0 border-b border-slate-200 dark:border-slate-800 overflow-x-auto" data-testid="tab-bar">
-        {tabs.map(tab => {
-          const isActive = tab.id === activeTabId
-          return (
-            <div
-              key={tab.id}
-              className={`group/tab flex items-center gap-0.5 rounded-t-lg transition-colors max-w-[160px] ${
-                isActive
-                  ? 'bg-white dark:bg-slate-900 border-t border-x border-slate-200 dark:border-slate-700'
-                  : 'hover:bg-white dark:hover:bg-slate-900/50'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => handleSwitchTab(tab.id)}
-                className={`flex items-center min-w-0 flex-1 pl-3 ${tabs.length > 1 ? 'pr-1' : 'pr-3'} py-1.5 text-xs transition-colors ${
-                  isActive
-                    ? 'text-slate-900 dark:text-white'
-                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
-                }`}
-                title={tab.name}
-                data-testid={`tab-${tab.id}`}
-              >
-                <span className="truncate">{tab.name}</span>
-              </button>
-              {tabs.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => handleCloseTab(tab.id)}
-                  className={`mr-1 p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 transition-opacity ${
-                    isActive
-                      ? 'opacity-100 text-slate-600 dark:text-slate-300'
-                      : 'opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 text-slate-500'
-                  }`}
-                  data-testid={`close-tab-${tab.id}`}
-                  aria-label={`Close tab ${tab.name}`}
-                  title="Close tab"
-                >
-                  <Icon name="close" className="text-[10px]" />
-                </button>
-              )}
-            </div>
-          )
-        })}
-        <button
-          type="button"
-          onClick={handleNewConversation}
-          className="p-1 text-slate-500 hover:text-white transition-colors ml-0.5"
-          aria-label="New conversation"
-          title="New conversation"
-          data-testid="new-tab-button"
-        >
-          <Icon name="add" className="text-sm" />
-        </button>
-      </div>
+      <ChatSessionsBar
+        sessions={sessionItems}
+        activeSessionId={activeTabId}
+        onSelectSession={handleSwitchTab}
+        onNewSession={handleNewConversation}
+        onRenameSession={handleRenameTab}
+        onStopSession={handleStopTab}
+        onArchiveSession={handleArchiveTab}
+        onDeleteSession={handleCloseTab}
+      />
 
       {activeHistoryTrimNotice && (
         <div
@@ -3895,6 +4252,22 @@ export function ChatPanel() {
             {trackedAgents.length === 1
               ? `${trackedAgents[0].name} is running`
               : `${trackedAgents.length} agents running`}
+          </span>
+        </div>
+      )}
+
+      {/* Queued session indicator: shown when this session is waiting for
+          another streaming session on the shared socket. */}
+      {isQueued && (
+        <div
+          data-testid="queued-session-indicator"
+          className="mx-3 mt-2 mb-1 inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-200 self-start"
+        >
+          <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse" aria-hidden="true" />
+          <span>
+            {workingSessionDisplayName
+              ? `Waiting for ${workingSessionDisplayName}`
+              : 'Waiting for another chat to finish'}
           </span>
         </div>
       )}

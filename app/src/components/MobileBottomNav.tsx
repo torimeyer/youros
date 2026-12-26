@@ -2,17 +2,20 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import Icon from './Icon'
 import { useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
+import { useMobileKeyboardOpen } from '../hooks/useMobileKeyboardOpen'
 
 export function MobileBottomNav() {
   const location = useLocation()
   const navigate = useNavigate()
   const chatOpen = useAppStore((s) => s.chatOpen)
   const setChatOpen = useAppStore((s) => s.setChatOpen)
-  const toggleChat = useAppStore((s) => s.toggleChat)
   const runningCount = useRunningAgentsStore((s) => s.count)
+  const keyboardOpen = useMobileKeyboardOpen()
+
+  if (keyboardOpen) return null
 
   const goTo = (path: string) => {
-    if (chatOpen) setChatOpen(false)
+    setChatOpen(false)
     navigate(path)
   }
 
@@ -36,13 +39,13 @@ export function MobileBottomNav() {
       <div className="grid grid-cols-4 h-14 max-w-lg mx-auto">
         <button
           type="button"
-          onClick={() => goTo('/')}
-          aria-current={isHome ? 'page' : undefined}
-          data-testid="mobile-nav-home"
-          className={itemClass(isHome)}
+          onClick={() => setChatOpen(true)}
+          aria-pressed={chatOpen}
+          data-testid="mobile-nav-chat"
+          className={itemClass(chatOpen)}
         >
-          <Icon name="home" size={22} />
-          <span>Home</span>
+          <Icon name="chat" size={22} />
+          <span>Chat</span>
         </button>
 
         <button
@@ -79,13 +82,13 @@ export function MobileBottomNav() {
 
         <button
           type="button"
-          onClick={toggleChat}
-          aria-pressed={chatOpen}
-          data-testid="mobile-nav-chat"
-          className={itemClass(chatOpen)}
+          onClick={() => goTo('/')}
+          aria-current={isHome ? 'page' : undefined}
+          data-testid="mobile-nav-home"
+          className={itemClass(isHome)}
         >
-          <Icon name="chat" size={22} />
-          <span>Chat</span>
+          <Icon name="home" size={22} />
+          <span>Home</span>
         </button>
       </div>
     </nav>
