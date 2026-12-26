@@ -1091,7 +1091,7 @@ async def stream_chat(
 
             u = outcome.get("usage") or {}
             _log_chat_completion(
-                model=model or "gemini-2.5-flash",
+                model=resolved_model or outcome["init_model"] or "gemini-2.5-flash",
                 input_tokens=int(u.get("input_tokens", 0) or 0),
                 output_tokens=int(u.get("output_tokens", 0) or 0),
                 provider="gemini",

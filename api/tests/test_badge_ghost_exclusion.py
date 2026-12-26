@@ -69,7 +69,7 @@ def test_pid_well_within_120s_not_ghost():
 
 def test_snapshot_excludes_ghost_agent(monkeypatch):
     """Ghost agent must not appear in running_count or agents list."""
-    from routers.agents import _compute_running_snapshot
+    from routers.agents_live import _compute_running_snapshot
     monkeypatch.setattr(
         "routers.agents.agent_metadata",
         {
@@ -101,7 +101,7 @@ def test_snapshot_excludes_ghost_agent(monkeypatch):
 
 def test_snapshot_counts_alive_agents(monkeypatch):
     """Non-ghost user-spawned agents appear in running_count and agents list."""
-    from routers.agents import _compute_running_snapshot
+    from routers.agents_live import _compute_running_snapshot
     monkeypatch.setattr(
         "routers.agents.agent_metadata",
         {
@@ -130,7 +130,7 @@ def test_snapshot_counts_alive_agents(monkeypatch):
 
 def test_snapshot_no_pid_ghost_excluded(monkeypatch):
     """HTTP-registered agent with no heartbeat is ghost and excluded from count."""
-    from routers.agents import _compute_running_snapshot
+    from routers.agents_live import _compute_running_snapshot
     monkeypatch.setattr(
         "routers.agents.agent_metadata",
         {
@@ -151,7 +151,7 @@ def test_snapshot_no_pid_ghost_excluded(monkeypatch):
 
 def test_snapshot_no_pid_fresh_heartbeat_included(monkeypatch):
     """HTTP-registered agent with a fresh heartbeat is alive, included in count."""
-    from routers.agents import _compute_running_snapshot
+    from routers.agents_live import _compute_running_snapshot
     monkeypatch.setattr(
         "routers.agents.agent_metadata",
         {
