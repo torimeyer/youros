@@ -698,13 +698,13 @@ export function Sidebar() {
 
   return (
     <>
-      {/* Mobile hamburger button */}
+      {/* Mobile hamburger button, vertically centered inside the h-14 (56px) / sm:h-16 (64px) TopBar */}
       <button
         onClick={() => setMobileOpen(true)}
-        className={`lg:hidden fixed top-4 z-50 p-2 bg-slate-900 border border-slate-700 rounded-lg text-slate-300 hover:text-white ${sidebarPosition === 'right' ? 'right-4' : 'left-4'}`}
+        className={`lg:hidden fixed top-2.5 sm:top-3.5 z-50 h-9 w-9 flex items-center justify-center bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors ${sidebarPosition === 'right' ? 'right-3 sm:right-4' : 'left-3 sm:left-4'}`}
         aria-label="Open menu"
       >
-        <Icon name="menu" className="text-xl" />
+        <Icon name="menu" className="text-lg" />
       </button>
 
       {/* Mobile overlay */}

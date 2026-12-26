@@ -335,6 +335,7 @@ export default function Dashboard() {
   const [quickAddTaskOpen, setQuickAddTaskOpen] = useState(false);
   const [quickSpawnOpen, setQuickSpawnOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [wrapupMobileDetailsOpen, setWrapupMobileDetailsOpen] = useState(false);
 
   const toggleWrapupSection = (key: string) => {
     setWrapupExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -884,73 +885,83 @@ export default function Dashboard() {
         <div
           key="briefing"
           data-testid="widget-briefing"
-          className="mb-6 bg-gradient-to-r from-indigo-500/10 to-purple-500/10 border border-indigo-500/30 rounded-xl p-5"
+          className="mb-4 sm:mb-6 bg-gradient-to-r from-indigo-500/10 to-purple-500/10 border border-indigo-500/30 rounded-xl p-3.5 sm:p-5"
         >
-          <div data-testid="daily-wrapup-panel" className="flex items-start justify-between gap-4">
+          <div data-testid="daily-wrapup-panel" className="flex items-start justify-between gap-2 sm:gap-4">
             <div className="flex items-start gap-3 flex-1 min-w-0">
-              <div className="w-8 h-8 rounded-full bg-indigo-500/20 flex items-center justify-center shrink-0 mt-0.5">
+              <div className="hidden sm:flex w-8 h-8 rounded-full bg-indigo-500/20 items-center justify-center shrink-0 mt-0.5">
                 <Icon name="bedtime" className="text-indigo-600 dark:text-indigo-400" size={18} />
               </div>
               <div className="flex-1 min-w-0">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 sm:mb-2">
                   <p className="text-xs font-medium text-indigo-600 dark:text-indigo-400 uppercase tracking-wide">
                     Daily Wrap-Up
                   </p>
                   {briefingModeTabs}
                 </div>
-                <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed mb-4">
+                <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed mb-2.5 sm:mb-4">
                   {summaryLine}
                 </p>
 
-                <div data-testid="wrapup-stats-bar" className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
+                <div data-testid="wrapup-stats-bar" className="grid grid-cols-4 gap-1.5 sm:gap-2 mb-2.5 sm:mb-4">
                   <div
                     data-testid="wrapup-stat-closed"
-                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-3 py-2"
+                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-2 py-1.5 sm:px-3 sm:py-2"
                   >
-                    <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300 uppercase tracking-wide">
-                      Closed today
+                    <p className="text-[10px] sm:text-[11px] font-medium text-emerald-700 dark:text-emerald-300 uppercase tracking-wide truncate">
+                      Closed<span className="hidden sm:inline"> today</span>
                     </p>
-                    <p className="text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
+                    <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
                       {closedTotal}
                     </p>
                   </div>
                   <div
                     data-testid="wrapup-stat-carryover"
-                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-3 py-2"
+                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-2 py-1.5 sm:px-3 sm:py-2"
                   >
-                    <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300 uppercase tracking-wide">
-                      Carrying over
+                    <p className="text-[10px] sm:text-[11px] font-medium text-amber-700 dark:text-amber-300 uppercase tracking-wide truncate">
+                      Carry<span className="hidden sm:inline">ing over</span>
                     </p>
-                    <p className="text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
+                    <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
                       {carryOverList.length}
                     </p>
                   </div>
                   <div
                     data-testid="wrapup-stat-agents"
-                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-3 py-2"
+                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-2 py-1.5 sm:px-3 sm:py-2"
                   >
-                    <p className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300 uppercase tracking-wide">
-                      Agents finished
+                    <p className="text-[10px] sm:text-[11px] font-medium text-indigo-700 dark:text-indigo-300 uppercase tracking-wide truncate">
+                      Agents<span className="hidden sm:inline"> finished</span>
                     </p>
-                    <p className="text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
+                    <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
                       {agentRunsCount}
                     </p>
                   </div>
                   <div
                     data-testid="wrapup-stat-commits"
-                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-3 py-2"
+                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-2 py-1.5 sm:px-3 sm:py-2"
                   >
-                    <p className="text-[11px] font-medium text-cyan-700 dark:text-cyan-300 uppercase tracking-wide">
-                      Commits today
+                    <p className="text-[10px] sm:text-[11px] font-medium text-cyan-700 dark:text-cyan-300 uppercase tracking-wide truncate">
+                      Commits<span className="hidden sm:inline"> today</span>
                     </p>
-                    <p className="text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
+                    <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
                       {commitsList.length}
                     </p>
                   </div>
                 </div>
 
                 {hasDetailSections ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setWrapupMobileDetailsOpen((open) => !open)}
+                      data-testid="wrapup-mobile-details-toggle"
+                      className="sm:hidden mb-2 inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                    >
+                      <span>{wrapupMobileDetailsOpen ? 'Hide details' : 'Show details'}</span>
+                      <Icon name={wrapupMobileDetailsOpen ? 'expand_less' : 'expand_more'} size={16} />
+                    </button>
+                    <div className={`${wrapupMobileDetailsOpen ? 'grid' : 'hidden sm:grid'} grid-cols-1 md:grid-cols-2 gap-3`}>
                     {closedList.length > 0 && (
                       <div
                         data-testid="wrapup-section-closed"
@@ -1079,7 +1090,7 @@ export default function Dashboard() {
                               <span className="shrink-0 font-mono text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-700 dark:text-cyan-300">
                                 {commit.sha.slice(0, 7)}
                               </span>
-                              <span className="min-w-0">{commit.message}</span>
+                              <span className="min-w-0 line-clamp-1 sm:line-clamp-none">{commit.message}</span>
                             </li>
                           ))}
                         </ul>
@@ -1095,7 +1106,8 @@ export default function Dashboard() {
                         )}
                       </div>
                     )}
-                  </div>
+                    </div>
+                  </>
                 ) : (
                   <p className="text-xs text-slate-600 dark:text-slate-400">
                     Quiet day so far. Completed tasks, agent runs, and commits will show up here.
