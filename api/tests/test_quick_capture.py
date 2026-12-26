@@ -363,7 +363,7 @@ async def test_capture_classify_overrides_with_approved_repo_path_and_rejects_un
     data = resp.json()
     assert data["kind"] == "task"
     assert data["repo_path"] == fake_repos[1]["path"]
-    assert data["repo_name"] == "pepper-runway"
+    assert data["repo_name"] == fake_repos[1]["name"]
 
     blank_repo = await capture_client.post(
         "/api/capture/classify",
@@ -373,7 +373,7 @@ async def test_capture_classify_overrides_with_approved_repo_path_and_rejects_un
         },
     )
     assert blank_repo.status_code == 200
-    assert blank_repo.json()["repo_name"] == "torios"
+    assert blank_repo.json()["repo_name"] == fake_repos[0]["name"]
 
     unapproved = await capture_client.post(
         "/api/capture/classify",
