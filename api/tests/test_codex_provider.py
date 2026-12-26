@@ -124,7 +124,9 @@ async def test_chat_is_locked_down(codex, monkeypatch):
     assert "features.shell_tool=false" in start["start"] and "agents.enabled=false" in start["start"]
     assert not any("token-one" in a for a in start["start"]), "the token must not be visible in the process list"
     assert not {"OPENAI_API_KEY", "CODEX_API_KEY"} & set(start["env"])
-    assert Path(start["home"]).name == "codex-home" and (os.stat(start["home"]).st_mode & 0o777) == 0o700
+    assert Path(start["home"]).name == "codex-home"
+    if os.name != "nt":  # Windows uses an access list, not permission bits
+        assert (os.stat(start["home"]).st_mode & 0o777) == 0o700
     assert os.listdir(start["cwd"]) == []
     thread = codex.rows("thread")[0]["thread"]
     assert (thread["approvalPolicy"], thread["sandbox"], thread["ephemeral"]) == ("never", "read-only", True)

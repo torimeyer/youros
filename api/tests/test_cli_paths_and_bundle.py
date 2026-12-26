@@ -11,6 +11,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+# These check Unix folders, permission bits, and scripts without a file ending.
+# The Windows lookup rules are covered in test_windows_providers.py.
+posix_only = pytest.mark.skipif(os.name == "nt", reason="Unix paths and permissions")
+
 
 # ---------------------------------------------------------------------------
 # 1. Pillow dependency
@@ -40,6 +44,7 @@ def _make_exec(path: Path, mode: int = 0o755) -> Path:
     return path
 
 
+@posix_only
 def test_is_safe_executable_enforces_file_exec_and_not_world_writable(tmp_path):
     from services.cli_paths import is_safe_executable
 
@@ -62,6 +67,7 @@ def test_is_safe_executable_enforces_file_exec_and_not_world_writable(tmp_path):
     assert is_safe_executable(tmp_path / "does_not_exist") is False
 
 
+@posix_only
 def test_extra_cli_dirs_order_nvm_newest_first_and_dedup(tmp_path, monkeypatch):
     from services.cli_paths import extra_cli_dirs
 
@@ -98,6 +104,7 @@ def test_extra_cli_dirs_order_nvm_newest_first_and_dedup(tmp_path, monkeypatch):
     assert len(dirs) == len(set(dirs))
 
 
+@posix_only
 def test_resolve_cli_binary_finds_in_youros_bin_dir_under_empty_finder_path(
     tmp_path, monkeypatch
 ):
@@ -116,6 +123,7 @@ def test_resolve_cli_binary_finds_in_youros_bin_dir_under_empty_finder_path(
     assert resolved == str(bundled_ostk)
 
 
+@posix_only
 def test_resolve_cli_binary_finds_in_local_bin_under_empty_finder_path(
     tmp_path, monkeypatch
 ):
@@ -132,6 +140,7 @@ def test_resolve_cli_binary_finds_in_local_bin_under_empty_finder_path(
     assert resolved == str(local_tool)
 
 
+@posix_only
 def test_resolve_cli_binary_rejects_world_writable_binary(tmp_path, monkeypatch):
     from services.cli_paths import resolve_cli_binary
 
@@ -151,6 +160,7 @@ def test_resolve_cli_binary_rejects_world_writable_binary(tmp_path, monkeypatch)
     assert resolve_cli_binary("unsafe_tool") == str(safe_tool)
 
 
+@posix_only
 def test_resolve_cli_binary_honors_env_override_name_and_path(tmp_path, monkeypatch):
     from services.cli_paths import resolve_cli_binary
 
@@ -176,6 +186,7 @@ def test_resolve_cli_binary_honors_env_override_name_and_path(tmp_path, monkeypa
     assert resolve_cli_binary("my_tool", env_override="CUSTOM_TOOL_OVERRIDE") is None
 
 
+@posix_only
 def test_augmented_subprocess_env_preserves_order_and_deduplicates(
     tmp_path, monkeypatch
 ):
@@ -289,6 +300,7 @@ def test_ostk_socket_get_socket_path_follows_active_repo_and_honors_override(
 # ---------------------------------------------------------------------------
 
 
+@posix_only
 def test_migrated_callers_use_resolve_cli_binary_under_finder_path(
     tmp_path, monkeypatch
 ):
@@ -307,6 +319,7 @@ def test_migrated_callers_use_resolve_cli_binary_under_finder_path(
     assert ostk_handoff._find_claude_binary() == str(fake_claude)
 
 
+@posix_only
 @pytest.mark.asyncio
 async def test_briefing_and_meeting_prep_resolve_claude_under_finder_path(
     tmp_path, monkeypatch
@@ -359,6 +372,7 @@ async def test_briefing_and_meeting_prep_resolve_claude_under_finder_path(
     assert str(bundled_dir) in seen_meeting_exec[0][1]["env"]["PATH"].split(os.pathsep)
 
 
+@posix_only
 def test_seed_marketplace_agentfiles_handles_readonly_bundle_without_raising(tmp_path, monkeypatch):
     """Importing or seeding inside a read-only .app bundle must never crash startup."""
     from services import agent_templates_store as store_mod

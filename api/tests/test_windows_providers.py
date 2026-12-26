@@ -314,7 +314,7 @@ async def test_claude_one_off_chat_prompt_route(monkeypatch, prompt, by_stdin):
     await ccp.stream_chat([{"role": "user", "content": prompt}], AsyncMock())
     argv, kwargs = calls[0]
     whole = ccp._messages_to_prompt([{"role": "user", "content": prompt}], None)
-    if by_stdin:
+    if by_stdin or os.name == "nt":  # Windows always sends the prompt this way
         assert kwargs["stdin"] == asyncio.subprocess.PIPE
         assert proc.stdin.data == whole.encode("utf-8") and proc.stdin.closed
         assert "--" not in argv

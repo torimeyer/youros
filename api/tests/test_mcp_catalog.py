@@ -5,6 +5,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _unix_commands(monkeypatch):
+    """These check the command itself. test_windows_providers.py covers how
+    Windows wraps it."""
+    monkeypatch.setattr("services.cli_paths._is_windows", lambda: False)
+
+
 def _mock_ok_result(stdout: str = "") -> MagicMock:
     res = MagicMock()
     res.returncode = 0

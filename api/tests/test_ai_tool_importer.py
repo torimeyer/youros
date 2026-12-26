@@ -19,6 +19,7 @@ API_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(API_DIR))
 
 from routers import ai_import  # noqa: E402
+from services.youros_paths import encode_claude_project_slug
 from services import ai_tool_importer, user_memory_store  # noqa: E402
 from services.ostk import is_spec_shaped  # noqa: E402
 
@@ -43,8 +44,7 @@ def _make_synthetic_openai_key() -> str:
 
 
 def _encode_claude_project_dir(path: Path) -> str:
-    resolved = str(path.resolve())
-    return resolved.replace("/", "-")
+    return encode_claude_project_slug(path.resolve())
 
 
 def _seed_sample_home(tmp_path: Path) -> tuple[Path, Path]:
