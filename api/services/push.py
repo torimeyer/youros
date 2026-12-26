@@ -72,6 +72,90 @@ def _parse_hhmm(value: object) -> Optional[int]:
     return hour * 60 + minute
 
 
+def _get_remote_device_metadata() -> tuple[Optional[str], Optional[str]]:
+    """Return (device_id, device_label) from REMOTE_REQUEST_CTX when remote.
+
+    Fail-safe: returns (None, None) if remote_access is unavailable or the
+    current request is local/unauthenticated.
+    """
+    try:
+        from services.remote_access import REMOTE_REQUEST_CTX
+
+        ctx = REMOTE_REQUEST_CTX.get()
+        if not isinstance(ctx, dict) or not ctx.get("is_remote"):
+            return None, None
+        raw_id = ctx.get("device_id")
+        device_id = str(raw_id).strip() if raw_id else None
+        raw_label = ctx.get("device_label")
+        device_label = str(raw_label).strip() if raw_label else None
+        return (device_id or None), (device_label or None)
+    except Exception:
+        return None, None
+
+
+def enrich_subscription_metadata(subscription: dict) -> dict:
+    """Return a copy of ``subscription`` with normalized per-device metadata.
+
+    Preserves ``endpoint``, ``keys``, and optional fields. When called inside
+    an authenticated remote request, binds ``device_id`` (and ``device_label``
+    if available) from ``REMOTE_REQUEST_CTX`` fail-safely.
+    """
+    sub = dict(subscription)
+
+    raw_id = sub.get("device_id")
+    if isinstance(raw_id, str) and raw_id.strip():
+        sub["device_id"] = raw_id.strip()
+    else:
+        sub.pop("device_id", None)
+
+    raw_label = sub.get("device_label")
+    if isinstance(raw_label, str) and raw_label.strip():
+        sub["device_label"] = raw_label.strip()
+    else:
+        sub.pop("device_label", None)
+
+    remote_id, remote_label = _get_remote_device_metadata()
+    if remote_id:
+        sub["device_id"] = remote_id
+    if remote_label and "device_label" not in sub:
+        sub["device_label"] = remote_label
+
+    return sub
+
+
+def _resolve_generic_preview(
+    generic_preview: Optional[bool] = None,
+    settings: Optional[dict] = None,
+) -> bool:
+    """Return True when lock-screen notifications should use generic previews.
+
+    Defaults to True so private task/command text is not leaked on a locked
+    phone screen unless the user explicitly opts into detailed previews.
+    """
+    if generic_preview is not None:
+        return bool(generic_preview)
+
+    cfg = settings
+    if cfg is None:
+        try:
+            from services.settings_store import settings_store
+
+            cfg = settings_store.load()
+        except Exception:
+            cfg = None
+
+    if isinstance(cfg, dict):
+        if "push_generic_preview" in cfg:
+            return bool(cfg.get("push_generic_preview"))
+        if "generic_preview" in cfg:
+            return bool(cfg.get("generic_preview"))
+        mode = cfg.get("push_preview_mode") or cfg.get("preview_mode")
+        if isinstance(mode, str) and mode.strip():
+            return mode.strip().lower() != "detailed"
+
+    return True
+
+
 def _record_focus_suppressed_push(
     title: str,
     body: str,
@@ -245,13 +329,23 @@ class PushService:
         atomic_write_text(SUBSCRIPTIONS_FILE, json.dumps(subs, indent=2), mode=SECRET_FILE_MODE)
 
     def add_subscription(self, subscription: dict) -> None:
-        """Save a push subscription, deduplicating by endpoint."""
+        """Save a push subscription, deduplicating by endpoint.
+
+        Preserves optional ``device_id`` and ``device_label`` metadata and
+        automatically attaches the paired remote device identity from
+        ``REMOTE_REQUEST_CTX`` when called from a paired remote device.
+        """
+        enriched = enrich_subscription_metadata(subscription)
         subs = self._load_subscriptions()
-        endpoint = subscription.get("endpoint", "")
+        endpoint = enriched.get("endpoint", "")
         # Replace existing subscription with same endpoint
         subs = [s for s in subs if s.get("endpoint") != endpoint]
-        subs.append(subscription)
+        subs.append(enriched)
         self._save_subscriptions(subs)
+
+    def save_subscription(self, subscription: dict) -> None:
+        """Backward-compatible alias for ``add_subscription``."""
+        self.add_subscription(subscription)
 
     def remove_subscription(self, endpoint: str) -> bool:
         """Remove a subscription by endpoint. Returns True if found."""
@@ -262,6 +356,21 @@ class PushService:
             self._save_subscriptions(subs)
             return True
         return False
+
+    def remove_subscriptions_for_device(self, device_id: str) -> int:
+        """Remove all push subscriptions belonging to ``device_id``.
+
+        Returns the number of subscriptions removed.
+        """
+        target = (device_id or "").strip()
+        if not target:
+            return 0
+        subs = self._load_subscriptions()
+        remaining = [s for s in subs if (s.get("device_id") or "").strip() != target]
+        removed = len(subs) - len(remaining)
+        if removed > 0:
+            self._save_subscriptions(remaining)
+        return removed
 
     def list_subscriptions(self) -> list[dict]:
         """Return all stored subscriptions."""
@@ -304,6 +413,7 @@ class PushService:
         *,
         urgent: bool = False,
         respect_quiet_hours: bool = False,
+        generic_preview: Optional[bool] = None,
         now: Optional[datetime] = None,
         settings: Optional[dict] = None,
     ) -> int:
@@ -321,11 +431,16 @@ class PushService:
             return 0
 
         keys = self.get_vapid_keys()
+        resolved_generic_preview = _resolve_generic_preview(
+            generic_preview=generic_preview,
+            settings=settings,
+        )
         payload = json.dumps({
             "title": title,
             "body": body,
             "url": url or "/",
             "tag": tag or "yourOS",
+            "genericPreview": resolved_generic_preview,
         })
 
         delivered = 0
@@ -343,9 +458,13 @@ class PushService:
         vapid_subject = _get_vapid_subject()
 
         for sub in subs:
+            webpush_sub = {
+                k: v for k, v in sub.items()
+                if k in ("endpoint", "keys", "expirationTime")
+            }
             try:
                 webpush(
-                    subscription_info=sub,
+                    subscription_info=webpush_sub,
                     data=payload,
                     vapid_private_key=keys["private"],
                     vapid_claims={"sub": vapid_subject},
@@ -379,6 +498,7 @@ class PushService:
         urgent: bool = False,
         *,
         respect_quiet_hours: bool = True,
+        generic_preview: Optional[bool] = None,
         now: Optional[datetime] = None,
         settings: Optional[dict] = None,
     ) -> Optional[Future]:
@@ -397,6 +517,11 @@ class PushService:
             if self._should_dedup(title, body, effective_tag, urgent):
                 return None
 
+            resolved_generic_preview = _resolve_generic_preview(
+                generic_preview=generic_preview,
+                settings=settings,
+            )
+
             def _deliver() -> int:
                 try:
                     return self.send_to_all(
@@ -406,6 +531,7 @@ class PushService:
                         tag=effective_tag,
                         urgent=urgent,
                         respect_quiet_hours=False,
+                        generic_preview=resolved_generic_preview,
                     )
                 except Exception as exc:
                     logger.debug("Background push dispatch failed: %s", exc)
@@ -416,5 +542,191 @@ class PushService:
             logger.debug("Failed to enqueue push dispatch: %s", exc)
             return None
 
+    # ------------------------------------------------------------------
+    # Balanced urgent vs. quiet-hours notification helpers
+    # ------------------------------------------------------------------
+
+    def notify_approval_required(
+        self,
+        summary: str,
+        approval_id: str,
+        *,
+        respect_quiet_hours: bool = False,
+        generic_preview: Optional[bool] = None,
+        now: Optional[datetime] = None,
+        settings: Optional[dict] = None,
+    ) -> Optional[Future]:
+        """Dispatch an approval-required push notification.
+
+        Urgent and immediate by default; callers may opt into respecting quiet
+        hours by passing ``respect_quiet_hours=True``.
+        """
+        title = "Approval needed"
+        body = (summary or "").strip() or "An action is waiting for your approval."
+        if respect_quiet_hours and is_in_quiet_hours(now=now, settings=settings):
+            _record_focus_suppressed_push(title=title, body=body, now=now)
+            return None
+        clean_id = (approval_id or "").strip()
+        url = f"/approvals/{clean_id}" if clean_id else "/approvals"
+        tag = f"approval:{clean_id}" if clean_id else "approval_needed"
+        return self.dispatch_to_all(
+            title=title,
+            body=body,
+            url=url,
+            tag=tag,
+            urgent=True,
+            respect_quiet_hours=respect_quiet_hours,
+            generic_preview=generic_preview,
+            now=now,
+            settings=settings,
+        )
+
+    def notify_agent_question(
+        self,
+        agent_label: str,
+        *,
+        url: str = "/agents",
+        generic_preview: Optional[bool] = None,
+        now: Optional[datetime] = None,
+        settings: Optional[dict] = None,
+    ) -> Optional[Future]:
+        """Dispatch an urgent push when an agent asks the user a question."""
+        label = (agent_label or "").strip() or "An agent"
+        return self.dispatch_to_all(
+            title="Agent needs your input",
+            body=f"{label} has a question for you.",
+            url=url or "/agents",
+            tag="agent_question",
+            urgent=True,
+            respect_quiet_hours=False,
+            generic_preview=generic_preview,
+            now=now,
+            settings=settings,
+        )
+
+    def notify_agent_failed(
+        self,
+        agent_label: str,
+        *,
+        url: str = "/agents",
+        generic_preview: Optional[bool] = None,
+        now: Optional[datetime] = None,
+        settings: Optional[dict] = None,
+    ) -> Optional[Future]:
+        """Dispatch an urgent push when an agent run fails."""
+        label = (agent_label or "").strip() or "An agent"
+        return self.dispatch_to_all(
+            title="Agent run failed",
+            body=f"{label} stopped with an error.",
+            url=url or "/agents",
+            tag="agent_failed",
+            urgent=True,
+            respect_quiet_hours=False,
+            generic_preview=generic_preview,
+            now=now,
+            settings=settings,
+        )
+
+    def notify_agent_completed(
+        self,
+        agent_label: str,
+        *,
+        url: str = "/agents",
+        generic_preview: Optional[bool] = None,
+        now: Optional[datetime] = None,
+        settings: Optional[dict] = None,
+    ) -> Optional[Future]:
+        """Dispatch a non-urgent push when an agent run completes.
+
+        Always respects quiet hours so finished background runs do not wake
+        users at night.
+        """
+        label = (agent_label or "").strip() or "An agent"
+        return self.dispatch_to_all(
+            title="Agent finished",
+            body=f"{label} completed its run.",
+            url=url or "/agents",
+            tag="agent_completed",
+            urgent=False,
+            respect_quiet_hours=True,
+            generic_preview=generic_preview,
+            now=now,
+            settings=settings,
+        )
+
 
 push_service = PushService()
+
+
+def notify_approval_required(
+    summary: str,
+    approval_id: str,
+    *,
+    respect_quiet_hours: bool = False,
+    generic_preview: Optional[bool] = None,
+    now: Optional[datetime] = None,
+    settings: Optional[dict] = None,
+) -> Optional[Future]:
+    """Module-level wrapper for ``push_service.notify_approval_required``."""
+    return push_service.notify_approval_required(
+        summary,
+        approval_id,
+        respect_quiet_hours=respect_quiet_hours,
+        generic_preview=generic_preview,
+        now=now,
+        settings=settings,
+    )
+
+
+def notify_agent_question(
+    agent_label: str,
+    *,
+    url: str = "/agents",
+    generic_preview: Optional[bool] = None,
+    now: Optional[datetime] = None,
+    settings: Optional[dict] = None,
+) -> Optional[Future]:
+    """Module-level wrapper for ``push_service.notify_agent_question``."""
+    return push_service.notify_agent_question(
+        agent_label,
+        url=url,
+        generic_preview=generic_preview,
+        now=now,
+        settings=settings,
+    )
+
+
+def notify_agent_failed(
+    agent_label: str,
+    *,
+    url: str = "/agents",
+    generic_preview: Optional[bool] = None,
+    now: Optional[datetime] = None,
+    settings: Optional[dict] = None,
+) -> Optional[Future]:
+    """Module-level wrapper for ``push_service.notify_agent_failed``."""
+    return push_service.notify_agent_failed(
+        agent_label,
+        url=url,
+        generic_preview=generic_preview,
+        now=now,
+        settings=settings,
+    )
+
+
+def notify_agent_completed(
+    agent_label: str,
+    *,
+    url: str = "/agents",
+    generic_preview: Optional[bool] = None,
+    now: Optional[datetime] = None,
+    settings: Optional[dict] = None,
+) -> Optional[Future]:
+    """Module-level wrapper for ``push_service.notify_agent_completed``."""
+    return push_service.notify_agent_completed(
+        agent_label,
+        url=url,
+        generic_preview=generic_preview,
+        now=now,
+        settings=settings,
+    )

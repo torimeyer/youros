@@ -124,6 +124,103 @@ class TestSubscriptionManagement:
         svc = make_push_service(tmp_path)
         assert svc.list_subscriptions() == []
 
+    def test_device_id_and_label_persisted_and_save_subscription_alias(self, tmp_path):
+        svc = make_push_service(tmp_path)
+        svc.save_subscription({
+            "endpoint": "https://push.example.com/phone-1",
+            "keys": {"p256dh": "p1", "auth": "a1"},
+            "device_id": "dev-iphone-1",
+            "device_label": "Tori's iPhone",
+        })
+        subs = svc.list_subscriptions()
+        assert len(subs) == 1
+        assert subs[0]["device_id"] == "dev-iphone-1"
+        assert subs[0]["device_label"] == "Tori's iPhone"
+        assert subs[0]["endpoint"] == "https://push.example.com/phone-1"
+
+    def test_remote_request_ctx_attaches_device_id_automatically(self, tmp_path):
+        from services.remote_access import REMOTE_REQUEST_CTX
+
+        svc = make_push_service(tmp_path)
+        token = REMOTE_REQUEST_CTX.set({
+            "is_remote": True,
+            "device_id": "dev-remote-42",
+            "device_label": "iPad Pro",
+            "permission": "control",
+        })
+        try:
+            svc.add_subscription({
+                "endpoint": "https://push.example.com/remote-1",
+                "keys": {"p256dh": "k", "auth": "a"},
+            })
+        finally:
+            REMOTE_REQUEST_CTX.reset(token)
+
+        subs = svc.list_subscriptions()
+        assert len(subs) == 1
+        assert subs[0]["device_id"] == "dev-remote-42"
+        assert subs[0]["device_label"] == "iPad Pro"
+
+    def test_add_subscription_fail_safe_when_remote_access_unavailable(self, tmp_path):
+        import builtins
+
+        svc = make_push_service(tmp_path)
+        real_import = builtins.__import__
+
+        def block_remote_access(name, *args, **kwargs):
+            if name == "services.remote_access":
+                raise ImportError("remote_access unavailable")
+            return real_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=block_remote_access):
+            svc.add_subscription({
+                "endpoint": "https://push.example.com/local-1",
+                "keys": {"p256dh": "k", "auth": "a"},
+            })
+
+        subs = svc.list_subscriptions()
+        assert len(subs) == 1
+        assert subs[0]["endpoint"] == "https://push.example.com/local-1"
+        assert "device_id" not in subs[0]
+
+    def test_remove_subscriptions_for_device(self, tmp_path):
+        svc = make_push_service(tmp_path)
+        svc.add_subscription({
+            "endpoint": "https://push.example.com/dev1-a",
+            "keys": {},
+            "device_id": "dev-1",
+            "device_label": "Phone A",
+        })
+        svc.add_subscription({
+            "endpoint": "https://push.example.com/dev1-b",
+            "keys": {},
+            "device_id": "dev-1",
+            "device_label": "Phone A",
+        })
+        svc.add_subscription({
+            "endpoint": "https://push.example.com/dev2-a",
+            "keys": {},
+            "device_id": "dev-2",
+            "device_label": "iPad B",
+        })
+        svc.add_subscription({
+            "endpoint": "https://push.example.com/local-mac",
+            "keys": {},
+        })
+
+        removed = svc.remove_subscriptions_for_device("dev-1")
+        assert removed == 2
+        remaining_endpoints = [s["endpoint"] for s in svc.list_subscriptions()]
+        assert remaining_endpoints == [
+            "https://push.example.com/dev2-a",
+            "https://push.example.com/local-mac",
+        ]
+
+        # Removing an unknown or empty device_id returns 0 and leaves subs intact.
+        assert svc.remove_subscriptions_for_device("dev-unknown") == 0
+        assert svc.remove_subscriptions_for_device("") == 0
+        assert len(svc.list_subscriptions()) == 2
+
 
 # ---------------------------------------------------------------------------
 # Send push tests
@@ -199,6 +296,41 @@ async def test_subscribe_endpoint(client):
     assert resp.status_code == 200
     assert resp.json()["result"] == "ok"
     mock_svc.add_subscription.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_subscribe_endpoint_with_device_metadata_and_remote_ctx(client):
+    from services.remote_access import REMOTE_REQUEST_CTX
+
+    with patch("routers.push.push_service") as mock_svc:
+        resp = await client.post("/api/push/subscribe", json={
+            "endpoint": "https://push.example.com/sub/phone",
+            "keys": {"p256dh": "abc", "auth": "xyz"},
+            "device_id": "dev-phone-9",
+            "device_label": "Phone 9",
+        })
+    assert resp.status_code == 200
+    saved = mock_svc.add_subscription.call_args[0][0]
+    assert saved["device_id"] == "dev-phone-9"
+    assert saved["device_label"] == "Phone 9"
+
+    token = REMOTE_REQUEST_CTX.set({
+        "is_remote": True,
+        "device_id": "dev-paired-77",
+        "permission": "interact",
+    })
+    try:
+        with patch("routers.push.push_service") as mock_svc:
+            resp2 = await client.post("/api/push/subscribe", json={
+                "endpoint": "https://push.example.com/sub/remote",
+                "keys": {"p256dh": "abc", "auth": "xyz"},
+            })
+    finally:
+        REMOTE_REQUEST_CTX.reset(token)
+
+    assert resp2.status_code == 200
+    saved2 = mock_svc.add_subscription.call_args[0][0]
+    assert saved2["device_id"] == "dev-paired-77"
 
 
 @pytest.mark.asyncio

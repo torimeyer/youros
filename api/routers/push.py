@@ -8,16 +8,18 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 from typing import Optional
 
-from services.push import push_service
+from services.push import enrich_subscription_metadata, push_service
 
 router = APIRouter(tags=["push"])
 
 
 class PushSubscription(BaseModel):
-    """Browser PushSubscription object."""
+    """Browser PushSubscription object with optional per-device metadata."""
     endpoint: str
     keys: dict
     expirationTime: Optional[float] = None
+    device_id: Optional[str] = None
+    device_label: Optional[str] = None
 
 
 class TestPushRequest(BaseModel):
@@ -35,7 +37,8 @@ async def get_vapid_public_key():
 @router.post("/push/subscribe")
 async def subscribe(subscription: PushSubscription):
     """Save a push subscription from the browser."""
-    push_service.add_subscription(subscription.model_dump())
+    payload = enrich_subscription_metadata(subscription.model_dump(exclude_none=True))
+    push_service.add_subscription(payload)
     return {"result": "ok"}
 
 
