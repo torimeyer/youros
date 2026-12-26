@@ -749,17 +749,6 @@ def _filter_duplicate_note_lines(
     return "\n".join(kept_lines)
 
 
-def _note_is_captured_by_inputs(
-    note_text: str,
-    clean_inputs: dict[str, str],
-    input_defs: Optional[list[dict[str, Any]]] = None,
-) -> bool:
-    """Return True if note_text only repeats text already present in clean_inputs."""
-    if not clean_inputs:
-        return False
-    return not bool(_filter_duplicate_note_lines(note_text, clean_inputs, input_defs or []))
-
-
 def render_spec_from_template(
     template: dict[str, Any],
     title: str,

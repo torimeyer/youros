@@ -93,13 +93,6 @@ def _is_loopback_scope(scope: dict[str, Any]) -> bool:
     return True
 
 
-def _is_loopback_client(request: Any) -> bool:
-    client = getattr(request, "client", None)
-    if client is None:
-        return True
-    return _is_loopback_host(getattr(client, "host", None))
-
-
 class LoopbackGuardMiddleware:
     """Pure ASGI middleware rejecting non-loopback HTTP and WebSocket traffic."""
 

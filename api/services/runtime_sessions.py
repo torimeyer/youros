@@ -92,15 +92,6 @@ def _is_pid_alive(pid: object) -> bool:
         return exc.errno == errno.EPERM
 
 
-def _default_claude_fallback_dirs() -> tuple[Path, ...]:
-    home = Path.home()
-    return (
-        home / ".local" / "bin",
-        Path("/opt/homebrew/bin"),
-        Path("/usr/local/bin"),
-    )
-
-
 def _find_claude_binary(
     fallback_dirs: Optional[Sequence[Path]] = None,
 ) -> Optional[str]:
