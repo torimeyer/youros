@@ -4451,7 +4451,9 @@ class OstkService:
         #    with ``open(..., "w")`` which truncates, but we unlink
         #    first so a stale stub from a crashed prior run cannot
         #    briefly surface before the new output lands.
-        transcript_path = PROJECT_ROOT / "transcripts" / f"{agent_name}.md"
+        from services.app_paths import get_transcripts_dir
+
+        transcript_path = get_transcripts_dir(PROJECT_ROOT) / f"{agent_name}.md"
         if transcript_path.exists():
             try:
                 transcript_path.unlink()

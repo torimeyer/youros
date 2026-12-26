@@ -210,11 +210,15 @@ async def enable_myos_hooks(body: EnableHooksRequest = EnableHooksRequest()):
     if body.scope == 'myos-only':
         return {"enabled": True, "method": "myos-only"}
 
-    repo_root = Path(__file__).resolve().parents[2]
-    script = repo_root / "youros-track.sh"
+    from config import get_active_repo_path
+    from services.app_paths import get_app_assets_dir
+
+    bundled_script = get_app_assets_dir() / "youros-track.sh"
+    fallback_script = Path(__file__).resolve().parents[2] / "youros-track.sh"
+    script = bundled_script if bundled_script.exists() else fallback_script
 
     cmd: list[str] = [str(script)]
-    cwd = str(repo_root)
+    cwd = str(get_active_repo_path())
 
     if body.scope == 'everywhere':
         cmd.append('--global')

@@ -1,8 +1,9 @@
-"""Bundle-safe read-only asset, frontend dist, and migrations path helpers.
+"""Bundle-safe read-only asset, mutable engine state, and migrations path helpers.
 
 When running from a frozen or macOS ``.app`` bundle, read-only assets live
-under bundle resource directories passed via environment variables rather than
-relative to a writable git checkout.
+under bundle resource directories passed via environment variables, while all
+mutable engine state and transcripts live under ``youros_home()`` outside the
+signed ``.app`` bundle.
 """
 
 from __future__ import annotations
@@ -10,8 +11,44 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from services.youros_paths import youros_home
+
 _API_DIR = Path(__file__).resolve().parent.parent
 _REPO_ROOT = _API_DIR.parent
+
+_TRUTHY_BUNDLE_FLAGS = frozenset({"1", "true", "yes", "on"})
+
+
+def is_inside_app_bundle(path: Path | str) -> bool:
+    """Return True when ``path`` is a macOS ``.app`` bundle or lives inside one."""
+    expanded = Path(path).expanduser()
+    candidates = [expanded]
+    try:
+        resolved = expanded.resolve(strict=False)
+        if resolved != expanded:
+            candidates.append(resolved)
+    except OSError:
+        pass
+
+    for candidate in candidates:
+        for part in candidate.parts:
+            if part.lower().endswith(".app"):
+                return True
+    return False
+
+
+def is_bundled_app() -> bool:
+    """Return True when the backend is executing in macOS ``.app`` bundle mode."""
+    bundle_flag = os.environ.get("YOUROS_BUNDLE_MODE", "").strip().lower()
+    if bundle_flag in _TRUTHY_BUNDLE_FLAGS:
+        return True
+
+    for env_var in ("YOUROS_APP_ASSETS_DIR", "YOUROS_DIST_DIR"):
+        raw = os.environ.get(env_var, "").strip()
+        if raw and is_inside_app_bundle(Path(raw)):
+            return True
+
+    return is_inside_app_bundle(_API_DIR)
 
 
 def get_dist_dir() -> Path:
@@ -41,3 +78,55 @@ def get_migrations_dir() -> Path:
     if override:
         return Path(override).expanduser()
     return _API_DIR / "migrations"
+
+
+def get_default_rules_path() -> Path:
+    """Return the read-only default rules schema JSON path."""
+    override = os.environ.get("YOUROS_DEFAULT_RULES_PATH", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return get_app_assets_dir() / ".claude" / "hooks" / "lib" / "default-rules.json"
+
+
+def get_readonly_policy_path() -> Path:
+    """Return the read-only Gemini critique policy TOML path."""
+    override = os.environ.get("YOUROS_READONLY_POLICY_PATH", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return get_app_assets_dir() / ".gemini" / "policies" / "readonly-critique.toml"
+
+
+def get_engine_ostk_dir(default_repo_root: Path | None = None) -> Path:
+    """Return the mutable engine ``.ostk`` state directory.
+
+    In bundled ``.app`` mode this resolves to ``youros_home() / 'engine-state' / '.ostk'``
+    so engine state never writes inside a signed ``.app`` bundle and stays stable
+    across workspace switches. In non-bundled git checkouts it returns
+    ``(default_repo_root or _REPO_ROOT) / '.ostk'`` unchanged.
+    """
+    override = os.environ.get("YOUROS_OSTK_STATE_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    base_root = Path(default_repo_root) if default_repo_root is not None else _REPO_ROOT
+    if is_bundled_app() or is_inside_app_bundle(base_root):
+        return youros_home() / "engine-state" / ".ostk"
+    return base_root / ".ostk"
+
+
+def get_transcripts_dir(default_repo_root: Path | None = None) -> Path:
+    """Return the mutable transcripts directory."""
+    override = os.environ.get("YOUROS_TRANSCRIPTS_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    base_root = Path(default_repo_root) if default_repo_root is not None else _REPO_ROOT
+    if is_bundled_app() or is_inside_app_bundle(base_root):
+        return youros_home() / "transcripts"
+    return base_root / "transcripts"
+
+
+def get_custom_verbs_path(default_repo_root: Path | None = None) -> Path:
+    """Return the writable custom verbs JSONL file path."""
+    base_root = Path(default_repo_root) if default_repo_root is not None else _REPO_ROOT
+    if is_bundled_app() or is_inside_app_bundle(base_root):
+        return youros_home() / "custom_verbs.jsonl"
+    return base_root / "config" / "custom_verbs.jsonl"

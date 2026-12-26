@@ -1,6 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useInRouterContext, useNavigate } from 'react-router-dom'
 import Icon from './Icon'
 import { Card } from './ui'
+
+function RouterRedirect({ to, onDone }: { to: string; onDone: () => void }) {
+  const navigate = useNavigate()
+  useEffect(() => {
+    navigate(to)
+    onDone()
+  }, [navigate, onDone, to])
+  return null
+}
 
 export interface SmartNudge {
   id: string
@@ -42,6 +52,9 @@ export default function SmartNudgesCard() {
   const [nudges, setNudges] = useState<SmartNudge[]>([])
   const [collapsed, setCollapsed] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
+  const [pendingRedirect, setPendingRedirect] = useState<string | null>(null)
+  const inRouter = useInRouterContext()
+  const clearPendingRedirect = useCallback(() => setPendingRedirect(null), [])
   const mountedRef = useRef(true)
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -119,9 +132,20 @@ export default function SmartNudgesCard() {
       .then((res) => (res && res.ok ? res.json().catch(() => null) : null))
       .then((body) => {
         if (!mountedRef.current || !body || typeof body !== 'object') return
-        const msg = (body as { message?: unknown }).message
+        const record = body as { result?: unknown; message?: unknown; redirect_url?: unknown }
+        const msg = typeof record.result === 'string' && record.result.trim().length > 0
+          ? record.result
+          : record.message
         if (typeof msg === 'string' && msg.trim().length > 0) {
           showFeedback(msg.trim())
+        }
+        if (typeof record.redirect_url === 'string' && record.redirect_url.startsWith('/')) {
+          if (inRouter) {
+            setPendingRedirect(record.redirect_url)
+          } else if (typeof window !== 'undefined') {
+            window.history.pushState({}, '', record.redirect_url)
+            window.dispatchEvent(new PopStateEvent('popstate'))
+          }
         }
       })
       .catch(() => {
@@ -167,12 +191,15 @@ export default function SmartNudgesCard() {
 
   const visibleNudges = nudges.slice(0, MAX_VISIBLE_NUDGES)
 
-  if (visibleNudges.length === 0 && !feedback) {
+  if (visibleNudges.length === 0 && !feedback && !pendingRedirect) {
     return null
   }
 
   return (
     <div data-testid="smart-nudges-card" className="mb-6">
+      {inRouter && pendingRedirect && (
+        <RouterRedirect to={pendingRedirect} onDone={clearPendingRedirect} />
+      )}
       <Card
         padding="sm"
         className="p-4 sm:p-5 bg-white/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800"

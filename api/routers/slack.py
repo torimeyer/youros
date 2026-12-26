@@ -47,10 +47,13 @@ def _get_slack_client_secret() -> str:
     return str(_slack_settings.get("slack_client_secret", "") or os.getenv("SLACK_CLIENT_SECRET", ""))
 
 def _get_slack_redirect_uri() -> str:
+    from config import get_local_api_base_url
+
+    base = get_local_api_base_url(host="localhost", default_protocol="https")
     return str(
         _slack_settings.get("slack_redirect_uri", "")
         or os.getenv("SLACK_REDIRECT_URI", "")
-        or "https://localhost:8000/api/slack/callback"
+        or f"{base}/api/slack/callback"
     )
 
 # Bot scopes needed for reading channels and posting messages

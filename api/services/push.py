@@ -37,6 +37,16 @@ _PUSH_EXECUTOR_LOCK = threading.Lock()
 _PUSH_EXECUTOR: Optional[ThreadPoolExecutor] = None
 
 
+def _external_dispatch_disabled() -> bool:
+    """Return True when isolated dev mode blocks outbound external pushes."""
+    return os.environ.get("YOUROS_DISABLE_EXTERNAL_DISPATCH", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
 def _get_vapid_subject() -> str:
     """Return the VAPID subject claim, overridable via YOUROS_VAPID_SUBJECT."""
     override = os.environ.get("YOUROS_VAPID_SUBJECT", "").strip()
@@ -422,6 +432,9 @@ class PushService:
         Returns the number of successfully delivered pushes.
         Silently removes subscriptions that return 404/410 (unsubscribed).
         """
+        if _external_dispatch_disabled():
+            return 0
+
         if respect_quiet_hours and not urgent and is_in_quiet_hours(now=now, settings=settings):
             _record_focus_suppressed_push(title=title, body=body, now=now)
             return 0
@@ -509,6 +522,9 @@ class PushService:
         Never raises and returns immediately so callers never stall the event loop.
         """
         try:
+            if _external_dispatch_disabled():
+                return None
+
             if respect_quiet_hours and not urgent and is_in_quiet_hours(now=now, settings=settings):
                 _record_focus_suppressed_push(title=title, body=body, now=now)
                 return None

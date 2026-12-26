@@ -116,21 +116,24 @@ async def handle_spec_list(_args: dict) -> Any:
 
 
 def _local_api_base_url() -> str:
-    """Resolve the local backend base URL honoring PORT/UVICORN_PORT and localhost.crt."""
+    """Resolve the local backend base URL honoring config port/protocol and localhost.crt."""
     import os
+    from config import get_local_api_base_url
     from services.youros_paths import youros_home
 
-    raw_port = (
-        os.environ.get("PORT", "").strip()
-        or os.environ.get("UVICORN_PORT", "").strip()
-        or "8000"
+    base_url = get_local_api_base_url()
+    explicit_proto = (
+        os.environ.get("YOUROS_PROTOCOL", "").strip().lower() in ("http", "https")
+        or os.environ.get("YOUROS_TLS_ENABLED", "").strip().lower()
+        in ("1", "true", "yes", "on", "0", "false", "no", "off")
     )
-    try:
-        port = int(raw_port)
-    except ValueError:
-        port = 8000
-    scheme = "https" if (youros_home() / "localhost.crt").exists() else "http"
-    return f"{scheme}://127.0.0.1:{port}"
+    if (
+        not explicit_proto
+        and base_url.startswith("http://")
+        and (youros_home() / "localhost.crt").exists()
+    ):
+        return "https://" + base_url[len("http://"):]
+    return base_url
 
 
 async def handle_agent_spawn(args: dict) -> Any:

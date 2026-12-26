@@ -333,6 +333,7 @@ async def lifespan(app: FastAPI):
     # local account. Make them owner-only once per start.
     from services.secret_files import tighten_secret_file_modes
     await asyncio.to_thread(tighten_secret_file_modes)
+    power_controller = None
     if not _running_under_pytest():
         try:
             from services.engine_ownership import write_engine_owner_record
@@ -348,8 +349,19 @@ async def lifespan(app: FastAPI):
         )
     else:
         await _start_autonomous_background_work(app)
+        if not _running_under_pytest():
+            try:
+                from services.mac_power_assertion import start_mac_power_assertion_monitor
+                power_controller = start_mac_power_assertion_monitor()
+            except Exception:
+                power_controller = None
         await _start_remote_listener(app)
     yield
+    if power_controller is not None:
+        try:
+            await power_controller.stop()
+        except Exception:
+            pass
     await _stop_remote_listener()
     await notify_chat_clients_on_shutdown()
     try:
@@ -435,19 +447,11 @@ class _StandbySpawnBlockMiddleware:
 # credentialed requests to the local API while the backend is running.
 # In production/enterprise deployments set CORS_ALLOWED_ORIGINS to a
 # comma-separated list of additional allowed origins.
-_CORS_EXTRA = [o.strip() for o in _os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()]
-_CORS_ORIGINS = [
-    "https://localhost:3010",
-    "https://127.0.0.1:3010",
-    "http://localhost:3010",
-    "http://127.0.0.1:3010",
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "https://localhost:8000",
-    "https://127.0.0.1:8000",
-    "http://localhost:8000",
-    "http://127.0.0.1:8000",
-] + _CORS_EXTRA
+from config import build_local_allowed_origins as _build_local_allowed_origins
+
+# Includes the port this backend listens on (PORT / YOUROS_PORT) so the web
+# app it serves itself is never refused as a foreign origin.
+_CORS_ORIGINS = _build_local_allowed_origins()
 
 class _ListenerAwareOriginGuardMiddleware(OriginGuardMiddleware):
     """Allow https://<tailscale_host> Origin ONLY on the remote listener."""
@@ -769,7 +773,8 @@ async def prune_stale_agent_state():
 async def fix_audit_watermark():
     """Auto-fix audit.jsonl watermark if it drifted from the actual file size."""
     import os
-    ostk_dir = Path(__file__).resolve().parent.parent / ".ostk"
+    import config
+    ostk_dir = Path(config.OSTK_DIR)
     audit_file = ostk_dir / "audit.jsonl"
     size_file = ostk_dir / "audit.size"
     if audit_file.exists() and size_file.exists():

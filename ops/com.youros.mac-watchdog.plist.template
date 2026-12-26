@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.youros.mac-watchdog.plist.template
+  Rendered by the native macOS app shell into ~/Library/LaunchAgents/<label>.plist.
+  Placeholders: __LABEL__ __APP_SUPPORT_DIR__ __YOUROS_HOME__ __PORT__ __HEALTH_URL__
+
+  Runs the health watchdog in KILL_ONLY mode against the profile-specific port
+  and health URL. If the backend event loop wedges, the watchdog sends SIGKILL
+  and launchd respawns the backend cleanly.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>__LABEL__</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>__APP_SUPPORT_DIR__/run-watchdog.sh</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>__APP_SUPPORT_DIR__</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>YOUROS_HOME</key>
+        <string>__YOUROS_HOME__</string>
+        <key>YOUROS_WATCHDOG_KILL_ONLY</key>
+        <string>1</string>
+        <key>YOUROS_WATCHDOG_INTERVAL</key>
+        <string>5</string>
+        <key>YOUROS_WATCHDOG_BACKEND_PORT</key>
+        <string>__PORT__</string>
+        <key>YOUROS_WATCHDOG_HEALTH_URL</key>
+        <string>__HEALTH_URL__</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>__YOUROS_HOME__/logs/watchdog.out</string>
+
+    <key>StandardErrorPath</key>
+    <string>__YOUROS_HOME__/logs/watchdog.err</string>
+</dict>
+</plist>

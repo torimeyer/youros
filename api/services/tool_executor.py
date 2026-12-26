@@ -1493,9 +1493,11 @@ async def _create_tasks_from_spec(spec_path: str) -> str:
             f"Got: {spec_path}"
         )
     try:
+        from config import get_local_api_base_url
+
         async with httpx.AsyncClient(verify=False, timeout=30) as client:
             resp = await client.post(
-                f"{_local_api_base_url()}/api/specs/decompose",
+                f"{get_local_api_base_url()}/api/specs/decompose",
                 json={"path": spec_path},
             )
             if resp.status_code != 200:
@@ -1849,7 +1851,9 @@ async def _build_from_recent_tasks() -> str:
     failures: list[str] = []
 
     import httpx
-    base_url = _local_api_base_url()
+    from config import get_local_api_base_url
+
+    api_base = get_local_api_base_url()
     async with httpx.AsyncClient(verify=False, timeout=10) as client:
         for raw_id in task_ids:
             tid_stripped = str(raw_id).lstrip("\u2192")
@@ -1861,11 +1865,11 @@ async def _build_from_recent_tasks() -> str:
                 f"Build task {raw_id}: {title}. When the work is done, "
                 f"close the task via "
                 f"curl -sSk --connect-timeout 3 -m 5 -X POST "
-                f"{base_url}/api/tasks/{tid_stripped}/close"
+                f"{api_base}/api/tasks/{tid_stripped}/close"
             )
             try:
                 resp = await client.post(
-                    f"{base_url}/api/agents/spawn",
+                    f"{api_base}/api/agents/spawn",
                     json={
                         "name": agent_name,
                         "prompt": prompt,
@@ -2077,9 +2081,11 @@ async def _check_agents() -> str:
             await asyncio.sleep(delay)
         try:
             import httpx
+            from config import get_local_api_base_url
+
             async with httpx.AsyncClient(verify=False) as client:
                 resp = await client.get(
-                    f"{_local_api_base_url()}/api/agents",
+                    f"{get_local_api_base_url()}/api/agents",
                     timeout=5,
                 )
                 data = resp.json()
@@ -2393,10 +2399,12 @@ async def _upload_to_drive(filename: str, content: str) -> str:
 
         # Use the existing upload endpoint via internal HTTP call.
         import io
+        from config import get_local_api_base_url
+
         async with httpx.AsyncClient(verify=False) as client:
             files = {"file": (filename, io.BytesIO(content.encode("utf-8")), "text/plain")}
             resp = await client.post(
-                f"{_local_api_base_url()}/api/drive/files/upload",
+                f"{get_local_api_base_url()}/api/drive/files/upload",
                 files=files,
                 timeout=15,
             )
@@ -2431,7 +2439,9 @@ def _chat_close_prelude(agent_name: str) -> str:
     this way the instruction survives prompt compaction and mid-turn
     reasoning resets.
     """
-    base = f"{_local_api_base_url()}/api/agents"
+    from config import get_local_api_base_url
+
+    base = f"{get_local_api_base_url()}/api/agents"
     return (
         "IMPORTANT: You were spawned from chat. Your VERY LAST action, "
         "after all code changes and tests pass, must be to formally close "
@@ -2489,10 +2499,12 @@ async def _spawn_agent(name: str, prompt: str, model: str = "sonnet") -> str:
     try:
         # Use the API endpoint so it's tracked consistently
         import httpx
+        from config import get_local_api_base_url
+
         spawn_payload: dict = {"name": clean_name, "prompt": final_prompt, "model": model, "budget": 2.0}
         async with httpx.AsyncClient(verify=False) as client:
             resp = await client.post(
-                f"{_local_api_base_url()}/api/agents/spawn",
+                f"{get_local_api_base_url()}/api/agents/spawn",
                 json=spawn_payload,
                 timeout=10,
             )

@@ -385,4 +385,219 @@ def test_requirements_declares_google_api_client_and_poc_excludes_secrets():
     assert ".env" in poc_text and ".ostk" in poc_text
 
 
+# ---------------------------------------------------------------------------
+# 6. Four distinct path concepts for read-only .app bundles (Track A1)
+# ---------------------------------------------------------------------------
+
+
+def test_is_inside_app_bundle_and_is_bundled_app_detection(tmp_path, monkeypatch):
+    from services import app_paths
+
+    monkeypatch.delenv("YOUROS_BUNDLE_MODE", raising=False)
+    monkeypatch.delenv("YOUROS_APP_ASSETS_DIR", raising=False)
+    monkeypatch.delenv("YOUROS_DIST_DIR", raising=False)
+
+    app_dir = tmp_path / "yourOS.app" / "Contents" / "Resources"
+    app_dir.mkdir(parents=True)
+    upper_app = tmp_path / "Test.APP" / "Contents"
+    upper_app.mkdir(parents=True)
+    plain_dir = tmp_path / "workspace"
+    plain_dir.mkdir()
+
+    symlink_to_bundle = tmp_path / "bundle_link"
+    symlink_to_bundle.symlink_to(app_dir)
+
+    assert app_paths.is_inside_app_bundle(app_dir) is True
+    assert app_paths.is_inside_app_bundle(upper_app) is True
+    assert app_paths.is_inside_app_bundle(symlink_to_bundle) is True
+    assert app_paths.is_inside_app_bundle(plain_dir) is False
+
+    assert app_paths.is_bundled_app() is False
+
+    monkeypatch.setenv("YOUROS_BUNDLE_MODE", "1")
+    assert app_paths.is_bundled_app() is True
+
+    monkeypatch.setenv("YOUROS_BUNDLE_MODE", "0")
+    monkeypatch.setenv("YOUROS_APP_ASSETS_DIR", str(app_dir))
+    assert app_paths.is_bundled_app() is True
+
+    monkeypatch.delenv("YOUROS_APP_ASSETS_DIR", raising=False)
+    monkeypatch.setenv("YOUROS_DIST_DIR", str(app_dir / "dist"))
+    assert app_paths.is_bundled_app() is True
+
+
+def test_four_distinct_path_concepts_bundled_vs_git_checkout(tmp_path, monkeypatch):
+    from services import app_paths
+
+    for var in (
+        "YOUROS_BUNDLE_MODE",
+        "YOUROS_APP_ASSETS_DIR",
+        "YOUROS_DIST_DIR",
+        "YOUROS_DEFAULT_RULES_PATH",
+        "YOUROS_READONLY_POLICY_PATH",
+        "YOUROS_OSTK_STATE_DIR",
+        "YOUROS_TRANSCRIPTS_DIR",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    fake_repo = tmp_path / "git_checkout"
+    fake_repo.mkdir()
+    fake_home = tmp_path / "youros_home"
+    monkeypatch.setenv("YOUROS_HOME", str(fake_home))
+
+    expected_repo_root = Path(__file__).resolve().parent.parent.parent
+    assert (
+        app_paths.get_default_rules_path()
+        == expected_repo_root / ".claude" / "hooks" / "lib" / "default-rules.json"
+    )
+    assert (
+        app_paths.get_readonly_policy_path()
+        == expected_repo_root / ".gemini" / "policies" / "readonly-critique.toml"
+    )
+    assert app_paths.get_engine_ostk_dir(fake_repo) == fake_repo / ".ostk"
+    assert app_paths.get_transcripts_dir(fake_repo) == fake_repo / "transcripts"
+    assert (
+        app_paths.get_custom_verbs_path(fake_repo)
+        == fake_repo / "config" / "custom_verbs.jsonl"
+    )
+
+    # Switch to bundled .app mode
+    bundle_assets = tmp_path / "yourOS.app" / "Contents" / "Resources" / "assets"
+    monkeypatch.setenv("YOUROS_BUNDLE_MODE", "1")
+    monkeypatch.setenv("YOUROS_APP_ASSETS_DIR", str(bundle_assets))
+
+    assert (
+        app_paths.get_default_rules_path()
+        == bundle_assets / ".claude" / "hooks" / "lib" / "default-rules.json"
+    )
+    assert (
+        app_paths.get_readonly_policy_path()
+        == bundle_assets / ".gemini" / "policies" / "readonly-critique.toml"
+    )
+    assert app_paths.get_engine_ostk_dir(fake_repo) == fake_home / "engine-state" / ".ostk"
+    assert not app_paths.is_inside_app_bundle(app_paths.get_engine_ostk_dir(fake_repo))
+    assert app_paths.get_transcripts_dir(fake_repo) == fake_home / "transcripts"
+    assert app_paths.get_custom_verbs_path(fake_repo) == fake_home / "custom_verbs.jsonl"
+
+    # Explicit overrides win even in bundled mode
+    custom_rules = tmp_path / "override_rules.json"
+    custom_policy = tmp_path / "override_policy.toml"
+    custom_ostk = tmp_path / "override_ostk"
+    custom_transcripts = tmp_path / "override_transcripts"
+    monkeypatch.setenv("YOUROS_DEFAULT_RULES_PATH", str(custom_rules))
+    monkeypatch.setenv("YOUROS_READONLY_POLICY_PATH", str(custom_policy))
+    monkeypatch.setenv("YOUROS_OSTK_STATE_DIR", str(custom_ostk))
+    monkeypatch.setenv("YOUROS_TRANSCRIPTS_DIR", str(custom_transcripts))
+
+    assert app_paths.get_default_rules_path() == custom_rules
+    assert app_paths.get_readonly_policy_path() == custom_policy
+    assert app_paths.get_engine_ostk_dir(fake_repo) == custom_ostk
+    assert app_paths.get_transcripts_dir(fake_repo) == custom_transcripts
+
+
+def test_config_get_active_repo_path_never_returns_inside_app_bundle(
+    tmp_path, monkeypatch
+):
+    import json
+    import config
+    from services import app_paths, settings_store
+
+    fake_home = tmp_path / "youros_home"
+    fake_home.mkdir()
+    settings_file = fake_home / "settings.json"
+    monkeypatch.setenv("YOUROS_HOME", str(fake_home))
+    monkeypatch.setattr(settings_store, "SETTINGS_PATH", settings_file)
+
+    bundle_root = tmp_path / "Fake yourOS.app" / "Contents" / "Resources"
+    bundle_root.mkdir(parents=True)
+
+    monkeypatch.setenv("YOUROS_BUNDLE_MODE", "1")
+    monkeypatch.delenv("OSTK_PROJECT_ROOT", raising=False)
+    monkeypatch.delenv("OSTK_ROOT", raising=False)
+
+    # 1. With no workspace configured, falls back to youros_home()/workspace (never .app)
+    settings_file.write_text("{}", encoding="utf-8")
+    fallback_ws = config.get_active_repo_path()
+    assert fallback_ws == fake_home / "workspace"
+    assert fallback_ws.is_dir()
+    assert not app_paths.is_inside_app_bundle(fallback_ws)
+
+    # 2. If OSTK_PROJECT_ROOT mistakenly points inside .app in bundled mode, ignore it
+    monkeypatch.setenv("OSTK_PROJECT_ROOT", str(bundle_root))
+    assert config.get_active_repo_path() == fake_home / "workspace"
+    monkeypatch.delenv("OSTK_PROJECT_ROOT", raising=False)
+
+    # 3. Valid writable workspace_root (even without .git) is honored from settings
+    chosen_ws = tmp_path / "MyWorkspace"
+    chosen_ws.mkdir()
+    settings_file.write_text(
+        json.dumps({"workspace_root": str(chosen_ws)}), encoding="utf-8"
+    )
+    assert config.get_active_repo_path() == chosen_ws.resolve()
+
+
+def test_bundled_custom_verbs_provider_cwd_and_spec_audit_isolation(
+    tmp_path, monkeypatch
+):
+    import json
+    import config
+    from routers import ostk as ostk_router
+    from services import claude_code_provider, gemini_cli_provider, settings_store, spec_audit
+
+    fake_home = tmp_path / "youros_home"
+    fake_home.mkdir()
+    bundle_assets = tmp_path / "Fake.app" / "Contents" / "Resources" / "assets"
+    (bundle_assets / "config").mkdir(parents=True)
+    (bundle_assets / "config" / "custom_verbs.jsonl").write_text(
+        json.dumps({"name": "seedverb", "description": "seeded from bundle"}) + "\n",
+        encoding="utf-8",
+    )
+    bundle_assets.chmod(0o555)
+    (bundle_assets / "config").chmod(0o555)
+
+    chosen_ws = tmp_path / "UserWorkspace"
+    chosen_ws.mkdir()
+    settings_file = fake_home / "settings.json"
+    settings_file.write_text(
+        json.dumps({"workspace_root": str(chosen_ws)}), encoding="utf-8"
+    )
+
+    try:
+        monkeypatch.setenv("YOUROS_BUNDLE_MODE", "1")
+        monkeypatch.setenv("YOUROS_HOME", str(fake_home))
+        monkeypatch.setenv("YOUROS_APP_ASSETS_DIR", str(bundle_assets))
+        monkeypatch.delenv("MYOS_USER_SPECS_DIR", raising=False)
+        monkeypatch.delenv("YOUROS_USER_SPECS_DIR", raising=False)
+        monkeypatch.delenv("OSTK_PROJECT_ROOT", raising=False)
+        monkeypatch.delenv("OSTK_ROOT", raising=False)
+        monkeypatch.setattr(settings_store, "SETTINGS_PATH", settings_file)
+
+        # Reset _VERBS_FILE to its unpatched module default so bundled routing runs
+        monkeypatch.setattr(ostk_router, "_VERBS_FILE", ostk_router._DEFAULT_VERBS_FILE)
+        initial_verbs = ostk_router._read_verbs()
+        assert any(v["name"] == "seedverb" for v in initial_verbs)
+
+        ostk_router._write_verbs(
+            initial_verbs + [{"name": "userverb", "description": "saved to home"}]
+        )
+        assert (fake_home / "custom_verbs.jsonl").is_file()
+        reread = ostk_router._read_verbs()
+        assert [v["name"] for v in reread] == ["seedverb", "userverb"]
+
+        # Provider subprocess cwd helpers never return .app when bundled
+        assert claude_code_provider._effective_workspace_cwd() == chosen_ws.resolve()
+        assert gemini_cli_provider._effective_workspace_cwd() == chosen_ws.resolve()
+
+        # spec_audit reads YOUROS_HOME/specs instead of hardcoded ~/.youros/specs
+        user_specs = fake_home / "specs"
+        user_specs.mkdir(parents=True)
+        (user_specs / "isolated-spec.md").write_text("# Problem\nIsolated\n", encoding="utf-8")
+        report = spec_audit.audit_all_specs()
+        assert any("isolated-spec.md" in s["path"] for s in report["specs"])
+    finally:
+        (bundle_assets / "config").chmod(0o755)
+        bundle_assets.chmod(0o755)
+
+
+
 

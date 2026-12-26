@@ -204,4 +204,65 @@ describe('SmartNudgesCard', () => {
     })
     expect(screen.queryByTestId('smart-nudges-card')).toBeNull()
   })
+
+  it('reads body.result confirmation text and navigates when redirect_url is returned', async () => {
+    const pushStateSpy = vi.spyOn(window.history, 'pushState')
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url === '/api/nudges') {
+        return Promise.resolve(
+          jsonResponse({
+            nudges: [
+              {
+                id: 'pattern:abc123',
+                title: 'Recurring blocker: sqlite lock',
+                reason: 'Seen 3 times this week.',
+                action_label: 'Track root cause',
+              },
+              {
+                id: 'agent:tmpl-pr-99',
+                title: 'Reuse PR Reviewer template',
+                reason: '95% success rate across 4 runs.',
+                action_label: 'Use template',
+              },
+            ],
+          }),
+        )
+      }
+      if (url === '/api/nudges/pattern%3Aabc123/apply') {
+        return Promise.resolve(
+          jsonResponse({
+            ok: true,
+            result: 'Created P1 root-cause task.',
+          }),
+        )
+      }
+      if (url === '/api/nudges/agent%3Atmpl-pr-99/apply') {
+        return Promise.resolve(
+          jsonResponse({
+            ok: true,
+            result: 'Opening agent template',
+            redirect_url: '/agents?template=tmpl-pr-99',
+          }),
+        )
+      }
+      return Promise.resolve(jsonResponse({ ok: true }))
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    render(<SmartNudgesCard />)
+
+    await screen.findByTestId('smart-nudge-pattern:abc123')
+    fireEvent.click(screen.getByTestId('smart-nudge-apply-pattern:abc123'))
+    await waitFor(() => {
+      expect(screen.getByTestId('smart-nudges-feedback')).toHaveTextContent(
+        'Created P1 root-cause task.',
+      )
+    })
+
+    fireEvent.click(screen.getByTestId('smart-nudge-apply-agent:tmpl-pr-99'))
+    await waitFor(() => {
+      expect(pushStateSpy).toHaveBeenCalledWith({}, '', '/agents?template=tmpl-pr-99')
+    })
+    pushStateSpy.mockRestore()
+  })
 })
