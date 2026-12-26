@@ -3434,6 +3434,8 @@ async def _spawn_lock_sweep_loop() -> None:
     while True:
         try:
             _sweep_stale_locks_once()
+            from services.spawn_isolation import renew_kernel_locks
+            await renew_kernel_locks()
         except Exception:
             pass
         await asyncio.sleep(MYOS_LOCK_SWEEP_INTERVAL_S)
@@ -7176,6 +7178,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
     from services.spawn_isolation import (
         acquire_spawn_locks as _acquire_spawn_locks,
         decide_isolation as _decide_isolation,
+        manual_lock_conflicts as _manual_lock_conflicts,
         release_spawn_locks as _release_spawn_locks,
         validate_locks_for_spawn as _validate_locks_for_spawn,
     )
@@ -7280,10 +7283,13 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
     )
     if not _locks_ok:
         raise HTTPException(status_code=400, detail=_locks_err)
-    _lock_ok, _acquired_lock_keys, _lock_contenders = _acquire_spawn_locks(
-        spawn_id=body.name,
-        locks=body.locks,
-    )
+    _lock_contenders = await _manual_lock_conflicts(body.locks)
+    _lock_ok, _acquired_lock_keys = not _lock_contenders, []
+    if _lock_ok:
+        _lock_ok, _acquired_lock_keys, _lock_contenders = _acquire_spawn_locks(
+            spawn_id=body.name,
+            locks=body.locks,
+        )
     if not _lock_ok:
         # Surface each contending spawn so the caller can decide whether
         # to wait, widen their own lock scope, or re-aim at different
@@ -7292,8 +7298,8 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
         detail = {
             "error": "lock_conflict",
             "message": (
-                "Another spawn is already holding one of the paths this "
-                "spawn asked to edit. Wait for it to finish or retry with "
+                "Another agent is already holding one of the paths this "
+                "agent asked to edit. Wait for it to finish or retry with "
                 "a different path."
             ),
             "conflicts": [
@@ -12086,6 +12092,15 @@ async def acquire_lock(body: LockAcquire):
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Lock name cannot be empty")
+    from services.spawn_isolation import compute_path_conflicts
+
+    held = compute_path_conflicts([name])
+    if held:
+        _, spawn_id, path = held[0]
+        raise HTTPException(
+            status_code=409,
+            detail=f"Agent {spawn_id} is working on {path}. Wait for it to finish, then try again.",
+        )
     try:
         result = await ostk.create_lock(name)
     except OstkLockUnavailableError as e:
@@ -12147,10 +12162,10 @@ async def spawn_preflight(paths: Optional[str] = Query(default=None)):
     spawn would get a 409. Shape matches the lock_conflict 409 body so
     the frontend can reuse its conflict-display code.
     """
-    from services.spawn_isolation import compute_path_conflicts
+    from services.spawn_isolation import compute_path_conflicts, manual_lock_conflicts
 
     path_list = [p.strip() for p in paths.split(",")] if paths else []
-    raw_conflicts = compute_path_conflicts(path_list)
+    raw_conflicts = compute_path_conflicts(path_list) + await manual_lock_conflicts(path_list)
     return {
         "conflicts": [
             {"requested": req, "held_by_spawn": holder_id, "held_path": holder_glob}

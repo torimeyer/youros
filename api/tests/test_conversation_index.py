@@ -52,6 +52,11 @@ def test_snippet_shows_the_matching_part(convo):
     assert len(snippet) < 200
 
 
+def test_snippet_drops_formatting_marks(convo):
+    _write(convo, _line("assistant", "## Plan\n- **Snow** falls in `town` 3 * 2"), 1)
+    assert idx.search_conversations([convo], "snow")[0]["snippet"] == "Plan Snow falls in town 3 * 2"
+
+
 def test_new_messages_are_added_without_duplicates(convo):
     idx.search_conversations([convo], "coin")
     _write(convo, convo.read_text() + _line("assistant", "Snowy sled hill"), 1)

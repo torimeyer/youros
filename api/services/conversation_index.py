@@ -34,6 +34,9 @@ _MACHINE_BLOCK_RE = re.compile(
     r"<(system-reminder|task-notification|local-command-caveat)>.*?</\1>", re.DOTALL
 )
 
+# Formatting marks that are noise in a one-line quote.
+_MARKDOWN_RE = re.compile(r"\*\*|`|^\s*(?:#+|[-*>])\s+", re.MULTILINE)
+
 
 def _db_path() -> Path:
     return data_path("cache", "conversations.db")
@@ -155,14 +158,14 @@ def _sync(conn: sqlite3.Connection, files: Iterable[Path]) -> None:
 
 def _snippet(text: str, words: list[str]) -> str:
     """One line of ``text`` around the first word that matched."""
-    flat = " ".join(text.split())
+    flat = " ".join(_MARKDOWN_RE.sub("", text).split())
     lowered = flat.lower()
     phrase_at = lowered.find(" ".join(words))
-    at = phrase_at if phrase_at >= 0 else lowered.find(words[0])
+    at = phrase_at if phrase_at >= 0 else max(0, lowered.find(words[0]))
     start = max(0, at - _SNIPPET_BEFORE)
     if start:
         # Do not begin in the middle of a word.
-        space = flat.find(" ", start, max(at, 0))
+        space = flat.find(" ", start, at)
         start = space + 1 if space >= 0 else start
     end = start + _SNIPPET_LENGTH
     return ("…" if start else "") + flat[start:end].strip() + ("…" if end < len(flat) else "")
