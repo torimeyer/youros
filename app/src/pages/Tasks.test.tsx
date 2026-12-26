@@ -1498,6 +1498,22 @@ describe('Tasks page', () => {
       expect(screen.queryByText('Deep linked task')).not.toBeInTheDocument()
     })
 
+    it('finds a closed task the default list leaves out', async () => {
+      const openOnly = focusTasks.filter((t) => t.status !== 'closed')
+      mockedApiGet.mockImplementation((path: string) => {
+        if (path === '/tasks?include_closed=true') return Promise.resolve({ tasks: focusTasks })
+        if (path === '/tasks') return Promise.resolve({ tasks: openOnly })
+        if (path === '/labels') return Promise.resolve({ labels: [] })
+        return Promise.resolve({})
+      })
+      renderWithFocus('\u2192125')
+
+      await waitFor(() => {
+        expect(screen.getByTestId('task-title-\u2192125')).toBeInTheDocument()
+        expect(screen.getByTestId('briefing-panel')).toBeInTheDocument()
+      })
+    })
+
     it('does nothing when ?focus=<unknown-id> is given', async () => {
       renderWithFocus('\u2192999')
 

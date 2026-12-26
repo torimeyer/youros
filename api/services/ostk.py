@@ -441,6 +441,10 @@ def _normalize_id(tid) -> str:
         return s
 
 
+# Most extra matches (by number or title words) one search adds.
+_SEARCH_TITLE_MATCH_LIMIT = 10
+
+
 def _read_active_store_ids(root: Path) -> Optional[set]:
     """Return the set of task IDs present in issues.jsonl (the active store).
 
@@ -2264,21 +2268,62 @@ class OstkService:
     # --- Search ---
 
     async def search_near(self, query: str) -> dict:
-        """Search tasks by concept using ostk work near.
+        """Search tasks by number, by title words, or by concept.
 
-        Returns a dict with 'tasks' (list of matching needles).
-        The CLI output is parsed into structured results.
+        ``ostk work near`` only reads the text of open tasks, so on its own it
+        cannot find a task by number or find anything finished. Those come
+        from the task list. Order: exact number, open tasks, closed tasks.
         """
-        tasks: list[dict] = []
+        from services.task_visibility import is_ac_child_task, is_e2e_task, is_session_task
 
-        # Search tasks (needles) via ostk work near
+        number = re.sub(r"^#?\s*(?:→|->)?\s*", "", query.strip())
+        by_number = number.isdigit()
+
+        near: list[dict] = []
+        if not by_number:
+            try:
+                near = self._parse_near_output(await self._run("work", "near", query))
+            except OstkError:
+                # "no open needles matching ..." is not a real error
+                pass
+
         try:
-            raw = await self._run("work", "near", query)
-            tasks = self._parse_near_output(raw)
+            known = {
+                _normalize_id(str(t.get("id") or "")): t
+                for t in await self.list_tasks()
+                if not (is_e2e_task(t) or is_session_task(t) or is_ac_child_task(t))
+            }
         except OstkError:
-            # "no open needles matching ..." is not a real error
-            pass
+            known = {}
 
+        # near cuts titles short, so prefer the full row when we have it.
+        found: dict[str, dict] = {}
+        for hit in near:
+            key = _normalize_id(hit["id"])
+            found[key] = known.get(key, hit)
+
+        words = query.lower().split()
+        matches: list[tuple[str, dict]] = []
+        for key, task in known.items():
+            title = (task.get("title") or "").lower()
+            if key in found:
+                continue
+            if (by_number and key.startswith(number)) or (
+                words and all(w in title for w in words)
+            ):
+                matches.append((key, task))
+        matches.sort(key=lambda m: (m[0] != number, m[1].get("status") == "closed"))
+        found.update(matches[:_SEARCH_TITLE_MATCH_LIMIT])
+
+        tasks = [
+            {
+                "id": t["id"],
+                "priority": t.get("priority") or "",
+                "title": t.get("title") or "",
+                "status": t.get("status") or "open",
+            }
+            for t in found.values()
+        ]
         return {"tasks": tasks, "query": query}
 
     def _parse_near_output(self, output: str) -> list[dict]:

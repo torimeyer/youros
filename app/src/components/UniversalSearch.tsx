@@ -10,6 +10,7 @@ interface TaskResult {
   id: string
   priority: string
   title: string
+  status?: string
 }
 
 interface RecallSearchHit {
@@ -685,9 +686,13 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
                           data-testid={`task-item-${t.id}`}
                         >
                           <Icon name="checklist" className={`text-lg ${sel ? 'text-pink-600 dark:text-pink-400' : 'text-pink-500/60'}`} />
-                          <span className="flex-1 text-left">
+                          <span className="flex-1 min-w-0 text-left line-clamp-2">
                             <Highlight text={t.title} query={q} />
                           </span>
+                          {t.status === 'closed' && (
+                            <span className="text-xs text-slate-500">Closed</span>
+                          )}
+                          <span className="text-xs font-mono text-slate-500">{t.id.replace('→', '#')}</span>
                           <span className={`text-xs font-medium ${priorityColor(t.priority)}`}>
                             {t.priority}
                           </span>

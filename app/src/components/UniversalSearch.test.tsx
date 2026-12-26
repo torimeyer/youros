@@ -313,6 +313,25 @@ describe('UniversalSearch search', () => {
     })
   })
 
+  it('shows the task number and marks closed tasks', async () => {
+    mockedApiGet.mockImplementation((url: string) =>
+      Promise.resolve(
+        url.startsWith('/search?')
+          ? { tasks: [{ id: '→3236', priority: 'P0', title: 'Review the coin payouts', status: 'closed' }], query: '3236' }
+          : []
+      )
+    )
+    renderSearch()
+    fireEvent.change(screen.getByTestId('universal-search-input'), { target: { value: '3236' } })
+    vi.advanceTimersByTime(200)
+
+    await waitFor(() => {
+      const row = screen.getByTestId('task-item-→3236').textContent
+      expect(row).toContain('#3236')
+      expect(row).toContain('Closed')
+    })
+  })
+
   it('does not call API when query is empty', async () => {
     renderSearch()
     // No typing → no API call

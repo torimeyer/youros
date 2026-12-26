@@ -311,6 +311,7 @@ export default function Tasks() {
   const navigate = useNavigate();
   const focusParam = searchParams.get("focus");
   const focusAppliedRef = useRef(false);
+  const focusClosedLookupRef = useRef<string | null>(null);
 
   // Seed tasks from the localStorage cache on first mount so the
   // very first paint shows real rows instead of a blank "Loading..."
@@ -646,7 +647,21 @@ export default function Tasks() {
     if (tasks.length === 0) return;
 
     const match = tasks.find((t) => t.id === focusParam);
-    if (!match) return;
+    if (!match) {
+      // The normal list leaves out closed tasks. Look there once, and only
+      // switch to the Closed view when the task really is in it.
+      if (focusClosedLookupRef.current === focusParam) return;
+      focusClosedLookupRef.current = focusParam;
+      api
+        .get<TasksResponse>("/tasks?include_closed=true")
+        .then((res) => {
+          if ((res.tasks ?? []).some((t) => t.id === focusParam && t.status === "closed")) {
+            setSelectedStatus("closed");
+          }
+        })
+        .catch((e) => reportError("Failed to look up closed task", e));
+      return;
+    }
 
     focusAppliedRef.current = true;
 
