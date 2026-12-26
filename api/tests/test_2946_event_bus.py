@@ -226,13 +226,13 @@ async def test_agents_state_ws_reads_from_consolidated_bus():
     """The WS forwards agent.delta frames from the consolidated bus and
     ignores events from other domains."""
     from services import event_bus as eb
-    import routers.agents as agents_mod
+    from routers import agents_live
 
     fresh_bus = eb.EventBus()
     ws = _FakeWebSocket()
 
-    with patch.object(agents_mod, "_event_bus", fresh_bus):
-        task = asyncio.create_task(agents_mod.agents_state_ws(ws))
+    with patch.object(agents_live, "_event_bus", fresh_bus):
+        task = asyncio.create_task(agents_live.agents_state_ws(ws))
         await asyncio.sleep(0.05)
         await fresh_bus.publish("dashboard.snapshot", {"agents_count": 0})
         await fresh_bus.publish(

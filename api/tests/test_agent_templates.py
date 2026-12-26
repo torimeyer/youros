@@ -1547,7 +1547,7 @@ def test_templates_list_excludes_alias_only_agentfiles(tmp_path, monkeypatch):
         "saa": "ALIAS builder\n",
     })
 
-    import routers.agents as agents_mod
+    import routers.agents_templates as agents_mod
     monkeypatch.setattr(agents_mod, "AGENTS_DIR", tmp_path)
 
     result = agents_mod._build_templates_list()
@@ -1601,7 +1601,7 @@ def test_templates_list_dedupes_case_insensitive_names(tmp_path, monkeypatch):
     except OSError:
         pass
 
-    import routers.agents as agents_mod
+    import routers.agents_templates as agents_mod
     monkeypatch.setattr(agents_mod, "AGENTS_DIR", tmp_path)
 
     result = agents_mod._build_templates_list()
@@ -1638,7 +1638,7 @@ def test_templates_list_excludes_fleet_member_agentfiles(tmp_path, monkeypatch):
         ),
     })
 
-    import routers.agents as agents_mod
+    import routers.agents_templates as agents_mod
     monkeypatch.setattr(agents_mod, "AGENTS_DIR", tmp_path)
 
     result = agents_mod._build_templates_list()
@@ -1722,7 +1722,7 @@ def test_builtin_templates_have_clean_descriptions():
     DESC "..." to each builtin fixes the source. This test ensures
     nobody deletes it.
     """
-    import routers.agents as agents_mod
+    import routers.agents_templates as agents_mod
 
     result = agents_mod._build_templates_list()
     by_name = {t["name"]: t for t in result}
@@ -1750,7 +1750,7 @@ def test_builtin_templates_descriptions_are_full_length():
     full length, not a 50 char slice of the body. Locks in that the API
     boundary does not truncate.
     """
-    import routers.agents as agents_mod
+    import routers.agents_templates as agents_mod
 
     result = agents_mod._build_templates_list()
     by_name = {t["name"]: t for t in result}
@@ -1795,7 +1795,7 @@ def test_build_templates_list_cache_hit_skips_reparse(tmp_path, monkeypatch):
         "beta": 'FROM auto\nPROMPT "Beta."\n',
     })
 
-    import routers.agents as agents_mod
+    import routers.agents_templates as agents_mod
     monkeypatch.setattr(agents_mod, "AGENTS_DIR", tmp_path)
     agents_mod.invalidate_templates_cache()
 
@@ -1810,7 +1810,7 @@ def test_build_templates_list_cache_hit_skips_reparse(tmp_path, monkeypatch):
         return original_parse(path)
 
     monkeypatch.setattr(parser_mod, "parse_agentfile", counting_parse)
-    # routers.agents imports parse_agentfile lazily inside the function,
+    # agents_templates imports parse_agentfile lazily inside the function,
     # so patching on the parser module is enough.
 
     # Miss: parses both files.
@@ -1847,7 +1847,7 @@ def test_build_templates_list_cache_hit_is_under_50ms(tmp_path, monkeypatch):
         files[f"tpl{i:02d}"] = f'FROM auto\nPROMPT "Template {i}."\n'
     _seed_agentfiles(tmp_path, files)
 
-    import routers.agents as agents_mod
+    import routers.agents_templates as agents_mod
     monkeypatch.setattr(agents_mod, "AGENTS_DIR", tmp_path)
     agents_mod.invalidate_templates_cache()
 
@@ -1874,7 +1874,7 @@ def test_build_templates_list_cache_invalidates_on_mtime_change(tmp_path, monkey
         "alpha": 'FROM auto\nPROMPT "Alpha v1."\n',
     })
 
-    import routers.agents as agents_mod
+    import routers.agents_templates as agents_mod
     monkeypatch.setattr(agents_mod, "AGENTS_DIR", tmp_path)
     agents_mod.invalidate_templates_cache()
 
@@ -1897,7 +1897,7 @@ def test_invalidate_templates_cache_forces_rebuild(tmp_path, monkeypatch):
         "alpha": 'FROM auto\nPROMPT "Alpha."\n',
     })
 
-    import routers.agents as agents_mod
+    import routers.agents_templates as agents_mod
     monkeypatch.setattr(agents_mod, "AGENTS_DIR", tmp_path)
     agents_mod.invalidate_templates_cache()
 
@@ -1935,7 +1935,7 @@ def test_template_create_invalidates_templates_cache(tmp_path, monkeypatch):
         "alpha": 'FROM auto\nPROMPT "Alpha."\n',
     })
 
-    import routers.agents as agents_mod
+    import routers.agents_templates as agents_mod
     import services.agent_templates_store as store_mod
 
     monkeypatch.setattr(agents_mod, "AGENTS_DIR", tmp_path)

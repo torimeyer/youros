@@ -16,6 +16,7 @@ async def test_heartbeat_revives_stalled_agent_back_to_running(monkeypatch):
     """
     from main import app
     import routers.agents as agents_mod
+    from routers import agents_live
 
     now_iso = datetime.now(timezone.utc).isoformat()
     stalled_row = {
@@ -45,7 +46,7 @@ async def test_heartbeat_revives_stalled_agent_back_to_running(monkeypatch):
     assert "last_error" not in stalled_row
     assert stalled_row["current_step"] == "Running vitest verification"
 
-    snap = agents_mod._compute_running_snapshot()
+    snap = agents_live._compute_running_snapshot()
     names = [a["name"] for a in snap["agents"]]
     assert "saa-stalled-worker" in names
 

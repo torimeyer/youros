@@ -50,6 +50,11 @@ def _script_files() -> list[Path]:
 # Historical aliases: `specs` router descends from `docs.py`, so either test
 # file name is acceptable while the rename settles.
 ROUTER_TEST_ALIASES = {
+    "agents_finish": ("test_spawn_pipeline.py",),
+    "agents_live": ("test_locks_ws.py",),
+    "agents_locks": ("test_lock_overlap.py",),
+    "agents_teams": ("test_teams.py",),
+    "agents_templates": ("test_agent_templates.py",),
     "specs": ("test_specs.py", "test_docs.py"),
     "ostk": ("test_ostk_language.py",),
     "contacts": ("test_contacts.py", "test_1310_contacts.py"),
@@ -89,7 +94,7 @@ def test_every_router_has_a_test_file():
 
 DELETE_DECORATOR = re.compile(r"@router\.delete\(")
 # Allow routers that do not touch a user-visible store.
-DELETE_EXEMPT = {"docs.py", "specs.py", "chat.py", "calendar.py", "gmail.py", "atlassian.py", "settings.py", "threads.py"}
+DELETE_EXEMPT = {"docs.py", "specs.py", "chat.py", "calendar.py", "gmail.py", "atlassian.py", "settings.py", "threads.py", "agents_locks.py"}
 
 
 def test_every_delete_endpoint_records_recent_deletes():

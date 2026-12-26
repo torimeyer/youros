@@ -103,9 +103,9 @@ async def test_publish_locks_state_calls_bus():
     orig_bus = _le_mod.bus
     _le_mod.bus = fresh_bus
     try:
-        with patch("routers.agents.ostk") as mock_ostk:
+        with patch("routers.agents_locks.ostk") as mock_ostk:
             mock_ostk.list_locks = AsyncMock(return_value=mock_locks)
-            from routers.agents import _publish_locks_state
+            from routers.agents_locks import _publish_locks_state
             await _publish_locks_state()
     finally:
         _le_mod.bus = orig_bus
@@ -149,10 +149,10 @@ async def test_locks_ws_sends_snapshot_on_connect():
         await asyncio.sleep(100)
 
     try:
-        with patch("routers.agents.ostk") as mock_ostk:
+        with patch("routers.agents_live.ostk") as mock_ostk:
             mock_ostk.list_locks = AsyncMock(return_value=mock_locks)
-            with patch("routers.agents._ws_keepalive", _noop_keepalive):
-                from routers.agents import locks_state_ws
+            with patch("routers.agents_live._ws_keepalive", _noop_keepalive):
+                from routers.agents_live import locks_state_ws
 
                 task = asyncio.create_task(locks_state_ws(ws))
                 await asyncio.sleep(0.05)

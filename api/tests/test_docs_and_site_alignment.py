@@ -7,7 +7,7 @@ factual against the live codebase:
 - Privacy & security accuracy (0700/0600 permissions, Host-header protection,
   separate git worktrees without false sandbox claims, zero Google Fonts,
   no false "encrypted tokens" claims)
-- Current roadmap (shipped, next Mac .dmg + Tailscale mobile companion, later)
+- Customer-facing roadmap and matching README milestones
 - Zero em-dashes, zero personal branding, valid HTML structure and local links
 """
 
@@ -138,10 +138,8 @@ def test_readme_aligns_providers_permissions_license_and_roadmap() -> None:
     assert "mit" in lower
     assert "ostk" in lower and "separate" in lower and "license" in lower
 
-    # Upcoming roadmap summary: native Mac .dmg app and private Tailscale mobile companion.
-    assert ".dmg" in lower
-    assert "tailscale" in lower
-    assert "companion" in lower
+    summary = lower.split("## roadmap & status", 1)[1].split("\n## ", 1)[0]
+    _check_milestones(re.findall(r"^- \*\*(.+)$", summary, re.MULTILINE))
 
 
 # ---------------------------------------------------------------------------
@@ -193,33 +191,26 @@ def test_privacy_docs_and_page_are_factual_and_synced(path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _check_milestones(sections: list[str]) -> None:
+    today, upcoming, later = sections
+    for section, terms in [
+        (today, ("claude code", "gemini", "codex", "recall", "tasks", "usage")),
+        (upcoming, ("mac", "windows", "line by line", "usage limit")),
+        (later, ("phone", "local models", "second opinion", "project decisions")),
+    ]:
+        for term in terms:
+            assert term in section, term
+    assert "phone" not in today + upcoming
+    for term in ("host-header", "self-hosted", "4-bucket", "bundled python",
+                 "multi-device chat sync", "tailscale", "team mode"):
+        assert term not in "".join(sections), term
+
+
 def test_roadmap_reflects_shipped_next_and_later_reality() -> None:
     lower = _read_lower(ROADMAP_HTML_PATH)
-
-    # Shipped / Available today
-    assert "claude" in lower
-    assert "gemini" in lower
-    assert "codex" in lower
-    assert "4-bucket" in lower or "four-bucket" in lower
-    assert "self-hosted" in lower or "bundled locally" in lower
-    assert "host-header" in lower or "host header" in lower
-    assert "multi-device chat sync" in lower
-
-    # Next up: native Mac app (.dmg) + private iPhone & iPad companion over Tailscale
-    assert ".dmg" in lower
-    assert "menu-bar" in lower or "menu bar" in lower
-    assert "bundled python" in lower
-    assert "guided onboarding" in lower
-    assert "iphone" in lower and "ipad" in lower
-    assert "tailscale" in lower
-    assert "pairing" in lower
-    assert "push notifications" in lower
-    assert "remote approvals" in lower
-
-    # Later: cross-provider agent handoff + local OpenAI-compatible endpoints
-    assert "cross-provider" in lower and "handoff" in lower
-    assert "ollama" in lower and "lm studio" in lower
-    assert "openai-compatible" in lower
+    cards = re.findall(r'<article class="roadmap-card [^"]+">(.*?)</article>', lower, re.S)
+    assert re.findall(r'class="roadmap-badge">([^<]+)', lower) == ["shipped", "next up", "later"]
+    _check_milestones(cards)
 
 
 # ---------------------------------------------------------------------------

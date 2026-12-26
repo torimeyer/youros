@@ -109,321 +109,131 @@
     </nav>
   </header>
 
-  <main id="main">
-    <section class="page-hero">
-      <div class="container container-narrow">
-        <span class="section-eyebrow">macOS and Linux</span>
-        <h1>Install yourOS</h1>
-        <p>
-          yourOS runs entirely on your computer at <code>https://localhost:8000</code>.
-          There is no cloud account, no login wall, and no Homebrew requirement.
-          Your settings, specs, chat history, and local tasks stay outside the repository in <code>~/.youros/</code>.
-        </p>
-      </div>
-    </section>
+  <main id="main" class="install-guide container container-narrow">
+    <header class="page-hero">
+      <h1>Install yourOS</h1>
+      <p>Run yourOS locally on macOS or Linux. No Homebrew or yourOS account required.</p>
+    </header>
 
-    <section class="doc-section" id="requirements">
-      <div class="container container-narrow">
-        <h2>Requirements</h2>
-        <p>Before running the installer, make sure your machine has these four standard tools:</p>
-        <div class="grid-2">
-          <div class="feature-card">
-            <h3>Python 3.11 or newer</h3>
-            <p>
-              Install from <a href="https://python.org/downloads" target="_blank" rel="noopener noreferrer">python.org</a> on macOS or via your Linux package manager (include <code>python3-venv</code> on Debian or Ubuntu).
-            </p>
+    <section id="requirements">
+      <h2>Check requirements</h2>
+      <ul class="requirements-list">
+        <li><a href="https://www.python.org/downloads/">Python 3.11+</a> with venv and pip</li>
+        <li><a href="https://nodejs.org/">Node.js 18+</a> with npm</li>
+        <li>Git</li>
+        <li>curl</li>
+      </ul>
+      <details>
+        <summary>Linux package commands</summary>
+        <div class="code-block">
+          <div class="code-block-header"><span>Ubuntu or Debian</span>
+            <button class="copy-btn" type="button" data-copy-target="#linux-apt-cmd" aria-label="Copy Ubuntu or Debian">Copy</button>
           </div>
-          <div class="feature-card">
-            <h3>Node.js 18 or newer</h3>
-            <p>
-              Install from <a href="https://nodejs.org" target="_blank" rel="noopener noreferrer">nodejs.org</a>, your Linux package manager, or <code>nvm</code>. Includes <code>npm</code> for building the frontend.
-            </p>
-          </div>
-          <div class="feature-card">
-            <h3>git</h3>
-            <p>
-              Used to clone the repository, track worktrees for background agents, and pull updates without touching <code>~/.youros/</code>.
-            </p>
-          </div>
-          <div class="feature-card">
-            <h3>curl</h3>
-            <p>
-              Used during installation to fetch the <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a> local coordination kernel binary (installed separately under its own open-source license) if it is not already installed.
-            </p>
-          </div>
-        </div>
-
-        <div class="callout" style="margin-top: 1.5rem;">
-          <strong>Optional AI CLIs (bring your own subscription)</strong>
-          <p>
-            yourOS runs your own installed CLIs and connected accounts: <strong>Claude Code</strong> (chat and parallel background agents), <strong>Gemini</strong> (via Antigravity or Gemini CLI), and optional <strong>Codex CLI</strong> (chat via Sign in with ChatGPT). API keys are optional and never used as a silent fallback.
-          </p>
-        </div>
-      </div>
-    </section>
-
-    <section class="doc-section" id="install-steps">
-      <div class="container container-narrow">
-        <h2>Install steps</h2>
-        <p>Choose your operating system below. Both paths use the same open-source installer from GitHub.</p>
-
-        <div class="showcase" data-tabs>
-          <div class="tab-list" role="tablist" aria-label="Operating system install instructions">
-            <button class="tab-btn" type="button" role="tab" id="tab-macos" aria-controls="panel-macos" aria-selected="true" tabindex="0">macOS</button>
-            <button class="tab-btn" type="button" role="tab" id="tab-linux" aria-controls="panel-linux" aria-selected="false" tabindex="-1">Linux</button>
-          </div>
-
-          <div class="tab-panel" role="tabpanel" id="panel-macos" aria-labelledby="tab-macos">
-            <h3>Primary install (recommended: inspect before running)</h3>
-            <p>Clone the repository into <code>~/youros</code>, review <code>install.sh</code> if you like, and run it:</p>
-            <div class="code-block">
-              <div class="code-block-header">
-                <span>macOS Terminal (recommended)</span>
-                <button class="copy-btn" type="button" data-copy-target="#macos-clone-cmd">Copy</button>
-              </div>
-              <pre><code id="macos-clone-cmd">git clone https://github.com/torimeyer/youros.git ~/youros
-cd ~/youros
-./install.sh</code></pre>
-            </div>
-
-            <h3>Optional fast one-liner</h3>
-            <p>
-              Prefer a single command? This downloads the same <code>install.sh</code> script from GitHub, clones <code>~/youros</code>, and runs the installer for you:
-            </p>
-            <div class="code-block">
-              <div class="code-block-header">
-                <span>macOS Terminal (one-liner)</span>
-                <button class="copy-btn" type="button" data-copy-target="#macos-curl-cmd">Copy</button>
-              </div>
-              <pre><code id="macos-curl-cmd">curl -fsSL https://getyouros.com/install.sh | bash</code></pre>
-            </div>
-
-            <h3>What install.sh sets up</h3>
-            <ul>
-              <li><strong>ostk kernel:</strong> downloads and installs the <code>ostk</code> binary if it is not already on your system.</li>
-              <li><strong>Python virtual environment:</strong> creates <code>api/.venv</code> and installs backend dependencies without touching your system Python.</li>
-              <li><strong>Frontend build:</strong> installs Node packages and builds the production UI inside <code>app/</code>.</li>
-              <li><strong>User settings:</strong> seeds <code>~/.youros/settings.json</code> without overwriting any existing configuration.</li>
-              <li><strong>Automatic recovery on macOS:</strong> configures <code>launchd</code> background agents so the local backend recovers cleanly if it stops unexpectedly.</li>
-              <li><strong>Shell commands:</strong> adds <code>youros</code> and <code>youros-update</code> (plus <code>youros-track</code> and <code>youros-claude</code>) to your shell configuration.</li>
-            </ul>
-          </div>
-
-          <div class="tab-panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" hidden>
-            <h3>1. Install system prerequisites</h3>
-            <p>Install <code>git</code>, <code>curl</code>, Python 3 (with <code>venv</code> and <code>pip</code>), and Node.js using your distribution package manager:</p>
-
-            <div class="code-block">
-              <div class="code-block-header">
-                <span>Ubuntu or Debian (apt)</span>
-                <button class="copy-btn" type="button" data-copy-target="#linux-apt-cmd">Copy</button>
-              </div>
-              <pre><code id="linux-apt-cmd">sudo apt-get update
+          <pre><code id="linux-apt-cmd">sudo apt-get update
 sudo apt-get install -y git curl ca-certificates python3 python3-venv python3-pip nodejs npm</code></pre>
-            </div>
-
-            <div class="code-block">
-              <div class="code-block-header">
-                <span>Fedora (dnf)</span>
-                <button class="copy-btn" type="button" data-copy-target="#linux-dnf-cmd">Copy</button>
-              </div>
-              <pre><code id="linux-dnf-cmd">sudo dnf install -y git curl ca-certificates python3 python3-pip nodejs npm</code></pre>
-            </div>
-
-            <div class="code-block">
-              <div class="code-block-header">
-                <span>Arch Linux (pacman)</span>
-                <button class="copy-btn" type="button" data-copy-target="#linux-pacman-cmd">Copy</button>
-              </div>
-              <pre><code id="linux-pacman-cmd">sudo pacman -Sy --noconfirm git curl ca-certificates python python-pip nodejs npm</code></pre>
-            </div>
-
-            <div class="callout">
-              <strong>Older Python or Node in your distro?</strong>
-              <p>
-                yourOS requires Python 3.11+ and Node 18+. If your distribution ships older versions, install newer runtimes first with <code>pyenv</code> or <code>nvm</code> before running the installer:
-              </p>
-              <div class="code-block">
-                <div class="code-block-header">
-                  <span>Install Node 22 with nvm</span>
-                  <button class="copy-btn" type="button" data-copy-target="#linux-nvm-cmd">Copy</button>
-                </div>
-                <pre><code id="linux-nvm-cmd">curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
+        </div>
+        <div class="code-block">
+          <div class="code-block-header"><span>Fedora</span>
+            <button class="copy-btn" type="button" data-copy-target="#linux-dnf-cmd" aria-label="Copy Fedora">Copy</button>
+          </div>
+          <pre><code id="linux-dnf-cmd">sudo dnf install -y git curl ca-certificates python3 python3-pip nodejs npm</code></pre>
+        </div>
+        <div class="code-block">
+          <div class="code-block-header"><span>Arch Linux</span>
+            <button class="copy-btn" type="button" data-copy-target="#linux-pacman-cmd" aria-label="Copy Arch Linux">Copy</button>
+          </div>
+          <pre><code id="linux-pacman-cmd">sudo pacman -Sy --noconfirm git curl ca-certificates python python-pip nodejs npm</code></pre>
+        </div><p>Check the versions with <code>python3 --version</code> and <code>node --version</code>. If needed, use <code>pyenv</code> for a newer Python or <code>nvm</code> for Node.js.</p><div class="code-block">
+          <div class="code-block-header"><span>Install Node.js 22 with nvm</span>
+            <button class="copy-btn" type="button" data-copy-target="#linux-nvm-cmd" aria-label="Copy Install Node.js 22 with nvm">Copy</button>
+          </div>
+          <pre><code id="linux-nvm-cmd">curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
 source ~/.bashrc
 nvm install 22</code></pre>
-              </div>
-            </div>
+        </div>
+      </details>
+      <details>
+        <summary>Windows via WSL2</summary>
+        <p>Native Windows support is unverified. On Windows 10 (2004+) or 11, run <code>wsl --install -d Ubuntu</code> in PowerShell and restart if prompted.</p>
+        <p>Open Ubuntu, install the Ubuntu packages above, then run the steps below inside WSL2. Keep the repository in <code>~/youros</code>. Open <code>http://localhost:8000</code> in your Windows browser.</p>
+      </details>
+    </section>
 
-            <h3>2. Clone and run the installer</h3>
-            <p>Recommended (inspect before running):</p>
-            <div class="code-block">
-              <div class="code-block-header">
-                <span>Linux Terminal (recommended)</span>
-                <button class="copy-btn" type="button" data-copy-target="#linux-clone-cmd">Copy</button>
-              </div>
-              <pre><code id="linux-clone-cmd">git clone https://github.com/torimeyer/youros.git ~/youros
+    <section id="install-steps">
+      <h2>Run the installer</h2>
+      <p>Review <a href="https://github.com/torimeyer/youros/blob/main/install.sh">install.sh</a>, then run these commands in Terminal.</p>
+      <div class="code-block">
+          <div class="code-block-header"><span>macOS and Linux</span>
+            <button class="copy-btn" type="button" data-copy-target="#install-cmd" aria-label="Copy macOS and Linux">Copy</button>
+          </div>
+          <pre><code id="install-cmd">git clone https://github.com/torimeyer/youros.git ~/youros
 cd ~/youros
 ./install.sh</code></pre>
-            </div>
-
-            <p>Or use the optional fast one-liner (clones <code>~/youros</code> and runs the same script from GitHub):</p>
-            <div class="code-block">
-              <div class="code-block-header">
-                <span>Linux Terminal (one-liner)</span>
-                <button class="copy-btn" type="button" data-copy-target="#linux-curl-cmd">Copy</button>
-              </div>
-              <pre><code id="linux-curl-cmd">curl -fsSL https://getyouros.com/install.sh | bash</code></pre>
-            </div>
+        </div>
+      <details>
+        <summary>One-line install</summary>
+        <p>This downloads and runs the script immediately.</p><div class="code-block">
+          <div class="code-block-header"><span>Quick install</span>
+            <button class="copy-btn" type="button" data-copy-target="#quick-install-cmd" aria-label="Copy Quick install">Copy</button>
           </div>
+          <pre><code id="quick-install-cmd">curl -fsSL https://getyouros.com/install.sh | bash</code></pre>
         </div>
-
-        <div class="callout" style="margin-top: 1.5rem;">
-          <strong>Using Windows? (WSL2 workaround; native Windows is still unverified)</strong>
-          <p>
-            Native Windows support is still in development and has not passed clean-machine installation tests yet, so direct native Windows install instructions remain disabled. You can run yourOS today using the <strong>WSL2</strong> (Windows Subsystem for Linux) workaround:
-          </p>
-          <ul style="margin: 0.75rem 0 0; padding-left: 1.25rem;">
-            <li><strong>WSL2 prerequisites:</strong> Windows 10 (version 2004 or newer) or Windows 11 with WSL2 and an <strong>Ubuntu</strong> distribution installed (for example, run <code>wsl --install -d Ubuntu</code> in Windows PowerShell and restart if prompted).</li>
-            <li><strong>Install inside Ubuntu:</strong> open your WSL2 Ubuntu terminal, run the Ubuntu commands in the <strong>Linux</strong> tab above (Python 3.11+, <code>python3-venv</code>, Node.js 18+, <code>git</code>, and <code>curl</code>), and clone into your Linux home folder (<code>~/youros</code>, not <code>/mnt/c/</code>).</li>
-            <li><strong>Open in Windows:</strong> run <code>youros</code> in WSL2, then open <code>http://localhost:8000</code> in your Windows browser.</li>
-          </ul>
-        </div>
-      </div>
+      </details>
+      <details>
+        <summary>What the installer changes</summary>
+        <p>The installer downloads the separately licensed <a href="https://ostk.ai">ostk</a> kernel if needed, creates <code>api/.venv</code>, builds the frontend in <code>app/</code>, and adds shell commands for launching, updating, and tracking agents. On macOS it configures <code>launchd</code> for automatic recovery.</p>
+        <p>Your settings, specs, chats, and local tasks live in <code>~/.youros/</code>. Existing settings are preserved.</p>
+      </details>
     </section>
 
-    <section class="doc-section" id="first-run">
-      <div class="container container-narrow">
-        <h2>First Run: 3-step setup wizard</h2>
-        <p>Open a new terminal window and run <code>youros</code>. Your browser opens to <code>https://localhost:8000</code> and walks you through three quick steps:</p>
-        <div class="grid-3">
-          <div class="card card-accent">
-            <div class="card-icon" aria-hidden="true">1</div>
-            <h3>Connect AI providers</h3>
-            <p>
-              Detects your Claude Code, Gemini (Antigravity or Gemini CLI), and optional Codex CLI (Sign in with ChatGPT) setups automatically, or lets you paste an optional Anthropic or Gemini API key. Also verifies <code>ostk</code> kernel and <code>HUMANFILE</code> signature health.
-            </p>
+    <section id="first-run">
+      <h2>Launch yourOS</h2>
+      <p>Open a new terminal and run <code>youros</code>. Your browser opens the setup wizard at <code>https://localhost:8000</code>.</p>
+      <details>
+        <summary>Connect AI tools and choose tracking settings</summary>
+        <p>Connect Claude Code, Gemini via Antigravity or Gemini CLI, or Codex CLI via ChatGPT. API keys are optional. The wizard also checks the kernel and HUMANFILE signature.</p>
+        <p>Track agents in yourOS, by project with <code>youros-track</code>, or across Claude Code sessions. Then pick your display name, workspace name, and theme.</p>
+      </details>
+      <details id="daily-commands">
+        <summary>Maintenance, backups, and recovery</summary>
+        <p>Run these commands separately. Use <code>cd ~/youros</code> before running local scripts.</p><div class="code-block">
+          <div class="code-block-header"><span>Stop yourOS</span>
+            <button class="copy-btn" type="button" data-copy-target="#cmd-stop" aria-label="Copy Stop yourOS">Copy</button>
           </div>
-          <div class="card card-accent">
-            <div class="card-icon" aria-hidden="true">2</div>
-            <h3>Choose agent tracking</h3>
-            <p>
-              Decide whether background agent tracking stays scoped to <code>yourOS</code>, per-project via <code>youros-track</code>, or machine-wide across all Claude Code sessions.
-            </p>
+          <pre><code id="cmd-stop">./stop.sh</code></pre>
+        </div><div class="code-block">
+          <div class="code-block-header"><span>Update yourOS</span>
+            <button class="copy-btn" type="button" data-copy-target="#cmd-update" aria-label="Copy Update yourOS">Copy</button>
           </div>
-          <div class="card card-accent">
-            <div class="card-icon" aria-hidden="true">3</div>
-            <h3>Personalize your OS</h3>
-            <p>
-              Set your display name, name your personal instance (for example <code>alexOS</code> or <code>samOS</code>), and choose Light or Dark theme.
-            </p>
+          <pre><code id="cmd-update">youros-update</code></pre>
+        </div><div class="code-block">
+          <div class="code-block-header"><span>Check system health</span>
+            <button class="copy-btn" type="button" data-copy-target="#cmd-doctor" aria-label="Copy Check system health">Copy</button>
           </div>
+          <pre><code id="cmd-doctor">scripts/youros-doctor.sh</code></pre>
+        </div><div class="code-block">
+          <div class="code-block-header"><span>Back up your workspace</span>
+            <button class="copy-btn" type="button" data-copy-target="#cmd-backup" aria-label="Copy Back up your workspace">Copy</button>
+          </div>
+          <pre><code id="cmd-backup">scripts/youros-bail.sh pack ~/youros-backup.yourosbail</code></pre>
+        </div><div class="code-block">
+          <div class="code-block-header"><span>Restore a backup</span>
+            <button class="copy-btn" type="button" data-copy-target="#cmd-restore" aria-label="Copy Restore a backup">Copy</button>
+          </div>
+          <pre><code id="cmd-restore">scripts/youros-bail.sh unpack ~/youros-backup.yourosbail</code></pre>
         </div>
-      </div>
+      </details>
+      <details>
+        <summary>Uninstall yourOS</summary>
+        <p>Uninstall keeps your data in <code>~/.youros/</code>.</p><div class="code-block">
+          <div class="code-block-header"><span>Uninstall and keep data</span>
+            <button class="copy-btn" type="button" data-copy-target="#cmd-uninstall" aria-label="Copy Uninstall and keep data">Copy</button>
+          </div>
+          <pre><code id="cmd-uninstall">cd ~/youros &amp;&amp; ./uninstall.sh</code></pre>
+        </div><p>To also delete your data, ostk, and the local certificate, back up first. Run <code>./uninstall.sh --purge</code> from <code>~/youros</code> and review the confirmation prompt.</p>
+      </details>
     </section>
-
-    <section class="doc-section" id="daily-commands">
-      <div class="container container-narrow">
-        <h2>Daily Commands</h2>
-        <p>Manage your local yourOS server, check health, back up your workspace, or uninstall cleanly from your terminal.</p>
-
-        <div class="data-table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Action</th>
-                <th>Command</th>
-                <th>What it does</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Start</strong></td>
-                <td class="cmd-nowrap"><code>youros</code> or <code>./start.sh</code></td>
-                <td>Starts the backend and opens <code>https://localhost:8000</code> in your browser.</td>
-              </tr>
-              <tr>
-                <td><strong>Stop</strong></td>
-                <td class="cmd-nowrap"><code>./stop.sh</code></td>
-                <td>Unloads the background supervisor cleanly and stops ports <code>8000</code> and <code>3010</code>.</td>
-              </tr>
-              <tr>
-                <td><strong>Update</strong></td>
-                <td class="cmd-nowrap"><code>youros-update</code> or <code>./update.sh</code></td>
-                <td>Pulls new code, refreshes Python and Node packages, rebuilds the UI, and updates <code>ostk</code> without touching <code>~/.youros/</code>.</td>
-              </tr>
-              <tr>
-                <td><strong>Health check</strong></td>
-                <td class="cmd-nowrap"><code>scripts/youros-doctor.sh</code></td>
-                <td>Prints green or red status lines for backend, frontend, settings, kernel socket, and connected tools, with exact fix commands.</td>
-              </tr>
-              <tr>
-                <td><strong>Backup / Restore</strong></td>
-                <td class="cmd-nowrap"><code>scripts/youros-bail.sh</code></td>
-                <td>Packs or unpacks your tasks, notes, specs, settings, and tool configs into one portable <code>.yourosbail</code> file.</td>
-              </tr>
-              <tr>
-                <td><strong>Uninstall</strong></td>
-                <td class="cmd-nowrap"><code>./uninstall.sh</code></td>
-                <td>Stops processes and removes build artifacts and shell aliases while keeping <code>~/.youros/</code> intact.</td>
-              </tr>
-              <tr>
-                <td><strong>Full purge</strong></td>
-                <td class="cmd-nowrap"><code>./uninstall.sh --purge</code></td>
-                <td>Prompts before deleting everything including <code>~/.youros/</code>, <code>ostk</code>, and the localhost TLS certificate.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div class="grid-2">
-          <div class="code-block">
-            <div class="code-block-header">
-              <span>Start, stop, and update</span>
-              <button class="copy-btn" type="button" data-copy-target="#cmd-daily">Copy</button>
-            </div>
-            <pre><code id="cmd-daily">youros
-cd ~/youros &amp;&amp; ./stop.sh
-youros-update</code></pre>
-          </div>
-
-          <div class="code-block">
-            <div class="code-block-header">
-              <span>Run automated health check</span>
-              <button class="copy-btn" type="button" data-copy-target="#cmd-doctor">Copy</button>
-            </div>
-            <pre><code id="cmd-doctor">cd ~/youros
-scripts/youros-doctor.sh</code></pre>
-          </div>
-        </div>
-
-        <div class="code-block">
-          <div class="code-block-header">
-            <span>Backup and restore workspace</span>
-            <button class="copy-btn" type="button" data-copy-target="#cmd-bail">Copy</button>
-          </div>
-          <pre><code id="cmd-bail">cd ~/youros
-scripts/youros-bail.sh pack ~/youros-backup.yourosbail
-scripts/youros-bail.sh unpack ~/youros-backup.yourosbail</code></pre>
-        </div>
-
-        <div class="code-block">
-          <div class="code-block-header">
-            <span>Uninstall (keep data or purge all)</span>
-            <button class="copy-btn" type="button" data-copy-target="#cmd-uninstall">Copy</button>
-          </div>
-          <pre><code id="cmd-uninstall">cd ~/youros &amp;&amp; ./uninstall.sh
-cd ~/youros &amp;&amp; ./uninstall.sh --purge</code></pre>
-        </div>
-
-        <div class="callout">
-          <strong>Privacy and release notes</strong>
-          <p>
-            Want to inspect every network call and local storage path before you install? Read our <a href="/privacy">Privacy page</a>.
-            Looking for what shipped in the latest build? Check the <a href="https://github.com/torimeyer/youros/releases/latest" target="_blank" rel="noopener noreferrer">latest release notes on GitHub</a>.
-          </p>
-        </div>
-      </div>
-    </section>
+    <p><a href="/privacy">Privacy and local storage</a> · <a href="https://github.com/torimeyer/youros/releases/latest">Release notes</a></p>
   </main>
 
   <footer class="site-footer">
