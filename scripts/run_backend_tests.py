@@ -141,8 +141,12 @@ def main(argv: list[str] | None = None) -> int:
     broken: list[str] = []
     print(f"{len(mine)} test files, {len(chunks)} chunks, {args.workers} at a time", flush=True)
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        jobs = {pool.submit(run_chunk, python, c, args.extra): c for c in chunks}
+        jobs = {}
+        for idx, c in enumerate(chunks, start=1):
+            print(f"[start {idx}/{len(chunks)}] {c[0]} .. {c[-1]} ({len(c)} files)", flush=True)
+            jobs[pool.submit(run_chunk, python, c, args.extra)] = (idx, c, time.monotonic())
         for finished, job in enumerate(as_completed(jobs), start=1):
+            idx, c, t0 = jobs[job]
             code, output = job.result()
             for key, number in parse_counts(output).items():
                 totals[key] += number
@@ -150,9 +154,9 @@ def main(argv: list[str] | None = None) -> int:
             ok = (code == 0 and any(parse_counts(output).values())) or (code == 5 and any(opt in ("-k", "-m") for opt in args.extra))
             if not ok:
                 names = re.findall(r"^(?:FAILED|ERROR) (tests/\S+)", output, re.MULTILINE)
-                broken += names or [f"{jobs[job][0]} .. {jobs[job][-1]} (exit code {code})"]
+                broken += names or [f"{c[0]} .. {c[-1]} (exit code {code})"]
                 print(output, flush=True)
-            print(f"[{finished}/{len(chunks)}] {'ok' if ok else 'FAILED'}", flush=True)
+            print(f"[{finished}/{len(chunks)}] chunk {idx} {'ok' if ok else 'FAILED'} in {time.monotonic() - t0:.0f}s ({c[0]} .. {c[-1]})", flush=True)
 
     print(
         f"{totals['passed']} passed, {totals['failed']} failed, {totals['error']} errors, "

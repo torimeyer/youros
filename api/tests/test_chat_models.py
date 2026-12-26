@@ -17,19 +17,18 @@ client = TestClient(app)
 CODEX = next(m for m in ai_models.ALL_KNOWN if m.key == "codex")
 
 
-def test_codex_is_hidden_until_released():
-    assert "codex" not in ai_models.KEYS
-    assert [m["key"] for m in client.get("/api/chat/models").json()["models"]] == ["claude", "gemini"]
+def test_codex_is_released_by_default():
+    assert "codex" in ai_models.KEYS
+    assert [m["key"] for m in client.get("/api/chat/models").json()["models"]] == ["claude", "gemini", "codex"]
 
 
-@pytest.mark.parametrize("value,shown", [("", False), ("codex", True)])
-def test_preview_turns_codex_on(value, shown, tmp_path):
+def test_codex_and_openai_alias_active_without_preview_flag(tmp_path):
     code = "import sys; sys.path.insert(0, 'api'); from services import ai_models as a; print('codex' in a.KEYS, 'openai' in a.ALIASES)"
     out = subprocess.run(
         [sys.executable, "-c", code], cwd=Path(__file__).parents[2], capture_output=True, text=True,
-        env={"PATH": "/usr/bin:/bin", "YOUROS_HOME": str(tmp_path), "YOUROS_PREVIEW_MODELS": value},
+        env={"PATH": "/usr/bin:/bin", "YOUROS_HOME": str(tmp_path), "YOUROS_PREVIEW_MODELS": ""},
     )
-    assert out.stdout.split() == [str(shown)] * 2, out.stderr
+    assert out.stdout.split() == ["True", "True"], out.stderr
 
 
 @pytest.mark.parametrize(
@@ -47,9 +46,13 @@ async def test_gemini_is_ready_through_any_way_in(plan, key, cli, expected):
 
 @pytest.mark.asyncio
 async def test_one_broken_check_does_not_hide_the_others():
-    checks = {"claude": AsyncMock(side_effect=RuntimeError), "gemini": AsyncMock(return_value="ready")}
+    checks = {
+        "claude": AsyncMock(side_effect=RuntimeError),
+        "gemini": AsyncMock(return_value="ready"),
+        "codex": AsyncMock(return_value="needs_sign_in"),
+    }
     with patch.object(chat_models, "_CHECKS", checks):
-        assert await chat_models.model_states() == {"claude": "unknown", "gemini": "ready"}
+        assert await chat_models.model_states() == {"claude": "unknown", "gemini": "ready", "codex": "needs_sign_in"}
 
 
 def test_sign_in_routes():

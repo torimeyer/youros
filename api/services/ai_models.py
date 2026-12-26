@@ -28,7 +28,7 @@ class AiModel:
 ALL_KNOWN: tuple[AiModel, ...] = (
     AiModel("claude", "Claude", "Anthropic", ("claude", "anthropic")),
     AiModel("gemini", "Gemini", "Google", ("gemini", "google", "antigravity")),
-    AiModel("codex", "Codex", "OpenAI", ("codex", "openai", "chatgpt"), released=False),
+    AiModel("codex", "Codex", "OpenAI", ("codex", "openai", "chatgpt"), released=True),
 )
 
 _preview = {name.strip().lower() for name in os.environ.get("YOUROS_PREVIEW_MODELS", "").split(",")}
