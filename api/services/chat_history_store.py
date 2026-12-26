@@ -13,6 +13,7 @@ File format (JSON at ~/.youros/chat_history.json):
         {
           "id": "abc-123",
           "name": "First chat",
+          "archived": false,
           "revision": 2,
           "deleted_message_ids": {},
           "messages": [
@@ -284,6 +285,7 @@ class ChatHistoryStore:
             tab_patch: dict[str, Any] = {
                 "id": effective_tab_id,
                 "name": resolved_name,
+                "archived": bool(existing_tab.get("archived", False)) if existing_tab else False,
                 "updatedAt": a_copy["timestamp"],
                 "messages": turn_messages,
             }
@@ -344,6 +346,7 @@ class ChatHistoryStore:
             tab_patch = {
                 "id": tid,
                 "name": existing_tab.get("name", "New Chat"),
+                "archived": bool(existing_tab.get("archived", False)),
                 "messages": [],
                 "deleted_message_ids": {mid: ts},
             }

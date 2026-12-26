@@ -416,3 +416,28 @@ def test_notification_add_fires_push(tmp_path):
         call_args = mock_push.call_args[0]
         assert call_args[0].title == "Hello"
         assert call_args[0].body == "World"
+
+
+# ---------------------------------------------------------------------------
+# Approval notification URL tests
+# ---------------------------------------------------------------------------
+
+def test_notify_approval_required_links_to_root(tmp_path):
+    """notify_approval_required should link to '/' where PendingApprovalsBanner renders."""
+    svc = make_push_service(tmp_path)
+
+    with patch.object(svc, "dispatch_to_all", return_value=None) as mock_dispatch:
+        svc.notify_approval_required("Run deploy script", "appr-42")
+        mock_dispatch.assert_called_once()
+        kwargs = mock_dispatch.call_args.kwargs
+        assert kwargs["url"] == "/"
+        assert kwargs["tag"] == "approval:appr-42"
+        assert kwargs["urgent"] is True
+
+    with patch.object(svc, "dispatch_to_all", return_value=None) as mock_dispatch:
+        svc.notify_approval_required("Fallback approval", "")
+        mock_dispatch.assert_called_once()
+        kwargs = mock_dispatch.call_args.kwargs
+        assert kwargs["url"] == "/"
+        assert kwargs["tag"] == "approval_needed"
+        assert kwargs["urgent"] is True

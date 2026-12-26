@@ -583,7 +583,7 @@ class PushService:
             _record_focus_suppressed_push(title=title, body=body, now=now)
             return None
         clean_id = (approval_id or "").strip()
-        url = f"/approvals/{clean_id}" if clean_id else "/approvals"
+        url = "/"
         tag = f"approval:{clean_id}" if clean_id else "approval_needed"
         return self.dispatch_to_all(
             title=title,

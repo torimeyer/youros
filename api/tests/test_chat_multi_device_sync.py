@@ -407,6 +407,187 @@ class TestMergeChatHistoryEngine:
         merged_again = merge_chat_history(merged, legacy)
         assert len(merged_again["tabs"][0]["messages"]) == 2
 
+    def test_default_max_tabs_is_25_and_preserves_25_sessions(self):
+        from services.chat_revision import DEFAULT_MAX_TABS, merge_chat_history
+
+        assert DEFAULT_MAX_TABS == 25
+
+        tabs_25 = [
+            {
+                "id": f"tab-{i}",
+                "name": f"Session {i}",
+                "updatedAt": f"2026-12-25T10:{i:02d}:00Z",
+                "messages": [{"id": f"m-{i}", "role": "user", "content": f"msg {i}"}],
+            }
+            for i in range(25)
+        ]
+        merged_25 = merge_chat_history({}, {"tabs": tabs_25, "active_tab_id": "tab-24"})
+        assert len(merged_25["tabs"]) == 25
+        assert {t["id"] for t in merged_25["tabs"]} == {f"tab-{i}" for i in range(25)}
+
+        # Adding a 26th tab drops the oldest non-active tab and retains 25.
+        merged_26 = merge_chat_history(
+            merged_25,
+            {
+                "tabs": [
+                    {
+                        "id": "tab-25",
+                        "name": "Session 25",
+                        "updatedAt": "2026-12-25T10:30:00Z",
+                        "messages": [{"id": "m-25", "role": "user", "content": "msg 25"}],
+                    }
+                ],
+                "active_tab_id": "tab-25",
+            },
+        )
+        ids = {t["id"] for t in merged_26["tabs"]}
+        assert len(merged_26["tabs"]) == 25
+        assert "tab-25" in ids
+        assert "tab-0" not in ids
+
+    def test_archived_flag_merge_revision_precedence_and_ties(self):
+        from services.chat_revision import merge_chat_history, normalize_tab
+
+        assert normalize_tab({"id": "t-default", "name": "Default"})["archived"] is False
+        assert normalize_tab({"id": "t-arch", "name": "Old", "archived": True})["archived"] is True
+
+        existing = {
+            "tabs": [
+                {
+                    "id": "tab-1",
+                    "name": "Project",
+                    "archived": True,
+                    "revision": 3,
+                    "messages": [{"id": "m1", "role": "user", "content": "hi"}],
+                }
+            ],
+            "active_tab_id": "tab-1",
+            "revision": 3,
+        }
+
+        # Stale incoming revision cannot unarchive a newer archived tab.
+        stale = merge_chat_history(
+            existing,
+            {
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "name": "Project",
+                        "archived": False,
+                        "revision": 1,
+                        "messages": [{"id": "m1", "role": "user", "content": "hi"}],
+                    }
+                ],
+                "active_tab_id": "tab-1",
+            },
+        )
+        assert stale["tabs"][0]["archived"] is True
+
+        # Newer incoming revision wins.
+        newer = merge_chat_history(
+            existing,
+            {
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "name": "Project",
+                        "archived": False,
+                        "revision": 5,
+                        "messages": [{"id": "m1", "role": "user", "content": "hi"}],
+                    }
+                ],
+                "active_tab_id": "tab-1",
+            },
+        )
+        assert newer["tabs"][0]["archived"] is False
+
+        # Tied revision honors explicit incoming archived boolean.
+        tie_unarchive = merge_chat_history(
+            existing,
+            {
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "name": "Project",
+                        "archived": False,
+                        "revision": 3,
+                        "messages": [{"id": "m1", "role": "user", "content": "hi"}],
+                    }
+                ],
+                "active_tab_id": "tab-1",
+            },
+        )
+        assert tie_unarchive["tabs"][0]["archived"] is False
+
+        # Tied revision with omitted archived key preserves existing archived=True.
+        tie_omitted = merge_chat_history(
+            existing,
+            {
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "name": "Project",
+                        "revision": 3,
+                        "messages": [{"id": "m1", "role": "user", "content": "hi"}],
+                    }
+                ],
+                "active_tab_id": "tab-1",
+            },
+        )
+        assert tie_omitted["tabs"][0]["archived"] is True
+
+    def test_custom_renamed_title_survives_merge_and_new_chat_never_clobbers(self):
+        from services.chat_revision import merge_chat_history
+
+        existing = merge_chat_history(
+            {},
+            {
+                "tabs": [
+                    {
+                        "id": "tab-rename",
+                        "name": "Trip Planning",
+                        "revision": 3,
+                        "messages": [{"id": "m1", "role": "user", "content": "flights"}],
+                    }
+                ],
+                "active_tab_id": "tab-rename",
+            },
+        )
+
+        # Incoming "New Chat" placeholder must never overwrite a custom renamed title.
+        after_placeholder = merge_chat_history(
+            existing,
+            {
+                "tabs": [
+                    {
+                        "id": "tab-rename",
+                        "name": "New Chat",
+                        "revision": 4,
+                        "messages": [{"id": "m1", "role": "user", "content": "flights"}],
+                    }
+                ],
+                "active_tab_id": "tab-rename",
+            },
+        )
+        assert after_placeholder["tabs"][0]["name"] == "Trip Planning"
+
+        # Older revision snapshot with an old title must not overwrite a newer rename.
+        after_stale_title = merge_chat_history(
+            existing,
+            {
+                "tabs": [
+                    {
+                        "id": "tab-rename",
+                        "name": "Old Auto Title",
+                        "revision": 1,
+                        "messages": [{"id": "m1", "role": "user", "content": "flights"}],
+                    }
+                ],
+                "active_tab_id": "tab-rename",
+            },
+        )
+        assert after_stale_title["tabs"][0]["name"] == "Trip Planning"
+
 
 class TestChatHistoryStoreIntegration:
     """Integration tests for ChatHistoryStore merge, locking, tombstones, and append_server_turn."""
@@ -532,6 +713,64 @@ class TestChatHistoryStoreIntegration:
         )
         assert res["tabs"] == []
         assert "tab-gone" in res["deleted_tab_ids"]
+
+    def test_archived_and_titles_round_trip_through_store_and_server_turns(self, tmp_path):
+        from services.chat_history_store import ChatHistoryStore
+
+        path = tmp_path / "chat_history.json"
+        store = ChatHistoryStore(path)
+
+        # Save one archived custom-named tab and one "New Chat" tab.
+        store.save(
+            {
+                "tabs": [
+                    {
+                        "id": "tab-custom",
+                        "name": "Q4 Launch Plan",
+                        "archived": True,
+                        "messages": [{"id": "m1", "role": "user", "content": "kickoff"}],
+                    },
+                    {
+                        "id": "tab-auto",
+                        "name": "New Chat",
+                        "archived": False,
+                        "messages": [],
+                    },
+                ],
+                "active_tab_id": "tab-auto",
+            }
+        )
+
+        # Reload from a fresh store instance: archived flag and custom title persist.
+        reloaded = ChatHistoryStore(path).load()
+        by_id = {t["id"]: t for t in reloaded["tabs"]}
+        assert by_id["tab-custom"]["archived"] is True
+        assert by_id["tab-custom"]["name"] == "Q4 Launch Plan"
+        assert by_id["tab-auto"]["archived"] is False
+        assert by_id["tab-auto"]["name"] == "New Chat"
+
+        # Server turn on "New Chat" still auto-titles from the user message.
+        store.append_server_turn(
+            "tab-auto",
+            user_message={"id": "u-auto", "role": "user", "content": "Plan weekend hike"},
+            assistant_message={"id": "a-auto", "role": "assistant", "content": "Sounds great!"},
+            model="claude",
+        )
+        # Server turn and message tombstone on custom archived tab keep custom title and archived=True.
+        store.append_server_turn(
+            "tab-custom",
+            user_message={"id": "u-c2", "role": "user", "content": "follow up question"},
+            assistant_message={"id": "a-c2", "role": "assistant", "content": "Here is the update."},
+            model="claude",
+        )
+        store.delete_message_tombstone("tab-custom", "m1")
+
+        final = ChatHistoryStore(path).load()
+        final_by_id = {t["id"]: t for t in final["tabs"]}
+        assert final_by_id["tab-auto"]["name"] == "Plan weekend hike"
+        assert final_by_id["tab-auto"]["archived"] is False
+        assert final_by_id["tab-custom"]["name"] == "Q4 Launch Plan"
+        assert final_by_id["tab-custom"]["archived"] is True
 
 
 class TestWebSocketServerSavedRepliesAndApi:

@@ -617,7 +617,7 @@ def test_balanced_notification_helpers_quiet_hours_behavior(tmp_path):
         assert fut_completed_day.result(timeout=2.0) == 1
 
     assert len(sent_payloads) == 4
-    assert sent_payloads[0]["url"] == "/approvals/appr-123"
+    assert sent_payloads[0]["url"] == "/"
     assert sent_payloads[0]["tag"] == "approval:appr-123"
     assert sent_payloads[0]["genericPreview"] is True
 
