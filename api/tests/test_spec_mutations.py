@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import threading
 import time
@@ -10,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from services.atomic_io import exclusive_file_lock
 from services.spec_mutations import (
     SpecRevisionConflictError,
     apply_criteria_updates,
@@ -542,14 +542,12 @@ class TestMutateSpecLocked:
             completed_at.append(time.monotonic())
             finished.set()
 
-        with lock_file.open("a+", encoding="utf-8") as external_fh:
-            fcntl.flock(external_fh.fileno(), fcntl.LOCK_EX)
+        with exclusive_file_lock(lock_file):
             t = threading.Thread(target=_writer)
             t.start()
-            # Writer must remain blocked while external flock is held.
+            # Writer must remain blocked while another holder has the lock.
             assert not finished.wait(timeout=0.12)
             released_at = time.monotonic()
-            fcntl.flock(external_fh.fileno(), fcntl.LOCK_UN)
 
         t.join(timeout=5)
         assert finished.is_set()

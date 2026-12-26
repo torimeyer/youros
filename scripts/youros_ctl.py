@@ -2233,7 +2233,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
         warn("Run uninstall.ps1 instead. This Python is one of the files being removed.")
         return 2
 
-    home, data = Path.home(), Path.home() / ".youros"
+    home, data = Path.home(), youros_home()
     say("=== yourOS uninstall ===")
     say(f"Folder: {REPO_DIR}")
     say()

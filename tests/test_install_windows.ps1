@@ -117,7 +117,8 @@ foreach ($rel in $psScripts) {
     Assert-Check "PS 5.1 compatible Join-Path calls: $rel" (-not $badJoinPath) "Found Join-Path with >2 positional args or -AdditionalChildPath"
 
     if ($rel -ne 'tests\test_install_windows.ps1') {
-        $helpOut = & $full -Help 2>&1
+        # Write-Host text is on its own stream, so capture every stream.
+        $helpOut = & $full -Help *>&1
         Assert-Check "Supports -Help: $rel" ($LASTEXITCODE -eq 0 -and (($helpOut -join "`n") -match 'Usage:'))
         Assert-Check "No em-dash in script: $rel" ($raw -notmatch [char]0x2014)
     }
