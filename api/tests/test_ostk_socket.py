@@ -522,10 +522,6 @@ class TestResolveSocketTool:
         )
         assert result == ("needle", {"format": "json", "status": "open"})
 
-    def test_work_near(self):
-        result = self.svc._resolve_socket_tool(("work", "near", "auth"))
-        assert result == ("near", {"query": "auth"})
-
     def test_work_hay_list(self):
         result = self.svc._resolve_socket_tool(("work", "hay"))
         assert result == ("hay", {})

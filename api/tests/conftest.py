@@ -536,6 +536,8 @@ def clear_costs_caches(tmp_path, monkeypatch):
     monkeypatch.setattr(get_usage_ledger(), "_explicit_db_path", isolated_youros_home / "usage_ledger.db")
     monkeypatch.setattr(costs_router, "_local_sources_config_path", lambda: isolated_youros_home / "usage_sources.json")
     monkeypatch.setenv("YOUROS_ENABLE_EXTERNAL_USAGE_IMPORT", "0")
+    from services import conversation_index
+    monkeypatch.setattr(conversation_index, "_db_path", lambda: isolated_youros_home / "conversations.db")
 
     ledger = get_usage_ledger()
     ledger._initialized_for = None

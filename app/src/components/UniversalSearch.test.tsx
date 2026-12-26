@@ -158,7 +158,6 @@ describe('UniversalSearch navigation', () => {
 
   const allEmptyExcept = (overrides: Record<string, unknown>) => (url: string) => {
     if ((url as string).includes('/search?q=')) return Promise.resolve(overrides['/search'] ?? { tasks: [], query: '' })
-    if ((url as string).includes('/search/deep')) return Promise.resolve(overrides['/search/deep'] ?? [])
     if ((url as string).includes('/search/recall')) return Promise.resolve(overrides['/recall'] ?? [])
     if ((url as string).includes('/agents')) return Promise.resolve(overrides['/agents'] ?? { agents: [] })
     if ((url as string).includes('/specs')) return Promise.resolve(overrides['/specs'] ?? { docs: [] })
@@ -180,40 +179,6 @@ describe('UniversalSearch navigation', () => {
 
     fireEvent.click(screen.getByTestId('task-item-→042'))
     expect(mockNavigate).toHaveBeenCalledWith('/tasks?focus=%E2%86%92042')
-    expect(onClose).toHaveBeenCalled()
-  })
-
-  it('clicking a deep result with id navigates to /tasks?focus=<id>', async () => {
-    mockedApiGet.mockImplementation(allEmptyExcept({
-      '/search/deep': [{ id: 'task-99', title: 'activity feed task' }],
-    }))
-
-    const onClose = vi.fn()
-    renderSearch(true, onClose)
-    fireEvent.change(screen.getByTestId('universal-search-input'), { target: { value: 'activity' } })
-    vi.advanceTimersByTime(200)
-
-    await waitFor(() => expect(screen.getByTestId('section-deep')).toBeInTheDocument())
-
-    fireEvent.click(screen.getByTestId('deep-item-0'))
-    expect(mockNavigate).toHaveBeenCalledWith('/tasks?focus=task-99')
-    expect(onClose).toHaveBeenCalled()
-  })
-
-  it('clicking a deep result with no id navigates to /tasks', async () => {
-    mockedApiGet.mockImplementation(allEmptyExcept({
-      '/search/deep': [{ title: 'some audit entry' }],
-    }))
-
-    const onClose = vi.fn()
-    renderSearch(true, onClose)
-    fireEvent.change(screen.getByTestId('universal-search-input'), { target: { value: 'audit' } })
-    vi.advanceTimersByTime(200)
-
-    await waitFor(() => expect(screen.getByTestId('section-deep')).toBeInTheDocument())
-
-    fireEvent.click(screen.getByTestId('deep-item-0'))
-    expect(mockNavigate).toHaveBeenCalledWith('/tasks')
     expect(onClose).toHaveBeenCalled()
   })
 
@@ -265,9 +230,8 @@ describe('UniversalSearch search', () => {
     vi.useRealTimers()
   })
 
-  it('fires all 6 endpoints when typing', async () => {
+  it('asks each source once when typing', async () => {
     mockedApiGet.mockImplementation((url: string) => {
-      if ((url as string).includes('/search/deep')) return Promise.resolve([])
       if ((url as string).includes('/search/recall')) return Promise.resolve([])
       if ((url as string).includes('/agents')) return Promise.resolve({ agents: [] })
       if ((url as string).includes('/specs')) return Promise.resolve({ docs: [] })
@@ -282,18 +246,16 @@ describe('UniversalSearch search', () => {
 
     await waitFor(() => {
       expect(mockedApiGet).toHaveBeenCalledWith('/search?q=hello')
-      expect(mockedApiGet).toHaveBeenCalledWith('/search/deep?q=hello')
       expect(mockedApiGet).toHaveBeenCalledWith('/search/recall?q=hello')
       expect(mockedApiGet).toHaveBeenCalledWith('/agents?user_spawned_only=true&summary=1')
       expect(mockedApiGet).toHaveBeenCalledWith('/specs')
       expect(mockedApiGet).toHaveBeenCalledWith('/docs/recent?limit=30')
     })
-    expect(mockedApiGet).toHaveBeenCalledTimes(6)
+    expect(mockedApiGet).toHaveBeenCalledTimes(5)
   })
 
   it('shows task results with priority badge', async () => {
     mockedApiGet.mockImplementation((url: string) => {
-      if ((url as string).includes('/search/deep')) return Promise.resolve([])
       if ((url as string).includes('/search/recall')) return Promise.resolve([])
       return Promise.resolve({
         tasks: [{ id: '→042', priority: 'P1', title: 'Fix the search box' }],
@@ -353,46 +315,6 @@ describe('UniversalSearch search', () => {
     expect(screen.queryByTestId('section-tasks')).not.toBeInTheDocument()
   })
 
-  it('shows deep results when /search/deep returns items', async () => {
-    mockedApiGet.mockImplementation((url: string) => {
-      if ((url as string).includes('/search/deep')) {
-        return Promise.resolve([{ title: 'Task about auth' }])
-      }
-      if ((url as string).includes('/search/recall')) return Promise.resolve([])
-      return Promise.resolve({ tasks: [], query: '' })
-    })
-
-    renderSearch()
-    const input = screen.getByTestId('universal-search-input')
-    fireEvent.change(input, { target: { value: 'auth' } })
-    vi.advanceTimersByTime(200)
-
-    await waitFor(() => {
-      expect(screen.getByTestId('section-deep')).toBeInTheDocument()
-      expect(screen.getByTestId('deep-item-0').textContent).toContain('Task about auth')
-    })
-  })
-
-  it('shows transcript results when /search/recall returns items', async () => {
-    mockedApiGet.mockImplementation((url: string) => {
-      if ((url as string).includes('/search/recall')) {
-        return Promise.resolve([{ title: 'Transcript: deploy convo' }])
-      }
-      if ((url as string).includes('/search/deep')) return Promise.resolve([])
-      return Promise.resolve({ tasks: [], query: '' })
-    })
-
-    renderSearch()
-    const input = screen.getByTestId('universal-search-input')
-    fireEvent.change(input, { target: { value: 'deploy' } })
-    vi.advanceTimersByTime(200)
-
-    await waitFor(() => {
-      expect(screen.getByTestId('section-transcripts')).toBeInTheDocument()
-      expect(screen.getByTestId('transcript-item-0').textContent).toContain('Transcript: deploy convo')
-    })
-  })
-
   it('surfaces matching running agents when searching', async () => {
     mockedApiGet.mockImplementation((url: string) => {
       if ((url as string).includes('/agents')) {
@@ -400,7 +322,6 @@ describe('UniversalSearch search', () => {
       }
       if ((url as string).includes('/specs')) return Promise.resolve({ docs: [] })
       if ((url as string).includes('/docs/recent')) return Promise.resolve({ files: [] })
-      if ((url as string).includes('/search/deep')) return Promise.resolve([])
       if ((url as string).includes('/search/recall')) return Promise.resolve([])
       return Promise.resolve({ tasks: [], query: '' })
     })
@@ -423,7 +344,6 @@ describe('UniversalSearch search', () => {
       }
       if ((url as string).includes('/agents')) return Promise.resolve({ agents: [] })
       if ((url as string).includes('/docs/recent')) return Promise.resolve({ files: [] })
-      if ((url as string).includes('/search/deep')) return Promise.resolve([])
       if ((url as string).includes('/search/recall')) return Promise.resolve([])
       return Promise.resolve({ tasks: [], query: '' })
     })
@@ -446,7 +366,6 @@ describe('UniversalSearch search', () => {
       }
       if ((url as string).includes('/agents')) return Promise.resolve({ agents: [] })
       if ((url as string).includes('/specs')) return Promise.resolve({ docs: [] })
-      if ((url as string).includes('/search/deep')) return Promise.resolve([])
       if ((url as string).includes('/search/recall')) return Promise.resolve([])
       return Promise.resolve({ tasks: [], query: '' })
     })
@@ -466,8 +385,7 @@ describe('UniversalSearch search', () => {
 
   it('one failed endpoint does not kill the others', async () => {
     mockedApiGet.mockImplementation((url: string) => {
-      if ((url as string).includes('/search/deep')) return Promise.reject(new Error('pitchfork offline'))
-      if ((url as string).includes('/search/recall')) return Promise.resolve([])
+      if ((url as string).includes('/search/recall')) return Promise.reject(new Error('offline'))
       return Promise.resolve({
         tasks: [{ id: '→001', priority: 'P0', title: 'Still visible' }],
         query: 'test',
@@ -482,7 +400,7 @@ describe('UniversalSearch search', () => {
     await waitFor(() => {
       expect(screen.getByTestId('section-tasks')).toBeInTheDocument()
       expect(screen.getByText('Still visible')).toBeInTheDocument()
-      expect(screen.queryByTestId('section-deep')).not.toBeInTheDocument()
+      expect(screen.getByTestId('search-status')).toHaveTextContent("Some results couldn't load.")
     })
   })
 
@@ -500,7 +418,24 @@ describe('UniversalSearch search', () => {
   })
 })
 
-describe('UniversalSearch ostk recall-search hits (→3094)', () => {
+describe('UniversalSearch speed and past conversations', () => {
+  const conversation = {
+    session_id: 'abc-123',
+    title: 'Plan the winter festival',
+    snippet: 'Snow should repeat every year',
+    date: new Date(Date.now() - 2 * 86400000).toISOString(),
+  }
+  const never = () => new Promise<never>(() => {})
+  const answer = (over: Record<string, () => Promise<unknown>>) => (url: string) => {
+    const key = Object.keys(over).find((k) => url.startsWith(k))
+    if (key) return over[key]()
+    return Promise.resolve({})
+  }
+  const type = (value: string) => {
+    fireEvent.change(screen.getByTestId('universal-search-input'), { target: { value } })
+    vi.advanceTimersByTime(200)
+  }
+
   beforeEach(() => {
     vi.clearAllMocks()
     vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -511,148 +446,84 @@ describe('UniversalSearch ostk recall-search hits (→3094)', () => {
     vi.useRealTimers()
   })
 
-  const mockWithRecall = (recallHits: Array<Record<string, unknown>>) => (url: string) => {
-    if (url.includes('/search?q=')) {
-      return Promise.resolve({ tasks: [], recall: recallHits, query: 'spawn' })
-    }
-    if (url.includes('/search/deep')) return Promise.resolve([])
-    if (url.includes('/search/recall')) return Promise.resolve({ hits: [] })
-    if (url.includes('/agents')) return Promise.resolve({ agents: [] })
-    if (url.includes('/specs')) return Promise.resolve({ docs: [] })
-    if (url.includes('/docs/recent')) return Promise.resolve({ files: [] })
-    return Promise.resolve({ tasks: [], query: '' })
-  }
-
-  it('renders decision, transcript, code, and work recall hits with scope badges and snippets', async () => {
+  it('shows tasks right away while slower sources are still loading', async () => {
     mockedApiGet.mockImplementation(
-      mockWithRecall([
-        {
-          id: 'dec-1',
-          scope: 'decision',
-          title: 'Sign HUMANFILE with Ed25519',
-          snippet: 'ostk trust sign verifies operator identity',
-          path: '.ostk/decisions.jsonl',
-          line: 14,
-          source: 'ostk_recall',
-        },
-        {
-          id: 'tool:abc123',
-          scope: 'transcript',
-          title: 'Spawn worktree isolation transcript',
-          snippet: 'Shared git worktree keeps storage zero-copy',
-          path: null,
-          line: null,
-          source: 'ostk_recall',
-        },
-        {
-          id: 'path:app/src/lib/spawn.ts',
-          scope: 'code',
-          title: 'spawn.ts',
-          snippet: 'export async function buildSpec',
-          path: 'app/src/lib/spawn.ts',
-          line: 42,
-          source: 'ostk_recall',
-        },
-        {
-          id: '→3094',
-          scope: 'work',
-          title: '→3094 Unified Mission Control',
-          snippet: 'Consolidate fleet seats and conflicts onto Home',
-          path: null,
-          line: null,
-          source: 'ostk_recall',
-        },
-      ]),
-    )
-
-    renderSearch(true)
-    fireEvent.change(screen.getByTestId('universal-search-input'), {
-      target: { value: 'spawn' },
-    })
-    vi.advanceTimersByTime(200)
-
-    const recallSection = await screen.findByTestId('section-recall')
-    expect(recallSection).toBeInTheDocument()
-    expect(recallSection.textContent).toContain('Recall')
-    expect(recallSection.textContent).toContain('decision')
-    expect(recallSection.textContent).toContain('Sign HUMANFILE with Ed25519')
-    expect(recallSection.textContent).toContain('ostk trust sign verifies operator identity')
-    expect(recallSection.textContent).toContain('transcript')
-    expect(recallSection.textContent).toContain('Spawn worktree isolation transcript')
-    expect(recallSection.textContent).toContain('code')
-    expect(recallSection.textContent).toContain('app/src/lib/spawn.ts:42')
-    expect(recallSection.textContent).toContain('work')
-  })
-
-  it('navigates recall hits to /activity (with technical=1&q=...), /transcripts, /projects, and /tasks based on scope', async () => {
-    const cases = [
-      { scope: 'decision', expectedPath: '/activity?technical=1&q=Hit%20for%20decision' },
-      { scope: 'transcript', expectedPath: '/transcripts' },
-      { scope: 'code', expectedPath: '/projects' },
-      { scope: 'work', expectedPath: '/tasks' },
-    ]
-
-    for (const c of cases) {
-      mockNavigate.mockClear()
-      mockedApiGet.mockImplementation(
-        mockWithRecall([
-          {
-            id: `hit-${c.scope}`,
-            scope: c.scope,
-            title: `Hit for ${c.scope}`,
-            snippet: 'matching snippet',
-            path: c.scope === 'code' ? 'api/routers/search.py' : null,
-            line: null,
-            source: 'ostk_recall',
-          },
-        ]),
-      )
-
-      const onClose = vi.fn()
-      const { unmount } = renderSearch(true, onClose)
-      fireEvent.change(screen.getByTestId('universal-search-input'), {
-        target: { value: 'spawn' },
+      answer({
+        '/search?': () => Promise.resolve({ tasks: [{ id: '→7', priority: 'P1', title: 'Snow day' }] }),
+        '/search/recall': never,
+        '/specs': never,
+        '/agents': never,
+        '/docs': never,
       })
-      vi.advanceTimersByTime(200)
-
-      // eslint-disable-next-line no-await-in-loop
-      const item = await screen.findByTestId('recall-item-0')
-      fireEvent.click(item)
-
-      expect(mockNavigate).toHaveBeenCalledWith(c.expectedPath)
-      expect(onClose).toHaveBeenCalledTimes(1)
-      unmount()
-    }
+    )
+    renderSearch()
+    type('snow')
+    expect(await screen.findByTestId('task-item-→7')).toBeInTheDocument()
+    expect(screen.getByTestId('recall-loading')).toBeInTheDocument()
   })
 
-  it('deep-links decision recall hits via keyboard Enter to /activity?technical=1&q=...', async () => {
-    mockNavigate.mockClear()
-    mockedApiGet.mockImplementation(
-      mockWithRecall([
-        {
-          id: 'dec-42',
-          scope: 'decision',
-          title: 'Sign HUMANFILE with Ed25519',
-          snippet: 'operator identity check',
-          path: null,
-          line: null,
-          source: 'ostk_recall',
-        },
-      ]),
-    )
+  it('names, dates, and quotes a past conversation, and opens that one', async () => {
+    mockedApiGet.mockImplementation(answer({ '/search/recall': () => Promise.resolve({ hits: [conversation] }) }))
+    const { onClose } = renderSearch()
+    type('snow')
+    const row = await screen.findByTestId('recall-item-0')
+    expect(row).toHaveTextContent('Plan the winter festival')
+    expect(row).toHaveTextContent('Snow should repeat every year')
+    expect(row).toHaveTextContent('2d ago')
 
-    const onClose = vi.fn()
-    renderSearch(true, onClose)
-    const input = screen.getByTestId('universal-search-input')
-    fireEvent.change(input, { target: { value: 'zzzz-no-nav-match' } })
-    vi.advanceTimersByTime(200)
+    fireEvent.click(row)
+    expect(mockNavigate).toHaveBeenCalledWith('/transcripts?session=abc-123')
+    expect(onClose).toHaveBeenCalled()
+  })
 
+  it('opens the selected conversation with Enter', async () => {
+    mockedApiGet.mockImplementation(answer({ '/search/recall': () => Promise.resolve({ hits: [conversation] }) }))
+    renderSearch()
+    type('zzzz-no-nav-match')
     await screen.findByTestId('recall-item-0')
-    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.keyDown(screen.getByTestId('universal-search-input'), { key: 'Enter' })
+    expect(mockNavigate).toHaveBeenCalledWith('/transcripts?session=abc-123')
+  })
 
-    expect(mockNavigate).toHaveBeenCalledWith(
-      '/activity?technical=1&q=Sign%20HUMANFILE%20with%20Ed25519',
+  it('ignores a late answer to an earlier query', async () => {
+    let finishFirst: (v: unknown) => void = () => {}
+    mockedApiGet.mockImplementation(
+      answer({
+        '/search?q=old': () => new Promise((r) => { finishFirst = r }),
+        '/search?q=new': () => Promise.resolve({ tasks: [{ id: '→2', priority: 'P1', title: 'Newer' }] }),
+      })
     )
-    expect(onClose).toHaveBeenCalledTimes(1)
+    renderSearch()
+    type('old')
+    type('new')
+    await screen.findByTestId('task-item-→2')
+    finishFirst({ tasks: [{ id: '→1', priority: 'P1', title: 'Older' }] })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(screen.queryByTestId('task-item-→1')).not.toBeInTheDocument()
+    expect(screen.getByTestId('task-item-→2')).toBeInTheDocument()
+  })
+
+  it('loads the short lists once, however much is typed', async () => {
+    mockedApiGet.mockImplementation(answer({}))
+    renderSearch()
+    type('a')
+    type('ab')
+    type('abc')
+    await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/search?q=abc'))
+    expect(mockedApiGet.mock.calls.filter(([url]) => url === '/specs')).toHaveLength(1)
+  })
+
+  it('says it could not load instead of "No results" when search fails', async () => {
+    mockedApiGet.mockImplementation(() => Promise.reject(new Error('offline')))
+    renderSearch()
+    type('zzzz-no-nav-match')
+    expect(await screen.findByTestId('search-status')).toHaveTextContent("Search couldn't load")
+  })
+
+  it('says "No results" when nothing matches', async () => {
+    mockedApiGet.mockImplementation(answer({}))
+    renderSearch()
+    type('zzzz-no-nav-match')
+    expect(await screen.findByTestId('search-status')).toHaveTextContent('No results')
   })
 })
