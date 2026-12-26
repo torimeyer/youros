@@ -159,3 +159,42 @@ async def test_non_loopback_still_rejected_under_pytest(monkeypatch):
     async with _client_with_host("10.0.0.5") as c:
         resp = await c.get("/api/tasks")
     assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_remote_listener_passes_loopback_guard_to_remote_auth(tmp_path, monkeypatch):
+    """Remote listener (:8010) delegates auth to RemoteDeviceAuthMiddleware while local :8000 still rejects non-loopback."""
+    from services.remote_access import ListenerTagMiddleware, remote_access_service
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    monkeypatch.delenv("ALLOW_NON_LOOPBACK", raising=False)
+    remote_access_service.update_config(enabled=True, tailscale_host="mymac.tail123.ts.net")
+
+    # Local :8000 still rejects non-loopback peer with 401 from LoopbackGuardMiddleware.
+    async with _client_with_host("100.64.0.12") as local_client:
+        local_resp = await local_client.get("/api/tasks")
+    assert local_resp.status_code == 401
+    assert "ALLOW_NON_LOOPBACK" in local_resp.json().get("error", "")
+
+    # Remote :8010 passes LoopbackGuardMiddleware and hits RemoteDeviceAuthMiddleware (401 Authentication required, not ALLOW_NON_LOOPBACK).
+    remote_app = ListenerTagMiddleware(app, listener="remote")
+    transport = httpx.ASGITransport(app=remote_app, client=("100.64.0.12", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://mymac.tail123.ts.net") as remote_client:
+        remote_resp = await remote_client.get("/api/tasks")
+    assert remote_resp.status_code == 401
+    assert remote_resp.json() == {"detail": "Authentication required"}
+
+    # Local :8000 rejects https://<tailscale_host> Origin, while remote :8010 accepts it.
+    async with _client_with_host("127.0.0.1") as local_client:
+        local_origin_resp = await local_client.get(
+            "/api/health",
+            headers={"origin": "https://mymac.tail123.ts.net"},
+        )
+    assert local_origin_resp.status_code == 403
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://mymac.tail123.ts.net") as remote_client:
+        remote_origin_resp = await remote_client.get(
+            "/api/health",
+            headers={"origin": "https://mymac.tail123.ts.net"},
+        )
+    assert remote_origin_resp.status_code == 200
