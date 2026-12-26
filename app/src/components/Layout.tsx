@@ -116,6 +116,20 @@ export function Layout() {
       })
       if (res.status === 401) {
         setMacStatus('revoked')
+        if (isRemoteSessionActive()) {
+          void clearRemoteSessionData()
+          clearRemoteCsrfToken()
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent(REMOTE_REVOKED_EVENT, {
+                detail: {
+                  message:
+                    'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your Mac.',
+                },
+              }),
+            )
+          }
+        }
         return
       }
       if (res.status === 502 || res.status === 503 || res.status === 504) {
@@ -129,6 +143,22 @@ export function Layout() {
       const data = (await res.json().catch(() => null)) as RemoteSessionState | null
       if (data?.is_remote && (!data.authenticated || data.enabled === false)) {
         setMacStatus('revoked')
+        if (isRemoteSessionActive()) {
+          void clearRemoteSessionData()
+          clearRemoteCsrfToken()
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent(REMOTE_REVOKED_EVENT, {
+                detail: {
+                  message:
+                    data.enabled === false
+                      ? 'Phone access was turned off on your Mac.'
+                      : 'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your Mac.',
+                },
+              }),
+            )
+          }
+        }
         return
       }
       setMacStatus('online')
@@ -182,7 +212,7 @@ export function Layout() {
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       void checkMacAvailability()
-    }, 30000)
+    }, 5000)
     return () => clearInterval(interval)
   }, [checkMacAvailability])
 

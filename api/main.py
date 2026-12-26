@@ -140,6 +140,24 @@ _atlassian_sync_task: asyncio.Task | None = None
 _portfolio_scheduler_task: asyncio.Task | None = None
 _remote_listener_server = None
 _remote_listener_task: asyncio.Task | None = None
+_remote_listener_running: bool = False
+_remote_listener_error: str | None = None
+
+
+def get_remote_listener_state() -> dict[str, object]:
+    """Return the real runtime state of the in-process remote listener."""
+    task = _remote_listener_task
+    server = _remote_listener_server
+    listening = bool(
+        task is not None
+        and not task.done()
+        and server is not None
+        and (getattr(server, "started", False) or _remote_listener_running)
+    )
+    return {
+        "listening": listening,
+        "listener_error": None if listening else _remote_listener_error,
+    }
 
 
 def is_standby_mode() -> bool:
@@ -160,13 +178,15 @@ def _clear_standby_mode(target_app: FastAPI) -> None:
 def _reset_lifespan_runtime_state(target_app: FastAPI) -> None:
     """Reset runtime startup flags on lifespan shutdown (clean across test runs)."""
     global _autonomous_background_started, _standby_override, _atlassian_sync_task, _portfolio_scheduler_task
-    global _remote_listener_server, _remote_listener_task
+    global _remote_listener_server, _remote_listener_task, _remote_listener_running, _remote_listener_error
     _autonomous_background_started = False
     _standby_override = None
     _atlassian_sync_task = None
     _portfolio_scheduler_task = None
     _remote_listener_server = None
     _remote_listener_task = None
+    _remote_listener_running = False
+    _remote_listener_error = None
     target_app.state.autonomous_background_started = False
     target_app.state.standby = is_standby_mode()
 
@@ -176,24 +196,32 @@ async def _start_remote_listener(target_app: FastAPI) -> bool:
 
     Starts ONLY when remote access is enabled in remote_devices.json, we are
     NOT running under pytest, and we are NOT in warm-standby mode. Startup or
-    port-bind errors are logged as warnings and never crash the main :8000
-    backend.
+    port-bind errors are recorded in ``_remote_listener_error`` and logged as
+    warnings so they never crash the main :8000 backend.
     """
-    global _remote_listener_server, _remote_listener_task
+    global _remote_listener_server, _remote_listener_task, _remote_listener_running, _remote_listener_error
     if _running_under_pytest() or is_standby_mode():
         return False
     if _remote_listener_task is not None and not _remote_listener_task.done():
-        return False
+        return bool(
+            _remote_listener_server is not None
+            and (getattr(_remote_listener_server, "started", False) or _remote_listener_running)
+        )
     try:
         cfg = remote_access_service.get_config()
     except Exception:
         return False
     if not cfg.get("enabled"):
+        _remote_listener_running = False
+        _remote_listener_error = None
         return False
 
     remote_port = int(cfg.get("port", DEFAULT_REMOTE_PORT) or DEFAULT_REMOTE_PORT)
     import logging as _logging
     import uvicorn
+
+    _remote_listener_running = False
+    _remote_listener_error = None
 
     remote_log = _logging.getLogger("youros.remote_access")
     remote_asgi = ListenerTagMiddleware(target_app, listener="remote")
@@ -210,29 +238,73 @@ async def _start_remote_listener(target_app: FastAPI) -> bool:
     _remote_listener_server = server
 
     async def _serve_remote() -> None:
+        global _remote_listener_running, _remote_listener_error
         try:
             await server.serve()
         except asyncio.CancelledError:
             raise
-        except (OSError, SystemExit, Exception) as exc:
+        except SystemExit as exc:
+            _remote_listener_running = False
+            _remote_listener_error = (
+                f"Could not bind port {remote_port} (already in use or unavailable)"
+            )
+            remote_log.warning(
+                "Remote access listener on 127.0.0.1:%s failed to bind: %s",
+                remote_port,
+                exc,
+            )
+        except (OSError, Exception) as exc:
+            _remote_listener_running = False
+            _remote_listener_error = str(exc) or f"Could not bind port {remote_port}"
             remote_log.warning(
                 "Remote access listener on 127.0.0.1:%s failed or stopped: %s",
                 remote_port,
                 exc,
             )
+        finally:
+            _remote_listener_running = False
 
-    _remote_listener_task = asyncio.create_task(_serve_remote())
-    remote_log.info("Started in-process remote access listener on 127.0.0.1:%s", remote_port)
-    return True
+    task = asyncio.create_task(_serve_remote())
+    _remote_listener_task = task
+
+    # Wait briefly (up to 1s) for uvicorn to either bind or fail startup so
+    # status/config callers immediately see accurate listening & listener_error.
+    deadline = asyncio.get_running_loop().time() + 1.0
+    while asyncio.get_running_loop().time() < deadline:
+        if getattr(server, "started", False):
+            _remote_listener_running = True
+            _remote_listener_error = None
+            remote_log.info("Started in-process remote access listener on 127.0.0.1:%s", remote_port)
+            return True
+        if task.done():
+            _remote_listener_running = False
+            if not _remote_listener_error:
+                _remote_listener_error = f"Could not bind port {remote_port}"
+            return False
+        await asyncio.sleep(0.02)
+
+    if getattr(server, "started", False):
+        _remote_listener_running = True
+        _remote_listener_error = None
+        remote_log.info("Started in-process remote access listener on 127.0.0.1:%s", remote_port)
+        return True
+    if task.done():
+        _remote_listener_running = False
+        if not _remote_listener_error:
+            _remote_listener_error = f"Could not bind port {remote_port}"
+        return False
+    return False
 
 
 async def _stop_remote_listener() -> None:
     """Cleanly stop the in-process remote-access uvicorn listener if running."""
-    global _remote_listener_server, _remote_listener_task
+    global _remote_listener_server, _remote_listener_task, _remote_listener_running, _remote_listener_error
     server = _remote_listener_server
     task = _remote_listener_task
     _remote_listener_server = None
     _remote_listener_task = None
+    _remote_listener_running = False
+    _remote_listener_error = None
     if server is not None:
         server.should_exit = True
     if task is not None and not task.done():
@@ -458,22 +530,32 @@ _CORS_ORIGINS = _build_local_allowed_origins()
 class _ListenerAwareOriginGuardMiddleware(OriginGuardMiddleware):
     """Allow https://<tailscale_host> Origin ONLY on the remote listener."""
 
-    def _remote_tailscale_origin(self) -> str | None:
+    def _remote_allowed_origins(self) -> set[str]:
+        origins: set[str] = set()
         try:
-            raw = str(remote_access_service.get_config().get("tailscale_host") or "").strip()
-            if not raw:
-                return None
-            parsed = parse_host_header(raw)
-            if parsed is None:
-                return None
-            host, port = parsed
-            host_fmt = f"[{host}]" if ":" in host else host
-            candidate = (
-                f"https://{host_fmt}:{port}" if port is not None else f"https://{host_fmt}"
-            )
-            return _normalize_remote_origin(candidate)
+            cfg = remote_access_service.get_config()
+            raw = str(cfg.get("tailscale_host") or "").strip()
+            if raw:
+                parsed = parse_host_header(raw)
+                if parsed is not None:
+                    host, port = parsed
+                    host_fmt = f"[{host}]" if ":" in host else host
+                    candidate = (
+                        f"https://{host_fmt}:{port}" if port is not None else f"https://{host_fmt}"
+                    )
+                    norm = _normalize_remote_origin(candidate)
+                    if norm:
+                        origins.add(norm)
+            remote_port = cfg.get("port")
+            if isinstance(remote_port, int) and remote_port > 0:
+                for scheme in ("http", "https"):
+                    for loopback_host in ("127.0.0.1", "localhost"):
+                        norm = _normalize_remote_origin(f"{scheme}://{loopback_host}:{remote_port}")
+                        if norm:
+                            origins.add(norm)
         except Exception:
-            return None
+            pass
+        return origins
 
     def is_allowed_scope(self, scope) -> bool:
         origin = _origin_header(scope, b"origin")
@@ -481,8 +563,8 @@ class _ListenerAwareOriginGuardMiddleware(OriginGuardMiddleware):
         if self.is_allowed(origin, path):
             return True
         if scope.get("youros_listener") == "remote" and origin is not None:
-            expected = self._remote_tailscale_origin()
-            if expected and _normalize_remote_origin(origin) == expected:
+            norm = _normalize_remote_origin(origin)
+            if norm and norm in self._remote_allowed_origins():
                 return True
         return False
 

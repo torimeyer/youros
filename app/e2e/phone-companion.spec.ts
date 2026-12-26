@@ -1,4 +1,18 @@
 import { test, expect } from '@playwright/test'
+import net from 'node:net'
+
+async function getFreePort(): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    const server = net.createServer()
+    server.unref()
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      const port = typeof addr === 'object' && addr ? addr.port : 0
+      server.close((err) => (err ? reject(err) : resolve(port)))
+    })
+  })
+}
 
 test.use({
   viewport: { width: 390, height: 844 },
@@ -210,5 +224,112 @@ test.describe('Phone Companion flow (390x844)', () => {
       page.getByText('Phone access is turned off on your Mac'),
     ).toBeVisible()
     await expect(page.getByText(/Connect your providers/i)).toHaveCount(0)
+  })
+
+  test('real remote listener: pairs with a live 6-digit code, loads Home, and clears automatically on revoke without synthetic events', async ({
+    page,
+    request,
+  }) => {
+    const apiBase = process.env.E2E_API_BASE_URL || 'http://127.0.0.1:18000'
+    const remotePort = await getFreePort()
+    const remoteBase = `http://127.0.0.1:${remotePort}`
+
+    // Ensure the isolated test backend is marked onboarded so Home loads after pairing.
+    const settingsRes = await request.patch(`${apiBase}/api/settings`, {
+      data: { onboarded: true, os_name: 'yourOS' },
+    })
+    expect(settingsRes.ok()).toBe(true)
+
+    // Enable the real remote listener on an isolated ephemeral port.
+    const enableRes = await request.put(`${apiBase}/api/remote-access/config`, {
+      data: {
+        enabled: true,
+        port: remotePort,
+        tailscale_host: '127.0.0.1',
+      },
+    })
+    expect(enableRes.ok()).toBe(true)
+
+    try {
+      // Wait for the real remote listener to accept connections.
+      await expect
+        .poll(
+          async () => {
+            try {
+              const res = await request.get(`${remoteBase}/api/remote-access/session`)
+              if (!res.ok()) return null
+              const data = (await res.json()) as {
+                is_remote?: boolean
+                authenticated?: boolean
+                enabled?: boolean
+              }
+              return data.is_remote && data.enabled && !data.authenticated
+                ? 'ready'
+                : 'unexpected'
+            } catch {
+              return null
+            }
+          },
+          { timeout: 15_000, intervals: [200, 300, 500] },
+        )
+        .toBe('ready')
+
+      // Check whether the real remote listener is serving the built frontend bundle.
+      const rootRes = await request.get(`${remoteBase}/`)
+      const rootContentType = rootRes.headers()['content-type'] || ''
+      test.skip(
+        !rootRes.ok() || !rootContentType.includes('text/html'),
+        'Real remote listener UI check requires built app/dist/index.html',
+      )
+
+      // Generate a real 6-digit pairing code on the local API.
+      const codeRes = await request.post(`${apiBase}/api/remote-access/pairing-code`, {
+        data: { label: 'Playwright Real Phone', permission: 'control' },
+      })
+      expect(codeRes.ok()).toBe(true)
+      const codeBody = (await codeRes.json()) as { code: string }
+      expect(codeBody.code).toMatch(/^\d{6}$/)
+
+      // 1. Open the real remote listener URL directly with zero route mocking.
+      await page.goto(`${remoteBase}/`)
+      await expect(page.getByTestId('remote-pairing-screen')).toBeVisible(APPEARS)
+      await expect(page.getByText(/Connect your providers/i)).toHaveCount(0)
+
+      // 2. Pair using the real 6-digit code.
+      await page.getByLabel('6-digit pairing code').fill(codeBody.code)
+      await page.getByLabel('Device name').fill('Playwright Real Phone')
+      await page.getByRole('button', { name: 'Pair device' }).click()
+
+      // 3. Verify Home loads on the real remote listener.
+      await expect(page.getByTestId('main-content')).toBeVisible(APPEARS)
+      await expect(page.getByTestId('remote-pairing-screen')).toHaveCount(0)
+
+      // 4. Find the newly paired device on the local API and revoke it.
+      const devicesRes = await request.get(`${apiBase}/api/remote-access/devices`)
+      expect(devicesRes.ok()).toBe(true)
+      const devicesBody = (await devicesRes.json()) as {
+        devices: Array<{ device_id: string; label: string; revoked: boolean }>
+      }
+      const pairedDevice = devicesBody.devices.find(
+        (d) => !d.revoked && d.label === 'Playwright Real Phone',
+      )
+      expect(pairedDevice).toBeDefined()
+
+      const revokeRes = await request.post(
+        `${apiBase}/api/remote-access/devices/${encodeURIComponent(pairedDevice!.device_id)}/revoke`,
+      )
+      expect(revokeRes.ok()).toBe(true)
+
+      // 5. Verify the phone screen clears back to Pairing Screen automatically
+      // WITHOUT manually firing youros:remote-revoked.
+      await expect(page.getByTestId('remote-pairing-screen')).toBeVisible(APPEARS)
+      await expect(page.getByTestId('main-content')).toHaveCount(0)
+    } finally {
+      await request
+        .put(`${apiBase}/api/remote-access/config`, {
+          data: { enabled: false },
+        })
+        .catch(() => {})
+    }
   })
 })

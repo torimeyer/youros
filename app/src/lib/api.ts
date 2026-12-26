@@ -192,10 +192,14 @@ function buildRequestHeaders(
 
 function isRemoteAuthRevokedError(err: ApiError): boolean {
   if (err.status !== 401) return false
+  if (isRemoteSessionActive()) return true
   const msg = (err.message || '').toLowerCase()
   if (!msg) return true
   return (
+    msg.includes('authentication required') ||
     msg.includes('revok') ||
+    msg.includes('session expired') ||
+    msg.includes('invalid session') ||
     msg.includes('remote') ||
     msg.includes('session') ||
     msg.includes('pair') ||

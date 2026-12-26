@@ -4024,6 +4024,7 @@ class ChatService:
 
         pathway = _resolve_gemini_pathway(gemini_pathway)
         chosen_model = _sanitize_model_id(model_id) or _sanitize_model_id(kwargs.get("model"))
+        tools_allowed = remote_tools_allowed()
 
         ag_kwargs: dict[str, Any] = {
             "system_prompt": system_instruction,
@@ -4037,65 +4038,91 @@ class ChatService:
             cli_kwargs["model"] = chosen_model
 
         if pathway == "antigravity":
-            plan = await antigravity_provider.status()
-            if plan == "ready":
-                if not settings_store.get("gemini_plan_seen", False):
-                    settings_store.update({"gemini_plan_seen": True})
-                try:
-                    return await antigravity_provider.stream_chat(
-                        messages, websocket, **ag_kwargs
-                    )
-                except antigravity_provider.AntigravityError as e:
-                    _gemini_log.warning("Antigravity failed: %s", e)
-                    await websocket.send_json({"type": "error", "data": str(e)})
-                    return ""
-            notice = _ANTIGRAVITY_EXPLICIT_HELP.get(plan, _ANTIGRAVITY_EXPLICIT_HELP["unknown"])
-            await websocket.send_json({"type": "error", "data": notice})
-            return ""
-
-        if pathway == "gemini_cli":
-            if await gemini_cli_provider.is_gemini_cli_available():
-                try:
-                    return await gemini_cli_provider.stream_chat(
-                        messages, websocket, system_prompt=system_instruction, **cli_kwargs
-                    )
-                except Exception as e:
-                    _gemini_log.warning(f"Gemini CLI failed: {e}")
+            if not tools_allowed:
+                if not await _resolve_api_key("gemini_api_key"):
                     await websocket.send_json({
                         "type": "error",
                         "data": (
-                            f"Gemini CLI could not answer ({e}). "
-                            "Switch back to Auto or Google plan in the chat panel."
+                            "Gemini via Antigravity requires Full control on this device. "
+                            "Change this device to Full control in Settings on your Mac, "
+                            "or add a Gemini API key for text-only chat."
                         ),
                     })
                     return ""
-            await websocket.send_json({
-                "type": "error",
-                "data": (
-                    "Gemini CLI is not installed or signed in. "
-                    "Install and sign in to Gemini CLI, or switch back to Auto or Google plan in the chat panel."
-                ),
-            })
-            return ""
+            else:
+                plan = await antigravity_provider.status()
+                if plan == "ready":
+                    if not settings_store.get("gemini_plan_seen", False):
+                        settings_store.update({"gemini_plan_seen": True})
+                    try:
+                        return await antigravity_provider.stream_chat(
+                            messages, websocket, **ag_kwargs
+                        )
+                    except antigravity_provider.AntigravityError as e:
+                        _gemini_log.warning("Antigravity failed: %s", e)
+                        await websocket.send_json({"type": "error", "data": str(e)})
+                        return ""
+                notice = _ANTIGRAVITY_EXPLICIT_HELP.get(plan, _ANTIGRAVITY_EXPLICIT_HELP["unknown"])
+                await websocket.send_json({"type": "error", "data": notice})
+                return ""
+
+        if pathway == "gemini_cli":
+            if not tools_allowed:
+                if not await _resolve_api_key("gemini_api_key"):
+                    await websocket.send_json({
+                        "type": "error",
+                        "data": (
+                            "Gemini CLI requires Full control on this device. "
+                            "Change this device to Full control in Settings on your Mac, "
+                            "or add a Gemini API key for text-only chat."
+                        ),
+                    })
+                    return ""
+            else:
+                if await gemini_cli_provider.is_gemini_cli_available():
+                    try:
+                        return await gemini_cli_provider.stream_chat(
+                            messages, websocket, system_prompt=system_instruction, **cli_kwargs
+                        )
+                    except Exception as e:
+                        _gemini_log.warning(f"Gemini CLI failed: {e}")
+                        await websocket.send_json({
+                            "type": "error",
+                            "data": (
+                                f"Gemini CLI could not answer ({e}). "
+                                "Switch back to Auto or Google plan in the chat panel."
+                            ),
+                        })
+                        return ""
+                await websocket.send_json({
+                    "type": "error",
+                    "data": (
+                        "Gemini CLI is not installed or signed in. "
+                        "Install and sign in to Gemini CLI, or switch back to Auto or Google plan in the chat panel."
+                    ),
+                })
+                return ""
 
         if pathway == "auto":
             # Priority 0: the person's own Google plan, through Antigravity.
-            plan = await antigravity_provider.status()
-            if plan == "ready":
-                if not settings_store.get("gemini_plan_seen", False):
-                    settings_store.update({"gemini_plan_seen": True})
-                try:
-                    return await antigravity_provider.stream_chat(
-                        messages, websocket, **ag_kwargs
-                    )
-                except antigravity_provider.AntigravityError as e:
-                    _gemini_log.warning("Antigravity failed: %s", e)
-                    if not _paid_fallback_allowed():
-                        await websocket.send_json({"type": "error", "data": str(e)})
-                        return ""
-            elif settings_store.get("gemini_plan_seen", False) and not _paid_fallback_allowed():
-                await websocket.send_json({"type": "error", "data": _ANTIGRAVITY_HELP[plan]})
-                return ""
+            # Never invoke local CLI runners when Mac tools are disabled for this remote device.
+            if tools_allowed:
+                plan = await antigravity_provider.status()
+                if plan == "ready":
+                    if not settings_store.get("gemini_plan_seen", False):
+                        settings_store.update({"gemini_plan_seen": True})
+                    try:
+                        return await antigravity_provider.stream_chat(
+                            messages, websocket, **ag_kwargs
+                        )
+                    except antigravity_provider.AntigravityError as e:
+                        _gemini_log.warning("Antigravity failed: %s", e)
+                        if not _paid_fallback_allowed():
+                            await websocket.send_json({"type": "error", "data": str(e)})
+                            return ""
+                elif settings_store.get("gemini_plan_seen", False) and not _paid_fallback_allowed():
+                    await websocket.send_json({"type": "error", "data": _ANTIGRAVITY_HELP[plan]})
+                    return ""
 
             # Priority 1: Vertex AI via Application Default Credentials.
             # detect_vertex_gemini() checks gcloud ADC and never raises.
@@ -4119,7 +4146,12 @@ class ChatService:
 
             # Priority 2: Gemini CLI (automatic fallback).
             # GEMINI_CLI_FALLBACK_ENABLED=false disables this path (e.g. set by install-nr.sh).
-            if os.environ.get("GEMINI_CLI_FALLBACK_ENABLED", "true").lower() != "false" and await gemini_cli_provider.is_gemini_cli_available():
+            # Never invoke gemini_cli_provider when Mac tools are disabled for this remote device.
+            if (
+                tools_allowed
+                and os.environ.get("GEMINI_CLI_FALLBACK_ENABLED", "true").lower() != "false"
+                and await gemini_cli_provider.is_gemini_cli_available()
+            ):
                 try:
                     return await gemini_cli_provider.stream_chat(
                         messages, websocket, system_prompt=system_instruction, **cli_kwargs
@@ -4139,16 +4171,22 @@ class ChatService:
         api_key = await _resolve_api_key("gemini_api_key")
 
         if not api_key:
-            missing_msg = (
-                "No Gemini API key is configured. Add one in Settings under Connections, "
-                "or switch Gemini to Auto or Google plan in the chat panel.\n\n"
-                + _GEMINI_KEY_HELP
-                if pathway == "api_key"
-                else (
-                    "Gemini API key is missing. Add one in Settings under AI Provider.\n\n"
-                    + _GEMINI_KEY_HELP
+            if not tools_allowed:
+                missing_msg = (
+                    "Gemini needs Full control on this device to use local CLI tools, "
+                    "or a Gemini API key in Settings for text-only chat."
                 )
-            )
+            else:
+                missing_msg = (
+                    "No Gemini API key is configured. Add one in Settings under Connections, "
+                    "or switch Gemini to Auto or Google plan in the chat panel.\n\n"
+                    + _GEMINI_KEY_HELP
+                    if pathway == "api_key"
+                    else (
+                        "Gemini API key is missing. Add one in Settings under AI Provider.\n\n"
+                        + _GEMINI_KEY_HELP
+                    )
+                )
             await websocket.send_json({
                 "type": "error",
                 "data": missing_msg,

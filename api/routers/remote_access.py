@@ -59,6 +59,19 @@ async def _stop_listener_live() -> None:
         logger.debug("Live remote listener stop skipped: %s", exc)
 
 
+def _get_listener_state_live() -> dict[str, Any]:
+    try:
+        from main import get_remote_listener_state
+
+        state = get_remote_listener_state()
+        return {
+            "listening": bool(state.get("listening", False)),
+            "listener_error": state.get("listener_error"),
+        }
+    except Exception:
+        return {"listening": False, "listener_error": None}
+
+
 # ---------------------------------------------------------------------------
 # Helpers & Dependencies
 # ---------------------------------------------------------------------------
@@ -117,6 +130,9 @@ async def get_remote_access_status():
     ts_info = await asyncio.to_thread(detect_tailscale_status)
     status["detected_tailscale_host"] = ts_info.get("detected_tailscale_host", "")
     status["funnel_enabled"] = bool(ts_info.get("funnel_enabled", False))
+    listener_state = _get_listener_state_live()
+    status["listening"] = listener_state["listening"]
+    status["listener_error"] = listener_state["listener_error"]
     return status
 
 
@@ -150,6 +166,9 @@ async def update_remote_access_config(payload: RemoteConfigUpdate, request: Requ
         await _stop_listener_live()
         await _start_listener_live(request.app)
 
+    listener_state = _get_listener_state_live()
+    status["listening"] = listener_state["listening"]
+    status["listener_error"] = listener_state["listener_error"]
     return status
 
 
@@ -180,7 +199,7 @@ async def list_paired_devices():
 async def update_device_permission(device_id: str, payload: UpdatePermissionRequest):
     """Update a paired device's permission level (view / interact / control)."""
     try:
-        updated = remote_access_service.update_device_permission(
+        updated = await remote_access_service.update_device_permission(
             device_id, payload.permission
         )
     except InvalidPermissionError as exc:

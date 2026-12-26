@@ -279,4 +279,87 @@ describe('PhoneAccessSettings', () => {
       screen.getByText(/cannot erase data already cached on an offline device/i),
     ).toBeInTheDocument();
   });
+
+  it('saves the auto-detected Tailscale host immediately when turning Phone Access on', async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/remote-access/status') {
+        return jsonResponse({
+          enabled: false,
+          port: 8010,
+          tailscale_host: '',
+          detected_tailscale_host: 'auto-mac.tail9876.ts.net',
+          device_count: 0,
+        });
+      }
+      if (url === '/api/remote-access/devices') {
+        return jsonResponse({ devices: [] });
+      }
+      if (url === '/api/remote-access/config' && init?.method === 'PUT') {
+        const parsed = JSON.parse(String(init.body));
+        return jsonResponse({
+          enabled: parsed.enabled,
+          port: 8010,
+          tailscale_host: parsed.tailscale_host ?? '',
+          detected_tailscale_host: 'auto-mac.tail9876.ts.net',
+          listening: true,
+          listener_error: null,
+          device_count: 0,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PhoneAccessSettings />);
+
+    expect(
+      await screen.findByDisplayValue('auto-mac.tail9876.ts.net'),
+    ).toBeInTheDocument();
+
+    const toggle = screen.getByRole('switch', {
+      name: /enable phone & ipad access/i,
+    });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(toggle).toHaveAttribute('aria-checked', 'true');
+    });
+
+    const putCall = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url) === '/api/remote-access/config' && init?.method === 'PUT',
+    );
+    expect(putCall).toBeDefined();
+    expect(JSON.parse(String(putCall?.[1]?.body))).toEqual({
+      enabled: true,
+      tailscale_host: 'auto-mac.tail9876.ts.net',
+    });
+  });
+
+  it('displays a warning banner when Phone Access is enabled but listener failed to bind', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/remote-access/status') {
+        return jsonResponse({
+          enabled: true,
+          port: 8010,
+          tailscale_host: 'my-mac.tail1234.ts.net',
+          listening: false,
+          listener_error: 'Address already in use on port 8010',
+          device_count: 0,
+        });
+      }
+      if (url === '/api/remote-access/devices') {
+        return jsonResponse({ devices: [] });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PhoneAccessSettings />);
+
+    const warning = await screen.findByTestId('remote-listener-error');
+    expect(warning).toHaveTextContent('Address already in use on port 8010');
+  });
 });

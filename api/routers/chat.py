@@ -1341,6 +1341,21 @@ _MCP_INFO_TEXT = (
 )
 
 
+_CONTROL_ONLY_SLASH_COMMANDS = frozenset(
+    {
+        "/commit",
+        "/build-spec",
+        "/saa",
+        "/diagnose",
+        "/fix",
+        "/deploy",
+        "/ship",
+        "/implement",
+        "/build",
+    }
+)
+
+
 async def _handle_slash_command(text: str, websocket: WebSocket, tab_id: str = "") -> bool:
     """Intercept messages starting with ``/`` and run the matching command.
 
@@ -1353,6 +1368,15 @@ async def _handle_slash_command(text: str, websocket: WebSocket, tab_id: str = "
     parts = text.strip().split(None, 1)
     command = parts[0].lower()
     args = parts[1] if len(parts) > 1 else ""
+
+    if command in _CONTROL_ONLY_SLASH_COMMANDS and not remote_tools_allowed():
+        result = (
+            f"The {command} command requires Full control on this device. "
+            "Change this device to Full control in Settings on your Mac to run Mac commands."
+        )
+        await websocket.send_json({"type": "text", "data": result})
+        await websocket.send_json({"type": "done"})
+        return True
 
     result = ""
 

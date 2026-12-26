@@ -63,6 +63,7 @@ _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 _UNAUTH_BODY = b'{"detail":"Authentication required"}'
 _FORBIDDEN_BODY = b'{"detail":"Forbidden for remote device"}'
+_NOT_FOUND_BODY = b'{"detail":"Not Found"}'
 _CSRF_BODY = b'{"detail":"Invalid or missing CSRF token"}'
 _ORIGIN_BODY = b'{"detail":"Origin not allowed"}'
 _DISABLED_BODY = b'{"detail":"Phone access is turned off"}'
@@ -244,8 +245,26 @@ def _is_safe_path(path: str) -> bool:
     return ".." not in segments and "." not in segments
 
 
+_REMOTE_BLOCKED_DOC_PATHS = frozenset(
+    {
+        "/openapi.json",
+        "/docs",
+        "/docs/oauth2-redirect",
+        "/redoc",
+    }
+)
+
+
+def is_remote_blocked_doc_path(path: str) -> bool:
+    """Return True for FastAPI API-schema/docs paths hidden on the remote listener."""
+    normalized = path.rstrip("/") or "/"
+    return normalized in _REMOTE_BLOCKED_DOC_PATHS
+
+
 def _is_spa_or_static_path(path: str) -> bool:
     """Return True for non-/api/ and non-/ws/ frontend SPA page and static asset paths."""
+    if is_remote_blocked_doc_path(path):
+        return False
     return not (
         path == "/api"
         or path.startswith("/api/")
@@ -280,6 +299,8 @@ def is_remote_http_route_allowed(method: str, path: str, permission: str) -> boo
     if permission not in VALID_PERMISSIONS:
         return False
     if not _is_safe_path(path):
+        return False
+    if is_remote_blocked_doc_path(path):
         return False
     if is_mac_only_remote_path(path):
         return False
@@ -320,6 +341,8 @@ def is_remote_ws_route_allowed(path: str, permission: str) -> bool:
     if permission not in VALID_PERMISSIONS:
         return False
     if not _is_safe_path(path):
+        return False
+    if is_remote_blocked_doc_path(path):
         return False
     if is_mac_only_remote_path(path):
         return False
@@ -801,14 +824,15 @@ class RemoteAccessService:
             store = self._load_store()
             return [_public_device_view(d) for d in store["devices"]]
 
-    def update_device_permission(
+    async def update_device_permission(
         self, device_id: str, permission: str
     ) -> dict[str, Any] | None:
-        """Update a paired device's permission level (view/interact/control)."""
+        """Update a paired device's permission level (view/interact/control) and close live WS."""
         if permission not in VALID_PERMISSIONS:
             raise InvalidPermissionError(
                 f"Invalid permission '{permission}'. Must be one of {VALID_PERMISSIONS}."
             )
+        updated: dict[str, Any] | None = None
         with self._lock:
             store = self._load_store()
             for record in store["devices"]:
@@ -817,8 +841,14 @@ class RemoteAccessService:
                         return None
                     record["permission"] = permission
                     self._save_store(store)
-                    return _public_device_view(record)
+                    updated = _public_device_view(record)
+                    break
+        if updated is None:
             return None
+        await self._close_device_websockets(
+            device_id, code=_POLICY_VIOLATION, reason="Permission updated"
+        )
+        return updated
 
     # ------------------------------------------------------------------
     # Active WebSocket registry & instant revocation
@@ -1083,6 +1113,10 @@ class RemoteDeviceAuthMiddleware:
             return
 
         path = scope.get("path", "") or ""
+        if kind == "http" and is_remote_blocked_doc_path(path):
+            await _send_json_error(send, 404, _NOT_FOUND_BODY)
+            return
+
         enabled = bool(self.service.get_config().get("enabled", False))
 
         if not enabled:

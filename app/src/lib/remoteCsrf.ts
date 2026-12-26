@@ -5,11 +5,34 @@ export interface RemoteSessionState {
   is_remote?: boolean
   authenticated: boolean
   enabled?: boolean
+  connection_error?: boolean
   csrf_token?: string | null
   permission?: 'view' | 'interact' | 'control' | string | null
   device_id?: string | null
   label?: string | null
   expires_at?: string | null
+}
+
+const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
+
+export function isLikelyRemoteOrigin(): boolean {
+  if (typeof window === 'undefined' || !window.location) {
+    return false
+  }
+  const hostname = (window.location.hostname || '').toLowerCase()
+  const port = String(window.location.port || '')
+  if (port === '8010') {
+    return true
+  }
+  if (!hostname || LOCAL_HOSTNAMES.has(hostname)) {
+    return false
+  }
+  return true
+}
+
+export function remoteCsrfHeaders(): Record<string, string> {
+  const token = getRemoteCsrfToken()
+  return token ? { 'X-YourOS-CSRF': token } : {}
 }
 
 let inMemoryCsrfToken: string | null = null
@@ -77,7 +100,17 @@ export function clearRemoteCsrfToken(): void {
   }
 }
 
-export async function fetchRemoteSession(timeoutMs = 3000): Promise<RemoteSessionState | null> {
+export async function fetchRemoteSession(timeoutMs = 10000): Promise<RemoteSessionState | null> {
+  const remoteErrorFallback = (): RemoteSessionState | null =>
+    isLikelyRemoteOrigin()
+      ? {
+          is_remote: true,
+          authenticated: false,
+          enabled: true,
+          connection_error: true,
+        }
+      : null
+
   if (typeof fetch !== 'function') {
     return null
   }
@@ -90,11 +123,11 @@ export async function fetchRemoteSession(timeoutMs = 3000): Promise<RemoteSessio
       signal: controller?.signal,
     })
     if (!res.ok) {
-      return null
+      return remoteErrorFallback()
     }
     const data = (await res.json()) as RemoteSessionState
     if (!data || typeof data !== 'object') {
-      return null
+      return remoteErrorFallback()
     }
     if (typeof data.csrf_token === 'string' && data.csrf_token.trim().length > 0) {
       setRemoteCsrfToken(data.csrf_token)
@@ -106,7 +139,7 @@ export async function fetchRemoteSession(timeoutMs = 3000): Promise<RemoteSessio
     }
     return data
   } catch {
-    return null
+    return remoteErrorFallback()
   } finally {
     if (timer !== null) {
       clearTimeout(timer)

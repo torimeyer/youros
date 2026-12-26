@@ -9,6 +9,8 @@ export interface RemoteAccessStatus {
   device_count: number;
   detected_tailscale_host?: string | null;
   funnel_enabled?: boolean;
+  listening?: boolean;
+  listener_error?: string | null;
 }
 
 export interface PairedDevice {
@@ -131,15 +133,23 @@ export function PhoneAccessSettings() {
   const handleToggleEnabled = async () => {
     if (savingConfig) return;
     const nextEnabled = !status.enabled;
+    const resolvedHost = (
+      hostnameInput ||
+      status.detected_tailscale_host ||
+      ''
+    ).trim();
     setSavingConfig(true);
     setStatusMessage(null);
 
     try {
+      const payload: { enabled: boolean; tailscale_host?: string } = nextEnabled
+        ? { enabled: true, tailscale_host: resolvedHost }
+        : { enabled: false };
       const res = await fetch('/api/remote-access/config', {
         method: 'PUT',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: nextEnabled }),
+        body: JSON.stringify(payload),
       });
       const body = (await res.json().catch(() => ({}))) as Partial<RemoteAccessStatus> & {
         detail?: unknown;
@@ -151,20 +161,38 @@ export function PhoneAccessSettings() {
             : 'Could not update remote access setting.',
         );
       }
+      const savedHost =
+        body.tailscale_host !== undefined
+          ? body.tailscale_host
+          : nextEnabled
+            ? resolvedHost
+            : status.tailscale_host;
       setStatus((prev) => ({
         ...prev,
         enabled: body.enabled ?? nextEnabled,
         port: body.port ?? prev.port,
-        tailscale_host: body.tailscale_host ?? prev.tailscale_host,
+        tailscale_host: savedHost,
         device_count: body.device_count ?? prev.device_count,
         detected_tailscale_host:
           body.detected_tailscale_host ?? prev.detected_tailscale_host,
         funnel_enabled: body.funnel_enabled ?? prev.funnel_enabled,
+        listening: body.listening ?? prev.listening,
+        listener_error:
+          body.listener_error !== undefined
+            ? body.listener_error
+            : prev.listener_error,
       }));
-      setStatusMessage({
-        kind: 'success',
-        text: nextEnabled ? 'Phone access turned on.' : 'Phone access turned off.',
-      });
+      if (nextEnabled && savedHost) {
+        setHostnameInput(savedHost);
+      }
+      if (nextEnabled && body.listening === false) {
+        setStatusMessage(null);
+      } else {
+        setStatusMessage({
+          kind: 'success',
+          text: nextEnabled ? 'Phone access turned on.' : 'Phone access turned off.',
+        });
+      }
     } catch (err) {
       setStatusMessage({
         kind: 'error',
@@ -207,6 +235,11 @@ export function PhoneAccessSettings() {
         detected_tailscale_host:
           body.detected_tailscale_host ?? prev.detected_tailscale_host,
         funnel_enabled: body.funnel_enabled ?? prev.funnel_enabled,
+        listening: body.listening ?? prev.listening,
+        listener_error:
+          body.listener_error !== undefined
+            ? body.listener_error
+            : prev.listener_error,
       }));
       setHostnameInput(savedHost);
       setStatusMessage({ kind: 'success', text: 'Tailscale hostname saved.' });
@@ -388,6 +421,18 @@ export function PhoneAccessSettings() {
           />
         </button>
       </div>
+
+      {status.enabled && status.listening === false && (
+        <div
+          role="alert"
+          data-testid="remote-listener-error"
+          className="rounded-xl border border-red-300 dark:border-red-800/70 bg-red-50 dark:bg-red-950/40 px-3.5 py-2.5 text-xs font-medium text-red-800 dark:text-red-200"
+        >
+          {status.listener_error
+            ? `Phone access could not start on port ${remotePort}: ${status.listener_error}`
+            : `Phone access is enabled, but the listener on port ${remotePort} could not start. Check whether another app is using port ${remotePort}.`}
+        </div>
+      )}
 
       {status.funnel_enabled && (
         <div

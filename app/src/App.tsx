@@ -128,6 +128,9 @@ export default function App() {
     const session = await fetchRemoteSession()
     if (session?.is_remote) {
       setRemoteSession(session)
+      if (session.connection_error) {
+        return
+      }
       if (session.enabled === false) {
         return
       }
@@ -219,6 +222,31 @@ export default function App() {
   // fall back to the desktop OnboardingWizard. Handle disabled and unpaired
   // states right at `/` so the iOS Home Screen app needs no address bar.
   if (remoteSession?.is_remote) {
+    if (remoteSession.connection_error) {
+      return (
+        <div
+          data-testid="remote-connecting-screen"
+          className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-6 sm:p-8 space-y-4 text-center">
+            <h1 className="text-xl font-semibold text-slate-900 dark:text-white">
+              Connecting to your Mac...
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Your Mac is taking longer than usual to respond. Check that Tailscale is connected and your Mac is awake, then try again.
+            </p>
+            <button
+              type="button"
+              onClick={() => void checkRemoteAndHydrate()}
+              className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
+            >
+              Try again
+            </button>
+          </div>
+        </div>
+      )
+    }
+
     if (remoteSession.enabled === false) {
       return (
         <div

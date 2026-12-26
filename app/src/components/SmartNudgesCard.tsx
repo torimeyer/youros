@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useInRouterContext, useNavigate } from 'react-router-dom'
 import Icon from './Icon'
 import { Card } from './ui'
+import { remoteCsrfHeaders } from '../lib/remoteCsrf'
 
 function RouterRedirect({ to, onDone }: { to: string; onDone: () => void }) {
   const navigate = useNavigate()
@@ -125,7 +126,7 @@ export default function SmartNudgesCard() {
         fetch(`/api/nudges/${encodeURIComponent(nudge.id)}/apply`, {
           method: 'POST',
           credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...remoteCsrfHeaders() },
           body: JSON.stringify({}),
         }),
       )
@@ -162,7 +163,7 @@ export default function SmartNudgesCard() {
         fetch(`/api/nudges/${encodeURIComponent(nudge.id)}/snooze`, {
           method: 'POST',
           credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...remoteCsrfHeaders() },
           body: JSON.stringify({ hours: 24 }),
         }),
       )
@@ -180,7 +181,7 @@ export default function SmartNudgesCard() {
         fetch(`/api/nudges/${encodeURIComponent(nudge.id)}/dismiss`, {
           method: 'POST',
           credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...remoteCsrfHeaders() },
           body: JSON.stringify({}),
         }),
       )

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import Icon from './Icon'
+import { remoteCsrfHeaders } from '../lib/remoteCsrf'
 
 export interface TrustSignResult {
   signed: boolean
@@ -109,9 +110,11 @@ export default function TrustSignModal({
     try {
       const res = await fetch('/api/secrets/trust-sign', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'X-YourOS-Confirm': '1',
+          ...remoteCsrfHeaders(),
         },
         body: JSON.stringify({ confirm: true }),
       })

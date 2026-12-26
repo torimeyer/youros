@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import Icon from './Icon'
 import { api } from '../lib/api'
 import { reportError } from '../lib/reportError'
+import { remoteCsrfHeaders } from '../lib/remoteCsrf'
 
 interface DriveAuthStatus {
   authenticated: boolean
@@ -66,7 +67,12 @@ export function GoogleAccountSetupCard({
     try {
       const formData = new FormData()
       formData.append('file', file)
-      const resp = await fetch('/api/drive/credentials', { method: 'POST', body: formData })
+      const resp = await fetch('/api/drive/credentials', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { ...remoteCsrfHeaders() },
+        body: formData,
+      })
       const data = (await resp.json()) as { ok: boolean; error?: string }
       if (data.ok) {
         // Re-fetch status, then auto-continue to OAuth

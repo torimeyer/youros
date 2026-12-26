@@ -1118,6 +1118,8 @@ def test_local_status_tailscale_autodetect_and_config_management(monkeypatch):
         "device_count": 0,
         "detected_tailscale_host": "macbook.tail99.ts.net",
         "funnel_enabled": True,
+        "listening": False,
+        "listener_error": None,
     }
 
     # Enabling triggers live listener start
@@ -1178,3 +1180,205 @@ def test_remote_listener_capture_signals_noop_preserves_sigterm():
     with server.capture_signals():
         assert signal.getsignal(signal.SIGTERM) is prev_sigterm
     assert signal.getsignal(signal.SIGTERM) is prev_sigterm
+
+
+# ---------------------------------------------------------------------------
+# 9. Review #2 security & runtime fixes
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_interact_device_cannot_run_mutating_slash_commands(monkeypatch):
+    from routers import chat as chat_router
+
+    commit_called = False
+
+    async def _fail_commit(msg: str) -> str:
+        nonlocal commit_called
+        commit_called = True
+        return f"committed:{msg}"
+
+    monkeypatch.setattr(chat_router.ostk, "commit", _fail_commit)
+
+    sent: list[dict[str, Any]] = []
+
+    class DummyWS:
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            sent.append(payload)
+
+    tok = REMOTE_REQUEST_CTX.set(
+        {"is_remote": True, "device_id": "dev_interact", "permission": "interact"}
+    )
+    try:
+        for cmd in ("/commit test message", "/build-spec my-spec", "/saa 123", "/diagnose bug", "/fix issue"):
+            sent.clear()
+            handled = await chat_router._handle_slash_command(cmd, DummyWS())
+            assert handled is True
+            text_frames = [m["data"] for m in sent if m.get("type") == "text"]
+            assert text_frames, f"expected response frame for {cmd}"
+            assert "Full control" in text_frames[0]
+            assert any(m.get("type") == "done" for m in sent)
+        assert commit_called is False
+    finally:
+        REMOTE_REQUEST_CTX.reset(tok)
+
+
+@pytest.mark.asyncio
+async def test_interact_device_cannot_invoke_gemini_cli_or_antigravity(monkeypatch):
+    from services import antigravity_provider, chat_providers, gemini_cli_provider
+    from services import provider_detection
+
+    cli_called = False
+    ag_called = False
+
+    async def _cli_avail() -> bool:
+        return True
+
+    async def _fail_cli(*args, **kwargs) -> str:
+        nonlocal cli_called
+        cli_called = True
+        return "ran-cli"
+
+    async def _ag_status() -> str:
+        return "ready"
+
+    async def _fail_ag(*args, **kwargs) -> str:
+        nonlocal ag_called
+        ag_called = True
+        return "ran-ag"
+
+    async def _no_key(_name: str) -> str:
+        return ""
+
+    async def _no_vertex() -> dict[str, Any]:
+        return {"available": False}
+
+    monkeypatch.setattr(gemini_cli_provider, "is_gemini_cli_available", _cli_avail)
+    monkeypatch.setattr(gemini_cli_provider, "stream_chat", _fail_cli)
+    monkeypatch.setattr(antigravity_provider, "status", _ag_status)
+    monkeypatch.setattr(antigravity_provider, "stream_chat", _fail_ag)
+    monkeypatch.setattr(chat_providers, "_resolve_api_key", _no_key)
+    monkeypatch.setattr(provider_detection, "detect_vertex_gemini", _no_vertex)
+
+    sent: list[dict[str, Any]] = []
+
+    class DummyWS:
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            sent.append(payload)
+
+    svc = chat_providers.chat_service
+    tok = REMOTE_REQUEST_CTX.set(
+        {"is_remote": True, "device_id": "dev_interact", "permission": "interact"}
+    )
+    try:
+        for pathway in ("gemini_cli", "antigravity", "auto"):
+            sent.clear()
+            out = await svc.stream_gemini(
+                [{"role": "user", "content": "run ls"}],
+                DummyWS(),
+                system_instruction="sys",
+                gemini_pathway=pathway,
+            )
+            assert out == ""
+            assert any(
+                m.get("type") == "error" and "Full control" in str(m.get("data", ""))
+                for m in sent
+            ), f"expected Full control error for pathway={pathway}, got {sent}"
+        assert cli_called is False
+        assert ag_called is False
+    finally:
+        REMOTE_REQUEST_CTX.reset(tok)
+
+
+@pytest.mark.asyncio
+async def test_update_device_permission_immediately_closes_active_websockets():
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    remote_client = TestClient(_build_test_app(remote_listener=True))
+    paired = _pair_new_device(local_client, remote_client, permission="control")
+    device_id = paired["device_id"]
+
+    closed_calls: list[tuple[int, str]] = []
+
+    class DummyWS:
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            closed_calls.append((code, reason))
+
+    register_remote_ws(device_id, DummyWS())
+    register_remote_ws(device_id, DummyWS())
+    assert remote_access_service.get_active_remote_ws_count(device_id) == 2
+
+    resp = local_client.patch(
+        f"/api/remote-access/devices/{device_id}/permission",
+        json={"permission": "view"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["permission"] == "view"
+
+    assert len(closed_calls) == 2
+    assert all(
+        code == 1008 and reason == "Permission updated"
+        for code, reason in closed_calls
+    )
+    assert remote_access_service.get_active_remote_ws_count(device_id) == 0
+
+
+@pytest.mark.parametrize(
+    "doc_path",
+    [
+        "/openapi.json",
+        "/docs",
+        "/docs/oauth2-redirect",
+        "/redoc",
+    ],
+)
+def test_remote_listener_blocks_openapi_and_docs_with_404(doc_path):
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    remote_client = TestClient(_build_test_app(remote_listener=True))
+    _enable_remote_access(local_client)
+
+    # Unauthenticated on :8010 -> 404
+    unauth_resp = remote_client.get(doc_path)
+    assert unauth_resp.status_code == 404
+
+    # Authenticated even with "control" on :8010 -> still 404
+    _pair_new_device(local_client, remote_client, permission="control", enable_remote=False)
+    auth_resp = remote_client.get(doc_path)
+    assert auth_resp.status_code == 404
+
+    # Local :8000 still serves /openapi.json, /docs, /redoc
+    if doc_path != "/docs/oauth2-redirect":
+        assert local_client.get(doc_path).status_code == 200
+
+
+def test_remote_status_and_config_expose_listener_state(monkeypatch):
+    monkeypatch.setattr(
+        remote_access_router,
+        "_get_listener_state_live",
+        lambda: {
+            "listening": False,
+            "listener_error": "Could not bind port 8010 (already in use or unavailable)",
+        },
+    )
+    local_client = TestClient(_build_test_app(remote_listener=False))
+
+    status_resp = local_client.get("/api/remote-access/status")
+    assert status_resp.status_code == 200
+    status_data = status_resp.json()
+    assert status_data["listening"] is False
+    assert "8010" in status_data["listener_error"]
+
+    cfg_resp = local_client.put("/api/remote-access/config", json={"enabled": True})
+    assert cfg_resp.status_code == 200
+    cfg_data = cfg_resp.json()
+    assert cfg_data["listening"] is False
+    assert "8010" in cfg_data["listener_error"]
+
+    monkeypatch.setattr(
+        remote_access_router,
+        "_get_listener_state_live",
+        lambda: {"listening": True, "listener_error": None},
+    )
+    ok_resp = local_client.get("/api/remote-access/status")
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["listening"] is True
+    assert ok_resp.json()["listener_error"] is None
