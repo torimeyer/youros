@@ -1,26 +1,153 @@
 """Server-issued, one-time approvals for risky chat tools.
 
 The model can only ask for an approval (``request_approval``). Granting it
-happens through ``approve``, which is reachable only from the approval HTTP
-endpoint that the app calls when the user clicks Approve. ``consume`` checks
-that the approval was granted, that the tool and arguments match exactly what
-the user saw, and burns the id so it can never be used twice.
+happens through ``approve`` or ``approve_and_continue``, which are reachable
+only from the approval HTTP endpoint that the app calls when the user clicks
+Approve. ``consume`` checks that the approval was granted, that the tool and
+arguments match exactly what the user saw, and burns the id so it can never
+be used twice.
+
+Lifecycle and scope notes:
+- Approvals live in process memory and expire cleanly on backend restart; a
+  fresh approval request is required after a restart.
+- This store covers yourOS tool approvals (``run_command``, ``send_email``,
+  ``write_file``, ``edit_file``, ``git_commit``, ``delete_emails``, etc.)
+  and is separate from provider-native CLI prompts.
 """
 
 from __future__ import annotations
 
+import contextvars
+import copy
 import hashlib
+import inspect
 import json
+import logging
+import os
+import re
 import secrets
 import threading
 import time
-from typing import Any
+from typing import Any, Awaitable, Callable
+
+logger = logging.getLogger(__name__)
 
 APPROVAL_TTL_SECONDS = 15 * 60
+_TOMBSTONE_TTL_SECONDS = 15 * 60
 _MAX_PENDING = 200
+_MAX_DECIDED = 200
+_SUMMARY_PREVIEW_LIMIT = 120
+_RESULT_PREVIEW_LIMIT = 2000
 
 _lock = threading.Lock()
 _pending: dict[str, dict[str, Any]] = {}
+_decided: dict[str, dict[str, Any]] = {}
+
+_active_headless_approval_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "_active_headless_approval_id", default=None
+)
+
+NotificationHook = Callable[[dict[str, Any]], Any]
+_notify_hook: NotificationHook | None = None
+
+_SENSITIVE_ARG_KEYS = frozenset({
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "access_token",
+    "refresh_token",
+    "api_key",
+    "apikey",
+    "authorization",
+    "cookie",
+    "private_key",
+    "credential",
+    "credentials",
+    "content",
+    "body",
+    "old_text",
+    "new_text",
+})
+
+_SECRET_PATTERNS = (
+    re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{12,}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}"),
+    re.compile(
+        r"(?i)\b(api[_-]?key|token|secret|password|passwd|authorization)\s*([:=])\s*([^\s'\"`]+|'[^']*'|\"[^\"]*\")"
+    ),
+)
+
+
+def _redact_secrets(text: str) -> str:
+    """Scrub likely secrets from human-readable summary snippets."""
+    cleaned = text
+    for pattern in _SECRET_PATTERNS:
+        if pattern.groups >= 2:
+            cleaned = pattern.sub(lambda m: f"{m.group(1)}{m.group(2) if m.lastindex and m.lastindex >= 2 and m.group(2) in (':', '=') else ' '}[REDACTED]", cleaned)
+        else:
+            cleaned = pattern.sub("[REDACTED]", cleaned)
+    return cleaned
+
+
+def _truncate_line(text: str, limit: int = _SUMMARY_PREVIEW_LIMIT) -> str:
+    collapsed = " ".join(str(text).split())
+    cleaned = _redact_secrets(collapsed)
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(1, limit - 3)].rstrip() + "..."
+
+
+def _build_safe_summary(tool: str, args: dict[str, Any]) -> str:
+    """Build a concise, human-readable summary without leaking sensitive args."""
+    safe_args = args if isinstance(args, dict) else {}
+    if tool == "run_command":
+        cmd = safe_args.get("command")
+        if isinstance(cmd, str) and cmd.strip():
+            return f"Run command: {_truncate_line(cmd)}"
+        return "Run shell command"
+    if tool == "send_email":
+        to_val = safe_args.get("to")
+        subject = safe_args.get("subject")
+        to_str = _truncate_line(to_val, 60) if isinstance(to_val, str) and to_val.strip() else "recipient"
+        if isinstance(subject, str) and subject.strip():
+            return f"Send email to {to_str}: {_truncate_line(subject, 70)}"
+        return f"Send email to {to_str}"
+    if tool == "delete_emails":
+        ids = safe_args.get("ids")
+        count = len(ids) if isinstance(ids, list) else 0
+        permanent = bool(safe_args.get("permanent"))
+        verb = "Permanently delete" if permanent else "Delete"
+        if count:
+            noun = "email" if count == 1 else "emails"
+            return f"{verb} {count} {noun}"
+        return f"{verb} emails"
+    if tool == "write_file":
+        path = safe_args.get("path")
+        if isinstance(path, str) and path.strip():
+            return f"Write file: {_truncate_line(path, 90)}"
+        return "Write file"
+    if tool == "edit_file":
+        path = safe_args.get("path")
+        if isinstance(path, str) and path.strip():
+            return f"Edit file: {_truncate_line(path, 90)}"
+        return "Edit file"
+    if tool == "git_commit":
+        msg = safe_args.get("message")
+        if isinstance(msg, str) and msg.strip():
+            return f"Git commit: {_truncate_line(msg, 90)}"
+        return "Create git commit"
+
+    # Generic fallback: pick the first non-sensitive scalar string preview.
+    for key, val in safe_args.items():
+        if str(key).lower() in _SENSITIVE_ARG_KEYS:
+            continue
+        if isinstance(val, str) and val.strip():
+            return f"{tool}: {_truncate_line(val, 90)}"
+    return f"Approve {tool}"
 
 
 def _fingerprint(tool: str, args: dict[str, Any]) -> str:
@@ -28,64 +155,457 @@ def _fingerprint(tool: str, args: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _public_view(entry: dict[str, Any]) -> dict[str, Any]:
+    """Return a JSON-serializable, secret-free status view of an approval record."""
+    return {
+        "approval_id": entry["approval_id"],
+        "tool": entry["tool"],
+        "status": entry["status"],
+        "summary": entry["summary"],
+        "chat_id": entry.get("chat_id"),
+        "run_id": entry.get("run_id"),
+        "created": entry["created"],
+        "expires_at": entry["expires_at"],
+        "decided_at": entry.get("decided_at"),
+        "has_continuation": entry.get("_on_approve") is not None,
+        "execution_result": entry.get("execution_result"),
+        "execution_error": entry.get("execution_error"),
+    }
+
+
+def _store_decided_unlocked(entry: dict[str, Any], now: float) -> None:
+    """Move a finalized entry into the bounded tombstone map."""
+    entry["_decided_stored_at"] = now
+    entry["_on_approve"] = None
+    _decided[entry["approval_id"]] = entry
+    while len(_decided) > _MAX_DECIDED:
+        oldest = min(_decided, key=lambda k: _decided[k].get("_decided_stored_at", _decided[k]["created"]))
+        _decided.pop(oldest, None)
+
+
 def _prune(now: float) -> None:
-    expired = [k for k, v in _pending.items() if now - v["created"] > APPROVAL_TTL_SECONDS]
-    for k in expired:
-        _pending.pop(k, None)
+    """Expire stale pending approvals and bound both maps. Caller holds _lock."""
+    expired_keys = [
+        k
+        for k, v in _pending.items()
+        if v.get("status") != "executing" and now - v["created"] > APPROVAL_TTL_SECONDS
+    ]
+    for k in expired_keys:
+        entry = _pending.pop(k, None)
+        if entry is not None:
+            entry["status"] = "expired"
+            entry["approved"] = False
+            if entry.get("decided_at") is None:
+                entry["decided_at"] = now
+            _store_decided_unlocked(entry, now)
+
     while len(_pending) >= _MAX_PENDING:
         oldest = min(_pending, key=lambda k: _pending[k]["created"])
-        _pending.pop(oldest, None)
+        entry = _pending.pop(oldest, None)
+        if entry is not None:
+            entry["status"] = "expired"
+            entry["approved"] = False
+            if entry.get("decided_at") is None:
+                entry["decided_at"] = now
+            _store_decided_unlocked(entry, now)
+
+    stale_decided = [
+        k
+        for k, v in _decided.items()
+        if now - v.get("_decided_stored_at", v["created"]) > _TOMBSTONE_TTL_SECONDS
+    ]
+    for k in stale_decided:
+        _decided.pop(k, None)
 
 
-def request_approval(tool: str, args: dict[str, Any]) -> str:
+def set_notification_hook(hook: NotificationHook | None) -> None:
+    """Register (or clear) a custom notification hook for new approval requests."""
+    global _notify_hook
+    _notify_hook = hook
+
+
+def _dispatch_approval_notification(public_record: dict[str, Any]) -> None:
+    """Best-effort, non-blocking notification when a new approval is requested."""
+    hook = _notify_hook
+    if hook is not None:
+        try:
+            hook(dict(public_record))
+        except Exception as exc:
+            logger.debug("Approval notification hook failed: %s", exc)
+        return
+
+    # Avoid real push network calls or touching ~/.youros/push_subscriptions.json during unit tests.
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+
+    try:
+        from services.push import push_service
+
+        push_service.dispatch_to_all(
+            title="Approval needed",
+            body=public_record["summary"],
+            url="/",
+            tag=f"approval:{public_record['approval_id']}",
+            urgent=True,
+        )
+    except Exception as exc:
+        logger.debug("Approval push dispatch skipped: %s", exc)
+
+
+def _format_execution_result(result: Any) -> Any:
+    """Normalize a continuation result into a safe, bounded JSON-serializable value."""
+    if result is None:
+        return None
+    if isinstance(result, str):
+        if len(result) > _RESULT_PREVIEW_LIMIT:
+            return result[: _RESULT_PREVIEW_LIMIT - 3] + "..."
+        return result
+    if isinstance(result, (bool, int, float)):
+        return result
+    try:
+        serialized = json.dumps(result, default=str)
+        if len(serialized) <= _RESULT_PREVIEW_LIMIT:
+            return json.loads(serialized)
+        return serialized[: _RESULT_PREVIEW_LIMIT - 3] + "..."
+    except Exception:
+        text = str(result)
+        if len(text) > _RESULT_PREVIEW_LIMIT:
+            return text[: _RESULT_PREVIEW_LIMIT - 3] + "..."
+        return text
+
+
+def _append_chat_outcome(
+    *,
+    chat_id: str | None,
+    approval_id: str,
+    summary: str,
+    status: str,
+    execution_result: Any,
+    execution_error: str | None,
+) -> None:
+    """Fail-safe note in chat history so Mac, iPhone, and iPad all see the outcome."""
+    if not chat_id:
+        return
+    try:
+        from services import chat_history_store as chs
+
+        if status == "completed":
+            result_snippet = ""
+            if execution_result is not None:
+                result_text = (
+                    execution_result
+                    if isinstance(execution_result, str)
+                    else json.dumps(execution_result, default=str)
+                )
+                result_snippet = f"\n\nResult: {_truncate_line(result_text, 400)}"
+            content = f"Approved and completed: {summary}{result_snippet}"
+        else:
+            err_text = _truncate_line(execution_error or "Unknown error", 300)
+            content = f"Approved action failed: {summary}\n\nError: {err_text}"
+
+        chs.append_server_turn(
+            tab_id=chat_id,
+            user_message=None,
+            assistant_message={
+                "id": f"approval-{approval_id}",
+                "message_id": f"approval-{approval_id}",
+                "role": "assistant",
+                "content": content,
+            },
+        )
+    except Exception as exc:
+        logger.debug("Failed to record approval outcome in chat history: %s", exc)
+
+
+def request_approval(
+    tool: str,
+    args: dict[str, Any],
+    *,
+    chat_id: str | None = None,
+    run_id: str | None = None,
+    summary: str | None = None,
+    on_approve: Callable[[], Awaitable[Any] | Any] | None = None,
+) -> str:
     """Register a pending action and return its approval id (not yet approved)."""
     now = time.time()
     approval_id = secrets.token_urlsafe(18)
+    safe_args = copy.deepcopy(args) if isinstance(args, dict) else {}
+    resolved_summary = (
+        _truncate_line(summary)
+        if isinstance(summary, str) and summary.strip()
+        else _build_safe_summary(tool, safe_args)
+    )
+    entry: dict[str, Any] = {
+        "approval_id": approval_id,
+        "tool": tool,
+        "fingerprint": _fingerprint(tool, safe_args),
+        "status": "pending",
+        "approved": False,
+        "chat_id": chat_id,
+        "run_id": run_id,
+        "summary": resolved_summary,
+        "args": safe_args,
+        "created": now,
+        "expires_at": now + APPROVAL_TTL_SECONDS,
+        "decided_at": None,
+        "execution_result": None,
+        "execution_error": None,
+        "_on_approve": on_approve,
+        "_consumed": False,
+    }
     with _lock:
         _prune(now)
-        _pending[approval_id] = {
-            "tool": tool,
-            "fingerprint": _fingerprint(tool, args),
-            "created": now,
-            "approved": False,
-        }
+        _pending[approval_id] = entry
+        public_record = _public_view(entry)
+
+    _dispatch_approval_notification(public_record)
     return approval_id
 
 
 def approve(approval_id: str) -> bool:
-    """Mark a pending action as approved by the user. Returns False if unknown."""
+    """Atomically transition a pending action to approved.
+
+    Returns False if unknown, expired, or already decided.
+    """
+    now = time.time()
     with _lock:
-        _prune(time.time())
+        _prune(now)
         entry = _pending.get(approval_id)
-        if entry is None:
+        if entry is None or entry.get("status") != "pending":
             return False
+        entry["status"] = "approved"
         entry["approved"] = True
+        entry["decided_at"] = now
         return True
 
 
 def deny(approval_id: str) -> bool:
-    """Drop a pending action. Returns False if unknown."""
+    """Atomically transition a pending action to denied and retain a short tombstone.
+
+    Returns False if unknown, expired, or already decided.
+    """
+    now = time.time()
     with _lock:
-        return _pending.pop(approval_id, None) is not None
+        _prune(now)
+        entry = _pending.get(approval_id)
+        if entry is None or entry.get("status") != "pending":
+            return False
+        _pending.pop(approval_id, None)
+        entry["status"] = "denied"
+        entry["approved"] = False
+        entry["decided_at"] = now
+        _store_decided_unlocked(entry, now)
+        return True
 
 
 def consume(approval_id: str, tool: str, args: dict[str, Any]) -> bool:
     """Use an approval once. True only if approved, unexpired, and args match.
 
-    Any attempt burns the id, so a mismatched or early call cannot be retried.
+    Any attempt on an approved id burns it, so a mismatched call cannot be retried.
     """
     if not approval_id:
         return False
+    now = time.time()
     with _lock:
         entry = _pending.get(approval_id)
-        if entry is None or not entry["approved"]:
+        if entry is None:
             return False
+
+        is_headless = (
+            entry.get("status") == "executing"
+            and _active_headless_approval_id.get() == approval_id
+            and not entry.get("_consumed")
+        )
+        if not (entry.get("status") == "approved" or is_headless):
+            return False
+
+        if now - entry["created"] > APPROVAL_TTL_SECONDS:
+            if not is_headless:
+                _pending.pop(approval_id, None)
+                entry["status"] = "expired"
+                entry["approved"] = False
+                entry["decided_at"] = now
+                _store_decided_unlocked(entry, now)
+            return False
+
+        matched = entry["tool"] == tool and entry["fingerprint"] == _fingerprint(tool, args)
+        if is_headless:
+            entry["_consumed"] = True
+            return matched
+
         _pending.pop(approval_id, None)
-        if time.time() - entry["created"] > APPROVAL_TTL_SECONDS:
-            return False
-        return entry["tool"] == tool and entry["fingerprint"] == _fingerprint(tool, args)
+        entry["_consumed"] = True
+        entry["status"] = "completed" if matched else "failed"
+        if not matched:
+            entry["execution_error"] = "Tool or arguments did not match the approved request."
+        _store_decided_unlocked(entry, now)
+        return matched
+
+
+async def approve_and_continue(
+    approval_id: str,
+    *,
+    headless: bool = False,
+) -> dict[str, Any]:
+    """Atomically approve and, when configured or requested, execute server-side once.
+
+    - If an ``on_approve`` callback was registered, executes it once on the server.
+    - If ``headless=True`` and no callback was registered, executes the stored tool
+      and args through ``tool_executor.execute_tool`` once on the server.
+    - Otherwise (classic desktop-driven flow), transitions cleanly to ``approved`` so
+      the existing desktop retry flow continues to work unchanged.
+    """
+    now = time.time()
+    with _lock:
+        _prune(now)
+        entry = _pending.get(approval_id)
+        if entry is None:
+            decided = _decided.get(approval_id)
+            if decided is not None:
+                return {
+                    "ok": False,
+                    "approval_id": approval_id,
+                    "status": decided["status"],
+                    "already_decided": True,
+                    "execution_result": decided.get("execution_result"),
+                    "execution_error": decided.get("execution_error"),
+                }
+            return {
+                "ok": False,
+                "approval_id": approval_id,
+                "status": "not_found",
+                "already_decided": False,
+                "execution_result": None,
+                "execution_error": "Approval request not found.",
+            }
+
+        if entry.get("status") != "pending":
+            return {
+                "ok": False,
+                "approval_id": approval_id,
+                "status": entry["status"],
+                "already_decided": True,
+                "execution_result": entry.get("execution_result"),
+                "execution_error": entry.get("execution_error"),
+            }
+
+        on_approve = entry.get("_on_approve")
+        should_execute = (on_approve is not None) or bool(headless)
+        if not should_execute:
+            entry["status"] = "approved"
+            entry["approved"] = True
+            entry["decided_at"] = now
+            return {
+                "ok": True,
+                "approval_id": approval_id,
+                "status": "approved",
+                "execution_result": None,
+            }
+
+        # Atomically claim for single execution.
+        entry["status"] = "executing"
+        entry["approved"] = True
+        entry["decided_at"] = now
+        tool = entry["tool"]
+        args = copy.deepcopy(entry["args"])
+        chat_id = entry.get("chat_id")
+        summary = entry["summary"]
+
+    # Execute outside the lock so other approval operations never stall.
+    try:
+        if on_approve is not None:
+            raw_result = on_approve()
+            if inspect.isawaitable(raw_result):
+                raw_result = await raw_result
+        else:
+            from services import tool_executor
+
+            token = _active_headless_approval_id.set(approval_id)
+            try:
+                exec_args = dict(args)
+                exec_args["approval_id"] = approval_id
+                raw_result = await tool_executor.execute_tool(tool, exec_args)
+            finally:
+                _active_headless_approval_id.reset(token)
+
+        safe_result = _format_execution_result(raw_result)
+        done_at = time.time()
+        with _lock:
+            current = _pending.pop(approval_id, entry)
+            current["status"] = "completed"
+            current["execution_result"] = safe_result
+            current["execution_error"] = None
+            _store_decided_unlocked(current, done_at)
+
+        _append_chat_outcome(
+            chat_id=chat_id,
+            approval_id=approval_id,
+            summary=summary,
+            status="completed",
+            execution_result=safe_result,
+            execution_error=None,
+        )
+        return {
+            "ok": True,
+            "approval_id": approval_id,
+            "status": "completed",
+            "execution_result": safe_result,
+        }
+    except Exception as exc:
+        err_msg = str(exc) or exc.__class__.__name__
+        done_at = time.time()
+        with _lock:
+            current = _pending.pop(approval_id, entry)
+            current["status"] = "failed"
+            current["execution_result"] = None
+            current["execution_error"] = err_msg
+            _store_decided_unlocked(current, done_at)
+
+        _append_chat_outcome(
+            chat_id=chat_id,
+            approval_id=approval_id,
+            summary=summary,
+            status="failed",
+            execution_result=None,
+            execution_error=err_msg,
+        )
+        return {
+            "ok": True,
+            "approval_id": approval_id,
+            "status": "failed",
+            "execution_result": None,
+            "execution_error": err_msg,
+        }
+
+
+def list_pending() -> list[dict[str, Any]]:
+    """Return safe JSON-serializable summaries of all currently pending approvals."""
+    now = time.time()
+    with _lock:
+        _prune(now)
+        items = [
+            _public_view(entry)
+            for entry in _pending.values()
+            if entry.get("status") == "pending"
+        ]
+    items.sort(key=lambda item: item["created"])
+    return items
+
+
+def get_status(approval_id: str) -> dict[str, Any] | None:
+    """Return a safe JSON-serializable status record for an approval, or None."""
+    now = time.time()
+    with _lock:
+        _prune(now)
+        entry = _pending.get(approval_id) or _decided.get(approval_id)
+        if entry is None:
+            return None
+        return _public_view(entry)
 
 
 def _reset_for_tests() -> None:
+    global _notify_hook
     with _lock:
         _pending.clear()
+        _decided.clear()
+    _notify_hook = None
