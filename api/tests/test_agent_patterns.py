@@ -729,3 +729,217 @@ def test_recommendations_abandoned_infra_excludes_deleted(patched_paths, tmp_pat
     assert "deleted-infra-fail" not in infra_recs[0]["message"], (
         "The deleted agent's name must not appear in the recommendation message."
     )
+
+
+# ---------- built-in templates, meta["template"], outcome counts, & coalesced cache ----------
+
+def test_builtin_templates_and_meta_template_matching(patched_paths):
+    """Built-in templates (including aliases like comprehensive, plus quick/plan)
+    match runs via meta['template'] even when AGENT_TEMPLATES_PATH is empty."""
+    state = {
+        "impl-3246": {
+            "spawned_at": "2026-04-08T12:00:00+00:00",
+            "completed_at": "2026-04-08T12:02:00+00:00",
+            "budget": "3.0",
+            "model": "claude-sonnet-4-6",
+            "status": "completed",
+            "template": "comprehensive",
+        },
+        "builder-run": {
+            "spawned_at": "2026-04-08T12:05:00+00:00",
+            "failed_at": "2026-04-08T12:06:00+00:00",
+            "budget": "3.0",
+            "model": "claude-sonnet-4-6",
+            "status": "failed",
+            "template": "Builder",
+        },
+        "research-run": {
+            "spawned_at": "2026-04-08T12:10:00+00:00",
+            "completed_at": "2026-04-08T12:11:00+00:00",
+            "budget": "2.0",
+            "model": "claude-sonnet-4-6",
+            "status": "completed",
+            "template": "builtin-research",
+        },
+        "diagnose-run": {
+            "spawned_at": "2026-04-08T12:15:00+00:00",
+            "abandoned_at": "2026-04-08T12:16:00+00:00",
+            "budget": "3.0",
+            "model": "claude-sonnet-4-6",
+            "status": "abandoned",
+            "template": "diagnose",
+        },
+        "quick-run": {
+            "spawned_at": "2026-04-08T12:20:00+00:00",
+            "completed_at": "2026-04-08T12:20:45+00:00",
+            "budget": "2.0",
+            "model": "claude-sonnet-4-6",
+            "status": "completed",
+            "template": "quick",
+        },
+        "plan-run": {
+            "spawned_at": "2026-04-08T12:25:00+00:00",
+            "completed_at": "2026-04-08T12:26:00+00:00",
+            "budget": "2.0",
+            "model": "claude-sonnet-4-6",
+            "status": "completed",
+            "template": "plan",
+        },
+    }
+    patched_paths["state"].write_text(json.dumps(state))
+
+    stats = ap.template_stats()
+    by_name = {s["template_name"]: s for s in stats}
+
+    assert "Builder" in by_name
+    assert by_name["Builder"]["spawn_count"] == 2
+    assert by_name["Builder"]["completed_count"] == 1
+    assert by_name["Builder"]["failed_count"] == 1
+    assert by_name["Builder"]["abandoned_count"] == 0
+
+    assert "Research" in by_name
+    assert by_name["Research"]["completed_count"] == 1
+
+    assert "Diagnose" in by_name
+    assert by_name["Diagnose"]["abandoned_count"] == 1
+    assert by_name["Diagnose"]["failed_count"] == 0
+
+    assert "Quick Build" in by_name
+    assert by_name["Quick Build"]["completed_count"] == 1
+
+    assert "Plan" in by_name
+    assert by_name["Plan"]["completed_count"] == 1
+
+
+def test_custom_template_overrides_builtin_on_matching_name(patched_paths):
+    """Custom templates override built-ins with the same lowercased name or id."""
+    custom = [
+        {"id": "custom-research-v2", "name": "research", "model": "opus", "budget": 5.0},
+    ]
+    state = {
+        "res-1": {
+            "spawned_at": "2026-04-08T12:00:00+00:00",
+            "completed_at": "2026-04-08T12:01:00+00:00",
+            "status": "completed",
+            "model": "claude-opus-4-6",
+            "template": "Research",
+        },
+    }
+    patched_paths["templates"].write_text(json.dumps(custom))
+    patched_paths["state"].write_text(json.dumps(state))
+
+    stats = ap.template_stats()
+    assert len(stats) == 1
+    assert stats[0]["template_id"] == "custom-research-v2"
+
+
+def test_cache_reuses_unchanged_files_and_invalidates_on_file_update(patched_paths, monkeypatch):
+    """analyze_runs and template_stats reuse cached results until an input file changes."""
+    initial_state = {
+        "run-1": {
+            "spawned_at": "2026-04-08T12:00:00+00:00",
+            "completed_at": "2026-04-08T12:01:00+00:00",
+            "status": "completed",
+            "model": "sonnet",
+            "template": "Review",
+        },
+    }
+    patched_paths["state"].write_text(json.dumps(initial_state))
+
+    load_calls = 0
+    real_load = ap._load_agent_state
+
+    def counting_load():
+        nonlocal load_calls
+        load_calls += 1
+        return real_load()
+
+    monkeypatch.setattr(ap, "_load_agent_state", counting_load)
+
+    stats1 = ap.template_stats()
+    assert len(stats1) == 1
+    assert stats1[0]["spawn_count"] == 1
+    assert load_calls == 1
+
+    # Second call with unchanged files hits cache without re-reading disk.
+    stats2 = ap.template_stats()
+    recs = ap.recommendations()
+    assert stats2[0]["spawn_count"] == 1
+    assert isinstance(recs, list)
+    assert load_calls == 1
+
+    # Updating agent_state.json changes size/mtime and invalidates the cache.
+    updated_state = {
+        **initial_state,
+        "run-2": {
+            "spawned_at": "2026-04-08T12:05:00+00:00",
+            "failed_at": "2026-04-08T12:06:00+00:00",
+            "status": "failed",
+            "model": "sonnet",
+            "template": "Review",
+        },
+    }
+    patched_paths["state"].write_text(json.dumps(updated_state))
+
+    stats3 = ap.template_stats()
+    assert stats3[0]["spawn_count"] == 2
+    assert stats3[0]["completed_count"] == 1
+    assert stats3[0]["failed_count"] == 1
+    assert load_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_concurrent_pattern_endpoints_coalesce_and_run_off_loop(patched_paths, monkeypatch):
+    """Concurrent requests to all 4 AgentInsights endpoints coalesce behind a shared lock
+    and execute via asyncio.to_thread without redundant state scans."""
+    import asyncio
+
+    proven_path = patched_paths["templates"].parent / "proven_templates.json"
+    proven_path.write_text("[]")
+    monkeypatch.setattr(ap, "PROVEN_TEMPLATES_PATH", proven_path)
+
+    state = {
+        "test-run-1": {
+            "spawned_at": "2026-04-08T12:00:00+00:00",
+            "completed_at": "2026-04-08T12:01:00+00:00",
+            "status": "completed",
+            "model": "sonnet",
+            "template": "Test",
+        },
+        "test-run-2": {
+            "spawned_at": "2026-04-08T12:02:00+00:00",
+            "completed_at": "2026-04-08T12:03:00+00:00",
+            "status": "completed",
+            "model": "sonnet",
+            "template": "Test",
+        },
+    }
+    patched_paths["state"].write_text(json.dumps(state))
+
+    load_calls = 0
+    real_load = ap._load_agent_state
+
+    def counting_load():
+        nonlocal load_calls
+        load_calls += 1
+        return real_load()
+
+    monkeypatch.setattr(ap, "_load_agent_state", counting_load)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resps = await asyncio.gather(
+            client.get("/api/agent-patterns/recommendations"),
+            client.get("/api/agent-patterns/template-stats"),
+            client.get("/api/agent-patterns/adjustments"),
+            client.get("/api/agent-patterns/proven"),
+        )
+
+    for r in resps:
+        assert r.status_code == 200
+    stats_payload = resps[1].json()["stats"]
+    assert len(stats_payload) == 1
+    assert stats_payload[0]["template_name"] == "Test"
+    assert stats_payload[0]["spawn_count"] == 2
+    assert load_calls == 1
+

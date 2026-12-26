@@ -271,8 +271,10 @@ async def get_settings():
 
 
 @router.put("/settings")
-async def update_settings(body: dict):
+async def update_settings(body: dict, request: Request = None):
     body = dict(body)
+    ent_in_body = "enterprise_enabled" in body
+    secret_in_body = any(_is_secret_name(k) for k in body)
     if "mcp_servers" in body:
         _validate_mcp_servers(body["mcp_servers"])
     if "agent_permission_mode" in body:
@@ -288,6 +290,14 @@ async def update_settings(body: dict):
             body[time_field] = _validate_hhmm_time(time_field, body[time_field])
     body = _scrub_incoming_secrets(body, settings_store.load())
     settings_store.update(body)
+    if ent_in_body or secret_in_body:
+        from services import chat_providers
+
+        chat_providers._clear_api_key_cache()
+    if ent_in_body and bool(body.get("enterprise_enabled")) and request is not None:
+        from main import ensure_work_schedulers_started
+
+        await ensure_work_schedulers_started(request.app)
     if "mcp_servers" in body or "agent_permission_mode" in body:
         # Approved servers or permission flags for chat may have changed;
         # discard warm chat workers so no turn runs with stale permissions.
@@ -298,6 +308,8 @@ async def update_settings(body: dict):
 @router.patch("/settings")
 async def patch_settings(body: dict, request: Request = None):
     body = dict(body)
+    ent_in_body = "enterprise_enabled" in body
+    secret_in_body = any(_is_secret_name(k) for k in body)
     if "mcp_servers" in body:
         _validate_mcp_servers(body["mcp_servers"])
     if "agent_permission_mode" in body:
@@ -313,7 +325,7 @@ async def patch_settings(body: dict, request: Request = None):
             body[time_field] = _validate_hhmm_time(time_field, body[time_field])
     # Observability for onboarded flips. Tori has hit cases where the
     # onboarded flag flips from false back to true without an obvious
-    # trigger — log the payload and referer so we can see which path
+    # trigger, so log the payload and referer to see which path
     # did the write next time it happens. Only onboarded/tour flips
     # are logged to keep settings PATCH traffic clean.
     if "onboarded" in body or "tour_complete" in body:
@@ -334,6 +346,14 @@ async def patch_settings(body: dict, request: Request = None):
         )
     body = _scrub_incoming_secrets(body, settings_store.load())
     settings_store.update(body)
+    if ent_in_body or secret_in_body:
+        from services import chat_providers
+
+        chat_providers._clear_api_key_cache()
+    if ent_in_body and bool(body.get("enterprise_enabled")) and request is not None:
+        from main import ensure_work_schedulers_started
+
+        await ensure_work_schedulers_started(request.app)
     if "mcp_servers" in body or "agent_permission_mode" in body:
         # Approved servers or permission flags for chat may have changed;
         # discard warm chat workers so no turn runs with stale permissions.

@@ -85,6 +85,8 @@ describe('Settings', () => {
       darkMode: true,
       accentColor: 'blue',
       enterpriseEnabled: false,
+      enterpriseSaving: false,
+      enterpriseRuntimeReady: false,
       features: [
         { label: 'Chat', enabled: true },
         { label: 'Tasks', enabled: true },
@@ -311,15 +313,117 @@ describe('Settings', () => {
       expect(mockedApiGet.mock.calls.some(([u]) => u === '/slack/status')).toBe(false)
     })
 
-    it('renders Enterprise extension toggle in Preferences and persists changes', () => {
+    it('renders Work mode card in Preferences without Power user mode, disables toggle while saving, and live-fetches Work statuses after PATCH resolves', async () => {
+      let resolvePatch!: (v: unknown) => void
+      mockedApiPatch.mockImplementationOnce(
+        () => new Promise((res) => { resolvePatch = res })
+      )
+      const mockedApiGet = vi.mocked(api.get)
+      mockedApiGet.mockImplementation((path: string) => {
+        if (path === '/slack/status') return Promise.resolve({ connected: true, team_name: 'Acme' })
+        if (path === '/atlassian/status') return Promise.resolve({ connected: true, email: 'alex@acme.com' })
+        return Promise.resolve({})
+      })
+
+      try {
+        renderSettings()
+        const btn = screen.getAllByRole('button').find(b => b.textContent?.trim() === 'Preferences')
+        if (btn) fireEvent.click(btn)
+
+        expect(screen.queryByTestId('power-user-toggle')).not.toBeInTheDocument()
+        expect(screen.queryByText('Power user mode')).not.toBeInTheDocument()
+        expect(screen.queryByTestId('feature-toggle-ostk')).not.toBeInTheDocument()
+
+        const card = screen.getByTestId('enterprise-extension-card')
+        expect(within(card).getByRole('heading', { name: 'Work mode' })).toBeInTheDocument()
+        expect(card).toHaveTextContent(
+          'Turns on optional Portfolio, Executive Summary, Slack, Jira, and Confluence pages, dashboard widgets, and background sync. Turning Work mode off pauses sync and hides work views while preserving your saved connections and setup.'
+        )
+        expect(card).not.toHaveTextContent(/Restart the backend/i)
+        expect(card).not.toHaveTextContent(/Admin/i)
+        expect(screen.queryByTestId('work-mode-ai-disclosure')).not.toBeInTheDocument()
+
+        const toggle = screen.getByTestId('enterprise-extension-toggle')
+        expect(toggle).toHaveAttribute('aria-label', 'Work mode')
+        expect(toggle).toHaveAttribute('aria-checked', 'false')
+
+        mockedApiGet.mockClear()
+        fireEvent.click(toggle)
+
+        // Optimistically flipped, disabled while PATCH is in flight, and zero premature Work status probes
+        expect(useAppStore.getState().enterpriseEnabled).toBe(true)
+        expect(toggle).toBeDisabled()
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { enterprise_enabled: true })
+        expect(mockedApiGet.mock.calls.some(([u]) => u === '/slack/status' || u === '/atlassian/status')).toBe(false)
+
+        await act(async () => {
+          resolvePatch({})
+        })
+
+        await waitFor(() => {
+          expect(toggle).not.toBeDisabled()
+          expect(mockedApiGet).toHaveBeenCalledWith('/slack/status')
+          expect(mockedApiGet).toHaveBeenCalledWith('/atlassian/status')
+          expect(within(card).getByText('Slack: Connected')).toBeInTheDocument()
+          expect(within(card).getByText('Jira & Confluence: Connected')).toBeInTheDocument()
+          expect(within(card).getByText('Portfolio & Executive Summary: Enabled')).toBeInTheDocument()
+        })
+
+        const disclosure = screen.getByTestId('work-mode-ai-disclosure')
+        expect(disclosure).toHaveTextContent(
+          "Work data stays on your Mac until you ask AI to summarize, chat about, or draft a reply to an item. Selected content is then sent to the AI provider you choose under that account's terms. Make sure your workplace policies allow using your connected AI accounts with work content."
+        )
+      } finally {
+        mockedApiGet.mockResolvedValue({})
+        mockedApiPatch.mockResolvedValue({})
+      }
+    })
+
+    it('rolls back Work mode toggle in Settings and surfaces a toast when PATCH rejects', async () => {
+      mockAddPersistentToast.mockReset()
+      mockedApiPatch.mockRejectedValueOnce(new Error('save failed'))
+
+      try {
+        renderSettings()
+        const btn = screen.getAllByRole('button').find(b => b.textContent?.trim() === 'Preferences')
+        if (btn) fireEvent.click(btn)
+
+        const toggle = screen.getByTestId('enterprise-extension-toggle')
+        fireEvent.click(toggle)
+
+        await waitFor(() => {
+          expect(useAppStore.getState().enterpriseEnabled).toBe(false)
+          expect(toggle).toHaveAttribute('aria-checked', 'false')
+          expect(toggle).not.toBeDisabled()
+        })
+        expect(mockAddPersistentToast).toHaveBeenCalledWith(
+          expect.objectContaining({ title: "Couldn't save" })
+        )
+      } finally {
+        mockedApiPatch.mockResolvedValue({})
+      }
+    })
+
+    it('keeps Gemini tab labeled Gemini even when Work mode is enabled and makes Sync help keyboard and tap accessible', () => {
+      useAppStore.setState({ enterpriseEnabled: true, enterpriseRuntimeReady: true })
       renderSettings()
-      const btn = screen.getAllByRole('button').find(b => b.textContent?.trim() === 'Preferences')
-      if (btn) fireEvent.click(btn)
-      const toggle = screen.getByTestId('enterprise-extension-toggle')
-      expect(toggle).toHaveAttribute('aria-checked', 'false')
-      fireEvent.click(toggle)
-      expect(useAppStore.getState().enterpriseEnabled).toBe(true)
-      expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { enterprise_enabled: true })
+
+      const geminiTab = screen.getByTestId('provider-tab-gemini')
+      expect(geminiTab).toHaveTextContent('Gemini')
+      expect(geminiTab).not.toHaveTextContent('Gemini Enterprise')
+
+      const syncHelpBtn = screen.getByRole('button', { name: 'About settings sync' })
+      expect(syncHelpBtn).toHaveAttribute('type', 'button')
+      expect(syncHelpBtn).toHaveAttribute('aria-expanded', 'false')
+
+      fireEvent.click(syncHelpBtn)
+      expect(syncHelpBtn).toHaveAttribute('aria-expanded', 'true')
+      expect(
+        screen.getByText('Keep your settings the same across all your devices using a private git repo you own.')
+      ).toBeInTheDocument()
+
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(syncHelpBtn).toHaveAttribute('aria-expanded', 'false')
     })
 
     it('renders GitHub connect section in Connections tab', async () => {
@@ -330,7 +434,7 @@ describe('Settings', () => {
     })
 
     it('renders Atlassian connect section in Connections tab when enterpriseEnabled is true', async () => {
-      useAppStore.setState({ enterpriseEnabled: true })
+      useAppStore.setState({ enterpriseEnabled: true, enterpriseRuntimeReady: true })
       renderSettings()
       const atlassianPill = screen.getByTestId('pill-atlassian')
       fireEvent.click(atlassianPill)
@@ -346,7 +450,7 @@ describe('Settings', () => {
     })
 
     it('renders an always-available Atlassian connect path after api resolves when enterpriseEnabled is true', async () => {
-      useAppStore.setState({ enterpriseEnabled: true })
+      useAppStore.setState({ enterpriseEnabled: true, enterpriseRuntimeReady: true })
       renderSettings()
       const atlassianPill = screen.getByTestId('pill-atlassian')
       fireEvent.click(atlassianPill)
@@ -666,7 +770,7 @@ describe('Settings', () => {
         return Promise.resolve({})
       })
 
-      useAppStore.setState({ enterpriseEnabled: true })
+      useAppStore.setState({ enterpriseEnabled: true, enterpriseRuntimeReady: true })
       renderSettings()
 
       // Wait for all four to have been dispatched. If the code awaited
@@ -692,7 +796,7 @@ describe('Settings', () => {
     })
 
     it('renders the four active connection pills when enterpriseEnabled is true: Google, Slack, GitHub, Atlassian', async () => {
-      useAppStore.setState({ enterpriseEnabled: true })
+      useAppStore.setState({ enterpriseEnabled: true, enterpriseRuntimeReady: true })
       renderSettings()
 
       await waitFor(() => {
@@ -1189,6 +1293,8 @@ describe('Settings page: Developer section', () => {
       darkMode: true,
       accentColor: 'blue',
       enterpriseEnabled: false,
+      enterpriseSaving: false,
+      enterpriseRuntimeReady: false,
       features: [
         { label: 'Chat', enabled: true },
         { label: 'Tasks', enabled: true },
@@ -1244,6 +1350,8 @@ describe('Settings page: Push notifications toggle', () => {
       darkMode: true,
       accentColor: 'blue',
       enterpriseEnabled: false,
+      enterpriseSaving: false,
+      enterpriseRuntimeReady: false,
       features: [
         { label: 'Chat', enabled: true },
         { label: 'Tasks', enabled: true },
@@ -1423,7 +1531,7 @@ describe('Settings page: Push notifications toggle', () => {
         return Promise.resolve({})
       })
 
-      useAppStore.setState({ enterpriseEnabled: true })
+      useAppStore.setState({ enterpriseEnabled: true, enterpriseRuntimeReady: true })
       renderSettings()
 
       expect(screen.getByTestId('pill-google')).toBeInTheDocument()
@@ -1490,6 +1598,8 @@ describe('Settings: Memory provenance (F4)', () => {
       darkMode: true,
       accentColor: 'blue',
       enterpriseEnabled: false,
+      enterpriseSaving: false,
+      enterpriseRuntimeReady: false,
       features: [
         { label: 'Chat', enabled: true },
         { label: 'Tasks', enabled: true },

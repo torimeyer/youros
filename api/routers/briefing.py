@@ -31,6 +31,7 @@ from services.briefing import (
     is_wrapup_dismissed,
     should_show_briefing,
 )
+from services.settings_store import is_enterprise_enabled
 from services.youros_paths import youros_home
 import services.reminders as _reminders_svc
 
@@ -131,6 +132,12 @@ async def get_briefing():
 
     cached = get_cached_briefing()
     action_items = get_cached_action_items() or []
+    if not is_enterprise_enabled():
+        action_items = [
+            item
+            for item in action_items
+            if not (isinstance(item, dict) and item.get("type") == "review_confidence_updates")
+        ]
     # AC17/18: include upcoming reminders (omit key when list is empty)
     reminders_today = _get_reminders_today()
 

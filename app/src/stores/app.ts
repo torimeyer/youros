@@ -217,10 +217,10 @@ interface AppState {
   setUseOstkTerms: (v: boolean) => void
   tourComplete: boolean
   setTourComplete: (v: boolean) => void
-  powerUserMode: boolean
-  setPowerUserMode: (v: boolean) => void
   enterpriseEnabled: boolean
-  setEnterpriseEnabled: (v: boolean) => void
+  enterpriseSaving: boolean
+  enterpriseRuntimeReady: boolean
+  setEnterpriseEnabled: (v: boolean) => Promise<void>
   activeRepoPath: string | null
   setActiveRepoPath: (path: string | null) => void
   loadSettings: () => Promise<void>
@@ -292,7 +292,6 @@ const LS_KEYS = {
   sideBySideEnabled: 'myos-side-by-side-enabled',
   useOstkTerms: 'myos-use-ostk-terms',
   tourComplete: 'myos-tour-complete',
-  powerUserMode: 'myos-power-user-mode',
   enterpriseEnabled: 'myos-enterprise-enabled',
   activeRepoPath: 'myos-active-repo-path',
   whatsNewLastSeen: 'myos-whats-new-last-seen',
@@ -335,6 +334,7 @@ export const HYDRATION_RETRY_DELAYS_MS = [2000, 4000, 8000, 16000, 30000]
 
 let hydrationRetryTimer: ReturnType<typeof setTimeout> | null = null
 let hydrationRetryAttempt = 0
+let enterpriseToggleSeq = 0
 
 function scheduleHydrationRetry(run: () => void): void {
   // One pending retry at a time. A second failed hydration call (e.g. React
@@ -706,17 +706,56 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ tourComplete })
     patchServer({ tour_complete: tourComplete })
   },
-  powerUserMode: lsGet(LS_KEYS.powerUserMode) === 'true',
-  setPowerUserMode: (powerUserMode) => {
-    lsSet(LS_KEYS.powerUserMode, String(powerUserMode))
-    set({ powerUserMode })
-    patchServer({ power_user_mode: powerUserMode })
-  },
   enterpriseEnabled: initialEnterpriseEnabled,
-  setEnterpriseEnabled: (enterpriseEnabled) => {
+  enterpriseSaving: false,
+  enterpriseRuntimeReady: initialEnterpriseEnabled,
+  setEnterpriseEnabled: async (enterpriseEnabled) => {
+    const state = get()
+    if (state.enterpriseSaving) return
+    const previousEnabled = state.enterpriseEnabled
+    const previousReady = state.enterpriseRuntimeReady
+    const previousUser = state.enterpriseUser
+    const seq = ++enterpriseToggleSeq
+
     lsSet(LS_KEYS.enterpriseEnabled, String(enterpriseEnabled))
-    set({ enterpriseEnabled })
-    patchServer({ enterprise_enabled: enterpriseEnabled })
+    if (enterpriseEnabled) {
+      set({
+        enterpriseEnabled: true,
+        enterpriseSaving: true,
+        enterpriseRuntimeReady: false,
+      })
+    } else {
+      set({
+        enterpriseEnabled: false,
+        enterpriseSaving: true,
+        enterpriseRuntimeReady: false,
+        enterpriseUser: null,
+      })
+    }
+
+    try {
+      await Promise.resolve(api.patch('/settings', { enterprise_enabled: enterpriseEnabled }))
+      if (seq !== enterpriseToggleSeq) return
+      set({
+        enterpriseSaving: false,
+        enterpriseRuntimeReady: enterpriseEnabled,
+      })
+    } catch {
+      if (seq !== enterpriseToggleSeq) return
+      lsSet(LS_KEYS.enterpriseEnabled, String(previousEnabled))
+      set({
+        enterpriseEnabled: previousEnabled,
+        enterpriseSaving: false,
+        enterpriseRuntimeReady: previousReady,
+        enterpriseUser: enterpriseEnabled ? get().enterpriseUser : previousUser,
+      })
+      useNotificationStore.getState().addPersistentToast({
+        id: `settings-save-error-${Date.now()}`,
+        type: 'error',
+        title: "Couldn't save",
+        body: "Couldn't save your settings change. Check that the app is running and try again.",
+      })
+    }
   },
   activeRepoPath: initialActiveRepoPath,
   setActiveRepoPath: (activeRepoPath) => {
@@ -1064,20 +1103,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       backfill.tour_complete = state.tourComplete
     }
 
-    // power_user_mode
-    if (hasValue(server.power_user_mode)) {
-      const v = Boolean(server.power_user_mode)
-      updates.powerUserMode = v
-      lsSet(LS_KEYS.powerUserMode, String(v))
-    } else if (state.powerUserMode) {
-      backfill.power_user_mode = state.powerUserMode
-    }
+    // Clean up retired power-user localStorage cache key if present.
+    lsRemove('myos-power-user-mode')
 
     // enterprise_enabled
     if (hasValue(server.enterprise_enabled)) {
-      const v = Boolean(server.enterprise_enabled)
-      updates.enterpriseEnabled = v
-      lsSet(LS_KEYS.enterpriseEnabled, String(v))
+      if (!fetchedSettingsValueIsStale('enterprise_enabled', fetchStartedAt)) {
+        const v = Boolean(server.enterprise_enabled)
+        updates.enterpriseEnabled = v
+        updates.enterpriseRuntimeReady = v
+        lsSet(LS_KEYS.enterpriseEnabled, String(v))
+      }
     } else if (state.enterpriseEnabled) {
       backfill.enterprise_enabled = state.enterpriseEnabled
     }
@@ -1225,9 +1261,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     set({ hydrated: true })
 
-    // Skip Enterprise/Org HTTP probes completely in Core mode so unmounted
-    // /api/enterprise endpoints never produce 404 console noise on boot.
-    if (!get().enterpriseEnabled) {
+    // Skip Team/Org HTTP probes unless Team mode is visible and Work mode is
+    // active so unmounted /api/enterprise endpoints never produce 404 noise.
+    if (!TEAM_MODE_VISIBLE || !get().enterpriseEnabled) {
       set({ enterpriseUser: null })
       return
     }

@@ -1,8 +1,15 @@
 """Agent patterns router.
 
-Exposes the pattern analyzer to the Insights tab in the UI.
+Exposes the pattern analyzer to the Template Insights section in the UI.
 Includes read-only analysis endpoints plus proven template management.
+All synchronous analyzer calls run off the event loop via asyncio.to_thread
+behind a shared module-level asyncio.Lock so concurrent mounts coalesce.
 """
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Callable, Optional, TypeVar
 
 from fastapi import APIRouter, HTTPException
 
@@ -10,17 +17,39 @@ from services import agent_patterns
 
 router = APIRouter(tags=["agent-patterns"])
 
+T = TypeVar("T")
+
+_patterns_lock: Optional[asyncio.Lock] = asyncio.Lock()
+_patterns_lock_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def _get_patterns_lock() -> asyncio.Lock:
+    """Return an asyncio.Lock bound to the current running event loop."""
+    global _patterns_lock, _patterns_lock_loop
+    loop = asyncio.get_running_loop()
+    if _patterns_lock is None or _patterns_lock_loop is not loop:
+        _patterns_lock = asyncio.Lock()
+        _patterns_lock_loop = loop
+    return _patterns_lock
+
+
+async def _run_coalesced(fn: Callable[..., T], *args: Any) -> T:
+    async with _get_patterns_lock():
+        return await asyncio.to_thread(fn, *args)
+
 
 @router.get("/agent-patterns/recommendations")
 async def get_recommendations():
     """Return the actionable recommendations, grouped client-side by severity."""
-    return {"recommendations": agent_patterns.recommendations()}
+    recs = await _run_coalesced(agent_patterns.recommendations)
+    return {"recommendations": recs}
 
 
 @router.get("/agent-patterns/template-stats")
 async def get_template_stats():
     """Return per-template aggregate stats (success rate, median duration, etc)."""
-    return {"stats": agent_patterns.template_stats()}
+    stats = await _run_coalesced(agent_patterns.template_stats)
+    return {"stats": stats}
 
 
 @router.get("/agent-patterns/runs")
@@ -32,7 +61,7 @@ async def get_runs(limit: int = 100, offset: int = 0):
         limit = 500
     if offset < 0:
         offset = 0
-    all_runs = agent_patterns.analyze_runs()
+    all_runs = await _run_coalesced(agent_patterns.analyze_runs)
     sliced = all_runs[offset: offset + limit]
     return {
         "runs": sliced,
@@ -45,7 +74,8 @@ async def get_runs(limit: int = 100, offset: int = 0):
 @router.get("/agent-patterns/proven")
 async def get_proven_templates():
     """Return all proven (high-confidence) templates."""
-    return {"proven": agent_patterns.proven_templates()}
+    proven = await _run_coalesced(agent_patterns.proven_templates)
+    return {"proven": proven}
 
 
 @router.post("/agent-patterns/promote/{template_name}")
@@ -55,7 +85,7 @@ async def promote_template(template_name: str):
     The template must exist in the stats with >= 2 runs and >= 75%
     success rate. Returns the promoted entry on success.
     """
-    entry = agent_patterns.promote_template(template_name)
+    entry = await _run_coalesced(agent_patterns.promote_template, template_name)
     if entry is None:
         raise HTTPException(
             status_code=400,
@@ -70,4 +100,5 @@ async def promote_template(template_name: str):
 @router.get("/agent-patterns/adjustments")
 async def get_suggested_adjustments():
     """Return suggested adjustments for templates that keep failing."""
-    return {"adjustments": agent_patterns.suggested_adjustments()}
+    adjustments = await _run_coalesced(agent_patterns.suggested_adjustments)
+    return {"adjustments": adjustments}

@@ -3,6 +3,7 @@ import SharePopover from "./SharePopover";
 import Icon from "./Icon";
 import { api } from "../lib/api";
 import { reportError } from '../lib/reportError';
+import { TEAM_MODE_VISIBLE, useAppStore } from "../stores/app";
 
 export interface Label {
   id: string;
@@ -35,6 +36,7 @@ interface Props {
 }
 
 export default function LabelsView({ onFilterByLabel, activeLabelId, onLabelsChanged }: Props) {
+  const instanceMode = useAppStore((s) => s.instanceMode);
   const [labels, setLabels] = useState<Label[]>([]);
   const [colors, setColors] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -306,24 +308,26 @@ export default function LabelsView({ onFilterByLabel, activeLabelId, onLabelsCha
               >
                 <Icon name="close" className="text-sm" />
               </button>
-              {/* Share button (shows on hover) */}
-              <div className="relative" onClick={(e) => e.stopPropagation()}>
-                <button
-                  onClick={() => setSharingLabelId(sharingLabelId === label.id ? null : label.id)}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition-opacity"
-                  title="Share this label view"
-                >
-                  <Icon name="share" className="text-sm" />
-                </button>
-                {sharingLabelId === label.id && (
-                  <SharePopover
-                    shareType="label_view"
-                    contentIds={[label.id]}
-                    title={`Label: ${label.name}`}
-                    onClose={() => setSharingLabelId(null)}
-                  />
-                )}
-              </div>
+              {/* Share button (shows on hover in Team mode only) */}
+              {TEAM_MODE_VISIBLE && instanceMode === "team" && (
+                <div className="relative" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    onClick={() => setSharingLabelId(sharingLabelId === label.id ? null : label.id)}
+                    className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition-opacity"
+                    title="Share this label view"
+                  >
+                    <Icon name="share" className="text-sm" />
+                  </button>
+                  {sharingLabelId === label.id && (
+                    <SharePopover
+                      shareType="label_view"
+                      contentIds={[label.id]}
+                      title={`Label: ${label.name}`}
+                      onClose={() => setSharingLabelId(null)}
+                    />
+                  )}
+                </div>
+              )}
             </div>
           ))}
         </div>

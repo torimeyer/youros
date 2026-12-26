@@ -344,7 +344,7 @@ async def followup_count():
     return {"count": followups_service.count()}
 
 
-# --- Draft + send replies via Gemini Enterprise ---
+# --- Draft + send replies via configured default AI provider ---
 
 
 class SlackDraftReplyBody(BaseModel):
@@ -360,7 +360,7 @@ class SlackReplyBody(BaseModel):
 
 @router.post("/slack/draft_reply")
 async def slack_draft_reply(body: SlackDraftReplyBody) -> dict:
-    """Draft a Slack thread reply using Gemini Enterprise."""
+    """Draft a Slack thread reply using the configured default AI provider."""
     if not slack_service.is_connected():
         raise HTTPException(status_code=401, detail="Not connected to Slack.")
 
@@ -368,10 +368,12 @@ async def slack_draft_reply(body: SlackDraftReplyBody) -> dict:
         draft = await slack_reply_service.draft_reply(body.channel_id, body.ts)
         return {"ok": True, "draft": draft}
     except RuntimeError as exc:
-        if "Gemini Enterprise not connected" in str(exc):
+        low = str(exc).lower()
+        if "not connected" in low or "no ai provider connected" in low:
             return {
                 "ok": False,
-                "error": "Connect Gemini Enterprise in Settings to enable Slack drafts.",
+                "error": "Connect an AI account in Settings to draft Slack replies.",
+                "needs_ai": True,
                 "needs_gemini": True,
             }
         return {"ok": False, "error": str(exc)}

@@ -172,6 +172,15 @@ VALID_AGENT_PERMISSION_MODES: frozenset[str] = frozenset({
     "ask_before_edits",
 })
 
+# Retired and non-user-activatable keys stripped from settings.json on load,
+# save, and update while preserving valid dynamic keys (API keys, probe
+# results, migration flags, permission mode).
+_RETIRED_POWER_MODE_KEY = "_".join(("power", "user", "mode"))
+_BLOCKED_SETTINGS_KEYS: frozenset[str] = frozenset({
+    _RETIRED_POWER_MODE_KEY,
+    "team_mode_enabled",
+})
+
 
 def normalize_agent_permission_mode(value) -> str:
     """Return a valid agent_permission_mode, falling back to the default."""
@@ -253,7 +262,12 @@ class SettingsStore:
             # is on by default for existing users. Subsequent user toggles
             # are preserved via the ``features_default_on_migrated`` flag.
             data, features_migrated = _migrate_feature_defaults_all_true(data)
-            if migrated or features_migrated or quiet_hours_migrated:
+            blocked_stripped = False
+            for blocked_key in _BLOCKED_SETTINGS_KEYS:
+                if blocked_key in data:
+                    data.pop(blocked_key, None)
+                    blocked_stripped = True
+            if migrated or features_migrated or quiet_hours_migrated or blocked_stripped:
                 atomic_write_json(SETTINGS_PATH, data, mode=SECRET_FILE_MODE)
             # Backfill any fields missing from an older settings.json with the
             # pydantic schema defaults. This is how new server-backed settings
@@ -272,13 +286,16 @@ class SettingsStore:
 
     def save(self, data: dict):
         with self._lock:
-            if "features" in data and isinstance(data["features"], dict):
-                data["features"] = _normalize_features(data["features"])
-            if "quiet_hours" in data:
-                legacy_qh = data.pop("quiet_hours", None)
-                if "quiet_hours_enabled" not in data and isinstance(legacy_qh, bool):
-                    data["quiet_hours_enabled"] = legacy_qh
-            atomic_write_json(SETTINGS_PATH, data, mode=SECRET_FILE_MODE)
+            cleaned = dict(data)
+            for blocked_key in _BLOCKED_SETTINGS_KEYS:
+                cleaned.pop(blocked_key, None)
+            if "features" in cleaned and isinstance(cleaned["features"], dict):
+                cleaned["features"] = _normalize_features(cleaned["features"])
+            if "quiet_hours" in cleaned:
+                legacy_qh = cleaned.pop("quiet_hours", None)
+                if "quiet_hours_enabled" not in cleaned and isinstance(legacy_qh, bool):
+                    cleaned["quiet_hours_enabled"] = legacy_qh
+            atomic_write_json(SETTINGS_PATH, cleaned, mode=SECRET_FILE_MODE)
 
     def get(self, key: str, default=None):
         return self.load().get(key, default)
@@ -287,6 +304,9 @@ class SettingsStore:
         with self._lock:
             current = self.load()
             patch_data = dict(partial)
+            for blocked_key in _BLOCKED_SETTINGS_KEYS:
+                patch_data.pop(blocked_key, None)
+                current.pop(blocked_key, None)
             if "features" in patch_data and isinstance(patch_data["features"], dict):
                 patch_data["features"] = _normalize_features(patch_data["features"])
             if "quiet_hours" in patch_data:
@@ -332,10 +352,10 @@ def get_active_repo_path() -> Path:
 
 
 def is_enterprise_enabled() -> bool:
-    """Return True when the opt-in Enterprise/Work Extension is enabled.
+    """Return True when opt-in solo Work mode is enabled.
 
     Checks ``YOUROS_ENTERPRISE_ENABLED`` first so CI and tests can toggle
-    the extension deterministically without mutating settings on disk.
+    Work mode deterministically without mutating settings on disk.
     """
     env_override = os.environ.get("YOUROS_ENTERPRISE_ENABLED")
     if env_override is not None:
@@ -348,6 +368,20 @@ def is_enterprise_enabled() -> bool:
         return bool(settings_store.get("enterprise_enabled", False))
     except Exception:
         return False
+
+
+def is_team_mode_enabled() -> bool:
+    """Return True only when Team mode is provisioned via YOUROS_TEAM_MODE_ENABLED.
+
+    Never reads settings.json, enterprise_enabled, or enterprise.json so ordinary
+    settings patches, sync pulls, or leftover org files cannot activate Team mode.
+    """
+    return os.environ.get("YOUROS_TEAM_MODE_ENABLED", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
 
 
 def get_agent_permission_mode() -> str:

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from services.atomic_io import atomic_write_json
+from services import settings_store
 from services.youros_paths import youros_home
 
 MYOS_DIR = youros_home()
@@ -39,13 +40,17 @@ def _save(data: dict) -> None:
 
 
 def is_enterprise() -> bool:
-    """Return True if enterprise mode is active (an org exists)."""
+    """Return True if authorized Team mode is active and an org exists."""
+    if not settings_store.is_team_mode_enabled():
+        return False
     data = _load()
     return bool(data.get("org"))
 
 
 def get_org() -> Optional[dict]:
-    """Return the org profile or None if not in enterprise mode."""
+    """Return the org profile, or None when Team mode is off or no org exists."""
+    if not settings_store.is_team_mode_enabled():
+        return None
     return _load().get("org")
 
 
@@ -159,6 +164,13 @@ def update_policies(updates: dict) -> dict:
 
 def get_enterprise_state() -> dict:
     """Return the full enterprise state for the UI."""
+    if not settings_store.is_team_mode_enabled():
+        return {
+            "enabled": False,
+            "org": None,
+            "members": [],
+            "policies": {},
+        }
     data = _load()
     return {
         "enabled": bool(data.get("org")),

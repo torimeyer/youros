@@ -4,7 +4,7 @@ Endpoints for configuring and managing cross-device settings sync
 via a private git repo the user owns.
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from services import settings_sync
@@ -47,7 +47,7 @@ async def push_sync():
 
 
 @router.post("/sync/pull")
-async def pull_sync():
+async def pull_sync(request: Request = None):
     """Pull settings from the remote git repo and apply them locally."""
     if not settings_sync.is_configured():
         raise HTTPException(status_code=400, detail="Sync is not set up yet.")
@@ -55,6 +55,15 @@ async def pull_sync():
         result = settings_sync.pull()
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    from services import chat_providers
+    from services.settings_store import is_enterprise_enabled, settings_store
+
+    settings_store.load()
+    chat_providers._clear_api_key_cache()
+    if is_enterprise_enabled() and request is not None:
+        from main import ensure_work_schedulers_started
+
+        await ensure_work_schedulers_started(request.app)
     return result
 
 

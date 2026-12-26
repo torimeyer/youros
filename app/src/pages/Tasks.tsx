@@ -46,6 +46,7 @@ import { ComprehensiveBuildPill } from "../components/ComprehensiveBuild";
 import { NeedsClarityChip, type ReadinessCheck } from "../components/NeedsClarityChip";
 import ReceiptPanel from "../components/ReceiptPanel";
 import HandoffRuntimeModal from "../components/HandoffRuntimeModal";
+import { useAppStore } from "../stores/app";
 import { useRunningAgentsStore } from "../stores/runningAgents";
 
 interface Task {
@@ -288,6 +289,8 @@ export default function Tasks() {
   // this as soon as fresh data arrives. See needle 299.
   const [tasks, setTasks] = useState<Task[]>(() => readTasksCache());
   const [labels, setLabels] = useState<Label[]>([]);
+  const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled);
+  const enterpriseRuntimeReady = useAppStore((s) => s.enterpriseRuntimeReady);
   // Org theme list (spec S009 Track 0.2). Empty means no themes are
   // configured, so the theme filter stays hidden and nothing changes.
   const [orgPillars, setOrgPillars] = useState<string[]>([]);
@@ -503,13 +506,27 @@ export default function Tasks() {
     // without having to open the plan-waves panel first.
     api.get<{ assignments: Record<string, number> }>('/tasks/waves/assignments')
       .then((res) => setWaveAssignments(res.assignments ?? {}))
-      .catch(() => { /* silent — no assignments yet */ });
-    // Org theme list drives the theme filter. Missing or empty means the
-    // control stays hidden (fresh installs behave exactly as before).
-    api.get<{ job_roles: string[]; pillars: string[] }>('/enterprise/lists')
-      .then((res) => setOrgPillars(res.pillars ?? []))
-      .catch(() => { /* silent: no themes configured */ });
+      .catch(() => { /* silent: no assignments yet */ });
   }, [fetchTasks, fetchLabels]);
+
+  useEffect(() => {
+    if (!enterpriseEnabled || !enterpriseRuntimeReady) {
+      setOrgPillars([]);
+      setPillarFilter(null);
+      return;
+    }
+    let cancelled = false;
+    api.get<{ job_roles: string[]; pillars: string[] }>('/enterprise/lists')
+      .then((res) => {
+        if (!cancelled) setOrgPillars(res.pillars ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setOrgPillars([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [enterpriseEnabled, enterpriseRuntimeReady]);
 
   // Poll running agents every 3s to drive the per-row in-progress indicator
   // (needle: no live feedback that the agent is working on a task). The

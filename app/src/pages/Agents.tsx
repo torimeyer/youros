@@ -9,7 +9,6 @@ import ConfirmModal from "../components/ConfirmModal";
 import { useConfirm } from "../hooks/useConfirm";
 import { useNowTick } from "../hooks/useNowTick";
 import { api, ApiError, ApiTimeoutError } from "../lib/api";
-import { reportError } from '../lib/reportError';
 import { onAgentsChange, addDismissed, isDismissed, clearDismissed } from "../lib/sidebarBus";
 import { useRunningAgentsStore } from "../stores/runningAgents";
 import { useGrantsStore } from "../stores/grantsStore";
@@ -217,266 +216,6 @@ function IconPicker({
     </div>
   );
 }
-
-/* ---------- Agentfiles Tab ---------- */
-
-interface AgentfileInfo {
-  name: string;
-  path: string;
-  model: string;
-  prompt: string;
-  tools: string[];
-  token_limit: number;
-  boot: string;
-  pin: string;
-  description: string;
-  source: "builtin" | "user";
-  raw?: string;
-}
-
-const AGENTFILE_ICONS: Record<string, string> = {
-  saa: "engineering",
-  diagnose: "bug_report",
-  review: "rate_review",
-  test: "science",
-  research: "search",
-};
-
-function AgentfilesTab({ onLaunch }: { onLaunch: () => void }) {
-  const navigate = useNavigate();
-  const [agentfiles, setAgentfiles] = useState<AgentfileInfo[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const [launching, setLaunching] = useState<string | null>(null);
-  const [showCreate, setShowCreate] = useState(false);
-  const [createForm, setCreateForm] = useState({
-    name: "",
-    prompt: "",
-    model: "auto",
-    description: "",
-  });
-  const [creating, setCreating] = useState(false);
-
-  const fetchAgentfiles = useCallback(async () => {
-    try {
-      const data = await api.get<{ agentfiles: AgentfileInfo[] }>("/agentfiles");
-      setAgentfiles(data.agentfiles ?? []);
-    } catch {
-      // keep empty
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchAgentfiles();
-  }, [fetchAgentfiles]);
-
-  const handleLaunch = async (name: string) => {
-    setLaunching(name);
-    try {
-      await api.post(`/agentfiles/${encodeURIComponent(name)}/run`, {});
-      onLaunch();
-    } catch (e) {
-      reportError('Failed to launch Agentfile', e);
-    } finally {
-      setLaunching(null);
-    }
-  };
-
-  const handleCreate = async () => {
-    if (!createForm.name.trim() || !createForm.prompt.trim()) return;
-    setCreating(true);
-    try {
-      await api.post("/agentfiles", {
-        name: createForm.name,
-        prompt: createForm.prompt,
-        model: createForm.model,
-        tools: ["shell", "file:read", "file:write"],
-        token_limit: 200000,
-        description: createForm.description,
-      });
-      setShowCreate(false);
-      setCreateForm({ name: "", prompt: "", model: "auto", description: "" });
-      await fetchAgentfiles();
-    } catch (e) {
-      reportError('Failed to create Agentfile', e);
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  if (loading) return <p className="text-sm text-slate-500">Loading agent setups...</p>;
-
-  return (
-    <div>
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h3 className="text-white font-semibold">Agent Setups</h3>
-          <p className="text-xs text-slate-500 mt-1">Ready-made agent setups you can start with one click</p>
-        </div>
-        <button
-          onClick={() => setShowCreate(!showCreate)}
-          className="flex items-center gap-2 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 rounded-lg text-sm font-medium transition-colors"
-        >
-          <Icon name={showCreate ? "close" : "add"} className="text-base" />
-          {showCreate ? "Cancel" : "New Setup"}
-        </button>
-      </div>
-
-      {/* Create form */}
-      {showCreate && (
-        <div className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-5 mb-6">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
-            <div>
-              <label className="block text-sm text-slate-600 dark:text-slate-400 mb-1">Name</label>
-              <input
-                type="text"
-                value={createForm.name}
-                onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
-                onKeyDown={(e) => { if (e.key === "Enter") handleCreate(); }}
-                placeholder="e.g. deploy-checker"
-                className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500"
-              />
-            </div>
-            <div>
-              <label className="block text-sm text-slate-600 dark:text-slate-400 mb-1">Model</label>
-              <select
-                value={createForm.model}
-                onChange={(e) => setCreateForm({ ...createForm, model: e.target.value })}
-                className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500"
-              >
-                <option value="auto">Auto</option>
-                <option value="opus">Opus</option>
-                <option value="sonnet">Sonnet</option>
-                <option value="haiku">Haiku</option>
-              </select>
-            </div>
-          </div>
-          <div className="mb-4">
-            <label className="block text-sm text-slate-600 dark:text-slate-400 mb-1">Description</label>
-            <input
-              type="text"
-              value={createForm.description}
-              onChange={(e) => setCreateForm({ ...createForm, description: e.target.value })}
-              onKeyDown={(e) => { if (e.key === "Enter") handleCreate(); }}
-              placeholder="What does this agent do?"
-              className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500"
-            />
-          </div>
-          <div className="mb-4">
-            <label className="block text-sm text-slate-600 dark:text-slate-400 mb-1">Instructions</label>
-            <textarea
-              value={createForm.prompt}
-              onChange={(e) => setCreateForm({ ...createForm, prompt: e.target.value })}
-              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleCreate(); } }}
-              rows={3}
-              placeholder="What should this agent do? (Enter to create, Shift+Enter for newline)"
-              className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
-            />
-          </div>
-          <button
-            onClick={handleCreate}
-            disabled={creating || !createForm.name.trim() || !createForm.prompt.trim()}
-            className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg px-4 py-2 text-sm font-medium transition-colors"
-          >
-            {creating ? "Creating..." : "Create Setup"}
-          </button>
-        </div>
-      )}
-
-      {/* Agentfile cards */}
-      {agentfiles.length === 0 ? (
-        <EmptyState
-          icon="description"
-          title="No agent setups yet"
-          description="Create one above to get started."
-        />
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {agentfiles.map((af) => {
-            const isExpanded = expanded === af.name;
-            const icon = AGENTFILE_ICONS[af.name] || "smart_toy";
-            return (
-              <Card key={af.name} variant="default" padding="sm">
-                <div
-                  className="flex items-start gap-3 cursor-pointer"
-                  onClick={() => setExpanded(isExpanded ? null : af.name)}
-                >
-                  <Icon name={icon} className="text-2xl text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <p className="text-white text-sm font-medium">{af.name}</p>
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded ${
-                        af.source === "builtin"
-                          ? "bg-blue-500/20 text-blue-600 dark:text-blue-400"
-                          : "bg-green-500/20 text-green-600 dark:text-green-400"
-                      }`}>
-                        {af.source === "builtin" ? "built-in" : "custom"}
-                      </span>
-                    </div>
-                    <p className="text-slate-600 dark:text-slate-400 text-xs mt-0.5 line-clamp-3">{af.description || "No description yet"}</p>
-                    <div className="flex gap-3 mt-1.5">
-                      <span className="text-[10px] text-slate-500">{af.model}</span>
-                      <span className="text-[10px] text-slate-500">{af.tools.length} tools</span>
-                      {af.token_limit > 0 && (
-                        <span className="text-[10px] text-slate-500">{(af.token_limit / 1000).toFixed(0)}k limit</span>
-                      )}
-                    </div>
-                  </div>
-                  <Icon name={isExpanded ? "expand_less" : "expand_more"} className="text-slate-500 shrink-0" size={20} />
-                </div>
-
-                {isExpanded && (
-                  <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700/50">
-                    <div className="mb-3">
-                      <p className="text-[10px] text-slate-500 uppercase tracking-wider mb-1">Instructions</p>
-                      <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">{af.prompt || "No instructions yet"}</p>
-                    </div>
-                    {af.tools.length > 0 && (
-                      <div className="mb-3">
-                        <p className="text-[10px] text-slate-500 uppercase tracking-wider mb-1">Tools</p>
-                        <div className="flex flex-wrap gap-1.5">
-                          {af.tools.map((tool) => (
-                            <span key={tool} className="text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded">
-                              {tool}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    <div className="flex gap-2 mt-2">
-                      <Button
-                        variant="primary"
-                        size="md"
-                        fullWidth
-                        onClick={() => handleLaunch(af.name)}
-                        disabled={launching === af.name}
-                        loading={launching === af.name}
-                      >
-                        {launching === af.name ? "Launching..." : "Launch"}
-                      </Button>
-                      <button
-                        onClick={() => navigate(`/agentfiles/${encodeURIComponent(af.name)}/edit`)}
-                        className="flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-slate-600 text-slate-600 dark:text-slate-400 hover:text-white text-xs transition-colors"
-                        aria-label={`Edit ${af.name}`}
-                      >
-                        <Icon name="edit" className="text-sm" />
-                        Edit
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </Card>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
-const POWER_USER_TABS = ["Delegate", "Workspace", "Insights"];
 
 type CustomTemplate = CustomAgentTemplate;
 
@@ -1974,31 +1713,6 @@ interface NudgesListResponse {
   session_replies?: NudgeReplyRecord[];
 }
 
-interface DelegationTarget {
-  id: string;
-  title: string;
-}
-
-interface DelegationRingNeedle {
-  id: string;
-  priority: string;
-  title: string;
-}
-
-interface DelegationRing {
-  radius: number;
-  total: number;
-  open: number;
-  needles: DelegationRingNeedle[];
-}
-
-interface DelegationResponse {
-  point: string | null;
-  point_title: string;
-  rings: DelegationRing[];
-  delegation_targets: DelegationTarget[];
-}
-
 interface GrantRequest {
   id: string;
   type: string;
@@ -2032,19 +1746,6 @@ interface AgentMemoryResponse {
 interface AgentNoteRecord {
   content: string;
   ts: string;
-}
-
-interface WorkspaceMessage {
-  id: string;
-  agent_name: string;
-  content: string;
-  message_type: "finding" | "question" | "result" | "context";
-  timestamp: string;
-}
-
-interface WorkspaceMessagesResponse {
-  messages: WorkspaceMessage[];
-  count: number;
 }
 
 const statusLabel = (status: string) => {
@@ -2315,16 +2016,46 @@ function ConflictsStrip({ conflicts }: { conflicts: ConflictEntry[] }) {
   );
 }
 
+function resolveAgentsTabFromParam(
+  rawParam: string | null,
+  availableTabs: readonly string[] = BASE_TABS,
+): string | null {
+  if (!rawParam) return null;
+  const norm = rawParam.trim().toLowerCase();
+  if (!norm) return null;
+  const mapped =
+    norm === "active"
+      ? "Active"
+      : norm === "recent" || norm === "history"
+        ? "Recent"
+        : norm === "templates" || norm === "insights"
+          ? "Templates"
+          : norm === "teams"
+            ? "Teams"
+            : null;
+  if (mapped && availableTabs.includes(mapped)) {
+    return mapped;
+  }
+  return "Active";
+}
+
 export default function Agents() {
-  const [activeTab, setActiveTab] = useState("Active");
   const [searchParams, setSearchParams] = useSearchParams();
+  const initialResolvedTab = resolveAgentsTabFromParam(searchParams.get("tab"), BASE_TABS) ?? "Active";
+  const [activeTab, setActiveTab] = useState(initialResolvedTab);
   const navigate = useNavigate();
   // Ref so fetchAgents can read the current tab without a stale closure.
-  const activeTabRef = useRef("Active");
+  const activeTabRef = useRef(initialResolvedTab);
   const setActiveTabWithRef = (tab: string) => {
     activeTabRef.current = tab;
     setActiveTab(tab);
   };
+  useEffect(() => {
+    const resolved = resolveAgentsTabFromParam(searchParams.get("tab"), BASE_TABS);
+    if (resolved && resolved !== activeTabRef.current) {
+      setActiveTabWithRef(resolved);
+    }
+  }, [searchParams]);
   // Seed from the localStorage cache so the first paint shows the last
   // known list of agents instead of the empty "Loading..." state.
   // Needle 299. The daemon-filter matches the runtime filter in
@@ -2565,17 +2296,9 @@ export default function Agents() {
   // Track previous agent statuses to detect changes between polls
   const prevStatusRef = useRef<Record<string, string>>({});
 
-  // Delegation state
-  const [delegationData, setDelegationData] = useState<DelegationResponse | null>(null);
-  const [delegationLoading, setDelegationLoading] = useState(false);
-  const [delegationError, setDelegationError] = useState("");
-  const [spawningDelegation, setSpawningDelegation] = useState<Record<string, boolean>>({});
-
-  // Grant / permission request state
+  // Grant / permission request state (inline on Active agent cards)
   const [grants, setGrants] = useState<GrantRequest[]>([]);
-  const [grantsLoading, setGrantsLoading] = useState(false);
   const [grantActioning, setGrantActioning] = useState<Record<string, boolean>>({});
-  const [grantFilter, setGrantFilter] = useState<"pending" | "granted" | "denied">("pending");
 
   // WS-backed pending grants: when connected, merge store into local state.
   const wsGrants = useGrantsStore((s) => s.grants);
@@ -2585,11 +2308,6 @@ export default function Agents() {
   const [agentMemory, setAgentMemory] = useState<Record<string, AgentMemoryResponse>>({});
   const [agentNotes, setAgentNotes] = useState<Record<string, AgentNoteRecord[]>>({});
   const [memoryClearing, setMemoryClearing] = useState<Record<string, boolean>>({});
-
-  // Workspace state
-  const [workspaceMessages, setWorkspaceMessages] = useState<WorkspaceMessage[]>([]);
-  const [workspaceLoading, setWorkspaceLoading] = useState(false);
-  const [workspaceClearing, setWorkspaceClearing] = useState(false);
 
   // Nudge state: per-agent input text and message history
   const [nudgeInputs, setNudgeInputs] = useState<Record<string, string>>({});
@@ -2851,13 +2569,24 @@ export default function Agents() {
   const [showBrowse, setShowBrowse] = useState(false);
   const [browseSearch, setBrowseSearch] = useState('');
   const [expandedEntry, setExpandedEntry] = useState<string | null>(null);
+  const [mcpHelpOpen, setMcpHelpOpen] = useState(false);
 
   // Custom templates live on the server via the app store. localStorage
   // is only a first paint cache.
   const customTemplates = useAppStore((s) => s.customAgentTemplates);
   const setCustomTemplates = useAppStore((s) => s.setCustomAgentTemplates);
-  const powerUserMode = useAppStore((s) => s.powerUserMode);
-  const tabs = powerUserMode ? [...BASE_TABS, ...POWER_USER_TABS] : BASE_TABS;
+  const chatOpen = useAppStore((s) => s.chatOpen);
+  const templateGridCols = chatOpen
+    ? "grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-3"
+    : "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3";
+  const tabs = BASE_TABS;
+  const agentFilterParam = (searchParams.get("q") || searchParams.get("agent") || "").trim();
+  const clearAgentFilter = useCallback(() => {
+    const next = new URLSearchParams(searchParams);
+    next.delete("q");
+    next.delete("agent");
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   // Agent Teams state (→2147)
   const [teams, setTeams] = useState<AgentTeam[]>([]);
@@ -3153,61 +2882,14 @@ export default function Agents() {
     }
   };
 
-  const fetchDelegation = async () => {
-    setDelegationLoading(true);
-    setDelegationError("");
+  const fetchGrants = useCallback(async (status = "pending") => {
     try {
-      const data = await api.get<DelegationResponse>("/agents/delegate");
-      setDelegationData(data);
-    } catch {
-      setDelegationError("Could not load delegation suggestions. The task graph may be empty.");
-    } finally {
-      setDelegationLoading(false);
-    }
-  };
-
-  const handleDelegateSpawn = async (target: DelegationTarget) => {
-    const agentName = `delegate-${target.id.replace("→", "")}`;
-    setSpawningDelegation((prev) => ({ ...prev, [target.id]: true }));
-    try {
-      // Fetch the full task details (description, AC) before spawning so
-      // the agent gets real context, not just the title.
-      let taskContext = `Task: "${target.title}"`;
-      try {
-        const briefing = await api.get<{description?: string; acceptance_criteria?: string; priority?: string}>(`/tasks/${encodeURIComponent(target.id)}/briefing`);
-        if (briefing.description) taskContext += `\n\nDescription:\n${briefing.description}`;
-        if (briefing.acceptance_criteria) taskContext += `\n\nAcceptance criteria:\n${briefing.acceptance_criteria}`;
-        if (briefing.priority) taskContext += `\n\nPriority: ${briefing.priority}`;
-      } catch {
-        // fall through with just the title
-      }
-      await api.post("/agents/spawn", {
-        name: agentName,
-        prompt: `You have been handed off a task. Read it, complete it, and post a short summary to the shared workspace when done.\n\n${taskContext}\n\nWhen finished, close the task using ostk and report what you did.`,
-        model: "sonnet",
-        budget: 2.0,
-      });
-      await fetchAgents();
-      setActiveTabWithRef("Active");
-    } catch {
-      // handle silently
-    } finally {
-      setSpawningDelegation((prev) => ({ ...prev, [target.id]: false }));
-    }
-  };
-
-  const fetchGrants = useCallback(async (status?: string) => {
-    const filter = status || grantFilter;
-    setGrantsLoading(true);
-    try {
-      const data = await api.get<GrantsResponse>(`/agents/grants?status=${filter}`);
+      const data = await api.get<GrantsResponse>(`/agents/grants?status=${status}`);
       setGrants(data.grants || []);
     } catch {
       setGrants([]);
-    } finally {
-      setGrantsLoading(false);
     }
-  }, [grantFilter]);
+  }, []);
 
   const handleApproveGrant = async (grantId: string) => {
     setGrantActioning((prev) => ({ ...prev, [grantId]: true }));
@@ -3296,30 +2978,6 @@ export default function Agents() {
       // handle silently
     } finally {
       setMemoryClearing((prev) => ({ ...prev, [agentName]: false }));
-    }
-  };
-
-  const fetchWorkspace = async () => {
-    setWorkspaceLoading(true);
-    try {
-      const data = await api.get<WorkspaceMessagesResponse>('/workspace/messages');
-      setWorkspaceMessages(data.messages || []);
-    } catch {
-      // keep existing
-    } finally {
-      setWorkspaceLoading(false);
-    }
-  };
-
-  const clearWorkspace = async () => {
-    setWorkspaceClearing(true);
-    try {
-      await api.delete('/workspace/messages');
-      setWorkspaceMessages([]);
-    } catch {
-      // handle silently
-    } finally {
-      setWorkspaceClearing(false);
     }
   };
 
@@ -3663,18 +3321,10 @@ export default function Agents() {
     };
   }, []);
 
-  // Fetch delegation suggestions when the Delegate tab is selected
-  useEffect(() => {
-    if (activeTab === "Delegate") {
-      fetchDelegation();
-    }
-  }, [activeTab]);
-
   // Fetch permission requests whenever the Active tab is showing, so
-  // pending approvals surface inline on each agent card instead of in a
-  // separate Permissions tab. When the WS feed is connected, the store
-  // delivers updates instantly (see effect below) so we only poll as a
-  // safety net when the socket is down.
+  // pending approvals surface inline on each agent card. When the WS feed is
+  // connected, the store delivers updates instantly (see effect below) so we
+  // only poll as a safety net when the socket is down.
   useEffect(() => {
     if (activeTab === "Active") {
       if (!wsGrantsConnected) {
@@ -3686,13 +3336,12 @@ export default function Agents() {
   }, [activeTab, fetchGrants, wsGrantsConnected]);
 
   // Real-time fast path: when the WS store delivers a new snapshot/delta,
-  // replace local pending-grants state. grantFilter tabs that show
-  // granted/denied still use HTTP; the store only carries pending grants.
+  // replace local pending-grants state.
   useEffect(() => {
-    if (wsGrantsConnected && grantFilter === "pending") {
+    if (wsGrantsConnected) {
       setGrants(wsGrants);
     }
-  }, [wsGrants, wsGrantsConnected, grantFilter]);
+  }, [wsGrants, wsGrantsConnected]);
 
   // Poll session enrichment every 5s on Active tab
   useEffect(() => {
@@ -3754,16 +3403,6 @@ export default function Agents() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, allAgents]);
 
-  // Fetch workspace messages when the Workspace tab is selected
-  useEffect(() => {
-    if (activeTab === "Workspace") {
-      fetchWorkspace();
-      const interval = setInterval(fetchWorkspace, 5000);
-      return () => clearInterval(interval);
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab]);
-
   // Load MCP servers when Templates tab is active
   useEffect(() => {
     if (activeTab === "Templates") {
@@ -3775,6 +3414,16 @@ export default function Agents() {
         .catch(() => {});
     }
   }, [activeTab]);
+
+  // Close MCP help popover on Escape
+  useEffect(() => {
+    if (!mcpHelpOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMcpHelpOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mcpHelpOpen]);
 
   // Close browse modal on Escape
   useEffect(() => {
@@ -4124,6 +3773,25 @@ export default function Agents() {
                 </span>
               ) : undefined
             }
+            secondaryActions={
+              <button
+                type="button"
+                onClick={() => navigate("/sessions")}
+                data-testid="agents-sessions-locks-link"
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+              >
+                <Icon name="lock" size={14} />
+                <span>Sessions &amp; locks</span>
+                {locks.length > 0 && (
+                  <span
+                    data-testid="agents-locks-count-badge"
+                    className="inline-flex items-center justify-center rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 text-[11px] font-semibold"
+                  >
+                    {locks.length}
+                  </span>
+                )}
+              </button>
+            }
             primaryAction={
               <Button
                 variant="primary"
@@ -4155,6 +3823,25 @@ export default function Agents() {
             }))}
             className="mb-6"
           />
+
+          {agentFilterParam && (
+            <div
+              data-testid="agents-query-filter-banner"
+              className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 text-xs text-slate-700 dark:text-slate-200"
+            >
+              <span>
+                Showing agents matching <span className="font-mono font-semibold">{agentFilterParam}</span>
+              </span>
+              <button
+                type="button"
+                onClick={clearAgentFilter}
+                data-testid="clear-agent-filter"
+                className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
+              >
+                Show all
+              </button>
+            </div>
+          )}
 
         {/* New Agent Form */}
         {showNewForm && (
@@ -4339,7 +4026,12 @@ export default function Agents() {
                   ? runningAgentNames.has(a.name) || a.status === 'spawned' || (isAgentActive(a) && !!a.spawned_at && _now - Date.parse(a.spawned_at) < 30_000)
                   : isAgentActive(a));
 
-              const visibleAgents = allAgents.filter(isVisibleActive);
+              const rawVisibleAgents = allAgents.filter(isVisibleActive);
+              const visibleAgents = agentFilterParam
+                ? rawVisibleAgents.filter((a) =>
+                    a.name.toLowerCase().includes(agentFilterParam.toLowerCase()),
+                  )
+                : rawVisibleAgents;
 
               // Nothing running: show the start-agent CTA empty state and quick guide
               if (visibleAgents.length === 0) {
@@ -4732,221 +4424,6 @@ export default function Agents() {
           </>
         )}
 
-        {activeTab === "Delegate" && (
-          <>
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-                  Hand Off Needles
-                  <div className="group relative">
-                    <Icon name="help_outline" size={16} className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 cursor-help" />
-                    <div className="absolute left-0 top-full mt-1 w-72 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-700 dark:text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg z-10">
-                      These needles are open and unblocked. They are good candidates for an AI agent to handle while you focus on other work. Clicking "Hand off" spawns an agent that will read the needle, do the work, and report back when done.
-                    </div>
-                  </div>
-                </h2>
-                <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-                  Open needles an agent can pick up for you. Click "Hand off" to start one working on it now.
-                </p>
-              </div>
-              <button
-                onClick={fetchDelegation}
-                disabled={delegationLoading}
-                className="text-sm text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition-colors flex items-center gap-1 disabled:opacity-50"
-              >
-                <Icon name="refresh" size={18} />
-                Refresh
-              </button>
-            </div>
-
-            {delegationLoading && (
-              <div className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-slate-600 dark:text-slate-400 mb-6">
-                Loading suggestions...
-              </div>
-            )}
-
-            {delegationError && (
-              <div className="bg-white/40 dark:bg-slate-900/40 border border-red-900/30 rounded-xl p-8 text-center text-slate-600 dark:text-slate-400 mb-6">
-                {delegationError}
-              </div>
-            )}
-
-            {!delegationLoading && !delegationError && delegationData && (
-              <>
-                {/* Delegation targets */}
-                {delegationData.delegation_targets.length === 0 ? (
-                  <div className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-slate-600 dark:text-slate-400 mb-6">
-                    No needles to delegate right now. As you add more needles, delegation suggestions will appear here.
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-3 mb-6">
-                    {delegationData.delegation_targets.map((target) => (
-                      <div
-                        key={target.id}
-                        className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex items-center justify-between hover:border-slate-200 dark:hover:border-slate-700 transition-colors"
-                      >
-                        <div className="flex items-center gap-4">
-                          <div className="w-10 h-10 rounded-lg bg-pink-500/10 border border-pink-500/20 flex items-center justify-center">
-                            <Icon name="smart_toy" className="text-pink-600 dark:text-pink-400" size={22} />
-                          </div>
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-white font-mono text-sm font-semibold">{target.id}</span>
-                              <span className="text-white font-medium">{target.title}</span>
-                            </div>
-                            <p className="text-slate-600 dark:text-slate-400 text-xs mt-1">
-                              Open and unblocked. An agent can work on this now.
-                            </p>
-                          </div>
-                        </div>
-                        <button
-                          onClick={() => handleDelegateSpawn(target)}
-                          disabled={spawningDelegation[target.id]}
-                          className="bg-pink-500 hover:bg-pink-600 disabled:bg-slate-200 dark:bg-slate-700 disabled:text-slate-500 text-white rounded-lg px-4 py-2 text-sm transition-colors flex items-center gap-2"
-                        >
-                          <Icon name="bolt" size={16} />
-                          {spawningDelegation[target.id] ? "Starting..." : "Hand off"}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-              </>
-            )}
-          </>
-        )}
-
-        {activeTab === "Permissions" && (
-          <>
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-semibold text-white">
-                Permission Requests
-              </h2>
-              <div className="flex gap-2">
-                {(["pending", "granted", "denied"] as const).map((f) => (
-                  <button
-                    key={f}
-                    onClick={() => setGrantFilter(f)}
-                    className={`text-xs px-3 py-1 rounded-full transition-colors ${
-                      grantFilter === f
-                        ? "bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-500/50"
-                        : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 hover:text-white"
-                    }`}
-                  >
-                    {f === "pending" ? "Waiting" : f === "granted" ? "Approved" : "Denied"}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
-              When agents need extra access (like reading a file, using a tool, or changing their budget), their requests show up here for you to approve or deny.
-            </p>
-            {grantsLoading && grants.length === 0 ? (
-              <div className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-slate-600 dark:text-slate-400">
-                Loading...
-              </div>
-            ) : grants.filter((g) => g.agent && g.agent !== "unknown").length === 0 ? (
-              <div className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-slate-600 dark:text-slate-400">
-                {grantFilter === "pending"
-                  ? "No pending requests. Agents will ask for permission here when they need extra access."
-                  : grantFilter === "granted"
-                  ? "No approved requests yet."
-                  : "No denied requests yet."}
-              </div>
-            ) : (
-              <div className="flex flex-col gap-3">
-                {grants.filter((g) => g.agent && g.agent !== "unknown").map((grant) => (
-                  <div
-                    key={grant.id}
-                    data-testid="grant-card"
-                    className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-5"
-                  >
-                    <div className="flex items-start justify-between">
-                      <div className="flex-1">
-                        <div className="flex items-center gap-3 mb-2">
-                          <Icon
-                            name={
-                              grant.type === "file_access"
-                                ? "folder_open"
-                                : grant.type === "tool"
-                                ? "build"
-                                : grant.type === "budget"
-                                ? "payments"
-                                : grant.type === "secret"
-                                ? "key"
-                                : grant.type === "model_upgrade"
-                                ? "upgrade"
-                                : "lock_open"
-                            }
-                            className="text-xl text-slate-600 dark:text-slate-400"
-                          />
-                          <span className="text-white font-medium">
-                            {grant.type === "file_access"
-                              ? "File access"
-                              : grant.type === "tool"
-                              ? "Tool usage"
-                              : grant.type === "budget"
-                              ? "Budget increase"
-                              : grant.type === "secret"
-                              ? "Secret access"
-                              : grant.type === "model_upgrade"
-                              ? "Model upgrade"
-                              : grant.type}
-                          </span>
-                          <span className={`text-xs font-bold px-2 py-0.5 rounded ${
-                            grant.status === "pending"
-                              ? "bg-yellow-500/20 text-yellow-600 dark:text-yellow-400"
-                              : grant.status === "granted"
-                              ? "bg-green-500/20 text-green-600 dark:text-green-400"
-                              : "bg-red-500/20 text-red-600 dark:text-red-400"
-                          }`}>
-                            {grant.status === "pending" ? "WAITING" : grant.status === "granted" ? "APPROVED" : "DENIED"}
-                          </span>
-                        </div>
-                        <div className="text-sm text-slate-700 dark:text-slate-300 mb-1">
-                          <span className="text-slate-500">Agent:</span> {grant.agent}
-                        </div>
-                        <div className="text-sm text-slate-700 dark:text-slate-300 mb-1">
-                          <span className="text-slate-500">Requesting:</span> {grant.target}
-                        </div>
-                        {grant.detail && (
-                          <div className="text-xs text-slate-500 mt-1">{grant.detail}</div>
-                        )}
-                        {grant.requested_at && (
-                          <div className="text-xs text-slate-500 mt-1">
-                            {new Date(grant.requested_at).toLocaleString()}
-                          </div>
-                        )}
-                      </div>
-                      {grant.status === "pending" && (
-                        <div className="flex gap-2 ml-4 shrink-0">
-                          <button
-                            onClick={() => handleApproveGrant(grant.id)}
-                            disabled={grantActioning[grant.id]}
-                            className="bg-green-600 hover:bg-green-700 disabled:bg-slate-200 dark:bg-slate-700 disabled:text-slate-500 text-white text-sm rounded-lg px-4 py-2 transition-colors flex items-center gap-1"
-                          >
-                            <Icon name="check" size={16} />
-                            {grantActioning[grant.id] ? "..." : "Approve"}
-                          </button>
-                          <button
-                            onClick={() => handleDenyGrant(grant.id)}
-                            disabled={grantActioning[grant.id]}
-                            className="border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-sm rounded-lg px-4 py-2 hover:border-red-500 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-50 transition-colors flex items-center gap-1"
-                          >
-                            <Icon name="close" size={16} />
-                            {grantActioning[grant.id] ? "..." : "Deny"}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </>
-        )}
-
         {activeTab === "Recent" && (() => {
           const terminalStatuses = TERMINAL_AGENT_STATUSES as readonly string[];
           // Statuses the "Hiding cancelled" chip hides from the Recent
@@ -4975,9 +4452,14 @@ export default function Agents() {
             ? afterCancelledFilter
             : afterCancelledFilter.filter((a) => !isE2eSmoke(a));
           const hiddenChatCount = recentAgents.filter(isChatAgent).length;
-          const afterChatFilter = showChat
+          const baseAfterChatFilter = showChat
             ? recentAgents
             : recentAgents.filter((a) => !isChatAgent(a));
+          const afterChatFilter = agentFilterParam
+            ? baseAfterChatFilter.filter((a) =>
+                a.name.toLowerCase().includes(agentFilterParam.toLowerCase()),
+              )
+            : baseAfterChatFilter;
           const hiddenCount = allRecent.length - allRecent.filter((a) => !inactiveStatuses.includes(a.status)).length;
           const hiddenE2eCount = afterCancelledFilter.filter(isE2eSmoke).length;
           const canRecover = (a: AgentInfo) =>
@@ -5351,107 +4833,6 @@ export default function Agents() {
           );
         })()}
 
-        {activeTab === "Workspace" && (
-          <>
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-                  Shared Workspace
-                  {workspaceMessages.length > 0 && (
-                    <span className="text-xs font-bold px-2 py-0.5 rounded bg-blue-500/20 text-blue-600 dark:text-blue-400">
-                      {workspaceMessages.length}
-                    </span>
-                  )}
-                  <div className="group relative">
-                    <Icon name="help_outline" size={16} className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 cursor-help" />
-                    <div className="absolute left-0 top-full mt-1 w-80 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-700 dark:text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg z-10">
-                      <p className="font-semibold text-white mb-1">How agents share context</p>
-                      <p className="mb-2">When you run multiple agents on related tasks, they can leave notes here (findings, questions, and results) so other agents don't duplicate work.</p>
-                      <p>Every new agent you spawn automatically receives everything in this workspace as context. Clear it when you start a new project or when the notes are no longer relevant.</p>
-                    </div>
-                  </div>
-                </h2>
-                <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-                  Notes left by agents for each other. New agents see this automatically when they start.
-                </p>
-              </div>
-              <div className="flex gap-3">
-                <button
-                  onClick={fetchWorkspace}
-                  disabled={workspaceLoading}
-                  className="text-sm text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition-colors flex items-center gap-1 disabled:opacity-50"
-                >
-                  <Icon name="refresh" size={18} />
-                  Refresh
-                </button>
-                <button
-                  onClick={clearWorkspace}
-                  disabled={workspaceClearing || workspaceMessages.length === 0}
-                  className="text-sm text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 transition-colors flex items-center gap-1 disabled:opacity-50"
-                >
-                  <Icon name="delete_sweep" size={18} />
-                  {workspaceClearing ? "Clearing..." : "Clear workspace"}
-                </button>
-              </div>
-            </div>
-
-            {workspaceLoading && workspaceMessages.length === 0 ? (
-              <div className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-slate-600 dark:text-slate-400">
-                Loading...
-              </div>
-            ) : workspaceMessages.length === 0 ? (
-              <div className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-slate-600 dark:text-slate-400">
-                No messages yet. Agents post findings here so other agents can pick them up.
-              </div>
-            ) : (() => {
-              const byAgent: Record<string, WorkspaceMessage[]> = {};
-              for (const msg of workspaceMessages) {
-                if (!byAgent[msg.agent_name]) byAgent[msg.agent_name] = [];
-                byAgent[msg.agent_name].push(msg);
-              }
-              const typeColor = (t: string) => {
-                switch (t) {
-                  case "finding": return "bg-yellow-500/20 text-yellow-600 dark:text-yellow-400";
-                  case "question": return "bg-purple-500/20 text-purple-600 dark:text-purple-400";
-                  case "result": return "bg-green-500/20 text-green-600 dark:text-green-400";
-                  case "context": return "bg-blue-500/20 text-blue-600 dark:text-blue-400";
-                  default: return "bg-slate-500/20 text-slate-600 dark:text-slate-400";
-                }
-              };
-              return (
-                <div className="flex flex-col gap-4">
-                  {Object.entries(byAgent).map(([agentName, msgs]) => (
-                    <div key={agentName} className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-                      <div className="flex items-center gap-2 mb-3">
-                        <Icon name="smart_toy" className="text-pink-600 dark:text-pink-400" size={18} />
-                        <span className="text-white font-semibold">{agentName}</span>
-                        <span className="text-xs text-slate-500">{msgs.length} message{msgs.length !== 1 ? "s" : ""}</span>
-                      </div>
-                      <div className="flex flex-col gap-2">
-                        {msgs.map((msg) => (
-                          <div key={msg.id} className="flex items-start gap-3 bg-white dark:bg-slate-950/50 rounded-lg px-3 py-2">
-                            <span className={"text-xs font-bold px-2 py-0.5 rounded shrink-0 mt-0.5 " + typeColor(msg.message_type)}>
-                              {msg.message_type.toUpperCase()}
-                            </span>
-                            <div className="flex-1 min-w-0">
-                              <p className="text-slate-800 dark:text-slate-200 text-sm">{msg.content}</p>
-                              <p className="text-slate-600 text-xs mt-1">
-                                {new Date(msg.timestamp).toLocaleString()}
-                              </p>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              );
-            })()}
-          </>
-        )}
-
-        {activeTab === "Insights" && <AgentInsights />}
-
         {activeTab === "Teams" && (
           <div className="mt-6" data-testid="teams-panel">
             <div className="flex items-center justify-between mb-4">
@@ -5523,9 +4904,9 @@ export default function Agents() {
           </div>
         )}
 
-        {activeTab === "Templates" && <div className="mt-8 border-t border-slate-200 dark:border-slate-800 pt-8">
+        {activeTab === "Templates" && <div className="mt-6">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold text-white" data-testid="agent-templates-heading">
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-white" data-testid="agent-templates-heading">
             Agent Templates
           </h2>
           <button
@@ -5561,7 +4942,7 @@ export default function Agents() {
             <p className="text-slate-500 text-xs mt-1">Browse the Agents catalog below to add your first template.</p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 mb-8" data-testid="installed-templates-grid">
+          <div className={`${templateGridCols} mb-8`} data-testid="installed-templates-grid">
             {displayTemplates.map((tpl) => (
               <TemplateCard
                 key={tpl.name}
@@ -5657,11 +5038,14 @@ export default function Agents() {
           </div>
         )}
 
+        {/* Embedded Template Insights (renders directly under installed templates when run history exists) */}
+        <AgentInsights embedded />
+
         {/* PM template editor modal */}
         {pmTemplateEditor.open && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl w-full max-w-lg p-6 shadow-xl">
-              <h3 className="text-lg font-semibold text-white mb-4">
+              <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-4">
                 {pmTemplateEditor.isNew ? "New Template" : "Edit Template"}
               </h3>
               <PMTemplateEditorForm
@@ -5678,11 +5062,11 @@ export default function Agents() {
 
         {/* Agents catalog (always visible) */}
         <div className="mt-8 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-6" data-testid="marketplace-section">
-          <h2 className="text-lg font-semibold text-white mb-4" data-testid="marketplace-heading">Agents</h2>
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-white mb-4" data-testid="marketplace-heading">Agents</h2>
           {AGENT_MARKETPLACE.map((cat) => (
             <div key={cat.id} className="mb-6 last:mb-0">
               <h4 className="text-sm text-slate-600 dark:text-slate-400 font-medium mb-3 uppercase tracking-wider">{cat.category}</h4>
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              <div className={templateGridCols}>
                 {cat.templates.flatMap((mt) => {
                   const alreadyAdded = isCustomTemplate(mt.name) || builtInTemplates.some(
                     (b) => b.name.toLowerCase().trim() === mt.name.toLowerCase().trim()
@@ -5714,13 +5098,28 @@ export default function Agents() {
         {/* MCP Servers */}
         <div className="mt-6 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-6" data-testid="mcp-servers-section">
           <div className="flex items-center gap-2 mb-5">
-            <h2 className="text-lg font-semibold text-white" data-testid="mcp-servers-heading">MCP servers</h2>
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-white" data-testid="mcp-servers-heading">MCP servers</h2>
             <span className="text-xs text-slate-500 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full">MCP</span>
-            <div className="group relative ml-1">
-              <Icon name="help_outline" size={18} className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 cursor-help" />
-              <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-72 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-700 dark:text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg z-10">
-                Connect external tool servers (like Stitch, Gmail, Calendar). The chat panel can use their tools the same way it uses built-in tools.
-              </div>
+            <div className="relative ml-1">
+              <button
+                type="button"
+                aria-label="About MCP servers"
+                aria-expanded={mcpHelpOpen}
+                data-testid="mcp-servers-help-btn"
+                onClick={() => setMcpHelpOpen((v) => !v)}
+                className="inline-flex items-center justify-center rounded p-0.5 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <Icon name="help_outline" size={18} />
+              </button>
+              {mcpHelpOpen && (
+                <div
+                  role="tooltip"
+                  data-testid="mcp-servers-help-popover"
+                  className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-72 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-700 dark:text-slate-300 shadow-lg z-10"
+                >
+                  Connect external tool servers (like Stitch, Gmail, Calendar). The chat panel can use their tools the same way it uses built-in tools.
+                </div>
+              )}
             </div>
             <button
               onClick={() => setShowBrowse(true)}
@@ -5931,11 +5330,6 @@ export default function Agents() {
         </div>
 
         </div>}
-
-        {/* Agent Configurations tab */}
-        {activeTab === "Agentfiles" && (
-          <AgentfilesTab onLaunch={fetchAgents} />
-        )}
 
         {/* Template Editor Modal */}
         {editorOpen && (

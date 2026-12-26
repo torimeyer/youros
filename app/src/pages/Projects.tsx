@@ -91,6 +91,8 @@ export default function Projects() {
   const setActiveRepoPath = useAppStore((s) => s.setActiveRepoPath);
   const setChatOpen = useAppStore((s) => s.setChatOpen);
   const setChatPrefill = useAppStore((s) => s.setChatPrefill);
+  const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled);
+  const enterpriseRuntimeReady = useAppStore((s) => s.enterpriseRuntimeReady);
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [repos, setRepos] = useState<DiscoveredRepo[]>([]);
@@ -176,13 +178,24 @@ export default function Projects() {
   }, [fetchRepos]);
 
   useEffect(() => {
+    if (!enterpriseEnabled || !enterpriseRuntimeReady) {
+      setOrgPillars([]);
+      setPillarFilter(null);
+      return;
+    }
+    let cancelled = false;
     api
       .get<{ job_roles: string[]; pillars: string[] }>('/enterprise/lists')
-      .then((res) => setOrgPillars(res.pillars ?? []))
+      .then((res) => {
+        if (!cancelled) setOrgPillars(res.pillars ?? []);
+      })
       .catch(() => {
-        /* silent: no themes configured */
+        if (!cancelled) setOrgPillars([]);
       });
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [enterpriseEnabled, enterpriseRuntimeReady]);
 
   const handleSwitchRepo = async (targetPath: string) => {
     setSwitchingPath(targetPath);

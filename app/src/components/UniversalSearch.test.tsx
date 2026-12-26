@@ -565,9 +565,9 @@ describe('UniversalSearch ostk recall-search hits (→3094)', () => {
     expect(recallSection.textContent).toContain('work')
   })
 
-  it('navigates recall hits to /ostk, /transcripts, /projects, and /tasks based on scope', async () => {
+  it('navigates recall hits to /activity (with technical=1&q=...), /transcripts, /projects, and /tasks based on scope', async () => {
     const cases = [
-      { scope: 'decision', expectedPath: '/ostk' },
+      { scope: 'decision', expectedPath: '/activity?technical=1&q=Hit%20for%20decision' },
       { scope: 'transcript', expectedPath: '/transcripts' },
       { scope: 'code', expectedPath: '/projects' },
       { scope: 'work', expectedPath: '/tasks' },
@@ -604,5 +604,36 @@ describe('UniversalSearch ostk recall-search hits (→3094)', () => {
       expect(onClose).toHaveBeenCalledTimes(1)
       unmount()
     }
+  })
+
+  it('deep-links decision recall hits via keyboard Enter to /activity?technical=1&q=...', async () => {
+    mockNavigate.mockClear()
+    mockedApiGet.mockImplementation(
+      mockWithRecall([
+        {
+          id: 'dec-42',
+          scope: 'decision',
+          title: 'Sign HUMANFILE with Ed25519',
+          snippet: 'operator identity check',
+          path: null,
+          line: null,
+          source: 'ostk_recall',
+        },
+      ]),
+    )
+
+    const onClose = vi.fn()
+    renderSearch(true, onClose)
+    const input = screen.getByTestId('universal-search-input')
+    fireEvent.change(input, { target: { value: 'zzzz-no-nav-match' } })
+    vi.advanceTimersByTime(200)
+
+    await screen.findByTestId('recall-item-0')
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    expect(mockNavigate).toHaveBeenCalledWith(
+      '/activity?technical=1&q=Sign%20HUMANFILE%20with%20Ed25519',
+    )
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

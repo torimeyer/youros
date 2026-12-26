@@ -106,9 +106,9 @@ export default function Settings() {
   const setFeatures = useAppStore((s) => s.setFeatures);
   const hideFeature = useAppStore((s) => s.hideFeature);
   const showFeature = useAppStore((s) => s.showFeature);
-  const powerUserMode = useAppStore((s) => s.powerUserMode);
-  const setPowerUserMode = useAppStore((s) => s.setPowerUserMode);
   const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled);
+  const enterpriseSaving = useAppStore((s) => s.enterpriseSaving);
+  const enterpriseRuntimeReady = useAppStore((s) => s.enterpriseRuntimeReady);
   const setEnterpriseEnabled = useAppStore((s) => s.setEnterpriseEnabled);
   const instanceMode = useAppStore((s) => s.instanceMode);
   const greetingStyle = useAppStore((s) => s.greetingStyle);
@@ -203,7 +203,7 @@ export default function Settings() {
   const [geminiAdvancedOpen, setGeminiAdvancedOpen] = useState(false);
   const [showOtherGeminiOptions, setShowOtherGeminiOptions] = useState(false);
   const [keyStatusLoading, setKeyStatusLoading] = useState(true);
-  // Gemini Enterprise provider state
+  // Gemini provider state
   interface GeminiStatus {
     loading: boolean;
     available: boolean;
@@ -243,6 +243,8 @@ export default function Settings() {
   const [syncRepoInput, setSyncRepoInput] = useState('');
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
   const [syncLoading, setSyncLoading] = useState(false);
+  const [syncHelpOpen, setSyncHelpOpen] = useState(false);
+  const syncHelpRef = useRef<HTMLDivElement | null>(null);
 
   // ADHD mode
   const [adhdEnabled, setAdhdEnabled] = useState(false);
@@ -464,7 +466,7 @@ export default function Settings() {
         setKeyStatusLoading(false);
       })
       .catch(() => { setKeyStatusLoading(false); });
-    // Fetch Gemini Enterprise availability
+    // Fetch Gemini availability
     api.get<{ available: boolean; email: string | null; api_error?: string | null }>('/gemini/status')
       .then((data) => setGeminiStatus({ loading: false, available: !!data.available, email: data.email ?? null, api_error: data.api_error ?? null }))
       .catch(() => setGeminiStatus({ loading: false, available: false, email: null, api_error: null }));
@@ -479,16 +481,17 @@ export default function Settings() {
       type SlackStat = { connected: boolean; team_name: string };
       type GitHubStat = { connected: boolean; username?: string; login?: string };
       type AtlassianStat = { connected: boolean; email?: string; site?: string };
-      const isEnterprise = useAppStore.getState().enterpriseEnabled;
+      const storeState = useAppStore.getState();
+      const isWorkReady = storeState.enterpriseEnabled && storeState.enterpriseRuntimeReady;
       const [gmail, cal, drive, slack, github, atlassian] = await Promise.all([
         api.get<GmailStatus>('/gmail/auth/status').catch(() => ({ authenticated: false, email: null })),
         api.get<CalStatus>('/calendar/auth/status').catch(() => ({ authenticated: false, email: null })),
         api.get<DriveStatus>('/drive/auth/status').catch(() => ({ authenticated: false, email: null })),
-        isEnterprise
+        isWorkReady
           ? api.get<SlackStat>('/slack/status').catch(() => ({ connected: false, team_name: '' }))
           : Promise.resolve({ connected: false, team_name: '' }),
         api.get<GitHubStat>('/github/status').catch((): GitHubStat => ({ connected: false })),
-        isEnterprise
+        isWorkReady
           ? api.get<AtlassianStat>('/atlassian/status').catch((): AtlassianStat => ({ connected: false }))
           : Promise.resolve<AtlassianStat>({ connected: false }),
       ]);
@@ -514,6 +517,59 @@ export default function Settings() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const workRuntimeActive = enterpriseEnabled && enterpriseRuntimeReady;
+  const wasWorkRuntimeActiveRef = useRef(workRuntimeActive);
+
+  useEffect(() => {
+    const wasActive = wasWorkRuntimeActiveRef.current;
+    wasWorkRuntimeActiveRef.current = workRuntimeActive;
+    if (!workRuntimeActive || wasActive) return;
+
+    let cancelled = false;
+    setConnectionStatus((prev) => ({
+      ...prev,
+      Slack: { ...prev.Slack, loading: true },
+      Atlassian: { ...prev.Atlassian, loading: true },
+    }));
+    void (async () => {
+      type SlackStat = { connected: boolean; team_name: string };
+      type AtlassianStat = { connected: boolean; email?: string; site?: string };
+      const [slack, atlassian] = await Promise.all([
+        api.get<SlackStat>('/slack/status').catch(() => ({ connected: false, team_name: '' })),
+        api.get<AtlassianStat>('/atlassian/status').catch((): AtlassianStat => ({ connected: false })),
+      ]);
+      if (cancelled) return;
+      setConnectionStatus((prev) => ({
+        ...prev,
+        Slack: { loading: false, connected: !!slack.connected, label: slack.team_name || '' },
+        Atlassian: { loading: false, connected: !!atlassian.connected, label: atlassian.email || atlassian.site || '' },
+      }));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [workRuntimeActive]);
+
+  useEffect(() => {
+    if (!syncHelpOpen) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (syncHelpRef.current && !syncHelpRef.current.contains(e.target as Node)) {
+        setSyncHelpOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSyncHelpOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [syncHelpOpen]);
 
   const handlePushToggle = async () => {
     setPushToggling(true);
@@ -1058,7 +1114,7 @@ export default function Settings() {
                     }`}
                     aria-hidden="true"
                   />
-                  <span>{enterpriseEnabled ? 'Gemini Enterprise' : 'Gemini'}</span>
+                  <span>Gemini</span>
                 </button>
 
                 <button
@@ -1814,11 +1870,26 @@ export default function Settings() {
         <div className={cardClass}>
           <div className="flex items-center gap-2 mb-5">
             <h2 className="text-lg font-semibold">Sync</h2>
-            <div className="group relative ml-1">
-              <Icon name="help_outline" size={18} className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 cursor-help" />
-              <div className="absolute bottom-full left-0 mb-2 w-72 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-700 dark:text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg z-[60]">
-                Keep your settings the same across all your devices using a private git repo you own.
-              </div>
+            <div ref={syncHelpRef} className="relative ml-1">
+              <button
+                type="button"
+                aria-label="About settings sync"
+                aria-expanded={syncHelpOpen}
+                data-testid="sync-help-button"
+                onClick={() => setSyncHelpOpen((v) => !v)}
+                className="p-1 rounded-md text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-colors"
+              >
+                <Icon name="help_outline" size={18} />
+              </button>
+              {syncHelpOpen && (
+                <div
+                  role="tooltip"
+                  data-testid="sync-help-popover"
+                  className="absolute bottom-full left-0 mb-2 w-72 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-700 dark:text-slate-300 shadow-lg z-[60]"
+                >
+                  Keep your settings the same across all your devices using a private git repo you own.
+                </div>
+              )}
             </div>
           </div>
 
@@ -2344,7 +2415,7 @@ export default function Settings() {
 
         {/* Right Column */}
         <div className="space-y-4">
-          {/* 1. How {osLabel} works (including Power user mode & Enterprise extension) */}
+          {/* 1. How {osLabel} works (including Work mode) */}
           <div className={prefCardClass}>
             <h2 className="text-base font-semibold mb-2.5">How {osLabel} works</h2>
             <div className="space-y-2.5">
@@ -2418,41 +2489,70 @@ export default function Settings() {
                 </div>
               </div>
 
-              {/* Power user mode */}
-              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                <div className="pr-3">
-                  <div className="flex items-center gap-1.5">
-                    <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Power user mode</p>
-                    <div className="group relative">
-                      <Icon name="help_outline" size={15} className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 cursor-help" />
-                      <div className="absolute left-0 top-full mt-1 w-80 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-700 dark:text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg z-10">
-                        <p className="font-semibold text-slate-900 dark:text-white mb-1">What this unlocks</p>
-                        <p className="mb-2"><strong>Delegate tab:</strong> see suggested tasks an agent could pick up and hand them off with one click.</p>
-                        <p className="mb-2"><strong>Shared Workspace tab:</strong> a message board where multiple agents leave each other notes mid-task, so they can build on each other's findings.</p>
-                        <p className="mb-2"><strong>ostk browser:</strong> read-only view of the underlying kernel files (decisions, tasks history, audit log) for verifying what actually happened.</p>
-                        <p>Both are useful when you run multiple agents in parallel. Most people will not need them.</p>
-                      </div>
+              {/* Work mode */}
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800" data-testid="enterprise-extension-card">
+                <div className="flex items-center justify-between mb-1.5">
+                  <h3 className="text-sm font-medium text-slate-800 dark:text-slate-200">Work mode</h3>
+                  <Toggle
+                    checked={enterpriseEnabled}
+                    disabled={enterpriseSaving}
+                    onChange={() => { void setEnterpriseEnabled(!enterpriseEnabled); }}
+                    testId="enterprise-extension-toggle"
+                    label="Work mode"
+                  />
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Turns on optional Portfolio, Executive Summary, Slack, Jira, and Confluence pages, dashboard widgets, and background sync. Turning Work mode off pauses sync and hides work views while preserving your saved connections and setup.
+                </p>
+                {enterpriseEnabled && (
+                  <div className="mt-3 space-y-2.5">
+                    <div data-testid="work-mode-status-pills" className="flex flex-wrap gap-2">
+                      <span
+                        data-testid="work-mode-pill-slack"
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
+                          connectionStatus.Slack.connected
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            connectionStatus.Slack.connected ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
+                          }`}
+                        />
+                        {`Slack: ${connectionStatus.Slack.connected ? 'Connected' : 'Not connected'}`}
+                      </span>
+                      <span
+                        data-testid="work-mode-pill-atlassian"
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
+                          connectionStatus.Atlassian.connected
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            connectionStatus.Atlassian.connected ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
+                          }`}
+                        />
+                        {`Jira & Confluence: ${connectionStatus.Atlassian.connected ? 'Connected' : 'Not connected'}`}
+                      </span>
+                      <span
+                        data-testid="work-mode-pill-portfolio"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                        Portfolio &amp; Executive Summary: Enabled
+                      </span>
+                    </div>
+                    <div
+                      data-testid="work-mode-ai-disclosure"
+                      className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
+                    >
+                      Work data stays on your Mac until you ask AI to summarize, chat about, or draft a reply to an item. Selected content is then sent to the AI provider you choose under that account's terms. Make sure your workplace policies allow using your connected AI accounts with work content.
                     </div>
                   </div>
-                  <p className="text-xs text-slate-500">Shows advanced agent tabs (Delegate, Shared Workspace) and the ostk browser in the sidebar.</p>
-                </div>
-                <Toggle checked={powerUserMode} onChange={() => setPowerUserMode(!powerUserMode)} testId="power-user-toggle" label="Power user mode" />
-              </div>
-
-              {/* Enterprise and Work extension */}
-              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between" data-testid="enterprise-extension-card">
-                <div className="pr-3">
-                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Enterprise and Work extension</p>
-                  <p className="text-xs text-slate-500">
-                    Turns on optional Portfolio, Executive Summary, Slack, Jira, Confluence, and Admin surfaces. Restart the backend after turning this on.
-                  </p>
-                </div>
-                <Toggle
-                  checked={enterpriseEnabled}
-                  onChange={() => setEnterpriseEnabled(!enterpriseEnabled)}
-                  testId="enterprise-extension-toggle"
-                  label="Enterprise and Work extension"
-                />
+                )}
               </div>
             </div>
           </div>
@@ -2596,7 +2696,6 @@ export default function Settings() {
                 { featureLabel: 'Activity', displayLabel: 'Activity' },
                 { featureLabel: 'The Arcade', displayLabel: 'The Arcade' },
                 { featureLabel: 'Cost Tracking', displayLabel: 'Usage' },
-                ...(powerUserMode ? [{ featureLabel: 'ostk', displayLabel: 'ostk' }] : []),
                 ...(enterpriseEnabled
                   ? [
                       { featureLabel: 'Portfolio', displayLabel: 'Portfolio' },

@@ -96,7 +96,7 @@ describe('App routing', () => {
     expect(window.location.pathname).toBe('/activity')
   })
 
-  it('renders 404 route-not-found for enterprise and purged routes when enterpriseEnabled is false', async () => {
+  it('renders 404 route-not-found with Work mode copy when enterpriseEnabled is false', async () => {
     for (const blockedPath of [
       '/admin',
       '/portfolio',
@@ -114,49 +114,46 @@ describe('App routing', () => {
     ]) {
       window.history.pushState({}, '', blockedPath)
       const { unmount } = render(<App />)
-      expect(await screen.findByTestId('route-not-found')).toBeInTheDocument()
+      const notFound = await screen.findByTestId('route-not-found')
+      expect(notFound).toBeInTheDocument()
+      expect(notFound).toHaveTextContent('This page is unavailable or belongs to optional Work mode.')
+      expect(notFound).not.toHaveTextContent('Enterprise and Work Extension')
       expect(screen.queryByTestId('page-admin-overview')).not.toBeInTheDocument()
       unmount()
     }
   })
 
-  it('mounts enterprise routes (/admin, /portfolio, /jira, /slack, /share/:token) when enterpriseEnabled is true', async () => {
+  it('mounts Work mode routes (/portfolio, /executive-summary, /jira, /confluence, /slack) when enterpriseEnabled is true while keeping Team-only routes (/admin, /share/:token, /invite/:token) 404', async () => {
     useAppStore.setState({ enterpriseEnabled: true } as never)
 
-    window.history.pushState({}, '', '/admin')
-    const r1 = render(<App />)
-    expect(await screen.findByTestId('page-admin-overview')).toBeInTheDocument()
-    r1.unmount()
+    for (const [workPath, testId] of [
+      ['/portfolio', 'page-portfolio'],
+      ['/executive-summary', 'page-exec-summary'],
+      ['/jira', 'page-jira'],
+      ['/confluence', 'page-confluence'],
+      ['/slack', 'page-slack'],
+    ] as const) {
+      window.history.pushState({}, '', workPath)
+      const view = render(<App />)
+      expect(await screen.findByTestId(testId)).toBeInTheDocument()
+      view.unmount()
+    }
 
-    window.history.pushState({}, '', '/portfolio')
-    const r2 = render(<App />)
-    expect(await screen.findByTestId('page-portfolio')).toBeInTheDocument()
-    r2.unmount()
-
-    window.history.pushState({}, '', '/share/abc123')
-    const r3 = render(<App />)
-    expect(await screen.findByTestId('page-share')).toBeInTheDocument()
-    expect(screen.queryByTestId('footer')).not.toBeInTheDocument()
-    r3.unmount()
+    for (const teamOnlyPath of ['/admin', '/share/abc123', '/invite/abc123']) {
+      window.history.pushState({}, '', teamOnlyPath)
+      const view = render(<App />)
+      expect(await screen.findByTestId('route-not-found')).toBeInTheDocument()
+      expect(screen.queryByTestId('page-admin-overview')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('page-share')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('page-invite')).not.toBeInTheDocument()
+      view.unmount()
+    }
   })
 
   it('Footer is visible on an authenticated route', async () => {
     window.history.pushState({}, '', '/')
     render(<App />)
     expect(await screen.findByTestId('footer')).toBeInTheDocument()
-  })
-
-  it('Footer is not visible on /share/:token or /invite/:token when enterpriseEnabled is true', () => {
-    useAppStore.setState({ enterpriseEnabled: true } as never)
-    window.history.pushState({}, '', '/share/abc123')
-    const r1 = render(<App />)
-    expect(screen.queryByTestId('footer')).not.toBeInTheDocument()
-    r1.unmount()
-
-    window.history.pushState({}, '', '/invite/abc123')
-    const r2 = render(<App />)
-    expect(screen.queryByTestId('footer')).not.toBeInTheDocument()
-    r2.unmount()
   })
 
   it('Footer is not visible on onboarding (OnboardingWizard pre-auth screen)', () => {
