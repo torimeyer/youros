@@ -3644,15 +3644,16 @@ class OstkService:
         ``work list --json`` emits the arrow-prefixed form ("→407"). Both
         map to the same task; without this normalization the spec status
         never flipped to Complete because the lookup always missed.
+
+        ostk also pads small numbers for display ("→007") while the ledger
+        stores 7, so leading zeros are dropped too. Without that, none of a
+        new user's first 99 tasks could be matched.
         """
         if not tid:
             return ""
         s = str(tid).strip()
-        if s.startswith("→"):
-            return s[1:]
-        if s.startswith("->"):
-            return s[2:]
-        return s
+        s = s.removeprefix("→").removeprefix("->")
+        return s.lstrip("0") or "0" if s.isdecimal() else s
 
     def _parse_doc_frontmatter(self, path: Path, fallback_status: str) -> dict:
         """Read YAML front matter from a markdown file.
@@ -4916,7 +4917,7 @@ class OstkService:
         except json.JSONDecodeError:
             return []
 
-    async def profile_cache(self, per_driver: bool = False) -> dict:
+    async def profile_cache(self, per_driver: bool = False, since: Optional[str] = None) -> dict:
         """Return cache efficiency metrics from ``ostk profile cache --json``.
 
         Returns an empty dict when the command fails or there are no rows.
@@ -4924,6 +4925,8 @@ class OstkService:
         args = ["profile", "cache", "--json"]
         if per_driver:
             args.append("--per-driver")
+        if since:
+            args.extend(["--since", since])
         try:
             raw = await self._run(*args, timeout=15)
         except OstkError:

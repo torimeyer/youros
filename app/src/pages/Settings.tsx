@@ -2711,7 +2711,7 @@ export default function Settings() {
                 <h2 className="text-lg font-semibold">ADHD mode</h2>
                 <Toggle checked={adhdEnabled} onChange={handleAdhdToggle} testId="adhd-toggle" label="ADHD mode" />
               </div>
-              <p className="text-sm text-slate-600 dark:text-slate-400 mb-5">Get regular check-ins while agents work, see where you left off when you come back, and get one clear recommendation instead of a list.</p>
+              <p className="text-sm text-slate-600 dark:text-slate-400 mb-5">Get regular check-ins while agents work. Turn on Reduce choices to see one recommendation at a time.</p>
               <div className={`space-y-5 ${adhdEnabled ? '' : 'opacity-40 pointer-events-none'}`}>
                 <div>
                   <label htmlFor="adhd-interval-slider" className="text-sm text-slate-700 dark:text-slate-300 mb-1 block">Check-in interval</label>
@@ -2731,13 +2731,6 @@ export default function Settings() {
                     />
                     <span className="text-sm text-slate-700 dark:text-slate-300 w-16 text-right font-mono">{adhdCheckInSeconds}s</span>
                   </div>
-                </div>
-                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                  <div className="pr-3">
-                    <p className="text-sm text-slate-700 dark:text-slate-300">Welcome back summary</p>
-                    <p className="text-xs text-slate-500">When you return after 5+ minutes, show you where you left off</p>
-                  </div>
-                  <div className="w-2 h-2 rounded-full bg-green-400 flex-shrink-0" title="Always on when focus mode is active" />
                 </div>
                 <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
                   <div className="pr-3">

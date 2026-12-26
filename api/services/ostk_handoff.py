@@ -695,6 +695,14 @@ async def execute_runtime_handoff(
         context_pages=effective_context_pages,
     )
 
+    from services.live_task_plan import read_plan
+    plan = read_plan("agent", (source_meta or {}).get("plan_key") or source_agent) if source_agent else {"todos": []}
+    unfinished = [item["subject"] for item in plan["todos"] if item["status"] != "completed"]
+    if unfinished:
+        handoff_prompt += "\n\nUnfinished checklist from the previous run:\n" + "\n".join(
+            f"- {subject}" for subject in unfinished
+        )[:8000]
+
     default_model_for_runtime = (
         target_model.strip()
         if (target_model and target_model.strip())

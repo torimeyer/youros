@@ -222,6 +222,7 @@ describe('Agents page Continue with another AI + ReceiptPanel integration', () =
     // Journey 3: Open HandoffRuntimeModal from /agents and confirm handoff
     const activeHandoffBtn = screen.getByTestId('handoff-agent-worker-active')
     expect(activeHandoffBtn).toHaveTextContent('Continue with another AI')
+    expect(activeHandoffBtn).toHaveClass('shrink-0', 'whitespace-nowrap')
     fireEvent.click(activeHandoffBtn)
     expect(screen.getByTestId('handoff-runtime-modal')).toBeInTheDocument()
     expect(screen.getByTestId('handoff-still-running-note')).toHaveTextContent('worker-active is still running')

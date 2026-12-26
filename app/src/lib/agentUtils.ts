@@ -59,6 +59,7 @@ export interface AgentInfo {
   budget?: string;
   timestamp?: string;
   spawned_at?: string;
+  plan_key?: string;
   /** Last heartbeat ISO timestamp from the backend. Used by isAgentActive
    *  to keep an agent visible in the Active list when the stale sweep
    *  raced ahead of a still-working agent. */

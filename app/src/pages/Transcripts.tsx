@@ -65,7 +65,7 @@ const LEADING_BRACKET_TAG_RE = /^\s*\[(?:MAILBOX|SYSTEM|SYSTEM_MESSAGE|AUTO)\]\s
 const LEADING_LOCKS_RE = /^\s*locks\s*:\s*\[[^\]]*\]\s*/i;
 const LEADING_LOCKS_TRUNCATED_RE = /^\s*locks\s*:\s*\[[^\]]*$/i;
 const LEADING_REPO_LINE_RE = /^\s*repo\s*:\s*([^\n]+?)\s*\n+/i;
-const LEADING_REPO_PATH_RE = /^\s*repo\s*:\s*((?:~\/|\/|\.\/)[^\s,;]+)(?:\s*[-:|.]\s*|\s+)/i;
+const LEADING_REPO_PATH_RE = /^\s*repo\s*:\s*((?:~[\\/]|\/|\.[\\/]|[A-Za-z]:[\\/]|\\\\)[^\s,;]+)(?:\s*[-:|.]\s*|\s+)/i;
 const LEADING_REPO_SEP_RE = /^\s*repo\s*:\s*([^\n]{1,60}?)\s*(?:-\s+|\|\s+|:\s+|\.\s+)/i;
 const LEADING_REPO_TOKEN_RE = /^\s*repo\s*:\s*([A-Za-z0-9._-]+)\s+(?=\S)/i;
 const LEADING_REPO_ONLY_RE = /^\s*repo\s*:\s*(.+?)\s*$/i;
@@ -73,8 +73,16 @@ const LEADING_REPO_ONLY_RE = /^\s*repo\s*:\s*(.+?)\s*$/i;
 function normalizeRepoLabel(rawRepo: string): string {
   const cleaned = rawRepo.trim().replace(/^["']|["']$/g, "");
   if (!cleaned) return "";
-  if (cleaned.startsWith("/") || cleaned.startsWith("~/") || cleaned.startsWith("./")) {
-    const parts = cleaned.replace(/\/+$/, "").split("/");
+  if (
+    cleaned.startsWith("/") ||
+    cleaned.startsWith("~/") ||
+    cleaned.startsWith("~\\") ||
+    cleaned.startsWith("./") ||
+    cleaned.startsWith(".\\") ||
+    cleaned.startsWith("\\\\") ||
+    /^[A-Za-z]:[\\/]/.test(cleaned)
+  ) {
+    const parts = cleaned.replace(/[\\/]+$/, "").split(/[\\/]/);
     return parts[parts.length - 1] || cleaned;
   }
   return cleaned;

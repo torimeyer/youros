@@ -25,6 +25,7 @@ from services.chat_providers import (
     stream_group_broadcast,
     stream_multi_ai_conversation,
 )
+from services.live_task_plan import Kind, TaskStream, plan_path, read_plan
 from services.memory_trigger import handle as _handle_memory_trigger
 from config import PROJECT_ROOT
 from services.chat_context_provider import context_provider
@@ -943,6 +944,11 @@ async def call_model(
     return full_text
 
 
+@router.get("/api/task-plan/{kind}")
+def get_task_plan(kind: Kind, key: str):
+    return read_plan(kind, key)
+
+
 @router.get("/api/chat/history")
 async def get_chat_history():
     """Return all saved chat tabs and the active tab id."""
@@ -963,6 +969,7 @@ async def put_chat_history(body: dict):
 async def delete_chat_history_tab(tab_id: str):
     """Delete a single chat tab and record a tombstone so stale devices cannot resurrect it."""
     saved = chat_history_store.delete_tab_tombstone(tab_id)
+    plan_path("chat", tab_id).unlink(missing_ok=True)
     resp: dict = {"result": "deleted", "data": saved, "tabs": saved.get("tabs", [])}
     if "revision" in saved:
         resp["revision"] = saved["revision"]
@@ -973,6 +980,8 @@ async def delete_chat_history_tab(tab_id: str):
 async def clear_chat_history():
     """Clear all saved chat tabs."""
     chat_history_store.clear()
+    for path in plan_path("chat", "").parents[1].glob("*/task.md"):
+        path.unlink(missing_ok=True)
     return {"result": "cleared"}
 
 
@@ -1432,6 +1441,7 @@ class _TerminalTrackingWS:
         self._inner = inner
         self.terminal_sent: bool = False
         self._tab_id = tab_id
+        self._plan = TaskStream(tab_id) if tab_id else None
         # Set when the client disconnected mid-turn. The turn keeps running
         # to completion; failed sends are swallowed instead of raising.
         self.client_gone: bool = False
@@ -1444,6 +1454,15 @@ class _TerminalTrackingWS:
         return "".join(self.collected_tokens)
 
     async def send_json(self, data: dict) -> None:
+        if self._plan and isinstance(data, dict):
+            try:
+                update = self._plan.consume(data)
+                if update and data.get("type") == "todo-list":
+                    data = update
+                elif update and not self.client_gone:
+                    await self._inner.send_json(update)
+            except (OSError, ValueError, TypeError):
+                _context_log.warning("Could not update task checklist", exc_info=True)
         # Inject tab_id into every streaming frame so the frontend can filter by tab
         is_terminal = (
             isinstance(data, dict) and data.get("type") in _TERMINAL_FRAME_TYPES

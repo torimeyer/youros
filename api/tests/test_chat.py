@@ -3167,7 +3167,7 @@ class TestBroadcastNoToolLeak:
                 return _empty()
 
             async def get_final_message(self):
-                final = MagicMock()
+                final = MagicMock(id="mock-message")
                 final.usage.input_tokens = 1
                 final.usage.output_tokens = 1
                 final.usage.cache_creation_input_tokens = 0

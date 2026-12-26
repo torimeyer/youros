@@ -10501,6 +10501,8 @@ def test_complete_agent_hook_uses_tool_use_id_for_parallel_safety(tmp_path):
     fake_curl.write_text(
         "#!/bin/bash\n"
         f'printf "%s\\n" "$@" >> "{curl_log}"\n'
+        # Let both detached heartbeat loops finish inside this fixture.
+        'case "$*" in *"/api/agents") echo \'{"agents":[{"name":"first-task","status":"completed"},{"name":"second-task","status":"completed"}]}\' ;; esac\n'
         'exit 0\n'
     )
     fake_curl.chmod(0o755)

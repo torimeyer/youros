@@ -36,7 +36,7 @@ import {
 } from '../lib/roadmapChatCommand'
 import { isPeerChatIntent } from '../lib/peerChatIntentDetector'
 import { PlanBanner } from './PlanBanner'
-import { TodoListPanel, type Todo } from './TodoListPanel'
+import { LiveTaskPlan, type TaskPlan } from './TodoListPanel'
 import FileChangesPanel, { type FileChange } from './FileChangesPanel'
 import AttachmentPicker, { type AttachmentFile } from './AttachmentPicker'
 import { PeerChatTurnsPicker } from './PeerChatTurnsPicker'
@@ -136,6 +136,7 @@ interface ToolCall {
 }
 
 interface Message {
+  server_saved?: boolean
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
@@ -177,6 +178,25 @@ interface GiphyResult {
   url: string
   preview: string
   title: string
+}
+
+// Older clients omitted the assistant ID. Keep the browser bubble (and
+// its reactions) when the only other reply in that turn is its server copy.
+// Never hide a message that another thread or reply points to.
+function reconcileLegacyReplies(messages: Message[]): Message[] {
+  const referenced = new Set(messages.flatMap(m => [m.replyTo, m.thread_id]))
+  return messages.filter((msg, i) => {
+    if (!msg.server_saved || !msg.id?.startsWith('srv-') || msg.role !== 'assistant' ||
+        !msg.content || !msg.model || referenced.has(msg.id)) return true
+    const before = messages[i - 1]
+    const after = messages[i + 1]
+    const client = before?.role === 'user' ? after : before
+    const start = client === after ? i - 1 : i - 2
+    if (messages[start]?.role !== 'user' || messages[start + 3]?.role === 'assistant') return true
+    return !(client?.role === 'assistant' && !client.server_saved &&
+      client.model === msg.model && client.content === msg.content &&
+      (client.thread_id ?? null) === (msg.thread_id ?? null))
+  })
 }
 
 export interface ChatTab {
@@ -636,7 +656,7 @@ export function ChatPanel() {
   const [tabs, setTabs] = useState<ChatTab[]>(() => {
     try {
       const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(CHAT_CACHE_KEY) : null
-      const msgs: Message[] = saved ? JSON.parse(saved) : []
+      const msgs: Message[] = saved ? reconcileLegacyReplies(JSON.parse(saved)) : []
       const firstTab: ChatTab = { id: genId(), name: deriveTabName(msgs), messages: msgs }
       return [firstTab]
     } catch {
@@ -755,7 +775,7 @@ export function ChatPanel() {
   } | null>(null)
   const [inlinePrompt, setInlinePrompt] = useState<{ label: string; placeholder: string; prefix: string } | null>(null)
   const [planBannerPending, setPlanBannerPending] = useState<{ id: string; plan: string } | null>(null)
-  const [currentTodos, setCurrentTodos] = useState<Todo[]>([])
+  const [plans, setPlans] = useState<Record<string, TaskPlan>>({})
 
   // Per-provider explicit model selections (persisted to localStorage and /settings).
   const selectedModelsUserEditedRef = useRef<Set<string>>(new Set())
@@ -1586,9 +1606,9 @@ export function ChatPanel() {
         setPlanBannerPending({ id: data.id, plan: data.plan })
       }
     } else if (lastMessage.type === 'todo-list') {
-      const data = lastMessage as unknown as { todos: Todo[] }
+      const data = lastMessage as unknown as TaskPlan
       if (Array.isArray(data.todos)) {
-        setCurrentTodos(data.todos)
+        setPlans(prev => ({ ...prev, [targetTabId]: data }))
       }
     } else if (lastMessage.type === 'receipts-warning') {
       const warningMsg = (lastMessage as unknown as { message: string }).message
@@ -1980,7 +2000,7 @@ export function ChatPanel() {
         if (cancelled) return
         const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
         if (serverTabs.length > 0) {
-          setTabs(serverTabs)
+          setTabs(serverTabs.map(tab => ({ ...tab, messages: reconcileLegacyReplies(tab.messages ?? []) })))
           const activeId = data.active_tab_id && serverTabs.some((t) => t.id === data.active_tab_id)
             ? data.active_tab_id
             : serverTabs[0].id
@@ -2382,7 +2402,6 @@ export function ChatPanel() {
     text: string,
     options?: { modelOverride?: string; forceSingleModel?: boolean },
   ) => {
-    setCurrentTodos([])
     // Handle /giphy command
     if (text.trim().toLowerCase().startsWith('/giphy')) {
       const searchTerm = text.trim().slice(6).trim()
@@ -2526,6 +2545,7 @@ export function ChatPanel() {
     send({
       model: wsModel,
       messages: apiMessages,
+      assistant_message_id: assistantMessage.id,
       tools: true,
       tab_id: activeTabId,
       replyToId: effectiveReplyingTo || undefined,
@@ -2716,6 +2736,7 @@ export function ChatPanel() {
 
     // Send messages with GIF URLs so the AI can see them
     const apiMessages = updatedMessages.map(m => ({
+      id: m.id,
       role: m.role,
       content: m.gifUrl ? `[gif:${m.gifUrl}]` : (m.content || ''),
     }))
@@ -2726,6 +2747,7 @@ export function ChatPanel() {
     send({
       model: `@${defaultChatModel}`,
       messages: apiMessages,
+      assistant_message_id: assistantMessage.id,
       tools: true,
       tab_id: activeTabId,
       // All pill: when sideBySideEnabled is on, fan out to Claude
@@ -2959,6 +2981,7 @@ export function ChatPanel() {
     })
     if (!ok) return
     const freshTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
+    setPlans({})
     setTabs([freshTab])
     setActiveTabId(freshTab.id)
     setHistoryTrimNoticeByTab({})
@@ -3223,7 +3246,19 @@ export function ChatPanel() {
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto px-4 lg:px-10 py-4 space-y-4">
+      <style>{`
+        .chat-work { container-type: inline-size; }
+        .chat-work-inner > .task-plan { max-height: 40%; border-top-width: 1px; }
+        @container (min-width: 760px) {
+          .chat-work-inner { flex-direction: row; }
+          .chat-work-inner > .task-plan { max-height: 100%; width: 38%; border-top-width: 0; border-left-width: 1px; }
+          .chat-work-inner > .task-plan:has(button[aria-expanded=false]) { width: 12rem; }
+
+        }
+      `}</style>
+      <div className="chat-work flex flex-1 min-h-0 flex-col">
+      <div className="chat-work-inner flex flex-1 min-h-0 flex-col">
+      <div className="chat-transcript min-h-0 min-w-0 flex-1 overflow-y-auto px-4 lg:px-10 py-4 space-y-4">
         {messages.length === 0 && (
           <div className="flex flex-col items-center justify-center py-12 px-6">
             <Icon name="chat" className="text-5xl text-slate-700 mb-3" />
@@ -3706,9 +3741,6 @@ export function ChatPanel() {
             onCancel={() => setInlinePrompt(null)}
           />
         )}
-        {currentTodos.length > 0 && (
-          <TodoListPanel todos={currentTodos} />
-        )}
         {planBannerPending && (
           <PlanBanner
             plan={planBannerPending.plan}
@@ -3731,6 +3763,12 @@ export function ChatPanel() {
           />
         )}
         <div ref={messagesEndRef} />
+      </div>
+
+      {(historyHydrated || plans[activeTabId]) && (
+        <LiveTaskPlan key={activeTabId} kind="chat" owner={activeTabId} live={isStreaming} frame={plans[activeTabId]} />
+      )}
+      </div>
       </div>
 
       {/* Giphy picker */}
@@ -4015,7 +4053,7 @@ export function ChatPanel() {
                       className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer shrink-0"
                     >
                       <Icon name="swap_horiz" className="text-sm text-slate-500 dark:text-slate-400" />
-                      <span>Hand off</span>
+                      <span className="whitespace-nowrap">Hand off</span>
                       <svg
                         aria-hidden="true"
                         viewBox="0 0 12 12"

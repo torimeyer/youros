@@ -1300,6 +1300,62 @@ describe('ChatPanel', () => {
       expect(document.getElementById('msg-cancel-test-msg')).toBeTruthy()
     })
 
+    it('sends the assistant bubble ID so server and browser saves merge', () => {
+      render(<ChatPanel />)
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'What does hand off mean?' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      const saved = JSON.parse(localStorage.getItem('myos-chat-messages') || '[]')
+      expect(saved.at(-1).role).toBe('assistant')
+      expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({assistant_message_id: saved.at(-1).id}))
+    })
+
+    it('shows one legacy server and browser pair while preserving repeated answers across turns and providers', () => {
+      const reply = {role: 'assistant', model: 'claude', content: 'A repeated answer'}
+      localStorage.setItem('myos-chat-messages', JSON.stringify([
+        {role: 'user', id: 'u', content: 'Question'},
+        {...reply, id: 'browser'},
+        {...reply, id: 'srv-123', server_saved: true},
+        {role: 'user', id: 'u2', content: 'Repeat'},
+        {...reply, id: 'browser2'},
+        {...reply, id: 'srv-124', server_saved: true, model: 'gemini'},
+      ]))
+      render(<ChatPanel />)
+      expect(screen.getAllByText('A repeated answer')).toHaveLength(3)
+      expect(document.getElementById('msg-browser')).toBeTruthy()
+      expect(document.getElementById('msg-srv-123')).toBeNull()
+    })
+
+    it('restores the plan and one legacy reply from server history after hydration', async () => {
+      const { api } = await import('../lib/api')
+      const get = vi.mocked(api.get)
+      const original = get.getMockImplementation()!
+      const reply = {role: 'assistant', model: 'claude', content: 'One saved reply'}
+      get.mockImplementation(async path => {
+        if (path === '/chat/history') return {active_tab_id: 'saved', tabs: [
+          {id: 'saved', name: 'Saved', messages: [
+            {id: 'q', role: 'user', content: 'A question'}, {...reply, id: 'browser'},
+            {...reply, id: 'srv-legacy', server_saved: true},
+          ]},
+          {id: 'other', name: 'Separate', messages: []},
+        ]}
+        if (path === '/task-plan/chat?key=saved') return {title: 'Saved plan', todos: [
+          {subject: 'Check the result', status: 'in_progress', minutes: 3},
+        ]}
+        return {}
+      })
+      try {
+        render(<ChatPanel />)
+        expect(await screen.findByText('Saved plan')).toBeVisible()
+        expect(screen.getAllByText('One saved reply')).toHaveLength(1)
+        expect(get.mock.calls.filter(([url]) => url.startsWith('/task-plan/chat'))).toHaveLength(1)
+        fireEvent.click(screen.getByText('Separate'))
+        expect(screen.queryByText('Saved plan')).toBeNull()
+      } finally {
+        get.mockImplementation(original)
+      }
+    })
+
     it('calls api.get on mount to hydrate history from server', async () => {
       // Verify the component requests chat history from the server when it mounts.
       // The default mock returns empty tabs so we just confirm the call was made.

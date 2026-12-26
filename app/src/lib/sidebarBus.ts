@@ -1,3 +1,5 @@
+import { useRunningAgentsStore } from '../stores/runningAgents'
+
 // Tiny in-app pub/sub that lets any page tell the sidebar "I just changed
 // agents" or "I just changed tasks" (or "I just created a spec") so the
 // badges and pages can refetch immediately instead of waiting out the next
@@ -73,7 +75,7 @@ try {
         // Note: do NOT re-post on the channel (that would cause an echo
         // loop). postMessage already does not fire onmessage in the sender.
         const name = ev.data?.name
-        if (name) dismissedAgents.add(name)
+        if (name) dismissLocally(name)
       }
     }
   }
@@ -198,13 +200,20 @@ export function _resetSidebarBus(): void {
   dismissedAgents.clear()
 }
 
+function dismissLocally(name: string) {
+  dismissedAgents.add(name)
+  const store = useRunningAgentsStore.getState()
+  const remaining = store.agents.filter(agent => agent.name !== name)
+  if (remaining.length !== store.agents.length) store.setSnapshot(remaining.length, remaining)
+}
+
 // Mark an agent name as locally dismissed. Both the Agents page (when the
 // user cancels or removes a row) and the Sidebar (when filtering the badge
 // count) consult the same set, so the badge updates in the same render
 // tick. Also fanned out to other tabs on the same origin.
 export function addDismissed(name: string): void {
   if (!name) return
-  dismissedAgents.add(name)
+  dismissLocally(name)
   try {
     channel?.postMessage({ kind: 'dismiss', name } satisfies BroadcastPayload)
   } catch {
