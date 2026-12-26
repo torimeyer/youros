@@ -176,6 +176,14 @@
               <td>Draft documents</td>
             </tr>
             <tr>
+              <td><code>~/.youros/plans/</code></td>
+              <td>Live <code>task.md</code> progress checklists under <code>chat/&lt;hash&gt;/task.md</code> and <code>agent/&lt;hash&gt;/task.md</code></td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/usage_ledger.db</code></td>
+              <td>Local SQLite usage ledger and locally observed quota window snapshots (plus <code>usage_ledger.lock</code>; no prompts, replies, or credentials)</td>
+            </tr>
+            <tr>
               <td><code>~/.youros/upgrade_cache.json</code></td>
               <td>Cached version-check result (1-hour TTL)</td>
             </tr>
@@ -184,6 +192,17 @@
       </div>
 
       <p>The repository directory holds code, configuration, and ostk state in <code>.ostk/</code>. Local fleet metrics (agent run history, token counts, and cost savings) stay strictly on disk in <code>~/.youros/</code> and <code>.ostk/</code> with zero outbound telemetry. The pre-commit hook blocks any accidental commit of session content.</p>
+
+      <h3>Local task plans (<code>task.md</code>): retention and deletion</h3>
+      <p>Multi-step chats and background agents keep live progress checklists in <code>~/.youros/plans/chat/&lt;sha256-tab-id&gt;/task.md</code> and <code>~/.youros/plans/agent/&lt;sha256-agent-key&gt;/task.md</code>. Deleting a chat tab deletes its matching <code>chat/&lt;hash&gt;/task.md</code> file immediately, and clearing chat history removes all <code>chat/*/task.md</code> files. Background agent checklists stay locally under <code>~/.youros/plans/agent/</code> until removed or purged with <code>./uninstall.sh --purge</code>.</p>
+
+      <h3>Local usage ledger, quota snapshots, and export controls</h3>
+      <ul>
+        <li><strong>SQLite usage ledger (<code>~/.youros/usage_ledger.db</code>):</strong> stores normalized token counts, model and runtime names, project folder attribution, and local dollar estimates. Conversation text, prompts, replies, and credentials are never copied into the ledger.</li>
+        <li><strong>Quota snapshots:</strong> the <code>usage_quota_snapshots</code> table stores locally observed runtime rate limits (such as Codex 5-hour and 7-day <code>rate_limits</code> windows scoped by account key, and active Claude <code>quotaLimits</code> cooldown notices) without scraping provider accounts externally.</li>
+        <li><strong>Per-source exclusions and clearing:</strong> under <strong>Usage &rarr; History &rarr; Local usage sources</strong>, you can toggle local session ingestion on or off individually for <strong>Claude Code history</strong>, <strong>Codex history</strong>, and <strong>Gemini and Antigravity history</strong>, or click <strong>Clear imported usage data</strong> to wipe imported external records while leaving your original CLI session files untouched.</li>
+        <li><strong>Local export controls:</strong> download filtered usage reports directly to your computer in <strong>CSV</strong> or <strong>Markdown</strong> format, scoped by your selected time period, scope, provider, type, project, search filter, and ledger revision.</li>
+      </ul>
 
       <h3>Local security boundaries</h3>
       <ul>
@@ -203,7 +222,7 @@
         <li><strong>Claude via Claude Code (default):</strong> message goes to the local Claude Code process, which uses your existing Claude subscription. No API key is stored by yourOS.</li>
         <li><strong>Gemini via Antigravity:</strong> message goes to Google's own Antigravity program on your computer, which uses your existing Google plan. yourOS never reads its sign-in. In chat, it runs with every tool turned off, so it cannot open files, run commands, or browse.</li>
         <li><strong>Gemini via Gemini CLI:</strong> message goes to the local Gemini CLI process using your existing Google login. No API key is stored by yourOS.</li>
-        <li><strong>Codex via Codex CLI / ChatGPT plan:</strong> message goes to your locally installed <code>codex</code> CLI (<code>codex app-server</code>) authenticated with your ChatGPT plan sign-in (<code>~/.youros/chatgpt_sign_in.json</code>, <code>0600</code>) and goes to OpenAI (<code>api.openai.com</code>) only when you pick Codex. In chat, Codex runs inside its own <code>0700</code> settings folder (<code>~/.youros/codex-home/</code>) with command, file, and browser tools turned off. Codex is chat-only; parallel background agents run on Claude Code.</li>
+        <li><strong>Codex via Codex CLI / ChatGPT plan:</strong> sent only when you choose Codex in chat. yourOS passes your chat messages (and the active repository context attached to chat) to your locally installed <code>codex</code> CLI (<code>codex app-server</code>) talking to OpenAI (<code>https://api.openai.com/v1</code>, Responses API), authenticated with your ChatGPT plan OAuth token (<code>~/.youros/chatgpt_sign_in.json</code>, <code>0600</code>, <code>chatgpt.tokens.use.direct</code> scope) via OpenAI's documented OAuth flow (<code>auth.openai.com</code>) using a random installation ID. Codex runs in an isolated <code>0700</code> settings folder (<code>~/.youros/codex-home/</code>) in <code>read-only</code> sandbox mode with <code>approvalPolicy: "never"</code>, ephemeral threads, and command, file, plugin, and browser tools disabled. Codex is chat-only today; parallel background agents run on Claude Code.</li>
         <li><strong>Anthropic API key:</strong> message goes to <code>api.anthropic.com</code> using the key you pasted.</li>
         <li><strong>Gemini API key or OAuth:</strong> message goes to Google's Gemini API.</li>
       </ul>
@@ -230,8 +249,8 @@
       <h3>Pages chat opens for you</h3>
       <p>When chat reads a web page for you, yourOS contacts that page's own address directly.</p>
 
-      <h3>Jira and Confluence checks in work mode</h3>
-      <p>Work mode is off by default. If you turn it on and connect Atlassian, yourOS checks your Jira tickets and recent Confluence pages every 5 minutes so it can notify you of changes.</p>
+      <h3>Jira and Confluence checks in Work mode</h3>
+      <p>Solo <strong>Work mode</strong> is off by default in Settings (and separate from multi-user Team mode, which remains disabled in solo installs). If you turn Work mode on and connect Atlassian, yourOS checks your Jira tickets and recent Confluence pages every 5 minutes so it can notify you of changes.</p>
 
       <h3>Settings sync between your own computers</h3>
       <p>This is off until you set it up. Once it is on, yourOS checks the git location you chose for newer settings each time it starts.</p>
@@ -307,7 +326,7 @@ yourOS backend (localhost:8000; Host-header validated against DNS rebinding)
 Credentials:   ~/.youros/ (0700 dir, 0600 secret files; owner-only permissions)
 Local guard:   Host-header validation blocks cross-origin DNS rebinding on localhost
 Worktrees:     separate git worktrees prevent branch collisions
-Fleet metrics: ~/.youros/ and .ostk/ (strictly local on disk)
+Fleet metrics: ~/.youros/usage_ledger.db, ~/.youros/plans/, and .ostk/ (strictly local on disk)
 Fonts &amp; icons: bundled locally in the app (zero Google Fonts requests)
 Telemetry:     none
 Repo:          code only</code></pre>

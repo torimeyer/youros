@@ -278,10 +278,15 @@ cd ~/youros
         </div>
 
         <div class="callout" style="margin-top: 1.5rem;">
-          <strong>Using Windows?</strong>
+          <strong>Using Windows? (WSL2 workaround; native Windows is still unverified)</strong>
           <p>
-            Native Windows is not supported yet, but you can run yourOS inside <strong>WSL2</strong> (Windows Subsystem for Linux). Open your WSL2 Ubuntu terminal, follow the <strong>Linux</strong> tab above, run <code>youros</code>, and open <code>http://localhost:8000</code> in your Windows browser.
+            Native Windows support is still in development and has not passed clean-machine installation tests yet, so direct native Windows install instructions remain disabled. You can run yourOS today using the <strong>WSL2</strong> (Windows Subsystem for Linux) workaround:
           </p>
+          <ul style="margin: 0.75rem 0 0; padding-left: 1.25rem;">
+            <li><strong>WSL2 prerequisites:</strong> Windows 10 (version 2004 or newer) or Windows 11 with WSL2 and an <strong>Ubuntu</strong> distribution installed (for example, run <code>wsl --install -d Ubuntu</code> in Windows PowerShell and restart if prompted).</li>
+            <li><strong>Install inside Ubuntu:</strong> open your WSL2 Ubuntu terminal, run the Ubuntu commands in the <strong>Linux</strong> tab above (Python 3.11+, <code>python3-venv</code>, Node.js 18+, <code>git</code>, and <code>curl</code>), and clone into your Linux home folder (<code>~/youros</code>, not <code>/mnt/c/</code>).</li>
+            <li><strong>Open in Windows:</strong> run <code>youros</code> in WSL2, then open <code>http://localhost:8000</code> in your Windows browser.</li>
+          </ul>
         </div>
       </div>
     </section>

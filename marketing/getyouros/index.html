@@ -186,17 +186,17 @@ cd ~/youros
         <div class="tab-panel" role="tabpanel" id="panel-agents" aria-labelledby="tab-agents" hidden>
           <div class="showcase-frame">
             <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/agents-phone.webp" width="860" height="1120">
-              <img src="/assets/app/agents.webp" width="1920" height="1080" decoding="async" alt="yourOS Agents screen with three agents running.">
+              <source media="(max-width: 767px)" srcset="/assets/app/agents-phone-v2.webp" width="860" height="1120">
+              <img src="/assets/app/agents-v2.webp" width="1920" height="1080" decoding="async" alt="yourOS Agents screen showing Active, Recent, Templates, and Teams tabs, running workers, a live task.md checklist, and Continue with another AI buttons.">
             </picture>
           </div>
-          <p class="showcase-caption">See every background agent, what it is working on, and which ones need you.</p>
+          <p class="showcase-caption">See every background agent under Active, Recent, Templates, and Teams, track live <code>task.md</code> checklists, or continue work with another AI.</p>
         </div>
       </div>
       <p class="showcase-note">Real screens from the app, filled with sample work.</p>
 
       <figure class="tour">
-        <video controls muted playsinline preload="none" poster="/assets/app/agents.webp" width="1280" height="720" aria-label="A 17 second silent tour of yourOS">
+        <video controls muted playsinline preload="none" poster="/assets/app/agents-v2.webp" width="1280" height="720" aria-label="A 17 second silent tour of yourOS">
           <source src="/assets/demo/youros-tour.mp4" type="video/mp4">
         </video>
         <figcaption class="showcase-note">A 17 second tour, no sound.</figcaption>
@@ -269,7 +269,7 @@ cd ~/youros
       <div class="grid-4">
         <article class="feature-card">
           <h3>Switch models, keep the conversation</h3>
-          <p>Start with Claude, ask Gemini or Codex for a second opinion, and switch back. Each model sees the conversation so far (Codex is chat today; parallel background agents run on Claude Code).</p>
+          <p>Switch between Claude, Gemini, and Codex inside a chat tab with full conversation context, or use <strong>Continue with another AI</strong> on Agents to launch a separate background worker with a handoff note.</p>
         </article>
         <article class="feature-card">
           <h3>Ideas to tasks</h3>
@@ -281,8 +281,56 @@ cd ~/youros
         </article>
         <article class="feature-card">
           <h3>Honest usage</h3>
-          <p>Clear 4-bucket usage and billing visibility by model and agent run, so nothing surprises you.</p>
+          <p>Separates flat-rate subscriptions from metered API use across Overview, Plans, and History, with local cost estimates clearly labeled against your provider billing.</p>
         </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="usage" aria-labelledby="usage-title">
+    <div class="container">
+      <div class="section-header">
+        <span class="section-eyebrow">Usage &amp; Billing</span>
+        <h2 class="section-title" id="usage-title">Clear estimates, never surprise charges</h2>
+        <p class="section-subtitle">yourOS separates flat-rate subscriptions (Claude, Google plans, and ChatGPT plans) from metered API-key requests. Dollar figures are local estimates from token counts and published rates; your provider invoice stays the source of truth for actual billed amounts, and subscription API equivalents are never billed to you.</p>
+      </div>
+
+      <div class="showcase" data-tabs>
+        <div class="tab-list" role="tablist" aria-label="yourOS usage screens">
+          <button type="button" class="tab-btn" role="tab" id="tab-usage-overview" aria-selected="true" aria-controls="panel-usage-overview" tabindex="0">Overview</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-usage-plans" aria-selected="false" aria-controls="panel-usage-plans" tabindex="-1">Plans</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-usage-history" aria-selected="false" aria-controls="panel-usage-history" tabindex="-1">History</button>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-usage-overview" aria-labelledby="tab-usage-overview">
+          <div class="showcase-frame">
+            <picture>
+              <source media="(max-width: 767px)" srcset="/assets/app/usage-overview-phone.webp" width="860" height="1120">
+              <img src="/assets/app/usage-overview.webp" width="1920" height="1080" loading="eager" alt="yourOS Usage Overview tab showing Estimated API charges, Tokens processed, Model requests, Agent runs, and billing breakdown.">
+            </picture>
+          </div>
+          <p class="showcase-caption">Overview separates subscription tokens from metered API-key spend and shows estimated API charges alongside non-billed subscription equivalents.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-usage-plans" aria-labelledby="tab-usage-plans" hidden>
+          <div class="showcase-frame">
+            <picture>
+              <source media="(max-width: 767px)" srcset="/assets/app/usage-plans-phone.webp" width="860" height="1120">
+              <img src="/assets/app/usage-plans.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Plans and Quotas tab showing Claude Max, Gemini Antigravity, and Codex Plus connection status and local quota windows.">
+            </picture>
+          </div>
+          <p class="showcase-caption">Plans and Quotas shows local plan readiness, daily activity, and last-reported local quota windows, with paid API fallback off by default.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-usage-history" aria-labelledby="tab-usage-history" hidden>
+          <div class="showcase-frame">
+            <picture>
+              <source media="(max-width: 767px)" srcset="/assets/app/usage-history-phone.webp" width="860" height="1120">
+              <img src="/assets/app/usage-history.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Usage History tab showing usage by project, usage by spec build, local source toggles, and CSV or Markdown download.">
+            </picture>
+          </div>
+          <p class="showcase-caption">History groups usage by project and spec build, lets you exclude local provider sources or clear imported rows, and exports filtered CSV or Markdown reports.</p>
+        </div>
       </div>
     </div>
   </section>
@@ -368,7 +416,8 @@ cd ~/youros
     "https://getyouros.com/assets/app/home.webp",
     "https://getyouros.com/assets/app/specs.webp",
     "https://getyouros.com/assets/app/tasks.webp",
-    "https://getyouros.com/assets/app/agents.webp"
+    "https://getyouros.com/assets/app/agents-v2.webp",
+    "https://getyouros.com/assets/app/usage-overview.webp"
   ],
   "license": "https://opensource.org/license/mit",
   "isAccessibleForFree": true,

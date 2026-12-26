@@ -176,10 +176,26 @@
     </div>
   </section>
 
-  <section class="doc-section">
+  <section class="doc-section" id="live-plans">
     <div class="container container-narrow">
-      <h2>What yourOS adds</h2>
-      <p>yourOS gives plans and tasks their own screens, so they last no matter which session you open. You can search past plans, tasks, and decisions in one place, and new agents can start from the task and its plan.</p>
+      <h2>What yourOS adds: live <code>task.md</code> checklists</h2>
+      <p>yourOS gives plans and tasks their own screens, so they last no matter which session you open. For multi-step chat jobs and background agents, yourOS also keeps a live <code>task.md</code> checklist in <code>~/.youros/plans/</code> with milestones, step progress, and remaining minutes:</p>
+      <div class="code-block">
+        <div class="code-block-header"><span>Verified task.md format</span></div>
+        <pre><code># Task: Retry failed sign-ins with a short wait
+
+Progress: 1 of 3 steps done (33%), 2 left, ~4m remaining.
+
+## Core retry
+- [x] 1. Add exponential backoff helper (~2m)
+- [/] 2. Handle 429 and 503 status codes (~2m)
+## Verification
+- [ ] 3. Add unit tests for backoff cap (~2m)</code></pre>
+      </div>
+      <ul>
+        <li><strong>Which providers report live progress:</strong> <strong>Claude</strong> (Claude Code subscription and Anthropic API) updates via live <code>TodoWrite</code> calls or Markdown checklist lines; <strong>Codex</strong> (ChatGPT plan via <code>codex app-server</code>) updates via structured <code>turn/plan/updated</code> events; and <strong>Gemini</strong> (Antigravity, Gemini CLI, or API) updates when structured <code># Task:</code> checklist lines stream in its reply.</li>
+        <li><strong>What happens after an interruption:</strong> if a turn is cancelled, disconnects, or errors mid-way, checkboxes never auto-complete. Finished <code>[x]</code> steps stay checked and any <code>[/]</code> or <code>[ ]</code> items remain open on disk so you can see exactly where work paused and resume from there.</li>
+      </ul>
       <div class="showcase-frame"><picture><source media="(max-width: 767px)" srcset="/assets/app/specs-phone.webp" width="860" height="1120"><img src="/assets/app/specs.webp" width="1920" height="1080" loading="lazy" alt="yourOS Specs screen listing three plans that are ready to build"></picture></div>
     </div>
   </section>
