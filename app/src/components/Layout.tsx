@@ -11,6 +11,7 @@ import { useAdhdMode } from '../hooks/useAdhdMode'
 import { useAppStore } from '../stores/app'
 import AdhdCheckin from './AdhdCheckin'
 import { Footer } from './Footer'
+import { MobileBottomNav } from './MobileBottomNav'
 import { PendingApprovalsBanner } from './PendingApprovalsBanner'
 import { MacAvailabilityBanner, type MacAvailabilityStatus } from './MacAvailabilityBanner'
 import {
@@ -338,7 +339,7 @@ export function Layout() {
       <main
         id="main-content"
         data-testid="main-content"
-        className={`min-h-dvh min-w-0 overflow-x-hidden flex flex-col ${isResizing || isSidebarResizing ? '' : 'transition-[margin] duration-200'}`}
+        className={`min-h-dvh min-w-0 overflow-x-hidden flex flex-col pb-16 lg:pb-0 ${isResizing || isSidebarResizing ? '' : 'transition-[margin] duration-200'}`}
         style={{
           ...(isDesktop ? (sidebarPosition === 'right' ? { marginRight: sidebarWidth } : { marginLeft: sidebarWidth }) : {}),
           ...(chatOpen && isDesktop ? (sidebarPosition === 'right' ? { marginLeft: chatWidth } : { marginRight: chatWidth }) : {}),
@@ -360,6 +361,7 @@ export function Layout() {
           <Footer />
         </div>
       </main>
+      <MobileBottomNav />
     </div>
   )
 }

@@ -1680,6 +1680,29 @@ export default function Dashboard() {
           </button>
         </div>
 
+        {/* Mobile-first live agents banner right at the top whenever agents are active */}
+        {liveAgentsCount > 0 && (
+          <button
+            type="button"
+            onClick={() => navigate('/agents')}
+            data-testid="mobile-active-agents-banner"
+            className="sm:hidden w-full mb-4 flex items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-left transition-colors hover:bg-emerald-500/15"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                  {liveAgentsCount} {liveAgentsCount === 1 ? 'agent running' : 'agents running'}
+                </p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                  Tap to watch progress or respond
+                </p>
+              </div>
+            </div>
+            <Icon name="chevron_right" size={18} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+          </button>
+        )}
+
         {visibleBanners.map((id) => widgetRenderers[id]?.())}
 
         <SmartNudgesCard />
@@ -1761,7 +1784,7 @@ export default function Dashboard() {
           type="button"
           aria-label="Open chat"
           onClick={() => useAppStore.getState().toggleChat()}
-          className="fixed bottom-4 right-4 sm:bottom-8 sm:right-8 w-14 h-14 bg-blue-500 hover:bg-blue-600 rounded-2xl flex items-center justify-center shadow-lg shadow-blue-500/25 transition-colors"
+          className="hidden lg:flex fixed bottom-4 right-4 sm:bottom-8 sm:right-8 w-14 h-14 bg-blue-500 hover:bg-blue-600 rounded-2xl items-center justify-center shadow-lg shadow-blue-500/25 transition-colors"
         >
           <Icon name="chat" className="text-white" size={28} />
         </button>
