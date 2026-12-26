@@ -1,0 +1,241 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import PhoneAccessSettings from './PhoneAccessSettings';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('PhoneAccessSettings', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('renders status, privacy note, setup steps, and paired devices', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/remote-access/status') {
+        return jsonResponse({
+          enabled: true,
+          port: 8010,
+          tailscale_host: 'my-mac.tail1234.ts.net',
+          device_count: 1,
+        });
+      }
+      if (url === '/api/remote-access/devices') {
+        return jsonResponse({
+          devices: [
+            {
+              device_id: 'dev-1',
+              label: 'Work iPhone',
+              permission: 'interact',
+              created_at: '2026-04-01T12:00:00Z',
+              last_seen_at: '2026-04-02T15:30:00Z',
+              expires_at: '2026-05-01T12:00:00Z',
+              revoked: false,
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PhoneAccessSettings />);
+
+    expect(screen.getByText('Phone & iPad Access')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Turning on Tailscale HTTPS lists your Mac's tailnet name/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/tailscale serve --bg http:\/\/127\.0\.0\.1:8010/),
+    ).toBeInTheDocument();
+
+    expect(await screen.findByText('Work iPhone')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('my-mac.tail1234.ts.net')).toBeInTheDocument();
+    expect(
+      screen.getByRole('switch', { name: /enable phone & ipad access/i }),
+    ).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('generates a 6-digit pairing code with a 5-minute countdown', async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/remote-access/status') {
+        return jsonResponse({
+          enabled: true,
+          port: 8010,
+          tailscale_host: 'my-mac.tail1234.ts.net',
+          device_count: 0,
+        });
+      }
+      if (url === '/api/remote-access/devices') {
+        return jsonResponse({ devices: [] });
+      }
+      if (url === '/api/remote-access/pairing-code' && init?.method === 'POST') {
+        return jsonResponse({
+          code: '482913',
+          label: 'Tori iPhone',
+          permission: 'interact',
+          created_at: '2026-04-02T12:00:00Z',
+          expires_at: '2026-04-02T12:05:00Z',
+          ttl_seconds: 300,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PhoneAccessSettings />);
+
+    await screen.findByText('No paired devices yet.');
+
+    fireEvent.change(screen.getByLabelText('New device label'), {
+      target: { value: 'Tori iPhone' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Pair a device' }));
+
+    expect(await screen.findByTestId('pairing-code-value')).toHaveTextContent(
+      '482913',
+    );
+    expect(screen.getByTestId('pairing-code-countdown')).toHaveTextContent(
+      'Expires in 5:00',
+    );
+
+    const pairingCall = fetchMock.mock.calls.find(
+      ([url]) => String(url) === '/api/remote-access/pairing-code',
+    );
+    expect(pairingCall).toBeDefined();
+    expect(JSON.parse(String(pairingCall?.[1]?.body))).toEqual({
+      label: 'Tori iPhone',
+      permission: 'interact',
+    });
+  });
+
+  it('updates a paired device permission level', async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/remote-access/status') {
+        return jsonResponse({
+          enabled: true,
+          port: 8010,
+          tailscale_host: '',
+          device_count: 1,
+        });
+      }
+      if (url === '/api/remote-access/devices') {
+        return jsonResponse({
+          devices: [
+            {
+              device_id: 'dev-42',
+              label: 'iPad Mini',
+              permission: 'view',
+              created_at: '2026-04-01T12:00:00Z',
+              last_seen_at: '2026-04-02T12:00:00Z',
+              expires_at: '2026-05-01T12:00:00Z',
+              revoked: false,
+            },
+          ],
+        });
+      }
+      if (
+        url === '/api/remote-access/devices/dev-42/permission' &&
+        init?.method === 'PATCH'
+      ) {
+        return jsonResponse({
+          device_id: 'dev-42',
+          label: 'iPad Mini',
+          permission: 'control',
+          created_at: '2026-04-01T12:00:00Z',
+          last_seen_at: '2026-04-02T12:00:00Z',
+          expires_at: '2026-05-01T12:00:00Z',
+          revoked: false,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PhoneAccessSettings />);
+
+    const select = (await screen.findByLabelText(
+      'Permission for iPad Mini',
+    )) as HTMLSelectElement;
+    expect(select.value).toBe('view');
+
+    fireEvent.change(select, { target: { value: 'control' } });
+
+    await waitFor(() => {
+      expect(select.value).toBe('control');
+    });
+
+    const patchCall = fetchMock.mock.calls.find(
+      ([url]) => String(url) === '/api/remote-access/devices/dev-42/permission',
+    );
+    expect(patchCall?.[1]?.method).toBe('PATCH');
+    expect(JSON.parse(String(patchCall?.[1]?.body))).toEqual({
+      permission: 'control',
+    });
+  });
+
+  it('revokes a paired device and removes it from the list', async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/remote-access/status') {
+        return jsonResponse({
+          enabled: true,
+          port: 8010,
+          tailscale_host: '',
+          device_count: 1,
+        });
+      }
+      if (url === '/api/remote-access/devices') {
+        return jsonResponse({
+          devices: [
+            {
+              device_id: 'dev-99',
+              label: 'Old Phone',
+              permission: 'interact',
+              created_at: '2026-04-01T12:00:00Z',
+              last_seen_at: '2026-04-02T12:00:00Z',
+              expires_at: '2026-05-01T12:00:00Z',
+              revoked: false,
+            },
+          ],
+        });
+      }
+      if (
+        url === '/api/remote-access/devices/dev-99/revoke' &&
+        init?.method === 'POST'
+      ) {
+        return jsonResponse({ revoked: true, device_id: 'dev-99' });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PhoneAccessSettings />);
+
+    expect(await screen.findByText('Old Phone')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('Old Phone')).not.toBeInTheDocument();
+    });
+
+    const revokeCall = fetchMock.mock.calls.find(
+      ([url]) => String(url) === '/api/remote-access/devices/dev-99/revoke',
+    );
+    expect(revokeCall?.[1]?.method).toBe('POST');
+    expect(
+      screen.getByText(/cannot erase data already cached on an offline device/i),
+    ).toBeInTheDocument();
+  });
+});

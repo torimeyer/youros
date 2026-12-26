@@ -36,6 +36,7 @@ import CustomVerbs from '../components/CustomVerbs';
 import McpInstaller from '../components/McpInstaller';
 import AiToolImporter from '../components/AiToolImporter';
 import { parseMemoryProvenance } from '../lib/parseMemoryProvenance';
+import { PhoneAccessSettings } from '../components/PhoneAccessSettings';
 
 
 type AgentPermissionMode = 'autonomous' | 'ask_before_edits';
@@ -2445,6 +2446,11 @@ export default function Settings() {
                 <Toggle checked={quietHours} onChange={handleQuietHoursToggle} testId="quiet-hours-toggle" label="Quiet Hours" />
               </div>
             </div>
+          </div>
+
+          {/* Phone & iPad Access */}
+          <div id="section-phone-access" className={activeSection !== 'section-preferences' ? 'hidden' : ''}>
+            <PhoneAccessSettings />
           </div>
 
           {/* Sidebar Features */}

@@ -42,6 +42,7 @@ from services.ostk import write_audit_entry
 from services.token_metrics import safe_record_chat_turn
 from services.tracing import trace_event
 from services.tool_executor import TOOL_DEFINITIONS, execute_tool
+from services.remote_access import is_remote_request
 import services.time_primitive as _time_primitive
 import services.user_memory_store as _user_memory_store
 import services.user_rules_store as _user_rules_store
@@ -66,6 +67,9 @@ async def _execute_tool_timed(
     break the chat response.  The tool exception (if any) is always
     re-raised so asyncio.gather(return_exceptions=True) captures it.
     """
+    if is_remote_request():
+        raise PermissionError("Mac tools are disabled for remote chat requests")
+
     try:
         _time_primitive.start(op_id, op_kind, hint_sec=None)
     except Exception:
@@ -2652,6 +2656,9 @@ class ChatService:
         model_id: Optional[str] = None,
         claude_pathway: Optional[str] = None,
     ) -> str:
+        if is_remote_request():
+            disable_tools = True
+
         # Run template matching up front so both backends pick up any
         # matched helper. The matcher itself uses the API key when one is
         # available, but it also handles the no-key case gracefully.
@@ -3220,6 +3227,8 @@ class ChatService:
         """Filter TOOL_DEFINITIONS so external integration tools are exposed only
         when that account is actually connected.
         """
+        if is_remote_request():
+            return []
         connected = self._connected_integrations()
         filtered: list[dict[str, Any]] = []
         for tool in TOOL_DEFINITIONS:
@@ -3249,6 +3258,17 @@ class ChatService:
         MCP client API. Anthropic fetches tools from those servers and executes
         MCP tool calls server-side, returning results inline in the response.
         """
+        if is_remote_request():
+            return await self.stream_anthropic(
+                messages,
+                websocket,
+                tab_id=tab_id,
+                disable_tools=True,
+                claude_tier=claude_tier,
+                model_id=model_id,
+                claude_pathway=claude_pathway,
+            )
+
         pathway = _resolve_claude_pathway(claude_pathway)
         explicit_model = _sanitize_model_id(model_id)
 
@@ -4900,6 +4920,9 @@ async def stream_group_broadcast(
     """
     if not models:
         return
+
+    if is_remote_request():
+        use_tools = False
 
     # Serialize WebSocket writes so parallel per-model streams never
     # interleave partial JSON frames on the wire.

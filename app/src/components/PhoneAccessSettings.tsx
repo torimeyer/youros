@@ -1,0 +1,609 @@
+import { useCallback, useEffect, useState } from 'react';
+
+export type RemoteDevicePermission = 'view' | 'interact' | 'control';
+
+export interface RemoteAccessStatus {
+  enabled: boolean;
+  port: number;
+  tailscale_host: string;
+  device_count: number;
+}
+
+export interface PairedDevice {
+  device_id: string;
+  label: string;
+  permission: RemoteDevicePermission;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  revoked: boolean;
+}
+
+interface PairingCodeResponse {
+  code: string;
+  label: string;
+  permission: RemoteDevicePermission;
+  created_at: string;
+  expires_at: string;
+  ttl_seconds: number;
+}
+
+const PERMISSION_OPTIONS: { value: RemoteDevicePermission; label: string }[] = [
+  { value: 'view', label: 'View' },
+  { value: 'interact', label: 'Interact (text-only chat)' },
+  { value: 'control', label: 'Control (approvals)' },
+];
+
+function formatCountdown(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+function formatLastSeen(iso: string): string {
+  if (!iso) return 'Never';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'Unknown';
+  try {
+    return date.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
+export function PhoneAccessSettings() {
+  const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState<RemoteAccessStatus>({
+    enabled: false,
+    port: 8010,
+    tailscale_host: '',
+    device_count: 0,
+  });
+  const [hostnameInput, setHostnameInput] = useState('');
+  const [devices, setDevices] = useState<PairedDevice[]>([]);
+
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const [pairingLabel, setPairingLabel] = useState('');
+  const [pairingPermission, setPairingPermission] =
+    useState<RemoteDevicePermission>('interact');
+  const [generatingCode, setGeneratingCode] = useState(false);
+  const [activeCode, setActiveCode] = useState<PairingCodeResponse | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState(0);
+
+  const [busyDevices, setBusyDevices] = useState<Record<string, boolean>>({});
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setStatusMessage(null);
+    try {
+      const [statusRes, devicesRes] = await Promise.all([
+        fetch('/api/remote-access/status', { credentials: 'include' }),
+        fetch('/api/remote-access/devices', { credentials: 'include' }),
+      ]);
+
+      if (!statusRes.ok || !devicesRes.ok) {
+        throw new Error('Could not load phone access settings.');
+      }
+
+      const statusData = (await statusRes.json()) as RemoteAccessStatus;
+      const devicesData = (await devicesRes.json()) as { devices?: PairedDevice[] };
+
+      setStatus(statusData);
+      setHostnameInput(statusData.tailscale_host || '');
+      setDevices(Array.isArray(devicesData.devices) ? devicesData.devices : []);
+    } catch {
+      setStatusMessage({
+        kind: 'error',
+        text: 'Could not load phone and iPad access settings. Make sure yourOS is running.',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    if (!activeCode || secondsLeft <= 0) return;
+    const timer = setInterval(() => {
+      setSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [activeCode, secondsLeft]);
+
+  const handleToggleEnabled = async () => {
+    if (savingConfig) return;
+    const nextEnabled = !status.enabled;
+    setSavingConfig(true);
+    setStatusMessage(null);
+
+    try {
+      const res = await fetch('/api/remote-access/config', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const body = (await res.json().catch(() => ({}))) as Partial<RemoteAccessStatus> & {
+        detail?: unknown;
+      };
+      if (!res.ok) {
+        throw new Error(
+          typeof body.detail === 'string'
+            ? body.detail
+            : 'Could not update remote access setting.',
+        );
+      }
+      setStatus((prev) => ({
+        enabled: body.enabled ?? nextEnabled,
+        port: body.port ?? prev.port,
+        tailscale_host: body.tailscale_host ?? prev.tailscale_host,
+        device_count: body.device_count ?? prev.device_count,
+      }));
+      setStatusMessage({
+        kind: 'success',
+        text: nextEnabled ? 'Phone access turned on.' : 'Phone access turned off.',
+      });
+    } catch (err) {
+      setStatusMessage({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Could not save setting.',
+      });
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleSaveHostname = async () => {
+    if (savingConfig) return;
+    setSavingConfig(true);
+    setStatusMessage(null);
+
+    try {
+      const res = await fetch('/api/remote-access/config', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tailscale_host: hostnameInput.trim() }),
+      });
+      const body = (await res.json().catch(() => ({}))) as Partial<RemoteAccessStatus> & {
+        detail?: unknown;
+      };
+      if (!res.ok) {
+        throw new Error(
+          typeof body.detail === 'string'
+            ? body.detail
+            : 'Could not save Tailscale hostname.',
+        );
+      }
+      const savedHost = body.tailscale_host ?? hostnameInput.trim();
+      setStatus((prev) => ({
+        enabled: body.enabled ?? prev.enabled,
+        port: body.port ?? prev.port,
+        tailscale_host: savedHost,
+        device_count: body.device_count ?? prev.device_count,
+      }));
+      setHostnameInput(savedHost);
+      setStatusMessage({ kind: 'success', text: 'Tailscale hostname saved.' });
+    } catch (err) {
+      setStatusMessage({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Could not save Tailscale hostname.',
+      });
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleGenerateCode = async () => {
+    if (generatingCode) return;
+    setGeneratingCode(true);
+    setStatusMessage(null);
+
+    try {
+      const res = await fetch('/api/remote-access/pairing-code', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          label: pairingLabel.trim() || 'Phone',
+          permission: pairingPermission,
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as Partial<PairingCodeResponse> & {
+        detail?: unknown;
+      };
+      if (!res.ok || !body.code) {
+        throw new Error(
+          typeof body.detail === 'string'
+            ? body.detail
+            : 'Could not generate a pairing code.',
+        );
+      }
+      const nextCode: PairingCodeResponse = {
+        code: body.code,
+        label: body.label ?? (pairingLabel.trim() || 'Phone'),
+        permission: body.permission ?? pairingPermission,
+        created_at: body.created_at ?? '',
+        expires_at: body.expires_at ?? '',
+        ttl_seconds: body.ttl_seconds ?? 300,
+      };
+      setActiveCode(nextCode);
+      setSecondsLeft(nextCode.ttl_seconds);
+    } catch (err) {
+      setStatusMessage({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Could not generate a pairing code.',
+      });
+    } finally {
+      setGeneratingCode(false);
+    }
+  };
+
+  const handlePermissionChange = async (
+    deviceId: string,
+    permission: RemoteDevicePermission,
+  ) => {
+    setBusyDevices((prev) => ({ ...prev, [deviceId]: true }));
+    setStatusMessage(null);
+
+    try {
+      const res = await fetch(
+        `/api/remote-access/devices/${encodeURIComponent(deviceId)}/permission`,
+        {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ permission }),
+        },
+      );
+      const body = (await res.json().catch(() => ({}))) as Partial<PairedDevice> & {
+        detail?: unknown;
+      };
+      if (!res.ok) {
+        throw new Error(
+          typeof body.detail === 'string'
+            ? body.detail
+            : 'Could not update device permission.',
+        );
+      }
+      setDevices((prev) =>
+        prev.map((device) =>
+          device.device_id === deviceId
+            ? { ...device, permission: body.permission ?? permission }
+            : device,
+        ),
+      );
+      setStatusMessage({ kind: 'success', text: 'Device permission updated.' });
+    } catch (err) {
+      setStatusMessage({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Could not update device permission.',
+      });
+    } finally {
+      setBusyDevices((prev) => {
+        const next = { ...prev };
+        delete next[deviceId];
+        return next;
+      });
+    }
+  };
+
+  const handleRevokeDevice = async (deviceId: string) => {
+    setBusyDevices((prev) => ({ ...prev, [deviceId]: true }));
+    setStatusMessage(null);
+
+    try {
+      const res = await fetch(
+        `/api/remote-access/devices/${encodeURIComponent(deviceId)}/revoke`,
+        {
+          method: 'POST',
+          credentials: 'include',
+        },
+      );
+      const body = (await res.json().catch(() => ({}))) as { detail?: unknown };
+      if (!res.ok) {
+        throw new Error(
+          typeof body.detail === 'string' ? body.detail : 'Could not revoke device.',
+        );
+      }
+      setDevices((prev) => prev.filter((device) => device.device_id !== deviceId));
+      setStatus((prev) => ({
+        ...prev,
+        device_count: Math.max(0, prev.device_count - 1),
+      }));
+      setStatusMessage({ kind: 'success', text: 'Device access revoked.' });
+    } catch (err) {
+      setStatusMessage({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Could not revoke device.',
+      });
+    } finally {
+      setBusyDevices((prev) => {
+        const next = { ...prev };
+        delete next[deviceId];
+        return next;
+      });
+    }
+  };
+
+  const activeDevices = devices.filter((d) => !d.revoked);
+  const remotePort = status.port || 8010;
+
+  return (
+    <section
+      data-testid="phone-access-settings"
+      className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-6"
+    >
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+            Phone &amp; iPad Access
+          </h3>
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+            Your Mac hosts yourOS. Connect privately from your iPhone or iPad through Tailscale, without running a separate yourOS cloud server. Turning on Tailscale HTTPS lists your Mac&apos;s tailnet name in a public certificate log.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={status.enabled}
+          aria-label="Enable Phone & iPad Access"
+          disabled={loading || savingConfig}
+          onClick={() => void handleToggleEnabled()}
+          className={`relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
+            status.enabled ? 'bg-blue-500' : 'bg-slate-200 dark:bg-slate-700'
+          }`}
+        >
+          <span
+            className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow-sm transition-transform ${
+              status.enabled ? 'translate-x-5' : ''
+            }`}
+          />
+        </button>
+      </div>
+
+      {statusMessage && (
+        <div
+          role={statusMessage.kind === 'error' ? 'alert' : 'status'}
+          data-testid="phone-access-status-message"
+          className={`rounded-xl px-3.5 py-2.5 text-xs font-medium ${
+            statusMessage.kind === 'error'
+              ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/60'
+              : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/60'
+          }`}
+        >
+          {statusMessage.text}
+        </div>
+      )}
+
+      {/* Tailscale hostname */}
+      <div className="space-y-2">
+        <label
+          htmlFor="tailscale-hostname-input"
+          className="block text-sm font-medium text-slate-800 dark:text-slate-200"
+        >
+          Mac Tailscale hostname
+        </label>
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            id="tailscale-hostname-input"
+            type="text"
+            placeholder="my-mac.tail1234.ts.net"
+            value={hostnameInput}
+            onChange={(e) => setHostnameInput(e.target.value)}
+            disabled={loading || savingConfig}
+            className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-60"
+          />
+          <button
+            type="button"
+            disabled={loading || savingConfig}
+            onClick={() => void handleSaveHostname()}
+            className="rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white px-4 py-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+          >
+            Save hostname
+          </button>
+        </div>
+      </div>
+
+      {/* Tailscale setup steps */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 space-y-2.5">
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-700 dark:text-slate-300">
+          Tailscale setup steps
+        </h4>
+        <ol className="list-decimal list-inside space-y-2 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+          <li>
+            Install Tailscale on your Mac and iPhone or iPad, and enable MagicDNS and HTTPS certificates in Tailscale settings.
+          </li>
+          <li>
+            On your Mac, run{' '}
+            <code className="rounded bg-slate-200/80 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[11px]">
+              tailscale serve --bg http://127.0.0.1:{remotePort}
+            </code>{' '}
+            and verify with{' '}
+            <code className="rounded bg-slate-200/80 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[11px]">
+              tailscale serve status
+            </code>{' '}
+            (confirming Funnel is off).
+          </li>
+          <li>
+            Turn off anytime with{' '}
+            <code className="rounded bg-slate-200/80 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[11px]">
+              tailscale serve reset
+            </code>
+            .
+          </li>
+        </ol>
+      </div>
+
+      {/* Pair a device */}
+      <div className="space-y-3 border-t border-slate-200 dark:border-slate-800 pt-5">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Pair a new device
+            </h4>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Generate a single-use 6-digit code valid for 5 minutes.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={loading || generatingCode}
+            onClick={() => void handleGenerateCode()}
+            className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+          >
+            {generatingCode ? 'Generating...' : 'Pair a device'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <input
+            type="text"
+            maxLength={64}
+            placeholder="Device label (e.g. My iPhone)"
+            aria-label="New device label"
+            value={pairingLabel}
+            onChange={(e) => setPairingLabel(e.target.value)}
+            className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+          />
+          <select
+            aria-label="New device permission"
+            value={pairingPermission}
+            onChange={(e) =>
+              setPairingPermission(e.target.value as RemoteDevicePermission)
+            }
+            className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-blue-500 focus:outline-none"
+          >
+            {PERMISSION_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {activeCode && (
+          <div
+            data-testid="pairing-code-display"
+            className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+          >
+            <div>
+              <p className="text-xs text-blue-900 dark:text-blue-200 font-medium">
+                Enter this code on your phone or iPad:
+              </p>
+              <p
+                data-testid="pairing-code-value"
+                className="text-3xl font-mono font-bold tracking-[0.25em] text-slate-900 dark:text-white mt-1"
+              >
+                {activeCode.code}
+              </p>
+            </div>
+            <div className="text-xs font-medium text-blue-900 dark:text-blue-200">
+              {secondsLeft > 0 ? (
+                <span data-testid="pairing-code-countdown">
+                  Expires in {formatCountdown(secondsLeft)}
+                </span>
+              ) : (
+                <span className="text-red-600 dark:text-red-400">
+                  Code expired. Generate a new code.
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Paired devices */}
+      <div className="space-y-3 border-t border-slate-200 dark:border-slate-800 pt-5">
+        <div className="flex items-center justify-between">
+          <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+            Paired devices ({activeDevices.length})
+          </h4>
+        </div>
+
+        {loading ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Loading paired devices...
+          </p>
+        ) : activeDevices.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            No paired devices yet.
+          </p>
+        ) : (
+          <ul className="space-y-2.5">
+            {activeDevices.map((device) => {
+              const isBusy = Boolean(busyDevices[device.device_id]);
+              return (
+                <li
+                  key={device.device_id}
+                  data-testid={`paired-device-${device.device_id}`}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                      {device.label || 'Unnamed device'}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Last seen: {formatLastSeen(device.last_seen_at)}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <select
+                      aria-label={`Permission for ${device.label || device.device_id}`}
+                      value={device.permission}
+                      disabled={isBusy}
+                      onChange={(e) =>
+                        void handlePermissionChange(
+                          device.device_id,
+                          e.target.value as RemoteDevicePermission,
+                        )
+                      }
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:border-blue-500 focus:outline-none disabled:opacity-50"
+                    >
+                      {PERMISSION_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleRevokeDevice(device.device_id)}
+                      className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70 px-3 py-1.5 text-xs font-semibold text-red-700 dark:text-red-300 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Revoking a device blocks future access right away, but it cannot erase data already cached on an offline device.
+        </p>
+      </div>
+    </section>
+  );
+}
+
+export default PhoneAccessSettings;

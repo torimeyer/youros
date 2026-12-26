@@ -43,6 +43,9 @@ const AdminSecurity = lazy(() => import('./pages/admin/Security'))
 const InviteAccept = lazy(() => import('./pages/InviteAccept'))
 const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy'))
 const AboutYourOS = lazy(() => import('./pages/AboutYourOS'))
+const RemotePairingScreen = lazy(() =>
+  import('./components/RemotePairingScreen').then((m) => ({ default: m.RemotePairingScreen }))
+)
 const AgentfileEditor = lazy(() => import('./pages/AgentfileEditor'))
 const MySetup = lazy(() => import('./pages/MySetup'))
 const BreakRoom = lazy(() => import('./pages/BreakRoom'))
@@ -197,6 +200,7 @@ export default function App() {
         <ErrorBoundary>
           <Suspense fallback={null}>
             <Routes>
+              <Route path="/pair" element={<RemotePairingScreen onPaired={() => { window.location.href = '/' }} />} />
               <Route path="/privacy" element={<PrivacyPolicy />} />
               <Route path="/about" element={<AboutYourOS />} />
               <Route path="*" element={<OnboardingWizard />} />
@@ -225,6 +229,7 @@ export default function App() {
           </div>
         }>
         <Routes>
+          <Route path="/pair" element={<RemotePairingScreen onPaired={() => { window.location.href = '/' }} />} />
           {TEAM_MODE_VISIBLE && enterpriseEnabled && (
             <>
               <Route path="share/:token" element={<ShareView />} />

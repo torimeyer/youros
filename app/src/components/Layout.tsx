@@ -11,6 +11,7 @@ import { useAdhdMode } from '../hooks/useAdhdMode'
 import { useAppStore } from '../stores/app'
 import AdhdCheckin from './AdhdCheckin'
 import { Footer } from './Footer'
+import { PendingApprovalsBanner } from './PendingApprovalsBanner'
 
 const ChatPanel = lazy(() =>
   import('./ChatPanel').then((m) => ({ default: m.ChatPanel }))
@@ -213,6 +214,9 @@ export function Layout() {
         }}
       >
         <div className="flex-1">
+          <div className="px-4 pt-3 empty:hidden">
+            <PendingApprovalsBanner />
+          </div>
           <Outlet />
         </div>
         <div className="sticky bottom-0 bg-white/95 dark:bg-slate-950/95 backdrop-blur">
