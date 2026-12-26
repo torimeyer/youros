@@ -7,6 +7,8 @@ export interface RemoteAccessStatus {
   port: number;
   tailscale_host: string;
   device_count: number;
+  detected_tailscale_host?: string | null;
+  funnel_enabled?: boolean;
 }
 
 export interface PairedDevice {
@@ -29,9 +31,9 @@ interface PairingCodeResponse {
 }
 
 const PERMISSION_OPTIONS: { value: RemoteDevicePermission; label: string }[] = [
-  { value: 'view', label: 'View' },
-  { value: 'interact', label: 'Interact (text-only chat)' },
-  { value: 'control', label: 'Control (approvals)' },
+  { value: 'control', label: 'Full control' },
+  { value: 'interact', label: 'Interact (chat & tasks, no Mac tools)' },
+  { value: 'view', label: 'View only' },
 ];
 
 function formatCountdown(seconds: number): string {
@@ -76,7 +78,7 @@ export function PhoneAccessSettings() {
 
   const [pairingLabel, setPairingLabel] = useState('');
   const [pairingPermission, setPairingPermission] =
-    useState<RemoteDevicePermission>('interact');
+    useState<RemoteDevicePermission>('control');
   const [generatingCode, setGeneratingCode] = useState(false);
   const [activeCode, setActiveCode] = useState<PairingCodeResponse | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
@@ -100,7 +102,9 @@ export function PhoneAccessSettings() {
       const devicesData = (await devicesRes.json()) as { devices?: PairedDevice[] };
 
       setStatus(statusData);
-      setHostnameInput(statusData.tailscale_host || '');
+      setHostnameInput(
+        statusData.tailscale_host || statusData.detected_tailscale_host || '',
+      );
       setDevices(Array.isArray(devicesData.devices) ? devicesData.devices : []);
     } catch {
       setStatusMessage({
@@ -148,10 +152,14 @@ export function PhoneAccessSettings() {
         );
       }
       setStatus((prev) => ({
+        ...prev,
         enabled: body.enabled ?? nextEnabled,
         port: body.port ?? prev.port,
         tailscale_host: body.tailscale_host ?? prev.tailscale_host,
         device_count: body.device_count ?? prev.device_count,
+        detected_tailscale_host:
+          body.detected_tailscale_host ?? prev.detected_tailscale_host,
+        funnel_enabled: body.funnel_enabled ?? prev.funnel_enabled,
       }));
       setStatusMessage({
         kind: 'success',
@@ -191,10 +199,14 @@ export function PhoneAccessSettings() {
       }
       const savedHost = body.tailscale_host ?? hostnameInput.trim();
       setStatus((prev) => ({
+        ...prev,
         enabled: body.enabled ?? prev.enabled,
         port: body.port ?? prev.port,
         tailscale_host: savedHost,
         device_count: body.device_count ?? prev.device_count,
+        detected_tailscale_host:
+          body.detected_tailscale_host ?? prev.detected_tailscale_host,
+        funnel_enabled: body.funnel_enabled ?? prev.funnel_enabled,
       }));
       setHostnameInput(savedHost);
       setStatusMessage({ kind: 'success', text: 'Tailscale hostname saved.' });
@@ -376,6 +388,16 @@ export function PhoneAccessSettings() {
           />
         </button>
       </div>
+
+      {status.funnel_enabled && (
+        <div
+          role="alert"
+          data-testid="tailscale-funnel-warning"
+          className="rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-2.5 text-xs font-medium text-amber-900 dark:text-amber-200"
+        >
+          Tailscale Funnel is turned on. Turn it off so yourOS stays private to your devices.
+        </div>
+      )}
 
       {statusMessage && (
         <div

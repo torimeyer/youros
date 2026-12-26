@@ -1,4 +1,4 @@
-import { useEffect, lazy, Suspense, memo } from 'react'
+import { useEffect, useState, useCallback, lazy, Suspense, memo } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useNotificationStore } from './stores/notifications'
 import { Layout } from './components/Layout'
@@ -10,6 +10,16 @@ import { useNotificationsFeed } from './hooks/useNotificationsFeed'
 import { useGrantsFeed } from './hooks/useGrantsFeed'
 import { useLocksFeed } from './hooks/useLocksFeed'
 import { useTaskFinishedSound } from './hooks/useTaskFinishedSound'
+import {
+  fetchRemoteSession,
+  setRemoteCsrfToken,
+  setRemoteSessionActive,
+  clearRemoteCsrfToken,
+  REMOTE_REVOKED_EVENT,
+  type RemoteSessionState,
+} from './lib/remoteCsrf'
+import { clearRemoteSessionData } from './lib/remoteSessionCleanup'
+import type { PairedSessionInfo } from './components/RemotePairingScreen'
 
 const OnboardingWizard = lazy(() => import('./components/OnboardingWizard'))
 const Dashboard = lazy(() => import('./pages/Dashboard'))
@@ -111,13 +121,75 @@ export default function App() {
   const instanceName = useAppStore((s) => s.instanceName)
   const bootBg = darkMode ? '#0b0d10' : '#f8fafc'
   const bootText = darkMode ? '#9ca3af' : '#475569'
+  const [remoteSession, setRemoteSession] = useState<RemoteSessionState | null>(null)
+  const [remoteRevokedMessage, setRemoteRevokedMessage] = useState<string | null>(null)
 
-  // Pull the latest settings from the server once at app boot so the
-  // server is the source of truth. localStorage is only used for the
-  // very first paint to avoid a flash of wrong state.
-  useEffect(() => {
+  const checkRemoteAndHydrate = useCallback(async () => {
+    const session = await fetchRemoteSession()
+    if (session?.is_remote) {
+      setRemoteSession(session)
+      if (session.enabled === false) {
+        return
+      }
+      if (!session.authenticated) {
+        return
+      }
+      if (session.csrf_token) {
+        setRemoteCsrfToken(session.csrf_token)
+      }
+      setRemoteSessionActive(true)
+    }
     hydrateFromServer()
   }, [hydrateFromServer])
+
+  // Check remote companion session first on boot (fail-open for local Mac),
+  // then pull the latest settings from the server so the server is the source
+  // of truth.
+  useEffect(() => {
+    void checkRemoteAndHydrate()
+  }, [checkRemoteAndHydrate])
+
+  // If a paired phone is revoked mid-session, clear local cached data and
+  // return immediately to the pairing screen without requiring an address bar.
+  useEffect(() => {
+    const handleRemoteRevoked = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail
+      clearRemoteCsrfToken()
+      void clearRemoteSessionData()
+      setRemoteRevokedMessage(
+        detail?.message ||
+          'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your Mac.',
+      )
+      setRemoteSession({
+        is_remote: true,
+        enabled: true,
+        authenticated: false,
+      })
+    }
+    window.addEventListener(REMOTE_REVOKED_EVENT, handleRemoteRevoked)
+    return () => window.removeEventListener(REMOTE_REVOKED_EVENT, handleRemoteRevoked)
+  }, [])
+
+  const handleRemotePaired = useCallback(
+    (paired: PairedSessionInfo) => {
+      if (paired.csrf_token) {
+        setRemoteCsrfToken(paired.csrf_token)
+      }
+      setRemoteSessionActive(true)
+      setRemoteRevokedMessage(null)
+      setRemoteSession({
+        is_remote: true,
+        enabled: true,
+        authenticated: true,
+        csrf_token: paired.csrf_token,
+        device_id: paired.device_id,
+        label: paired.label,
+        permission: paired.permission,
+      })
+      hydrateFromServer()
+    },
+    [hydrateFromServer],
+  )
 
   // OAuth callback cleanup: strip ?atlassian_connected=true and surface
   // any ?auth_error so the user knows when Atlassian OAuth failed.
@@ -142,6 +214,49 @@ export default function App() {
       window.history.replaceState({}, '', url)
     }
   }, [])
+
+  // Remote companion gate: when opened through the phone listener, never
+  // fall back to the desktop OnboardingWizard. Handle disabled and unpaired
+  // states right at `/` so the iOS Home Screen app needs no address bar.
+  if (remoteSession?.is_remote) {
+    if (remoteSession.enabled === false) {
+      return (
+        <div
+          data-testid="remote-access-disabled-screen"
+          className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-6 sm:p-8 space-y-4 text-center">
+            <h1 className="text-xl font-semibold text-slate-900 dark:text-white">
+              Phone access is turned off on your Mac
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Open yourOS Settings on your Mac and turn on Phone &amp; iPad Access to reconnect from this device.
+            </p>
+            <button
+              type="button"
+              onClick={() => void checkRemoteAndHydrate()}
+              className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
+            >
+              Check again
+            </button>
+          </div>
+        </div>
+      )
+    }
+
+    if (!remoteSession.authenticated) {
+      return (
+        <ErrorBoundary>
+          <Suspense fallback={null}>
+            <RemotePairingScreen
+              initialError={remoteRevokedMessage}
+              onPaired={handleRemotePaired}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )
+    }
+  }
 
   // Wait for hydration BEFORE deciding whether to show the wizard. The
   // server is the source of truth for onboarded; localStorage is just a

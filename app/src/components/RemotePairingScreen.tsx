@@ -1,6 +1,11 @@
 import { useState, type FormEvent } from 'react';
+import {
+  REMOTE_CSRF_STORAGE_KEY,
+  setRemoteCsrfToken,
+  setRemoteSessionActive,
+} from '../lib/remoteCsrf';
 
-export const REMOTE_CSRF_STORAGE_KEY = 'youros_remote_csrf';
+export { REMOTE_CSRF_STORAGE_KEY };
 
 export interface PairedSessionInfo {
   authenticated: boolean;
@@ -17,11 +22,8 @@ export interface RemotePairingScreenProps {
 
 function storeCsrfToken(token: string): void {
   if (!token) return;
-  try {
-    sessionStorage.setItem(REMOTE_CSRF_STORAGE_KEY, token);
-  } catch {
-    // Private browsing or storage restrictions should not break pairing.
-  }
+  setRemoteCsrfToken(token);
+  setRemoteSessionActive(true);
 }
 
 export function RemotePairingScreen({

@@ -1,9 +1,11 @@
-"""Tests for Phone Phase B Core: remote_access service, middleware, and router."""
+"""Tests for Phone Companion remote_access service, middleware, and router."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import signal
 import stat
 import sys
 from pathlib import Path
@@ -26,6 +28,7 @@ from services.remote_access import (
     SESSION_COOKIE_NAME,
     ListenerTagMiddleware,
     RemoteDeviceAuthMiddleware,
+    REMOTE_REQUEST_CTX,
     is_remote_request,
     register_remote_ws,
     remote_access_service,
@@ -53,9 +56,23 @@ def isolated_remote_access(tmp_path, monkeypatch):
     monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
     clock = FakeClock()
     monkeypatch.setattr(remote_access_service, "_clock", clock)
+    # Prevent live tailscale subprocess calls in unit tests by default.
+    monkeypatch.setattr(
+        remote_access_router,
+        "detect_tailscale_status",
+        lambda: {"detected_tailscale_host": "", "funnel_enabled": False},
+    )
     remote_access_service.reset_runtime_state()
     yield tmp_path, clock
     remote_access_service.reset_runtime_state()
+
+
+def _enable_remote_access(local_client: TestClient, tailscale_host: str = "") -> None:
+    payload: dict[str, Any] = {"enabled": True}
+    if tailscale_host:
+        payload["tailscale_host"] = tailscale_host
+    resp = local_client.put("/api/remote-access/config", json=payload)
+    assert resp.status_code == 200
 
 
 def _build_test_app(*, remote_listener: bool = False):
@@ -63,11 +80,15 @@ def _build_test_app(*, remote_listener: bool = False):
     app = FastAPI()
     app.include_router(remote_access_router.router, prefix="/api")
 
-    # Public static / pairing assets
+    # Public static / SPA page routes
     for static_path in (
         "/",
         "/index.html",
         "/pair",
+        "/tasks",
+        "/agents",
+        "/specs",
+        "/settings",
         "/manifest.webmanifest",
         "/sw.js",
         "/favicon.svg",
@@ -80,9 +101,10 @@ def _build_test_app(*, remote_listener: bool = False):
         async def _static(p=static_path):
             return {"static": p, "is_remote": is_remote_request()}
 
-    # View routes
+    # View GET routes (including GET /api/settings)
     for get_path in (
         "/api/health",
+        "/api/settings",
         "/api/dashboard",
         "/api/tasks",
         "/api/tasks/t1",
@@ -104,11 +126,15 @@ def _build_test_app(*, remote_listener: bool = False):
                 "tools_allowed": remote_tools_allowed(),
             }
 
-    # Interact routes
-    @app.post("/api/chat")
-    @app.post("/api/chat/stream")
-    @app.post("/api/chat/send")
-    async def _chat_post():
+    # Interact write routes
+    @app.post("/api/tasks")
+    @app.patch("/api/tasks/t1")
+    @app.put("/api/tasks/t1")
+    @app.post("/api/tasks/t1/close")
+    @app.post("/api/tasks/t1/reopen")
+    @app.post("/api/tasks/reorder")
+    @app.put("/api/chat/history")
+    async def _tasks_write():
         return {
             "ok": True,
             "is_remote": is_remote_request(),
@@ -116,10 +142,11 @@ def _build_test_app(*, remote_listener: bool = False):
             "tools_allowed": remote_tools_allowed(),
         }
 
-    @app.post("/api/tasks")
-    @app.patch("/api/tasks/t1")
-    @app.put("/api/tasks/t1")
-    async def _tasks_write():
+    # Dangerous task routes (blocked for view & interact, allowed for control)
+    @app.post("/api/tasks/delete-all")
+    @app.post("/api/tasks/t1/commit")
+    @app.post("/api/tasks/t1/handoff-runtime")
+    async def _tasks_dangerous():
         return {"ok": True}
 
     @app.post("/api/push/subscribe")
@@ -131,7 +158,7 @@ def _build_test_app(*, remote_listener: bool = False):
     async def _notif_read():
         return {"ok": True}
 
-    # Control routes
+    # Control routes (approvals, settings writes, agents spawn/kill, files, git)
     @app.post("/api/chat/tool-approvals/a1/approve")
     @app.post("/api/chat/tool-approvals/a1/deny")
     async def _tool_approval():
@@ -140,11 +167,18 @@ def _build_test_app(*, remote_listener: bool = False):
             "tools_allowed": remote_tools_allowed(),
         }
 
-    # Local-only / forbidden-on-remote routes
-    @app.get("/api/settings")
     @app.put("/api/settings")
-    async def _settings():
-        return {"ok": True, "is_remote": is_remote_request(), "tools_allowed": remote_tools_allowed()}
+    async def _settings_put():
+        return {
+            "ok": True,
+            "is_remote": is_remote_request(),
+            "tools_allowed": remote_tools_allowed(),
+        }
+
+    @app.post("/api/agents/spawn")
+    @app.post("/api/agents/a1/kill")
+    async def _agents_control():
+        return {"ok": True, "tools_allowed": remote_tools_allowed()}
 
     @app.post("/api/files/write")
     async def _files_write():
@@ -154,17 +188,21 @@ def _build_test_app(*, remote_listener: bool = False):
     async def _git_push():
         return {"ok": True}
 
-    @app.post("/api/terminal/exec")
-    async def _terminal_exec():
+    # Strict Mac-only internal/engine routes
+    @app.get("/api/engine/identity")
+    @app.post("/api/engine/adopt-check")
+    @app.post("/api/internal/reload-state")
+    @app.post("/api/internal/promote-standby")
+    async def _mac_only_internal():
         return {"ok": True}
 
-    # WebSockets
-    @app.websocket("/ws/events")
-    async def _ws_events(ws: WebSocket):
+    # Real app WebSockets
+    @app.websocket("/api/ws/notifications")
+    async def _ws_notifications(ws: WebSocket):
         await ws.accept()
         await ws.send_json(
             {
-                "channel": "events",
+                "channel": "notifications",
                 "is_remote": is_remote_request(),
                 "device_id": remote_device_id(),
                 "permission": remote_permission(),
@@ -172,22 +210,40 @@ def _build_test_app(*, remote_listener: bool = False):
         )
         await ws.close()
 
-    @app.websocket("/ws/notifications")
-    async def _ws_notifications(ws: WebSocket):
+    @app.websocket("/api/ws/dashboard/data")
+    async def _ws_dashboard(ws: WebSocket):
         await ws.accept()
-        await ws.send_json({"channel": "notifications"})
+        await ws.send_json({"channel": "dashboard"})
         await ws.close()
 
-    @app.websocket("/ws/terminal")
-    async def _ws_terminal(ws: WebSocket):
+    @app.websocket("/api/ws/grants/state")
+    async def _ws_grants(ws: WebSocket):
         await ws.accept()
-        await ws.send_json({"channel": "terminal"})
+        await ws.send_json({"channel": "grants"})
+        await ws.close()
+
+    @app.websocket("/api/ws/locks/state")
+    async def _ws_locks(ws: WebSocket):
+        await ws.accept()
+        await ws.send_json({"channel": "locks"})
         await ws.close()
 
     @app.websocket("/ws/chat")
     async def _ws_chat(ws: WebSocket):
         await ws.accept()
-        await ws.send_json({"channel": "chat"})
+        await ws.send_json(
+            {
+                "channel": "chat",
+                "permission": remote_permission(),
+                "tools_allowed": remote_tools_allowed(),
+            }
+        )
+        await ws.close()
+
+    @app.websocket("/api/ws/agents/state")
+    async def _ws_agents_state(ws: WebSocket):
+        await ws.accept()
+        await ws.send_json({"channel": "agents_state"})
         await ws.close()
 
     app.add_middleware(RemoteDeviceAuthMiddleware)
@@ -201,13 +257,16 @@ def _pair_new_device(
     remote_client: TestClient,
     *,
     label: str = "My iPhone",
-    permission: str = "interact",
+    permission: str | None = None,
     https_proto: bool = False,
+    enable_remote: bool = True,
 ) -> dict[str, Any]:
-    code_resp = local_client.post(
-        "/api/remote-access/pairing-code",
-        json={"label": label, "permission": permission},
-    )
+    if enable_remote:
+        _enable_remote_access(local_client)
+    body: dict[str, Any] = {"label": label}
+    if permission is not None:
+        body["permission"] = permission
+    code_resp = local_client.post("/api/remote-access/pairing-code", json=body)
     assert code_resp.status_code == 200
     code = code_resp.json()["code"]
     headers = {"x-forwarded-proto": "https"} if https_proto else {}
@@ -240,18 +299,23 @@ def test_local_listener_passes_through_without_auth():
 
     resp = local_client.get("/api/settings")
     assert resp.status_code == 200
-    assert resp.json() == {"ok": True, "is_remote": False, "tools_allowed": True}
+    assert resp.json()["is_remote"] is False
+    assert resp.json()["tools_allowed"] is True
 
     assert local_client.put("/api/settings").status_code == 200
-    assert local_client.post("/api/terminal/exec").status_code == 200
     assert local_client.post("/api/git/push").status_code == 200
+    assert local_client.get("/api/engine/identity").status_code == 200
 
-    with local_client.websocket_connect("/ws/terminal") as ws:
-        assert ws.receive_json() == {"channel": "terminal"}
+    session_resp = local_client.get("/api/remote-access/session")
+    assert session_resp.status_code == 200
+    assert session_resp.json()["is_remote"] is False
+
+    with local_client.websocket_connect("/ws/chat") as ws:
+        assert ws.receive_json()["channel"] == "chat"
 
 
 # ---------------------------------------------------------------------------
-# 2. Minimal unauthenticated pairing surface on :8010
+# 2. Unauthenticated pairing / SPA surface on :8010
 # ---------------------------------------------------------------------------
 
 
@@ -261,6 +325,10 @@ def test_local_listener_passes_through_without_auth():
         "/",
         "/index.html",
         "/pair",
+        "/tasks",
+        "/agents",
+        "/specs",
+        "/settings",
         "/manifest.webmanifest",
         "/sw.js",
         "/favicon.svg",
@@ -272,17 +340,23 @@ def test_local_listener_passes_through_without_auth():
     ],
 )
 def test_remote_unauthenticated_allowed_surface(path):
+    local_client = TestClient(_build_test_app(remote_listener=False))
     remote_client = TestClient(_build_test_app(remote_listener=True))
+    _enable_remote_access(local_client)
     resp = remote_client.get(path)
     assert resp.status_code == 200
 
 
-def test_remote_unauthenticated_session_returns_false():
+def test_remote_unauthenticated_session_returns_is_remote_and_false():
+    local_client = TestClient(_build_test_app(remote_listener=False))
     remote_client = TestClient(_build_test_app(remote_listener=True))
+    _enable_remote_access(local_client)
     resp = remote_client.get("/api/remote-access/session")
     assert resp.status_code == 200
     assert resp.json() == {
+        "enabled": True,
         "authenticated": False,
+        "is_remote": True,
         "device_id": None,
         "label": None,
         "permission": None,
@@ -300,27 +374,43 @@ def test_remote_unauthenticated_session_returns_false():
         ("GET", "/api/remote-access/status"),
         ("GET", "/api/remote-access/devices"),
         ("POST", "/api/remote-access/pairing-code"),
-        ("POST", "/api/chat"),
-        ("POST", "/api/terminal/exec"),
+        ("POST", "/api/tasks"),
+        ("POST", "/api/files/write"),
     ],
 )
 def test_remote_unauthenticated_other_routes_return_401(method, path):
+    local_client = TestClient(_build_test_app(remote_listener=False))
     remote_client = TestClient(_build_test_app(remote_listener=True))
+    _enable_remote_access(local_client)
     resp = remote_client.request(method, path)
     assert resp.status_code == 401
 
 
-@pytest.mark.parametrize("ws_path", ["/ws/events", "/ws/notifications", "/ws/terminal"])
+@pytest.mark.parametrize(
+    "ws_path",
+    [
+        "/ws/chat",
+        "/api/ws/notifications",
+        "/api/ws/dashboard/data",
+        "/api/ws/grants/state",
+        "/api/ws/locks/state",
+    ],
+)
 def test_remote_unauthenticated_websockets_closed_1008(ws_path):
+    local_client = TestClient(_build_test_app(remote_listener=False))
     remote_client = TestClient(_build_test_app(remote_listener=True))
+    _enable_remote_access(local_client)
     with pytest.raises(WebSocketDisconnect) as exc:
-        with remote_client.websocket_connect(ws_path):
+        with remote_client.websocket_connect(
+            ws_path, headers={"Origin": "http://testserver"}
+        ):
             pass
     assert exc.value.code == 1008
 
 
 @pytest.mark.asyncio
 async def test_remote_path_traversal_rejected():
+    remote_access_service.update_config(enabled=True)
     mw = ListenerTagMiddleware(
         RemoteDeviceAuthMiddleware(lambda s, r, snd: None),
         listener="remote",
@@ -346,14 +436,17 @@ async def test_remote_path_traversal_rejected():
 
 
 # ---------------------------------------------------------------------------
-# 3. Pairing codes, persistence (0o600, SHA-256), cookies, rate limiting
+# 3. Pairing codes, default "control", persistence (0o600, SHA-256), rate limit
 # ---------------------------------------------------------------------------
 
 
-def test_pairing_code_single_use_and_storage_security(isolated_remote_access):
+def test_pairing_code_defaults_to_control_single_use_and_storage_security(
+    isolated_remote_access,
+):
     tmp_path, _clock = isolated_remote_access
     local_client = TestClient(_build_test_app(remote_listener=False))
     remote_client = TestClient(_build_test_app(remote_listener=True))
+    _enable_remote_access(local_client)
 
     code_resp = local_client.post(
         "/api/remote-access/pairing-code",
@@ -363,8 +456,8 @@ def test_pairing_code_single_use_and_storage_security(isolated_remote_access):
     body = code_resp.json()
     code = body["code"]
     assert len(code) == 6 and code.isdigit()
-    # Default permission is "interact"
-    assert body["permission"] == "interact"
+    # Default permission is now "control" (Full control)
+    assert body["permission"] == "control"
 
     # Redeem once -> 200 + HttpOnly SameSite=Lax cookie
     pair_resp = remote_client.post(
@@ -375,9 +468,23 @@ def test_pairing_code_single_use_and_storage_security(isolated_remote_access):
     assert pair_resp.status_code == 200
     pair_data = pair_resp.json()
     assert pair_data["authenticated"] is True
-    assert pair_data["permission"] == "interact"
+    assert pair_data["permission"] == "control"
     assert pair_data["label"] == "Tori iPhone"
     assert pair_data["csrf_token"]
+
+    raw_cookie = pair_resp.cookies.get(SESSION_COOKIE_NAME)
+    assert raw_cookie
+
+    # Session endpoint re-hydrates csrf_token and reports is_remote=True
+    sess_resp = remote_client.get(
+        "/api/remote-access/session",
+        cookies={SESSION_COOKIE_NAME: raw_cookie},
+    )
+    assert sess_resp.status_code == 200
+    sess_data = sess_resp.json()
+    assert sess_data["authenticated"] is True
+    assert sess_data["is_remote"] is True
+    assert sess_data["csrf_token"] == pair_data["csrf_token"]
 
     set_cookie = pair_resp.headers.get("set-cookie", "")
     assert f"{SESSION_COOKIE_NAME}=" in set_cookie
@@ -385,9 +492,6 @@ def test_pairing_code_single_use_and_storage_security(isolated_remote_access):
     assert "SameSite=lax" in set_cookie or "SameSite=Lax" in set_cookie
     assert "Path=/" in set_cookie
     assert "Secure" in set_cookie
-
-    raw_cookie = pair_resp.cookies.get(SESSION_COOKIE_NAME)
-    assert raw_cookie
 
     # Verify remote_devices.json permissions (0o600) and no plaintext token
     store_file = tmp_path / "remote_devices.json"
@@ -417,6 +521,7 @@ def test_pairing_code_expires_after_5_minutes(isolated_remote_access):
     _tmp_path, clock = isolated_remote_access
     local_client = TestClient(_build_test_app(remote_listener=False))
     remote_client = TestClient(_build_test_app(remote_listener=True))
+    _enable_remote_access(local_client)
 
     code = local_client.post("/api/remote-access/pairing-code", json={}).json()["code"]
     clock.advance(PAIRING_CODE_TTL_SECONDS + 1)
@@ -429,6 +534,7 @@ def test_pairing_rate_limit_429_and_window_reset(isolated_remote_access):
     _tmp_path, clock = isolated_remote_access
     local_client = TestClient(_build_test_app(remote_listener=False))
     remote_client = TestClient(_build_test_app(remote_listener=True))
+    _enable_remote_access(local_client)
 
     valid_code = local_client.post("/api/remote-access/pairing-code", json={}).json()["code"]
 
@@ -436,12 +542,10 @@ def test_pairing_rate_limit_429_and_window_reset(isolated_remote_access):
         r = remote_client.post("/api/remote-access/pair", json={"code": "000000"})
         assert r.status_code == 401
 
-    # Next attempt is rate-limited even with a valid code
     blocked = remote_client.post("/api/remote-access/pair", json={"code": valid_code})
     assert blocked.status_code == 429
     assert int(blocked.headers.get("retry-after", "0")) >= 1
 
-    # After the 5-minute window, a fresh code succeeds
     clock.advance(PAIRING_RATE_WINDOW_SECONDS + 1)
     fresh_code = local_client.post("/api/remote-access/pairing-code", json={}).json()["code"]
     ok = remote_client.post("/api/remote-access/pair", json={"code": fresh_code})
@@ -449,7 +553,7 @@ def test_pairing_rate_limit_429_and_window_reset(isolated_remote_access):
 
 
 # ---------------------------------------------------------------------------
-# 4. CSRF & Origin checks on state-changing remote requests
+# 4. CSRF & Origin checks on remote HTTP mutations and WebSockets
 # ---------------------------------------------------------------------------
 
 
@@ -457,57 +561,91 @@ def test_csrf_and_origin_enforcement_on_remote_mutations():
     local_client = TestClient(_build_test_app(remote_listener=False))
     remote_client = TestClient(_build_test_app(remote_listener=True))
 
-    local_client.put(
-        "/api/remote-access/config",
-        json={"enabled": True, "tailscale_host": "mymac.tail123.ts.net"},
+    _enable_remote_access(local_client, tailscale_host="mymac.tail123.ts.net")
+    paired = _pair_new_device(
+        local_client, remote_client, permission="interact", enable_remote=False
     )
-    paired = _pair_new_device(local_client, remote_client, permission="interact")
 
     # Missing CSRF -> 403
-    r_no_csrf = remote_client.post("/api/tasks", json={"title": "Test"})
-    assert r_no_csrf.status_code == 403
+    assert remote_client.post("/api/tasks", json={"title": "Test"}).status_code == 403
 
     # Wrong CSRF -> 403
-    r_bad_csrf = remote_client.post(
-        "/api/tasks",
-        json={"title": "Test"},
-        headers={CSRF_HEADER_NAME: "wrong-token"},
+    assert (
+        remote_client.post(
+            "/api/tasks",
+            json={"title": "Test"},
+            headers={CSRF_HEADER_NAME: "wrong-token"},
+        ).status_code
+        == 403
     )
-    assert r_bad_csrf.status_code == 403
 
     # Valid CSRF + no Origin -> 200
-    r_ok = remote_client.post(
-        "/api/tasks",
-        json={"title": "Test"},
-        headers={CSRF_HEADER_NAME: paired["csrf_token"]},
+    assert (
+        remote_client.post(
+            "/api/tasks",
+            json={"title": "Test"},
+            headers={CSRF_HEADER_NAME: paired["csrf_token"]},
+        ).status_code
+        == 200
     )
-    assert r_ok.status_code == 200
 
     # Valid CSRF + exact matching Tailscale Origin -> 200
-    r_ts_origin = remote_client.post(
-        "/api/tasks",
-        json={"title": "Test"},
-        headers={
-            CSRF_HEADER_NAME: paired["csrf_token"],
-            "Origin": "https://mymac.tail123.ts.net",
-        },
+    assert (
+        remote_client.post(
+            "/api/tasks",
+            json={"title": "Test"},
+            headers={
+                CSRF_HEADER_NAME: paired["csrf_token"],
+                "Origin": "https://mymac.tail123.ts.net",
+            },
+        ).status_code
+        == 200
     )
-    assert r_ts_origin.status_code == 200
 
     # Valid CSRF + foreign Origin -> 403
-    r_bad_origin = remote_client.post(
-        "/api/tasks",
-        json={"title": "Test"},
-        headers={
-            CSRF_HEADER_NAME: paired["csrf_token"],
-            "Origin": "https://evil.example.com",
-        },
+    assert (
+        remote_client.post(
+            "/api/tasks",
+            json={"title": "Test"},
+            headers={
+                CSRF_HEADER_NAME: paired["csrf_token"],
+                "Origin": "https://evil.example.com",
+            },
+        ).status_code
+        == 403
     )
-    assert r_bad_origin.status_code == 403
+
+
+def test_remote_websocket_rejects_missing_or_foreign_origin():
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    remote_client = TestClient(_build_test_app(remote_listener=True))
+    _pair_new_device(local_client, remote_client, permission="control")
+
+    # Missing Origin on remote WebSocket MUST be rejected with 1008
+    with pytest.raises(WebSocketDisconnect) as exc_missing:
+        with remote_client.websocket_connect("/ws/chat"):
+            pass
+    assert exc_missing.value.code == 1008
+
+    # Foreign Origin on remote WebSocket MUST be rejected with 1008
+    with pytest.raises(WebSocketDisconnect) as exc_foreign:
+        with remote_client.websocket_connect(
+            "/ws/chat", headers={"Origin": "https://evil.example.com"}
+        ):
+            pass
+    assert exc_foreign.value.code == 1008
+
+    # Exact matching Origin succeeds
+    with remote_client.websocket_connect(
+        "/ws/chat", headers={"Origin": "http://testserver"}
+    ) as ws:
+        msg = ws.receive_json()
+        assert msg["channel"] == "chat"
+        assert msg["tools_allowed"] is True
 
 
 # ---------------------------------------------------------------------------
-# 5. Three permission levels (view / interact / control) & strict allowlist
+# 5. Three permission levels (view / interact / control) & Mac-only blocklist
 # ---------------------------------------------------------------------------
 
 
@@ -516,9 +654,15 @@ def test_view_permission_allowlist_and_blocks():
     remote_client = TestClient(_build_test_app(remote_listener=True))
     paired = _pair_new_device(local_client, remote_client, permission="view")
     csrf = {CSRF_HEADER_NAME: paired["csrf_token"]}
+    origin = {"Origin": "http://testserver"}
 
+    # SPA reloads and GET /api/settings work for view
     for path in (
+        "/tasks",
+        "/agents",
+        "/settings",
         "/api/health",
+        "/api/settings",
         "/api/dashboard",
         "/api/tasks",
         "/api/agents",
@@ -539,50 +683,62 @@ def test_view_permission_allowlist_and_blocks():
             assert body["permission"] == "view"
             assert body["tools_allowed"] is False
 
-    # Read-only WebSockets allowed
-    with remote_client.websocket_connect("/ws/events") as ws:
-        msg = ws.receive_json()
-        assert msg["is_remote"] is True
-        assert msg["permission"] == "view"
-    with remote_client.websocket_connect("/ws/notifications") as ws:
-        assert ws.receive_json()["channel"] == "notifications"
+    # Read-only real WebSockets allowed for view
+    for ws_path in (
+        "/api/ws/notifications",
+        "/api/ws/dashboard/data",
+        "/api/ws/grants/state",
+        "/api/ws/locks/state",
+    ):
+        with remote_client.websocket_connect(ws_path, headers=origin) as ws:
+            assert ws.receive_json()["channel"]
 
-    # Interact & control routes denied (403)
+    # /ws/chat is blocked for view
+    with pytest.raises(WebSocketDisconnect) as exc_chat:
+        with remote_client.websocket_connect("/ws/chat", headers=origin):
+            pass
+    assert exc_chat.value.code == 1008
+
+    # All write / control routes denied (403)
     for method, path in (
-        ("POST", "/api/chat"),
-        ("POST", "/api/chat/stream"),
-        ("POST", "/api/chat/send"),
         ("POST", "/api/tasks"),
         ("PATCH", "/api/tasks/t1"),
-        ("PUT", "/api/tasks/t1"),
+        ("POST", "/api/tasks/delete-all"),
+        ("POST", "/api/tasks/t1/commit"),
+        ("POST", "/api/tasks/t1/handoff-runtime"),
+        ("PUT", "/api/settings"),
+        ("POST", "/api/agents/spawn"),
+        ("POST", "/api/agents/a1/kill"),
         ("POST", "/api/push/subscribe"),
         ("DELETE", "/api/push/subscribe"),
         ("POST", "/api/notifications/n1/read"),
         ("POST", "/api/chat/tool-approvals/a1/approve"),
         ("POST", "/api/chat/tool-approvals/a1/deny"),
+        ("POST", "/api/remote-access/pairing-code"),
     ):
         resp = remote_client.request(method, path, headers=csrf)
         assert resp.status_code == 403, f"view must deny {method} {path}"
 
 
-def test_interact_permission_allowlist_and_tools_disabled():
+def test_interact_permission_tightened_allowlist_and_tools_disabled():
     local_client = TestClient(_build_test_app(remote_listener=False))
     remote_client = TestClient(_build_test_app(remote_listener=True))
     paired = _pair_new_device(local_client, remote_client, permission="interact")
     csrf = {CSRF_HEADER_NAME: paired["csrf_token"]}
+    origin = {"Origin": "http://testserver"}
 
-    chat_resp = remote_client.post("/api/chat", headers=csrf)
-    assert chat_resp.status_code == 200
-    assert chat_resp.json()["is_remote"] is True
-    assert chat_resp.json()["permission"] == "interact"
-    assert chat_resp.json()["tools_allowed"] is False
+    # GET /api/settings allowed
+    assert remote_client.get("/api/settings").status_code == 200
 
+    # Safe interact mutations allowed
     for method, path in (
-        ("POST", "/api/chat/stream"),
-        ("POST", "/api/chat/send"),
         ("POST", "/api/tasks"),
         ("PATCH", "/api/tasks/t1"),
         ("PUT", "/api/tasks/t1"),
+        ("POST", "/api/tasks/t1/close"),
+        ("POST", "/api/tasks/t1/reopen"),
+        ("POST", "/api/tasks/reorder"),
+        ("PUT", "/api/chat/history"),
         ("POST", "/api/push/subscribe"),
         ("DELETE", "/api/push/subscribe"),
         ("POST", "/api/notifications/n1/read"),
@@ -590,47 +746,126 @@ def test_interact_permission_allowlist_and_tools_disabled():
         resp = remote_client.request(method, path, headers=csrf)
         assert resp.status_code == 200, f"interact should allow {method} {path}"
 
-    # Control-only routes denied
-    assert remote_client.post("/api/chat/tool-approvals/a1/approve", headers=csrf).status_code == 403
-    assert remote_client.post("/api/chat/tool-approvals/a1/deny", headers=csrf).status_code == 403
+    # /ws/chat allowed for interact, but tools_allowed is False
+    with remote_client.websocket_connect("/ws/chat", headers=origin) as ws:
+        msg = ws.receive_json()
+        assert msg["channel"] == "chat"
+        assert msg["permission"] == "interact"
+        assert msg["tools_allowed"] is False
+
+    # Dangerous task actions, settings writes, agent control, approvals, and Mac-only routes MUST be 403
+    for method, path in (
+        ("POST", "/api/tasks/delete-all"),
+        ("POST", "/api/tasks/t1/commit"),
+        ("POST", "/api/tasks/t1/handoff-runtime"),
+        ("PUT", "/api/settings"),
+        ("POST", "/api/agents/spawn"),
+        ("POST", "/api/agents/a1/kill"),
+        ("POST", "/api/chat/tool-approvals/a1/approve"),
+        ("POST", "/api/chat/tool-approvals/a1/deny"),
+        ("POST", "/api/remote-access/pairing-code"),
+        ("PUT", "/api/remote-access/config"),
+    ):
+        resp = remote_client.request(method, path, headers=csrf)
+        assert resp.status_code == 403, f"interact must deny {method} {path}"
 
 
-def test_control_permission_allows_tool_approvals_but_blocks_local_only_routes():
+def test_control_permission_full_app_access_except_mac_only_blocklist():
     local_client = TestClient(_build_test_app(remote_listener=False))
     remote_client = TestClient(_build_test_app(remote_listener=True))
     paired = _pair_new_device(local_client, remote_client, permission="control")
     csrf = {CSRF_HEADER_NAME: paired["csrf_token"]}
+    origin = {"Origin": "http://testserver"}
 
-    approve_resp = remote_client.post("/api/chat/tool-approvals/a1/approve", headers=csrf)
-    assert approve_resp.status_code == 200
-    assert approve_resp.json()["tools_allowed"] is True
-
-    deny_resp = remote_client.post("/api/chat/tool-approvals/a1/deny", headers=csrf)
-    assert deny_resp.status_code == 200
-
-    # Local-only management, settings, filesystem, git, terminal routes MUST stay 403
+    # Full control can read/write settings, start/kill agents, write files, push git, approve tools
     for method, path in (
         ("GET", "/api/settings"),
         ("PUT", "/api/settings"),
+        ("POST", "/api/agents/spawn"),
+        ("POST", "/api/agents/a1/kill"),
+        ("POST", "/api/files/write"),
+        ("POST", "/api/git/push"),
+        ("POST", "/api/chat/tool-approvals/a1/approve"),
+        ("POST", "/api/chat/tool-approvals/a1/deny"),
+    ):
+        resp = remote_client.request(method, path, headers=csrf)
+        assert resp.status_code == 200, f"control should allow {method} {path}"
+
+    # All real app WebSockets allowed for control
+    for ws_path in (
+        "/ws/chat",
+        "/api/ws/notifications",
+        "/api/ws/dashboard/data",
+        "/api/ws/grants/state",
+        "/api/ws/locks/state",
+        "/api/ws/agents/state",
+    ):
+        with remote_client.websocket_connect(ws_path, headers=origin) as ws:
+            msg = ws.receive_json()
+            assert msg["channel"]
+            if ws_path == "/ws/chat":
+                assert msg["tools_allowed"] is True
+
+    # Strict Mac-only routes MUST stay 403 even for control
+    for method, path in (
         ("GET", "/api/remote-access/status"),
         ("PUT", "/api/remote-access/config"),
         ("POST", "/api/remote-access/pairing-code"),
         ("GET", "/api/remote-access/devices"),
         ("PATCH", f"/api/remote-access/devices/{paired['device_id']}/permission"),
         ("POST", f"/api/remote-access/devices/{paired['device_id']}/revoke"),
-        ("POST", "/api/files/write"),
-        ("POST", "/api/git/push"),
-        ("POST", "/api/terminal/exec"),
+        ("GET", "/api/engine/identity"),
+        ("POST", "/api/engine/adopt-check"),
+        ("POST", "/api/internal/reload-state"),
+        ("POST", "/api/internal/promote-standby"),
     ):
         resp = remote_client.request(method, path, headers=csrf)
-        assert resp.status_code == 403, f"control must still deny {method} {path}"
+        assert resp.status_code == 403, f"control must still deny Mac-only {method} {path}"
 
-    # Non-allowlisted WebSockets closed with 1008
-    for ws_path in ("/ws/terminal", "/ws/chat"):
-        with pytest.raises(WebSocketDisconnect) as exc:
-            with remote_client.websocket_connect(ws_path):
-                pass
-        assert exc.value.code == 1008
+
+@pytest.mark.asyncio
+async def test_tool_execution_gated_by_remote_tools_allowed(monkeypatch):
+    from services import chat_providers, tool_executor
+
+    async def _fake_exec(name: str, args: dict[str, Any]) -> str:
+        return f"ran:{name}"
+
+    monkeypatch.setattr(chat_providers, "execute_tool", _fake_exec)
+
+    # control -> allowed
+    tok_ctrl = REMOTE_REQUEST_CTX.set(
+        {"is_remote": True, "device_id": "dev_1", "permission": "control"}
+    )
+    try:
+        assert remote_tools_allowed() is True
+        res = await chat_providers._execute_tool_timed("read_file", {"path": "x"}, "op1", "tool")
+        assert res == "ran:read_file"
+    finally:
+        REMOTE_REQUEST_CTX.reset(tok_ctrl)
+
+    # interact -> blocked
+    tok_int = REMOTE_REQUEST_CTX.set(
+        {"is_remote": True, "device_id": "dev_2", "permission": "interact"}
+    )
+    try:
+        assert remote_tools_allowed() is False
+        with pytest.raises(PermissionError):
+            await chat_providers._execute_tool_timed("read_file", {"path": "x"}, "op2", "tool")
+        with pytest.raises(PermissionError):
+            await tool_executor.execute_tool("read_file", {"path": "x"})
+    finally:
+        REMOTE_REQUEST_CTX.reset(tok_int)
+
+    # view -> blocked
+    tok_view = REMOTE_REQUEST_CTX.set(
+        {"is_remote": True, "device_id": "dev_3", "permission": "view"}
+    )
+    try:
+        assert remote_tools_allowed() is False
+        with pytest.raises(PermissionError):
+            await chat_providers._execute_tool_timed("read_file", {"path": "x"}, "op3", "tool")
+    finally:
+        REMOTE_REQUEST_CTX.reset(tok_view)
 
 
 def test_live_permission_upgrade_from_local_settings():
@@ -639,7 +874,7 @@ def test_live_permission_upgrade_from_local_settings():
     paired = _pair_new_device(local_client, remote_client, permission="view")
     csrf = {CSRF_HEADER_NAME: paired["csrf_token"]}
 
-    assert remote_client.post("/api/chat", headers=csrf).status_code == 403
+    assert remote_client.put("/api/settings", headers=csrf).status_code == 403
 
     patch_resp = local_client.patch(
         f"/api/remote-access/devices/{paired['device_id']}/permission",
@@ -648,13 +883,135 @@ def test_live_permission_upgrade_from_local_settings():
     assert patch_resp.status_code == 200
     assert patch_resp.json()["permission"] == "control"
 
-    chat_resp = remote_client.post("/api/chat", headers=csrf)
-    assert chat_resp.status_code == 200
-    assert chat_resp.json()["tools_allowed"] is True
+    put_resp = remote_client.put("/api/settings", headers=csrf)
+    assert put_resp.status_code == 200
+    assert put_resp.json()["tools_allowed"] is True
 
 
 # ---------------------------------------------------------------------------
-# 6. Active WebSocket registry, instant revocation, push cleanup, & logout
+# 6. Turning phone access off refuses paired devices & closes live WS
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_disable_remote_access_immediately_refuses_and_closes_ws():
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    remote_client = TestClient(_build_test_app(remote_listener=True))
+    paired = _pair_new_device(local_client, remote_client, permission="control")
+    device_id = paired["device_id"]
+
+    # Confirm paired device works while enabled
+    assert remote_client.get("/api/tasks").status_code == 200
+
+    # Register an active WS handle to verify turning off closes it
+    closed_calls: list[tuple[int, str]] = []
+
+    class DummyWS:
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            closed_calls.append((code, reason))
+
+    register_remote_ws(device_id, DummyWS())
+    assert remote_access_service.get_active_remote_ws_count(device_id) == 1
+
+    # Turn phone access off via local config endpoint
+    off_resp = local_client.put("/api/remote-access/config", json={"enabled": False})
+    assert off_resp.status_code == 200
+    assert off_resp.json()["enabled"] is False
+
+    # Active WS was closed immediately
+    assert len(closed_calls) == 1
+    assert closed_calls[0][0] == 1008
+    assert remote_access_service.get_active_remote_ws_count() == 0
+
+    # Paired device immediately gets 503 on API routes
+    assert remote_client.get("/api/tasks").status_code == 503
+    assert remote_client.get("/api/dashboard").status_code == 503
+
+    # Session endpoint returns enabled=False, authenticated=False, is_remote=True
+    sess = remote_client.get("/api/remote-access/session")
+    assert sess.status_code == 200
+    assert sess.json()["enabled"] is False
+    assert sess.json()["authenticated"] is False
+    assert sess.json()["is_remote"] is True
+
+    # SPA shell still loads so UI can render "Phone access is turned off"
+    assert remote_client.get("/").status_code == 200
+
+    # WebSocket connections are refused with 1008
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with remote_client.websocket_connect(
+            "/ws/chat", headers={"Origin": "http://testserver"}
+        ):
+            pass
+    assert exc.value.code == 1008
+
+
+@pytest.mark.asyncio
+async def test_middleware_auto_registers_ws_and_closes_on_revoke():
+    """Verify RemoteDeviceAuthMiddleware registers live WS handles automatically."""
+    remote_access_service.update_config(enabled=True)
+    code = remote_access_service.generate_pairing_code(permission="control")["code"]
+    session_info, raw_token = remote_access_service.pair_device(code)
+    device_id = session_info["device_id"]
+
+    ws_accepted = asyncio.Event()
+    ws_disconnected = asyncio.Event()
+
+    async def streaming_ws_app(scope, receive, send):
+        await receive()  # websocket.connect
+        await send({"type": "websocket.accept"})
+        ws_accepted.set()
+        # Simulate a long-lived /ws/chat connection waiting for client or revoke
+        msg = await receive()
+        if msg.get("type") == "websocket.disconnect":
+            ws_disconnected.set()
+
+    mw = ListenerTagMiddleware(RemoteDeviceAuthMiddleware(streaming_ws_app), listener="remote")
+
+    sent_frames: list[dict[str, Any]] = []
+    connect_sent = False
+
+    async def receive():
+        nonlocal connect_sent
+        if not connect_sent:
+            connect_sent = True
+            return {"type": "websocket.connect"}
+        # Block forever unless cancelled/closed by middleware
+        await asyncio.Future()
+
+    async def send(msg):
+        sent_frames.append(msg)
+
+    scope = {
+        "type": "websocket",
+        "scheme": "ws",
+        "path": "/ws/chat",
+        "headers": [
+            (b"host", b"localhost:8010"),
+            (b"origin", b"http://localhost:8010"),
+            (b"cookie", f"{SESSION_COOKIE_NAME}={raw_token}".encode("latin-1")),
+        ],
+    }
+
+    task = asyncio.create_task(mw(scope, receive, send))
+    await asyncio.wait_for(ws_accepted.wait(), timeout=2.0)
+
+    # Middleware automatically registered the live WebSocket!
+    assert remote_access_service.get_active_remote_ws_count(device_id) == 1
+
+    # Revoking the device immediately sends websocket.close(1008) and terminates task
+    revoked = await remote_access_service.revoke_device(device_id)
+    assert revoked is True
+    await asyncio.wait_for(task, timeout=2.0)
+
+    close_frames = [m for m in sent_frames if m.get("type") == "websocket.close"]
+    assert len(close_frames) == 1
+    assert close_frames[0]["code"] == 1008
+    assert remote_access_service.get_active_remote_ws_count(device_id) == 0
+
+
+# ---------------------------------------------------------------------------
+# 7. Active WebSocket registry, instant revocation, push cleanup, & logout
 # ---------------------------------------------------------------------------
 
 
@@ -671,10 +1028,8 @@ async def test_revoke_device_closes_active_ws_and_calls_push_cleanup(monkeypatch
         async def close(self, code: int = 1000, reason: str = "") -> None:
             closed_calls.append((code, reason))
 
-    ws1 = DummyWS()
-    ws2 = DummyWS()
-    register_remote_ws(device_id, ws1)
-    register_remote_ws(device_id, ws2)
+    register_remote_ws(device_id, DummyWS())
+    register_remote_ws(device_id, DummyWS())
     assert remote_access_service.get_active_remote_ws_count(device_id) == 2
 
     removed_push_for: list[str] = []
@@ -691,15 +1046,11 @@ async def test_revoke_device_closes_active_ws_and_calls_push_cleanup(monkeypatch
     assert revoke_resp.status_code == 200
     assert revoke_resp.json() == {"revoked": True, "device_id": device_id}
 
-    # All active WebSockets were closed with 1008 + "Device revoked"
     assert len(closed_calls) == 2
     assert all(code == 1008 and reason == "Device revoked" for code, reason in closed_calls)
     assert remote_access_service.get_active_remote_ws_count(device_id) == 0
-
-    # Push subscription cleanup was invoked for device_id
     assert removed_push_for == [device_id]
 
-    # Existing cookie is immediately invalid (401)
     assert remote_client.get("/api/dashboard").status_code == 401
     assert remote_client.get("/api/remote-access/session").json()["authenticated"] is False
 
@@ -716,7 +1067,6 @@ def test_unregister_remote_ws_and_logout_flow():
     unregister_remote_ws(device_id, ws)
     assert remote_access_service.get_active_remote_ws_count(device_id) == 0
 
-    # Active device count is 1 before logout
     assert local_client.get("/api/remote-access/status").json()["device_count"] == 1
 
     logout_resp = remote_client.post(
@@ -726,17 +1076,37 @@ def test_unregister_remote_ws_and_logout_flow():
     assert logout_resp.status_code == 200
     assert logout_resp.json() == {"ok": True, "logged_out": True}
 
-    # Device count drops to 0 and old cookie no longer authenticates
     assert local_client.get("/api/remote-access/status").json()["device_count"] == 0
     assert remote_client.get("/api/dashboard").status_code == 401
 
 
 # ---------------------------------------------------------------------------
-# 7. Local config management validation
+# 8. Local config management, Tailscale auto-detect, and live listener hooks
 # ---------------------------------------------------------------------------
 
 
-def test_local_status_and_config_management():
+def test_local_status_tailscale_autodetect_and_config_management(monkeypatch):
+    monkeypatch.setattr(
+        remote_access_router,
+        "detect_tailscale_status",
+        lambda: {
+            "detected_tailscale_host": "macbook.tail99.ts.net",
+            "funnel_enabled": True,
+        },
+    )
+    started: list[Any] = []
+    stopped: list[int] = []
+
+    async def _fake_start(app):
+        started.append(app)
+        return True
+
+    async def _fake_stop():
+        stopped.append(1)
+
+    monkeypatch.setattr(remote_access_router, "_start_listener_live", _fake_start)
+    monkeypatch.setattr(remote_access_router, "_stop_listener_live", _fake_stop)
+
     local_client = TestClient(_build_test_app(remote_listener=False))
 
     initial = local_client.get("/api/remote-access/status")
@@ -746,33 +1116,45 @@ def test_local_status_and_config_management():
         "port": 8010,
         "tailscale_host": "",
         "device_count": 0,
+        "detected_tailscale_host": "macbook.tail99.ts.net",
+        "funnel_enabled": True,
     }
 
+    # Enabling triggers live listener start
     updated = local_client.put(
         "/api/remote-access/config",
         json={"enabled": True, "tailscale_host": "macbook.tail99.ts.net"},
     )
     assert updated.status_code == 200
-    assert updated.json() == {
-        "enabled": True,
-        "port": 8010,
-        "tailscale_host": "macbook.tail99.ts.net",
-        "device_count": 0,
-    }
+    assert updated.json()["enabled"] is True
+    assert len(started) == 1
+
+    # Disabling triggers live listener stop
+    disabled = local_client.put(
+        "/api/remote-access/config",
+        json={"enabled": False},
+    )
+    assert disabled.status_code == 200
+    assert disabled.json()["enabled"] is False
+    assert len(stopped) == 1
 
     # Invalid host rejected
-    bad_host = local_client.put(
-        "/api/remote-access/config",
-        json={"tailscale_host": "bad host/path"},
+    assert (
+        local_client.put(
+            "/api/remote-access/config",
+            json={"tailscale_host": "bad host/path"},
+        ).status_code
+        == 400
     )
-    assert bad_host.status_code == 400
 
     # Invalid permission rejected
-    bad_perm = local_client.post(
-        "/api/remote-access/pairing-code",
-        json={"permission": "root"},
+    assert (
+        local_client.post(
+            "/api/remote-access/pairing-code",
+            json={"permission": "root"},
+        ).status_code
+        == 400
     )
-    assert bad_perm.status_code == 400
 
     # Unknown device revoke / permission update -> 404
     assert local_client.post("/api/remote-access/devices/dev_missing/revoke").status_code == 404
@@ -783,3 +1165,16 @@ def test_local_status_and_config_management():
         ).status_code
         == 404
     )
+
+
+def test_remote_listener_capture_signals_noop_preserves_sigterm():
+    from contextlib import nullcontext
+    import uvicorn
+
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+    cfg = uvicorn.Config(FastAPI(), host="127.0.0.1", port=8010, lifespan="off")
+    server = uvicorn.Server(cfg)
+    server.capture_signals = lambda: nullcontext()
+    with server.capture_signals():
+        assert signal.getsignal(signal.SIGTERM) is prev_sigterm
+    assert signal.getsignal(signal.SIGTERM) is prev_sigterm

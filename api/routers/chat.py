@@ -30,7 +30,7 @@ from services.memory_trigger import handle as _handle_memory_trigger
 from config import PROJECT_ROOT
 from services.chat_context_provider import context_provider
 from services.ostk import ostk
-from services.remote_access import is_remote_request
+from services.remote_access import remote_tools_allowed
 from services.settings_store import settings_store
 from services.youros_paths import youros_home
 
@@ -833,8 +833,8 @@ async def call_model(
     model_id: Optional[str] = None,
 ):
     """Call a single model and stream the response, returning the full text."""
-    # Remote paired-device chat turns are strictly text-only (no Mac tools).
-    if is_remote_request():
+    # Remote devices below "control" permission are strictly text-only (no Mac tools).
+    if not remote_tools_allowed():
         use_tools = False
         plan_mode = False
 
@@ -2137,8 +2137,8 @@ async def chat_websocket(websocket: WebSocket):
             except Exception:
                 pass
 
-            if is_remote_request():
-                # Paired remote devices are strictly text-only regardless of payload.
+            if not remote_tools_allowed():
+                # Remote devices without "control" permission are strictly text-only.
                 use_tools = False
                 plan_mode = False
             else:

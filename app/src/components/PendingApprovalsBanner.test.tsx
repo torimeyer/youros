@@ -206,4 +206,37 @@ describe('PendingApprovalsBanner', () => {
       'Approved, but execution failed: Permission denied on disk',
     );
   });
+
+  it('displays the complete untruncated full_action for long commands (>150 chars) before Approve', async () => {
+    const tailMarker = 'rm -rf /tmp/dangerous-end-of-command-target';
+    const longCommand =
+      'echo "checking workspace status and inspecting build artifacts across directories" && ls -la /tmp/workspace && echo "done checking" && ' +
+      tailMarker;
+    expect(longCommand.length).toBeGreaterThan(150);
+
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/chat/tool-approvals/pending') {
+        return jsonResponse({
+          approvals: [
+            {
+              approval_id: 'appr-long-1',
+              tool: 'run_command',
+              status: 'pending',
+              summary: 'Run command: echo "checking workspace status..."',
+              full_action: longCommand,
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PendingApprovalsBanner pollIntervalMs={0} />);
+
+    const fullActionBlock = await screen.findByTestId('approval-full-action');
+    expect(fullActionBlock).toHaveTextContent(tailMarker);
+    expect(fullActionBlock.textContent).toBe(longCommand);
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+  });
 });

@@ -1,7 +1,15 @@
 import { bumpAgents, bumpTasks, bumpSpecs, bumpCalendar } from './sidebarBus'
 import { recordSettingsWriteStart, recordSettingsWriteSettled } from './settingsWriteBarrier'
+import {
+  getRemoteCsrfToken,
+  clearRemoteCsrfToken,
+  isRemoteSessionActive,
+  REMOTE_REVOKED_EVENT,
+} from './remoteCsrf'
+import { clearRemoteSessionData } from './remoteSessionCleanup'
 
 const BASE = '/api'
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 // Hard upper bound on how long any API call can hang before the UI
 // treats it as a failure. A stuck fetch (proxy timeout, dropped socket,
@@ -139,34 +147,63 @@ function normalizePath(path: string): string {
 }
 
 function buildRequestHeaders(
+  method: string,
   body: unknown,
   customHeaders?: HeadersInit,
 ): Record<string, string> | undefined {
-  if (!body && !customHeaders) return undefined
+  const isMutating = MUTATING_METHODS.has(method.toUpperCase())
+  const csrfToken = isMutating ? getRemoteCsrfToken() : null
+  if (!body && !customHeaders && !csrfToken) return undefined
   const merged: Record<string, string> = {}
   let hasContentType = false
+  let hasCsrfHeader = false
   if (customHeaders) {
     if (customHeaders instanceof Headers) {
       customHeaders.forEach((value, key) => {
         merged[key] = value
-        if (key.toLowerCase() === 'content-type') hasContentType = true
+        const lower = key.toLowerCase()
+        if (lower === 'content-type') hasContentType = true
+        if (lower === 'x-youros-csrf') hasCsrfHeader = true
       })
     } else if (Array.isArray(customHeaders)) {
       for (const [key, value] of customHeaders) {
         merged[key] = value
-        if (key.toLowerCase() === 'content-type') hasContentType = true
+        const lower = key.toLowerCase()
+        if (lower === 'content-type') hasContentType = true
+        if (lower === 'x-youros-csrf') hasCsrfHeader = true
       }
     } else {
       for (const [key, value] of Object.entries(customHeaders)) {
         merged[key] = value
-        if (key.toLowerCase() === 'content-type') hasContentType = true
+        const lower = key.toLowerCase()
+        if (lower === 'content-type') hasContentType = true
+        if (lower === 'x-youros-csrf') hasCsrfHeader = true
       }
     }
+  }
+  if (csrfToken && !hasCsrfHeader) {
+    merged['X-YourOS-CSRF'] = csrfToken
   }
   if (body && !hasContentType) {
     merged['Content-Type'] = 'application/json'
   }
   return Object.keys(merged).length > 0 ? merged : undefined
+}
+
+function isRemoteAuthRevokedError(err: ApiError): boolean {
+  if (err.status !== 401) return false
+  const msg = (err.message || '').toLowerCase()
+  if (!msg) return true
+  return (
+    msg.includes('revok') ||
+    msg.includes('remote') ||
+    msg.includes('session') ||
+    msg.includes('pair') ||
+    msg.includes('unauth') ||
+    msg.includes('expired') ||
+    msg.includes('disabled') ||
+    msg.includes('http 401')
+  )
 }
 
 function isRestarting503(err: ApiError): boolean {
@@ -197,14 +234,30 @@ async function requestOnce<T>(
   try {
     const res = await fetch(`${BASE}${normalizedPath}`, {
       method,
-      headers: buildRequestHeaders(body, customHeaders),
+      headers: buildRequestHeaders(method, body, customHeaders),
       body: body ? JSON.stringify(body) : undefined,
       signal: controller.signal,
       credentials: 'include',
     })
     if (!res.ok) {
       const text = await res.text()
-      throw new ApiError(res.status, text, res.headers)
+      const apiErr = new ApiError(res.status, text, res.headers)
+      if (
+        res.status === 401 &&
+        (isRemoteSessionActive() || Boolean(getRemoteCsrfToken())) &&
+        isRemoteAuthRevokedError(apiErr)
+      ) {
+        clearRemoteCsrfToken()
+        void clearRemoteSessionData()
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent(REMOTE_REVOKED_EVENT, {
+              detail: { message: apiErr.message },
+            }),
+          )
+        }
+      }
+      throw apiErr
     }
     if (res.status === 204) {
       notifySidebarOnWrite(method, normalizedPath)

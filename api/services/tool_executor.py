@@ -1012,6 +1012,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 
 async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
     """Execute a tool call and return the result as a string."""
+    from services.remote_access import remote_tools_allowed
+
+    if not remote_tools_allowed():
+        raise PermissionError("Mac tools are disabled for remote chat requests")
     try:
         if name == "read_file":
             return await _read_file(input_data["path"])
@@ -1283,7 +1287,17 @@ def _approval_preview(tool: str, args: dict[str, Any], summary: str) -> str:
     """Register a pending action and return the preview text with its approval id."""
     from services import tool_approvals
 
-    approval_id = tool_approvals.request_approval(tool, args)
+    chat_id: str | None = None
+    try:
+        from services.parked_tasks_store import parked_tasks_store
+
+        ctx_tab = parked_tasks_store.ctx_tab_id()
+        if isinstance(ctx_tab, str) and ctx_tab.strip():
+            chat_id = ctx_tab.strip()
+    except Exception:
+        chat_id = None
+
+    approval_id = tool_approvals.request_approval(tool, args, chat_id=chat_id)
     return (
         f"Approval required before {summary}\n"
         f"approval_id: {approval_id}\n"

@@ -85,7 +85,7 @@ describe('PhoneAccessSettings', () => {
         return jsonResponse({
           code: '482913',
           label: 'Tori iPhone',
-          permission: 'interact',
+          permission: 'control',
           created_at: '2026-04-02T12:00:00Z',
           expires_at: '2026-04-02T12:05:00Z',
           ttl_seconds: 300,
@@ -97,6 +97,18 @@ describe('PhoneAccessSettings', () => {
     render(<PhoneAccessSettings />);
 
     await screen.findByText('No paired devices yet.');
+
+    const permissionSelect = screen.getByLabelText(
+      'New device permission',
+    ) as HTMLSelectElement;
+    expect(permissionSelect.value).toBe('control');
+    expect(
+      Array.from(permissionSelect.options).map((o) => o.textContent),
+    ).toEqual([
+      'Full control',
+      'Interact (chat & tasks, no Mac tools)',
+      'View only',
+    ]);
 
     fireEvent.change(screen.getByLabelText('New device label'), {
       target: { value: 'Tori iPhone' },
@@ -116,8 +128,37 @@ describe('PhoneAccessSettings', () => {
     expect(pairingCall).toBeDefined();
     expect(JSON.parse(String(pairingCall?.[1]?.body))).toEqual({
       label: 'Tori iPhone',
-      permission: 'interact',
+      permission: 'control',
     });
+  });
+
+  it('auto-fills Tailscale hostname from detected_tailscale_host and shows Funnel warning when enabled', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/remote-access/status') {
+        return jsonResponse({
+          enabled: true,
+          port: 8010,
+          tailscale_host: '',
+          detected_tailscale_host: 'auto-mac.tail9876.ts.net',
+          funnel_enabled: true,
+          device_count: 0,
+        });
+      }
+      if (url === '/api/remote-access/devices') {
+        return jsonResponse({ devices: [] });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PhoneAccessSettings />);
+
+    expect(
+      await screen.findByDisplayValue('auto-mac.tail9876.ts.net'),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('tailscale-funnel-warning')).toHaveTextContent(
+      'Tailscale Funnel is turned on. Turn it off so yourOS stays private to your devices.',
+    );
   });
 
   it('updates a paired device permission level', async () => {

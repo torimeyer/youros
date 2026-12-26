@@ -31,7 +31,7 @@ _install_certifi_default()
 
 import asyncio
 import ipaddress
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -45,6 +45,7 @@ from services.remote_access import (
     ListenerTagMiddleware,
     RemoteDeviceAuthMiddleware,
     _normalize_origin as _normalize_remote_origin,
+    is_remote_request,
     remote_access_service,
 )
 from services.security_headers import SecurityHeadersMiddleware
@@ -205,6 +206,7 @@ async def _start_remote_listener(target_app: FastAPI) -> bool:
     )
     server = uvicorn.Server(config)
     server.install_signal_handlers = lambda: None
+    server.capture_signals = lambda: nullcontext()
     _remote_listener_server = server
 
     async def _serve_remote() -> None:
@@ -561,6 +563,8 @@ def _is_strict_internal_loopback(host: str | None, forwarded_for: str | None = N
 
 def _require_strict_internal_loopback(request: Request) -> None:
     """Enforce loopback-only access on internal control routes even under ALLOW_NON_LOOPBACK=1."""
+    if request.scope.get("youros_listener") == "remote" or is_remote_request():
+        raise HTTPException(status_code=403, detail="Loopback access only")
     host = request.client.host if request.client is not None else None
     forwarded_for = request.headers.get("x-forwarded-for")
     if not _is_strict_internal_loopback(host, forwarded_for):

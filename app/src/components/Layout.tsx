@@ -12,6 +12,14 @@ import { useAppStore } from '../stores/app'
 import AdhdCheckin from './AdhdCheckin'
 import { Footer } from './Footer'
 import { PendingApprovalsBanner } from './PendingApprovalsBanner'
+import { MacAvailabilityBanner, type MacAvailabilityStatus } from './MacAvailabilityBanner'
+import {
+  clearRemoteCsrfToken,
+  isRemoteSessionActive,
+  REMOTE_REVOKED_EVENT,
+  type RemoteSessionState,
+} from '../lib/remoteCsrf'
+import { clearRemoteSessionData } from '../lib/remoteSessionCleanup'
 
 const ChatPanel = lazy(() =>
   import('./ChatPanel').then((m) => ({ default: m.ChatPanel }))
@@ -84,6 +92,99 @@ export function Layout() {
     mql.addEventListener('change', handler)
     return () => mql.removeEventListener('change', handler)
   }, [])
+
+  const [macStatus, setMacStatus] = useState<MacAvailabilityStatus>(() =>
+    typeof navigator !== 'undefined' && navigator.onLine === false
+      ? 'tailscale_disconnected'
+      : 'online',
+  )
+  const [lastSeenAt, setLastSeenAt] = useState<string | null>(null)
+
+  const checkMacAvailability = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setMacStatus('tailscale_disconnected')
+      return
+    }
+    setMacStatus('reconnecting')
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    const timer = controller ? setTimeout(() => controller.abort(), 5000) : null
+    try {
+      const res = await fetch('/api/remote-access/session', {
+        method: 'GET',
+        credentials: 'include',
+        signal: controller?.signal,
+      })
+      if (res.status === 401) {
+        setMacStatus('revoked')
+        return
+      }
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        setMacStatus('backend_stopped')
+        return
+      }
+      if (!res.ok) {
+        setMacStatus('mac_asleep')
+        return
+      }
+      const data = (await res.json().catch(() => null)) as RemoteSessionState | null
+      if (data?.is_remote && (!data.authenticated || data.enabled === false)) {
+        setMacStatus('revoked')
+        return
+      }
+      setMacStatus('online')
+      setLastSeenAt(new Date().toISOString())
+    } catch {
+      setMacStatus(
+        typeof navigator !== 'undefined' && navigator.onLine === false
+          ? 'tailscale_disconnected'
+          : 'mac_asleep',
+      )
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer)
+      }
+    }
+  }, [])
+
+  const handleReturnToPairing = useCallback(() => {
+    clearRemoteCsrfToken()
+    void clearRemoteSessionData()
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(REMOTE_REVOKED_EVENT))
+    }
+    navigate('/pair')
+  }, [navigate])
+
+  useEffect(() => {
+    const handleOffline = () => {
+      setMacStatus('tailscale_disconnected')
+    }
+    const handleOnline = () => {
+      void checkMacAvailability()
+    }
+    const handleRevoked = () => {
+      setMacStatus('revoked')
+    }
+    window.addEventListener('offline', handleOffline)
+    window.addEventListener('online', handleOnline)
+    window.addEventListener(REMOTE_REVOKED_EVENT, handleRevoked)
+    return () => {
+      window.removeEventListener('offline', handleOffline)
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener(REMOTE_REVOKED_EVENT, handleRevoked)
+    }
+  }, [checkMacAvailability])
+
+  // Periodic health check while a remote companion session is active so
+  // sleep/disconnect/revoke states surface promptly on phones.
+  useEffect(() => {
+    if (!isRemoteSessionActive()) return
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void checkMacAvailability()
+    }, 30000)
+    return () => clearInterval(interval)
+  }, [checkMacAvailability])
 
   const closeCommandPalette = useCallback(() => setCommandPaletteOpen(false), [setCommandPaletteOpen])
 
@@ -214,7 +315,13 @@ export function Layout() {
         }}
       >
         <div className="flex-1">
-          <div className="px-4 pt-3 empty:hidden">
+          <div className="px-4 pt-3 space-y-2 empty:hidden">
+            <MacAvailabilityBanner
+              status={macStatus}
+              lastSeenAt={lastSeenAt}
+              onRetry={() => void checkMacAvailability()}
+              onReturnToPairing={handleReturnToPairing}
+            />
             <PendingApprovalsBanner />
           </div>
           <Outlet />

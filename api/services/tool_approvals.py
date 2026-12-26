@@ -150,6 +150,88 @@ def _build_safe_summary(tool: str, args: dict[str, Any]) -> str:
     return f"Approve {tool}"
 
 
+_CREDENTIAL_ARG_KEYS = frozenset({
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "access_token",
+    "refresh_token",
+    "api_key",
+    "apikey",
+    "authorization",
+    "cookie",
+    "private_key",
+    "credential",
+    "credentials",
+})
+
+
+def _redact_value_recursive(value: Any) -> Any:
+    if isinstance(value, str):
+        return _redact_secrets(value)
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if str(k).lower() in _CREDENTIAL_ARG_KEYS:
+                out[k] = "[REDACTED]"
+            else:
+                out[k] = _redact_value_recursive(v)
+        return out
+    if isinstance(value, list):
+        return [_redact_value_recursive(item) for item in value]
+    return value
+
+
+def _build_full_action(tool: str, args: dict[str, Any]) -> str:
+    """Build the complete, untruncated, secret-redacted action string for review."""
+    safe_args = args if isinstance(args, dict) else {}
+    if tool == "run_command":
+        cmd = safe_args.get("command")
+        if isinstance(cmd, str) and cmd.strip():
+            return _redact_secrets(cmd.strip())
+        return "Run shell command"
+    if tool == "send_email":
+        to_val = _redact_secrets(str(safe_args.get("to") or "").strip())
+        subject = _redact_secrets(str(safe_args.get("subject") or "").strip())
+        body = _redact_secrets(str(safe_args.get("body") or "").strip())
+        lines = []
+        if to_val:
+            lines.append(f"To: {to_val}")
+        if subject:
+            lines.append(f"Subject: {subject}")
+        if body:
+            lines.append(f"\n{body}")
+        return "\n".join(lines) if lines else "Send email"
+    if tool == "delete_emails":
+        ids = safe_args.get("ids")
+        permanent = bool(safe_args.get("permanent"))
+        verb = "Permanently delete" if permanent else "Delete"
+        if isinstance(ids, list) and ids:
+            id_list = ", ".join(_redact_secrets(str(i)) for i in ids)
+            return f"{verb} emails: {id_list}"
+        return f"{verb} emails"
+    if tool == "write_file":
+        path = _redact_secrets(str(safe_args.get("path") or "").strip())
+        content = _redact_secrets(str(safe_args.get("content") or ""))
+        header = f"Write file: {path}" if path else "Write file"
+        return f"{header}\n\n{content}" if content else header
+    if tool == "edit_file":
+        path = _redact_secrets(str(safe_args.get("path") or "").strip())
+        old_text = _redact_secrets(str(safe_args.get("old_text") or ""))
+        new_text = _redact_secrets(str(safe_args.get("new_text") or ""))
+        header = f"Edit file: {path}" if path else "Edit file"
+        return f"{header}\n\n--- Old ---\n{old_text}\n\n+++ New +++\n{new_text}"
+    if tool == "git_commit":
+        msg = _redact_secrets(str(safe_args.get("message") or "").strip())
+        return f"git commit -m {msg}" if msg else "Create git commit"
+
+    redacted = _redact_value_recursive(safe_args)
+    if redacted:
+        return f"{tool}: {json.dumps(redacted, ensure_ascii=False, sort_keys=True, default=str)}"
+    return f"Approve {tool}"
+
+
 def _fingerprint(tool: str, args: dict[str, Any]) -> str:
     payload = json.dumps({"tool": tool, "args": args}, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -162,6 +244,7 @@ def _public_view(entry: dict[str, Any]) -> dict[str, Any]:
         "tool": entry["tool"],
         "status": entry["status"],
         "summary": entry["summary"],
+        "full_action": entry.get("full_action") or entry["summary"],
         "chat_id": entry.get("chat_id"),
         "run_id": entry.get("run_id"),
         "created": entry["created"],
@@ -335,6 +418,7 @@ def request_approval(
         if isinstance(summary, str) and summary.strip()
         else _build_safe_summary(tool, safe_args)
     )
+    resolved_full_action = _build_full_action(tool, safe_args)
     entry: dict[str, Any] = {
         "approval_id": approval_id,
         "tool": tool,
@@ -344,6 +428,7 @@ def request_approval(
         "chat_id": chat_id,
         "run_id": run_id,
         "summary": resolved_summary,
+        "full_action": resolved_full_action,
         "args": safe_args,
         "created": now,
         "expires_at": now + APPROVAL_TTL_SECONDS,

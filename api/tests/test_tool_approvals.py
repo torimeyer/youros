@@ -314,3 +314,51 @@ def test_router_failed_continuation_records_error(client):
     status = client.get(f"/api/chat/tool-approvals/{aid}").json()
     assert status["status"] == "failed"
     assert "disk full" in status["execution_error"]
+
+
+def test_list_pending_and_status_include_untruncated_redacted_full_action(client):
+    long_cmd = (
+        "echo starting_very_long_preflight_check_sequence "
+        "&& echo checking_all_subsystems_before_cleanup "
+        "&& curl -H 'Authorization: Bearer secret_tok_987654' --token=sk-live1234567890abcdef https://example.com "
+        "&& rm -rf /tmp/foo"
+    )
+    assert len(long_cmd) > 150
+
+    aid = tool_approvals.request_approval("run_command", {"command": long_cmd}, chat_id="tab-42")
+
+    pending = client.get("/api/chat/tool-approvals/pending").json()["approvals"]
+    assert len(pending) == 1
+    item = pending[0]
+    assert item["approval_id"] == aid
+    # Summary stays concise (truncated), while full_action reveals the complete tail!
+    assert len(item["summary"]) <= 140
+    assert "rm -rf /tmp/foo" in item["full_action"]
+    assert "secret_tok_987654" not in item["full_action"]
+    assert "sk-live1234567890abcdef" not in item["full_action"]
+    assert "[REDACTED]" in item["full_action"]
+
+    status = client.get(f"/api/chat/tool-approvals/{aid}").json()
+    assert status["full_action"] == item["full_action"]
+    assert "rm -rf /tmp/foo" in status["full_action"]
+
+
+def test_tool_executor_approval_preview_passes_chat_id_from_context():
+    from services import tool_executor
+    from services.parked_tasks_store import parked_tasks_store
+
+    parked_tasks_store.set_context("chat-tab-99", None)
+    try:
+        preview = tool_executor._approval_preview(
+            "run_command",
+            {"command": "rm -rf /tmp/demo"},
+            "running shell command: `rm -rf /tmp/demo`",
+        )
+    finally:
+        parked_tasks_store.set_context("", None)
+
+    assert "approval_id:" in preview
+    pending = tool_approvals.list_pending()
+    assert len(pending) == 1
+    assert pending[0]["chat_id"] == "chat-tab-99"
+    assert pending[0]["full_action"] == "rm -rf /tmp/demo"

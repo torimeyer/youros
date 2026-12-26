@@ -42,7 +42,7 @@ from services.ostk import write_audit_entry
 from services.token_metrics import safe_record_chat_turn
 from services.tracing import trace_event
 from services.tool_executor import TOOL_DEFINITIONS, execute_tool
-from services.remote_access import is_remote_request
+from services.remote_access import remote_tools_allowed
 import services.time_primitive as _time_primitive
 import services.user_memory_store as _user_memory_store
 import services.user_rules_store as _user_rules_store
@@ -67,7 +67,7 @@ async def _execute_tool_timed(
     break the chat response.  The tool exception (if any) is always
     re-raised so asyncio.gather(return_exceptions=True) captures it.
     """
-    if is_remote_request():
+    if not remote_tools_allowed():
         raise PermissionError("Mac tools are disabled for remote chat requests")
 
     try:
@@ -2656,7 +2656,7 @@ class ChatService:
         model_id: Optional[str] = None,
         claude_pathway: Optional[str] = None,
     ) -> str:
-        if is_remote_request():
+        if not remote_tools_allowed():
             disable_tools = True
 
         # Run template matching up front so both backends pick up any
@@ -3227,7 +3227,7 @@ class ChatService:
         """Filter TOOL_DEFINITIONS so external integration tools are exposed only
         when that account is actually connected.
         """
-        if is_remote_request():
+        if not remote_tools_allowed():
             return []
         connected = self._connected_integrations()
         filtered: list[dict[str, Any]] = []
@@ -3258,7 +3258,7 @@ class ChatService:
         MCP client API. Anthropic fetches tools from those servers and executes
         MCP tool calls server-side, returning results inline in the response.
         """
-        if is_remote_request():
+        if not remote_tools_allowed():
             return await self.stream_anthropic(
                 messages,
                 websocket,
@@ -4932,7 +4932,7 @@ async def stream_group_broadcast(
     if not models:
         return
 
-    if is_remote_request():
+    if not remote_tools_allowed():
         use_tools = False
 
     # Serialize WebSocket writes so parallel per-model streams never

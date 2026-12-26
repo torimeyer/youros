@@ -17,13 +17,16 @@ Implements Phone Phase B Core:
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import hashlib
 import hmac
 import json
 import logging
+import os
 import re
 import secrets
+import subprocess
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -47,7 +50,7 @@ SESSION_COOKIE_NAME = "youros_remote_session"
 CSRF_HEADER_NAME = "X-YourOS-CSRF"
 
 VALID_PERMISSIONS = ("view", "interact", "control")
-DEFAULT_PERMISSION = "interact"
+DEFAULT_PERMISSION = "control"
 
 PAIRING_CODE_TTL_SECONDS = 300  # 5 minutes
 PAIRING_MAX_FAILURES = 5
@@ -62,6 +65,7 @@ _UNAUTH_BODY = b'{"detail":"Authentication required"}'
 _FORBIDDEN_BODY = b'{"detail":"Forbidden for remote device"}'
 _CSRF_BODY = b'{"detail":"Invalid or missing CSRF token"}'
 _ORIGIN_BODY = b'{"detail":"Origin not allowed"}'
+_DISABLED_BODY = b'{"detail":"Phone access is turned off"}'
 
 # ---------------------------------------------------------------------------
 # ContextVar for downstream consumers (chat providers, tool executor)
@@ -156,15 +160,22 @@ _UNAUTH_EXACT_GET_PATHS = frozenset(
     }
 )
 
-_UNAUTH_GET_PATTERNS = (
-    re.compile(r"^/icon-[A-Za-z0-9._-]+\.png$"),
-    re.compile(r"^/apple-touch-icon(?:-[A-Za-z0-9._-]+)?\.png$"),
+# Strict Mac-only blocklist: NEVER reachable from the remote listener even with
+# "control" permission. Prevents a stolen phone from toggling remote access,
+# pairing additional devices, changing permissions, or touching internal
+# loopback-only engine/control endpoints.
+_MAC_ONLY_PATH_PATTERNS = (
+    re.compile(r"^/api/remote-access/status/?$"),
+    re.compile(r"^/api/remote-access/config/?$"),
+    re.compile(r"^/api/remote-access/pairing-code/?$"),
+    re.compile(r"^/api/remote-access/devices(?:/.*)?$"),
+    re.compile(r"^/api/engine(?:/.*)?$"),
+    re.compile(r"^/api/internal(?:/.*)?$"),
 )
-
-_UNAUTH_GET_PREFIXES = ("/assets/", "/fonts/")
 
 _VIEW_GET_PATTERNS = (
     re.compile(r"^/api/health/?$"),
+    re.compile(r"^/api/settings/?$"),
     re.compile(r"^/api/dashboard(?:/.*)?$"),
     re.compile(r"^/api/tasks(?:/[^/]+)?/?$"),
     re.compile(r"^/api/agents(?:/[^/]+)?/?$"),
@@ -182,17 +193,20 @@ _VIEW_POST_PATTERNS = (
 )
 
 _INTERACT_POST_PATTERNS = (
-    re.compile(r"^/api/chat/?$"),
-    re.compile(r"^/api/chat/stream/?$"),
-    re.compile(r"^/api/chat/send/?$"),
-    re.compile(r"^/api/tasks(?:/[^/]+(?:/[^/]+)?)?/?$"),
+    re.compile(r"^/api/tasks/?$"),
+    re.compile(r"^/api/tasks/reorder/?$"),
+    re.compile(r"^/api/tasks/[^/]+/close/?$"),
+    re.compile(r"^/api/tasks/[^/]+/reopen/?$"),
+    re.compile(r"^/api/tasks/[^/]+/shelve/?$"),
+    re.compile(r"^/api/tasks/[^/]+/unshelve/?$"),
     re.compile(r"^/api/push/subscribe/?$"),
     re.compile(r"^/api/remote-access/logout/?$"),
     re.compile(r"^/api/notifications/[^/]+/read/?$"),
 )
 
 _INTERACT_PATCH_PUT_PATTERNS = (
-    re.compile(r"^/api/tasks(?:/[^/]+(?:/[^/]+)?)?/?$"),
+    re.compile(r"^/api/tasks/[^/]+/?$"),
+    re.compile(r"^/api/chat/history/?$"),
 )
 
 _INTERACT_DELETE_PATTERNS = (
@@ -203,12 +217,18 @@ _INTERACT_GET_PATTERNS = (
     re.compile(r"^/api/push/vapid-public-key/?$"),
 )
 
-_CONTROL_POST_PATTERNS = (
-    re.compile(r"^/api/chat/tool-approvals/[^/]+/approve/?$"),
-    re.compile(r"^/api/chat/tool-approvals/[^/]+/deny/?$"),
+_VIEW_REMOTE_WS_PATHS = frozenset(
+    {
+        "/api/ws/notifications",
+        "/api/ws/dashboard/data",
+        "/api/ws/grants/state",
+        "/api/ws/locks/state",
+    }
 )
 
-_ALLOWED_REMOTE_WS_PATHS = frozenset({"/ws/events", "/ws/notifications"})
+_INTERACT_REMOTE_WS_PATHS = _VIEW_REMOTE_WS_PATHS | frozenset({"/ws/chat"})
+
+_ALLOWED_REMOTE_WS_PATHS = _INTERACT_REMOTE_WS_PATHS
 
 
 def _is_safe_path(path: str) -> bool:
@@ -224,8 +244,23 @@ def _is_safe_path(path: str) -> bool:
     return ".." not in segments and "." not in segments
 
 
+def _is_spa_or_static_path(path: str) -> bool:
+    """Return True for non-/api/ and non-/ws/ frontend SPA page and static asset paths."""
+    return not (
+        path == "/api"
+        or path.startswith("/api/")
+        or path == "/ws"
+        or path.startswith("/ws/")
+    )
+
+
+def is_mac_only_remote_path(path: str) -> bool:
+    """Return True if ``path`` is strictly Mac-only and blocked for ALL remote levels."""
+    return any(p.match(path) for p in _MAC_ONLY_PATH_PATTERNS)
+
+
 def is_unauthenticated_remote_route(method: str, path: str) -> bool:
-    """Return True ONLY for the minimal unauthenticated pairing/static surface."""
+    """Return True ONLY for the unauthenticated pairing/static/SPA shell surface."""
     if not _is_safe_path(path):
         return False
     upper = method.upper()
@@ -235,24 +270,22 @@ def is_unauthenticated_remote_route(method: str, path: str) -> bool:
         return False
     if path in _UNAUTH_EXACT_GET_PATHS:
         return True
-    for pattern in _UNAUTH_GET_PATTERNS:
-        if pattern.match(path):
-            return True
-    for prefix in _UNAUTH_GET_PREFIXES:
-        if path.startswith(prefix) and len(path) > len(prefix):
-            return True
+    if _is_spa_or_static_path(path):
+        return True
     return False
 
 
 def is_remote_http_route_allowed(method: str, path: str, permission: str) -> bool:
-    """Return True if ``(method, path)`` is explicitly allowed for ``permission``."""
+    """Return True if ``(method, path)`` is allowed for ``permission``."""
     if permission not in VALID_PERMISSIONS:
         return False
     if not _is_safe_path(path):
         return False
+    if is_mac_only_remote_path(path):
+        return False
     upper = method.upper()
 
-    # Public static/pairing GET routes remain accessible when authenticated.
+    # Public static/SPA GET routes remain accessible when authenticated.
     if upper == "GET" and is_unauthenticated_remote_route("GET", path):
         return True
 
@@ -278,10 +311,8 @@ def is_remote_http_route_allowed(method: str, path: str, permission: str) -> boo
     if permission == "interact":
         return False
 
-    # Level 3: control
-    if upper == "POST" and any(p.match(path) for p in _CONTROL_POST_PATTERNS):
-        return True
-    return False
+    # Level 3: control (Full control) — allow all app routes except Mac-only blocklist.
+    return True
 
 
 def is_remote_ws_route_allowed(path: str, permission: str) -> bool:
@@ -290,7 +321,14 @@ def is_remote_ws_route_allowed(path: str, permission: str) -> bool:
         return False
     if not _is_safe_path(path):
         return False
-    return path in _ALLOWED_REMOTE_WS_PATHS
+    if is_mac_only_remote_path(path):
+        return False
+    if permission == "view":
+        return path in _VIEW_REMOTE_WS_PATHS
+    if permission == "interact":
+        return path in _INTERACT_REMOTE_WS_PATHS
+    # Level 3: control — allow all /ws/* and /api/ws/* app WebSockets.
+    return path.startswith("/ws/") or path.startswith("/api/ws/")
 
 
 # ---------------------------------------------------------------------------
@@ -422,6 +460,50 @@ def _public_device_view(record: dict[str, Any]) -> dict[str, Any]:
         "last_seen_at": record.get("last_seen_at", ""),
         "expires_at": record.get("expires_at", ""),
         "revoked": bool(record.get("revoked", False)),
+    }
+
+
+def detect_tailscale_status(*, timeout_s: float = 2.0) -> dict[str, Any]:
+    """Best-effort, fail-safe auto-detection of Tailscale MagicDNS host and Funnel state."""
+    detected_host = ""
+    funnel_enabled = False
+
+    try:
+        proc = subprocess.run(
+            ["tailscale", "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            data = json.loads(proc.stdout)
+            self_node = data.get("Self") if isinstance(data, dict) else None
+            dns_name = (
+                self_node.get("DNSName") if isinstance(self_node, dict) else ""
+            )
+            if isinstance(dns_name, str) and dns_name.strip():
+                detected_host = dns_name.strip().rstrip(".")
+    except Exception as exc:
+        logger.debug("Tailscale status detection skipped: %s", exc)
+
+    try:
+        fproc = subprocess.run(
+            ["tailscale", "funnel", "status"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        combined = f"{fproc.stdout or ''}\n{fproc.stderr or ''}".lower()
+        if fproc.returncode == 0 and "funnel on" in combined:
+            funnel_enabled = True
+    except Exception as exc:
+        logger.debug("Tailscale funnel status detection skipped: %s", exc)
+
+    return {
+        "detected_tailscale_host": detected_host,
+        "funnel_enabled": funnel_enabled,
     }
 
 
@@ -782,6 +864,24 @@ class RemoteAccessService:
                 logger.debug("Error closing revoked WS for %s: %s", device_id, exc)
         return closed
 
+    async def close_all_websockets(
+        self, *, code: int = _POLICY_VIOLATION, reason: str = "Phone access turned off"
+    ) -> int:
+        """Immediately close all active remote WebSocket connections across all devices."""
+        with self._ws_lock:
+            all_sockets = [
+                ws for bucket in self._active_ws.values() for ws in bucket
+            ]
+            self._active_ws.clear()
+        closed = 0
+        for ws in all_sockets:
+            try:
+                await ws.close(code=code, reason=reason)
+                closed += 1
+            except Exception as exc:
+                logger.debug("Error closing remote WS: %s", exc)
+        return closed
+
     def _remove_push_subscriptions_fail_safe(self, device_id: str) -> None:
         try:
             from services.push import push_service
@@ -895,6 +995,52 @@ async def _reject_websocket(receive, send, reason: str) -> None:
     )
 
 
+class _RemoteWSHandle:
+    """Live close handle registered for each authenticated remote WebSocket."""
+
+    def __init__(self, send) -> None:
+        self._send = send
+        self._task: asyncio.Task[Any] | None = None
+        self._closed = False
+        self._close_code = _POLICY_VIOLATION
+        self._close_event = asyncio.Event()
+
+    def attach_task(self, task: asyncio.Task[Any]) -> None:
+        self._task = task
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    @property
+    def close_code(self) -> int:
+        return self._close_code
+
+    async def wait_closed(self) -> None:
+        await self._close_event.wait()
+
+    async def close(
+        self, code: int = _POLICY_VIOLATION, reason: str = "Device revoked"
+    ) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._close_code = code
+        self._close_event.set()
+        try:
+            await self._send(
+                {
+                    "type": "websocket.close",
+                    "code": code,
+                    "reason": reason,
+                }
+            )
+        except Exception:
+            pass
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+
+
 class RemoteDeviceAuthMiddleware:
     """Pure ASGI auth, allowlist, CSRF, and Origin guard for the remote listener.
 
@@ -910,10 +1056,12 @@ class RemoteDeviceAuthMiddleware:
         self.app = app
         self.service = service or remote_access_service
 
-    def _is_origin_valid(self, scope: dict[str, Any]) -> bool:
+    def _is_origin_valid(
+        self, scope: dict[str, Any], *, require_origin: bool = False
+    ) -> bool:
         raw_origin = _header(scope, b"origin")
         if raw_origin is None:
-            return True
+            return not require_origin
         norm_origin = _normalize_origin(raw_origin)
         if norm_origin is None:
             return False
@@ -935,6 +1083,30 @@ class RemoteDeviceAuthMiddleware:
             return
 
         path = scope.get("path", "") or ""
+        enabled = bool(self.service.get_config().get("enabled", False))
+
+        if not enabled:
+            if kind == "websocket":
+                await _reject_websocket(receive, send, "Phone access is turned off")
+                return
+            method = (scope.get("method") or "GET").upper()
+            if not _is_safe_path(path):
+                await _send_json_error(send, 403, _FORBIDDEN_BODY)
+                return
+            if method == "GET" and (
+                path == "/api/remote-access/session" or _is_spa_or_static_path(path)
+            ):
+                ctx_token = REMOTE_REQUEST_CTX.set(
+                    {"is_remote": True, "device_id": None, "permission": None}
+                )
+                try:
+                    await self.app(scope, receive, send)
+                finally:
+                    REMOTE_REQUEST_CTX.reset(ctx_token)
+                return
+            await _send_json_error(send, 503, _DISABLED_BODY)
+            return
+
         raw_cookie = _extract_cookie(scope, SESSION_COOKIE_NAME)
         device = self.service.authenticate_session_token(raw_cookie)
 
@@ -942,12 +1114,44 @@ class RemoteDeviceAuthMiddleware:
             if device is None:
                 await _reject_websocket(receive, send, "Authentication required")
                 return
-            if not self._is_origin_valid(scope):
+            if not self._is_origin_valid(scope, require_origin=True):
                 await _reject_websocket(receive, send, "Origin not allowed")
                 return
             if not is_remote_ws_route_allowed(path, device["permission"]):
                 await _reject_websocket(receive, send, "Forbidden")
                 return
+
+            ws_handle = _RemoteWSHandle(send)
+
+            async def guarded_receive():
+                if ws_handle.closed:
+                    return {
+                        "type": "websocket.disconnect",
+                        "code": ws_handle.close_code,
+                    }
+                recv_task = asyncio.create_task(receive())
+                close_task = asyncio.create_task(ws_handle.wait_closed())
+                _done, pending = await asyncio.wait(
+                    {recv_task, close_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for p in pending:
+                    p.cancel()
+                    try:
+                        await p
+                    except BaseException:
+                        pass
+                if ws_handle.closed:
+                    return {
+                        "type": "websocket.disconnect",
+                        "code": ws_handle.close_code,
+                    }
+                return recv_task.result()
+
+            async def guarded_send(message):
+                if ws_handle.closed and message.get("type") != "websocket.close":
+                    return
+                await send(message)
 
             ctx_token = REMOTE_REQUEST_CTX.set(
                 {
@@ -956,9 +1160,18 @@ class RemoteDeviceAuthMiddleware:
                     "permission": device["permission"],
                 }
             )
+            self.service.register_remote_ws(device["device_id"], ws_handle)
+            app_task = asyncio.create_task(
+                self.app(scope, guarded_receive, guarded_send)
+            )
+            ws_handle.attach_task(app_task)
             try:
-                await self.app(scope, receive, send)
+                await app_task
+            except asyncio.CancelledError:
+                if not ws_handle.closed:
+                    raise
             finally:
+                self.service.unregister_remote_ws(device["device_id"], ws_handle)
                 REMOTE_REQUEST_CTX.reset(ctx_token)
             return
 
@@ -969,7 +1182,7 @@ class RemoteDeviceAuthMiddleware:
             await _send_json_error(send, 403, _FORBIDDEN_BODY)
             return
 
-        # Minimal unauthenticated pairing / static surface
+        # Unauthenticated pairing / static / SPA shell surface
         if is_unauthenticated_remote_route(method, path):
             if method in _STATE_CHANGING_METHODS and not self._is_origin_valid(scope):
                 await _send_json_error(send, 403, _ORIGIN_BODY)
@@ -994,12 +1207,12 @@ class RemoteDeviceAuthMiddleware:
                 REMOTE_REQUEST_CTX.reset(ctx_token)
             return
 
-        # Everything outside the minimal unauthenticated surface requires a valid session
+        # Everything outside the unauthenticated surface requires a valid session
         if device is None:
             await _send_json_error(send, 401, _UNAUTH_BODY)
             return
 
-        # Explicit allowlist by permission level
+        # Permission-level allowlist / Mac-only blocklist
         if not is_remote_http_route_allowed(method, path, device["permission"]):
             await _send_json_error(send, 403, _FORBIDDEN_BODY)
             return

@@ -17,7 +17,9 @@ Remote-callable endpoints:
 
 from __future__ import annotations
 
-from typing import Optional
+import asyncio
+import logging
+from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -29,11 +31,32 @@ from services.remote_access import (
     InvalidPairingCodeError,
     InvalidPermissionError,
     PairingRateLimitError,
+    detect_tailscale_status,
     is_remote_request,
     remote_access_service,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/remote-access", tags=["remote-access"])
+
+
+async def _start_listener_live(app: Any) -> bool:
+    try:
+        from main import _start_remote_listener
+
+        return await _start_remote_listener(app)
+    except Exception as exc:
+        logger.debug("Live remote listener start skipped: %s", exc)
+        return False
+
+
+async def _stop_listener_live() -> None:
+    try:
+        from main import _stop_remote_listener
+
+        await _stop_remote_listener()
+    except Exception as exc:
+        logger.debug("Live remote listener stop skipped: %s", exc)
 
 
 # ---------------------------------------------------------------------------
@@ -89,21 +112,45 @@ class UpdatePermissionRequest(BaseModel):
 
 @router.get("/status", dependencies=[Depends(_require_local_request)])
 async def get_remote_access_status():
-    """Return remote access listener configuration and active paired device count."""
-    return remote_access_service.get_status()
+    """Return remote access listener configuration, device count, and Tailscale status."""
+    status = remote_access_service.get_status()
+    ts_info = await asyncio.to_thread(detect_tailscale_status)
+    status["detected_tailscale_host"] = ts_info.get("detected_tailscale_host", "")
+    status["funnel_enabled"] = bool(ts_info.get("funnel_enabled", False))
+    return status
 
 
 @router.put("/config", dependencies=[Depends(_require_local_request)])
-async def update_remote_access_config(payload: RemoteConfigUpdate):
+async def update_remote_access_config(payload: RemoteConfigUpdate, request: Request):
     """Enable/disable remote access or update the allowed Tailscale host."""
+    prev_cfg = remote_access_service.get_config()
     try:
-        return remote_access_service.update_config(
+        status = remote_access_service.update_config(
             enabled=payload.enabled,
             tailscale_host=payload.tailscale_host,
             port=payload.port,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if payload.enabled is False:
+        await remote_access_service.close_all_websockets(
+            reason="Phone access turned off"
+        )
+        await _stop_listener_live()
+    elif payload.enabled is True:
+        if payload.port is not None and payload.port != prev_cfg.get("port"):
+            await _stop_listener_live()
+        await _start_listener_live(request.app)
+    elif (
+        payload.port is not None
+        and payload.port != prev_cfg.get("port")
+        and status.get("enabled")
+    ):
+        await _stop_listener_live()
+        await _start_listener_live(request.app)
+
+    return status
 
 
 @router.post("/pairing-code", dependencies=[Depends(_require_local_request)])
@@ -163,17 +210,35 @@ async def revoke_paired_device(device_id: str):
 @router.get("/session")
 async def get_remote_session(request: Request):
     """Return current remote session state for the caller's cookie."""
+    is_remote = (
+        request.scope.get("youros_listener") == "remote" or is_remote_request()
+    )
+    enabled = bool(remote_access_service.get_config().get("enabled", False))
+    if is_remote and not enabled:
+        return {
+            "enabled": False,
+            "authenticated": False,
+            "is_remote": True,
+            "device_id": None,
+            "label": None,
+            "permission": None,
+        }
+
     raw_token = request.cookies.get(SESSION_COOKIE_NAME)
     session = remote_access_service.authenticate_session_token(raw_token)
     if session is None:
         return {
+            "enabled": enabled,
             "authenticated": False,
+            "is_remote": is_remote,
             "device_id": None,
             "label": None,
             "permission": None,
         }
     return {
+        "enabled": enabled,
         "authenticated": True,
+        "is_remote": is_remote,
         "device_id": session["device_id"],
         "label": session["label"],
         "permission": session["permission"],
