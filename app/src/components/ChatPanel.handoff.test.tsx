@@ -237,9 +237,10 @@ describe('ChatPanel All mode clarity and cross-model handoff', () => {
       ],
     })
 
+    await screen.findByTestId('chat-pill-codex')
     const trigger = await screen.findByTestId('chat-handoff-trigger')
     fireEvent.click(trigger)
-    expect(screen.getByTestId('chat-handoff-gemini')).toBeInTheDocument()
+    expect(await screen.findByTestId('chat-handoff-gemini')).toBeInTheDocument()
     expect(screen.queryByTestId('chat-handoff-codex')).toBeNull()
     expect(screen.queryByTestId('chat-handoff-claude')).toBeNull()
   })
