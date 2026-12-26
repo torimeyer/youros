@@ -478,3 +478,197 @@ def test_urgent_notification_types_mark_push_urgent_during_quiet_hours(tmp_path)
     assert by_tag["agent_complete"] is False
 
 
+# ---------------------------------------------------------------------------
+# Phase E: Generic lock-screen preview & balanced urgent/quiet-hours helpers
+# ---------------------------------------------------------------------------
+
+
+def test_generic_preview_flag_defaults_true_and_respects_override_and_settings(tmp_path):
+    """send_to_all and dispatch_to_all include genericPreview=True by default and allow opt-out."""
+    svc = _make_isolated_push_service(tmp_path)
+    svc.add_subscription({
+        "endpoint": "https://push.example.com/preview",
+        "keys": {"p256dh": "a", "auth": "b"},
+        "device_id": "dev-1",
+    })
+
+    captured_payloads: list[dict] = []
+    captured_subs: list[dict] = []
+
+    def fake_webpush(subscription_info, data, **kwargs):
+        captured_subs.append(subscription_info)
+        captured_payloads.append(json.loads(data))
+
+    fake_pywebpush = MagicMock(webpush=fake_webpush, WebPushException=Exception)
+
+    with patch.dict("sys.modules", {"pywebpush": fake_pywebpush}):
+        # Default: genericPreview is True while title/body remain backward-compatible.
+        assert svc.send_to_all(title="Secret", body="Private command", settings={}) == 1
+        # Explicit generic_preview=False opts into detailed preview.
+        assert svc.send_to_all(title="Detailed", body="Shown on lock screen", generic_preview=False) == 1
+        # Settings preview_mode="detailed" also opts into detailed preview.
+        assert svc.send_to_all(
+            title="ModeDetailed",
+            body="Detailed via setting",
+            settings={"preview_mode": "detailed"},
+        ) == 1
+        # dispatch_to_all forwards generic_preview=True cleanly.
+        fut = svc.dispatch_to_all(
+            title="Async",
+            body="Private async",
+            tag="async",
+            generic_preview=True,
+            respect_quiet_hours=False,
+        )
+        assert fut is not None
+        assert fut.result(timeout=2.0) == 1
+
+    assert len(captured_payloads) == 4
+    assert captured_payloads[0]["genericPreview"] is True
+    assert captured_payloads[0]["title"] == "Secret"
+    assert captured_payloads[0]["body"] == "Private command"
+
+    assert captured_payloads[1]["genericPreview"] is False
+    assert captured_payloads[2]["genericPreview"] is False
+    assert captured_payloads[3]["genericPreview"] is True
+
+    # Per-device metadata is not leaked into pywebpush subscription_info.
+    assert "device_id" not in captured_subs[0]
+    assert captured_subs[0]["endpoint"] == "https://push.example.com/preview"
+
+
+def test_balanced_notification_helpers_quiet_hours_behavior(tmp_path):
+    """Urgent helpers bypass quiet hours; notify_agent_completed respects quiet hours."""
+    svc = _make_isolated_push_service(tmp_path)
+    svc.add_subscription({"endpoint": "https://push.example.com/balanced", "keys": {}})
+
+    sent_payloads: list[dict] = []
+
+    def fake_webpush(subscription_info, data, **kwargs):
+        sent_payloads.append(json.loads(data))
+
+    fake_pywebpush = MagicMock(webpush=fake_webpush, WebPushException=Exception)
+    qh_settings = {
+        "quiet_hours_enabled": True,
+        "quiet_hours_start": "22:00",
+        "quiet_hours_end": "07:00",
+    }
+    late_night = datetime(2026, 5, 1, 23, 30)
+    daytime = datetime(2026, 5, 1, 14, 0)
+
+    with patch.dict("sys.modules", {"pywebpush": fake_pywebpush}):
+        # 1. Approval required: urgent & immediate during quiet hours by default.
+        fut_approval = svc.notify_approval_required(
+            "Run deploy script",
+            "appr-123",
+            now=late_night,
+            settings=qh_settings,
+        )
+        assert fut_approval is not None
+        assert fut_approval.result(timeout=2.0) == 1
+
+        # Approval required with explicit respect_quiet_hours=True is suppressed at night.
+        fut_approval_qh = svc.notify_approval_required(
+            "Low priority approval",
+            "appr-124",
+            respect_quiet_hours=True,
+            now=late_night,
+            settings=qh_settings,
+        )
+        assert fut_approval_qh is None
+
+        # 2. Agent question: urgent & immediate during quiet hours.
+        fut_question = svc.notify_agent_question(
+            "Planner",
+            url="/agents/planner",
+            now=late_night,
+            settings=qh_settings,
+        )
+        assert fut_question is not None
+        assert fut_question.result(timeout=2.0) == 1
+
+        # 3. Agent failed: urgent & immediate during quiet hours.
+        fut_failed = svc.notify_agent_failed(
+            "Builder",
+            url="/agents/builder",
+            now=late_night,
+            settings=qh_settings,
+        )
+        assert fut_failed is not None
+        assert fut_failed.result(timeout=2.0) == 1
+
+        # 4. Agent completed: non-urgent & respects quiet hours (suppressed at night).
+        fut_completed_night = svc.notify_agent_completed(
+            "Researcher",
+            url="/agents/researcher",
+            now=late_night,
+            settings=qh_settings,
+        )
+        assert fut_completed_night is None
+
+        # Agent completed delivers normally outside quiet hours.
+        fut_completed_day = svc.notify_agent_completed(
+            "Researcher",
+            url="/agents/researcher",
+            now=daytime,
+            settings=qh_settings,
+        )
+        assert fut_completed_day is not None
+        assert fut_completed_day.result(timeout=2.0) == 1
+
+    assert len(sent_payloads) == 4
+    assert sent_payloads[0]["url"] == "/approvals/appr-123"
+    assert sent_payloads[0]["tag"] == "approval:appr-123"
+    assert sent_payloads[0]["genericPreview"] is True
+
+    assert sent_payloads[1]["tag"] == "agent_question"
+    assert sent_payloads[1]["url"] == "/agents/planner"
+
+    assert sent_payloads[2]["tag"] == "agent_failed"
+    assert sent_payloads[2]["url"] == "/agents/builder"
+
+    assert sent_payloads[3]["tag"] == "agent_completed"
+    assert sent_payloads[3]["url"] == "/agents/researcher"
+
+
+def test_module_level_notification_helpers_delegate_to_push_service():
+    """Module-level helpers forward calls to push_service."""
+    import services.push as push_mod
+
+    with patch.object(push_mod, "push_service") as mock_svc:
+        push_mod.notify_approval_required("Deploy", "a-1", respect_quiet_hours=True)
+        push_mod.notify_agent_question("Scout", url="/agents/1")
+        push_mod.notify_agent_failed("Runner", url="/agents/2")
+        push_mod.notify_agent_completed("Writer", url="/agents/3")
+
+    mock_svc.notify_approval_required.assert_called_once_with(
+        "Deploy",
+        "a-1",
+        respect_quiet_hours=True,
+        generic_preview=None,
+        now=None,
+        settings=None,
+    )
+    mock_svc.notify_agent_question.assert_called_once_with(
+        "Scout",
+        url="/agents/1",
+        generic_preview=None,
+        now=None,
+        settings=None,
+    )
+    mock_svc.notify_agent_failed.assert_called_once_with(
+        "Runner",
+        url="/agents/2",
+        generic_preview=None,
+        now=None,
+        settings=None,
+    )
+    mock_svc.notify_agent_completed.assert_called_once_with(
+        "Writer",
+        url="/agents/3",
+        generic_preview=None,
+        now=None,
+        settings=None,
+    )
+
+

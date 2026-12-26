@@ -694,6 +694,58 @@ main {
   font-size: 0.92rem;
 }
 
+/* Homepage feature illustrations */
+.feature-chat { --ink: #f9a8d4; }
+.feature-plan { --ink: #c4b5fd; }
+.feature-parallel { --ink: #7dd3fc; }
+.feature-control { --ink: #6ee7b7; }
+.feature-recall { --ink: #fcd34d; }
+.feature-tools { --ink: #fda4af; }
+
+.grid-features .feature-card {
+  overflow: hidden;
+  padding: 0 22px 22px;
+  background: linear-gradient(180deg, transparent, var(--surface) 55%), var(--bg-elevated);
+}
+
+.grid-features h3 {
+  font-size: 1.14rem;
+  letter-spacing: -0.02em;
+}
+
+.feature-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  margin: 0 -22px 12px;
+  height: 124px;
+  color: var(--ink);
+  background: radial-gradient(ellipse at 50% 45%, color-mix(in srgb, currentColor 14%, transparent), transparent 72%);
+}
+
+.feature-art::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(currentColor 1px, transparent 1px) center / 14px 14px;
+  opacity: 0.22;
+  mask-image: radial-gradient(ellipse, black 15%, transparent 75%);
+}
+
+.feature-art svg {
+  position: relative;
+  width: 180px;
+  fill: var(--bg-elevated);
+}
+
+.feature-art .focus {
+  fill: color-mix(in srgb, currentColor 18%, var(--bg-elevated));
+  filter: drop-shadow(0 0 8px color-mix(in srgb, currentColor 25%, transparent));
+}
+
+.feature-art .dots { stroke-width: 6; }
+.feature-art path:not(.focus, .bubble) { fill: none; }
+
 /* Privacy banner */
 .banner {
   background: linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(30, 27, 75, 0.65));
@@ -1158,4 +1210,44 @@ tr:last-child td {
 @media (max-width: 480px) {
   .hero-title { font-size: clamp(1.7rem, 9.2vw, 2.4rem); }
   .hero-title-gradient { white-space: normal; }
+}
+
+/* Installation guide */
+.install-guide { padding-block: 36px; counter-reset: install-step; }
+.install-guide .page-hero { padding: 0 0 4px; border: 0; }
+.install-guide .page-hero p { max-width: none; font-size: 1rem; }
+.install-guide section { position: relative; padding: 14px 0 6px 46px; scroll-margin-top: 88px; }
+.install-guide h2 { margin: 0 0 8px; font-size: 1.28rem; letter-spacing: -.02em; }
+.install-guide h2::before {
+  counter-increment: install-step;
+  content: counter(install-step);
+  position: absolute;
+  left: 0;
+  width: 31px;
+  height: 31px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--surface-hover);
+  color: var(--accent-amber);
+  font-size: 1rem;
+}
+.install-guide p, .requirements-list { margin: 0 0 12px; color: var(--text-secondary); }
+.requirements-list { display: flex; gap: 6px 24px; flex-wrap: wrap; list-style: none; padding: 0; }
+.requirements-list li { font-weight: 500; }
+.install-guide details { border-top: 1px solid var(--border); scroll-margin-top: 90px; }
+.install-guide summary { cursor: pointer; padding: 10px 0; font-weight: 600; font-size: .95rem; }
+.install-guide summary::marker { color: var(--accent-purple-text); }
+.install-guide summary:hover, .install-guide details[open] summary { color: var(--accent-purple-text); }
+.install-guide > p { margin: 16px 0 0 46px; font-size: .92rem; }
+.install-guide pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.install-guide code { overflow-wrap: anywhere; }
+@media (max-width: 620px) {
+  .install-guide { padding-block: 24px; }
+  .install-guide section { padding-left: 0; }
+  .install-guide h2 { padding-left: 42px; }
+  .install-guide > p { margin-left: 0; }
+  .requirements-list { gap: 5px 18px; }
+  .requirements-list li:nth-child(-n+2) { flex-basis: 100%; }
+  .install-guide .code-block pre { padding: 12px; font-size: .81rem; }
 }

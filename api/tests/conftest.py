@@ -36,6 +36,10 @@ _user_drafts = _fake_root / "docs" / "draft"
 _user_specs.mkdir(parents=True, exist_ok=True)
 _user_drafts.mkdir(parents=True, exist_ok=True)
 
+# The app's own launcher sets this. Tests must not inherit it from a shell that
+# yourOS started, or sign-in redirects point at that server's address.
+os.environ.pop("FRONTEND_URL", None)
+
 os.environ["YOUROS_USER_SPECS_DIR"] = str(_user_specs)
 os.environ["YOUROS_USER_DRAFTS_DIR"] = str(_user_drafts)
 os.environ.setdefault("MYOS_USER_SPECS_DIR", str(_user_specs))

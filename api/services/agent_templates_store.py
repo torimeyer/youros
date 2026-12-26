@@ -83,9 +83,9 @@ def _invalidate_templates_cache() -> None:
     fatal here because the cache is a pure perf optimization.
     """
     try:
-        from routers import agents as agents_router  # local import
+        from routers import agents_templates  # local import
 
-        agents_router.invalidate_templates_cache()
+        agents_templates.invalidate_templates_cache()
     except Exception:
         # Either the router has not loaded yet (cold start) or it does
         # not expose the hook (older build). Safe to skip: the next

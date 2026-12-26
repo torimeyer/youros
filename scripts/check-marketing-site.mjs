@@ -291,19 +291,26 @@ try {
     fail(`Quick-install Copy button expected "Copied", got "${copiedText}"`);
   }
 
-  // Interactive check on /install: OS tabs
+  // macOS and Linux share an installer, with distro-specific package help.
   await page.goto(`${baseUrl}/install`, { waitUntil: 'networkidle' });
-  const osTabs = page.locator('[data-tabs] [role="tab"]');
-  if ((await osTabs.count()) >= 2) {
-    await osTabs.nth(1).click();
-    const secondPanelId = await osTabs.nth(1).getAttribute('aria-controls');
-    if (await page.locator(`#${secondPanelId}`).isVisible()) {
-      pass('Install page OS tab switches to Linux cleanly');
-    } else {
-      fail('Install page Linux tab did not reveal panel');
+  const install = page.locator('#install-cmd');
+  if (await install.isVisible() && (await install.textContent()).includes('./install.sh')) {
+    pass('Shared install command is visible');
+  } else {
+    fail('Shared install command is missing');
+  }
+  const linux = page.locator('#requirements summary', { hasText: 'Linux package commands' });
+  if (await linux.isVisible()) {
+    await linux.click();
+    for (const distro of ['apt', 'dnf', 'pacman']) {
+      if (await page.locator(`#linux-${distro}-cmd`).isVisible()) {
+        pass(`Linux instructions reveal ${distro} commands`);
+      } else {
+        fail(`Missing ${distro} package commands`);
+      }
     }
   } else {
-    fail('Install page missing OS switcher tabs');
+    fail('Linux package instructions are missing');
   }
 
   // 404 check

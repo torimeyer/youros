@@ -57,6 +57,7 @@ async def _run_raw_http(
     *,
     client: tuple[str, int] | None = ("127.0.0.1", 54321),
     server: tuple[str, int | None] | None = ("127.0.0.1", 8000),
+    youros_listener: str | None = None,
 ) -> tuple[int, dict[bytes, bytes], bytes]:
     sent: list[dict[str, Any]] = []
     scope: dict[str, Any] = {
@@ -73,6 +74,8 @@ async def _run_raw_http(
     }
     if server is not None:
         scope["server"] = server
+    if youros_listener is not None:
+        scope["youros_listener"] = youros_listener
 
     async def receive():
         return {"type": "http.request", "body": b"", "more_body": False}
@@ -525,3 +528,50 @@ async def test_extra_hosts_from_youros_allowed_hosts_env(monkeypatch):
     monkeypatch.delenv("YOUROS_ALLOWED_HOSTS", raising=False)
     status_after, _, _ = await _run_raw_http(mw, [(b"host", b"mybox.tailnet.ts.net:8000")])
     assert status_after == 403
+
+
+@pytest.mark.asyncio
+async def test_tailscale_host_isolated_to_remote_listener(tmp_path, monkeypatch):
+    """Configured tailscale_host is accepted ONLY on youros_listener='remote'."""
+    from services.remote_access import remote_access_service
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    monkeypatch.delenv("YOUROS_ALLOWED_HOSTS", raising=False)
+    remote_access_service.update_config(
+        enabled=True,
+        tailscale_host="mymac.tail123.ts.net",
+    )
+
+    mw, inner_scopes = _make_raw_middleware()
+
+    # Local :8000 (no youros_listener tag) MUST still reject tailscale_host with 403.
+    local_status, _, local_body = await _run_raw_http(
+        mw,
+        [(b"host", b"mymac.tail123.ts.net")],
+        server=("127.0.0.1", 8000),
+    )
+    assert local_status == 403
+    assert json.loads(local_body) == {"detail": "Host not allowed"}
+    assert len(inner_scopes) == 0
+
+    # Remote :8010 (youros_listener='remote') accepts configured tailscale_host.
+    remote_status, _, remote_body = await _run_raw_http(
+        mw,
+        [(b"host", b"mymac.tail123.ts.net")],
+        server=("127.0.0.1", 8010),
+        youros_listener="remote",
+    )
+    assert remote_status == 200
+    assert json.loads(remote_body) == {"ok": True}
+    assert len(inner_scopes) == 1
+
+    # Remote :8010 still rejects unconfigured hosts with 403.
+    bad_remote_status, _, bad_remote_body = await _run_raw_http(
+        mw,
+        [(b"host", b"evil.tail123.ts.net")],
+        server=("127.0.0.1", 8010),
+        youros_listener="remote",
+    )
+    assert bad_remote_status == 403
+    assert json.loads(bad_remote_body) == {"detail": "Host not allowed"}
+    assert len(inner_scopes) == 1

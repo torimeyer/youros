@@ -38,8 +38,15 @@ from fastapi.staticfiles import StaticFiles
 from services.staticfiles_ws_guard import StaticFilesWSGuard, SPAStaticFiles
 from services.request_trace import TraceMiddleware
 from services.loopback_guard import LoopbackGuardMiddleware, _running_under_pytest
-from services.host_guard import HostGuardMiddleware
-from services.origin_guard import OriginGuardMiddleware
+from services.host_guard import HostGuardMiddleware, parse_host_header
+from services.origin_guard import OriginGuardMiddleware, _header as _origin_header
+from services.remote_access import (
+    DEFAULT_REMOTE_PORT,
+    ListenerTagMiddleware,
+    RemoteDeviceAuthMiddleware,
+    _normalize_origin as _normalize_remote_origin,
+    remote_access_service,
+)
 from services.security_headers import SecurityHeadersMiddleware
 from services.slow_call_middleware import SlowCallMiddleware
 from services.app_paths import get_dist_dir
@@ -81,6 +88,7 @@ from routers import ai_import as ai_import_router
 from routers import focus as focus_router
 from routers import capture as capture_router
 from routers import nudges as nudges_router
+from routers import remote_access as remote_access_router
 from services.settings_store import is_enterprise_enabled, is_team_mode_enabled
 
 
@@ -129,6 +137,8 @@ _standby_override: bool | None = None
 _autonomous_background_started: bool = False
 _atlassian_sync_task: asyncio.Task | None = None
 _portfolio_scheduler_task: asyncio.Task | None = None
+_remote_listener_server = None
+_remote_listener_task: asyncio.Task | None = None
 
 
 def is_standby_mode() -> bool:
@@ -149,12 +159,91 @@ def _clear_standby_mode(target_app: FastAPI) -> None:
 def _reset_lifespan_runtime_state(target_app: FastAPI) -> None:
     """Reset runtime startup flags on lifespan shutdown (clean across test runs)."""
     global _autonomous_background_started, _standby_override, _atlassian_sync_task, _portfolio_scheduler_task
+    global _remote_listener_server, _remote_listener_task
     _autonomous_background_started = False
     _standby_override = None
     _atlassian_sync_task = None
     _portfolio_scheduler_task = None
+    _remote_listener_server = None
+    _remote_listener_task = None
     target_app.state.autonomous_background_started = False
     target_app.state.standby = is_standby_mode()
+
+
+async def _start_remote_listener(target_app: FastAPI) -> bool:
+    """Start the dedicated in-process remote-access listener on 127.0.0.1:8010.
+
+    Starts ONLY when remote access is enabled in remote_devices.json, we are
+    NOT running under pytest, and we are NOT in warm-standby mode. Startup or
+    port-bind errors are logged as warnings and never crash the main :8000
+    backend.
+    """
+    global _remote_listener_server, _remote_listener_task
+    if _running_under_pytest() or is_standby_mode():
+        return False
+    if _remote_listener_task is not None and not _remote_listener_task.done():
+        return False
+    try:
+        cfg = remote_access_service.get_config()
+    except Exception:
+        return False
+    if not cfg.get("enabled"):
+        return False
+
+    remote_port = int(cfg.get("port", DEFAULT_REMOTE_PORT) or DEFAULT_REMOTE_PORT)
+    import logging as _logging
+    import uvicorn
+
+    remote_log = _logging.getLogger("youros.remote_access")
+    remote_asgi = ListenerTagMiddleware(target_app, listener="remote")
+    config = uvicorn.Config(
+        remote_asgi,
+        host="127.0.0.1",
+        port=remote_port,
+        proxy_headers=False,
+        lifespan="off",
+    )
+    server = uvicorn.Server(config)
+    server.install_signal_handlers = lambda: None
+    _remote_listener_server = server
+
+    async def _serve_remote() -> None:
+        try:
+            await server.serve()
+        except asyncio.CancelledError:
+            raise
+        except (OSError, SystemExit, Exception) as exc:
+            remote_log.warning(
+                "Remote access listener on 127.0.0.1:%s failed or stopped: %s",
+                remote_port,
+                exc,
+            )
+
+    _remote_listener_task = asyncio.create_task(_serve_remote())
+    remote_log.info("Started in-process remote access listener on 127.0.0.1:%s", remote_port)
+    return True
+
+
+async def _stop_remote_listener() -> None:
+    """Cleanly stop the in-process remote-access uvicorn listener if running."""
+    global _remote_listener_server, _remote_listener_task
+    server = _remote_listener_server
+    task = _remote_listener_task
+    _remote_listener_server = None
+    _remote_listener_task = None
+    if server is not None:
+        server.should_exit = True
+    if task is not None and not task.done():
+        try:
+            await asyncio.wait_for(task, timeout=5.0)
+        except asyncio.TimeoutError:
+            task.cancel()
+            try:
+                await task
+            except BaseException:
+                pass
+        except BaseException:
+            pass
 
 
 async def _start_autonomous_background_work(target_app: FastAPI) -> bool:
@@ -266,12 +355,14 @@ async def lifespan(app: FastAPI):
                 power_controller = start_mac_power_assertion_monitor()
             except Exception:
                 power_controller = None
+        await _start_remote_listener(app)
     yield
     if power_controller is not None:
         try:
             await power_controller.stop()
         except Exception:
             pass
+    await _stop_remote_listener()
     await notify_chat_clients_on_shutdown()
     try:
         from services import claude_code_provider
@@ -362,11 +453,57 @@ from config import build_local_allowed_origins as _build_local_allowed_origins
 # app it serves itself is never refused as a foreign origin.
 _CORS_ORIGINS = _build_local_allowed_origins()
 
+class _ListenerAwareOriginGuardMiddleware(OriginGuardMiddleware):
+    """Allow https://<tailscale_host> Origin ONLY on the remote listener."""
+
+    def _remote_tailscale_origin(self) -> str | None:
+        try:
+            raw = str(remote_access_service.get_config().get("tailscale_host") or "").strip()
+            if not raw:
+                return None
+            parsed = parse_host_header(raw)
+            if parsed is None:
+                return None
+            host, port = parsed
+            host_fmt = f"[{host}]" if ":" in host else host
+            candidate = (
+                f"https://{host_fmt}:{port}" if port is not None else f"https://{host_fmt}"
+            )
+            return _normalize_remote_origin(candidate)
+        except Exception:
+            return None
+
+    def is_allowed_scope(self, scope) -> bool:
+        origin = _origin_header(scope, b"origin")
+        path = scope.get("path", "")
+        if self.is_allowed(origin, path):
+            return True
+        if scope.get("youros_listener") == "remote" and origin is not None:
+            expected = self._remote_tailscale_origin()
+            if expected and _normalize_remote_origin(origin) == expected:
+                return True
+        return False
+
+    async def __call__(self, scope, receive, send):
+        kind = scope.get("type")
+        if kind not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        if self.is_allowed_scope(scope):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
 app.add_middleware(_StandbySpawnBlockMiddleware)
+# Remote paired-device auth, route allowlist, CSRF, and Origin enforcement.
+# No-op on local :8000; activates ONLY when scope["youros_listener"] == "remote".
+app.add_middleware(RemoteDeviceAuthMiddleware)
 # →3190: CORS does not cover websockets or body-less "simple" POSTs, so
 # refuse any HTTP request or websocket handshake that carries an Origin
 # header not on this same list. No Origin (curl, agents) passes through.
-app.add_middleware(OriginGuardMiddleware, allowed_origins=_CORS_ORIGINS)
+# Remote :8010 additionally permits https://<configured tailscale_host>.
+app.add_middleware(_ListenerAwareOriginGuardMiddleware, allowed_origins=_CORS_ORIGINS)
 # Defense-in-depth against DNS rebinding and unexpected proxy passthrough:
 # reject HTTP requests and websocket handshakes with unrecognized Host headers.
 app.add_middleware(HostGuardMiddleware, allowed_origins=_CORS_ORIGINS)
@@ -523,6 +660,7 @@ app.include_router(ai_import_router.router, prefix="/api")
 app.include_router(focus_router.router, prefix="/api")
 app.include_router(capture_router.router, prefix="/api")
 app.include_router(nudges_router.router, prefix="/api")
+app.include_router(remote_access_router.router, prefix="/api")
 
 _ENTERPRISE_ROUTERS_MOUNTED: set[int] = set()
 
@@ -1501,6 +1639,7 @@ async def promote_standby(request: Request):
         return {"status": "already_active", "standby": False}
     _clear_standby_mode(app)
     await _start_autonomous_background_work(app)
+    await _start_remote_listener(app)
     return {"status": "promoted", "standby": False}
 
 

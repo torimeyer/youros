@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -40,6 +41,16 @@ def __getattr__(name):  # PEP 562: resolve MYOS_FILES_DIR at call-time
         from services.files_dir import get_files_dir
         return get_files_dir()
     raise AttributeError(name)
+
+
+def _files_dir() -> Path:
+    """The generated-files folder, for use inside this module.
+
+    ``__getattr__`` above only answers ``module.NAME`` from outside. A bare
+    ``MYOS_FILES_DIR`` in here is a NameError unless a test has patched it.
+    """
+    return sys.modules[__name__].MYOS_FILES_DIR
+
 
 # Minimum characters (after strip) that qualify as a real output. Under
 # this bar we treat the run as an acknowledgment, not an artifact.
@@ -353,7 +364,7 @@ def write_output(
     if _is_infra_noise(name) and not is_fleet_member:
         return None
 
-    target_dir = Path(files_dir) if files_dir is not None else MYOS_FILES_DIR
+    target_dir = Path(files_dir) if files_dir is not None else _files_dir()
 
     if next_steps is None:
         next_steps = parse_next_steps(body)

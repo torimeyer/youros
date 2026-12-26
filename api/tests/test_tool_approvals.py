@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -22,6 +23,9 @@ def client():
     app = FastAPI()
     app.include_router(approvals_router.router, prefix="/api")
     return TestClient(app)
+
+
+# ---- Existing backward-compatibility tests ----
 
 
 def test_consume_requires_approval_and_burns_once():
@@ -57,3 +61,256 @@ def test_approve_endpoint(client):
     aid = tool_approvals.request_approval("run_command", {"command": "make"})
     assert client.post(f"/api/chat/tool-approvals/{aid}/approve").json()["ok"] is True
     assert tool_approvals.consume(aid, "run_command", {"command": "make"}) is True
+
+
+# ---- Phase D: Remote approvals, safe summaries, and server-side continuation ----
+
+
+def test_list_pending_builds_safe_summaries_without_leaking_secrets():
+    cmd_id = tool_approvals.request_approval(
+        "run_command",
+        {"command": "curl -H 'Authorization: Bearer secret_token_12345' https://example.com --token=sk-live1234567890abcdef"},
+        chat_id="tab-1",
+        run_id="run-1",
+    )
+    email_id = tool_approvals.request_approval(
+        "send_email",
+        {"to": "alex@example.com", "subject": "Launch notes", "body": "TOP SECRET BODY CONTENT"},
+    )
+    write_id = tool_approvals.request_approval(
+        "write_file",
+        {"path": "notes/plan.md", "content": "PRIVATE_API_KEY=ghp_1234567890abcdef"},
+    )
+
+    pending = tool_approvals.list_pending()
+    by_id = {item["approval_id"]: item for item in pending}
+    assert set(by_id.keys()) == {cmd_id, email_id, write_id}
+
+    cmd_item = by_id[cmd_id]
+    assert cmd_item["status"] == "pending"
+    assert cmd_item["chat_id"] == "tab-1"
+    assert cmd_item["run_id"] == "run-1"
+    assert "secret_token_12345" not in cmd_item["summary"]
+    assert "sk-live1234567890abcdef" not in cmd_item["summary"]
+    assert "[REDACTED]" in cmd_item["summary"]
+    assert "args" not in cmd_item
+    assert "_on_approve" not in cmd_item
+
+    email_item = by_id[email_id]
+    assert "alex@example.com" in email_item["summary"]
+    assert "Launch notes" in email_item["summary"]
+    assert "TOP SECRET BODY CONTENT" not in email_item["summary"]
+
+    write_item = by_id[write_id]
+    assert "notes/plan.md" in write_item["summary"]
+    assert "ghp_1234567890abcdef" not in write_item["summary"]
+
+
+def test_headless_approve_and_continue_executes_once_and_records_chat_outcome(monkeypatch):
+    calls: list[str] = []
+    chat_notes: list[dict] = []
+
+    async def _run_action():
+        calls.append("ran")
+        return "Deploy finished cleanly"
+
+    from services import chat_history_store
+
+    def _fake_append(tab_id, user_message, assistant_message, **kwargs):
+        chat_notes.append({"tab_id": tab_id, "user_message": user_message, "assistant_message": assistant_message})
+        return {}
+
+    monkeypatch.setattr(chat_history_store, "append_server_turn", _fake_append)
+
+    aid = tool_approvals.request_approval(
+        "run_command",
+        {"command": "npm run deploy"},
+        chat_id="tab-phone-1",
+        run_id="run-42",
+        on_approve=_run_action,
+    )
+
+    first = asyncio.run(tool_approvals.approve_and_continue(aid))
+    assert first["ok"] is True
+    assert first["status"] == "completed"
+    assert first["execution_result"] == "Deploy finished cleanly"
+    assert calls == ["ran"]
+
+    # Double-approve must never re-execute.
+    second = asyncio.run(tool_approvals.approve_and_continue(aid))
+    assert second["ok"] is False
+    assert second["already_decided"] is True
+    assert second["status"] == "completed"
+    assert calls == ["ran"]
+
+    # Status remains visible as completed, and no longer pending.
+    status = tool_approvals.get_status(aid)
+    assert status is not None
+    assert status["status"] == "completed"
+    assert status["execution_result"] == "Deploy finished cleanly"
+    assert tool_approvals.list_pending() == []
+
+    # Outcome note was appended to chat history for cross-device sync.
+    assert len(chat_notes) == 1
+    assert chat_notes[0]["tab_id"] == "tab-phone-1"
+    assert "Deploy finished cleanly" in chat_notes[0]["assistant_message"]["content"]
+
+
+def test_headless_continue_via_tool_executor_without_callback(monkeypatch):
+    executed: list[tuple[str, dict]] = []
+
+    async def _fake_execute_tool(name: str, input_data: dict) -> str:
+        # Simulate tool_executor consuming the approval id internally.
+        aid = input_data.get("approval_id", "")
+        args_without_id = {k: v for k, v in input_data.items() if k != "approval_id"}
+        assert tool_approvals.consume(aid, name, args_without_id) is True
+        # Second consume must fail even inside execution.
+        assert tool_approvals.consume(aid, name, args_without_id) is False
+        executed.append((name, args_without_id))
+        return "command stdout ok"
+
+    from services import tool_executor
+
+    monkeypatch.setattr(tool_executor, "execute_tool", _fake_execute_tool)
+
+    aid = tool_approvals.request_approval("run_command", {"command": "pytest -q"})
+    result = asyncio.run(tool_approvals.approve_and_continue(aid, headless=True))
+
+    assert result["ok"] is True
+    assert result["status"] == "completed"
+    assert result["execution_result"] == "command stdout ok"
+    assert executed == [("run_command", {"command": "pytest -q"})]
+
+    # Refuses second approval.
+    again = asyncio.run(tool_approvals.approve_and_continue(aid, headless=True))
+    assert again["ok"] is False
+    assert len(executed) == 1
+
+
+def test_double_approve_refused():
+    aid = tool_approvals.request_approval("run_command", {"command": "make"})
+    assert tool_approvals.approve(aid) is True
+    assert tool_approvals.approve(aid) is False
+
+
+def test_deny_keeps_tombstone_and_prevents_execution():
+    ran = False
+
+    def _cb():
+        nonlocal ran
+        ran = True
+        return "should not run"
+
+    aid = tool_approvals.request_approval("run_command", {"command": "rm -rf tmp"}, on_approve=_cb)
+    assert tool_approvals.deny(aid) is True
+    assert tool_approvals.deny(aid) is False
+    assert tool_approvals.list_pending() == []
+
+    # Clients polling status see "denied" instead of None/404.
+    status = tool_approvals.get_status(aid)
+    assert status is not None
+    assert status["status"] == "denied"
+
+    # Cannot approve, continue, or consume after deny.
+    assert tool_approvals.approve(aid) is False
+    assert tool_approvals.consume(aid, "run_command", {"command": "rm -rf tmp"}) is False
+    res = asyncio.run(tool_approvals.approve_and_continue(aid))
+    assert res["ok"] is False
+    assert res["status"] == "denied"
+    assert ran is False
+
+
+def test_expiration_transitions_to_expired_and_blocks_approval(monkeypatch):
+    aid = tool_approvals.request_approval("run_command", {"command": "make"})
+    real_time = tool_approvals.time.time
+    monkeypatch.setattr(tool_approvals.time, "time", lambda: real_time() + tool_approvals.APPROVAL_TTL_SECONDS + 5)
+
+    assert tool_approvals.list_pending() == []
+    status = tool_approvals.get_status(aid)
+    assert status is not None
+    assert status["status"] == "expired"
+    assert tool_approvals.approve(aid) is False
+    res = asyncio.run(tool_approvals.approve_and_continue(aid))
+    assert res["ok"] is False
+    assert res["status"] == "expired"
+
+
+def test_notification_hook_fires_on_request():
+    received: list[dict] = []
+    tool_approvals.set_notification_hook(lambda rec: received.append(rec))
+
+    aid = tool_approvals.request_approval("send_email", {"to": "sam@example.com", "subject": "Hi", "body": "secret"})
+    assert len(received) == 1
+    assert received[0]["approval_id"] == aid
+    assert "sam@example.com" in received[0]["summary"]
+    assert "secret" not in received[0]["summary"]
+
+
+def test_router_pending_status_approve_and_deny(client):
+    ran = []
+
+    async def _cb():
+        ran.append(1)
+        return "all good"
+
+    aid_cb = tool_approvals.request_approval(
+        "run_command",
+        {"command": "echo hi"},
+        summary="Run echo hi",
+        on_approve=_cb,
+    )
+    aid_deny = tool_approvals.request_approval("write_file", {"path": "foo.txt", "content": "x"})
+
+    pending_resp = client.get("/api/chat/tool-approvals/pending")
+    assert pending_resp.status_code == 200
+    ids = [a["approval_id"] for a in pending_resp.json()["approvals"]]
+    assert ids == [aid_cb, aid_deny]
+
+    status_resp = client.get(f"/api/chat/tool-approvals/{aid_cb}")
+    assert status_resp.status_code == 200
+    assert status_resp.json()["status"] == "pending"
+    assert status_resp.json()["has_continuation"] is True
+
+    # Approve auto-continues because on_approve callback is registered.
+    approve_resp = client.post(f"/api/chat/tool-approvals/{aid_cb}/approve")
+    assert approve_resp.status_code == 200
+    body = approve_resp.json()
+    assert body["ok"] is True
+    assert body["approval_id"] == aid_cb
+    assert body["status"] == "completed"
+    assert body["execution_result"] == "all good"
+    assert ran == [1]
+
+    # Second approve returns 404 and never double-executes.
+    again_resp = client.post(f"/api/chat/tool-approvals/{aid_cb}/approve")
+    assert again_resp.status_code == 404
+    assert ran == [1]
+
+    # Deny returns denied status and status endpoint shows denied tombstone.
+    deny_resp = client.post(f"/api/chat/tool-approvals/{aid_deny}/deny")
+    assert deny_resp.status_code == 200
+    assert deny_resp.json() == {"ok": True, "approval_id": aid_deny, "status": "denied"}
+
+    denied_status = client.get(f"/api/chat/tool-approvals/{aid_deny}")
+    assert denied_status.status_code == 200
+    assert denied_status.json()["status"] == "denied"
+
+    # Unknown id returns 404.
+    assert client.get("/api/chat/tool-approvals/does-not-exist").status_code == 404
+
+
+def test_router_failed_continuation_records_error(client):
+    async def _boom():
+        raise RuntimeError("disk full")
+
+    aid = tool_approvals.request_approval("run_command", {"command": "dd"}, on_approve=_boom)
+    resp = client.post(f"/api/chat/tool-approvals/{aid}/approve")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["status"] == "failed"
+    assert "disk full" in data["execution_error"]
+
+    status = client.get(f"/api/chat/tool-approvals/{aid}").json()
+    assert status["status"] == "failed"
+    assert "disk full" in status["execution_error"]

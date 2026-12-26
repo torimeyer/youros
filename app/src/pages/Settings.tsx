@@ -37,6 +37,7 @@ import CustomVerbs from '../components/CustomVerbs';
 import McpInstaller from '../components/McpInstaller';
 import AiToolImporter from '../components/AiToolImporter';
 import { parseMemoryProvenance } from '../lib/parseMemoryProvenance';
+import { PhoneAccessSettings } from '../components/PhoneAccessSettings';
 
 
 type AgentPermissionMode = 'autonomous' | 'ask_before_edits';
@@ -2676,6 +2677,11 @@ export default function Settings() {
                 <Toggle checked={chatReceiptsGateEnabled} onChange={handleReceiptsGateToggle} testId="receipts-gate-toggle" label="Warn when the model claims done without evidence" />
               </div>
             </div>
+          </div>
+
+          {/* Phone & iPad Access */}
+          <div id="section-phone-access">
+            <PhoneAccessSettings />
           </div>
 
           {/* 4. Sidebar Features (2-column compact grid) */}

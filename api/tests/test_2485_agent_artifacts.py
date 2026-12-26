@@ -140,3 +140,20 @@ async def test_agents_response_includes_artifacts_for_completed_agent(client):
         # Primary assertion: artifacts is stored (UI reads from metadata spread)
         assert "artifacts" in meta
         assert len(meta["artifacts"]) >= 1
+
+
+def test_files_are_saved_without_a_test_patching_the_folder(tmp_path, monkeypatch):
+    """The real app has no patched MYOS_FILES_DIR. It used to be a NameError
+    there, swallowed by a best-effort except, so no agent ever saved a file."""
+    from routers import agents
+    from services import automation_outputs, files_dir
+
+    monkeypatch.delattr(agents, "MYOS_FILES_DIR", raising=False)
+    monkeypatch.setattr(files_dir, "get_files_dir", lambda: tmp_path)
+    monkeypatch.setattr(agents, "agent_metadata", {"my-feature-agent": {}})
+
+    paths = agents._save_agent_output_to_files(
+        "my-feature-agent", "A" * 200, skip_auto_tasks=True, emit_notification=False
+    )
+    assert paths and all(p.parent == tmp_path for p in paths)
+    assert automation_outputs._files_dir() == tmp_path

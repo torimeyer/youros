@@ -20,6 +20,7 @@ All user data is stored in `~/.youros/` (owner-only `0700` directory; credential
 | `~/.youros/atlassian.json` | Atlassian site URL and email |
 | `~/.youros/specs/` | Your spec files |
 | `~/.youros/drafts/` | Draft documents |
+| `~/.youros/cache/conversations.db` | Search index of what was said in your saved Claude Code conversations (owner-only `0600`; built from `~/.claude/projects/`, never sent anywhere, and safe to delete because it rebuilds itself) |
 | `~/.youros/upgrade_cache.json` | Cached version-check result (1-hour TTL) |
 
 The repo directory holds code, configuration, and ostk state in `.ostk/`. Local fleet metrics (agent run history, token counts, and savings summaries) stay strictly on disk in `~/.youros/` and `.ostk/` with zero outbound telemetry. The pre-commit hook in this repo blocks any accidental commit of session content.

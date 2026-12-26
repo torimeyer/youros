@@ -30,6 +30,7 @@ from services.memory_trigger import handle as _handle_memory_trigger
 from config import PROJECT_ROOT
 from services.chat_context_provider import context_provider
 from services.ostk import ostk
+from services.remote_access import is_remote_request
 from services.settings_store import settings_store
 from services.youros_paths import youros_home
 
@@ -832,6 +833,11 @@ async def call_model(
     model_id: Optional[str] = None,
 ):
     """Call a single model and stream the response, returning the full text."""
+    # Remote paired-device chat turns are strictly text-only (no Mac tools).
+    if is_remote_request():
+        use_tools = False
+        plan_mode = False
+
     if label:
         await websocket.send_json({"type": "model_label", "data": label})
 
@@ -2131,15 +2137,20 @@ async def chat_websocket(websocket: WebSocket):
             except Exception:
                 pass
 
-            use_tools = data.get("tools", False)
-            # SAA/diagnose/fix commands require spawn_agent, which only exists
-            # in agent_anthropic (the use_tools=True path). Auto-upgrade so the
-            # model can actually call spawn_agent instead of just talking about it.
-            if not use_tools and isinstance(last_text, str):
-                _ltext = last_text.strip().lower()
-                if any(_ltext.startswith(v + " ") or _ltext == v for v in ("saa", "diagnose", "fix")):
-                    use_tools = True
-            plan_mode = bool(data.get("plan_mode", False))
+            if is_remote_request():
+                # Paired remote devices are strictly text-only regardless of payload.
+                use_tools = False
+                plan_mode = False
+            else:
+                use_tools = data.get("tools", False)
+                # SAA/diagnose/fix commands require spawn_agent, which only exists
+                # in agent_anthropic (the use_tools=True path). Auto-upgrade so the
+                # model can actually call spawn_agent instead of just talking about it.
+                if not use_tools and isinstance(last_text, str):
+                    _ltext = last_text.strip().lower()
+                    if any(_ltext.startswith(v + " ") or _ltext == v for v in ("saa", "diagnose", "fix")):
+                        use_tools = True
+                plan_mode = bool(data.get("plan_mode", False))
             mentioned_models = parse_mentions(last_text)
             had_explicit_mention = bool(mentioned_models)
 
