@@ -19,8 +19,10 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -74,16 +76,37 @@ def parse_counts(output: str) -> dict[str, int]:
 
 def run_chunk(python: str, files: list[Path], extra: list[str]) -> tuple[int, str]:
     cmd = [python, "-m", "pytest", "-p", "release_coverage", "-q", "--tb=short", "--timeout=120", *extra, *map(str, files)]
-    try:
-        done = subprocess.run(
-            cmd, cwd=API, stdin=subprocess.DEVNULL, text=True, errors="replace",
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=CHUNK_TIMEOUT_S,
+    with tempfile.TemporaryFile() as out_file:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=API,
+            stdin=subprocess.DEVNULL,
+            stdout=out_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
-    except subprocess.TimeoutExpired as exc:
-        out = exc.stdout or b""
-        text = out.decode(errors="replace") if isinstance(out, bytes) else out
-        return 124, f"{text}\nchunk stopped after {CHUNK_TIMEOUT_S}s"
-    return done.returncode, done.stdout
+        timed_out = False
+        try:
+            code = proc.wait(timeout=CHUNK_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            code = 124
+        finally:
+            # Reap any leaked child processes in this chunk's process group so
+            # background helpers never hold resources or stall CI.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        out_file.seek(0)
+        text = out_file.read().decode("utf-8", errors="replace")
+        if timed_out:
+            return 124, f"{text}\nchunk stopped after {CHUNK_TIMEOUT_S}s"
+        return code, text
 
 
 def parse_part(value: str) -> tuple[int, int]:
