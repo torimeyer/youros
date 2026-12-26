@@ -3043,19 +3043,25 @@ async def list_labels():
     ]
     all_assignments = task_labels_store.get_all_assignments()
 
-    # Get task statuses
+    # Get task statuses. A labeled task missing from the live list is closed
+    # history or a hidden spec row, so it never counts as open work. Only when
+    # the list itself cannot be read do we fall back to "open".
     task_statuses: dict[str, str] = {}
+    missing_status = "open"
     try:
         tasks = await ostk.list_tasks()
         for t in tasks:
+            if is_session_task(t) or is_ac_child_task(t):
+                continue
             task_statuses[t.get("id", "")] = t.get("status", "open")
+        missing_status = "closed"
     except Exception:
         pass
 
     # Count tasks per label (total, open, closed)
     label_counts: dict[str, dict[str, int]] = {}
     for task_id, label_ids in all_assignments.items():
-        status = task_statuses.get(task_id, "open")
+        status = task_statuses.get(task_id, missing_status)
         for lid in label_ids:
             if lid not in label_counts:
                 label_counts[lid] = {"total": 0, "open": 0, "closed": 0}

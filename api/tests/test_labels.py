@@ -592,3 +592,18 @@ async def test_reset_defaults_replace_clears_old_labels_and_assignments(client):
         mock_ostk.list_tasks = AsyncMock(return_value=mock_tasks)
         tasks_resp = await client.get("/api/tasks")
     assert tasks_resp.json()["tasks"][0]["label_ids"] == []
+
+
+@pytest.mark.asyncio
+async def test_label_open_count_only_counts_tasks_the_page_can_show(client):
+    """Closed tasks and hidden spec rows drop out of the live list, so a label
+    must not report them as open work."""
+    label_id = (await client.post("/api/labels", json={"name": "Bug", "color": "#ef4444"})).json()["label"]["id"]
+    for task_id in ("t-1", "t-gone"):
+        await client.post(f"/api/tasks/{task_id}/labels/{label_id}")
+
+    with patch("routers.tasks.ostk.list_tasks", new=AsyncMock(return_value=[_make_task(id="t-1")])):
+        label = (await client.get("/api/labels")).json()["labels"][0]
+
+    assert label["open_count"] == 1
+    assert label["task_count"] == 2
