@@ -24,6 +24,7 @@ SAFE_TESTS=(
   test_dev_backend_guard.sh
   test_did_it_land.sh
   test_health.sh
+  test_pre_commit_guards_reachable.sh
   test_session_start_report.sh
   test_spawn_monitor.sh
   test_status_sh_retries_on_timeout.sh
@@ -80,7 +81,6 @@ LIVE_TESTS=(
 # test_backend_watchdog.sh is in the safe group: it points the watchdog at a
 #   throwaway state folder (YOUROS_WATCHDOG_STATE_DIR), which keeps the
 #   watchdog's startup cleanup from reaching the real launchd watchdog.
-#   test_entityfile_drift_guard.sh: needs .ostk/ENTITYFILE, which is not in the repo.
 #   test_release_conventions.sh: pre-push hook runs it; fails on release-note age.
 
 TESTS=("${SAFE_TESTS[@]}")

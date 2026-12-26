@@ -23,6 +23,7 @@ tree with the parent.
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import logging
 import os
 import re
@@ -222,6 +223,9 @@ def decide_isolation(
 # satisfy the required-locks check without actually reserving any path.
 LOCKS_WILDCARD = "*"
 
+# How the kernel's copies of spawn locks are named.
+_KERNEL_NAME_PREFIX = "spawn-"
+
 # Process-wide registry mapping sanitized glob -> (spawn_id, raw_glob, acquired_epoch).
 # ``spawn_id`` is the agent name passed to /api/agents/spawn. The raw
 # glob is retained so the 409 error body can surface the exact string
@@ -257,6 +261,46 @@ def _sanitize_glob(glob: str) -> str:
     """
     s = (glob or "").strip().strip("/")
     return _GLOB_SANITIZE_RE.sub("-", s)
+
+
+def _segments_overlap(a: str, b: str) -> bool:
+    """Can one folder or file name match both patterns?"""
+    if fnmatch.fnmatchcase(a, b) or fnmatch.fnmatchcase(b, a):
+        return True
+    if "*" not in a or "*" not in b:
+        return False
+    # Two wildcards ("File*" and "*.tsx") share a name when the fixed text at
+    # each end agrees.
+    a_start, b_start = a.split("*", 1)[0], b.split("*", 1)[0]
+    a_end, b_end = a.rsplit("*", 1)[1], b.rsplit("*", 1)[1]
+    return (a_start.startswith(b_start) or b_start.startswith(a_start)) and (
+        a_end.endswith(b_end) or b_end.endswith(a_end)
+    )
+
+
+def _parts_overlap(a: List[str], b: List[str]) -> bool:
+    if not a or not b:
+        # One is a folder that contains the other.
+        return True
+    if a[0] == "**":
+        return _parts_overlap(a[1:], b) or _parts_overlap(a, b[1:])
+    if b[0] == "**":
+        return _parts_overlap(b, a)
+    return _segments_overlap(a[0], b[0]) and _parts_overlap(a[1:], b[1:])
+
+
+def paths_overlap(a: str, b: str) -> bool:
+    """True when locking ``a`` and locking ``b`` could cover the same file.
+
+    A folder covers everything inside it. ``"*"`` alone is the "I won't edit
+    anything" marker, so it never overlaps.
+    """
+    left, right = _sanitize_glob(a), _sanitize_glob(b)
+    if not left or not right or LOCKS_WILDCARD in (left, right):
+        return False
+    return _parts_overlap(
+        [p for p in left.split("/") if p], [p for p in right.split("/") if p]
+    )
 
 
 def validate_locks_for_spawn(
@@ -304,21 +348,52 @@ def compute_path_conflicts(
 
     Read-only: does not modify ``_spawn_lock_holders``.
     Returns a list of ``(requested_path, holder_spawn_id, holder_raw_glob)`` for
-    each path already held by any spawn.
+    each held path that overlaps a requested one.
     """
-    conflicts: List[Tuple[str, str, str]] = []
     with _spawn_lock_mutex:
-        for raw in paths:
-            g = str(raw or "").strip()
-            if not g or g == LOCKS_WILDCARD:
-                continue
-            key = _sanitize_glob(g)
-            if not key:
-                continue
-            holder = _spawn_lock_holders.get(key)
-            if holder is not None:
-                conflicts.append((g, holder[0], holder[1]))
-    return conflicts
+        return _overlapping_holders(paths)
+
+
+def _overlapping_holders(
+    paths: Iterable[str], ignore_spawn: Optional[str] = None
+) -> List[Tuple[str, str, str]]:
+    """Held spawn locks that overlap ``paths``. Caller holds the mutex."""
+    return [
+        (str(raw).strip(), spawn_id, held)
+        for raw in paths
+        for spawn_id, held, _ in _spawn_lock_holders.values()
+        if spawn_id != ignore_spawn and paths_overlap(str(raw or ""), held)
+    ]
+
+
+async def manual_lock_conflicts(
+    paths: Optional[Iterable[str]],
+) -> List[Tuple[str, str, str]]:
+    """Live locks people or outside agents took by hand that overlap ``paths``.
+
+    Same shape as ``compute_path_conflicts``. The kernel's copies of spawn
+    locks are skipped: the spawn registry already covers those.
+    """
+    wanted = [str(p) for p in paths or [] if str(p or "").strip() not in ("", LOCKS_WILDCARD)]
+    if not wanted:
+        return []
+    from services.ostk import ostk as _ostk
+
+    try:
+        locks = await _ostk.list_locks()
+    except Exception as exc:
+        # An unreadable lock list must not stop every agent from starting.
+        logger.warning("spawn.lock.manual_list_failed err=%s", exc)
+        return []
+    return [
+        (path.strip(), str(lock.get("holder") or "someone"), lock["name"])
+        for lock in locks
+        if lock.get("name")
+        and lock.get("state") == "held"
+        and not lock["name"].startswith(_KERNEL_NAME_PREFIX)
+        for path in wanted
+        if paths_overlap(path, lock["name"])
+    ]
 
 
 def acquire_spawn_locks(
@@ -330,18 +405,20 @@ def acquire_spawn_locks(
 
     Returns ``(ok, acquired_keys, contenders)`` where ``contenders`` is
     a list of ``(raw_glob, holder_spawn_id, holder_raw_glob)`` tuples
-    describing every clash. On clash, NO keys are reserved; any keys
-    acquired before the first clash are rolled back atomically.
+    describing every clash. On clash, NO keys are reserved.
 
     The wildcard glob ``"*"`` is a no-op. Callers pass it to signal a
     read-only spawn and we record nothing for it so two research
     spawns never conflict.
     """
     acquired: List[str] = []
-    contenders: List[Tuple[str, str, str]] = []
+    locks = list(locks or [])
     if not locks:
-        return True, acquired, contenders
+        return True, acquired, []
     with _spawn_lock_mutex:
+        contenders = _overlapping_holders(locks, ignore_spawn=spawn_id)
+        if contenders:
+            return False, [], contenders
         for raw in locks:
             g = str(raw or "").strip()
             if not g or g == LOCKS_WILDCARD:
@@ -349,20 +426,8 @@ def acquire_spawn_locks(
             key = _sanitize_glob(g)
             if not key:
                 continue
-            holder = _spawn_lock_holders.get(key)
-            if holder is not None and holder[0] != spawn_id:
-                contenders.append((g, holder[0], holder[1]))
-                continue
             _spawn_lock_holders[key] = (spawn_id, g, time.time())
             acquired.append(key)
-        if contenders:
-            # Roll back: release anything we just acquired so a
-            # partial-clash does not leak reservations.
-            for key in acquired:
-                holder = _spawn_lock_holders.get(key)
-                if holder is not None and holder[0] == spawn_id:
-                    _spawn_lock_holders.pop(key, None)
-            return False, [], contenders
     # Best-effort: also take kernel daemon locks so operators can see
     # them in the daemon's lock list. Failures are ignored; the
     # in-process registry is the source of truth for spawns.
@@ -412,7 +477,27 @@ def release_spawn_locks(
 
 def _ostk_lock_name(spawn_id: str, key: str) -> str:
     """Build the ``ostk lock`` name for a (spawn_id, glob-key) pair."""
-    return f"spawn-{spawn_id}-path-{key}"
+    return f"{_KERNEL_NAME_PREFIX}{spawn_id}-path-{key}"
+
+
+async def renew_kernel_locks() -> None:
+    """Retake the kernel's copy of every held spawn lock.
+
+    The kernel drops a lock after 600 seconds, but an agent can work for much
+    longer. It has no renew call and refuses a second take, so release first.
+    The registry here still holds the path during that gap.
+    """
+    from services.ostk import ostk as _ostk
+
+    with _spawn_lock_mutex:
+        held = [(v[0], k) for k, v in _spawn_lock_holders.items()]
+    for spawn_id, key in held:
+        name = _ostk_lock_name(spawn_id, key)
+        for call in (_ostk.release_lock, _ostk.create_lock):
+            try:
+                await call(name)
+            except Exception as exc:
+                logger.debug("spawn.lock.renew_failed name=%s err=%s", name, exc)
 
 
 def _schedule_ostk_lock_create(spawn_id: str, keys: List[str]) -> None:

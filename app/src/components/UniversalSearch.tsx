@@ -4,6 +4,7 @@ import Icon from './Icon'
 import { useAppStore } from '../stores/app'
 import { api } from '../lib/api'
 import { reportError } from '../lib/reportError'
+import { formatRelative } from '../lib/time'
 import { AGENT_MARKETPLACE } from '../data/agentMarketplace'
 import { modKeyPrefix } from '../lib/platform'
 
@@ -14,59 +15,14 @@ interface TaskResult {
   status?: string
 }
 
-interface RecallSearchHit {
-  id: string
-  scope: string
+interface ConversationResult {
+  session_id: string
   title: string
-  snippet?: string
-  path?: string | null
-  line?: number | null
-  source?: string
+  snippet: string
+  date: string
 }
 
 type AnyItem = Record<string, unknown>
-
-function normalizeRecallScope(rawScope: unknown): string {
-  const s = String(rawScope ?? '').trim().toLowerCase()
-  if (s === 'decisions' || s === 'decision') return 'decision'
-  if (s === 'transcripts' || s === 'transcript' || s === 'tool' || s === 'session') return 'transcript'
-  if (s === 'work' || s === 'needle' || s === 'needles' || s === 'task' || s === 'tasks' || s === 'history') {
-    return 'work'
-  }
-  if (s === 'files' || s === 'file') return 'file'
-  if (s === 'code') return 'code'
-  return s || 'recall'
-}
-
-function recallTargetRoute(scope: string, queryText?: string): string {
-  const norm = normalizeRecallScope(scope)
-  if (norm === 'transcript') return '/transcripts'
-  if (norm === 'work') return '/tasks'
-  if (norm === 'decision') {
-    const trimmed = (queryText ?? '').trim()
-    return trimmed ? `/activity?technical=1&q=${encodeURIComponent(trimmed)}` : '/activity'
-  }
-  if (norm === 'code' || norm === 'file') return '/projects'
-  return '/transcripts'
-}
-
-function toRecallHit(item: AnyItem, idx: number): RecallSearchHit {
-  const scope = normalizeRecallScope(item.scope)
-  const path = typeof item.path === 'string' && item.path.trim() ? item.path.trim() : null
-  const line = typeof item.line === 'number' ? item.line : null
-  const id = String(item.id ?? path ?? item.title ?? `recall-${idx}`)
-  const title = String(item.title ?? path ?? id)
-  const snippet = typeof item.snippet === 'string' ? item.snippet : ''
-  return {
-    id,
-    scope,
-    title,
-    snippet,
-    path,
-    line,
-    source: typeof item.source === 'string' ? item.source : 'ostk_recall',
-  }
-}
 
 export interface UniversalSearchProps {
   open: boolean
@@ -105,7 +61,7 @@ function flattenResponse(resp: unknown): AnyItem[] {
   if (!resp || typeof resp !== 'object') return []
   if (Array.isArray(resp)) return resp as AnyItem[]
   const obj = resp as Record<string, unknown>
-  for (const key of ['results', 'items', 'needles', 'events', 'hits', 'matches', 'entries', 'agents', 'docs', 'files']) {
+  for (const key of ['results', 'items', 'events', 'hits', 'matches', 'entries', 'agents', 'docs', 'files']) {
     if (Array.isArray(obj[key])) return obj[key] as AnyItem[]
   }
   if (obj.title || obj.name || obj.id) return [obj as AnyItem]
@@ -141,26 +97,38 @@ const NAV_ITEMS: SearchNavItem[] = [
   { id: 'settings', label: 'Settings', icon: 'settings', path: '/settings' },
 ]
 
+function matching(
+  items: AnyItem[] | null,
+  query: string,
+  textOf: (item: AnyItem) => string
+): AnyItem[] {
+  if (!items || !query) return []
+  const lower = query.toLowerCase()
+  return items.filter((item) => textOf(item).toLowerCase().includes(lower))
+}
+
+const taskRoute = (task: TaskResult) => `/tasks?focus=${encodeURIComponent(task.id)}`
+const specRoute = (spec: AnyItem) =>
+  spec.path ? `/specs?focus=${encodeURIComponent(String(spec.path))}` : '/specs'
+const conversationRoute = (c: ConversationResult) =>
+  `/transcripts?session=${encodeURIComponent(c.session_id)}`
+
 export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [tasksLoading, setTasksLoading] = useState(false)
-  const [deepLoading, setDeepLoading] = useState(false)
-  const [recallLoading, setRecallLoading] = useState(false)
-  const [agentsLoading, setAgentsLoading] = useState(false)
-  const [specsLoading, setSpecsLoading] = useState(false)
-  const [docsLoading, setDocsLoading] = useState(false)
+  const [conversationsLoading, setConversationsLoading] = useState(false)
   const [tasksResults, setTasksResults] = useState<TaskResult[]>([])
-  const [deepResults, setDeepResults] = useState<AnyItem[]>([])
-  const [ostkRecallResults, setOstkRecallResults] = useState<RecallSearchHit[]>([])
-  const [recallResults, setRecallResults] = useState<AnyItem[]>([])
-  const [agentsResults, setAgentsResults] = useState<AnyItem[]>([])
-  const [specsResults, setSpecsResults] = useState<AnyItem[]>([])
-  const [docsResults, setDocsResults] = useState<AnyItem[]>([])
+  const [conversations, setConversations] = useState<ConversationResult[]>([])
+  // Agents, specs, and files are short lists, so each is fetched once per
+  // opening and filtered here as you type. null means not loaded yet.
+  const [agentsList, setAgentsList] = useState<AnyItem[] | null>(null)
+  const [specsList, setSpecsList] = useState<AnyItem[] | null>(null)
+  const [docsList, setDocsList] = useState<AnyItem[] | null>(null)
+  const [failed, setFailed] = useState(false)
 
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const navigate = useNavigate()
   const toggleChat = useAppStore((s) => s.toggleChat)
   const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled)
@@ -224,182 +192,117 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
     return out
   }, [q])
 
+  const agentsResults = useMemo(
+    () => matching(agentsList, q, (a) => `${a.name ?? ''}`),
+    [agentsList, q]
+  )
+  const specsResults = useMemo(
+    () => matching(specsList, q, (d) => `${d.title ?? ''} ${d.path ?? ''}`),
+    [specsList, q]
+  )
+  const docsResults = useMemo(
+    () => matching(docsList, q, (f) => `${f.name ?? ''} ${f.path ?? ''} ${f.snippet ?? ''}`),
+    [docsList, q]
+  )
+
   // Section offsets for flat keyboard navigation
-  const navCount = filteredNav.length
-  const actionsCount = filteredActions.length
-  const templatesCount = filteredTemplates.length
-  const agentsCount = q ? agentsResults.length : 0
-  const tasksCount = q ? tasksResults.length : 0
-  const deepCount = q ? deepResults.length : 0
-  const specsCount = q ? specsResults.length : 0
-  const docsCount = q ? docsResults.length : 0
-  const ostkRecallCount = q ? ostkRecallResults.length : 0
-  const recallCount = q ? recallResults.length : 0
+  const actionsOffset = filteredNav.length
+  const templatesOffset = actionsOffset + filteredActions.length
+  const agentsOffset = templatesOffset + filteredTemplates.length
+  const tasksOffset = agentsOffset + agentsResults.length
+  const specsOffset = tasksOffset + tasksResults.length
+  const docsOffset = specsOffset + specsResults.length
+  const conversationsOffset = docsOffset + docsResults.length
+  const totalItems = conversationsOffset + conversations.length
 
-  const actionsOffset = navCount
-  const templatesOffset = actionsOffset + actionsCount
-  const agentsOffset = templatesOffset + templatesCount
-  const tasksOffset = agentsOffset + agentsCount
-  const deepOffset = tasksOffset + tasksCount
-  const specsOffset = deepOffset + deepCount
-  const docsOffset = specsOffset + specsCount
-  const ostkRecallOffset = docsOffset + docsCount
-  const recallOffset = ostkRecallOffset + ostkRecallCount
-  const totalItems = recallOffset + recallCount
-
-  // Debounced parallel search across all endpoints
+  // Tasks and conversations: ask on every pause in typing. Each section fills
+  // in as soon as it is ready, and answers to an earlier query are dropped.
   useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current)
-
-    if (!q) {
+    setSelectedIndex(0)
+    setFailed(false)
+    if (!open || !q) {
       setTasksResults([])
-      setDeepResults([])
-      setOstkRecallResults([])
-      setRecallResults([])
-      setAgentsResults([])
-      setSpecsResults([])
-      setDocsResults([])
+      setConversations([])
       setTasksLoading(false)
-      setDeepLoading(false)
-      setRecallLoading(false)
-      setAgentsLoading(false)
-      setSpecsLoading(false)
-      setDocsLoading(false)
+      setConversationsLoading(false)
       return
     }
-
+    let current = true
     setTasksLoading(true)
-    setDeepLoading(true)
-    setRecallLoading(true)
-    setAgentsLoading(true)
-    setSpecsLoading(true)
-    setDocsLoading(true)
+    setConversationsLoading(true)
 
-    debounceRef.current = setTimeout(async () => {
+    const timer = setTimeout(() => {
       const encoded = encodeURIComponent(q)
-      const lower = q.toLowerCase()
-      const [tr, dr, rr, ar, sr, fr] = await Promise.allSettled([
-        api.get<{ tasks: TaskResult[]; recall?: AnyItem[]; query: string }>(`/search?q=${encoded}`),
-        api.get<unknown>(`/search/deep?q=${encoded}`),
-        api.get<unknown>(`/search/recall?q=${encoded}`),
-        api.get<unknown>(`/agents?user_spawned_only=true&summary=1`),
-        api.get<unknown>(`/specs`),
-        api.get<unknown>(`/docs/recent?limit=30`),
-      ])
-
-      const mergedOstkRecall: RecallSearchHit[] = []
-      const seenRecallKeys = new Set<string>()
-      const pushRecallHit = (item: AnyItem, idx: number) => {
-        const hit = toRecallHit(item, idx)
-        const key = `${hit.scope}:${hit.id}:${hit.path ?? ''}:${hit.line ?? ''}`
-        if (!seenRecallKeys.has(key)) {
-          seenRecallKeys.add(key)
-          mergedOstkRecall.push(hit)
-        }
-      }
-
-      if (tr.status === 'fulfilled') {
-        setTasksResults(tr.value?.tasks ?? [])
-        if (Array.isArray(tr.value?.recall)) {
-          tr.value.recall.forEach((item, idx) => pushRecallHit(item, idx))
-        }
-      } else {
-        reportError('Tasks search failed', tr.reason)
-        setTasksResults([])
-      }
-      setTasksLoading(false)
-
-      if (dr.status === 'fulfilled') {
-        setDeepResults(flattenResponse(dr.value))
-      } else {
-        reportError('Deep search failed', dr.reason)
-        setDeepResults([])
-      }
-      setDeepLoading(false)
-
-      if (rr.status === 'fulfilled') {
-        const rawItems = flattenResponse(rr.value)
-        const legacyTranscripts: AnyItem[] = []
-        rawItems.forEach((item, idx) => {
-          if (item.source === 'ostk_recall' || typeof item.scope === 'string') {
-            pushRecallHit(item, idx)
-          } else {
-            legacyTranscripts.push(item)
-          }
+      api
+        .get<{ tasks?: TaskResult[] }>(`/search?q=${encoded}`)
+        .then((res) => {
+          if (current) setTasksResults(res?.tasks ?? [])
         })
-        setRecallResults(legacyTranscripts)
-      } else {
-        reportError('Recall search failed', rr.reason)
-        setRecallResults([])
-      }
-      setOstkRecallResults(mergedOstkRecall)
-      setRecallLoading(false)
-
-      // Running agents: filter the bounded list client-side by name.
-      if (ar.status === 'fulfilled') {
-        setAgentsResults(
-          flattenResponse(ar.value).filter((a) =>
-            String(a.name ?? '').toLowerCase().includes(lower)
-          )
-        )
-      } else {
-        reportError('Agents search failed', ar.reason)
-        setAgentsResults([])
-      }
-      setAgentsLoading(false)
-
-      // Specs: filter by title or path.
-      if (sr.status === 'fulfilled') {
-        setSpecsResults(
-          flattenResponse(sr.value).filter((d) =>
-            `${String(d.title ?? '')} ${String(d.path ?? '')}`.toLowerCase().includes(lower)
-          )
-        )
-      } else {
-        reportError('Specs search failed', sr.reason)
-        setSpecsResults([])
-      }
-      setSpecsLoading(false)
-
-      // Files & documents: filter by name, path, or preview snippet.
-      if (fr.status === 'fulfilled') {
-        setDocsResults(
-          flattenResponse(fr.value).filter((f) =>
-            `${String(f.name ?? '')} ${String(f.path ?? '')} ${String(f.snippet ?? '')}`
-              .toLowerCase()
-              .includes(lower)
-          )
-        )
-      } else {
-        reportError('Files search failed', fr.reason)
-        setDocsResults([])
-      }
-      setDocsLoading(false)
-    }, 150)
+        .catch((e) => {
+          if (!current) return
+          reportError('Tasks search failed', e)
+          setTasksResults([])
+          setFailed(true)
+        })
+        .finally(() => {
+          if (current) setTasksLoading(false)
+        })
+      api
+        .get<{ hits?: ConversationResult[] }>(`/search/recall?q=${encoded}`)
+        .then((res) => {
+          if (current) setConversations(res?.hits ?? [])
+        })
+        .catch((e) => {
+          if (!current) return
+          reportError('Conversation search failed', e)
+          setConversations([])
+          setFailed(true)
+        })
+        .finally(() => {
+          if (current) setConversationsLoading(false)
+        })
+    }, 120)
 
     return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current)
+      current = false
+      clearTimeout(timer)
     }
-  }, [q])
+  }, [q, open])
+
+  // The short lists: fetched once, when the first letter is typed.
+  const listsWanted = open && q !== ''
+  useEffect(() => {
+    if (!listsWanted) return
+    let current = true
+    const load = (url: string, name: string, set: (items: AnyItem[]) => void) => {
+      api
+        .get<unknown>(url)
+        .then((res) => {
+          if (current) set(flattenResponse(res))
+        })
+        .catch((e) => {
+          if (!current) return
+          reportError(`${name} search failed`, e)
+          set([])
+          setFailed(true)
+        })
+    }
+    load('/agents?user_spawned_only=true&summary=1', 'Agents', setAgentsList)
+    load('/specs', 'Specs', setSpecsList)
+    load('/docs/recent?limit=30', 'Files', setDocsList)
+    return () => {
+      current = false
+    }
+  }, [listsWanted])
 
   // Reset on open
   useEffect(() => {
     if (open) {
       setQuery('')
       setSelectedIndex(0)
-      setTasksResults([])
-      setDeepResults([])
-      setOstkRecallResults([])
-      setRecallResults([])
-      setAgentsResults([])
-      setSpecsResults([])
-      setDocsResults([])
-      setTasksLoading(false)
-      setDeepLoading(false)
-      setRecallLoading(false)
-      setAgentsLoading(false)
-      setSpecsLoading(false)
-      setDocsLoading(false)
+      setAgentsList(null)
+      setSpecsList(null)
+      setDocsList(null)
       requestAnimationFrame(() => inputRef.current?.focus())
     }
   }, [open])
@@ -419,45 +322,30 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
   }, [selectedIndex])
 
   const executeSelected = useCallback(() => {
-    if (selectedIndex < navCount) {
+    if (selectedIndex < actionsOffset) {
       navigate(filteredNav[selectedIndex].path)
       onClose()
     } else if (selectedIndex < templatesOffset) {
       filteredActions[selectedIndex - actionsOffset].fn()
-    } else if (selectedIndex < agentsOffset) {
-      navigate('/agents') // agent templates
-      onClose()
     } else if (selectedIndex < tasksOffset) {
-      navigate('/agents') // running agents
-      onClose()
-    } else if (selectedIndex < deepOffset) {
-      const task = tasksResults[selectedIndex - tasksOffset]
-      navigate(task ? `/tasks?focus=${encodeURIComponent(task.id)}` : '/tasks')
+      navigate('/agents') // agent templates and running agents
       onClose()
     } else if (selectedIndex < specsOffset) {
-      const item = deepResults[selectedIndex - deepOffset]
-      const deepId = item?.id ? String(item.id) : null
-      navigate(deepId ? `/tasks?focus=${encodeURIComponent(deepId)}` : '/tasks')
+      navigate(taskRoute(tasksResults[selectedIndex - tasksOffset]))
       onClose()
     } else if (selectedIndex < docsOffset) {
-      const spec = specsResults[selectedIndex - specsOffset]
-      const specPath = spec?.path ? String(spec.path) : null
-      navigate(specPath ? `/specs?focus=${encodeURIComponent(specPath)}` : '/specs')
+      navigate(specRoute(specsResults[selectedIndex - specsOffset]))
       onClose()
-    } else if (selectedIndex < ostkRecallOffset) {
+    } else if (selectedIndex < conversationsOffset) {
       navigate('/projects')
       onClose()
-    } else if (selectedIndex < recallOffset) {
-      const hit = ostkRecallResults[selectedIndex - ostkRecallOffset]
-      navigate(hit ? recallTargetRoute(hit.scope, hit.title || hit.id) : '/transcripts')
-      onClose()
     } else if (selectedIndex < totalItems) {
-      navigate('/transcripts')
+      navigate(conversationRoute(conversations[selectedIndex - conversationsOffset]))
       onClose()
     }
   }, [
-    selectedIndex, navCount, actionsOffset, templatesOffset, agentsOffset, tasksOffset, deepOffset, specsOffset, docsOffset, ostkRecallOffset, recallOffset, totalItems,
-    filteredNav, filteredActions, tasksResults, deepResults, specsResults, ostkRecallResults, navigate, onClose,
+    selectedIndex, actionsOffset, templatesOffset, tasksOffset, specsOffset, docsOffset, conversationsOffset, totalItems,
+    filteredNav, filteredActions, tasksResults, specsResults, conversations, navigate, onClose,
   ])
 
   const handleKeyDown = useCallback(
@@ -485,6 +373,13 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
   )
 
   if (!open) return null
+
+  const searching =
+    tasksLoading ||
+    conversationsLoading ||
+    agentsList === null ||
+    specsList === null ||
+    docsList === null
 
   const rowCls = (idx: number) =>
     `w-full flex items-center gap-3 px-4 py-2.5 text-sm transition-colors cursor-pointer ${
@@ -628,7 +523,7 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
 
           {/* Running Agents */}
           {q && (
-            agentsLoading
+            agentsList === null
               ? spinnerRow('Searching agents...', 'agents-loading')
               : agentsResults.length > 0
                 ? (
@@ -665,7 +560,7 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
 
           {/* Tasks */}
           {q && (
-            tasksLoading
+            tasksLoading && tasksResults.length === 0
               ? spinnerRow('Searching tasks...', 'tasks-loading')
               : tasksResults.length > 0
                 ? (
@@ -678,7 +573,7 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
                         <button
                           key={t.id}
                           data-us-item
-                          onClick={() => { navigate(`/tasks?focus=${encodeURIComponent(t.id)}`); onClose() }}
+                          onClick={() => { navigate(taskRoute(t)); onClose() }}
                           onMouseEnter={() => setSelectedIndex(idx)}
                           className={rowCls(idx)}
                           data-testid={`task-item-${t.id}`}
@@ -702,42 +597,9 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
                 : null
           )}
 
-          {/* Needles + Audit */}
-          {q && (
-            deepLoading
-              ? spinnerRow('Searching tasks & audit...', 'deep-loading')
-              : deepResults.length > 0
-                ? (
-                  <div data-testid="section-deep">
-                    {sectionHeader('Tasks & Audit', 'text-orange-600 dark:text-orange-400')}
-                    {deepResults.map((d, i) => {
-                      const idx = deepOffset + i
-                      const sel = idx === selectedIndex
-                      const label = extractLabel(d)
-                      return (
-                        <button
-                          key={i}
-                          data-us-item
-                          onClick={() => { const deepId = d.id ? String(d.id) : null; navigate(deepId ? `/tasks?focus=${encodeURIComponent(deepId)}` : '/tasks'); onClose() }}
-                          onMouseEnter={() => setSelectedIndex(idx)}
-                          className={rowCls(idx)}
-                          data-testid={`deep-item-${i}`}
-                        >
-                          <Icon name="manage_search" className={`text-lg ${sel ? 'text-orange-600 dark:text-orange-400' : 'text-orange-500/60'}`} />
-                          <span className="flex-1 text-left">
-                            <Highlight text={label} query={q} />
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )
-                : null
-          )}
-
           {/* Specs */}
           {q && (
-            specsLoading
+            specsList === null
               ? spinnerRow('Searching specs...', 'specs-loading')
               : specsResults.length > 0
                 ? (
@@ -751,7 +613,7 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
                         <button
                           key={`spec-${i}`}
                           data-us-item
-                          onClick={() => { const specPath = d.path ? String(d.path) : null; navigate(specPath ? `/specs?focus=${encodeURIComponent(specPath)}` : '/specs'); onClose() }}
+                          onClick={() => { navigate(specRoute(d)); onClose() }}
                           onMouseEnter={() => setSelectedIndex(idx)}
                           className={rowCls(idx)}
                           data-testid={`spec-item-${i}`}
@@ -770,7 +632,7 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
 
           {/* Files & Documents */}
           {q && (
-            docsLoading
+            docsList === null
               ? spinnerRow('Searching files...', 'docs-loading')
               : docsResults.length > 0
                 ? (
@@ -801,88 +663,39 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
                 : null
           )}
 
-          {/* Recall (ostk recall-search) */}
-          {q && !tasksLoading && ostkRecallResults.length > 0 && (
-            <div data-testid="section-recall">
-              {sectionHeader('Recall', 'text-emerald-600 dark:text-emerald-400')}
-              {ostkRecallResults.map((hit, i) => {
-                const idx = ostkRecallOffset + i
-                const sel = idx === selectedIndex
-                const pathLabel = hit.path
-                  ? hit.line !== null && hit.line !== undefined
-                    ? `${hit.path}:${hit.line}`
-                    : hit.path
-                  : null
-                return (
-                  <button
-                    key={`${hit.id}-${i}`}
-                    data-us-item
-                    onClick={() => {
-                      navigate(recallTargetRoute(hit.scope, hit.title || hit.id))
-                      onClose()
-                    }}
-                    onMouseEnter={() => setSelectedIndex(idx)}
-                    className={rowCls(idx)}
-                    data-testid={`recall-item-${i}`}
-                  >
-                    <Icon
-                      name="psychology"
-                      className={`text-lg shrink-0 ${sel ? 'text-emerald-600 dark:text-emerald-400' : 'text-emerald-500/60'}`}
-                    />
-                    <div className="flex-1 min-w-0 text-left">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="truncate font-medium">
-                          <Highlight text={hit.title} query={q} />
-                        </span>
-                        {pathLabel && (
-                          <span className="truncate font-mono text-[11px] text-slate-500">
-                            {pathLabel}
-                          </span>
-                        )}
-                      </div>
-                      {hit.snippet && (
-                        <div className="truncate text-xs text-slate-500 mt-0.5">
-                          <Highlight text={hit.snippet} query={q} />
-                        </div>
-                      )}
-                    </div>
-                    <span
-                      data-testid={`recall-scope-${hit.scope}`}
-                      className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase text-emerald-600 dark:text-emerald-400"
-                    >
-                      {hit.scope}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          )}
-
-          {/* Transcripts */}
+          {/* Past conversations */}
           {q && (
-            recallLoading
-              ? spinnerRow('Searching transcripts...', 'recall-loading')
-              : recallResults.length > 0
+            conversationsLoading && conversations.length === 0
+              ? spinnerRow('Searching conversations...', 'recall-loading')
+              : conversations.length > 0
                 ? (
-                  <div data-testid="section-transcripts">
-                    {sectionHeader('Transcripts', 'text-cyan-600 dark:text-cyan-400')}
-                    {recallResults.map((r, i) => {
-                      const idx = recallOffset + i
+                  <div data-testid="section-recall">
+                    {sectionHeader('Recall', 'text-emerald-600 dark:text-emerald-400')}
+                    {conversations.map((c, i) => {
+                      const idx = conversationsOffset + i
                       const sel = idx === selectedIndex
-                      const label = extractLabel(r)
                       return (
                         <button
-                          key={i}
+                          key={c.session_id}
                           data-us-item
-                          onClick={() => { navigate('/transcripts'); onClose() }}
+                          onClick={() => { navigate(conversationRoute(c)); onClose() }}
                           onMouseEnter={() => setSelectedIndex(idx)}
                           className={rowCls(idx)}
-                          data-testid={`transcript-item-${i}`}
+                          data-testid={`recall-item-${i}`}
                         >
-                          <Icon name="record_voice_over" className={`text-lg ${sel ? 'text-cyan-600 dark:text-cyan-400' : 'text-cyan-500/60'}`} />
-                          <span className="flex-1 text-left">
-                            <Highlight text={label} query={q} />
+                          <Icon
+                            name="record_voice_over"
+                            className={`text-lg shrink-0 ${sel ? 'text-emerald-600 dark:text-emerald-400' : 'text-emerald-500/60'}`}
+                          />
+                          <span className="flex-1 min-w-0 text-left">
+                            <span className="block truncate font-medium">
+                              <Highlight text={c.title} query={q} />
+                            </span>
+                            <span className="block text-xs text-slate-500 mt-0.5 line-clamp-2">
+                              <Highlight text={c.snippet} query={q} />
+                            </span>
                           </span>
+                          <span className="shrink-0 text-xs text-slate-500">{formatRelative(c.date)}</span>
                         </button>
                       )
                     })}
@@ -891,27 +704,16 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
                 : null
           )}
 
-          {/* Empty state: only when no nav/action matches AND no query results */}
-          {filteredNav.length === 0 &&
-            filteredActions.length === 0 &&
-            filteredTemplates.length === 0 &&
-            !tasksLoading &&
-            !deepLoading &&
-            !recallLoading &&
-            !agentsLoading &&
-            !specsLoading &&
-            !docsLoading &&
-            tasksResults.length === 0 &&
-            deepResults.length === 0 &&
-            ostkRecallResults.length === 0 &&
-            recallResults.length === 0 &&
-            agentsResults.length === 0 &&
-            specsResults.length === 0 &&
-            docsResults.length === 0 && (
-              <div className="px-4 py-8 text-center text-sm text-slate-500">
-                No results
-              </div>
-            )}
+          {/* Nothing found, or something could not be reached */}
+          {q && !searching && (totalItems === 0 || failed) && (
+            <div className="px-4 py-6 text-center text-sm text-slate-500" data-testid="search-status">
+              {!failed
+                ? 'No results'
+                : totalItems === 0
+                  ? "Search couldn't load. Try again in a moment."
+                  : "Some results couldn't load."}
+            </div>
+          )}
         </div>
       </div>
     </div>

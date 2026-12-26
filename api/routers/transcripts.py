@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+from functools import lru_cache
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
@@ -12,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from services.atomic_io import atomic_write_json
-from services import session_task_map
+from services import conversation_index, session_task_map
 from services.youros_paths import youros_home
 
 router = APIRouter(tags=["transcripts"])
@@ -867,7 +868,7 @@ def _extract_first_user_message_with_meta(jsonl_path: Path) -> tuple[str, Option
                 except json.JSONDecodeError:
                     continue
 
-                if entry.get("type") == "user" and "message" in entry:
+                if entry.get("type") == "user" and "message" in entry and entry.get("isMeta") is not True:
                     msg = entry["message"]
                     content = msg.get("content", "")
                     raw_text = ""
@@ -894,6 +895,9 @@ def _extract_first_user_message_with_meta(jsonl_path: Path) -> tuple[str, Option
                         continue
 
                     stripped, repo = _strip_orchestration_prefixes(cleaned)
+                    if not stripped and not repo:
+                        # Only a wrapper, like a slash command: keep looking.
+                        continue
                     effective = stripped if stripped else cleaned
 
                     # A bare speaker label ("Assistant:", "User: ok") is
@@ -986,46 +990,10 @@ def _count_messages(jsonl_path: Path) -> dict[str, int]:
     return {"user": user_count, "assistant": assistant_count, "tool_calls": tool_count}
 
 
-def _transcript_contains_text(jsonl_path: Path, query: str) -> bool:
-    """Check whether any message in a transcript JSONL file contains the query text.
-
-    Case-insensitive search through user and assistant message content.
-    """
-    query_lower = query.lower()
-    try:
-        with open(jsonl_path, "r") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-
-                entry_type = entry.get("type", "")
-                if entry_type not in ("user", "assistant"):
-                    continue
-
-                msg = entry.get("message", {})
-                content = msg.get("content", "")
-
-                # Extract text from content (can be string or list of parts)
-                if isinstance(content, str):
-                    if query_lower in content.lower():
-                        return True
-                elif isinstance(content, list):
-                    for part in content:
-                        if isinstance(part, str):
-                            if query_lower in part.lower():
-                                return True
-                        elif isinstance(part, dict):
-                            text = part.get("text", "")
-                            if isinstance(text, str) and query_lower in text.lower():
-                                return True
-    except OSError:
-        pass
-    return False
+@lru_cache(maxsize=4096)
+def _count_messages_cached(jsonl_path: Path, mtime_ns: int, size: int) -> dict[str, int]:
+    """``_count_messages``, re-read only when the file has changed."""
+    return _count_messages(jsonl_path)
 
 
 def _parse_started_at(started_at_str: str) -> Optional[datetime]:
@@ -1068,13 +1036,87 @@ def _matches_date_range(started_at_str: str, date_range: str) -> bool:
     return True
 
 
-@router.get("/transcripts")
-async def list_transcripts(
-    search: Optional[str] = Query(None, description="Search through message text"),
-    date_range: Optional[str] = Query(None, description="Filter by date range: today, week, month, all"),
-    kind: Optional[str] = Query(None, description="Filter by session kind (e.g. interactive, task)"),
-):
-    """List all available session transcripts, with optional search and filters."""
+def _title_and_preview(
+    session_id: str,
+    meta: dict,
+    cached_title: Optional[str],
+    full_first_message: str,
+    extracted_repo: Optional[str],
+) -> tuple[str, str, Optional[str], bool]:
+    """Pick a readable name and preview for a conversation.
+
+    Returns ``(name, preview, repo, cached_had_prefix)``.
+    """
+    cleaned_msg = clean_transcript_text(full_first_message, max_title_len=80)
+    extracted_repo = extracted_repo or cleaned_msg["repo"]
+    # Use cached AI title > session name > cleaned first message > session ID.
+    # Strip internal Locks/Repo/XML prefixes from cached or stored names too.
+    name = cached_title or ""
+    cached_had_prefix = _has_orchestration_prefix(name)
+    if _looks_like_refusal(name) or _looks_like_stale_generated_title(name):
+        # Junk cached by older title generators: hide it now; the
+        # background pass below replaces the cache entry.
+        name = ""
+    elif cached_had_prefix:
+        stripped_cached, cached_repo = _strip_orchestration_prefixes(name)
+        if cached_repo and not extracted_repo:
+            extracted_repo = cached_repo
+        # If stripping left nothing or only a truncated prefix of the real
+        # cleaned message title, prefer the full cleaned message title.
+        if not stripped_cached or (
+            cleaned_msg["title"]
+            and cleaned_msg["title"].lower().startswith(stripped_cached.lower())
+        ):
+            name = ""
+        else:
+            name = clean_transcript_text(stripped_cached, max_title_len=80)["title"] or ""
+
+    if not name:
+        meta_name = meta.get("name", "")
+        if meta_name:
+            if _has_orchestration_prefix(meta_name):
+                stripped_meta, meta_repo = _strip_orchestration_prefixes(meta_name)
+                if meta_repo and not extracted_repo:
+                    extracted_repo = meta_repo
+                if stripped_meta and not (
+                    cleaned_msg["title"]
+                    and cleaned_msg["title"].lower().startswith(stripped_meta.lower())
+                ):
+                    name = clean_transcript_text(stripped_meta, max_title_len=80)["title"] or ""
+            else:
+                name = meta_name
+
+    derived_from_message = False
+    if not name and cleaned_msg["title"]:
+        name = cleaned_msg["title"]
+        derived_from_message = True
+    if not name and extracted_repo:
+        name = extracted_repo
+    if not name:
+        name = f"Session {session_id[:8]}"
+
+    # Trim cleanly at a word boundary (up to 80 chars) rather than cutting mid-word
+    name, _ = _trim_at_word_boundary(name, 80)
+
+    # Build a non-duplicative preview line so the card never repeats the title verbatim
+    if not full_first_message:
+        friendly_preview = ""
+    elif derived_from_message or name.lower() == (cleaned_msg["title"] or "").lower():
+        friendly_preview = cleaned_msg["preview"] or ""
+    else:
+        full_single, _ = _trim_at_word_boundary(full_first_message, 180)
+        friendly_preview = _dedupe_preview_against_title(name, full_single)
+    return name, friendly_preview, extracted_repo, cached_had_prefix
+
+
+def _scan_transcripts(
+    search: Optional[str], date_range: Optional[str], kind: Optional[str]
+) -> tuple[list[dict], list[tuple[str, Path]]]:
+    """Read every conversation file that passes the filters.
+
+    Blocks on disk for seconds with a large history, so callers run it in a
+    thread. Returns the rows and the conversations that still need a title.
+    """
     session_index = _session_index()
     title_cache = _load_title_cache()
     transcripts = []
@@ -1082,6 +1124,13 @@ async def list_transcripts(
 
     # Scan all project directories for JSONL session files
     project_dirs = _find_all_project_dirs()
+
+    matching: Optional[set[str]] = None
+    if search and search.strip():
+        files = [f for d in project_dirs for f in d.glob("*.jsonl")]
+        matching = {
+            hit["path"] for hit in conversation_index.search_conversations(files, search)
+        }
 
     for project_dir in project_dirs:
         # Derive a project label from the directory name
@@ -1101,6 +1150,8 @@ async def list_transcripts(
             continue
 
         for jsonl_file in jsonl_files:
+            if matching is not None and str(jsonl_file) not in matching:
+                continue
             session_id = jsonl_file.stem
             meta = session_index.get(session_id, {})
 
@@ -1117,88 +1168,26 @@ async def list_transcripts(
                 if not _matches_date_range(started_at, date_range):
                     continue
 
-            # Search filter: scan message content (most expensive, do last)
-            if search:
-                if not _transcript_contains_text(jsonl_file, search):
-                    continue
-
             full_first_message, extracted_repo = _extract_first_user_message_with_meta(jsonl_file)
-            cleaned_msg = clean_transcript_text(full_first_message, max_title_len=80)
-            extracted_repo = extracted_repo or cleaned_msg["repo"]
-
             try:
                 st = jsonl_file.stat()
                 file_size = st.st_size
+                counts = _count_messages_cached(jsonl_file, st.st_mtime_ns, file_size)
                 mtime_ms = int(st.st_mtime * 1000)
             except OSError:
                 file_size = 0
                 mtime_ms = 0
+                counts = {"user": 0, "assistant": 0, "tool_calls": 0}
 
             effective_ts_ms = started_at_ms or mtime_ms
             if not started_at and effective_ts_ms:
                 started_at = _format_timestamp(ts_ms=effective_ts_ms)
             started_at_iso = _format_iso_timestamp(ts_ms=effective_ts_ms)
 
-            counts = _count_messages(jsonl_file)
-
-            # Use cached AI title > session name > cleaned first message > session ID.
-            # Strip internal Locks/Repo/XML prefixes from cached or stored names too.
             cached_title = title_cache.get(session_id)
-            name = cached_title or ""
-            cached_had_prefix = _has_orchestration_prefix(name)
-            if _looks_like_refusal(name) or _looks_like_stale_generated_title(name):
-                # Junk cached by older title generators: hide it now; the
-                # background pass below replaces the cache entry.
-                name = ""
-            elif cached_had_prefix:
-                stripped_cached, cached_repo = _strip_orchestration_prefixes(name)
-                if cached_repo and not extracted_repo:
-                    extracted_repo = cached_repo
-                # If stripping left nothing or only a truncated prefix of the real
-                # cleaned message title, prefer the full cleaned message title.
-                if not stripped_cached or (
-                    cleaned_msg["title"]
-                    and cleaned_msg["title"].lower().startswith(stripped_cached.lower())
-                ):
-                    name = ""
-                else:
-                    name = clean_transcript_text(stripped_cached, max_title_len=80)["title"] or ""
-
-            if not name:
-                meta_name = meta.get("name", "")
-                if meta_name:
-                    if _has_orchestration_prefix(meta_name):
-                        stripped_meta, meta_repo = _strip_orchestration_prefixes(meta_name)
-                        if meta_repo and not extracted_repo:
-                            extracted_repo = meta_repo
-                        if stripped_meta and not (
-                            cleaned_msg["title"]
-                            and cleaned_msg["title"].lower().startswith(stripped_meta.lower())
-                        ):
-                            name = clean_transcript_text(stripped_meta, max_title_len=80)["title"] or ""
-                    else:
-                        name = meta_name
-
-            derived_from_message = False
-            if not name and cleaned_msg["title"]:
-                name = cleaned_msg["title"]
-                derived_from_message = True
-            if not name and extracted_repo:
-                name = extracted_repo
-            if not name:
-                name = f"Session {session_id[:8]}"
-
-            # Trim cleanly at a word boundary (up to 80 chars) rather than cutting mid-word
-            name, _ = _trim_at_word_boundary(name, 80)
-
-            # Build a non-duplicative preview line so the card never repeats the title verbatim
-            if not full_first_message:
-                friendly_preview = ""
-            elif derived_from_message or name.lower() == (cleaned_msg["title"] or "").lower():
-                friendly_preview = cleaned_msg["preview"] or ""
-            else:
-                full_single, _ = _trim_at_word_boundary(full_first_message, 180)
-                friendly_preview = _dedupe_preview_against_title(name, full_single)
+            name, friendly_preview, extracted_repo, cached_had_prefix = _title_and_preview(
+                session_id, meta, cached_title, full_first_message, extracted_repo
+            )
 
             if (
                 cached_title is None
@@ -1224,6 +1213,51 @@ async def list_transcripts(
                 "message_counts": counts,
                 "file_size_bytes": file_size,
             })
+
+    return transcripts, needs_title
+
+
+def find_conversations(query: str, limit: int = 8) -> list[dict]:
+    """Conversations that mention ``query``, named and dated for the search popup.
+
+    Blocks on disk, so callers run it in a thread.
+    """
+    files = [f for d in _find_all_project_dirs() for f in d.glob("*.jsonl")]
+    hits = conversation_index.search_conversations(files, query)[:limit]
+    if not hits:
+        return []
+    session_index = _session_index()
+    title_cache = _load_title_cache()
+    results = []
+    for hit in hits:
+        path = Path(hit["path"])
+        session_id = path.stem
+        first_message, repo = _extract_first_user_message_with_meta(path)
+        name, _, _, _ = _title_and_preview(
+            session_id, session_index.get(session_id, {}), title_cache.get(session_id),
+            first_message, repo,
+        )
+        results.append(
+            {
+                "session_id": session_id,
+                "title": name,
+                "snippet": hit["snippet"],
+                "date": hit["ts"],
+            }
+        )
+    return results
+
+
+@router.get("/transcripts")
+async def list_transcripts(
+    search: Optional[str] = Query(None, description="Search through message text"),
+    date_range: Optional[str] = Query(None, description="Filter by date range: today, week, month, all"),
+    kind: Optional[str] = Query(None, description="Filter by session kind (e.g. interactive, task)"),
+):
+    """List all available session transcripts, with optional search and filters."""
+    transcripts, needs_title = await asyncio.to_thread(
+        _scan_transcripts, search, date_range, kind
+    )
 
     # Generate titles in the background for transcripts that don't have one
     if needs_title:

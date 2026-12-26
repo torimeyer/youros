@@ -745,6 +745,9 @@ export function ChatPanel() {
   })
   const [activeTabId, setActiveTabId] = useState<string>(() => tabs[0]?.id ?? '')
   const [historyHydrated, setHistoryHydrated] = useState(false)
+  // Closed tabs, sent with every save. The server merges tabs from all devices,
+  // so a tab that is only missing from a save would come back on refresh.
+  const closedTabIdsRef = useRef<Record<string, string>>({})
 
   const activeTab = tabs.find(t => t.id === activeTabId) ?? tabs[0]
   const messages = activeTab?.messages ?? []
@@ -2209,7 +2212,11 @@ export function ChatPanel() {
         tabsToSave = kept
       }
       api
-        .put('/chat/history', { tabs: tabsToSave, active_tab_id: activeTabId })
+        .put('/chat/history', {
+          tabs: tabsToSave,
+          active_tab_id: activeTabId,
+          deleted_tab_ids: closedTabIdsRef.current,
+        })
         .catch(() => {
           /* network down, will retry on next change */
         })
@@ -3082,6 +3089,10 @@ export function ChatPanel() {
 
   const handleCloseTab = (tabId: string) => {
     if (tabs.length <= 1) return
+    closedTabIdsRef.current[tabId] = new Date().toISOString()
+    api.delete(`/chat/history/tabs/${encodeURIComponent(tabId)}`).catch(() => {
+      /* the next save repeats it */
+    })
     setTabs(prev => {
       const remaining = prev.filter(t => t.id !== tabId)
       if (activeTabId === tabId) {

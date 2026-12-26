@@ -308,38 +308,6 @@ def test_migrated_callers_use_resolve_cli_binary_under_finder_path(
 
 
 @pytest.mark.asyncio
-async def test_search_recall_uses_resolve_cli_binary_under_finder_path(
-    tmp_path, monkeypatch
-):
-    from routers import search as search_router
-
-    fake_home = tmp_path / "home"
-    fake_home.mkdir()
-    bundled_dir = tmp_path / "bundled_bin"
-    fake_ostk = _make_exec(bundled_dir / "ostk", 0o755)
-
-    monkeypatch.setenv("HOME", str(fake_home))
-    monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-    monkeypatch.setenv("YOUROS_BIN_DIR", str(bundled_dir))
-    monkeypatch.delenv("MYOS_OSTK_BIN", raising=False)
-
-    captured: list[tuple] = []
-
-    async def _fake_exec(*argv, **kwargs):
-        captured.append(argv)
-        proc = MagicMock()
-        proc.returncode = 0
-        proc.communicate = AsyncMock(return_value=(b"[]", b""))
-        return proc
-
-    with patch("asyncio.create_subprocess_exec", side_effect=_fake_exec):
-        hits = await search_router._run_ostk_recall_search("hello")
-
-    assert hits == []
-    assert captured and captured[0][0] == str(fake_ostk)
-
-
-@pytest.mark.asyncio
 async def test_briefing_and_meeting_prep_resolve_claude_under_finder_path(
     tmp_path, monkeypatch
 ):

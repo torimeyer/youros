@@ -11,155 +11,47 @@ from services.ostk import OstkService, OstkError
 # --- Service-level tests ---
 
 
-class TestSearchNear:
-    """Test the search_near method on OstkService."""
-
-    def setup_method(self):
-        self.tmpdir = tempfile.mkdtemp()
-        self.ostk_dir = Path(self.tmpdir) / ".ostk"
-        self.ostk_dir.mkdir(exist_ok=True)
-        self.audit_path = self.ostk_dir / "audit.jsonl"
-        self.svc = OstkService(cwd=self.tmpdir)
-
-    @pytest.mark.asyncio
-    async def test_returns_tasks_from_near(self):
-        """Tasks from ostk work near should be parsed and returned."""
-        near_output = (
-            '── 1 open needles near "search" ──\n'
-            "\n"
-            "  SPHERE 5 (point: →086, 1 members):\n"
-            "    →086 [P1] Add concept search across tasks and ideas\n"
-        )
-        self.audit_path.write_text("")
-
-        with patch.object(self.svc, "_run", new_callable=AsyncMock) as mock_run:
-            mock_run.return_value = near_output
-            result = await self.svc.search_near("search")
-
-        assert len(result["tasks"]) == 1
-        assert result["tasks"][0]["id"] == "→086"
-        assert result["tasks"][0]["priority"] == "P1"
-        assert result["tasks"][0]["title"] == "Add concept search across tasks and ideas"
-        assert result["query"] == "search"
-
-    @pytest.mark.asyncio
-    async def test_empty_results_when_no_matches(self):
-        """When nothing matches, tasks list should be empty."""
-        with patch.object(self.svc, "_run", new_callable=AsyncMock) as mock_run:
-            mock_run.side_effect = OstkError("no open needles matching")
-            result = await self.svc.search_near("xyznonexistent")
-
-        assert result["tasks"] == []
-        assert result["query"] == "xyznonexistent"
-
-    @pytest.mark.asyncio
-    async def test_multiple_tasks_returned(self):
-        """Should return multiple tasks when they match."""
-        near_output = (
-            '\u2500\u2500 2 open needles near "agents" \u2500\u2500\n'
-            "\n"
-            "  SPHERE 2 (point: \u2192095, 2 members):\n"
-            "    \u2192098 [P2] Add delegation view for agents\n"
-            "    \u2192095 [P1] Build agent monitor\n"
-        )
-        with patch.object(self.svc, "_run", new_callable=AsyncMock) as mock_run:
-            mock_run.return_value = near_output
-            result = await self.svc.search_near("agents")
-
-        assert len(result["tasks"]) == 2
-
-
-class TestSearchByNumberAndClosed:
-    """Typing a task number, or words from a finished task, must find it."""
+class TestSearchTasks:
+    """Typing a number, or words from any task, must find it."""
 
     STORE = [
         {"id": "→3236", "title": "Review the coin payouts", "priority": "P0", "status": "closed"},
-        {"id": "→3237", "title": "Monthly item drops", "priority": "P2", "status": "open"},
-        {"id": "→323", "title": "Old task", "priority": "P2", "status": "closed"},
+        {"id": "→3237", "title": "Monthly item drops", "priority": "P2", "status": "open",
+         "description": "Kids spend each coin on them"},
+        {"id": "→3240", "title": "Coin sounds", "priority": "P2", "status": "open"},
+        {"id": "→323", "title": "Old chore", "priority": "P2", "status": "closed"},
+        {"id": "→9001", "title": "e2e-crud-1", "priority": "P2", "status": "open"},
     ]
 
-    async def _search(self, query, near=""):
+    async def _search(self, query):
         svc = OstkService(cwd=tempfile.mkdtemp())
-        with patch.object(svc, "_run", new=AsyncMock(return_value=near)), \
+        with patch.object(svc, "_run", new=AsyncMock(side_effect=AssertionError("no command"))), \
              patch.object(svc, "list_tasks", new=AsyncMock(return_value=self.STORE)):
             return (await svc.search_near(query))["tasks"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("query", ["3236", "→3236", "#3236", "#→3236", " 3236 "])
     async def test_number_finds_the_task_even_when_closed(self, query):
-        tasks = await self._search(query)
-        assert [(t["id"], t["status"]) for t in tasks] == [("→3236", "closed")]
+        assert await self._search(query) == [
+            {"id": "→3236", "title": "Review the coin payouts", "priority": "P0", "status": "closed"}
+        ]
 
     @pytest.mark.asyncio
     async def test_partial_number_lists_exact_match_first(self):
         assert [t["id"] for t in await self._search("323")] == ["→323", "→3237", "→3236"]
 
     @pytest.mark.asyncio
-    async def test_words_find_closed_tasks_after_open_ones(self):
-        near = "    →3237 [P2] Monthly item..."
-        tasks = await self._search("item", near)
-        assert [(t["id"], t["title"]) for t in tasks] == [("→3237", "Monthly item drops")]
-        assert [t["id"] for t in await self._search("payouts coin")] == ["→3236"]
+    async def test_words_match_titles_first_then_descriptions(self):
+        assert [t["id"] for t in await self._search("coin")] == ["→3240", "→3236", "→3237"]
 
     @pytest.mark.asyncio
-    async def test_hidden_rows_stay_hidden(self):
-        hidden = {"id": "→9001", "title": "e2e-crud-1", "priority": "P2", "status": "open"}
-        with patch.object(TestSearchByNumberAndClosed, "STORE", [hidden]):
-            assert await self._search("9001") == []
+    async def test_words_match_in_any_order(self):
+        assert [t["id"] for t in await self._search("Payouts coin")] == ["→3236"]
 
-
-class TestParseNearOutput:
-    """Test the _parse_near_output parser directly."""
-
-    def setup_method(self):
-        self.svc = OstkService()
-
-    def test_parse_single_result(self):
-        output = (
-            '── 1 open needles near "search" ──\n'
-            "\n"
-            "  SPHERE 5 (point: →086, 1 members):\n"
-            "    →086 [P1] Add concept search\n"
-        )
-        result = self.svc._parse_near_output(output)
-        assert len(result) == 1
-        assert result[0]["id"] == "→086"
-        assert result[0]["priority"] == "P1"
-        assert result[0]["title"] == "Add concept search"
-
-    def test_parse_multiple_results(self):
-        output = (
-            '── 2 open needles near "agents" ──\n'
-            "\n"
-            "  SPHERE 2 (point: →095, 2 members):\n"
-            "    →098 [P2] Add delegation view for agents\n"
-            "    →095 [P1] Build agent monitor\n"
-        )
-        result = self.svc._parse_near_output(output)
-        assert len(result) == 2
-        ids = [r["id"] for r in result]
-        assert "→098" in ids
-        assert "→095" in ids
-
-    def test_parse_empty_output(self):
-        result = self.svc._parse_near_output("")
-        assert result == []
-
-    def test_parse_no_match_message(self):
-        output = 'no open needles matching "foobar"'
-        result = self.svc._parse_near_output(output)
-        assert result == []
-
-    def test_parse_ignores_header_lines(self):
-        output = (
-            '── 1 open needles near "test" ──\n'
-            "some header info\n"
-            "  SPHERE 1 (point: →001, 1 members):\n"
-            "    →001 [P0] Critical bug fix\n"
-        )
-        result = self.svc._parse_near_output(output)
-        assert len(result) == 1
-        assert result[0]["priority"] == "P0"
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("query", ["9001", "crud", "nothing like this", "   "])
+    async def test_hidden_rows_and_misses_return_nothing(self, query):
+        assert await self._search(query) == []
 
 
 # --- API endpoint tests ---
@@ -226,3 +118,31 @@ async def test_search_endpoint_calls_search_near(client):
 
     assert resp.status_code == 200
     mock_ostk.search_near.assert_called_once_with("agents")
+
+
+# --- Conversations ---
+
+
+@pytest.mark.asyncio
+async def test_recall_names_dates_and_quotes_the_conversation(client, tmp_path):
+    folder = tmp_path / "projects" / "-Users-someone-app"
+    folder.mkdir(parents=True)
+    (folder / "abc-123.jsonl").write_text(
+        json.dumps({
+            "type": "user",
+            "timestamp": "2026-12-01T10:00:00Z",
+            "message": {"content": "Plan the winter festival. Snow should repeat every year."},
+        }) + "\n"
+    )
+    with patch("routers.transcripts.PROJECTS_DIR", tmp_path / "projects"), \
+         patch("routers.transcripts.SESSIONS_DIR", tmp_path / "sessions"), \
+         patch("routers.transcripts.TITLE_CACHE_PATH", tmp_path / "titles.json"):
+        resp = await client.get("/api/search/recall?q=snow repeat")
+        miss = await client.get("/api/search/recall?q=volcano")
+
+    hit = resp.json()["hits"][0]
+    assert hit["session_id"] == "abc-123"
+    assert "winter festival" in hit["title"]
+    assert "Snow should repeat every year" in hit["snippet"]
+    assert hit["date"] == "2026-12-01T10:00:00Z"
+    assert miss.json()["hits"] == []

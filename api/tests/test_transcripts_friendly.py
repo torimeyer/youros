@@ -233,3 +233,20 @@ class TestListTranscriptsFriendlyOutput:
         assert item["name"] == "Audit the transcripts list formatting."
         assert "Locks:" not in item["name"]
         assert "/Users/" not in item["name"]
+
+
+def test_title_skips_messages_the_tool_added(tmp_path):
+    """A command caveat is not something the person said, so it is no title."""
+    import json
+    from routers.transcripts import _extract_first_user_message
+
+    path = tmp_path / "s.jsonl"
+    path.write_text(
+        json.dumps({"type": "user", "isMeta": True,
+                    "message": {"content": "<local-command-caveat>The command below</local-command-caveat>"}})
+        + "\n"
+        + json.dumps({"type": "user", "message": {"content": "<command-name>/clear</command-name>"}})        + "\n"
+        + json.dumps({"type": "user", "message": {"content": "Plan the winter festival"}})
+        + "\n"
+    )
+    assert _extract_first_user_message(path) == "Plan the winter festival"

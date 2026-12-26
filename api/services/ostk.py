@@ -471,8 +471,8 @@ def _normalize_id(tid) -> str:
         return s
 
 
-# Most extra matches (by number or title words) one search adds.
-_SEARCH_TITLE_MATCH_LIMIT = 10
+# Most tasks one search returns.
+_SEARCH_LIMIT = 10
 
 
 def _read_active_store_ids(root: Path) -> Optional[set]:
@@ -884,8 +884,6 @@ class OstkService:
                     else:
                         i += 1
                 return ("needle", params)
-            if sub == "near" and len(args) >= 3:
-                return ("near", {"query": args[2]})
             if sub == "hay":
                 if len(args) >= 3:
                     return ("hay", {"thought": args[2]})
@@ -904,12 +902,6 @@ class OstkService:
             return ("trace", {"needle": args[1]})
         if head == "boot":
             return ("boot", {})
-
-        # Deep search verbs (MCP-only, no CLI equivalent)
-        if head == "pitchfork" and len(args) >= 2:
-            return ("pitchfork", {"query": " ".join(args[1:])})
-        if head == "recall" and len(args) >= 2:
-            return ("recall", {"query": " ".join(args[1:])})
 
         # Coordination locks (→3191, →3200). ostk 7.x takes ``--action``
         # and ``--name`` flags. Locks are ONLY ever sent to the daemon:
@@ -2299,52 +2291,36 @@ class OstkService:
     # --- Search ---
 
     async def search_near(self, query: str) -> dict:
-        """Search tasks by number, by title words, or by concept.
+        """Find tasks by number, or by words in the title or description.
 
-        ``ostk work near`` only reads the text of open tasks, so on its own it
-        cannot find a task by number or find anything finished. Those come
-        from the task list. Order: exact number, open tasks, closed tasks.
+        Works from the task list already in memory. Order: exact number, then
+        title matches before description matches, open before closed.
         """
         from services.task_visibility import is_ac_child_task, is_e2e_task, is_session_task
 
         number = re.sub(r"^#?\s*(?:→|->)?\s*", "", query.strip())
         by_number = number.isdigit()
-
-        near: list[dict] = []
-        if not by_number:
-            try:
-                near = self._parse_near_output(await self._run("work", "near", query))
-            except OstkError:
-                # "no open needles matching ..." is not a real error
-                pass
-
-        try:
-            known = {
-                _normalize_id(str(t.get("id") or "")): t
-                for t in await self.list_tasks()
-                if not (is_e2e_task(t) or is_session_task(t) or is_ac_child_task(t))
-            }
-        except OstkError:
-            known = {}
-
-        # near cuts titles short, so prefer the full row when we have it.
-        found: dict[str, dict] = {}
-        for hit in near:
-            key = _normalize_id(hit["id"])
-            found[key] = known.get(key, hit)
-
         words = query.lower().split()
-        matches: list[tuple[str, dict]] = []
-        for key, task in known.items():
-            title = (task.get("title") or "").lower()
-            if key in found:
+
+        matches: list[tuple[tuple, dict]] = []
+        for task in await self.list_tasks():
+            if is_e2e_task(task) or is_session_task(task) or is_ac_child_task(task):
                 continue
-            if (by_number and key.startswith(number)) or (
-                words and all(w in title for w in words)
+            task_number = _normalize_id(str(task.get("id") or ""))
+            title = (task.get("title") or "").lower()
+            text = f"{title} {(task.get('description') or '').lower()}"
+            if not (
+                (by_number and task_number.startswith(number))
+                or (words and all(w in text for w in words))
             ):
-                matches.append((key, task))
-        matches.sort(key=lambda m: (m[0] != number, m[1].get("status") == "closed"))
-        found.update(matches[:_SEARCH_TITLE_MATCH_LIMIT])
+                continue
+            rank = (
+                task_number != number,
+                not all(w in title for w in words),
+                task.get("status") == "closed",
+            )
+            matches.append((rank, task))
+        matches.sort(key=lambda m: m[0])
 
         tasks = [
             {
@@ -2353,146 +2329,9 @@ class OstkService:
                 "title": t.get("title") or "",
                 "status": t.get("status") or "open",
             }
-            for t in found.values()
+            for _, t in matches[:_SEARCH_LIMIT]
         ]
         return {"tasks": tasks, "query": query}
-
-    def _parse_near_output(self, output: str) -> list[dict]:
-        """Parse the output of ``ostk work near`` into a list of task dicts."""
-        results: list[dict] = []
-        for line in output.split("\n"):
-            line = line.strip()
-            if not line:
-                continue
-            # Match lines like: →086 [P1] Add concept search across tasks and ideas
-            match = re.match(r"(→\d+)\s+\[(\w+)\]\s+(.+)", line)
-            if match:
-                results.append({
-                    "id": match.group(1),
-                    "priority": match.group(2),
-                    "title": match.group(3).strip(),
-                })
-        return results
-
-    # --- Deep Search (pitchfork / recall) ---
-
-    async def pitchfork(self, query: str) -> dict:
-        """Search all kernel state via ostk pitchfork.
-
-        Returns categorized results: needles, audit event summaries,
-        and transcript snippets. Uses the MCP socket (no CLI equivalent).
-        Timeout is longer because pitchfork scans transcripts.
-        """
-        try:
-            raw = await self._run("pitchfork", query, timeout=15)
-        except OstkError:
-            return {"needles": [], "audit": [], "transcripts": [], "query": query}
-        return self._parse_pitchfork(raw, query)
-
-    async def recall(self, query: str) -> dict:
-        """Search kernel state and past transcripts via ostk recall.
-
-        Same output format as pitchfork. Kept as a separate method in
-        case the two diverge in the future, but today the MCP tools
-        return the same structure.
-        """
-        try:
-            raw = await self._run("recall", query, timeout=15)
-        except OstkError:
-            return {"needles": [], "audit": [], "transcripts": [], "query": query}
-        return self._parse_pitchfork(raw, query)
-
-    @staticmethod
-    def _parse_pitchfork(output: str, query: str) -> dict:
-        """Parse the text output of pitchfork/recall into structured data.
-
-        Output has three sections separated by blank lines:
-          needles (N matches):
-            - ->NNN [status] title
-          audit (N matches, last 1000 events):
-            - event_type (xN)
-          transcripts (N matches in ~/.claude/projects/):
-            - [date] session_id
-              role: snippet...
-        """
-        needles: list[dict] = []
-        audit: list[dict] = []
-        transcripts: list[dict] = []
-
-        section: Optional[str] = None
-        current_transcript: Optional[dict] = None
-
-        for line in output.splitlines():
-            stripped = line.strip()
-
-            # Detect section headers
-            if stripped.startswith("needles ("):
-                section = "needles"
-                continue
-            if stripped.startswith("audit ("):
-                section = "audit"
-                continue
-            if stripped.startswith("transcripts ("):
-                section = "transcripts"
-                continue
-
-            if not stripped:
-                continue
-
-            if section == "needles" and stripped.startswith("- "):
-                item = stripped[2:]
-                # Parse: ->NNN [status] title
-                m = re.match(r"(→\d+)\s+\[(\w+)\]\s+(.+)", item)
-                if m:
-                    needles.append({
-                        "id": m.group(1),
-                        "status": m.group(2),
-                        "title": m.group(3).strip(),
-                    })
-
-            elif section == "audit" and stripped.startswith("- "):
-                item = stripped[2:]
-                # Parse: event_type (xN)
-                m = re.match(r"(.+?)\s+\(×(\d+)\)", item)
-                if m:
-                    audit.append({
-                        "event": m.group(1).strip(),
-                        "count": int(m.group(2)),
-                    })
-
-            elif section == "transcripts":
-                if stripped.startswith("- ["):
-                    # New transcript entry: - [date] session_id
-                    if current_transcript is not None:
-                        transcripts.append(current_transcript)
-                    m = re.match(r"-\s+\[([^\]]+)\]\s+(\S+)", stripped)
-                    if m:
-                        current_transcript = {
-                            "date": m.group(1),
-                            "session_id": m.group(2),
-                            "snippets": [],
-                        }
-                    else:
-                        current_transcript = None
-                elif current_transcript is not None:
-                    # Snippet lines: "ai: ..." or "user: ..."
-                    role_match = re.match(r"(ai|user):\s+(.*)", stripped)
-                    if role_match:
-                        current_transcript["snippets"].append({
-                            "role": role_match.group(1),
-                            "text": role_match.group(2).strip(),
-                        })
-
-        # Flush last transcript
-        if current_transcript is not None:
-            transcripts.append(current_transcript)
-
-        return {
-            "needles": needles,
-            "audit": audit,
-            "transcripts": transcripts,
-            "query": query,
-        }
 
     # --- Delegation / Radiate ---
 

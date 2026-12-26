@@ -1356,6 +1356,36 @@ describe('ChatPanel', () => {
       }
     })
 
+    it('tells the server a tab was closed, so a refresh does not bring it back', async () => {
+      const { api } = await import('../lib/api')
+      const get = vi.mocked(api.get)
+      const original = get.getMockImplementation()!
+      get.mockImplementation(async (path) =>
+        path === '/chat/history'
+          ? { active_tab_id: 'keep', tabs: [
+              { id: 'keep', name: 'Keep me', messages: [] },
+              { id: 'gone', name: 'Close me', messages: [] },
+            ] }
+          : {}
+      )
+      // The first try fails, as it would while the backend restarts.
+      vi.mocked(api.delete).mockRejectedValueOnce(new Error('offline'))
+      try {
+        render(<ChatPanel />)
+        fireEvent.click(await screen.findByTestId('close-tab-gone'))
+        expect(screen.queryByText('Close me')).toBeNull()
+        expect(api.delete).toHaveBeenCalledWith('/chat/history/tabs/gone')
+
+        // The next save repeats it, because leaving a tab out is not a delete.
+        await vi.waitFor(() => {
+          const body = vi.mocked(api.put).mock.calls.filter(([p]) => p === '/chat/history').at(-1)?.[1]
+          expect(body).toMatchObject({ deleted_tab_ids: { gone: expect.any(String) } })
+        }, { timeout: 2000 })
+      } finally {
+        get.mockImplementation(original)
+      }
+    })
+
     it('calls api.get on mount to hydrate history from server', async () => {
       // Verify the component requests chat history from the server when it mounts.
       // The default mock returns empty tabs so we just confirm the call was made.
