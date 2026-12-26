@@ -518,6 +518,9 @@ function ReplyPreview({ message, onClick }: { message: Message | undefined; onCl
   )
 }
 
+const GIPHY_DEBOUNCE_MS = 250
+const GIPHY_TIMEOUT_MS = 8000
+
 function GiphyPicker({ initialSearch, onSelect, onClose }: {
   initialSearch?: string
   onSelect: (url: string) => void
@@ -526,26 +529,99 @@ function GiphyPicker({ initialSearch, onSelect, onClose }: {
   const [search, setSearch] = useState(initialSearch || '')
   const [results, setResults] = useState<GiphyResult[]>([])
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const requestIdRef = useRef(0)
 
   useEffect(() => {
     inputRef.current?.focus()
   }, [])
 
   useEffect(() => {
-    if (!search.trim()) { setResults([]); return }
-    const timer = setTimeout(async () => {
-      setLoading(true)
-      try {
-        const resp = await fetch(`/api/giphy/search?q=${encodeURIComponent(search.trim())}&limit=12`)
-        const data = await resp.json()
-        setResults(data)
-      } catch {
-        setResults([])
-      }
+    const requestId = ++requestIdRef.current
+    const trimmed = search.trim()
+    if (!trimmed) {
+      setResults([])
+      setError(null)
       setLoading(false)
-    }, 350)
-    return () => clearTimeout(timer)
+      return
+    }
+
+    const controller = new AbortController()
+    let timedOut = false
+    let timeoutId: ReturnType<typeof setTimeout> | null = null
+
+    const timer = setTimeout(async () => {
+      if (requestId !== requestIdRef.current) return
+      setLoading(true)
+      setError(null)
+      timeoutId = setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, GIPHY_TIMEOUT_MS)
+
+      try {
+        const resp = await fetch(
+          `/api/giphy/search?q=${encodeURIComponent(trimmed)}&limit=12`,
+          { signal: controller.signal },
+        )
+        if (requestId !== requestIdRef.current) return
+
+        if (!resp.ok) {
+          let detail = 'GIF search failed. Please try again.'
+          try {
+            const errBody = await resp.json()
+            if (errBody && typeof errBody.detail === 'string' && errBody.detail.trim()) {
+              detail = errBody.detail.trim()
+            }
+          } catch {
+            // Non-JSON error body; keep plain-English fallback.
+          }
+          setResults([])
+          setError(detail)
+          return
+        }
+
+        if (resp.headers?.get?.('x-giphy-status') === 'unconfigured') {
+          setResults([])
+          setError('GIF search is not configured yet (set GIPHY_API_KEY).')
+          return
+        }
+
+        const data = await resp.json()
+        if (requestId !== requestIdRef.current) return
+        if (!Array.isArray(data)) {
+          setResults([])
+          setError('GIF search returned an unexpected response.')
+          return
+        }
+        setResults(data)
+        setError(null)
+      } catch (err) {
+        if (requestId !== requestIdRef.current) return
+        if (timedOut) {
+          setResults([])
+          setError('GIF search timed out. Please try again.')
+        } else if ((err as { name?: string })?.name === 'AbortError') {
+          return
+        } else {
+          setResults([])
+          setError('Could not load GIFs right now. Please try again.')
+        }
+      } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId)
+        if (requestId === requestIdRef.current) {
+          setLoading(false)
+        }
+      }
+    }, GIPHY_DEBOUNCE_MS)
+
+    return () => {
+      clearTimeout(timer)
+      if (timeoutId !== null) clearTimeout(timeoutId)
+      controller.abort()
+      setLoading(false)
+    }
   }, [search])
 
   return (
@@ -564,11 +640,16 @@ function GiphyPicker({ initialSearch, onSelect, onClose }: {
         </button>
       </div>
       {loading && (
-        <div className="flex justify-center py-4">
+        <div className="flex justify-center py-4" role="status" aria-label="Searching GIFs">
           <span className="inline-block w-5 h-5 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" />
         </div>
       )}
-      {!loading && results.length > 0 && (
+      {!loading && error && (
+        <p role="alert" className="text-center text-amber-600 dark:text-amber-400 text-xs py-3">
+          {error}
+        </p>
+      )}
+      {!loading && !error && results.length > 0 && (
         <div className="grid grid-cols-3 gap-1.5 max-h-52 overflow-y-auto">
           {results.map(gif => (
             <button
@@ -582,10 +663,10 @@ function GiphyPicker({ initialSearch, onSelect, onClose }: {
           ))}
         </div>
       )}
-      {!loading && search.trim() && results.length === 0 && (
+      {!loading && !error && search.trim() && results.length === 0 && (
         <p className="text-center text-slate-500 text-xs py-3">No GIFs found</p>
       )}
-      {!search.trim() && !loading && (
+      {!search.trim() && !loading && !error && (
         <p className="text-center text-slate-600 text-xs py-3">Type to search for GIFs</p>
       )}
       <p className="text-[10px] text-slate-600 mt-2 text-right">Powered by GIPHY</p>

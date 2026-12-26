@@ -30,13 +30,25 @@ import { onTasksChange } from "../lib/sidebarBus";
 import TasksAuditModal from "../components/TasksAuditModal";
 import PlanWavesPanel from "../components/PlanWavesPanel";
 import RecurringTasksSection from "../components/RecurringTasksSection";
-import { FilterDrawer, type StatusFilter as StatusPill, type ClosedSortOrder, type SortBy } from "./tasks/FilterDrawer";
+import type { StatusFilter as StatusPill, ClosedSortOrder, SortBy } from "./tasks/FilterDrawer";
 // StatusFilter keeps the extended legacy set of single-select string values
 // used by Tasks.tsx internal logic (all / shelved / week / recurring). The
-// FilterDrawer component now only exposes the three real statuses
-// (open / in_progress / closed) which we track separately via
-// selectedStatuses below.
+// toolbar exposes the three real statuses (in_progress / open / closed)
+// tracked via multi-select selectedStatuses below.
 type StatusFilter = StatusPill | "all" | "shelved" | "week" | "recurring";
+type TaskStatusKey = "in_progress" | "open" | "closed";
+
+const TASK_STATUS_OPTIONS: { key: TaskStatusKey; label: string }[] = [
+  { key: "in_progress", label: "In progress" },
+  { key: "open", label: "Open" },
+  { key: "closed", label: "Closed" },
+];
+
+const TASK_STATUS_LABELS: Record<TaskStatusKey, string> = {
+  in_progress: "In progress",
+  open: "Open",
+  closed: "Closed",
+};
 
 // Statuses the user may set manually. in_progress is reserved for agents only.
 export const USER_SELECTABLE_STATUSES = ["open", "closed"] as const;
@@ -345,11 +357,13 @@ export default function Tasks() {
   const [linkedLoading, setLinkedLoading] = useState(false);
   const [traceLoading, setTraceLoading] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  // Single-select status pill. "all" shows every non-shelved task sorted by
-  // status priority (in_progress → open → closed). The legacy statusFilter
-  // string is still used for shelved/week/recurring views triggered by code
-  // paths that call setStatusFilter directly.
-  const [selectedStatus, setSelectedStatus] = useState<StatusPill>("all");
+  // Multi-select status filter. An empty set (or all 3 selected) shows every
+  // non-shelved task sorted by status priority (in_progress, open, closed).
+  // The legacy statusFilter string is still used for shelved/week/recurring
+  // views triggered by code paths that call setStatusFilter directly.
+  const [selectedStatuses, setSelectedStatuses] = useState<Set<TaskStatusKey>>(() => new Set());
+  const [statusDropdownOpen, setStatusDropdownOpen] = useState(false);
+  const statusDropdownRef = useRef<HTMLDivElement | null>(null);
   const [closedSortOrder] = useState<ClosedSortOrder>("newest");
   const [sortBy, setSortBy] = useState<SortBy>("date-desc");
   // Agents currently running or queued. Keyed by task_id.
@@ -428,6 +442,8 @@ export default function Tasks() {
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
   );
 
+  const includesClosedStatus = selectedStatuses.has("closed");
+
   const fetchTasks = useCallback(async () => {
     // Do NOT flip loading back on while we have cached rows to show.
     // The cache seeded the first paint with real data, so refreshing
@@ -437,10 +453,10 @@ export default function Tasks() {
     // value handles that case.
     try {
       // The live /tasks endpoint is active-only by default so the 3s poll never
-      // ships ~1400 closed needles. Only when the user explicitly opens the
-      // Closed tab do we ask the backend for closed rows. The default and All
+      // ships ~1400 closed needles. Only when the user explicitly selects the
+      // Closed status do we ask the backend for closed rows. The default and All
       // views keep the lean active-only poll. (→2026 GROUP 2)
-      const url = selectedStatus === "closed" ? "/tasks?include_closed=true" : "/tasks";
+      const url = includesClosedStatus ? "/tasks?include_closed=true" : "/tasks";
       const res = await api.get<TasksResponse>(url);
       const nextTasks = res.tasks ?? [];
       const pending = pendingDeleteIdsRef.current;
@@ -456,7 +472,7 @@ export default function Tasks() {
     } finally {
       setLoading(false);
     }
-  }, [selectedStatus]);
+  }, [includesClosedStatus]);
 
   const fetchLabels = useCallback(async () => {
     try {
@@ -656,7 +672,7 @@ export default function Tasks() {
         .get<TasksResponse>("/tasks?include_closed=true")
         .then((res) => {
           if ((res.tasks ?? []).some((t) => t.id === focusParam && t.status === "closed")) {
-            setSelectedStatus("closed");
+            setSelectedStatuses(new Set(["closed"]));
           }
         })
         .catch((e) => reportError("Failed to look up closed task", e));
@@ -680,11 +696,11 @@ export default function Tasks() {
     // sees the relevant context (e.g. deep-linking a closed task shows the
     // closed view, not everything).
     if (match.status === "closed") {
-      setSelectedStatus("closed");
+      setSelectedStatuses(new Set(["closed"]));
     } else if (runningAgentTaskIds.has(match.id)) {
-      setSelectedStatus("in_progress");
+      setSelectedStatuses(new Set(["in_progress"]));
     } else if (isActiveTask(match)) {
-      setSelectedStatus("open");
+      setSelectedStatuses(new Set(["open"]));
     }
 
     // Expand the briefing for this task.
@@ -752,6 +768,27 @@ export default function Tasks() {
     document.addEventListener("mousedown", handleMouseDown);
     return () => document.removeEventListener("mousedown", handleMouseDown);
   }, [showOverflowMenu]);
+
+  // Status filter dropdown closes on outside click or Escape.
+  useEffect(() => {
+    if (!statusDropdownOpen) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (statusDropdownRef.current && !statusDropdownRef.current.contains(e.target as Node)) {
+        setStatusDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setStatusDropdownOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [statusDropdownOpen]);
 
   // "What is comprehensive build?" help popover closes on outside click
   // and on Escape. Uses a ref so clicks inside the popover itself do
@@ -1369,7 +1406,37 @@ export default function Tasks() {
     statusFilter === "week" ||
     statusFilter === "recurring";
 
-  const onlyClosedSelected = !isLegacyView && selectedStatus === "closed";
+  const isAllStatusesSelected =
+    selectedStatuses.size === 0 || selectedStatuses.size === TASK_STATUS_OPTIONS.length;
+
+  const onlyClosedSelected =
+    !isLegacyView && selectedStatuses.size === 1 && selectedStatuses.has("closed");
+
+  const toggleStatusFilter = (status: TaskStatusKey) => {
+    setStatusFilter("all");
+    setSelectedStatuses((prev) => {
+      const next = new Set(prev);
+      if (next.has(status)) {
+        next.delete(status);
+      } else {
+        next.add(status);
+      }
+      return next;
+    });
+  };
+
+  const resetStatusFilter = () => {
+    setStatusFilter("all");
+    setSelectedStatuses(new Set());
+  };
+
+  const statusTriggerLabel = useMemo(() => {
+    if (isAllStatusesSelected) return "Status: All";
+    const activeLabels = TASK_STATUS_OPTIONS
+      .filter((opt) => selectedStatuses.has(opt.key))
+      .map((opt) => TASK_STATUS_LABELS[opt.key]);
+    return `Status: ${activeLabels.join(", ")}`;
+  }, [isAllStatusesSelected, selectedStatuses]);
 
   // Filtering + sorting pipeline. Memoized on its actual inputs (→2982) so
   // unrelated re-renders (typing in the quick-add input, hover state,
@@ -1387,17 +1454,18 @@ export default function Tasks() {
       }
       // recurring branch is handled separately in the render; skip here.
     } else {
-      // Single-select pill. Shelved tasks are a legacy bucket that the four
-      // pills do not cover, so they are always hidden here.
+      // Multi-select status filter. Shelved tasks are a legacy bucket outside
+      // the three statuses, so they are hidden here. Selecting all or none
+      // shows every non-shelved task.
       filteredTasks = filteredTasks.filter((t) => {
         if (t.status === "shelved") return false;
-        if (selectedStatus === "all") return true;
-        const effective: StatusPill = (runningAgentTaskIds.has(t.id) && t.status !== "closed")
+        if (isAllStatusesSelected) return true;
+        const effective: TaskStatusKey = (runningAgentTaskIds.has(t.id) && t.status !== "closed")
           ? "in_progress"
           : t.status === "closed"
           ? "closed"
           : "open";
-        return effective === selectedStatus;
+        return selectedStatuses.has(effective);
       });
       if (showNeedsClarity) {
         filteredTasks = filteredTasks.filter((t) => t.needs_clarity === true);
@@ -1414,7 +1482,7 @@ export default function Tasks() {
       filteredTasks = filteredTasks.filter((t) => (t.label_ids ?? []).includes(selectedLabelId));
     }
 
-    if (!isLegacyView && selectedStatus === "all") {
+    if (!isLegacyView && isAllStatusesSelected) {
       filteredTasks = [...filteredTasks].sort((a, b) => {
         // 1. Status group: running agents first, closed last
         const statusPriority = (t: typeof a) => {
@@ -1489,7 +1557,7 @@ export default function Tasks() {
 
 
     return filteredTasks;
-  }, [tasks, isLegacyView, statusFilter, selectedStatus, showNeedsClarity, pillarFilter, selectedLabelId, runningAgentTaskIds, sortBy, closedSortOrder, onlyClosedSelected, labels]);
+  }, [tasks, isLegacyView, statusFilter, isAllStatusesSelected, selectedStatuses, showNeedsClarity, pillarFilter, selectedLabelId, runningAgentTaskIds, sortBy, closedSortOrder, onlyClosedSelected, labels]);
 
   // Render groups: wave-grouped when sortBy==="wave", flat for "all" view, priority-grouped otherwise.
   // Grouping walks the whole filtered list; memoized for the same reason.
@@ -1515,7 +1583,7 @@ export default function Tasks() {
           }
           return groups;
         })()
-      : !isLegacyView && selectedStatus === "all"
+      : !isLegacyView && isAllStatusesSelected
       ? [{ key: "all-sorted", tasks: filteredTasks }]
       : PRIORITIES.reduce<{ key: string; label?: string; tasks: Task[] }[]>((acc, p) => {
           const grouped = filteredTasks.filter((t) =>
@@ -1524,7 +1592,7 @@ export default function Tasks() {
           if (grouped.length > 0) acc.push({ key: p, tasks: grouped });
           return acc;
         }, []),
-  [sortBy, filteredTasks, waveAssignments, isLegacyView, selectedStatus]);
+  [sortBy, filteredTasks, waveAssignments, isLegacyView, isAllStatusesSelected]);
 
   // Flat task list for the non-wave virtual list. In wave mode this is empty
   // because the wave groups rendering handles its own grouping and sorting.
@@ -1572,7 +1640,7 @@ export default function Tasks() {
     closedCount: tasks.filter((t) => t.status === "closed").length,
   }), [tasks, runningAgentTaskIds]);
 
-  const filterCounts: Partial<Record<StatusPill, number>> = {
+  const filterCounts: Record<TaskStatusKey, number> = {
     open: openCount,
     in_progress: inProgressCount,
     closed: closedCount,
@@ -1586,7 +1654,8 @@ export default function Tasks() {
   const filtersHidingAllTasks = false;
 
   const clearAllFilters = () => {
-    setStatusFilter("open");
+    setStatusFilter("all");
+    setSelectedStatuses(new Set());
   };
 
   /** Render dependency pills showing what blocks/depends-on this task */
@@ -2102,20 +2171,125 @@ export default function Tasks() {
               </button>
             </div>
 
-            {/* Always-visible filter panel */}
-            <FilterDrawer
-              open={true}
-              selectedStatus={selectedStatus}
-              filterCounts={filterCounts}
-              sortBy={sortBy}
-              onStatusChange={(s) => {
-                setSelectedStatus(s);
-                // Leaving a legacy view snaps statusFilter back to "all"
-                // so legacy branches become no-ops.
-                setStatusFilter("all");
-              }}
-              onSortByChange={setSortBy}
-/>
+            {/* Compact single-line filter and sort toolbar */}
+            <div
+              data-testid="filter-drawer"
+              className="mb-4 flex flex-wrap items-center justify-between gap-2"
+            >
+              {/* Multi-select Status dropdown */}
+              <div
+                ref={statusDropdownRef}
+                data-testid="filter-drawer-status-row"
+                className="relative"
+              >
+                <button
+                  type="button"
+                  data-testid="status-filter-trigger"
+                  aria-haspopup="menu"
+                  aria-expanded={statusDropdownOpen}
+                  onClick={() => setStatusDropdownOpen((open) => !open)}
+                  className="inline-flex items-center gap-1.5 max-w-full bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/80 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors"
+                >
+                  <span className="truncate max-w-[200px] sm:max-w-none">{statusTriggerLabel}</span>
+                  <Icon
+                    name="expand_more"
+                    className={`text-base text-slate-500 dark:text-slate-400 shrink-0 transition-transform ${
+                      statusDropdownOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+                {statusDropdownOpen && (
+                  <div
+                    data-testid="status-filter-menu"
+                    role="group"
+                    aria-label="Filter by status"
+                    className="absolute left-0 top-full mt-1.5 z-40 min-w-[210px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg py-1.5"
+                  >
+                    <button
+                      type="button"
+                      data-testid="status-filter-all"
+                      aria-pressed={isAllStatusesSelected}
+                      onClick={() => {
+                        resetStatusFilter();
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-xs sm:text-sm text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/60 transition-colors"
+                    >
+                      <span className="font-medium">All</span>
+                      {isAllStatusesSelected ? (
+                        <Icon name="check" className="text-sm text-blue-600 dark:text-blue-400" />
+                      ) : (
+                        <span className="text-xs text-blue-600 dark:text-blue-400">Clear</span>
+                      )}
+                    </button>
+                    <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+                    {TASK_STATUS_OPTIONS.map(({ key, label }) => {
+                      const checked = selectedStatuses.has(key);
+                      const count = filterCounts[key];
+                      return (
+                        <label
+                          key={key}
+                          data-testid={`status-filter-${key}`}
+                          className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs sm:text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/60 cursor-pointer select-none transition-colors"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              data-testid={`status-filter-checkbox-${key}`}
+                              checked={checked}
+                              onChange={() => toggleStatusFilter(key)}
+                              className="h-3.5 w-3.5 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                            />
+                            <span>{label}</span>
+                          </span>
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                              checked
+                                ? "bg-blue-500/20 text-blue-700 dark:text-blue-300 font-medium"
+                                : "bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-400"
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Compact Sort dropdown */}
+              <div
+                data-testid="filter-drawer-sort-row"
+                className="flex items-center gap-2"
+              >
+                <label
+                  htmlFor="tasks-sort-select"
+                  className="text-xs font-medium text-slate-500 dark:text-slate-400 shrink-0"
+                >
+                  Sort
+                </label>
+                <div className="relative">
+                  <select
+                    id="tasks-sort-select"
+                    data-testid="sort-by-select"
+                    aria-label="Sort tasks"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as SortBy)}
+                    className="appearance-none bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/80 border border-slate-200 dark:border-slate-700 rounded-lg pl-3 pr-8 py-1.5 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 cursor-pointer transition-colors"
+                  >
+                    <option value="date-desc">Newest first</option>
+                    <option value="date-asc">Oldest first</option>
+                    <option value="status">Status</option>
+                    <option value="label">Label</option>
+                    <option value="wave">Wave</option>
+                  </select>
+                  <Icon
+                    name="expand_more"
+                    className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-base text-slate-500 dark:text-slate-400"
+                  />
+                </div>
+              </div>
+            </div>
 
             {/* Active label filter chip */}
             {selectedLabelId && (() => {

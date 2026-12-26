@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 
 from services import ai_models, chat_revision
 from services.chat_history_store import chat_history_store
@@ -1172,27 +1172,149 @@ async def start_peer_chat(body: dict):
     return {"ok": True, "turns": turns}
 
 
+_GIPHY_HTTP_TIMEOUT = httpx.Timeout(5.0, connect=3.0)
+_GIPHY_CACHE_TTL_S = 60.0
+_GIPHY_CACHE_MAX_ENTRIES = 64
+_giphy_cache: dict[tuple[str, int], tuple[float, list[dict]]] = {}
+
+
+def _pick_giphy_image_urls(item: dict) -> tuple[str, str] | None:
+    """Return (full_url, preview_url) for a GIPHY result, or None if unusable.
+
+    Prefers lightweight thumbnails (preview_gif, fixed_width_small,
+    fixed_width_downsampled) for the picker grid so thumbnails load quickly.
+    """
+    images = item.get("images")
+    if not isinstance(images, dict):
+        return None
+
+    def _url_for(key: str) -> str:
+        entry = images.get(key)
+        if isinstance(entry, dict):
+            val = entry.get("url")
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        return ""
+
+    full_url = (
+        _url_for("fixed_height")
+        or _url_for("fixed_width")
+        or _url_for("downsized")
+        or _url_for("original")
+    )
+    preview_url = (
+        _url_for("preview_gif")
+        or _url_for("fixed_width_small")
+        or _url_for("fixed_width_downsampled")
+        or _url_for("fixed_height_small")
+        or _url_for("fixed_height_downsampled")
+        or full_url
+    )
+    if not full_url:
+        full_url = preview_url
+    if not full_url:
+        return None
+    return full_url, preview_url
+
+
 @router.get("/api/giphy/search")
-async def search_giphy(q: str = Query(...), limit: int = Query(default=12, le=25)):
-    """Search Giphy for GIFs."""
+async def search_giphy(
+    q: str = Query(...),
+    limit: int = Query(default=12, le=25),
+    response: Response = None,  # type: ignore[assignment]
+):
+    """Search Giphy for GIFs with a short timeout and in-memory TTL cache."""
+    query = q.strip()
+    if not query:
+        return []
+
     api_key = os.environ.get("GIPHY_API_KEY", "").strip()
     if not api_key:
+        if response is not None:
+            response.headers["X-Giphy-Status"] = "unconfigured"
         return []
-    async with httpx.AsyncClient() as client:
-        resp = await client.get(
-            "https://api.giphy.com/v1/gifs/search",
-            params={"api_key": api_key, "q": q, "limit": limit, "rating": "g"},
+
+    cache_key = (query.lower(), int(limit))
+    now = time.monotonic()
+    cached = _giphy_cache.get(cache_key)
+    if cached is not None:
+        cached_at, cached_items = cached
+        if now - cached_at < _GIPHY_CACHE_TTL_S:
+            if response is not None:
+                response.headers["X-Giphy-Cache"] = "hit"
+            return list(cached_items)
+        _giphy_cache.pop(cache_key, None)
+
+    try:
+        async with httpx.AsyncClient(timeout=_GIPHY_HTTP_TIMEOUT) as client:
+            resp = await client.get(
+                "https://api.giphy.com/v1/gifs/search",
+                params={"api_key": api_key, "q": query, "limit": limit, "rating": "g"},
+            )
+    except httpx.TimeoutException:
+        raise HTTPException(
+            status_code=504,
+            detail="GIPHY search timed out. Please try again.",
         )
+    except httpx.HTTPError:
+        raise HTTPException(
+            status_code=502,
+            detail="Could not reach GIPHY right now. Please try again.",
+        )
+
+    if resp.status_code == 429:
+        raise HTTPException(
+            status_code=429,
+            detail="GIPHY is rate-limiting searches right now. Try again in a moment.",
+        )
+    if resp.status_code in (401, 403):
+        raise HTTPException(
+            status_code=502,
+            detail="GIPHY API key was rejected. Check GIPHY_API_KEY.",
+        )
+    if resp.status_code >= 400:
+        raise HTTPException(
+            status_code=502,
+            detail="GIPHY search failed right now. Please try again.",
+        )
+
+    try:
         data = resp.json()
-        return [
+    except ValueError:
+        raise HTTPException(
+            status_code=502,
+            detail="GIPHY returned an unreadable response. Please try again.",
+        )
+
+    results: list[dict] = []
+    for g in data.get("data", []):
+        if not isinstance(g, dict):
+            continue
+        urls = _pick_giphy_image_urls(g)
+        if not urls:
+            continue
+        full_url, preview_url = urls
+        results.append(
             {
-                "id": g["id"],
-                "url": g["images"]["fixed_height"]["url"],
-                "preview": g["images"]["fixed_height_small"]["url"],
-                "title": g["title"],
+                "id": str(g.get("id") or full_url),
+                "url": full_url,
+                "preview": preview_url,
+                "title": str(g.get("title") or ""),
             }
-            for g in data.get("data", [])
-        ]
+        )
+
+    if len(_giphy_cache) >= _GIPHY_CACHE_MAX_ENTRIES:
+        expired = [k for k, (ts, _) in _giphy_cache.items() if now - ts >= _GIPHY_CACHE_TTL_S]
+        for k in expired:
+            _giphy_cache.pop(k, None)
+        while len(_giphy_cache) >= _GIPHY_CACHE_MAX_ENTRIES:
+            oldest_key = next(iter(_giphy_cache))
+            _giphy_cache.pop(oldest_key, None)
+
+    _giphy_cache[cache_key] = (now, results)
+    if response is not None:
+        response.headers["X-Giphy-Cache"] = "miss"
+    return list(results)
 
 
 _SLASH_HELP_TEXT = (

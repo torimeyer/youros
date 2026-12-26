@@ -3807,4 +3807,146 @@ describe('ChatPanel', () => {
     })
   })
 
+  describe('GiphyPicker', () => {
+    const originalFetch = globalThis.fetch
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch
+      vi.useRealTimers()
+    })
+
+    it('aborts prior in-flight search and ignores stale responses when typing', async () => {
+      vi.useFakeTimers()
+      const signals: AbortSignal[] = []
+      const resolvers: Array<(value: Response) => void> = []
+
+      globalThis.fetch = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+        if (init?.signal) signals.push(init.signal)
+        return new Promise<Response>((resolve) => {
+          resolvers.push(resolve)
+        })
+      }) as unknown as typeof fetch
+
+      render(<ChatPanel />)
+      fireEvent.click(screen.getByLabelText('Search GIFs'))
+      const searchInput = screen.getByPlaceholderText('Search GIFs...')
+
+      // Type "r" and wait past debounce so request 1 starts
+      fireEvent.change(searchInput, { target: { value: 'r' } })
+      await act(async () => {
+        vi.advanceTimersByTime(300)
+      })
+      expect(signals.length).toBe(1)
+      expect(signals[0].aborted).toBe(false)
+
+      // Type "rocket" while request 1 is still in flight: request 1 must abort
+      fireEvent.change(searchInput, { target: { value: 'rocket' } })
+      expect(signals[0].aborted).toBe(true)
+
+      await act(async () => {
+        vi.advanceTimersByTime(300)
+      })
+      expect(signals.length).toBe(2)
+
+      // Resolve request 2 (newer) first
+      await act(async () => {
+        resolvers[1](new Response(
+          JSON.stringify([{ id: '2', url: 'https://gif/rocket.gif', preview: 'https://gif/rocket-p.gif', title: 'Rocket' }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ))
+      })
+
+      expect(screen.getByAltText('Rocket')).toBeTruthy()
+
+      // Late stale response from request 1 must not overwrite newer results
+      await act(async () => {
+        resolvers[0](new Response(
+          JSON.stringify([{ id: '1', url: 'https://gif/r.gif', preview: 'https://gif/r-p.gif', title: 'Letter R' }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ))
+      })
+
+      expect(screen.getByAltText('Rocket')).toBeTruthy()
+      expect(screen.queryByAltText('Letter R')).toBeNull()
+    })
+
+    it('stops spinning and shows a plain-English error on timeout', async () => {
+      vi.useFakeTimers()
+
+      globalThis.fetch = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('Aborted')
+            err.name = 'AbortError'
+            reject(err)
+          })
+        })
+      }) as unknown as typeof fetch
+
+      render(<ChatPanel />)
+      fireEvent.click(screen.getByLabelText('Search GIFs'))
+      const searchInput = screen.getByPlaceholderText('Search GIFs...')
+
+      fireEvent.change(searchInput, { target: { value: 'r' } })
+      await act(async () => {
+        vi.advanceTimersByTime(300)
+      })
+      expect(screen.getByRole('status')).toBeTruthy()
+
+      // Advance past client-side timeout (8s)
+      await act(async () => {
+        vi.advanceTimersByTime(8100)
+      })
+
+      expect(screen.queryByRole('status')).toBeNull()
+      expect(screen.getByRole('alert').textContent).toContain('timed out')
+    })
+
+    it('shows a clear message when GIPHY is not configured', async () => {
+      vi.useFakeTimers()
+
+      globalThis.fetch = vi.fn(async () => {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'X-Giphy-Status': 'unconfigured' },
+        })
+      }) as unknown as typeof fetch
+
+      render(<ChatPanel />)
+      fireEvent.click(screen.getByLabelText('Search GIFs'))
+      const searchInput = screen.getByPlaceholderText('Search GIFs...')
+
+      fireEvent.change(searchInput, { target: { value: 'cats' } })
+      await act(async () => {
+        vi.advanceTimersByTime(300)
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      expect(screen.queryByRole('status')).toBeNull()
+      expect(screen.getByRole('alert').textContent).toContain('GIPHY_API_KEY')
+    })
+
+    it('clears the spinner immediately if search input is emptied while loading', async () => {
+      vi.useFakeTimers()
+
+      globalThis.fetch = vi.fn(() => new Promise<Response>(() => {})) as unknown as typeof fetch
+
+      render(<ChatPanel />)
+      fireEvent.click(screen.getByLabelText('Search GIFs'))
+      const searchInput = screen.getByPlaceholderText('Search GIFs...')
+
+      fireEvent.change(searchInput, { target: { value: 'r' } })
+      await act(async () => {
+        vi.advanceTimersByTime(300)
+      })
+      expect(screen.getByRole('status')).toBeTruthy()
+
+      fireEvent.change(searchInput, { target: { value: '' } })
+      expect(screen.queryByRole('status')).toBeNull()
+      expect(screen.getByText('Type to search for GIFs')).toBeTruthy()
+    })
+  })
+
 })

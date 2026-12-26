@@ -4312,3 +4312,142 @@ class TestHandleListTasks:
 
         handled = await _handle_list_tasks("add task: fix something", _FakeWS())
         assert handled is False
+
+
+class TestGiphySearch:
+    """Verify /api/giphy/search timeout, caching, thumbnails, and clean error handling."""
+
+    def setup_method(self):
+        import routers.chat as chat_router
+        chat_router._giphy_cache.clear()
+
+    @pytest.mark.asyncio
+    async def test_giphy_search_prefers_lightweight_preview_and_caches(self, monkeypatch):
+        import httpx
+        import routers.chat as chat_router
+
+        monkeypatch.setenv("GIPHY_API_KEY", "test-key-123")
+        captured_timeouts = []
+        call_count = 0
+
+        class _FakeResp:
+            status_code = 200
+
+            def json(self):
+                return {
+                    "data": [
+                        {
+                            "id": "g1",
+                            "title": "Rocket launch",
+                            "images": {
+                                "fixed_height": {"url": "https://media.giphy.com/g1/200.gif"},
+                                "fixed_height_small": {"url": "https://media.giphy.com/g1/100.gif"},
+                                "preview_gif": {"url": "https://media.giphy.com/g1/preview.gif"},
+                            },
+                        }
+                    ]
+                }
+
+        class _FakeClient:
+            def __init__(self, *args, **kwargs):
+                captured_timeouts.append(kwargs.get("timeout"))
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, params=None):
+                nonlocal call_count
+                call_count += 1
+                return _FakeResp()
+
+        with patch.object(chat_router.httpx, "AsyncClient", _FakeClient):
+            first = await chat_router.search_giphy(q="rocket", limit=12)
+            second = await chat_router.search_giphy(q="  ROCKET ", limit=12)
+
+        assert call_count == 1
+        assert len(captured_timeouts) == 1
+        assert isinstance(captured_timeouts[0], httpx.Timeout)
+        assert first == second == [
+            {
+                "id": "g1",
+                "url": "https://media.giphy.com/g1/200.gif",
+                "preview": "https://media.giphy.com/g1/preview.gif",
+                "title": "Rocket launch",
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_giphy_search_timeout_returns_504(self, monkeypatch):
+        import httpx
+        from fastapi import HTTPException
+        import routers.chat as chat_router
+
+        monkeypatch.setenv("GIPHY_API_KEY", "test-key-123")
+
+        class _TimeoutClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, params=None):
+                raise httpx.ReadTimeout("timed out")
+
+        with patch.object(chat_router.httpx, "AsyncClient", _TimeoutClient):
+            with pytest.raises(HTTPException) as exc_info:
+                await chat_router.search_giphy(q="slow", limit=12)
+
+        assert exc_info.value.status_code == 504
+        assert "timed out" in exc_info.value.detail.lower()
+
+    @pytest.mark.asyncio
+    async def test_giphy_search_rate_limit_returns_429(self, monkeypatch):
+        from fastapi import HTTPException
+        import routers.chat as chat_router
+
+        monkeypatch.setenv("GIPHY_API_KEY", "test-key-123")
+
+        class _RateLimitResp:
+            status_code = 429
+
+        class _RateLimitClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, params=None):
+                return _RateLimitResp()
+
+        with patch.object(chat_router.httpx, "AsyncClient", _RateLimitClient):
+            with pytest.raises(HTTPException) as exc_info:
+                await chat_router.search_giphy(q="cats", limit=12)
+
+        assert exc_info.value.status_code == 429
+        assert "rate-limiting" in exc_info.value.detail.lower()
+
+    def test_giphy_search_http_unconfigured_sets_header(self, monkeypatch):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import routers.chat as chat_router
+
+        monkeypatch.delenv("GIPHY_API_KEY", raising=False)
+        app = FastAPI()
+        app.include_router(chat_router.router)
+        client = TestClient(app)
+
+        resp = client.get("/api/giphy/search", params={"q": "r", "limit": 12})
+        assert resp.status_code == 200
+        assert resp.json() == []
+        assert resp.headers.get("x-giphy-status") == "unconfigured"
