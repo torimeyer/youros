@@ -49,8 +49,10 @@ STALL_THRESHOLD_SECONDS = int(os.environ.get("STALL_THRESHOLD_SECONDS", "120"))
 # independently at a tighter 5-minute threshold. (→1551)
 SESSION_BRIDGE_TIMEOUT_SECONDS = 300  # 5 min
 
-# Matches "claude-code-<digits>" and "myos-api-<digits>".
-_SESSION_BRIDGE_PATTERN = re.compile(r"^(claude-code|myos-api)-\d+$")
+# Matches "claude-code-<digits>", "myos-api-<digits>", and "youros-api-<digits>".
+_SESSION_BRIDGE_PATTERN = re.compile(r"^(claude-code|myos-api|youros-api)-\d+$")
+
+_ACTIVE_STALL_STATUSES = ("running", "spawned", "starting")
 
 # Module-level progress snapshots for stall detection.
 # {agent_name: (last_seen_transcript_bytes, last_progress_iso, worktree_head_hash)}
@@ -70,7 +72,7 @@ def _parse_iso(value: object) -> Optional[datetime]:
 def _pid_alive(pid: object) -> Optional[bool]:
     """Return True if pid is alive, False if dead, None if unknown/invalid.
 
-    None means "we cannot determine status" — callers treat it as skip.
+    None means "we cannot determine status"; callers treat it as skip.
     """
     if pid is None:
         return None
@@ -124,13 +126,13 @@ def find_stuck_agents(
             continue
 
         # PID guard: only reap if PID is known and dead.
-        # Unknown PID means we cannot verify subprocess state — skip.
+        # Unknown PID means we cannot verify subprocess state; skip.
         pid = meta.get("pid")
         alive = _pid_alive(pid)
         if alive is None:
-            continue  # PID unknown or invalid — do not reap
+            continue  # PID unknown or invalid; do not reap
         if alive is True:
-            continue  # process is running — definitely not stuck
+            continue  # process is running; definitely not stuck
 
         # Progress time: use the most recent of last_heartbeat_at,
         # current_step_updated_at, and spawned_at so that an agent blocked
@@ -154,7 +156,7 @@ def find_stuck_agents(
         except Exception:
             t_bytes = 0
         if t_bytes >= transcript_stuck_bytes:
-            continue  # has real content — not stuck
+            continue  # has real content; not stuck
 
         age_seconds = int((now - last_progress).total_seconds())
         pid_desc = f", PID {pid} dead" if pid is not None else ""
@@ -186,7 +188,7 @@ def detect_stalled_agents(
 
     Complements find_stuck_agents(), which requires a dead PID. This catches
     the incident pattern: PID alive, transcript_bytes=0 for > stall_threshold,
-    no current_step change — agent is running but completely flatlined.
+    no current_step change: agent is running but completely flatlined.
 
     First time an agent is observed it is seeded into _stall_snapshots and
     skipped (grace cycle). Subsequent sweeps compare against the snapshot.
@@ -204,6 +206,14 @@ def detect_stalled_agents(
     Returns:
         List of agent names to flip to status="stalled".
     """
+    for snap_name in list(_stall_snapshots.keys()):
+        snap_meta = registry.get(snap_name)
+        if (
+            not isinstance(snap_meta, dict)
+            or snap_meta.get("status") not in _ACTIVE_STALL_STATUSES
+        ):
+            _stall_snapshots.pop(snap_name, None)
+
     cutoff = now - timedelta(seconds=stall_threshold_seconds)
     stalled: List[str] = []
 
@@ -246,7 +256,7 @@ def detect_stalled_agents(
         prev_bytes, last_progress_iso, prev_wt_hash = prev
 
         if t_bytes > prev_bytes:
-            # Transcript grew — progress.
+            # Transcript grew: progress.
             _stall_snapshots[name] = (t_bytes, now.isoformat(), prev_wt_hash)
             continue
 
@@ -267,7 +277,7 @@ def detect_stalled_agents(
         # tool calls, so transcript_bytes stays 0 the entire run. A new commit
         # in the worktree proves the agent is actively working even with an empty
         # transcript. This prevents the stall detector from firing on agents that
-        # are doing git operations (build → test → commit cycles).
+        # are doing git operations (build -> test -> commit cycles).
         curr_wt_hash: Optional[str] = None
         if wt_path and get_worktree_head is not None:
             try:
@@ -275,11 +285,11 @@ def detect_stalled_agents(
             except Exception:
                 pass
             if curr_wt_hash and curr_wt_hash != prev_wt_hash:
-                # Worktree HEAD advanced — agent committed something.
+                # Worktree HEAD advanced: agent committed something.
                 _stall_snapshots[name] = (t_bytes, now.isoformat(), curr_wt_hash)
                 continue
 
-        # No growth and no step or commit advance — update byte count but keep old time.
+        # No growth and no step or commit advance: update byte count but keep old time.
         _stall_snapshots[name] = (t_bytes, last_progress_iso, curr_wt_hash or prev_wt_hash)
 
         last_progress = _parse_iso(last_progress_iso)
@@ -287,7 +297,7 @@ def detect_stalled_agents(
             continue
 
         if t_bytes >= TRANSCRIPT_STUCK_BYTES:
-            continue  # meaningful content — not stalled
+            continue  # meaningful content; not stalled
 
         # →1462: last-resort veto before declaring stalled.
         # (1) Direct transcript read: the get_transcript_bytes callback may use a
@@ -326,7 +336,7 @@ def find_zombie_agents(
 ) -> List[Tuple[str, str]]:
     """Return (name, note) for running agents whose PID is dead but transcript is non-trivial.
 
-    These are "quiet completers" — the subprocess exited (rc=0) after doing real
+    These are "quiet completers": the subprocess exited (rc=0) after doing real
     work but without calling /complete. The non-trivial transcript (>= min_transcript_bytes)
     distinguishes them from crashed/stuck agents caught by find_stuck_agents.
 
@@ -357,13 +367,13 @@ def find_zombie_agents(
         pid = meta.get("pid")
         alive = _pid_alive(pid)
         if alive is not False:
-            continue  # alive, unknown pid, or no pid — not a zombie
+            continue  # alive, unknown pid, or no pid; not a zombie
         try:
             t_bytes = get_transcript_bytes(name)
         except Exception:
             t_bytes = 0
         if t_bytes < min_transcript_bytes:
-            continue  # empty transcript — find_stuck_agents territory
+            continue  # empty transcript; find_stuck_agents territory
         note = (
             f"pid-exit: PID {pid} dead, transcript {t_bytes}B present, "
             f"/complete not received (→1516)"
@@ -422,7 +432,7 @@ def find_stale_session_bridge_rows(
         pid = meta.get("pid")
         alive = _pid_alive(pid)
         if alive is True:
-            continue  # live process — never reap
+            continue  # live process; never reap
 
         # Heartbeat / spawned-at age check.
         last_seen_raw = meta.get("last_heartbeat_at") or meta.get("spawned_at")
@@ -432,7 +442,7 @@ def find_stale_session_bridge_rows(
         if last_seen >= cutoff:
             continue  # still within window
 
-        # Transcript check — must be empty for this to qualify.
+        # Transcript check: must be empty for this to qualify.
         try:
             t_bytes = get_transcript_bytes(name)
         except Exception:

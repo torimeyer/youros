@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
 
+from services.cli_paths import _REAL_SHUTIL_WHICH, resolve_cli_binary
 from services.network_pool import run_network
 from services.settings_store import settings_store
 from services import antigravity_provider
@@ -23,6 +25,7 @@ _providers_cache_value: dict | None = None
 _providers_cache_ts: float = 0.0
 _providers_lock: asyncio.Lock | None = None  # lazy-init to avoid import-time loop issues
 
+_ostk_trust_cache: dict[str, tuple[float, dict]] = {}
 _ostk_trust_cache_value: dict | None = None
 _ostk_trust_cache_ts: float = 0.0
 
@@ -120,7 +123,7 @@ async def detect_vertex_gemini() -> dict:
         return {"available": False, "vertex_ai_needs_reauth": False, "vertex_ai_signed_in": False}
     try:
         import google.auth
-        import google.auth.exceptions  # noqa: F401 — imported so except clauses can reference it
+        import google.auth.exceptions  # noqa: F401 - imported so except clauses can reference it
 
         # google.auth.default() does synchronous file I/O (reads ADC json, keyfile,
         # or calls gcloud) and can block for hundreds of milliseconds on cold caches.
@@ -221,24 +224,32 @@ async def detect_ostk_trust(force: bool = False, cwd: Path | None = None) -> dic
     of unsigned local edits that block secret injection.
     """
     global _ostk_trust_cache_value, _ostk_trust_cache_ts
-    import shutil
+    from services.ostk import get_effective_root
 
+    effective_cwd = (
+        Path(cwd).resolve()
+        if cwd is not None
+        else Path(get_effective_root()).resolve()
+    )
+    cwd_key = str(effective_cwd)
     now = time.monotonic()
-    if (
-        not force
-        and cwd is None
-        and _ostk_trust_cache_value is not None
-        and now < _ostk_trust_cache_ts + _PROVIDERS_CACHE_TTL
-    ):
-        return dict(_ostk_trust_cache_value)
+    cached = _ostk_trust_cache.get(cwd_key)
+    if not force and cached is not None:
+        cached_ts, cached_val = cached
+        if now < cached_ts + _PROVIDERS_CACHE_TTL:
+            return dict(cached_val)
 
-    ostk_bin = shutil.which("ostk")
+    if shutil.which is not _REAL_SHUTIL_WHICH:
+        ostk_bin = resolve_cli_binary("ostk", extra_dirs=())
+    else:
+        ostk_bin = resolve_cli_binary("ostk")
     if not ostk_bin:
         res = {
             "ostk_available": False,
             "humanfile_valid": False,
             "humanfile_warning": "ostk CLI not found on PATH.",
         }
+        _ostk_trust_cache[cwd_key] = (now, res)
         if cwd is None:
             _ostk_trust_cache_value = res
             _ostk_trust_cache_ts = now
@@ -248,9 +259,8 @@ async def detect_ostk_trust(force: bool = False, cwd: Path | None = None) -> dic
         "capture_output": True,
         "timeout": 3,
         "text": True,
+        "cwd": str(effective_cwd),
     }
-    if cwd is not None:
-        run_kwargs["cwd"] = str(cwd)
 
     try:
         r = await asyncio.to_thread(
@@ -297,9 +307,11 @@ async def detect_ostk_trust(force: bool = False, cwd: Path | None = None) -> dic
             "humanfile_warning": "Could not verify ostk boot health.",
         }
 
+    done_ts = time.monotonic()
+    _ostk_trust_cache[cwd_key] = (done_ts, res)
     if cwd is None:
         _ostk_trust_cache_value = res
-        _ostk_trust_cache_ts = time.monotonic()
+        _ostk_trust_cache_ts = done_ts
     return dict(res)
 
 
@@ -325,6 +337,7 @@ def _reset_ostk_trust_cache() -> None:
     """Invalidate cached ostk trust and provider detection snapshots."""
     global _ostk_trust_cache_value, _ostk_trust_cache_ts
     global _providers_cache_value, _providers_cache_ts
+    _ostk_trust_cache.clear()
     _ostk_trust_cache_value = None
     _ostk_trust_cache_ts = 0.0
     _providers_cache_value = None
@@ -739,7 +752,7 @@ async def _run_full_detection() -> dict:
 def _reset_provider_cache() -> None:
     """Reset the detect_providers() TTL cache.
 
-    Intended for use in tests only — forces the next detect_providers() call to
+    Intended for use in tests only: forces the next detect_providers() call to
     run a full detection scan rather than returning a stale cached result.
     """
     global _providers_cache_value, _providers_cache_ts, _providers_lock
@@ -747,13 +760,14 @@ def _reset_provider_cache() -> None:
     _providers_cache_value = None
     _providers_cache_ts = 0.0
     _providers_lock = None
+    _ostk_trust_cache.clear()
     _ostk_trust_cache_value = None
     _ostk_trust_cache_ts = 0.0
     _reset_ostk_roster_cache()
 
 
 async def _refresh_provider_cache() -> None:
-    """Background cache refresh — only called when a stale value already exists."""
+    """Background cache refresh: only called when a stale value already exists."""
     global _providers_cache_value, _providers_cache_ts
     lock = _get_providers_lock()
     async with lock:
@@ -803,7 +817,7 @@ async def detect_providers() -> dict[str, bool]:
     # No cache at all: first-ever call, must block and populate.
     lock = _get_providers_lock()
     async with lock:
-        # Re-check — another waiter may have populated the cache while we waited.
+        # Re-check: another waiter may have populated the cache while we waited.
         if _providers_cache_value is not None:
             return _providers_cache_value
         result = await _run_full_detection()

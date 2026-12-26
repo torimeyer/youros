@@ -18,6 +18,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from services.atomic_io import SECRET_FILE_MODE, atomic_write_text
 from services.youros_paths import youros_home
 
 MYOS_DIR = youros_home()
@@ -200,7 +201,7 @@ class PushService:
             keys = self._generate_vapid_keys_crypto()
 
         self._ensure_dir()
-        VAPID_KEYS_FILE.write_text(json.dumps(keys, indent=2))
+        atomic_write_text(VAPID_KEYS_FILE, json.dumps(keys, indent=2), mode=SECRET_FILE_MODE)
         return keys
 
     def _generate_vapid_keys_crypto(self) -> dict:
@@ -241,7 +242,7 @@ class PushService:
 
     def _save_subscriptions(self, subs: list[dict]) -> None:
         self._ensure_dir()
-        SUBSCRIPTIONS_FILE.write_text(json.dumps(subs, indent=2))
+        atomic_write_text(SUBSCRIPTIONS_FILE, json.dumps(subs, indent=2), mode=SECRET_FILE_MODE)
 
     def add_subscription(self, subscription: dict) -> None:
         """Save a push subscription, deduplicating by endpoint."""

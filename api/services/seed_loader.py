@@ -37,16 +37,34 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
+from services.youros_paths import youros_home
+
 logger = logging.getLogger(__name__)
 
-# Seeds live under ~/.myos (the customization layer), not ~/.youros (the
-# backend data root), per spec S009 Track 0.3.
-SEEDS_DIR = Path.home() / ".myos" / "seeds"
 APPLIED_FILENAME = ".applied"
+
+
+def get_seeds_dir() -> Path:
+    """Resolve the default seeds directory lazily.
+
+    Prefers ``youros_home() / "seeds"``. Falls back to legacy
+    ``~/.myos/seeds`` only when ``YOUROS_HOME`` is unset and
+    ``youros_home() / "seeds"`` does not exist while ``~/.myos/seeds`` does.
+    """
+    primary = youros_home() / "seeds"
+    if not os.environ.get("YOUROS_HOME") and not primary.exists():
+        legacy = Path.home() / ".myos" / "seeds"
+        if legacy.exists():
+            return legacy
+    return primary
+
+
+SEEDS_DIR = get_seeds_dir()
 
 
 # --- Target handlers -------------------------------------------------------
@@ -155,7 +173,7 @@ def apply_seeds(seeds_dir: Optional[Path] = None) -> dict:
     Returns a summary: {"applied": [...], "skipped": [...], "unchanged": [...]}
     with seed file names in each bucket.
     """
-    seeds_dir = seeds_dir or SEEDS_DIR
+    seeds_dir = seeds_dir if seeds_dir is not None else get_seeds_dir()
     summary: dict = {"applied": [], "skipped": [], "unchanged": []}
     try:
         if not seeds_dir.is_dir():
@@ -231,7 +249,7 @@ def unapply(target: str, version: str, seeds_dir: Optional[Path] = None) -> dict
     Returns {"removed": N}. A missing record or a version mismatch is a
     no-op, so callers can never delete items another version created.
     """
-    seeds_dir = seeds_dir or SEEDS_DIR
+    seeds_dir = seeds_dir if seeds_dir is not None else get_seeds_dir()
     applied = _load_applied(seeds_dir)
     entry = applied.get(target)
     if not entry or str(entry.get("version")) != str(version):

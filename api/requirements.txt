@@ -28,3 +28,6 @@ PyJWT>=2.8.0
 google-cloud-aiplatform>=1.71
 # Image / GIF frame processing for chat previews
 Pillow>=10.0.0
+PyYAML>=6.0
+cryptography>=42.0.0
+certifi>=2024.0.0

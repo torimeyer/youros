@@ -8,17 +8,33 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from services.atomic_io import SECRET_FILE_MODE, atomic_write_bytes, atomic_write_text
 from services.youros_paths import youros_home
 
 _MYOS_DIR = youros_home()
+_ORG_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def _org_key_dir(org_id: str) -> Path:
-    d = _MYOS_DIR / "orgs" / org_id
+    if not isinstance(org_id, str) or not _ORG_ID_RE.match(org_id):
+        raise ValueError(f"Invalid org_id: {org_id!r}")
+    orgs_root = _MYOS_DIR / "orgs"
+    orgs_root.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(orgs_root, 0o700)
+    except OSError:
+        pass
+    d = orgs_root / org_id
     d.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
     return d
 
 
@@ -65,12 +81,12 @@ def generate(org_id: str) -> dict:
     priv_bytes = private_key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
     pub_bytes = pub_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
 
-    _priv_path(org_id).write_bytes(priv_bytes)
-    _pub_path(org_id).write_bytes(pub_bytes)
+    atomic_write_bytes(_priv_path(org_id), priv_bytes, mode=SECRET_FILE_MODE)
+    atomic_write_bytes(_pub_path(org_id), pub_bytes)
 
     fingerprint = hashlib.sha256(pub_bytes).hexdigest()
     generated_at = datetime.now(timezone.utc).isoformat()
-    _meta_path(org_id).write_text(json.dumps({"generated_at": generated_at}))
+    atomic_write_text(_meta_path(org_id), json.dumps({"generated_at": generated_at}))
 
     return {"fingerprint": fingerprint, "generated_at": generated_at}
 

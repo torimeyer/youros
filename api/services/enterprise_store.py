@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from services.atomic_io import atomic_write_json
+from services.atomic_io import SECRET_FILE_MODE, atomic_write_text
 from services import settings_store
 from services.youros_paths import youros_home
 
@@ -36,7 +36,11 @@ def _load() -> dict:
 
 
 def _save(data: dict) -> None:
-    atomic_write_json(ENTERPRISE_PATH, data)
+    atomic_write_text(
+        ENTERPRISE_PATH,
+        json.dumps(data, indent=2, ensure_ascii=False),
+        mode=SECRET_FILE_MODE,
+    )
 
 
 def is_enterprise() -> bool:

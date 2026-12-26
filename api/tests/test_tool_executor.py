@@ -232,7 +232,7 @@ class TestRunCommand:
 
     @pytest.mark.asyncio
     async def test_run_failing_command(self):
-        result = await execute_tool("run_command", {"command": "ls /nonexistent_path_xyz"})
+        result = await execute_tool("run_command", {"command": "ls nonexistent_path_xyz"})
         assert "Exit code:" in result
         # The exit code should be non-zero
         assert "Exit code: 0" not in result
@@ -916,15 +916,29 @@ class TestDeleteEmailsTool:
 
     @pytest.mark.asyncio
     async def test_delete_with_confirm_and_ids_trashes_each(self):
-        """confirm=true + ids should Trash each message, not permanent delete."""
+        """Deleting by ids requires a server-issued approval_id and trashes each message."""
+        import re
+        from services import tool_approvals
+
+        tool_approvals._reset_for_tests()
         with (
             patch("services.google_auth.is_authenticated", return_value=True),
             patch("services.gmail.trash_message", new=AsyncMock()) as trash_mock,
             patch("services.gmail.permanent_delete_message", new=AsyncMock()) as perm_mock,
         ):
-            result = await execute_tool(
+            preview = await execute_tool(
                 "delete_emails",
                 {"confirm": True, "ids": ["m1", "m2", "m3"]},
+            )
+            trash_mock.assert_not_awaited()
+            m = re.search(r"approval_id[:=]\s*([A-Za-z0-9_-]+)", preview)
+            assert m, f"Expected approval_id in preview: {preview!r}"
+            aid = m.group(1)
+            assert tool_approvals.approve(aid) is True
+
+            result = await execute_tool(
+                "delete_emails",
+                {"ids": ["m1", "m2", "m3"], "approval_id": aid},
             )
 
         assert "3 messages moved to Trash" in result
@@ -933,15 +947,29 @@ class TestDeleteEmailsTool:
 
     @pytest.mark.asyncio
     async def test_delete_permanent_flag_calls_permanent_delete(self):
-        """permanent=true routes through permanent_delete_message."""
+        """permanent=true requires an approved approval_id and routes through permanent_delete_message."""
+        import re
+        from services import tool_approvals
+
+        tool_approvals._reset_for_tests()
         with (
             patch("services.google_auth.is_authenticated", return_value=True),
             patch("services.gmail.trash_message", new=AsyncMock()) as trash_mock,
             patch("services.gmail.permanent_delete_message", new=AsyncMock()) as perm_mock,
         ):
-            result = await execute_tool(
+            preview = await execute_tool(
                 "delete_emails",
                 {"confirm": True, "permanent": True, "ids": ["m1"]},
+            )
+            perm_mock.assert_not_awaited()
+            m = re.search(r"approval_id[:=]\s*([A-Za-z0-9_-]+)", preview)
+            assert m, f"Expected approval_id in preview: {preview!r}"
+            aid = m.group(1)
+            assert tool_approvals.approve(aid) is True
+
+            result = await execute_tool(
+                "delete_emails",
+                {"permanent": True, "ids": ["m1"], "approval_id": aid},
             )
 
         assert "permanently deleted" in result

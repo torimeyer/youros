@@ -31,6 +31,10 @@ SECRET_FILE_NAMES: tuple[str, ...] = (
     "slack_token.json",
     "extension_token",
     "chatgpt_sign_in.json",
+    "session_secret",
+    "enterprise.json",
+    "vapid_keys.json",
+    "push_subscriptions.json",
 )
 
 
@@ -83,5 +87,21 @@ def tighten_secret_file_modes(home: Optional[Path] = None) -> list[str]:
             if ws_file.is_file() and not ws_file.is_symlink():
                 if _tighten_mode(ws_file, SECRET_FILE_MODE):
                     changed.append(f"slack_workspaces/{ws_file.name}")
+
+    orgs_dir = root / "orgs"
+    if orgs_dir.is_dir() and not orgs_dir.is_symlink():
+        _tighten_mode(orgs_dir, SECRET_DIR_MODE)
+        try:
+            org_subdirs = sorted(orgs_dir.iterdir())
+        except OSError as exc:
+            logger.warning("could not list %s: %s", orgs_dir, exc)
+            org_subdirs = []
+        for org_subdir in org_subdirs:
+            if org_subdir.is_dir() and not org_subdir.is_symlink():
+                _tighten_mode(org_subdir, SECRET_DIR_MODE)
+                signing_key = org_subdir / "signing.key"
+                if signing_key.is_file() and not signing_key.is_symlink():
+                    if _tighten_mode(signing_key, SECRET_FILE_MODE):
+                        changed.append(f"orgs/{org_subdir.name}/signing.key")
 
     return changed

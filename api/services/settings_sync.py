@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from services.atomic_io import atomic_write_json
+from services.atomic_io import SECRET_FILE_MODE, atomic_write_json
 from services.youros_paths import youros_home
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,43 @@ SYNC_FILES = [
     "onboarding_complete",
     "templates.json",
 ]
+
+_EXPLICIT_SECRET_SETTINGS_KEYS: frozenset[str] = frozenset({
+    "anthropic_api_key",
+    "gemini_api_key",
+    "openai_api_key",
+    "slack_client_secret",
+    "slack_bot_token",
+    "github_token",
+    "atlassian_api_token",
+    "giphy_api_key",
+    "gemini_oauth",
+    "gemini_oauth_token",
+    "gemini_oauth_tokens",
+})
+_SECRET_SETTINGS_KEY_RE = re.compile(
+    r"(api[_-]?key|secret|oauth|password|credential|private[_-]?key|_token$|^token$)",
+    re.IGNORECASE,
+)
+
+
+def _is_secret_settings_key(key: object) -> bool:
+    if not isinstance(key, str):
+        return False
+    if key.lower() in _EXPLICIT_SECRET_SETTINGS_KEYS:
+        return True
+    return bool(_SECRET_SETTINGS_KEY_RE.search(key))
+
+
+def _validate_repo_url(repo_url: str) -> str:
+    cleaned = (repo_url or "").strip()
+    if not cleaned:
+        raise ValueError("repo_url is required")
+    if any(ch in cleaned for ch in ("\r", "\n", "\x00")):
+        raise ValueError("Unsafe git remote URL rejected")
+    if cleaned.startswith("-") or cleaned.lower().startswith("ext::"):
+        raise ValueError(f"Unsafe git remote URL rejected: {repo_url!r}")
+    return cleaned
 
 def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
     """Run a subprocess and return the result. Raises on non-zero exit."""
@@ -83,6 +121,7 @@ def status() -> dict:
 
 def configure(repo_url: str) -> None:
     """Store the remote git repo URL and initialize the local sync repo."""
+    repo_url = _validate_repo_url(repo_url)
     MYOS_DIR.mkdir(parents=True, exist_ok=True)
 
     config = _load_config()
@@ -122,13 +161,25 @@ def push() -> dict:
         _run(["git", "init"], cwd=SYNC_REPO_PATH)
         _run(["git", "remote", "add", "origin", repo_url], cwd=SYNC_REPO_PATH)
 
-    # Copy files into the sync repo
+    # Copy files into the sync repo, stripping secret keys from settings.json
     copied = []
     for filename in SYNC_FILES:
         src = MYOS_DIR / filename
         if src.exists():
             dest = SYNC_REPO_PATH / filename
-            shutil.copy2(src, dest)
+            if filename == "settings.json":
+                try:
+                    raw_settings = json.loads(src.read_text())
+                except (json.JSONDecodeError, OSError) as exc:
+                    raise RuntimeError(f"Could not read local settings.json for sync: {exc}")
+                if not isinstance(raw_settings, dict):
+                    raise RuntimeError("Local settings.json must be a JSON object")
+                sanitized_settings = {
+                    k: v for k, v in raw_settings.items() if not _is_secret_settings_key(k)
+                }
+                atomic_write_json(dest, sanitized_settings)
+            else:
+                shutil.copy2(src, dest)
             copied.append(filename)
 
     if not copied:
@@ -224,14 +275,42 @@ def pull() -> dict:
                 cwd=SYNC_REPO_PATH,
             )
 
-    # Copy files back to ~/.youros/
+    # Copy files back to ~/.youros/, preserving local machine secrets and 0600 on settings.json
     MYOS_DIR.mkdir(parents=True, exist_ok=True)
     restored = []
     for filename in SYNC_FILES:
         src = SYNC_REPO_PATH / filename
         if src.exists():
             dest = MYOS_DIR / filename
-            shutil.copy2(src, dest)
+            if filename == "settings.json":
+                try:
+                    incoming_raw = json.loads(src.read_text())
+                except (json.JSONDecodeError, OSError):
+                    incoming_raw = {}
+                if isinstance(incoming_raw, dict):
+                    incoming_non_secret = {
+                        k: v for k, v in incoming_raw.items() if not _is_secret_settings_key(k)
+                    }
+                else:
+                    incoming_non_secret = {}
+                local_data: dict = {}
+                local_secrets: dict = {}
+                if dest.exists():
+                    try:
+                        parsed_local = json.loads(dest.read_text())
+                        if isinstance(parsed_local, dict):
+                            local_data = parsed_local
+                            local_secrets = {
+                                k: v
+                                for k, v in parsed_local.items()
+                                if _is_secret_settings_key(k)
+                            }
+                    except (json.JSONDecodeError, OSError):
+                        pass
+                merged_settings = {**local_data, **incoming_non_secret, **local_secrets}
+                atomic_write_json(dest, merged_settings, mode=SECRET_FILE_MODE)
+            else:
+                shutil.copy2(src, dest)
             restored.append(filename)
 
     _update_last_synced(config)
