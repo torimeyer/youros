@@ -156,31 +156,31 @@ cd ~/youros
         <div class="tab-panel" role="tabpanel" id="panel-home" aria-labelledby="tab-home">
           <div class="showcase-frame">
             <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/home-phone.webp" width="860" height="1120">
-              <img src="/assets/app/home.webp" width="1920" height="1080" loading="eager" alt="yourOS home screen with a morning summary, top priority tasks, and chat open beside it.">
+              <source media="(max-width: 767px)" srcset="/assets/app/home-phone-v2.webp" width="860" height="1120">
+              <img src="/assets/app/home-v2.webp" width="1920" height="1080" loading="eager" alt="yourOS home screen with a morning summary, top priority task, upcoming agenda, and multi-AI chat open beside it.">
             </picture>
           </div>
-          <p class="showcase-caption">Start with what matters: today's top task, what your agents are doing, and quick actions.</p>
+          <p class="showcase-caption">Start with what matters: today's top task, your agenda, and multi-AI chat right beside it.</p>
         </div>
 
         <div class="tab-panel" role="tabpanel" id="panel-specs" aria-labelledby="tab-specs" hidden>
           <div class="showcase-frame">
             <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/specs-phone.webp" width="860" height="1120">
-              <img src="/assets/app/specs.webp" width="1920" height="1080" decoding="async" alt="yourOS Specs screen listing three plans that are ready to build.">
+              <source media="(max-width: 767px)" srcset="/assets/app/specs-phone-v2.webp" width="860" height="1120">
+              <img src="/assets/app/specs-v2.webp" width="1920" height="1080" decoding="async" alt="yourOS Specs screen showing the Checkout Discount Codes spec with acceptance criteria and cross-model critique.">
             </picture>
           </div>
-          <p class="showcase-caption">Turn a rough idea into a plan with a clear checklist, then break it into tasks.</p>
+          <p class="showcase-caption">Turn a rough idea into a structured spec with clear acceptance criteria, then break it into tasks.</p>
         </div>
 
         <div class="tab-panel" role="tabpanel" id="panel-tasks" aria-labelledby="tab-tasks" hidden>
           <div class="showcase-frame">
             <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/tasks-phone.webp" width="860" height="1120">
-              <img src="/assets/app/tasks.webp" width="1920" height="1080" decoding="async" alt="yourOS Tasks screen with seven prioritized tasks.">
+              <source media="(max-width: 767px)" srcset="/assets/app/tasks-phone-v2.webp" width="860" height="1120">
+              <img src="/assets/app/tasks-v2.webp" width="1920" height="1080" decoding="async" alt="yourOS Tasks screen with dependency-linked tasks targeted to frontend and backend repos.">
             </picture>
           </div>
-          <p class="showcase-caption">Keep priorities in order and link what blocks what.</p>
+          <p class="showcase-caption">Keep priorities in order, target specific repos, and link what blocks what.</p>
         </div>
 
         <div class="tab-panel" role="tabpanel" id="panel-agents" aria-labelledby="tab-agents" hidden>
@@ -196,11 +196,21 @@ cd ~/youros
       <p class="showcase-note">Real screens from the app, filled with sample work.</p>
 
       <figure class="tour">
-        <video controls muted playsinline preload="none" poster="/assets/app/agents-v2.webp" width="1280" height="720" aria-label="A 17 second silent tour of yourOS">
-          <source src="/assets/demo/youros-tour.mp4" type="video/mp4">
+        <video controls muted playsinline preload="none" poster="/assets/app/home-v2.webp" width="1280" height="720" aria-label="A 30 second silent captioned tour of yourOS">
+          <source src="/assets/demo/youros-tour-v2.mp4" type="video/mp4">
         </video>
-        <figcaption class="showcase-note">A 17 second tour, no sound.</figcaption>
+        <figcaption class="showcase-note">30-second captioned preview (no sound).</figcaption>
       </figure>
+
+      <details class="tour" style="margin-top: 1.5rem;">
+        <summary class="btn btn-secondary" style="display: inline-flex; cursor: pointer; list-style: none;">Watch full demo (1:45, with narration)</summary>
+        <figure style="margin-top: 1rem;">
+          <video controls playsinline preload="none" poster="/assets/app/specs-v2.webp" width="1280" height="720" aria-label="Full 1 minute 45 second narrated demo of yourOS">
+            <source src="/assets/demo/youros-demo-v1.mp4" type="video/mp4">
+          </video>
+          <figcaption class="showcase-note">Full 1:45 narrated walkthrough with captions: Claude, Gemini, and Codex in one thread, structured specs, parallel agents, test receipts, and safe Undo.</figcaption>
+        </figure>
+      </details>
     </div>
   </section>
 
@@ -421,9 +431,9 @@ cd ~/youros
   "installUrl": "https://getyouros.com/install",
   "image": "https://getyouros.com/assets/share-card.png",
   "screenshot": [
-    "https://getyouros.com/assets/app/home.webp",
-    "https://getyouros.com/assets/app/specs.webp",
-    "https://getyouros.com/assets/app/tasks.webp",
+    "https://getyouros.com/assets/app/home-v2.webp",
+    "https://getyouros.com/assets/app/specs-v2.webp",
+    "https://getyouros.com/assets/app/tasks-v2.webp",
     "https://getyouros.com/assets/app/agents-v2.webp",
     "https://getyouros.com/assets/app/usage-overview.webp"
   ],
@@ -458,12 +468,24 @@ cd ~/youros
 {
   "@context": "https://schema.org",
   "@type": "VideoObject",
-  "name": "yourOS tour",
-  "description": "A 17 second silent tour of yourOS: home, specs, tasks, and agents, with chat beside them.",
-  "thumbnailUrl": "https://getyouros.com/assets/share-card.png",
+  "name": "yourOS 30-second captioned preview",
+  "description": "A 30 second silent captioned preview of yourOS: switching between Claude, Gemini, and Codex in one thread, structured specs, parallel agents, and safe Undo.",
+  "thumbnailUrl": "https://getyouros.com/assets/app/home-v2.webp",
   "uploadDate": "2026-12-25T00:00:00Z",
-  "contentUrl": "https://getyouros.com/assets/demo/youros-tour.mp4",
-  "duration": "PT17S"
+  "contentUrl": "https://getyouros.com/assets/demo/youros-tour-v2.mp4",
+  "duration": "PT30S"
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "VideoObject",
+  "name": "yourOS full narrated demo",
+  "description": "A 1 minute 45 second narrated walkthrough of yourOS covering multi-AI chat, structured specs, parallel Claude Code worktree agents, test receipts, safe Undo, and Recall.",
+  "thumbnailUrl": "https://getyouros.com/assets/app/specs-v2.webp",
+  "uploadDate": "2026-12-25T00:00:00Z",
+  "contentUrl": "https://getyouros.com/assets/demo/youros-demo-v1.mp4",
+  "duration": "PT1M45S"
 }
 </script>
 
