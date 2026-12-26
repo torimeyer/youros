@@ -869,8 +869,8 @@ describe('OnboardingWizard - TrackingStep repo path (→1520)', () => {
     fireEvent.click(screen.getByTestId('tracking-option-repo'))
 
     const pathInput = screen.getByTestId('tracking-folder-input') as HTMLInputElement
-    fireEvent.change(pathInput, { target: { value: '/Users/tori/work/myproject' } })
-    expect(pathInput.value).toBe('/Users/tori/work/myproject')
+    fireEvent.change(pathInput, { target: { value: '/Users/alex/work/myproject' } })
+    expect(pathInput.value).toBe('/Users/alex/work/myproject')
 
     clickNext(1) // Tracking -> Personalize
     fireEvent.click(screen.getByTestId('finish-button'))
@@ -878,7 +878,7 @@ describe('OnboardingWizard - TrackingStep repo path (→1520)', () => {
     await waitFor(() => {
       expect(api.post).toHaveBeenCalledWith(
         '/onboarding/enable-myos-hooks',
-        expect.objectContaining({ scope: 'repo', path: '/Users/tori/work/myproject' }),
+        expect.objectContaining({ scope: 'repo', path: '/Users/alex/work/myproject' }),
       )
     })
   })

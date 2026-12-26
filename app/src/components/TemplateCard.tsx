@@ -86,19 +86,20 @@ export default function TemplateCard({
         {/* Body */}
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-1.5 flex-wrap">
-            <p className="text-white font-semibold text-lg truncate" title={name}>{name}</p>
+            <p className="text-slate-900 dark:text-white font-semibold text-lg truncate" title={name}>{name}</p>
             {(favorited || onUnfavorite) && (
               onUnfavorite ? (
                 <button
                   onClick={(e) => { e.stopPropagation(); onUnfavorite(); }}
                   className="text-amber-600 dark:text-amber-400 hover:text-amber-700 dark:hover:text-amber-300"
                   title="Remove from favorites"
+                  aria-label="Remove from favorites"
                   data-testid={`${testId ?? `template-card-${name}`}-star`}
                 >
                   <Icon name="star" size={14} />
                 </button>
               ) : source === 'builtin' ? (
-                <span className="text-slate-500" title="Built-in — can't be removed" data-testid={`${testId ?? `template-card-${name}`}-lock`}>
+                <span className="text-slate-500" title="Built-in, can't be removed" data-testid={`${testId ?? `template-card-${name}`}-lock`}>
                   <Icon name="lock" size={13} />
                 </span>
               ) : (
@@ -173,6 +174,7 @@ export default function TemplateCard({
               onClick={onAction}
               className="text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition-colors"
               title={`Add ${name} to your templates`}
+              aria-label={`Add ${name} to your templates`}
               data-testid={testId ? `${testId}-action` : `template-card-${name}-action`}
             >
               <Icon name="add_circle" size={22} />

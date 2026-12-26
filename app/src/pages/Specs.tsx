@@ -321,7 +321,7 @@ export function SpecBody({ body }: { body: string }) {
     }
 
     if (inCodeBlock) {
-      // Preserve exact line content — no trimming — so ASCII art stays aligned
+      // Preserve exact line content (no trimming) so ASCII art stays aligned
       codeLines.push(line);
       continue;
     }
@@ -344,13 +344,13 @@ export function SpecBody({ body }: { body: string }) {
       );
     } else if (trimmed.startsWith("## ")) {
       elements.push(
-        <h3 key={key++} className="text-sm font-semibold text-white mt-3 mb-1">
+        <h3 key={key++} className="text-sm font-semibold text-slate-900 dark:text-white mt-3 mb-1">
           {trimmed.slice(3)}
         </h3>
       );
     } else if (trimmed.startsWith("# ")) {
       elements.push(
-        <h2 key={key++} className="text-base font-bold text-white mt-3 mb-1">
+        <h2 key={key++} className="text-base font-bold text-slate-900 dark:text-white mt-3 mb-1">
           {trimmed.slice(2)}
         </h2>
       );
@@ -391,7 +391,7 @@ function renderInline(text: string): React.ReactNode {
   return parts.map((part, i) => {
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return (
-        <strong key={i} className="font-bold text-white">
+        <strong key={i} className="font-bold text-slate-900 dark:text-white">
           {part.slice(2, -2)}
         </strong>
       );
@@ -691,8 +691,8 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
 
   // Release-notes modal moved to a global watcher in Layout
   // (ReleaseNotesWatcher). Keeping the detection in this page meant
-  // the modal only fired while /specs was mounted — Tori was missing
-  // the celebration because she was watching the agents or chat when
+  // the modal only fired while /specs was mounted, so the user missed
+  // the celebration when watching the agents or chat as
   // the transition fired. The Layout-level watcher runs everywhere.
 
   // FastAPI's {doc_path:path} converter expects literal slashes. Encoding
@@ -841,7 +841,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     // Tell the Sidebar to subtract 1 from its cached spec count until
     // either the DELETE fires or the user hits Undo. Without this the
     // nav badge showed 1 while the Specs page already said 0 during
-    // the 5 s undo window — a confusing split between two surfaces
+    // the 5 s undo window, creating a confusing split between two surfaces
     // that read the same fact.
     window.dispatchEvent(
       new CustomEvent("myos:pending-spec-delta", { detail: { delta: -1 } })
@@ -1190,10 +1190,10 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
         showMessage(`Started ${agents.length} agent${agents.length === 1 ? "" : "s"}. Watch the Agents tab.`);
         // The Agents page subscribes to the agents bus, so this bump
         // makes every brand-new builder row light up in the Active tab
-        // within a single frame, well inside Tori's 1-second target.
+        // within a single frame, well inside the 1-second target.
         // Without this, the Active list would not refresh until the
         // Agents page's own 2 s poll tick, which looks sluggish for a
-        // demo step Tori is trying to show live.
+        // live build step.
         bumpAgents();
         // Tasks bus: a brand-new task was just created per AC. Nudge
         // so any open Tasks page refreshes its list immediately.
@@ -1235,63 +1235,105 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     }
   };
 
-  const fetchLinkedTasks = async (path: string) => {
+  const linkedTasksRef = useRef<Record<string, LinkedTask[]>>({});
+  linkedTasksRef.current = linkedTasks;
+  const inFlightPathsRef = useRef<Set<string>>(new Set());
+  const emptyPollCountRef = useRef<Record<string, number>>({});
+  const pollTimersRef = useRef<Record<string, ReturnType<typeof setInterval>>>({});
+
+  const stopPollTimer = (targetPath: string) => {
+    if (pollTimersRef.current[targetPath]) {
+      clearInterval(pollTimersRef.current[targetPath]);
+      delete pollTimersRef.current[targetPath];
+    }
+    delete emptyPollCountRef.current[targetPath];
+  };
+
+  const fetchLinkedTasks = async (path: string): Promise<LinkedTask[] | null> => {
+    if (inFlightPathsRef.current.has(path)) return null;
+    inFlightPathsRef.current.add(path);
     try {
       const encodedPath = encodeURIComponent(path);
       const res = await api.get<SpecTasksResponse>(`/specs/${encodedPath}/tasks`);
-      setLinkedTasks((prev) => ({ ...prev, [path]: res.tasks || [] }));
+      const nextTasks = res.tasks || [];
+      linkedTasksRef.current = { ...linkedTasksRef.current, [path]: nextTasks };
+      setLinkedTasks((prev) => ({ ...prev, [path]: nextTasks }));
       setClaimsMap((prev) => ({ ...prev, [path]: res.claims || [] }));
+      return nextTasks;
     } catch {
       // Non-fatal: linked tasks are supplemental progress info.
+      return linkedTasksRef.current[path] ?? [];
+    } finally {
+      inFlightPathsRef.current.delete(path);
     }
   };
 
-  // Live progress polling. After a Build kicks off, poll the tasks
-  // endpoint every 2 seconds so the spinner per row can flip to a
-  // green checkmark as each agent closes its task. Stop polling once
-  // every task is closed (nothing left to watch) or the spec card is
-  // collapsed. One interval per building spec, keyed by doc.path.
-  const pollTimersRef = useRef<Record<string, ReturnType<typeof setInterval>>>({});
+  const runBuildPollTick = async (path: string) => {
+    if (typeof document !== "undefined" && document.hidden) return;
+    const tasks = await fetchLinkedTasks(path);
+    if (tasks === null) return;
+    fetchDocs();
+    bumpTasks();
+    bumpAgents();
+    if (tasks.length === 0) {
+      const count = (emptyPollCountRef.current[path] ?? 0) + 1;
+      emptyPollCountRef.current[path] = count;
+      if (count >= 15) {
+        stopPollTimer(path);
+      }
+      return;
+    }
+    emptyPollCountRef.current[path] = 0;
+    if (tasks.every((t) => t.status === "closed")) {
+      stopPollTimer(path);
+    }
+  };
+
+  // Live progress polling. One 2000ms timer per building spec path, driven via
+  // refs so linkedTasks state updates never recreate timers or trigger a loop.
   useEffect(() => {
     const activePaths = Object.keys(buildResult).filter(
       (p) => (buildResult[p]?.agents?.length ?? 0) > 0
     );
     for (const path of activePaths) {
       if (pollTimersRef.current[path]) continue;
-      // Kick once so the rows show up immediately.
-      fetchLinkedTasks(path);
+      const existing = linkedTasksRef.current[path] || [];
+      if (existing.length > 0 && existing.every((t) => t.status === "closed")) {
+        continue;
+      }
+      emptyPollCountRef.current[path] = 0;
+      void fetchLinkedTasks(path);
       pollTimersRef.current[path] = setInterval(() => {
-        fetchLinkedTasks(path);
-        fetchDocs();
-        // Cross-wake the Tasks page and the Agents page so any surface
-        // that happens to be open picks up the closure within a tick
-        // instead of waiting for its own independent poll cadence.
-        // Cheap: bumpTasks and bumpAgents just fan out a no-data event
-        // to local subscribers.
-        bumpTasks();
-        bumpAgents();
-      }, 1000);
+        void runBuildPollTick(path);
+      }, 2000);
     }
-    // Stop intervals for specs that are no longer building or whose
-    // tasks are all closed.
     for (const path of Object.keys(pollTimersRef.current)) {
-      const tasks = linkedTasks[path] || [];
-      const allClosed = tasks.length > 0 && tasks.every((t) => t.status === "closed");
-      const stillBuilding = activePaths.includes(path);
-      if (!stillBuilding || allClosed) {
-        clearInterval(pollTimersRef.current[path]);
-        delete pollTimersRef.current[path];
+      if (!activePaths.includes(path)) {
+        stopPollTimer(path);
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [buildResult]);
+
+  // Resume active build polls on tab visibility return and clean up all timers on unmount.
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        for (const path of Object.keys(pollTimersRef.current)) {
+          void runBuildPollTick(path);
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      // Cleanup on unmount.
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       for (const path of Object.keys(pollTimersRef.current)) {
         clearInterval(pollTimersRef.current[path]);
         delete pollTimersRef.current[path];
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [buildResult, linkedTasks]);
+  }, []);
 
   const handleToggleExpand = (path: string) => {
     if (expandedPath === path) {
@@ -1885,7 +1927,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                   {/* Expanded detail view */}
                   {isExpanded && (
                     <div className="border-t border-slate-200 dark:border-slate-800 px-5 pb-5" data-testid="spec-detail">
-                      {/* Spec body — read mode or inline editor */}
+                      {/* Spec body: read mode or inline editor */}
                       <div className="mt-4">
                         {editingPath === doc.path ? (
                           <div className="space-y-2">
@@ -2279,7 +2321,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                           >
                             {/* →2549: build confirmation card */}
                             <div className="mb-1 font-semibold text-blue-700 dark:text-blue-300">
-                              Build started — {doc.title}
+                              Build started: {doc.title}
                             </div>
                             <div className="text-slate-500 dark:text-slate-400 mb-2">
                               {buildResult[doc.path].built_at && (

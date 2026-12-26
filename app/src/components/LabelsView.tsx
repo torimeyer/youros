@@ -496,6 +496,7 @@ export default function LabelsView({ onFilterByLabel, activeLabelId, onLabelsCha
                 setNewName("");
                 setError(null);
               }}
+              aria-label="Close create label form"
               className="p-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
             >
               <Icon name="close" className="text-base" />
@@ -517,6 +518,7 @@ export default function LabelsView({ onFilterByLabel, activeLabelId, onLabelsCha
                 }`}
                 style={{ backgroundColor: color }}
                 title={color}
+                aria-label={`Color ${color}`}
               />
             ))}
           </div>
@@ -826,6 +828,7 @@ export default function LabelsView({ onFilterByLabel, activeLabelId, onLabelsCha
                             }
                             className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                             title="Share this label view"
+                            aria-label={`Share ${label.name}`}
                           >
                             <Icon name="share" className="text-base" />
                           </button>

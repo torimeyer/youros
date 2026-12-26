@@ -36,6 +36,7 @@ export default function MySetup() {
   const [error, setError] = useState(false)
   const [copied, setCopied] = useState(false)
   const [downloading, setDownloading] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
 
   useEffect(() => {
     api.get<SetupSummary>('/my-setup/summary')
@@ -44,21 +45,29 @@ export default function MySetup() {
   }, [])
 
   async function handleCopyMarkdown() {
+    setExportError(null)
     try {
       const resp = await fetch('/api/my-setup/export?format=markdown')
+      if (!resp.ok) {
+        throw new Error('Export failed')
+      }
       const text = await resp.text()
       await navigator.clipboard.writeText(text)
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     } catch {
-      // ignore
+      setExportError('Could not export your setup right now. Try again.')
     }
   }
 
   async function handleDownloadConfig() {
     setDownloading(true)
+    setExportError(null)
     try {
       const resp = await fetch('/api/my-setup/export?format=json')
+      if (!resp.ok) {
+        throw new Error('Export failed')
+      }
       const blob = await resp.blob()
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -67,7 +76,7 @@ export default function MySetup() {
       a.click()
       URL.revokeObjectURL(url)
     } catch {
-      // ignore
+      setExportError('Could not export your setup right now. Try again.')
     } finally {
       setDownloading(false)
     }
@@ -169,7 +178,7 @@ export default function MySetup() {
           <button
             data-testid="copy-markdown-btn"
             onClick={handleCopyMarkdown}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-600 text-slate-800 dark:text-slate-200 text-sm font-medium transition-colors"
+            className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 text-sm font-medium transition-colors"
           >
             <Icon name={copied ? 'check' : 'content_copy'} className="text-base" />
             {copied ? 'Copied!' : 'Copy as markdown'}
@@ -178,12 +187,17 @@ export default function MySetup() {
             data-testid="download-config-btn"
             onClick={handleDownloadConfig}
             disabled={downloading}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-600 text-slate-800 dark:text-slate-200 text-sm font-medium transition-colors disabled:opacity-50"
+            className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 text-sm font-medium transition-colors disabled:opacity-50"
           >
             <Icon name="download" className="text-base" />
             {downloading ? 'Downloading...' : 'Download config'}
           </button>
         </div>
+        {exportError && (
+          <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">
+            {exportError}
+          </p>
+        )}
       </div>
 
       {/* Shareable text block */}

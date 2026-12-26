@@ -17,9 +17,11 @@ function makeAgent(overrides: Partial<AgentInfo> = {}): AgentInfo {
 }
 
 describe("RecentAgentActions", () => {
-  it("renders Replan button for Meal Planner template", () => {
+  it("renders Replan button for Meal Planner template alongside Run again", () => {
     render(<RecentAgentActions agent={makeAgent({ template: "Meal Planner" })} />);
     expect(screen.getByTestId("action-replan")).toBeInTheDocument();
+    expect(screen.getByTestId("action-run-again")).toBeInTheDocument();
+    expect(screen.queryByTestId("action-save-to-gems")).not.toBeInTheDocument();
     expect(screen.getByText("Replan")).toBeInTheDocument();
   });
 
@@ -28,8 +30,11 @@ describe("RecentAgentActions", () => {
     expect(screen.getByTestId("action-replan")).toBeInTheDocument();
   });
 
-  it("renders Replan button for any template name containing planner (case insensitive)", () => {
-    render(<RecentAgentActions agent={makeAgent({ template: "Daily Planning" })} />);
+  it("renders Replan button for any template name containing planner or planning (case insensitive)", () => {
+    const { unmount } = render(<RecentAgentActions agent={makeAgent({ template: "Daily Planning" })} />);
+    expect(screen.getByTestId("action-replan")).toBeInTheDocument();
+    unmount();
+    render(<RecentAgentActions agent={makeAgent({ template: "Sprint Planning" })} />);
     expect(screen.getByTestId("action-replan")).toBeInTheDocument();
   });
 
@@ -38,9 +43,11 @@ describe("RecentAgentActions", () => {
     expect(screen.getByTestId("action-replan")).toBeInTheDocument();
   });
 
-  it("renders Save to gems button for gem-builder template", () => {
+  it("renders Save to gems button for gem-builder template alongside Run again", () => {
     render(<RecentAgentActions agent={makeAgent({ template: "gem-builder" })} />);
     expect(screen.getByTestId("action-save-to-gems")).toBeInTheDocument();
+    expect(screen.getByTestId("action-run-again")).toBeInTheDocument();
+    expect(screen.queryByTestId("action-replan")).not.toBeInTheDocument();
     expect(screen.getByText("Save to gems")).toBeInTheDocument();
   });
 
@@ -52,18 +59,30 @@ describe("RecentAgentActions", () => {
     expect(screen.queryByTestId("action-save-to-gems")).not.toBeInTheDocument();
   });
 
-  it("renders nothing when agent has no template", () => {
-    const { container } = render(<RecentAgentActions agent={makeAgent()} />);
+  it("renders nothing when agent has no template or empty template", () => {
+    const { container, unmount } = render(<RecentAgentActions agent={makeAgent()} />);
     expect(container.firstChild).toBeNull();
+    unmount();
+    const { container: emptyContainer } = render(<RecentAgentActions agent={makeAgent({ template: "" })} />);
+    expect(emptyContainer.firstChild).toBeNull();
   });
 
-  it("calls onRunAgain with correct args when Run again is clicked", async () => {
+  it("calls onRunAgain with correct args when Run again or Replan is clicked", async () => {
     const onRunAgain = vi.fn();
-    const { getByTestId } = render(
+    const { getByTestId, unmount } = render(
       <RecentAgentActions agent={makeAgent({ template: "some-template" })} onRunAgain={onRunAgain} />
     );
     getByTestId("action-run-again").click();
     expect(onRunAgain).toHaveBeenCalledWith(expect.stringContaining("some-template"), "some-template");
+    unmount();
+
+    const onReplan = vi.fn();
+    const { getByTestId: getReplanByTestId } = render(
+      <RecentAgentActions agent={makeAgent({ template: "Meal Planner" })} onRunAgain={onReplan} />
+    );
+    getReplanByTestId("action-replan").click();
+    expect(onReplan).toHaveBeenCalledOnce();
+    expect(onReplan.mock.calls[0][1]).toBe("Meal Planner");
   });
 
   it("calls onSaveGem when Save to gems is clicked", () => {
@@ -75,7 +94,7 @@ describe("RecentAgentActions", () => {
     expect(onSaveGem).toHaveBeenCalledWith("my-agent");
   });
 
-  it("renders Replan for Review template (not a planner — no Replan)", () => {
+  it("does not render Replan for Review template (not a planner, no Replan)", () => {
     render(<RecentAgentActions agent={makeAgent({ template: "Review" })} />);
     expect(screen.queryByTestId("action-replan")).not.toBeInTheDocument();
     expect(screen.getByTestId("action-run-again")).toBeInTheDocument();

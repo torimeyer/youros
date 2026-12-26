@@ -1001,7 +1001,7 @@ export function ChatPanel() {
   // we append a plain-language bubble and drop the entry so the
   // effect stops polling. Without this the chat goes silent after the
   // "Spawn agent" card until the user asks manually, which was the
-  // feedback regression Tori saw on optimize-inline-chat-speed.
+  // feedback regression seen on optimize-inline-chat-speed.
   type TrackedAgent = { name: string }
   const [trackedAgents, setTrackedAgents] = useState<TrackedAgent[]>([])
   const [stepProgress, setStepProgress] = useState<{ step: number; maxSteps: number } | null>(null)
@@ -1596,7 +1596,7 @@ export function ChatPanel() {
     } else if (lastMessage.type === 'memory_remove_ambiguous') {
       useMemoryToastStore.getState().triggerForgotAmbiguous(lastMessage.data as unknown as string[])
     } else if (lastMessage.type === 'memory_remove_failed') {
-      // No matching bullet — show a brief "I don't have a preference about that." toast.
+      // No matching bullet: show a brief "I don't have a preference about that." toast.
       useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
     } else if (lastMessage.type === 'plan_banner') {
       const data = lastMessage.data as unknown as { id: string; plan: string }
@@ -1717,7 +1717,7 @@ export function ChatPanel() {
       setActiveStreamingBubbleIds(new Set())
       // Mark the turn as finished. The drain useEffect below picks up
       // any queued messages when both isStreaming and placeholderAwaitingServer
-      // settle to false — this covers done AND all other terminal paths
+      // settle to false; this covers done AND all other terminal paths
       // (error, plan_banner, timeout) without needing per-handler cleanup.
       turnInFlightRef.current = false
       // Start the 500ms grace window before showing "Done." in the bubble.
@@ -1908,7 +1908,7 @@ export function ChatPanel() {
           updated[idx] = {
             ...last,
             content:
-              'No response after 10 seconds — the server may have restarted. ' +
+              'No response after 10 seconds: the server may have restarted. ' +
               'Please try again.',
             isError: true,
           }
@@ -1953,7 +1953,7 @@ export function ChatPanel() {
   // error, timeout, plan_banner, etc.), isStreaming and
   // placeholderAwaitingServer both settle to false. This effect fires at
   // that point and sends the next queued message so callers never need to
-  // think about the queue — they just call sendMessage and it happens.
+  // think about the queue; they just call sendMessage and it happens.
   useEffect(() => {
     if (isStreaming || placeholderAwaitingServer) return
     turnInFlightRef.current = false
@@ -2191,7 +2191,7 @@ export function ChatPanel() {
     }
   }, [runningAgentsList, runningAgentsConnected, trackedAgents])
 
-  // Spawn-agent follow-up feedback — WS-driven (replaces 30s HTTP poll).
+  // Spawn-agent follow-up feedback: WS-driven (replaces 30s HTTP poll).
   // When the backend transitions a tracked agent to a terminal state it
   // fires a delta on /api/ws/agents/state that includes `feedback` and
   // `terminal=true`. useRunningAgentsFeed writes this to lastTerminatedAgent
@@ -2878,7 +2878,7 @@ export function ChatPanel() {
   const handleInputKeyDown = (e: React.KeyboardEvent) => {
     if (tackKeyHandlerRef.current?.(e)) return
 
-    // Slash popover key handling — intercept before tack and send.
+    // Slash popover key handling: intercept before tack and send.
     if (slashQuery !== null && visibleSlashCommands.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
@@ -3443,7 +3443,7 @@ export function ChatPanel() {
                             // path where the set is not populated.
                             streaming={
                               // When any tool call is pending (result === undefined),
-                              // the pre-tool text is already finalized — Anthropic's
+                              // the pre-tool text is already finalized, since Anthropic's
                               // protocol sends all text tokens before the first tool_use.
                               // It's safe (and correct) to render markdown immediately
                               // rather than waiting for `done` which may never arrive
@@ -3514,13 +3514,13 @@ export function ChatPanel() {
                     )}
                   </div>
 
-                  {/* Receipts gate — amber/green pill when the model claims done (→1534). */}
+                  {/* Receipts gate: amber/green pill when the model claims done (->1534). */}
                   {msg.receiptsStatus
                     ? <ReceiptsPill status={msg.receiptsStatus} />
                     : msg.receiptsWarning && (
                       <div
                         data-testid="receipts-warning-bubble"
-                        className="mt-1.5 flex items-start gap-2 px-3 py-2 rounded-lg bg-yellow-500/10 border border-yellow-500/30 text-yellow-200 text-xs"
+                        className="mt-1.5 flex items-start gap-2 px-3 py-2 rounded-lg bg-yellow-500/10 border border-yellow-500/30 text-yellow-800 dark:text-yellow-200 text-xs"
                       >
                         <span className="shrink-0 mt-0.5">⚠</span>
                         <span>{msg.receiptsWarning}</span>
@@ -3528,7 +3528,7 @@ export function ChatPanel() {
                     )
                   }
 
-                  {/* File changes audit trail — inline collapsed diff + undo per file */}
+                  {/* File changes audit trail: inline collapsed diff + undo per file */}
                   {msg.role === 'assistant' && msg.turn_id && msg.fileChanges && msg.fileChanges.length > 0 && (
                     <FileChangesPanel turnId={msg.turn_id} files={msg.fileChanges} />
                   )}

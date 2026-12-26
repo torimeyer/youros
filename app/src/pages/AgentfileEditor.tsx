@@ -162,13 +162,13 @@ export default function AgentfileEditor() {
       <div className="flex items-center gap-3 mb-6">
         <button
           onClick={() => navigate("/agents")}
-          className="text-slate-600 dark:text-slate-400 hover:text-white transition-colors"
+          className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
           aria-label="Back to agents"
         >
           <Icon name="arrow_back" className="text-xl" />
         </button>
         <div>
-          <h1 className="text-white font-semibold text-lg">Edit agent setup</h1>
+          <h1 className="text-slate-900 dark:text-white font-semibold text-lg">Edit agent setup</h1>
           <p className="text-slate-500 text-xs">{name}</p>
         </div>
         <div className="ml-auto flex items-center gap-2">
@@ -192,7 +192,7 @@ export default function AgentfileEditor() {
           </button>
           <button
             onClick={() => setRawView(!rawView)}
-            className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400 hover:text-white px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-slate-600 transition-colors"
+            className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-slate-600 transition-colors"
             aria-label={rawView ? "Show form" : "View raw file"}
           >
             <Icon name={rawView ? "edit" : "code"} className="text-sm" />
@@ -310,7 +310,7 @@ export default function AgentfileEditor() {
               onChange={(e) => setForm({ ...form, description: e.target.value })}
               disabled={isBuiltin}
               placeholder="What does this agent do?"
-              className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
             />
           </div>
 
@@ -324,7 +324,7 @@ export default function AgentfileEditor() {
               value={form.model}
               onChange={(e) => setForm({ ...form, model: e.target.value })}
               disabled={isBuiltin}
-              className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm focus:outline-none focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {MODELS.map((m) => (
                 <option key={m.value} value={m.value}>{m.label}</option>
@@ -392,7 +392,7 @@ export default function AgentfileEditor() {
               disabled={isBuiltin}
               rows={6}
               placeholder="Describe what this agent should do when launched..."
-              className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed resize-y"
+              className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed resize-y"
             />
           </div>
 

@@ -126,7 +126,7 @@ function notifySidebarOnWrite(method: string, path: string): void {
   }
 }
 
-// Strip an accidental /api prefix from path — BASE already contains /api.
+// Strip an accidental /api prefix from path: BASE already contains /api.
 // Logs a warning in dev so callers can fix their paths at the source.
 function normalizePath(path: string): string {
   if (path.startsWith('/api/') || path === '/api') {
@@ -261,15 +261,20 @@ const SETTINGS_SAVE_TIMEOUT_MS = 5000
 // value. Recording lives here, at the single chokepoint every caller
 // (store setters, Settings handlers, wizard) already goes through.
 function patchWithSettingsBarrier<T>(path: string, body: unknown, options?: RequestOptions): Promise<T> {
-  if (path !== '/settings' || !body || typeof body !== 'object') {
-    return request<T>('PATCH', path, body, options)
+  const normalized = normalizePath(path)
+  if (
+    (normalized !== '/settings' && !normalized.startsWith('/settings?')) ||
+    !body ||
+    typeof body !== 'object'
+  ) {
+    return request<T>('PATCH', normalized, body, options)
   }
   const keys = Object.keys(body as Record<string, unknown>)
   recordSettingsWriteStart(keys)
   // Short per-attempt timeout: a hung save gives up after 5s and retries
   // on a fresh connection instead of eating the full default timeout
   // before anyone notices (→2777).
-  const req = request<T>('PATCH', path, body, {
+  const req = request<T>('PATCH', normalized, body, {
     retryOn502: 2,
     retryDelayMs: 300,
     timeoutMs: SETTINGS_SAVE_TIMEOUT_MS,

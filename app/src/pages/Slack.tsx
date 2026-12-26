@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import Icon from '../components/Icon'
 import PageShell from '../components/PageShell'
@@ -99,6 +99,7 @@ export default function Slack() {
   const [showCredForm, setShowCredForm] = useState(false)
   const [workspaces, setWorkspaces] = useState<SlackWorkspace[]>([])
   const [activeTeamId, setActiveTeamId] = useState<string | null>(null)
+  const messagesSeqRef = useRef(0)
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -127,21 +128,26 @@ export default function Slack() {
       const url = tid ? `/slack/channels?team_id=${encodeURIComponent(tid)}` : '/slack/channels'
       const res = await api.get<{ channels: SlackChannel[] }>(url)
       setChannels(res.channels || [])
-      writeChannelCache(teamId ?? '', res.channels || [])
+      writeChannelCache(tid ?? '', res.channels || [])
     } catch {
       setChannels((prev) => (prev.length > 0 ? prev : []))
     }
   }, [activeTeamId])
 
   const fetchMessages = useCallback(async (channelId: string) => {
+    const seq = ++messagesSeqRef.current
     setMessagesLoading(true)
     try {
       const res = await api.get<{ messages: SlackMessage[] }>(`/slack/messages/${channelId}`)
+      if (seq !== messagesSeqRef.current) return
       setMessages(res.messages || [])
     } catch {
+      if (seq !== messagesSeqRef.current) return
       setMessages([])
     } finally {
-      setMessagesLoading(false)
+      if (seq === messagesSeqRef.current) {
+        setMessagesLoading(false)
+      }
     }
   }, [])
 
@@ -233,20 +239,24 @@ export default function Slack() {
           if (next) {
             await fetchChannels(next)
           } else {
+            messagesSeqRef.current += 1
             setStatus({ connected: false, team_name: '', team_id: '', configured: false })
             setChannels([])
             clearChannelCache()
             setSelectedChannel(null)
             setMessages([])
+            setReplyOpenTs(null)
           }
         }
       } else {
+        messagesSeqRef.current += 1
         setStatus({ connected: false, team_name: '', team_id: '', configured: false })
         setWorkspaces([])
         setChannels([])
         clearChannelCache()
         setSelectedChannel(null)
         setMessages([])
+        setReplyOpenTs(null)
       }
     } catch {
       // ignore
@@ -254,15 +264,19 @@ export default function Slack() {
   }
 
   const handleSwitchWorkspace = async (teamId: string) => {
+    messagesSeqRef.current += 1
     setActiveTeamId(teamId)
     setSelectedChannel(null)
     setMessages([])
+    setReplyOpenTs(null)
     setChannels([])
     await fetchChannels(teamId)
   }
 
   const handleSelectChannel = (channelId: string) => {
     setSelectedChannel(channelId)
+    setMessages([])
+    setReplyOpenTs(null)
     fetchMessages(channelId)
   }
 
@@ -528,6 +542,7 @@ export default function Slack() {
                             data-testid={`slack-flag-${msg.ts}`}
                             onClick={() => handleFlag(msg)}
                             title="Flag for follow-up"
+                            aria-label="Flag for follow-up"
                             className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
                           >
                             <Icon
@@ -542,6 +557,7 @@ export default function Slack() {
                               setReplyOpenTs((prev) => (prev === msg.ts ? null : msg.ts))
                             }
                             title="Reply"
+                            aria-label="Reply"
                             className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
                           >
                             <Icon name="reply" size={16} className="text-slate-600 dark:text-slate-400" />
@@ -549,7 +565,8 @@ export default function Slack() {
                           <button
                             data-testid={`slack-needle-${msg.ts}`}
                             onClick={() => handleCreateTask(msg)}
-                            title="make a needle out of this"
+                            title="Create task from message"
+                            aria-label="Create task from message"
                             className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
                           >
                             <Icon
@@ -593,6 +610,7 @@ export default function Slack() {
                   <button
                     onClick={handleSend}
                     disabled={sending || !newMessage.trim()}
+                    aria-label="Send message"
                     className="px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
                   >
                     <Icon name="send" size={16} />

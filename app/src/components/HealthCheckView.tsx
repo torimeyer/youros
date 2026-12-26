@@ -277,7 +277,7 @@ export default function HealthCheckView() {
           <Icon name="health_and_safety" className="text-3xl text-emerald-400" />
         </div>
         <div className="text-center">
-          <h2 className="text-lg font-medium text-white mb-1">Task Health Check</h2>
+          <h2 className="text-lg font-medium text-slate-900 dark:text-white mb-1">Task Health Check</h2>
           <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md">
             Scan your open tasks for problems like duplicates and missing
             descriptions.
@@ -323,7 +323,7 @@ export default function HealthCheckView() {
                 <Icon name="auto_fix_high" className="text-xl text-emerald-400" />
               </div>
               <div>
-                <h3 className="text-sm font-medium text-white">Fix all issues?</h3>
+                <h3 className="text-sm font-medium text-slate-900 dark:text-white">Fix all issues?</h3>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
                   This will fix {fixableIssueCount} issue{fixableIssueCount === 1 ? "" : "s"} automatically. Duplicates are not included.
                 </p>
@@ -355,7 +355,7 @@ export default function HealthCheckView() {
             <Icon name="task_alt" className="text-sm" />
             Tasks checked
           </div>
-          <div className="text-2xl font-bold text-white">{summary.total}</div>
+          <div className="text-2xl font-bold text-slate-900 dark:text-white">{summary.total}</div>
         </div>
         <div className={`bg-white/60 dark:bg-slate-900/60 border rounded-lg p-4 ${
           allClean ? "border-emerald-500/30" : "border-amber-500/30"
@@ -363,13 +363,13 @@ export default function HealthCheckView() {
           <div className="flex items-center gap-2 text-xs mb-1">
             <Icon
               name={allClean ? "check_circle" : "warning"}
-              className={`text-sm ${allClean ? "text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}
+              className={`text-sm ${allClean ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}
             />
-            <span className={allClean ? "text-emerald-400" : "text-amber-600 dark:text-amber-400"}>
+            <span className={allClean ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}>
               Issues found
             </span>
           </div>
-          <div className={`text-2xl font-bold ${allClean ? "text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}>
+          <div className={`text-2xl font-bold ${allClean ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}>
             {totalProblems}
           </div>
         </div>
@@ -378,14 +378,14 @@ export default function HealthCheckView() {
             <Icon name="content_copy" className="text-sm" />
             Possible duplicates
           </div>
-          <div className="text-2xl font-bold text-white">{duplicates.length}</div>
+          <div className="text-2xl font-bold text-slate-900 dark:text-white">{duplicates.length}</div>
         </div>
         <div className="bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
           <div className="flex items-center gap-2 text-slate-600 dark:text-slate-400 text-xs mb-1">
             <Icon name="notes" className="text-sm" />
             Missing descriptions
           </div>
-          <div className="text-2xl font-bold text-white">
+          <div className="text-2xl font-bold text-slate-900 dark:text-white">
             {issueCountByType("no_description")}
           </div>
         </div>
@@ -393,7 +393,7 @@ export default function HealthCheckView() {
 
       {/* Rerun + Fix all buttons */}
       <div className="flex items-center justify-between">
-        <h3 className="text-sm font-medium text-white">
+        <h3 className="text-sm font-medium text-slate-900 dark:text-white">
           {allClean ? "Everything looks good!" : "Issues to review"}
         </h3>
         <div className="flex items-center gap-2">
@@ -538,14 +538,14 @@ export default function HealthCheckView() {
                       <span className="text-xs font-mono text-slate-600 dark:text-slate-400">
                         #{pair.task_a.id}
                       </span>
-                      <span className="text-white">{pair.task_a.title}</span>
-                      <span className="ml-auto text-xs text-emerald-400 font-medium">keep</span>
+                      <span className="text-slate-900 dark:text-white">{pair.task_a.title}</span>
+                      <span className="ml-auto text-xs text-emerald-600 dark:text-emerald-400 font-medium">keep</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-mono text-slate-600 dark:text-slate-400">
                         #{pair.task_b.id}
                       </span>
-                      <span className="text-white">{pair.task_b.title}</span>
+                      <span className="text-slate-900 dark:text-white">{pair.task_b.title}</span>
                       <span className="ml-auto text-xs text-red-600 dark:text-red-400 font-medium">close</span>
                     </div>
                   </div>
@@ -564,7 +564,7 @@ export default function HealthCheckView() {
               onClick={() => setIssueFilter("all")}
               className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
                 issueFilter === "all"
-                  ? "bg-slate-200 dark:bg-slate-700 text-white"
+                  ? "bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300"
               }`}
             >
@@ -579,7 +579,7 @@ export default function HealthCheckView() {
                   onClick={() => setIssueFilter(issueFilter === type ? "all" : type)}
                   className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
                     issueFilter === type
-                      ? "bg-slate-200 dark:bg-slate-700 text-white"
+                      ? "bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white"
                       : "text-slate-600 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300"
                   }`}
                 >

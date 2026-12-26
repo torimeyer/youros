@@ -30,12 +30,29 @@ function field(input: Record<string, unknown>, key: string): string {
   return typeof v === 'string' ? v : ''
 }
 
+function getApprovalTitle(tool: string): string {
+  switch (tool) {
+    case 'send_email':
+      return 'Send this email?'
+    case 'delete_emails':
+      return 'Delete these emails?'
+    case 'write_file':
+    case 'edit_file':
+      return 'Save changes to this file?'
+    case 'git_commit':
+      return 'Create this git commit?'
+    case 'chat_monitor':
+    case 'run_command':
+    default:
+      return 'Run this command?'
+  }
+}
+
 export function ToolApprovalCard({ request, input, onDecided }: Props) {
   const [state, setState] = useState<Decision>('pending')
   const [error, setError] = useState('')
 
-  const isEmail = request.tool === 'send_email'
-  const title = isEmail ? 'Send this email?' : 'Run this command?'
+  const title = getApprovalTitle(request.tool)
 
   const decide = async (kind: 'approve' | 'deny') => {
     setState('working')
@@ -54,15 +71,9 @@ export function ToolApprovalCard({ request, input, onDecided }: Props) {
   const busy = state === 'working'
   const decided = state === 'approved' || state === 'denied' || state === 'error'
 
-  return (
-    <div
-      data-testid="tool-approval-card"
-      role="group"
-      aria-label={title}
-      className="my-2 rounded-lg border border-amber-300 dark:border-amber-600/60 bg-amber-50 dark:bg-amber-900/20 p-3 text-sm"
-    >
-      <div className="font-medium text-amber-800 dark:text-amber-300 mb-2">{title}</div>
-      {isEmail ? (
+  const renderDetails = () => {
+    if (request.tool === 'send_email') {
+      return (
         <dl className="text-xs text-slate-700 dark:text-slate-200 space-y-1 mb-3">
           <div><dt className="inline font-medium">To: </dt><dd className="inline">{field(input, 'to')}</dd></div>
           <div><dt className="inline font-medium">Subject: </dt><dd className="inline">{field(input, 'subject')}</dd></div>
@@ -71,11 +82,94 @@ export function ToolApprovalCard({ request, input, onDecided }: Props) {
             <dd><pre className="whitespace-pre-wrap font-sans max-h-48 overflow-y-auto">{field(input, 'body')}</pre></dd>
           </div>
         </dl>
-      ) : (
-        <pre className="mb-3 whitespace-pre-wrap break-all font-mono text-xs text-slate-800 dark:text-slate-100 bg-white/70 dark:bg-slate-900/60 rounded p-2 max-h-48 overflow-y-auto">
-          {field(input, 'command')}
-        </pre>
-      )}
+      )
+    }
+
+    if (request.tool === 'delete_emails') {
+      const query = field(input, 'query')
+      const rawIds = Array.isArray(input.message_ids)
+        ? input.message_ids
+        : Array.isArray(input.ids)
+          ? input.ids
+          : []
+      const ids = rawIds.map((v) => String(v)).filter(Boolean)
+      const explicitCount =
+        typeof input.count === 'number'
+          ? input.count
+          : typeof input.max_results === 'number'
+            ? input.max_results
+            : ids.length
+      const permanent = input.permanent === true
+
+      return (
+        <div className="text-xs text-slate-700 dark:text-slate-200 space-y-1 mb-3">
+          <dl className="space-y-1">
+            {query && (
+              <div><dt className="inline font-medium">Query: </dt><dd className="inline font-mono">{query}</dd></div>
+            )}
+            {ids.length > 0 && (
+              <div><dt className="inline font-medium">IDs: </dt><dd className="inline font-mono break-all">{ids.join(', ')}</dd></div>
+            )}
+            {explicitCount > 0 && (
+              <div><dt className="inline font-medium">Count: </dt><dd className="inline">{explicitCount}</dd></div>
+            )}
+            {!query && ids.length === 0 && explicitCount === 0 && (
+              <div><dt className="inline font-medium">Target: </dt><dd className="inline font-mono break-all">{JSON.stringify(input)}</dd></div>
+            )}
+          </dl>
+          {permanent && (
+            <div className="mt-1.5 rounded border border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-950/40 px-2 py-1 font-medium text-red-700 dark:text-red-300">
+              Permanent deletion: these emails will be deleted permanently and cannot be recovered from Trash.
+            </div>
+          )}
+        </div>
+      )
+    }
+
+    if (request.tool === 'write_file' || request.tool === 'edit_file') {
+      return (
+        <dl className="text-xs text-slate-700 dark:text-slate-200 space-y-1 mb-3">
+          <div>
+            <dt className="inline font-medium">File: </dt>
+            <dd className="inline font-mono break-all bg-white/70 dark:bg-slate-900/60 rounded px-1.5 py-0.5">
+              {field(input, 'path') || JSON.stringify(input)}
+            </dd>
+          </div>
+        </dl>
+      )
+    }
+
+    if (request.tool === 'git_commit') {
+      return (
+        <dl className="text-xs text-slate-700 dark:text-slate-200 space-y-1 mb-3">
+          <div>
+            <dt className="font-medium mb-1">Commit message:</dt>
+            <dd>
+              <pre className="whitespace-pre-wrap break-words font-mono text-xs text-slate-800 dark:text-slate-100 bg-white/70 dark:bg-slate-900/60 rounded p-2 max-h-48 overflow-y-auto">
+                {field(input, 'message') || JSON.stringify(input)}
+              </pre>
+            </dd>
+          </div>
+        </dl>
+      )
+    }
+
+    return (
+      <pre className="mb-3 whitespace-pre-wrap break-all font-mono text-xs text-slate-800 dark:text-slate-100 bg-white/70 dark:bg-slate-900/60 rounded p-2 max-h-48 overflow-y-auto">
+        {field(input, 'command') || JSON.stringify(input)}
+      </pre>
+    )
+  }
+
+  return (
+    <div
+      data-testid="tool-approval-card"
+      role="group"
+      aria-label={title}
+      className="my-2 rounded-lg border border-amber-300 dark:border-amber-600/60 bg-amber-50 dark:bg-amber-900/20 p-3 text-sm"
+    >
+      <div className="font-medium text-amber-800 dark:text-amber-300 mb-2">{title}</div>
+      {renderDetails()}
       {!decided && (
         <div className="flex gap-2">
           <button

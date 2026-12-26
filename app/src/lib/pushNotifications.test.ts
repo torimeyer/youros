@@ -23,6 +23,7 @@ function setupPushEnv(opts?: {
   permission?: string
   requestPermission?: () => Promise<string>
   swReady?: unknown
+  hasRegistration?: boolean
 }) {
   if (opts?.hasPushManager !== false) {
     vi.stubGlobal('PushManager', class {})
@@ -40,10 +41,19 @@ function setupPushEnv(opts?: {
   vi.stubGlobal('Notification', notifObj)
 
   // Always set up a serviceWorker mock so isPushSupported() passes.
-  // Individual tests can override swReady to provide specific mocks.
+  // Individual tests can override swReady or hasRegistration to provide specific mocks.
   const swReadyTarget = opts?.swReady ?? {}
+  const readyPromise =
+    opts?.hasRegistration === false
+      ? new Promise(() => {})
+      : Promise.resolve(swReadyTarget)
   Object.defineProperty(navigator, 'serviceWorker', {
-    value: { ready: Promise.resolve(swReadyTarget) },
+    value: {
+      ready: readyPromise,
+      getRegistration: vi
+        .fn()
+        .mockResolvedValue(opts?.hasRegistration === false ? undefined : swReadyTarget),
+    },
     configurable: true,
     writable: true,
   })
@@ -110,6 +120,12 @@ describe('pushNotifications', () => {
         },
       }
       setupPushEnv({ hasPushManager: true, permission: 'granted', swReady: mockReg })
+      const result = await isSubscribed()
+      expect(result).toBe(false)
+    })
+
+    it('resolves false immediately without hanging on ready when no service worker is registered', async () => {
+      setupPushEnv({ hasPushManager: true, permission: 'granted', hasRegistration: false })
       const result = await isSubscribed()
       expect(result).toBe(false)
     })

@@ -7405,7 +7405,7 @@ describe('TodayDigestPanel', () => {
 // ---------------------------------------------------------------------------
 
 describe('Agents page - artifact links on completed cards (→2485)', () => {
-  const ARTIFACT_PATH = '/Users/tori/.youros/files/my-feature-agent-2026-07-06T14-30.md'
+  const ARTIFACT_PATH = '/Users/alex/.youros/files/my-feature-agent-2026-07-06T14-30.md'
 
   beforeEach(() => {
     vi.clearAllMocks()

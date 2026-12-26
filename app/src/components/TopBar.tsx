@@ -7,7 +7,6 @@ import { api } from '../lib/api'
 import { useAppStore } from '../stores/app'
 import { useNotificationStore } from '../stores/notifications'
 import { useNotificationsStore } from '../stores/notificationsStore'
-import { isPushSupported, isSubscribed } from '../lib/pushNotifications'
 
 const isMac = () => navigator.platform.toUpperCase().includes('MAC') || navigator.userAgent.toUpperCase().includes('MAC OS')
 const modKey = isMac() ? '⌘' : 'Ctrl+'
@@ -90,7 +89,7 @@ function extractDigestFromResponse(payload: unknown): FocusDigestData | null {
 // cover the common demo flows (roadmap generation, agent finished,
 // sync-status, task overdue, spec/feature completion) without toasting
 // chatter. spec_complete is included because a Build-it landing is one
-// of the loudest wins in the app and Tori must never miss it: without
+// of the loudest wins in the app and the user must never miss it: without
 // this row, the backend wrote "Your feature is live" to the drawer but
 // no toast popped, making the landing feel silent.
 const TOAST_WORTHY_PERSISTENT_TYPES = new Set<string>([
@@ -342,13 +341,6 @@ export default function TopBar() {
       setSuppressedCount((prev) => prev + newlyHeld)
     }
   }, [wsNotifications, addPersistentToast, snapshotReceived, focusActive])
-
-  // Check push subscription state on mount
-  useEffect(() => {
-    if (isPushSupported()) {
-      isSubscribed().catch(() => {})
-    }
-  }, [])
 
   // Track online/offline state
   useEffect(() => {

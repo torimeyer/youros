@@ -31,6 +31,10 @@ export function getPermissionState(): NotificationPermission {
  */
 export async function isSubscribed(): Promise<boolean> {
   if (!isPushSupported()) return false
+  if (typeof navigator.serviceWorker.getRegistration === 'function') {
+    const existing = await navigator.serviceWorker.getRegistration()
+    if (!existing) return false
+  }
   const reg = await navigator.serviceWorker.ready
   const sub = await reg.pushManager.getSubscription()
   return sub !== null
@@ -89,6 +93,10 @@ export async function subscribe(): Promise<SubscribeResult> {
  */
 export async function unsubscribe(): Promise<boolean> {
   if (!isPushSupported()) return false
+  if (typeof navigator.serviceWorker.getRegistration === 'function') {
+    const existing = await navigator.serviceWorker.getRegistration()
+    if (!existing) return false
+  }
 
   const reg = await navigator.serviceWorker.ready
   const subscription = await reg.pushManager.getSubscription()

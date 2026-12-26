@@ -1,29 +1,49 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRunningAgentsStore, type RunningAgent, type TerminatedAgent } from '../stores/runningAgents'
 import { isDismissed, onAgentsChange } from '../lib/sidebarBus'
-import { isUserSpawnedAgent, ACTIVE_HEARTBEAT_FRESHNESS_MS } from '../lib/agentUtils'
+import {
+  isUserSpawnedAgent,
+  isAgentActive,
+  ACTIVE_HEARTBEAT_FRESHNESS_MS,
+} from '../lib/agentUtils'
 import { api } from '../lib/api'
 
-const ACTIVE_STATUSES = new Set(['running', 'spawned', 'starting', 'stalled'])
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && Boolean(document.hidden)
+}
 
 /**
  * Exclude dead/stale ghost rows (explicit null PID or heartbeat older than
- * ACTIVE_HEARTBEAT_FRESHNESS_MS) so the sidebar agent badge matches the
- * Agents page's Active Sessions list, while still accepting minimal mock
- * fixtures that omit liveness metadata.
+ * ACTIVE_HEARTBEAT_FRESHNESS_MS) and align stalled-agent liveness with
+ * isAgentActive so the sidebar agent badge matches the Agents page's Active
+ * Sessions list, while still accepting minimal mock fixtures that omit
+ * liveness metadata.
  */
 export function isLiveFeedAgent(agent: RunningAgent, now: number = Date.now()): boolean {
   if (agent.name === 'daemon' || isDismissed(agent.name) || !isUserSpawnedAgent(agent)) return false
-  if (!ACTIVE_STATUSES.has(agent.status) && agent.status !== 'terminated_stale') return false
+  const hasLivenessMetadata =
+    agent.last_heartbeat_at !== undefined || agent.pid !== undefined
+  if (!hasLivenessMetadata && agent.status === 'stalled') {
+    return true
+  }
+  if (
+    !isAgentActive(
+      { status: agent.status, last_heartbeat_at: agent.last_heartbeat_at ?? undefined },
+      now,
+    )
+  ) {
+    return false
+  }
   if (agent.last_heartbeat_at) {
     const age = now - Date.parse(agent.last_heartbeat_at)
     if (!Number.isNaN(age)) {
       return age <= ACTIVE_HEARTBEAT_FRESHNESS_MS
     }
   }
-  if (agent.status === 'terminated_stale' || agent.pid === null) return false
+  if (agent.pid === null) return false
   return true
 }
+
 const FALLBACK_DELAY_MS = 3000
 const FALLBACK_POLL_MS = 2000
 // A burst of agent events (spawn wave, sweep) collapses into one refetch.
@@ -189,8 +209,7 @@ export function useRunningAgentsFeed() {
   useEffect(() => {
     setConnected(isHealthy)
 
-    if (isHealthy) {
-      // Stream connected and latest snapshot succeeded: stop fallback polling
+    const stopFallbackPolling = () => {
       if (fallbackTimerRef.current !== null) {
         clearTimeout(fallbackTimerRef.current)
         fallbackTimerRef.current = null
@@ -199,21 +218,42 @@ export function useRunningAgentsFeed() {
         clearInterval(pollRef.current)
         pollRef.current = null
       }
+    }
+
+    const startFallbackPolling = () => {
+      if (isHealthy || isDocumentHidden()) return
+      if (pollRef.current === null && fallbackTimerRef.current === null) {
+        fallbackTimerRef.current = setTimeout(() => {
+          fallbackTimerRef.current = null
+          if (pollRef.current !== null || isDocumentHidden()) return
+          pollRef.current = setInterval(() => {
+            if (isDocumentHidden()) return
+            void refetchSnapshot()
+          }, FALLBACK_POLL_MS)
+        }, FALLBACK_DELAY_MS)
+      }
+    }
+
+    if (isHealthy) {
+      // Stream connected and latest snapshot succeeded: stop fallback polling
+      stopFallbackPolling()
       return
     }
 
     // Stream down or snapshot poll failed: start fallback poll after FALLBACK_DELAY_MS
-    if (pollRef.current === null && fallbackTimerRef.current === null) {
-      fallbackTimerRef.current = setTimeout(() => {
-        fallbackTimerRef.current = null
-        if (pollRef.current !== null) return
-        pollRef.current = setInterval(() => {
-          void refetchSnapshot()
-        }, FALLBACK_POLL_MS)
-      }, FALLBACK_DELAY_MS)
+    startFallbackPolling()
+
+    const onVisibilityChange = () => {
+      if (isDocumentHidden()) {
+        stopFallbackPolling()
+      } else {
+        startFallbackPolling()
+      }
     }
+    document.addEventListener('visibilitychange', onVisibilityChange)
 
     return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       if (fallbackTimerRef.current !== null) {
         clearTimeout(fallbackTimerRef.current)
         fallbackTimerRef.current = null
@@ -222,15 +262,27 @@ export function useRunningAgentsFeed() {
   }, [isHealthy, setConnected, refetchSnapshot])
 
   // Heartbeats can expire without a terminal event. Reconcile while the
-  // stream is quiet, after local mutations, and on return from sleep.
+  // stream is quiet, after local mutations, and on return from sleep or hidden tab.
   useEffect(() => {
     const unsubscribe = onAgentsChange(scheduleRefetch)
-    const timer = isHealthy ? setInterval(refetchSnapshot, 30_000) : null
+    const timer = isHealthy
+      ? setInterval(() => {
+          if (isDocumentHidden()) return
+          void refetchSnapshot()
+        }, 30_000)
+      : null
+    const onVisibilityChange = () => {
+      if (!isDocumentHidden()) {
+        scheduleRefetch()
+      }
+    }
     window.addEventListener('focus', scheduleRefetch)
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       unsubscribe()
       if (timer !== null) clearInterval(timer)
       window.removeEventListener('focus', scheduleRefetch)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       if (refetchTimerRef.current !== null) clearTimeout(refetchTimerRef.current)
       refetchTimerRef.current = null
     }

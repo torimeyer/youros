@@ -1011,7 +1011,7 @@ export default function Settings() {
     if (!ok) return;
     setWipeDataError(null);
     try {
-      await api.delete('/settings/data');
+      await api.delete('/settings/data?confirm=true');
       window.location.reload();
     } catch {
       setWipeDataError('Something went wrong. Please try again.');

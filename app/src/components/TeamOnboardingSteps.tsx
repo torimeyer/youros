@@ -145,7 +145,11 @@ export function InviteTeamStep({
           {inviteEmails.map((email) => (
             <div key={email} className={`flex items-center justify-between px-3 py-2 rounded-lg ${darkMode ? 'bg-slate-100 dark:bg-slate-800/50' : 'bg-gray-100'}`}>
               <span className={`text-sm ${darkMode ? 'text-slate-700 dark:text-slate-300' : 'text-slate-700'}`}>{email}</span>
-              <button onClick={() => removeEmail(email)} className="text-slate-500 hover:text-red-600 dark:hover:text-red-400 transition-colors">
+              <button
+                onClick={() => removeEmail(email)}
+                aria-label={`Remove ${email}`}
+                className="text-slate-500 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+              >
                 <Icon name="close" size={16} />
               </button>
             </div>

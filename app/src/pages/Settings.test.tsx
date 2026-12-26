@@ -12,6 +12,7 @@ vi.mock('../lib/api', () => ({
     post: vi.fn().mockResolvedValue({}),
     put: vi.fn().mockResolvedValue({}),
     patch: vi.fn().mockResolvedValue({}),
+    delete: vi.fn().mockResolvedValue({}),
   },
 }))
 
@@ -174,10 +175,10 @@ describe('Settings', () => {
       renderSettings()
       const input = screen.getByDisplayValue('yourOS')
       // onChange queues the value; blur fires immediately after (navigate-away pattern).
-      fireEvent.change(input, { target: { value: 'ToriOS' } })
+      fireEvent.change(input, { target: { value: 'CustomOS' } })
       const patchCallsBeforeBlur = mockedApiPatch.mock.calls.length
       fireEvent.blur(input)
-      // No additional PATCH from blur — it saw lastQueuedOsName === 'ToriOS' and skipped.
+      // No additional PATCH from blur: it saw lastQueuedOsName === 'CustomOS' and skipped.
       expect(mockedApiPatch.mock.calls.length).toBe(patchCallsBeforeBlur)
     })
 
@@ -188,7 +189,7 @@ describe('Settings', () => {
       useAppStore.setState({ osName: 'DirectlySetOS' })
       renderSettings()
       const input = screen.getByDisplayValue('DirectlySetOS')
-      // Blur without any onChange — value was never queued, so blur must send it.
+      // Blur without any onChange: value was never queued, so blur must send it.
       fireEvent.blur(input)
       expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { os_name: 'DirectlySetOS' })
     })
@@ -1022,12 +1023,12 @@ describe('Settings - Enter key submit', () => {
     })
 
     const osInput = await screen.findByDisplayValue('yourOS')
-    fireEvent.change(osInput, { target: { value: 'ToriOS' } })
+    fireEvent.change(osInput, { target: { value: 'CustomOS' } })
     fireEvent.keyDown(osInput, { key: 'Enter' })
 
     // handleOsNameBlur sets store and patches settings
     await waitFor(() => {
-      expect(useAppStore.getState().osName).toBe('ToriOS')
+      expect(useAppStore.getState().osName).toBe('CustomOS')
     })
   })
 
@@ -1097,7 +1098,7 @@ describe('Settings - Enter key submit', () => {
     it('test_standing_instructions_hydrates_from_server_on_mount', async () => {
       // The textarea must be populated from GET /api/settings on first render
       // so the user sees their existing instructions. The bug report was that
-      // this did not happen and Tori's stored value looked lost.
+      // this did not happen and the user's stored value looked lost.
       vi.mocked(api.get).mockImplementation((url: string) => {
         if (url === '/settings') {
           return Promise.resolve({
@@ -2009,7 +2010,7 @@ describe('Settings load path never echoes accent color, default model, or termin
     expect(staleTerms).toHaveLength(0)
   })
 
-  // →2778: barrier tests — a save on the wire before fetchStartedAt must block
+  // →2778: barrier tests: a save on the wire before fetchStartedAt must block
   // the fetched reply even when the local value did not change during the request
 
   it('a fetch reply that arrived while an accent_color save was on the wire is discarded (→2778)', async () => {
@@ -2118,15 +2119,15 @@ describe('Settings mounts the MCP tool installer (S021, →2925)', () => {
 
   it('shows the Allow in chat checkbox for an installed server on the settings screen', async () => {
     vi.mocked(api.get).mockImplementation((path: string) => {
-      if (path === '/api/mcp/catalog') {
+      if (path === '/mcp/catalog') {
         return Promise.resolve({
           catalog: [
             { name: 'Slack', description: 'Send messages and read channels', icon: 'forum', npm_package: '@modelcontextprotocol/server-slack', requires_auth: false },
           ],
         })
       }
-      if (path === '/api/mcp/installed') return Promise.resolve({ installed: ['Slack'] })
-      if (path === '/api/settings') return Promise.resolve({ mcp_servers: [] })
+      if (path === '/mcp/installed') return Promise.resolve({ installed: ['Slack'] })
+      if (path === '/settings') return Promise.resolve({ mcp_servers: [] })
       return Promise.resolve({})
     })
     renderSettings()
@@ -2147,6 +2148,29 @@ describe('Settings mounts the MCP tool installer (S021, →2925)', () => {
     const source = fs.readFileSync(sourcePath!, 'utf8')
     expect(source).toContain("import McpInstaller from '../components/McpInstaller'")
     expect(source).toContain('<McpInstaller')
+  })
+})
+
+describe('Settings: Delete all data confirmation', () => {
+  it('calls DELETE /settings/data?confirm=true when confirmed', async () => {
+    vi.clearAllMocks()
+    const reloadMock = vi.fn()
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      writable: true,
+      value: { ...window.location, reload: reloadMock },
+    })
+    renderSettings()
+    const prefBtn = screen.getAllByRole('button').find(b => b.textContent?.trim() === 'Preferences')
+    if (prefBtn) fireEvent.click(prefBtn)
+
+    fireEvent.click(screen.getByTestId('delete-all-data-button'))
+    const confirmBtn = await screen.findByRole('button', { name: 'Delete everything' })
+    fireEvent.click(confirmBtn)
+
+    await waitFor(() => {
+      expect(api.delete).toHaveBeenCalledWith('/settings/data?confirm=true')
+    })
   })
 })
 

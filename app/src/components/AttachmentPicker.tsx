@@ -70,7 +70,7 @@ function FileRow({
         {name.split('.').pop()?.slice(0, 3) ?? '?'}
       </div>
       <div className="flex-1 min-w-0">
-        <div className="text-sm text-white truncate group-hover:text-pink-700 dark:hover:text-pink-300 transition-colors">
+        <div className="text-sm text-slate-900 dark:text-white truncate group-hover:text-pink-700 dark:group-hover:text-pink-300 transition-colors">
           {name}
         </div>
         <div className="text-xs text-slate-500 truncate">{subtitle}</div>
@@ -227,12 +227,12 @@ export default function AttachmentPicker({ open, onSelect, onClose }: Props) {
       >
         {/* Header */}
         <div className="flex items-center justify-between px-4 pt-4 pb-0 shrink-0">
-          <h2 className="text-white font-semibold text-sm">Add attachment</h2>
+          <h2 className="text-slate-900 dark:text-white font-semibold text-sm">Add attachment</h2>
           <button
             type="button"
             data-testid="attachment-picker-close"
             onClick={onClose}
-            className="text-slate-500 hover:text-white transition-colors text-lg leading-none"
+            className="text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors text-lg leading-none"
             aria-label="Close"
           >
             ×

@@ -48,6 +48,36 @@ import ReceiptPanel from "../components/ReceiptPanel";
 import HandoffRuntimeModal from "../components/HandoffRuntimeModal";
 import { useAppStore } from "../stores/app";
 import { useRunningAgentsStore } from "../stores/runningAgents";
+import { isTerminalAgentStatus } from "../lib/agentUtils";
+
+interface RunningAgentLike {
+  status?: string | null;
+  task_id?: string | null;
+  needle_id?: string | number | null;
+  label?: string | null;
+  build_state?: "running" | "queued" | null;
+}
+
+function deriveRunningAgentState(agents: readonly RunningAgentLike[]) {
+  const next = new Set<string>();
+  const nextBuildStates = new Map<string, "running" | "queued">();
+  for (const a of agents) {
+    if (isTerminalAgentStatus(a.status)) continue;
+    if (a.task_id) next.add(a.task_id);
+    if (a.needle_id) next.add(`→${a.needle_id}`);
+    if (a.label) {
+      const needleInLabel = a.label.match(/^[a-z_]+-(\d{3,6})-/);
+      if (needleInLabel) next.add(`→${needleInLabel[1]}`);
+      for (const tok of a.label.split(/[^A-Za-z0-9_-]+/)) {
+        if (tok) next.add(tok);
+      }
+    }
+    if (a.build_state && a.task_id) {
+      nextBuildStates.set(a.task_id, a.build_state);
+    }
+  }
+  return { next, nextBuildStates };
+}
 
 interface Task {
   id: string;
@@ -194,12 +224,11 @@ export function getFirstSentence(text: string): string {
 // First-paint cache (needle 299).
 //
 // Why this exists:
-//   Tori filed the same bug three times. /tasks and /agents showed an
-//   empty "Loading..." state for several seconds every time she opened
-//   the pages cold. Rounds 275 and 278 fixed the backend but she still
-//   saw the blank first paint because the page renders empty until the
-//   fetch resolves. The render path measured under 300ms in tests with
-//   fake latency but that is not what Tori sees. In a real cold browser
+//   /tasks and /agents previously showed an empty "Loading..." state for
+//   several seconds every time the user opened the pages cold. Fixing the
+//   backend alone still left a blank first paint because the page rendered
+//   empty until the fetch resolved. The render path measured under 300ms in
+//   tests with fake latency, whereas in a real cold browser
 //   the gap between mount and first data is whatever the slowest thing
 //   in the pipeline takes: vite transform, JS parse, fetch, React
 //   commit, StrictMode double mount.
@@ -209,8 +238,8 @@ export function getFirstSentence(text: string): string {
 //   VERY FIRST render on the next visit paints rows from that cache
 //   instead of an empty state. The live fetch still fires in the
 //   background and overwrites the cache when it arrives. Worst case
-//   Tori sees slightly stale rows for a fraction of a second before
-//   they refresh. Best case she never sees "Loading tasks..." again.
+//   the user sees slightly stale rows for a fraction of a second before
+//   they refresh. Best case they never see "Loading tasks..." again.
 //
 // The invariant, enforced by regression tests in Tasks.test.tsx:
 //   Every page that fetches primary data on mount must paint real rows
@@ -328,7 +357,7 @@ export default function Tasks() {
   );
   // Real-time agent list from the app-level WS feed (useRunningAgentsFeed in App.tsx).
   const storeAgents = useRunningAgentsStore((s) => s.agents);
-  // Build state per task_id: "running" | "queued" — only set for tasks that
+  // Build state per task_id: "running" | "queued", only set for tasks that
   // have a comprehensive build agent tracked in the build queue.
   const [buildStateByTaskId, setBuildStateByTaskId] = useState<
     Map<string, "running" | "queued">
@@ -539,51 +568,10 @@ export default function Tasks() {
     const refreshAgents = async () => {
       try {
         const resp = await api.get("/agents") as {
-          agents?: Array<{
-            status?: string;
-            task_id?: string | null;
-            needle_id?: string | null;
-            label?: string | null;
-            build_state?: "running" | "queued" | null;
-          }>;
+          agents?: RunningAgentLike[];
         };
         if (cancelled) return;
-        const next = new Set<string>();
-        const nextBuildStates = new Map<string, "running" | "queued">();
-        const terminal = new Set([
-          "completed",
-          "succeeded",
-          "failed",
-          "error",
-          "cancelled",
-          "canceled",
-          "stopped",
-          "timeout",
-        ]);
-        for (const a of resp?.agents ?? []) {
-          const isRunning = !a.status || !terminal.has(a.status.toLowerCase());
-          if (!isRunning) continue;
-          if (a.task_id) next.add(a.task_id);
-          // Needle-linked agents carry needle_id instead of task_id.
-          // Task ids in the UI are formatted as "→<needle_id>" (→ + number).
-          if (a.needle_id) next.add(`→${a.needle_id}`);
-          // Some agents encode the task id in their label, e.g.
-          // "plan/task-123" or "comprehensive/task-123". Accept any
-          // label containing a token that matches a known task id.
-          if (a.label) {
-            // Extract needle ID from names like "fix-1062-description-hash"
-            const needleInLabel = a.label.match(/^[a-z_]+-(\d{3,6})-/)
-            if (needleInLabel) next.add(`→${needleInLabel[1]}`)
-            for (const tok of a.label.split(/[^A-Za-z0-9_-]+/)) {
-              if (tok) next.add(tok);
-            }
-          }
-          // Track build_state for comprehensive builds so we can show
-          // "Building" vs "Queued" pills instead of the generic "In progress".
-          if (a.build_state && a.task_id) {
-            nextBuildStates.set(a.task_id, a.build_state);
-          }
-        }
+        const { next, nextBuildStates } = deriveRunningAgentState(resp?.agents ?? []);
         setRunningAgentTaskIds(next);
         setBuildStateByTaskId(nextBuildStates);
       } catch {
@@ -591,7 +579,9 @@ export default function Tasks() {
       }
     };
     refreshAgents();
-    const interval = setInterval(refreshAgents, 30000);
+    const interval = setInterval(() => {
+      if (!document.hidden) refreshAgents();
+    }, 30000);
     return () => {
       cancelled = true;
       clearInterval(interval);
@@ -599,33 +589,15 @@ export default function Tasks() {
   }, []);
 
   // Real-time fast path: re-derive runningAgentTaskIds from the app-level
-  // running agents store (populated by useRunningAgentsFeed → /ws/agents/state).
+  // running agents store (populated by useRunningAgentsFeed -> /ws/agents/state).
   // Fires within milliseconds of a WS delta instead of waiting up to 3s for
   // the HTTP poll above. The HTTP poll remains as a safety-net when WS drops.
   useEffect(() => {
-    const terminal = new Set(["completed", "succeeded", "failed", "error", "cancelled", "canceled", "stopped", "timeout"]);
-    const next = new Set<string>();
-    const nextBuildStates = new Map<string, "running" | "queued">();
-    for (const a of storeAgents) {
-      const isRunning = !a.status || !terminal.has(a.status.toLowerCase());
-      if (!isRunning) continue;
-      if (a.task_id) next.add(a.task_id);
-      if (a.needle_id) next.add(`→${a.needle_id}`);
-      if (a.label) {
-        const needleInLabel = a.label.match(/^[a-z_]+-(\d{3,6})-/);
-        if (needleInLabel) next.add(`→${needleInLabel[1]}`);
-        for (const tok of a.label.split(/[^A-Za-z0-9_-]+/)) {
-          if (tok) next.add(tok);
-        }
-      }
-      if (a.build_state && a.task_id) {
-        nextBuildStates.set(a.task_id, a.build_state);
-      }
-    }
+    const { next, nextBuildStates } = deriveRunningAgentState(storeAgents);
     // Functional updater: return prev when contents are identical so React
     // skips the re-render. Without this guard, every storeAgents reference
     // change (e.g. the 2s fallback poll in useRunningAgentsFeed) produces a
-    // new Set/Map object → Object.is fails → infinite render loop (→1730).
+    // new Set/Map object -> Object.is fails -> infinite render loop (->1730).
     setRunningAgentTaskIds(prev => {
       if (prev.size === next.size && [...next].every(id => prev.has(id))) return prev;
       return next;
@@ -657,7 +629,7 @@ export default function Tasks() {
       fetchTasks();
     });
     const interval = setInterval(() => {
-      fetchTasks();
+      if (!document.hidden) fetchTasks();
     }, 3000);
     return () => {
       off();
@@ -853,11 +825,17 @@ export default function Tasks() {
   };
 
   const deleteTask = (id: string) => {
-    // Cancel any previous pending delete
+    // Cancel any previous pending delete and flush it immediately while keeping
+    // its ID in pendingDeleteIdsRef until the DELETE request settles.
     if (undoDelete) {
+      const flushedId = undoDelete.task.id;
       clearTimeout(undoDelete.timer);
-      api.delete(`/tasks/${undoDelete.task.id}`).catch(() => {});
-      pendingDeleteIdsRef.current.delete(undoDelete.task.id);
+      api
+        .delete(`/tasks/${flushedId}`)
+        .catch(() => {})
+        .finally(() => {
+          pendingDeleteIdsRef.current.delete(flushedId);
+        });
     }
 
     const task = tasks.find((t) => t.id === id);
@@ -1078,7 +1056,7 @@ export default function Tasks() {
   // run tests, run pytest and tsc, only report done when everything is green.
   //
   // The backend accepts template="comprehensive" as the primary name
-  // and template="saa" as an alias, to match Tori's muscle memory.
+  // and template="saa" as a backwards-compatible alias.
   // We post "comprehensive" from the UI to keep telemetry clean.
   type SpawnMode = "plan" | "comprehensive" | "quick";
 
@@ -1095,7 +1073,7 @@ export default function Tasks() {
       let bannerLabel: string;
       // Build-mode spawns route to isolation="worktree" because their prompts
       // contain edit verbs ("implement"). The server rejects locks:["*"] for
-      // worktree spawns — the wildcard is the read-only opt-out only.
+      // worktree spawns, because the wildcard is the read-only opt-out only.
       // Plan-mode spawns have no edit verbs so they get isolation="none" where
       // locks:["*"] is the correct opt-out. Use a task-specific lock so
       // parallel spawns for different tasks never conflict with each other,
@@ -1842,9 +1820,13 @@ export default function Tasks() {
       <div data-tour="tasks">
         {/* Banner */}
         {banner && banner.trim() && (
-          <div className="mb-4 px-4 py-3 bg-purple-500/20 border border-purple-500/40 rounded-lg text-sm text-purple-200 flex items-center justify-between">
+          <div className="mb-4 px-4 py-3 bg-purple-500/20 border border-purple-500/40 rounded-lg text-sm text-purple-900 dark:text-purple-200 flex items-center justify-between">
             <span>{banner}</span>
-            <button onClick={() => setBanner(null)} className="text-purple-600 dark:text-purple-400 hover:text-white ml-4">
+            <button
+              onClick={() => setBanner(null)}
+              aria-label="Dismiss banner"
+              className="text-purple-600 dark:text-purple-400 hover:text-purple-900 dark:hover:text-white ml-4"
+            >
               <Icon name="close" className="text-base" />
             </button>
           </div>
@@ -2086,6 +2068,8 @@ export default function Tasks() {
                 <input
                   ref={inputRef}
                   type="text"
+                  data-testid="quick-add-task-input"
+                  aria-label="New task title"
                   value={newTaskTitle}
                   onChange={(e) => setNewTaskTitle(e.target.value)}
                   onKeyDown={handleKeyDown}
@@ -2095,6 +2079,8 @@ export default function Tasks() {
               </div>
               <button
                 onClick={addTask}
+                data-testid="quick-add-task-submit"
+                aria-label="Add task"
                 className="w-11 h-11 sm:w-9 sm:h-9 flex items-center justify-center bg-blue-600 hover:bg-blue-500 rounded-lg text-white shrink-0 transition-colors"
               >
                 <Icon name="add" className="text-lg" />
@@ -2901,7 +2887,7 @@ export default function Tasks() {
                         </div>
                       )}
 
-                      {/* Notes editor — shown at the bottom of the context tab */}
+                      {/* Notes editor: shown at the bottom of the context tab */}
                       {detailTab === "context" && (
                         <div className="mt-4 border-t border-slate-200 dark:border-slate-700 pt-4">
                           <h4 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide mb-2">Notes</h4>
@@ -3241,10 +3227,10 @@ export default function Tasks() {
             <div className="flex items-center justify-between mt-6 text-sm" data-testid="tasks-footer">
               <div className="flex items-center gap-4 flex-wrap">
                 <span className="text-slate-600 dark:text-slate-400" data-testid="footer-open-count">
-                  <span className="text-white font-medium">{visibleCount}</span> Open
+                  <span className="text-slate-900 dark:text-white font-medium">{visibleCount}</span> Open
                 </span>
                 <span className="text-slate-600 dark:text-slate-400" data-testid="footer-closed-count">
-                  <span className="text-white font-medium">{closedCount}</span> Closed
+                  <span className="text-slate-900 dark:text-white font-medium">{closedCount}</span> Closed
                 </span>
                 {filtersHidingAllTasks && (
                   <span className="text-slate-500 text-xs" data-testid="filters-hiding-hint">
@@ -3371,11 +3357,11 @@ export default function Tasks() {
         >
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-6 max-w-lg w-full mx-4 shadow-xl">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-white text-lg font-semibold">Clarify before building</h2>
+              <h2 className="text-slate-900 dark:text-white text-lg font-semibold">Clarify before building</h2>
               <button
                 type="button"
                 onClick={() => setPendingClaritySpawn(null)}
-                className="text-slate-600 dark:text-slate-400 hover:text-white"
+                className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
                 aria-label="Close"
               >
                 <Icon name="close" />

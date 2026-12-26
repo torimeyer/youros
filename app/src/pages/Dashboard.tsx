@@ -24,7 +24,6 @@ import {
   type DashboardWidgetSize,
 } from '../stores/app';
 import { useDashboardStore } from '../stores/dashboardStore';
-import { useDashboardFeed } from '../hooks/useDashboardFeed';
 import { ClampedDescription } from '../components/ClampedDescription';
 import CalendarGridWidget from '../components/CalendarGridWidget';
 import MissionControlFleetStrip from '../components/MissionControlFleetStrip';
@@ -287,7 +286,6 @@ function readCalendarRange(): CalendarRange {
 }
 
 export default function Dashboard() {
-  useDashboardFeed();
   const navigate = useNavigate();
   const chatOpen = useAppStore((s) => s.chatOpen);
   const toggleChat = useAppStore((s) => s.toggleChat);
@@ -334,6 +332,7 @@ export default function Dashboard() {
   // compact. Undefined while the first fetch is in flight, [] when
   // the fetch returns nothing in the window.
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[] | undefined>(undefined);
+  const calendarReqSeqRef = useRef(0);
   const [quickAddTaskOpen, setQuickAddTaskOpen] = useState(false);
   const [quickSpawnOpen, setQuickSpawnOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
@@ -375,9 +374,11 @@ export default function Dashboard() {
   // day/week/month through end of the window). No hard cap, the
   // grid views manage their own display limits.
   const fetchCalendarEvents = useCallback(async (range: CalendarRange) => {
+    const seq = ++calendarReqSeqRef.current;
     const authStatus = await api
       .get<{ authenticated?: boolean }>('/calendar/auth/status')
       .catch(() => ({ authenticated: true }));
+    if (seq !== calendarReqSeqRef.current) return;
     if (authStatus && authStatus.authenticated === false) {
       setCalendarEvents([]);
       return;
@@ -390,6 +391,7 @@ export default function Dashboard() {
     } catch {
       res = null;
     }
+    if (seq !== calendarReqSeqRef.current) return;
     if (!res) {
       // UAT item 3: a transient fetch error must NOT blank a calendar that was
       // already populated. The 60s refetch hitting one network blip used to
@@ -436,7 +438,9 @@ export default function Dashboard() {
   useEffect(() => {
     if (!hasNextMeetingWidget) return;
     fetchCalendarEvents(calendarRange);
-    const interval = setInterval(() => fetchCalendarEvents(calendarRange), 60000);
+    const interval = setInterval(() => {
+      if (!document.hidden) fetchCalendarEvents(calendarRange);
+    }, 60000);
     return () => clearInterval(interval);
   }, [fetchCalendarEvents, calendarRange, hasNextMeetingWidget]);
 
@@ -495,8 +499,8 @@ export default function Dashboard() {
     };
 
     // If this load is a browser reload (Cmd+R or Cmd+Shift+R), clear
-    // any previous dismissal so the briefing shows fresh. Tori's
-    // mental model: a refresh means "start over with today's state".
+    // any previous dismissal so the briefing shows fresh: a refresh means
+    // "start over with today's state".
     // See needle: briefing-hard-refresh-reload.
     let isReload = false;
     try {
@@ -1289,7 +1293,7 @@ export default function Dashboard() {
     }
     // Empty state. Without this branch, toggling the Briefing card on
     // in the customize modal does nothing visible whenever there is no
-    // briefing yet, which is the exact bug Tori reported on April 8.
+    // briefing yet.
     // The card must always render when its toggle is on, even if there
     // is nothing to put in it. Same pattern as renderFocusFirst,
     // renderNextMeeting, renderDaySummary.
@@ -1297,8 +1301,8 @@ export default function Dashboard() {
     // Copy rule: only say "dismissed" when the user actually dismissed
     // it today. If the fetch failed (network, backend down, stuck
     // proxy) we mark it unavailable instead. Saying "dismissed" after
-    // a failed fetch confused Tori into thinking she had clicked X
-    // when she had not. See needle 281.
+    // a failed fetch looks like the user clicked X when they had not.
+    // See needle 281.
     const briefingUnavailable = briefing?.unavailable === true;
     const emptyCopy = briefingUnavailable
       ? "Briefing is temporarily unavailable. Check your connection and try again."

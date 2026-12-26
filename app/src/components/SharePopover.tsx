@@ -118,9 +118,13 @@ export default function SharePopover({ shareType, contentIds, title, onClose }: 
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <Icon name="link" size={16} className="text-blue-600 dark:text-blue-400" />
-          <span className="text-sm font-semibold text-white">Share link</span>
+          <span className="text-sm font-semibold text-slate-900 dark:text-white">Share link</span>
         </div>
-        <button onClick={onClose} className="text-slate-500 hover:text-white transition-colors">
+        <button
+          onClick={onClose}
+          aria-label="Close share popover"
+          className="text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
+        >
           <Icon name="close" size={16} />
         </button>
       </div>
@@ -148,6 +152,7 @@ export default function SharePopover({ shareType, contentIds, title, onClose }: 
               onClick={handleCopy}
               className="shrink-0 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
               title="Copy link"
+              aria-label="Copy link"
             >
               <Icon name={copied ? 'check' : 'content_copy'} size={14} />
             </button>

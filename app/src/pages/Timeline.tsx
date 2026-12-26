@@ -5,20 +5,7 @@ import ExportButton from "../components/ExportButton";
 import { api } from "../lib/api";
 import { reportError } from '../lib/reportError';
 import { EmptyState } from "../components/ui";
-
-interface Task {
-  id: string;
-  title: string;
-  priority: string;
-  status: string;
-  created_at: string;
-  tags?: string[];
-  goal?: string | null;
-}
-
-interface TasksResponse {
-  tasks: Task[];
-}
+import { PRIORITY_BADGE_CLASSES, type Task, type TasksResponse } from "../lib/tasks";
 
 const COLS = 28;
 const dates = Array.from({ length: COLS }, (_, i) => i + 1);
@@ -29,7 +16,7 @@ const goalColors = [
   { bg: "bg-purple-500/30", border: "border-purple-500", text: "text-purple-600 dark:text-purple-400", dot: "bg-purple-500" },
   { bg: "bg-cyan-500/30", border: "border-cyan-500", text: "text-cyan-600 dark:text-cyan-400", dot: "bg-cyan-500" },
   { bg: "bg-orange-500/30", border: "border-orange-500", text: "text-orange-600 dark:text-orange-400", dot: "bg-orange-500" },
-  { bg: "bg-emerald-500/30", border: "border-emerald-500", text: "text-emerald-400", dot: "bg-emerald-500" },
+  { bg: "bg-emerald-500/30", border: "border-emerald-500", text: "text-emerald-700 dark:text-emerald-400", dot: "bg-emerald-500" },
 ];
 
 const priorityDot: Record<string, string> = {
@@ -47,6 +34,7 @@ export default function Timeline() {
   const [viewMode, setViewMode] = useState<ViewMode>("month");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("open");
   const [priorityFilter, setPriorityFilter] = useState<string | null>(null);
+  const [monthOffset, setMonthOffset] = useState(0);
 
   const fetchTasks = useCallback(async () => {
     try {
@@ -78,19 +66,21 @@ export default function Timeline() {
   const goalNames = Array.from(goalMap.keys());
 
   // Map task creation date to a column (day of month)
-  const getCol = (dateStr: string) => {
+  const getCol = (dateStr?: string) => {
+    if (!dateStr) return 1;
     const d = new Date(dateStr);
-    return d.getDate();
+    return Number.isNaN(d.getTime()) ? 1 : d.getDate();
   };
 
   const now = new Date();
   const todayCol = now.getDate();
-  const monthName = now.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  const viewedDate = new Date(now.getFullYear(), now.getMonth() + monthOffset, 1);
+  const monthName = viewedDate.toLocaleDateString("en-US", { month: "long", year: "numeric" });
 
   const viewModeClass = (v: ViewMode) =>
     viewMode === v
-      ? "px-3 py-1 rounded-md bg-slate-100 dark:bg-slate-800 text-white font-medium"
-      : "px-3 py-1 rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300";
+      ? "px-3 py-1 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-medium"
+      : "px-3 py-1 rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white";
 
   return (
     <PageShell title="Timeline" fullHeight>
@@ -106,7 +96,11 @@ export default function Timeline() {
                 </button>
               ))}
             </div>
-            <button className="px-3 py-1.5 bg-blue-500 hover:bg-blue-600 rounded-md text-sm font-medium">
+            <button
+              type="button"
+              onClick={() => setMonthOffset(0)}
+              className="px-3 py-1.5 bg-blue-500 hover:bg-blue-600 text-white rounded-md text-sm font-medium"
+            >
               Today
             </button>
           </div>
@@ -115,31 +109,37 @@ export default function Timeline() {
             <div className="flex items-center gap-1 text-sm bg-slate-100 dark:bg-slate-800 rounded-lg overflow-hidden">
               <button
                 onClick={() => setStatusFilter("open")}
-                className={`px-3 py-1 ${statusFilter === "open" ? "accent-bg !text-white" : "text-slate-700 dark:text-slate-300 hover:text-white"}`}
+                className={`px-3 py-1 ${statusFilter === "open" ? "accent-bg !text-white" : "text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"}`}
               >
                 Open
               </button>
               <button
                 onClick={() => setStatusFilter("closed")}
-                className={`px-3 py-1 ${statusFilter === "closed" ? "accent-bg !text-white" : "text-slate-700 dark:text-slate-300 hover:text-white"}`}
+                className={`px-3 py-1 ${statusFilter === "closed" ? "accent-bg !text-white" : "text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"}`}
               >
                 Closed
               </button>
             </div>
             <div className="flex items-center gap-1 text-xs">
-              {["ALL", "P0", "P1", "P2", "P3"].map((p) => (
-                <button
-                  key={p}
-                  onClick={() => setPriorityFilter(p === "ALL" ? null : (priorityFilter === p ? null : p))}
-                  className={`px-2.5 py-1 rounded-full ${
-                    (p === "ALL" && !priorityFilter) || priorityFilter === p
-                      ? "accent-bg !text-white"
-                      : "text-slate-700 dark:text-slate-300 hover:text-white"
-                  }`}
-                >
-                  {p}
-                </button>
-              ))}
+              {["ALL", "P0", "P1", "P2", "P3"].map((p) => {
+                const active = (p === "ALL" && !priorityFilter) || priorityFilter === p;
+                const badgeClass = p !== "ALL" ? PRIORITY_BADGE_CLASSES[p] : "";
+                return (
+                  <button
+                    key={p}
+                    onClick={() => setPriorityFilter(p === "ALL" ? null : (priorityFilter === p ? null : p))}
+                    className={`px-2.5 py-1 rounded-full ${
+                      active
+                        ? "accent-bg !text-white"
+                        : badgeClass
+                          ? `${badgeClass} border hover:text-slate-900 dark:hover:text-white`
+                          : "text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                    }`}
+                  >
+                    {p}
+                  </button>
+                );
+              })}
             </div>
             <ExportButton
               contentLabel="timeline"
@@ -151,11 +151,21 @@ export default function Timeline() {
 
         {/* Date nav */}
         <div className="flex items-center gap-4 mb-6">
-          <button className="p-1 text-slate-600 dark:text-slate-400 hover:text-white">
+          <button
+            type="button"
+            aria-label="Previous month"
+            onClick={() => setMonthOffset((prev) => prev - 1)}
+            className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+          >
             <Icon name="chevron_left" className="text-lg" />
           </button>
           <span className="text-sm font-medium text-slate-700 dark:text-slate-300">{monthName}</span>
-          <button className="p-1 text-slate-600 dark:text-slate-400 hover:text-white">
+          <button
+            type="button"
+            aria-label="Next month"
+            onClick={() => setMonthOffset((prev) => prev + 1)}
+            className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+          >
             <Icon name="chevron_right" className="text-lg" />
           </button>
         </div>
@@ -172,7 +182,7 @@ export default function Timeline() {
               <div
                 key={d}
                 className={`py-2 text-center text-xs font-mono ${
-                  d === todayCol ? "text-blue-600 dark:text-blue-400 font-bold" : "text-slate-600"
+                  monthOffset === 0 && d === todayCol ? "text-blue-600 dark:text-blue-400 font-bold" : "text-slate-600"
                 }`}
               >
                 {d}
@@ -182,18 +192,20 @@ export default function Timeline() {
 
           <div className="relative">
             {/* Today marker */}
-            <div
-              className="absolute top-0 bottom-0 w-px bg-blue-500 z-10"
-              style={{
-                left: `calc(200px + (${todayCol - 1} * ((100% - 200px) / ${COLS})) + ((100% - 200px) / ${COLS * 2}))`,
-              }}
-            />
+            {monthOffset === 0 && (
+              <div
+                className="absolute top-0 bottom-0 w-px bg-blue-500 z-10"
+                style={{
+                  left: `calc(200px + (${todayCol - 1} * ((100% - 200px) / ${COLS})) + ((100% - 200px) / ${COLS * 2}))`,
+                }}
+              />
+            )}
 
             {goalNames.length === 0 && (
               <EmptyState
                 icon="calendar_today"
-                title="No needles to display."
-                description="Add tags to your needles to organize them."
+                title="No tasks to display."
+                description="Add tags to your tasks to organize them."
               />
             )}
 
@@ -227,7 +239,7 @@ export default function Timeline() {
                           <div key={d} className="py-2 px-0.5" style={{ gridColumn: `span ${barSpan}` }}>
                             <div className={`h-7 rounded ${style.bg} border ${style.border} flex items-center px-2`}>
                               <span className={`text-[10px] font-bold tracking-wider ${style.text}`}>
-                                {goalTasks.length} needle{goalTasks.length !== 1 ? "s" : ""}
+                                {goalTasks.length} task{goalTasks.length !== 1 ? "s" : ""}
                               </span>
                             </div>
                           </div>

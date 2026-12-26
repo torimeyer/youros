@@ -213,7 +213,7 @@ describe('AiToolImporter', () => {
     const panel = await screen.findByTestId('import-preview-panel')
 
     // Open collapsible custom upload form
-    fireEvent.click(within(panel).getByRole('button', { name: /Paste or upload a file from Claude\.ai \/ ChatGPT/i }))
+    fireEvent.click(within(panel).getByRole('button', { name: /Paste or upload a file from another AI assistant/i }))
 
     fireEvent.change(screen.getByTestId('import-custom-title'), {
       target: { value: 'ChatGPT Roadmap' },
@@ -249,7 +249,7 @@ describe('AiToolImporter', () => {
     fireEvent.click(screen.getByTestId('import-source-codex'))
     const panel = await screen.findByTestId('import-preview-panel')
 
-    fireEvent.click(within(panel).getByRole('button', { name: /Paste or upload a file from Claude\.ai \/ ChatGPT/i }))
+    fireEvent.click(within(panel).getByRole('button', { name: /Paste or upload a file from another AI assistant/i }))
 
     const fileInput = screen.getByTestId('import-custom-file') as HTMLInputElement
     const file = new File(['# Exported Notes\nKeep replies concise.'], 'claude-notes.md', {
@@ -344,7 +344,7 @@ describe('AiToolImporter', () => {
     expect(within(panel).getByText('Chat rules')).toBeInTheDocument()
 
     // Also open custom upload and choose the new rules destination
-    fireEvent.click(within(panel).getByRole('button', { name: /Paste or upload a file from Claude\.ai \/ ChatGPT/i }))
+    fireEvent.click(within(panel).getByRole('button', { name: /Paste or upload a file from another AI assistant/i }))
     const destSelect = screen.getByTestId('import-custom-destination') as HTMLSelectElement
     expect(within(destSelect).getByRole('option', { name: 'Chat rules & guardrails' })).toBeInTheDocument()
     fireEvent.change(destSelect, { target: { value: 'rules' } })

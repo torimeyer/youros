@@ -109,7 +109,7 @@ describe('Specs page', () => {
       if (path === '/specs/templates') return Promise.resolve({ templates: [] })
       // Return empty tasks for linked tasks endpoint
       if (path.includes('/tasks')) return Promise.resolve({ tasks: [] })
-      // Preflight check inside buildSpec — return empty conflicts so the build POST fires
+      // Preflight check inside buildSpec: return empty conflicts so the build POST fires
       if (path.includes('spawn-preflight')) return Promise.resolve({ conflicts: [] })
       return Promise.resolve({})
     })
@@ -530,7 +530,7 @@ describe('Specs page', () => {
 
   // Regression(→1598): a draft with no AC must show a plain "No acceptance
   // criteria yet" message, NOT a spinning "Generating..." indicator.
-  // The old spinner was a static conditional with no backing fetch — it lied
+  // The old spinner was a static conditional with no backing fetch; it lied
   // to the user and never resolved.
   it('shows no-criteria message (not a spinner) for a draft with no acceptance criteria', async () => {
     mockedApiGet.mockImplementation((path: string) => {
@@ -3597,5 +3597,86 @@ describe('Specs cross-session delivery sync and receipt polish', () => {
         })
       )
     })
+  })
+
+  it('SpecBody renders headings and bold text with light-mode readable contrast classes', () => {
+    const { container } = render(
+      <SpecBody body={'# Top Heading\n## Sub Heading\nParagraph with **bold text** here.'} />
+    )
+    const h2 = container.querySelector('h2')
+    const h3 = container.querySelector('h3')
+    const strong = container.querySelector('strong')
+    expect(h2?.className).toContain('text-slate-900')
+    expect(h2?.className).toContain('dark:text-white')
+    expect(h3?.className).toContain('text-slate-900')
+    expect(h3?.className).toContain('dark:text-white')
+    expect(strong?.className).toContain('text-slate-900')
+    expect(strong?.className).toContain('dark:text-white')
+  })
+
+  it('does not trigger a runaway HTTP flood when polling linked tasks during a build and stops once tasks close', async () => {
+    vi.useFakeTimers()
+    try {
+      let tasksCalls = 0
+      let taskStatus = 'open'
+      mockedApiGet.mockImplementation((reqPath: string) => {
+        if (reqPath === '/specs') {
+          return Promise.resolve({
+            docs: [
+              {
+                path: 'docs/spec/auth-system.md',
+                filename: 'auth-system.md',
+                title: 'auth system',
+                status: 'spec',
+                created_at: '2026-03-15T00:00:00Z',
+                promoted_at: '2026-03-20T00:00:00Z',
+                body: '## Overview\n- [ ] sign in flow',
+                acceptance_criteria: [{ text: 'sign in flow', checked: false }],
+                task_summary: { total: 1, open: 1, closed: 0 },
+              },
+            ],
+          })
+        }
+        if (reqPath === '/specs/templates') return Promise.resolve({ templates: [] })
+        if (reqPath.includes('spawn-preflight')) return Promise.resolve({ conflicts: [] })
+        if (reqPath.includes('/tasks')) {
+          tasksCalls += 1
+          return Promise.resolve({
+            tasks: [{ id: 't1', title: 'sign in flow', status: taskStatus }],
+            claims: [],
+          })
+        }
+        return Promise.resolve({})
+      })
+      mockedApiPost.mockResolvedValue({ agents: ['agent-1'], message: 'Build started' })
+
+      const { unmount } = renderSpecs()
+      await vi.advanceTimersByTimeAsync(50)
+
+      const cards = screen.getAllByTestId('spec-card')
+      const authCard = cards.find(c => c.textContent?.includes('auth system'))!
+      fireEvent.click(authCard)
+      await vi.advanceTimersByTimeAsync(50)
+
+      tasksCalls = 0
+      fireEvent.click(screen.getByText('Build it'))
+      await vi.advanceTimersByTimeAsync(100)
+
+      // Immediate kick + 500ms follow-up + 2000ms ticks over 4.5s -> strictly bounded (never 20+ runaway requests)
+      await vi.advanceTimersByTimeAsync(4500)
+      expect(tasksCalls).toBeGreaterThanOrEqual(2)
+      expect(tasksCalls).toBeLessThanOrEqual(6)
+
+      // Flip task to closed; next tick observes allClosed and stops the timer
+      taskStatus = 'closed'
+      await vi.advanceTimersByTimeAsync(2500)
+      const callsAfterClose = tasksCalls
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(tasksCalls).toBe(callsAfterClose)
+
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

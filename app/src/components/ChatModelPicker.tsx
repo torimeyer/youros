@@ -221,15 +221,18 @@ function loadChatOptionsOnce(): Promise<ChatOptionsCatalog> {
   inFlightCatalog = Promise.resolve()
     .then(() => fetch('/api/models/chat-options'))
     .then(async (res) => {
-      if (!res || !res.ok) return FALLBACK_CHAT_OPTIONS
+      if (!res || !res.ok) return null
       const json = await res.json()
       return parseChatOptionsResponse(json)
     })
-    .catch(() => FALLBACK_CHAT_OPTIONS)
+    .catch(() => null)
     .then((catalog) => {
-      cachedCatalog = catalog
       inFlightCatalog = null
-      return catalog
+      if (catalog) {
+        cachedCatalog = catalog
+        return catalog
+      }
+      return FALLBACK_CHAT_OPTIONS
     })
 
   return inFlightCatalog

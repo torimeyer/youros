@@ -17,7 +17,7 @@ import { useNotificationStore } from "../stores/notifications";
 import { useAppStore, type CustomAgentTemplate } from "../stores/app";
 import { AGENT_MARKETPLACE } from "../data/agentMarketplace";
 import { TimePill } from "../lib/timePill";
-import { type AgentInfo, agentTitleParts, isAgentActive, isUserSpawnedAgent, computeAgentGhostState } from "../lib/agentUtils";
+import { type AgentInfo, agentTitleParts, isAgentActive, isUserSpawnedAgent, computeAgentGhostState, isTerminalAgentStatus } from "../lib/agentUtils";
 import { renderMarkdown } from "../lib/markdown";
 import { hasSpeakerPrefixes, parseTranscript } from "../lib/transcript";
 import { Button, EmptyState, Card, PageHeader, PageExplainer, FilterTabs, LoadingState } from "../components/ui";
@@ -50,7 +50,7 @@ function resolveAgentReceipt(agent: AgentInfo): ReceiptData | null | undefined {
 
 
 // Re-export so tests can still import these from './Agents'
-export { friendlyAgentName, isMainSession, isUserSpawnedAgent } from "../lib/agentUtils";
+export { friendlyAgentName, isMainSession, isUserSpawnedAgent, TERMINAL_AGENT_STATUSES } from "../lib/agentUtils";
 
 const BASE_TABS = ["Active", "Recent", "Templates", "Teams"];
 
@@ -86,30 +86,13 @@ function groupLiveWorkers(rows: AgentInfo[], teams: AgentTeam[]) {
   return groups
 }
 
-// Tori runs Claude on a subscription (the `claude` CLI), so agents whose
+// When Claude runs on a subscription (the `claude` CLI), agents whose
 // source falls through to the autonomous-backend default of "api" should be
 // shown as "Subscription" in the UI. See app/src/lib/budgetDisplay.ts.
 function formatAgentSource(source: string | undefined | null): string {
   if (!source || source === "api" || source === "claude-code") return "Subscription";
   return source;
 }
-
-// Every backend status that means "this agent is no longer running".
-// Keep this in sync with ``_TERMINAL_FROM_META`` in api/routers/agents.py.
-// The Recent tab and the Active-to-Recent transition both read from this
-// list, so missing entries make finished agents disappear from both tabs
-// (the "flash and vanish" bug).
-export const TERMINAL_AGENT_STATUSES = [
-  "completed",
-  "completed_timeout",
-  "cancelled",
-  "failed",
-  "rate_limited",
-  "terminated_stale",
-  "stopped",
-  "abandoned",
-  "killed",
-] as const;
 
 // Statuses the "Hiding cancelled" chip hides by default. ``failed`` and
 // ``completed`` are intentionally NOT in this list: a genuine failure or
@@ -183,7 +166,7 @@ function IconPicker({
       <button
         type="button"
         onClick={() => setOpen(!open)}
-        className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm hover:border-blue-500 transition-colors w-full text-left"
+        className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm hover:border-blue-500 transition-colors w-full text-left"
         data-testid="icon-picker-trigger"
       >
         <Icon name={value} size={20} className="text-blue-600 dark:text-blue-400" />
@@ -216,10 +199,11 @@ function IconPicker({
                     setSearch("");
                   }}
                   title={ic}
+                  aria-label={ic}
                   className={`flex items-center justify-center p-1.5 rounded-lg transition-colors ${
                     ic === value
                       ? "bg-blue-500/20 text-blue-600 dark:text-blue-400 ring-1 ring-blue-500"
-                      : "text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 hover:text-white"
+                      : "text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white"
                   }`}
                   data-testid={`icon-option-${ic}`}
                 >
@@ -291,7 +275,7 @@ function ChipsField({ input, value, onChange, autoFocus }: {
         <input type="text" value={otherText} autoFocus={autoFocus}
           onChange={(e) => { setOtherText(e.target.value); onChange(e.target.value); }}
           placeholder="Type your own..."
-          className="mt-2 w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500" />
+          className="mt-2 w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500" />
       )}
     </div>
   );
@@ -506,7 +490,7 @@ function TemplateEditorModal({
             <Icon name={icon} className="text-blue-600 dark:text-blue-400 text-2xl" />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-lg font-semibold text-white">{name}</h3>
+                <h3 className="text-lg font-semibold text-slate-900 dark:text-white">{name}</h3>
                 {sourceBadge && (
                   <span className={`text-[10px] px-1.5 py-0.5 rounded ${sourceBadge.cls}`}>
                     {sourceBadge.label}
@@ -524,7 +508,7 @@ function TemplateEditorModal({
             </div>
             <button
               onClick={onCancel}
-              className="ml-auto text-slate-500 hover:text-white transition-colors shrink-0"
+              className="ml-auto text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors shrink-0"
               aria-label="Close"
             >
               <Icon name="close" size={20} />
@@ -545,7 +529,7 @@ function TemplateEditorModal({
                   value={description}
                   onChange={(e) => { setDescription(e.target.value); setDescriptionError(""); }}
                   rows={3}
-                  className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-y"
+                  className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-y"
                   data-testid="template-description-input"
                   maxLength={2000}
                   placeholder="Short summary shown on the template card"
@@ -569,7 +553,7 @@ function TemplateEditorModal({
               </div>
             )}
 
-            {/* Prompt section — hidden when identical to description */}
+            {/* Prompt section: hidden when identical to description */}
             {promptTemplate.trim() !== description.trim() && (
               <div data-testid="template-prompt-section">
                 <p className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-2">Prompt</p>
@@ -642,7 +626,7 @@ function TemplateEditorModal({
                     onChange={(e) => { setAliasValue(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "")); setAliasError(""); }}
                     onKeyDown={(e) => { if (e.key === "Enter" && aliasValue.trim()) handleSaveAlias(); }}
                     placeholder="e.g. my-builder"
-                    className="flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                    className="flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500"
                     data-testid="template-alias-input"
                     maxLength={30}
                   />
@@ -660,6 +644,7 @@ function TemplateEditorModal({
                       disabled={aliasLoading}
                       className="text-slate-500 hover:text-red-600 dark:hover:text-red-400 transition-colors"
                       title="Remove alias"
+                      aria-label="Remove alias"
                       data-testid="template-alias-delete"
                     >
                       <Icon name="delete" size={18} />
@@ -675,7 +660,7 @@ function TemplateEditorModal({
               </div>
             )}
 
-            {/* User input section — structured fields or legacy textarea */}
+            {/* User input section: structured fields or legacy textarea */}
             <div data-testid="template-user-input-section">
               {userInputs && userInputs.length > 0 ? (
                 <>
@@ -691,7 +676,7 @@ function TemplateEditorModal({
                           onChange={(e) => setFieldValues((v) => ({ ...v, [inp.key]: e.target.value }))}
                           rows={3}
                           placeholder={inp.placeholder ?? ""}
-                          className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
+                          className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
                           autoFocus={idx === 0}
                           data-testid={idx === 0 ? "template-user-message-input" : undefined}
                         />
@@ -705,7 +690,7 @@ function TemplateEditorModal({
                             if (e.key === "Enter") { e.preventDefault(); onSpawn(current, buildMessage(userInputs, fieldValues)); }
                           }}
                           placeholder={inp.placeholder ?? ""}
-                          className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                          className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500"
                           autoFocus={idx === 0}
                           data-testid={idx === 0 ? "template-user-message-input" : undefined}
                         />
@@ -720,7 +705,7 @@ function TemplateEditorModal({
                         <select
                           value={fieldValues[inp.key] ?? ""}
                           onChange={(e) => setFieldValues((v) => ({ ...v, [inp.key]: e.target.value }))}
-                          className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500"
+                          className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm focus:outline-none focus:border-blue-500"
                         >
                           <option value="">Select...</option>
                           {(inp.options ?? []).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
@@ -752,7 +737,7 @@ function TemplateEditorModal({
                                   onChange={(e) => setFieldValues((v) => ({ ...v, [inp.key]: e.target.value }))}
                                   rows={2}
                                   placeholder={inp.placeholder ?? ""}
-                                  className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
+                                  className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
                                 />
                               )}
                               {inp.type === "text" && (
@@ -761,7 +746,7 @@ function TemplateEditorModal({
                                   value={fieldValues[inp.key] ?? ""}
                                   onChange={(e) => setFieldValues((v) => ({ ...v, [inp.key]: e.target.value }))}
                                   placeholder={inp.placeholder ?? ""}
-                                  className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                                  className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500"
                                 />
                               )}
                               {inp.type === "chips" && (
@@ -778,7 +763,7 @@ function TemplateEditorModal({
                   )}
                 </>
               ) : (
-                /* Legacy: no user_inputs — show generic textarea */
+                /* Legacy: no user_inputs, show generic textarea */
                 <>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-2">
                     What do you want to tell this agent?
@@ -789,7 +774,7 @@ function TemplateEditorModal({
                     onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onSpawn(current, userMessage); } }}
                     rows={3}
                     placeholder="Describe the specific task, provide context, or paste content for the agent to work with... (Enter to spawn, Shift+Enter for newline)"
-                    className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
+                    className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
                     data-testid="template-user-message-input"
                     autoFocus
                   />
@@ -800,7 +785,7 @@ function TemplateEditorModal({
             <div className="flex items-center justify-end gap-3 pt-1">
               <button
                 onClick={onCancel}
-                className="text-slate-600 dark:text-slate-400 hover:text-white text-sm transition-colors px-4 py-2"
+                className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-sm transition-colors px-4 py-2"
               >
                 Cancel
               </button>
@@ -827,7 +812,7 @@ function TemplateEditorModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl w-full max-w-lg p-6 shadow-xl">
-        <h3 className="text-lg font-semibold text-white mb-4">
+        <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-4">
           {isNew ? "New Template" : "Edit Template"}
         </h3>
 
@@ -841,7 +826,7 @@ function TemplateEditorModal({
             if (e.key === "Enter" && name.trim()) onSpawn(current, userMessage);
           }}
           placeholder="e.g. Research Agent"
-          className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 mb-4"
+          className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 mb-4"
         />
 
         {/* Description / Prompt */}
@@ -857,7 +842,7 @@ function TemplateEditorModal({
           }}
           rows={3}
           placeholder="What should this agent do? (Enter to spawn, Shift+Enter for newline)"
-          className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 mb-4 resize-none"
+          className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 mb-4 resize-none"
         />
 
         {/* Icon */}
@@ -870,7 +855,7 @@ function TemplateEditorModal({
             <select
               value={model}
               onChange={(e) => setModel(e.target.value)}
-              className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500"
+              className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm focus:outline-none focus:border-blue-500"
             >
               <option value="sonnet">Sonnet</option>
               <option value="opus">Opus</option>
@@ -885,7 +870,7 @@ function TemplateEditorModal({
               step={0.5}
               value={budget}
               onChange={(e) => setBudget(parseFloat(e.target.value) || 0)}
-              className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500"
+              className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm focus:outline-none focus:border-blue-500"
             />
           </div>
         </div>
@@ -894,7 +879,7 @@ function TemplateEditorModal({
         <div className="flex items-center justify-end gap-3">
           <button
             onClick={onCancel}
-            className="text-slate-600 dark:text-slate-400 hover:text-white text-sm transition-colors px-4 py-2"
+            className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-sm transition-colors px-4 py-2"
           >
             Cancel
           </button>
@@ -923,8 +908,8 @@ function TemplateEditorModal({
 // First-paint cache (needle 299).
 //
 // See the matching block in Tasks.tsx for the full rationale. Short
-// version: Tori sees a blank Active Sessions panel for several seconds
-// every time she opens /agents cold, so we seed the list from the last
+// version: users see a blank Active Sessions panel for several seconds
+// every time they open /agents cold, so we seed the list from the last
 // good /agents response stashed in localStorage. The live poll still
 // runs and overwrites the cache as soon as fresh data arrives.
 const AGENTS_CACHE_KEY = "myos.agentsCache.v1";
@@ -1277,8 +1262,8 @@ export function AgentStatusBar({ spawnedAt, budget, model, transcriptBytes, tran
     etaText = "calculating";
   }
 
-  // Per-agent limit is a token budget, not a dollar charge. Tori runs on
-  // a Claude subscription so nothing is debited. See app/src/lib/budgetDisplay.ts
+  // Per-agent limit is a token budget, not a dollar charge. When running on
+  // a Claude subscription nothing is debited. See app/src/lib/budgetDisplay.ts
   // for the conversion source.
   const tokenBudgetLabel = budget ? formatTokenBudget(budget, model) : "";
   const segments = [
@@ -1309,7 +1294,7 @@ export function AgentStatusBar({ spawnedAt, budget, model, transcriptBytes, tran
 
 // One-line condensed view shown when an active agent card is collapsed.
 // Mirrors the AgentStatusBar but in a single inline row so the card stays
-// tiny. Tori asked for this so the Active Sessions list is scannable by
+// tiny so the Active Sessions list is scannable by
 // default and the full chat + controls only appear on demand.
 export function AgentCompactSummary({ spawnedAt, budget, model, costEstimate: _costEstimate, durationStats, transcriptBytes }: {
   spawnedAt?: string;
@@ -1496,22 +1481,36 @@ function RecoveryBadge({ recoveryCount, maxRecoveries }: {
  * Ghost badge is actionable: clicking reveals a Dismiss button that POSTs
  * /api/agents/<name>/cancel to clear the stalled row.
  */
+function resolveAgentGhostState(
+  agent: Pick<AgentInfo, "status" | "pid" | "last_heartbeat_at" | "spawned_at">,
+  now: number,
+): "ghost" | "alive" | null {
+  if (agent.status === "starting" && agent.pid == null && !agent.last_heartbeat_at) {
+    if (!agent.spawned_at) return null;
+    const spawnedMs = Date.parse(agent.spawned_at);
+    if (!Number.isNaN(spawnedMs) && now - spawnedMs <= 120_000) return null;
+  }
+  return computeAgentGhostState(agent, now);
+}
+
 function AgentGhostBadge({
   agent,
   onDismiss,
   dismissing,
 }: {
-  agent: Pick<AgentInfo, "status" | "pid" | "last_heartbeat_at" | "name">;
+  agent: Pick<AgentInfo, "status" | "pid" | "last_heartbeat_at" | "spawned_at" | "name">;
   onDismiss: () => void;
   dismissing: boolean;
 }) {
   const [showDismiss, setShowDismiss] = useState(false);
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 15_000);
+    const t = setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, 15_000);
     return () => clearInterval(t);
   }, []);
-  const state = computeAgentGhostState(agent, now);
+  const state = resolveAgentGhostState(agent, now);
   if (!state) return null;
 
   if (state === "alive") {
@@ -1593,7 +1592,7 @@ function AgentMemorySection({
               {Object.entries(facts).map(([k, v]) => (
                 <div key={k} className="flex gap-2">
                   <span className="text-slate-600 dark:text-slate-400 shrink-0">{k}:</span>
-                  <span className="text-white">{v}</span>
+                  <span className="text-slate-900 dark:text-white">{v}</span>
                 </div>
               ))}
             </div>
@@ -1866,7 +1865,7 @@ function PMTemplateEditorForm({
         onChange={(e) => setName(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter") handleSave(); }}
         placeholder="e.g. Competitive analysis"
-        className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 mb-4"
+        className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 mb-4"
       />
 
       <label className="block text-sm text-slate-600 dark:text-slate-400 mb-1">Description</label>
@@ -1876,7 +1875,7 @@ function PMTemplateEditorForm({
         onChange={(e) => setDescription(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter") handleSave(); }}
         placeholder="One line summary of what this template does"
-        className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 mb-4"
+        className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 mb-4"
       />
 
       <label className="block text-sm text-slate-600 dark:text-slate-400 mb-1">Instructions template</label>
@@ -1886,7 +1885,7 @@ function PMTemplateEditorForm({
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSave(); } }}
         rows={4}
         placeholder="Use [placeholders] for parts you will fill in before spawning (Enter to save, Shift+Enter for newline)"
-        className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 mb-1 resize-none"
+        className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 mb-1 resize-none"
       />
       <p className="text-xs text-slate-500 mb-4">Use [square brackets] for parts the user fills in. Example: Research [topic] and write a summary.</p>
 
@@ -1898,7 +1897,7 @@ function PMTemplateEditorForm({
           <select
             value={model}
             onChange={(e) => setModel(e.target.value)}
-            className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500"
+            className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm focus:outline-none focus:border-blue-500"
           >
             <option value="sonnet">Sonnet</option>
             <option value="opus">Opus</option>
@@ -1913,12 +1912,12 @@ function PMTemplateEditorForm({
             step={0.5}
             value={budget}
             onChange={(e) => setBudget(parseFloat(e.target.value) || 0)}
-            className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500"
+            className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm focus:outline-none focus:border-blue-500"
           />
         </div>
       </div>
 
-      {/* File attachments — only available after the template is saved */}
+      {/* File attachments: only available after the template is saved */}
       {initial?.id ? (
         <AgentTemplateFileUpload
           templateId={initial.id}
@@ -1937,7 +1936,7 @@ function PMTemplateEditorForm({
       <div className="flex items-center justify-end gap-3">
         <button
           onClick={onCancel}
-          className="text-slate-600 dark:text-slate-400 hover:text-white text-sm transition-colors px-4 py-2"
+          className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-sm transition-colors px-4 py-2"
         >
           Cancel
         </button>
@@ -2098,7 +2097,7 @@ export default function Agents() {
   const activeRows = useMemo(() => {
     if (!hasSnapshot) {
       const now = Date.now()
-      return allAgents.filter(a => isUserSpawnedAgent(a) && isAgentActive(a, now) && computeAgentGhostState(a, now) !== 'ghost')
+      return allAgents.filter(a => isUserSpawnedAgent(a) && isAgentActive(a, now) && resolveAgentGhostState(a, now) !== 'ghost')
     }
     const details = new Map(allAgents.map(a => [a.name, a]))
     return storeAgents.map(row => ({
@@ -2253,9 +2252,8 @@ export default function Agents() {
   const [grants, setGrants] = useState<GrantRequest[]>([]);
   const [grantActioning, setGrantActioning] = useState<Record<string, boolean>>({});
 
-  // WS-backed pending grants: when connected, merge store into local state.
+  // WS-backed pending grants: merge store into local state.
   const wsGrants = useGrantsStore((s) => s.grants);
-  const wsGrantsConnected = useGrantsStore((s) => s.connected);
 
   // Memory state: per-agent memory facts and summaries
   const [agentMemory, setAgentMemory] = useState<Record<string, AgentMemoryResponse>>({});
@@ -2275,7 +2273,7 @@ export default function Agents() {
   // request until something strictly newer arrives (needle 300).
   const nudgeSinceRef = useRef<Record<string, string>>({});
   // Tracks the spawned_at seen for each agent name. When it changes the
-  // agent was respawned and local nudge/reply state is stale — cleared
+  // agent was respawned and local nudge/reply state is stale, cleared
   // before the next merge so old bubbles don't bleed into a fresh session.
   const agentSpawnedAtRef = useRef<Record<string, string>>({});
   const [nudgeSending, setNudgeSending] = useState<Record<string, boolean>>({});
@@ -2334,9 +2332,8 @@ export default function Agents() {
   };
   const { showChat, toggleShowChat } = useChatFilter();
 
-  // Coordination locks (needle 338) — driven by WS feed (→1130); HTTP poll is safety net
+  // Coordination locks (needle 338): driven by WS feed (->1130)
   const locks = useLocksStore((s) => s.locks);
-  const locksWsConnected = useLocksStore((s) => s.wsConnected);
   const setLocks = useLocksStore((s) => s.setLocks);
   const [releasingLock, setReleasingLock] = useState<Record<string, boolean>>({});
 
@@ -2419,7 +2416,7 @@ export default function Agents() {
     // background), a 60s snapshot refresh guarantees the thread
     // catches up eventually.
     const safety = setInterval(() => {
-      if (!cancelled) fetchNudges(agent);
+      if (!cancelled && !document.hidden) fetchNudges(agent);
     }, 60000);
     return () => {
       cancelled = true;
@@ -2446,8 +2443,8 @@ export default function Agents() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expandedActiveNames]);
 
-  // Regression for needle 235: Tori sent an inline nudge to a running
-  // agent and saw no reply because polling only fired while the card
+  // Regression for needle 235: sending an inline nudge to a running
+  // agent previously showed no reply because polling only fired while the card
   // was expanded. We now poll nudges for every active agent the user
   // has messaged in this session, whether or not its card is expanded,
   // so agent replies surface in the same place the user sent them.
@@ -2461,7 +2458,7 @@ export default function Agents() {
   // stalled connection so the thread never goes silent forever.
   // Only track agents that have at least one message. Agents whose nudgeHistory
   // entry was seeded with an empty array (e.g. from the expandedActiveNames
-  // one-shot fetch) must NOT start a long-poll loop — there is nothing to
+  // one-shot fetch) must NOT start a long-poll loop: there is nothing to
   // follow up on and the tight 100ms yield causes unbounded re-renders.
   const agentsWithMessages = Object.keys(nudgeHistory).filter(
     (name) => (nudgeHistory[name]?.length ?? 0) > 0,
@@ -2481,7 +2478,7 @@ export default function Agents() {
       })();
     }
     const safety = setInterval(() => {
-      if (cancelled) return;
+      if (cancelled || document.hidden) return;
       for (const name of agentsWithMessages) {
         fetchNudges(name);
       }
@@ -2509,7 +2506,7 @@ export default function Agents() {
   const [editorUserInputs, setEditorUserInputs] = useState<UserInput[] | undefined>(undefined);
   const [editorDeclaredMcps, setEditorDeclaredMcps] = useState<string[] | undefined>(undefined);
   const [editorDeclaredSkills, setEditorDeclaredSkills] = useState<string[] | undefined>(undefined);
-  // Full marketplace catalog — all builtin marketplace templates with user_inputs.
+  // Full marketplace catalog: all builtin marketplace templates with user_inputs.
   // Used to look up user_inputs when spawning a marketplace-installed template
   // that is not in the current persona's pmTemplates list.
   const [marketplaceCatalog, setMarketplaceCatalog] = useState<PMAgentTemplate[]>([]);
@@ -2656,7 +2653,10 @@ export default function Agents() {
       .join(" ");
   };
 
-  const fetchAgents = async () => {
+  const fetchAgents = async (opts?: { force?: boolean }) => {
+    if (!opts?.force && typeof document !== "undefined" && document.hidden) {
+      return;
+    }
     try {
       const data = await api.get<AgentsResponse>("/agents");
       const newAgents = data.agents || [];
@@ -2670,7 +2670,7 @@ export default function Agents() {
         const newStatus = agent.status;
         if (prevStatus !== undefined && prevStatus !== newStatus) {
           const wasActive = ["running", "spawned", "starting", "stalled"].includes(prevStatus);
-          const isDone = (TERMINAL_AGENT_STATUSES as readonly string[]).includes(newStatus);
+          const isDone = isTerminalAgentStatus(newStatus);
           if (wasActive && isDone && isUserSpawnedAgent(agent) && !isAgentActive(agent)) {
             // Pass the full agent so the store can filter out chat/audit/
             // hook/subscription rows via isUserSpawnedAgent. This stops the
@@ -2682,7 +2682,7 @@ export default function Agents() {
             // Auto-switch from Active to Recent so the row moves without
             // requiring a manual tab click or page reload.
             if (activeTabRef.current === "Active" &&
-                !newAgents.some(a => isUserSpawnedAgent(a) && isAgentActive(a) && computeAgentGhostState(a, Date.now()) !== "ghost")) {
+                !newAgents.some(a => isUserSpawnedAgent(a) && isAgentActive(a) && resolveAgentGhostState(a, Date.now()) !== "ghost")) {
               setActiveTabWithRef("Recent");
             }
           }
@@ -2702,7 +2702,7 @@ export default function Agents() {
       const feed = useRunningAgentsStore.getState()
       const now = Date.now()
       const additions = filtered.filter(a => a.spawned_at && now - Date.parse(a.spawned_at) < 30_000 &&
-        isUserSpawnedAgent(a) && isAgentActive(a, now) && computeAgentGhostState(a, now) !== 'ghost' &&
+        isUserSpawnedAgent(a) && isAgentActive(a, now) && resolveAgentGhostState(a, now) !== 'ghost' &&
         !feed.agents.some(row => row.name === a.name))
       if (feed.lastUpdatedAt && additions.length) {
         const next = [...feed.agents, ...additions]
@@ -2775,7 +2775,7 @@ export default function Agents() {
       const data = await api.get<PMTemplatesResponse>("/agents/pm-templates/marketplace");
       setMarketplaceCatalog(data.templates || []);
     } catch {
-      // keep empty — displayTemplates handler falls back to undefined
+      // keep empty; displayTemplates handler falls back to undefined
     }
   };
 
@@ -3086,7 +3086,7 @@ export default function Agents() {
       // fetch cannot wedge the Send button.
       void fetchNudges(agentName);
     } catch (err) {
-      // Never silent. Tori must always see what went wrong. Per
+      // Never silent: users must always see what went wrong. Per
       // feedback_chat_response_silent.md: chat and chat-adjacent flows
       // must surface an error, never render blank.
       const errorMessage =
@@ -3135,16 +3135,6 @@ export default function Agents() {
       setTodayDigest(data);
     } catch {
       // Optional; ignore errors
-    }
-  }, []);
-
-  // Fetch coordination locks (needle 338)
-  const fetchLocks = useCallback(async () => {
-    try {
-      const data = await api.get<{ locks: typeof locks }>("/agents/locks");
-      setLocks(data.locks || []);
-    } catch {
-      // Locks are optional. If the endpoint is unavailable, hide the section.
     }
   }, []);
 
@@ -3212,7 +3202,7 @@ export default function Agents() {
   };
 
   useEffect(() => {
-    fetchAgents();
+    fetchAgents({ force: true });
     fetchTemplates();
     fetchPersonaTemplates();
     fetchUserTemplates();
@@ -3278,61 +3268,42 @@ export default function Agents() {
       }
     };
     load();
-    const interval = setInterval(load, 5 * 60 * 1000);
+    const interval = setInterval(() => {
+      if (!document.hidden) load();
+    }, 5 * 60 * 1000);
     return () => {
       cancelled = true;
       clearInterval(interval);
     };
   }, []);
 
-  // Fetch permission requests whenever the Active tab is showing, so
-  // pending approvals surface inline on each agent card. When the WS feed is
-  // connected, the store delivers updates instantly (see effect below) so we
-  // only poll as a safety net when the socket is down.
+  // Real-time fast path: useGrantsFeed in App.tsx keeps useGrantsStore live via
+  // WS with HTTP fallback, so mirror wsGrants into local grants state.
   useEffect(() => {
-    if (activeTab === "Active") {
-      if (!wsGrantsConnected) {
-        fetchGrants("pending");
-        const interval = setInterval(() => fetchGrants("pending"), 5000);
-        return () => clearInterval(interval);
-      }
-    }
-  }, [activeTab, fetchGrants, wsGrantsConnected]);
+    setGrants(wsGrants);
+  }, [wsGrants]);
 
-  // Real-time fast path: when the WS store delivers a new snapshot/delta,
-  // replace local pending-grants state.
-  useEffect(() => {
-    if (wsGrantsConnected) {
-      setGrants(wsGrants);
-    }
-  }, [wsGrants, wsGrantsConnected]);
-
-  // Poll session enrichment every 5s on Active tab
+  // Poll session enrichment every 5s on Active tab while visible
   useEffect(() => {
     if (activeTab === "Active") {
       fetchSessionEnrichment();
-      const interval = setInterval(fetchSessionEnrichment, 5000);
+      const interval = setInterval(() => {
+        if (!document.hidden) fetchSessionEnrichment();
+      }, 5000);
       return () => clearInterval(interval);
     }
   }, [activeTab, fetchSessionEnrichment]);
 
-  // Poll today's digest every 30s on Active tab (less frequent; TTL-cached on backend)
+  // Poll today's digest every 30s on Active tab while visible (TTL-cached on backend)
   useEffect(() => {
     if (activeTab === "Active") {
       fetchTodayDigest();
-      const interval = setInterval(fetchTodayDigest, 30000);
+      const interval = setInterval(() => {
+        if (!document.hidden) fetchTodayDigest();
+      }, 30000);
       return () => clearInterval(interval);
     }
   }, [activeTab, fetchTodayDigest]);
-
-  // HTTP poll fallback when WS is down (needle 338 → 1130)
-  useEffect(() => {
-    if (activeTab === "Active" && !locksWsConnected) {
-      fetchLocks();
-      const interval = setInterval(fetchLocks, 10000);
-      return () => clearInterval(interval);
-    }
-  }, [activeTab, locksWsConnected, fetchLocks]);
 
   // Stable sorted key of currently running agent names so context-pressure
   // polling does not tear down and refire on unrelated allAgents object changes.
@@ -3341,7 +3312,9 @@ export default function Agents() {
   useEffect(() => {
     if (activeTab !== "Active" || !runningPressureKey.includes('\0')) return
     void fetchTeams()
-    const timer = setInterval(fetchTeams, 30_000)
+    const timer = setInterval(() => {
+      if (!document.hidden) void fetchTeams()
+    }, 30_000)
     return () => clearInterval(timer)
   }, [activeTab, runningPressureKey, fetchTeams])
 
@@ -3355,7 +3328,9 @@ export default function Agents() {
       }
     };
     poll();
-    const interval = setInterval(poll, 30000); // Check every 30 seconds
+    const interval = setInterval(() => {
+      if (!document.hidden) poll();
+    }, 30000); // Check every 30 seconds
     return () => clearInterval(interval);
   }, [activeTab, runningPressureKey, fetchContextPressure]);
 
@@ -3455,7 +3430,7 @@ export default function Agents() {
   // refreshes within milliseconds instead of waiting up to 2 seconds
   // for the next poll. Without this, "spawn roadmap" from chat would
   // not show the new row until the poll caught up. Also covers the
-  // case where Tori switches away from the Agents tab and a chat-driven
+  // case where the user switches away from the Agents tab and a chat-driven
   // spawn happens in the background.
   useEffect(() => {
     const unsubscribe = onAgentsChange(() => {
@@ -3810,7 +3785,7 @@ export default function Agents() {
                 onKeyDown={(e) => {
                   if (e.key === "Enter") handleSpawn(newAgentName, newAgentPrompt || undefined, undefined, undefined, newAgentTokenLimit ? parseInt(newAgentTokenLimit, 10) : null);
                 }}
-                className="flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                className="flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
               />
               <button
                 onClick={() => handleSpawn(newAgentName, newAgentPrompt || undefined, undefined, undefined, newAgentTokenLimit ? parseInt(newAgentTokenLimit, 10) : null)}
@@ -3825,7 +3800,8 @@ export default function Agents() {
                   setNewAgentPrompt("");
                   setNewAgentTokenLimit("");
                 }}
-                className="text-slate-600 dark:text-slate-400 hover:text-white transition-colors"
+                aria-label="Close new agent form"
+                className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
               >
                 <Icon name="close" size={20} />
               </button>
@@ -3838,7 +3814,7 @@ export default function Agents() {
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSpawn(newAgentName, newAgentPrompt || undefined, undefined, undefined, newAgentTokenLimit ? parseInt(newAgentTokenLimit, 10) : null); } }}
                 rows={3}
                 placeholder="What should this agent do? (Enter to spawn, Shift+Enter for newline)"
-                className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 text-sm resize-none"
+                className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 text-sm resize-none"
               />
               {newAgentPrompt && /\[.+?\]/.test(newAgentPrompt) && (
                 <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
@@ -3856,7 +3832,7 @@ export default function Agents() {
                 value={newAgentTokenLimit}
                 onChange={(e) => setNewAgentTokenLimit(e.target.value)}
                 placeholder="No limit"
-                className="w-40 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                className="w-40 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500"
               />
               <span className="text-xs text-slate-500">Leave empty for unlimited</span>
             </div>
@@ -3872,7 +3848,7 @@ export default function Agents() {
               <div className="mb-4 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
                 <div className="flex items-center gap-2 mb-3">
                   <Icon name="lock" className="text-amber-600 dark:text-amber-400" size={18} />
-                  <span className="text-sm font-semibold text-white">Agents working on shared items</span>
+                  <span className="text-sm font-semibold text-slate-900 dark:text-white">Agents working on shared items</span>
                   <span className="text-xs text-slate-500">({locks.length})</span>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -3882,7 +3858,7 @@ export default function Agents() {
                       className="flex items-center gap-2 bg-slate-50/60 dark:bg-slate-800/60 border border-amber-500/30 rounded-lg px-3 py-1.5"
                     >
                       <Icon name="lock" className="text-amber-600 dark:text-amber-400" size={14} />
-                      <span className="text-sm text-white font-mono">{lock.name}</span>
+                      <span className="text-sm text-slate-900 dark:text-white font-mono">{lock.name}</span>
                       {lock.holder && (
                         <span className="text-xs text-slate-600 dark:text-slate-400">{lock.holder}</span>
                       )}
@@ -4018,7 +3994,7 @@ export default function Agents() {
                           recoveryCount={agent.recovery_count ?? 0}
                           maxRecoveries={agent.max_recoveries ?? 3}
                         />
-                        {/* ETA pill — shows ~Nm when Time primitive has history */}
+                        {/* ETA pill: shows ~Nm when Time primitive has history */}
                         <TimePill opKind="agent_spawn" />
                         {/* Context pressure indicator (needle 337) */}
                         {contextPressure[agent.name]?.available && contextPressure[agent.name]?.pressure_pct != null && (
@@ -4037,7 +4013,7 @@ export default function Agents() {
                         )}
                         {/* Ghost vs alive indicator. Only shown for active
                             agents (running/spawned/abandoned). Ghost means
-                            no recent heartbeat or no PID — badge is
+                            no recent heartbeat or no PID; badge is
                             actionable via a Dismiss button. */}
                         <AgentGhostBadge
                           agent={agent}
@@ -4057,7 +4033,7 @@ export default function Agents() {
                             transcriptBytes={agent.transcript_bytes}
                           />
                         )}
-                        {/* current_step — shown prominently when collapsed so
+                        {/* current_step: shown prominently when collapsed so
                             the user can see what the agent is doing without
                             expanding. Truncated to 60 chars to fit the row. */}
                         {!isActiveExpanded && agent.current_step && (
@@ -4140,7 +4116,7 @@ export default function Agents() {
                         )}
                         <button
                           onClick={() => toggleActiveExpanded(agent.name)}
-                          className="text-slate-600 dark:text-slate-400 hover:text-white transition-colors flex items-center gap-1 text-sm shrink-0"
+                          className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors flex items-center gap-1 text-sm shrink-0"
                           title={isActiveExpanded ? "Collapse session" : "Expand session"}
                           data-testid={`active-agent-toggle-${agent.name}`}
                         >
@@ -4186,7 +4162,7 @@ export default function Agents() {
                                 <div className="flex items-start gap-2 flex-1 min-w-0">
                                   <Icon name="lock_open" className="text-yellow-600 dark:text-yellow-400 mt-0.5" size={18} />
                                   <div className="flex-1 min-w-0">
-                                    <p className="text-sm text-white">
+                                    <p className="text-sm text-slate-900 dark:text-white">
                                       Wants to {grant.type === "secret" ? "access a stored password" : grant.type === "file_access" ? "read a file" : grant.type === "tool" ? "use a tool" : grant.type === "budget" ? "increase its spending limit" : grant.type === "model_upgrade" ? "use a more powerful AI model" : grant.type}: <span className="font-mono text-yellow-700 dark:text-yellow-300">{grant.target}</span>
                                     </p>
                                     {grant.detail && (
@@ -4356,7 +4332,6 @@ export default function Agents() {
         )}
 
         {activeTab === "Recent" && (() => {
-          const terminalStatuses = TERMINAL_AGENT_STATUSES as readonly string[];
           // Statuses the "Hiding cancelled" chip hides from the Recent
           // tab by default. ``failed`` and ``completed`` are intentionally
           // NOT here so genuine successes and failures are always
@@ -4370,7 +4345,7 @@ export default function Agents() {
           const isE2eSmoke = (a: AgentInfo) => a.source === "e2e-smoke";
           const activeNames = new Set(activeRows.map(a => a.name))
           const allRecent = allAgents
-            .filter((a) => terminalStatuses.includes(a.status) && !activeNames.has(a.name) && isUserSpawnedAgent(a))
+            .filter((a) => isTerminalAgentStatus(a.status) && !activeNames.has(a.name) && isUserSpawnedAgent(a))
             .sort((a, b) => {
               const ta = a.spawned_at || a.timestamp || "";
               const tb = b.spawned_at || b.timestamp || "";
@@ -4776,7 +4751,7 @@ export default function Agents() {
               </div>
               <button
                 onClick={fetchTeams}
-                className="text-xs text-slate-500 hover:text-white transition-colors flex items-center gap-1"
+                className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors flex items-center gap-1"
                 aria-label="Refresh teams"
               >
                 <Icon name="refresh" size={16} />
@@ -4797,17 +4772,17 @@ export default function Agents() {
             {!teamsLoading && teams.map((team) => (
               <div
                 key={team.id}
-                className="mb-4 bg-white/5 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-4"
+                className="mb-4 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-4"
                 data-testid={`team-card-${team.id}`}
               >
                 <div className="flex items-start justify-between mb-2">
                   <div>
                     <span className="text-sm font-semibold text-slate-900 dark:text-white font-mono">Team {team.id}</span>
                     {team.description && (
-                      <p className="text-xs text-slate-400 mt-0.5">{team.description}</p>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{team.description}</p>
                     )}
                   </div>
-                  <span className="text-xs text-slate-500 bg-slate-800 px-2 py-0.5 rounded">
+                  <span className="text-xs text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">
                     parent: {team.parent_task_id}
                   </span>
                 </div>
@@ -4815,12 +4790,12 @@ export default function Agents() {
                   {team.members.map((m) => (
                     <div
                       key={m.agent_name}
-                      className="flex items-center gap-1.5 bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1 text-xs"
+                      className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs"
                       data-testid={`team-member-${m.agent_name}`}
                     >
-                      <Icon name="smart_toy" size={13} className="text-blue-400 shrink-0" />
-                      <span className="text-white truncate max-w-[120px]">{m.agent_name}</span>
-                      <span className="text-slate-500 text-[10px] bg-slate-900 px-1.5 py-0.5 rounded">{m.role}</span>
+                      <Icon name="smart_toy" size={13} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span className="text-slate-900 dark:text-white truncate max-w-[120px]">{m.agent_name}</span>
+                      <span className="text-slate-600 dark:text-slate-400 text-[10px] bg-slate-200 dark:bg-slate-900 px-1.5 py-0.5 rounded">{m.role}</span>
                     </div>
                   ))}
                   {team.members.length === 0 && (
@@ -5057,7 +5032,7 @@ export default function Agents() {
             </div>
             <button
               onClick={() => setShowBrowse(true)}
-              className="ml-auto flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-700 dark:text-slate-300 hover:text-white hover:border-slate-600 transition-colors"
+              className="ml-auto flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:border-slate-600 transition-colors"
             >
               <Icon name="explore" size={16} />
               Browse
@@ -5079,7 +5054,7 @@ export default function Agents() {
                       <p className="text-sm text-slate-800 dark:text-slate-200 font-medium">{server.name}</p>
                       <p className="text-xs text-slate-500 truncate font-mono">{server.command}</p>
                     </div>
-                    <span className="text-xs text-emerald-400/70 flex-shrink-0">auto</span>
+                    <span className="text-xs text-emerald-700 dark:text-emerald-400/70 flex-shrink-0">auto</span>
                   </div>
                 ))}
               </div>
@@ -5098,6 +5073,10 @@ export default function Agents() {
               {mcpServers.map((server, index) => (
                 <div key={index} className="flex items-center gap-3 px-3 py-2.5 bg-slate-100 dark:bg-slate-800/50 rounded-lg border border-slate-200 dark:border-slate-700/50">
                   <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(server.enabled)}
+                    aria-label={`${server.enabled ? 'Disable' : 'Enable'} ${server.name}`}
                     onClick={() => handleToggleMcpServer(index)}
                     className={`w-8 h-5 rounded-full relative flex-shrink-0 transition-colors ${server.enabled ? 'accent-bg' : 'bg-slate-200 dark:bg-slate-700'}`}
                     title={server.enabled ? 'Disable' : 'Enable'}
@@ -5109,9 +5088,11 @@ export default function Agents() {
                     <p className="text-xs text-slate-500 truncate">{server.url}</p>
                   </div>
                   <button
+                    type="button"
                     onClick={() => handleRemoveMcpServer(index)}
                     className="p-1 text-slate-600 hover:text-red-600 dark:hover:text-red-400 transition-colors flex-shrink-0"
                     title="Remove"
+                    aria-label={`Remove ${server.name}`}
                   >
                     <Icon name="delete" size={16} />
                   </button>
@@ -5162,10 +5143,11 @@ export default function Agents() {
             <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center" onClick={() => { setShowBrowse(false); setBrowseSearch(''); setExpandedEntry(null); }}>
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl w-full max-w-lg max-h-[80vh] flex flex-col shadow-2xl" onClick={e => e.stopPropagation()}>
                 <div className="flex items-center justify-between px-5 pt-5 pb-3">
-                  <h3 className="text-base font-semibold text-white">Server Directory</h3>
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-white">Server Directory</h3>
                   <button
                     onClick={() => { setShowBrowse(false); setBrowseSearch(''); setExpandedEntry(null); }}
-                    className="p-1 text-slate-600 dark:text-slate-400 hover:text-white transition-colors"
+                    aria-label="Close server directory"
+                    className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
                   >
                     <Icon name="close" size={20} />
                   </button>
@@ -5179,7 +5161,7 @@ export default function Agents() {
                       onChange={e => setBrowseSearch(e.target.value)}
                       placeholder="Search servers..."
                       autoFocus
-                      className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pl-9 pr-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 transition-colors"
+                      className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pl-9 pr-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors"
                     />
                   </div>
                 </div>
@@ -5226,8 +5208,9 @@ export default function Agents() {
                                 <code className="text-xs text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-slate-900/80 px-2 py-1 rounded font-mono flex-1 break-all">{entry.setupCommand}</code>
                                 <button
                                   onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(entry.setupCommand); }}
-                                  className="p-1 text-slate-500 hover:text-white transition-colors flex-shrink-0"
+                                  className="p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors flex-shrink-0"
                                   title="Copy command"
+                                  aria-label="Copy command"
                                 >
                                   <Icon name="content_copy" size={14} />
                                 </button>
@@ -5320,12 +5303,12 @@ export default function Agents() {
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-2 min-w-0">
                 <Icon name="description" className="text-blue-600 dark:text-blue-400" size={20} />
-                <span className="text-white font-semibold truncate">{transcriptModal.name}</span>
+                <span className="text-slate-900 dark:text-white font-semibold truncate">{transcriptModal.name}</span>
                 <span className="text-xs text-slate-500">transcript</span>
               </div>
               <button
                 onClick={() => setTranscriptModal(null)}
-                className="text-slate-500 hover:text-white transition-colors"
+                className="text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
                 aria-label="Close transcript"
               >
                 <Icon name="close" size={20} />
@@ -5343,7 +5326,7 @@ export default function Agents() {
                   {transcriptModal.retryable && (
                     <button
                       onClick={() => openTranscript(transcriptModal.name)}
-                      className="px-3 py-1.5 text-xs bg-slate-200 dark:bg-slate-700 hover:bg-slate-600 text-white rounded-lg transition-colors"
+                      className="px-3 py-1.5 text-xs bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-900 dark:text-white rounded-lg transition-colors"
                     >
                       Retry
                     </button>

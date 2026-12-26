@@ -383,7 +383,7 @@ describe('api client', () => {
       expect(calls).toBe(2)
     })
 
-    it('does NOT retry on 401 — intentional auth failures throw immediately', async () => {
+    it('does NOT retry on 401: intentional auth failures throw immediately', async () => {
       let calls = 0
       global.fetch = vi.fn().mockImplementation(() => {
         calls++
@@ -398,7 +398,7 @@ describe('api client', () => {
       expect(calls).toBe(1)
     })
 
-    it('does NOT retry on 404 — resource not found throws immediately', async () => {
+    it('does NOT retry on 404: resource not found throws immediately', async () => {
       let calls = 0
       global.fetch = vi.fn().mockImplementation(() => {
         calls++
@@ -787,6 +787,32 @@ describe('api client', () => {
       // Barrier was settled: stale for fetches that started before the patch, clean for later ones
       expect(fetchedSettingsValueIsStale('os_name', started)).toBe(true)
       expect(fetchedSettingsValueIsStale('os_name', Date.now() + 10_000)).toBe(false)
+    })
+
+    it('normalizes /api/settings and /settings?... before applying the write barrier and 5s retry policy', async () => {
+      let calls = 0
+      global.fetch = vi.fn().mockImplementation(() => {
+        calls++
+        if (calls === 1) {
+          return Promise.reject(new DOMException('The operation was aborted', 'AbortError'))
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ ok: true }),
+          text: () => Promise.resolve('{"ok":true}'),
+        })
+      }) as unknown as typeof fetch
+
+      const started = Date.now()
+      await api.patch('/api/settings', { os_name: 'prefixedOS' })
+      expect(calls).toBe(2)
+      expect(fetchedSettingsValueIsStale('os_name', started)).toBe(true)
+
+      mockFetch({ ok: true })
+      const queryStarted = Date.now()
+      await api.patch('/settings?source=wizard', { onboarded: true })
+      expect(fetchedSettingsValueIsStale('onboarded', queryStarted)).toBe(true)
     })
   })
 })

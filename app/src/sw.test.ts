@@ -65,4 +65,12 @@ describe('service worker fetch strategy (sw.js)', () => {
     // The new version must be v2 or higher so activate() cleans up v1.
     expect(swJs).toMatch(/SHELL_CACHE\s*=\s*'myos-shell-v[2-9]/)
   })
+
+  it('does not cache /api/settings and uses yourOS branding and X-YourOS-Cached header', () => {
+    expect(swJs).not.toContain("'/api/settings'")
+    expect(swJs).toContain("'X-YourOS-Cached'")
+    expect(swJs).not.toContain("'X-MyOS-Cached'")
+    expect(swJs).not.toContain('myOS')
+    expect(swJs).toContain('yourOS')
+  })
 })

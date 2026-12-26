@@ -324,7 +324,7 @@ const LS_KEYS = {
 } as const
 
 // Short timeouts used during app hydration. A slow or unresponsive backend
-// should not pin the loading screen for 30 s — fall back to localStorage
+// should not pin the loading screen for 30 s: fall back to localStorage
 // values quickly and let the server catch up in the background.
 export const HYDRATION_SETTINGS_TIMEOUT_MS = 5000
 export const HYDRATION_ENTERPRISE_TIMEOUT_MS = 5000
@@ -415,15 +415,19 @@ function lsRemove(key: string): void {
   }
 }
 
+export function notifySettingsSaveError(): void {
+  useNotificationStore.getState().addPersistentToast({
+    id: `settings-save-error-${Date.now()}`,
+    type: 'error',
+    title: "Couldn't save",
+    body: "Couldn't save your settings change. Check that the app is running and try again.",
+  })
+}
+
 // Fire and forget server patch. We never want to throw from a setter.
 function patchServer(body: Record<string, unknown>): void {
   api.patch('/settings', body)?.catch(() => {
-    useNotificationStore.getState().addPersistentToast({
-      id: `settings-save-error-${Date.now()}`,
-      type: 'error',
-      title: "Couldn't save",
-      body: "Couldn't save your settings change. Check that the app is running and try again.",
-    })
+    notifySettingsSaveError()
   })
 }
 
@@ -537,7 +541,7 @@ const initialDashboardWidgets = readInitialDashboardWidgets()
 
 // Keep only well-formed entries: ids mapped to 'half' or 'full'. Anything
 // else (junk values, arrays, primitives) is dropped so a bad saved blob
-// can never distort the layout — unknown widgets simply fall back to
+// can never distort the layout; unknown widgets simply fall back to
 // their default width.
 function sanitizeWidgetSizes(raw: unknown): Record<string, DashboardWidgetSize> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
@@ -754,12 +758,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         enterpriseRuntimeReady: previousReady,
         enterpriseUser: enterpriseEnabled ? get().enterpriseUser : previousUser,
       })
-      useNotificationStore.getState().addPersistentToast({
-        id: `settings-save-error-${Date.now()}`,
-        type: 'error',
-        title: "Couldn't save",
-        body: "Couldn't save your settings change. Check that the app is running and try again.",
-      })
+      notifySettingsSaveError()
     }
   },
   activeRepoPath: initialActiveRepoPath,
@@ -971,7 +970,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     // pulse dedup is cleared, and any future ephemeral flag added
     // with this prefix auto-clears on reset without needing another
     // edit here.
-    if (server.onboarded === false && !ignoreServerReset) {
+    if (
+      server.onboarded === false &&
+      !ignoreServerReset &&
+      !fetchedSettingsValueIsStale('onboarded', fetchStartedAt)
+    ) {
       try {
         for (const key of Object.keys(window.localStorage)) {
           if (key.startsWith('myos-ephemeral-')) {
@@ -995,12 +998,14 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // onboarded
     if (hasValue(server.onboarded)) {
-      const v = Boolean(server.onboarded)
-      if (!ignoreServerReset) {
-        updates.onboarded = v
-        lsSet(LS_KEYS.onboarded, String(v))
+      if (!fetchedSettingsValueIsStale('onboarded', fetchStartedAt)) {
+        const v = Boolean(server.onboarded)
+        if (!ignoreServerReset) {
+          updates.onboarded = v
+          lsSet(LS_KEYS.onboarded, String(v))
+        }
       }
-    } else if (state.onboarded) {
+    } else if (state.onboarded && !fetchedSettingsValueIsStale('onboarded', fetchStartedAt)) {
       backfill.onboarded = state.onboarded
     }
 
@@ -1014,7 +1019,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         updates.osName = v
         lsSet(LS_KEYS.osName, v)
       }
-    } else if (state.osName && state.osName !== 'yourOS') {
+    } else if (state.osName && state.osName !== 'yourOS' && !fetchedSettingsValueIsStale('os_name', fetchStartedAt)) {
       backfill.os_name = state.osName
     }
 
@@ -1027,20 +1032,22 @@ export const useAppStore = create<AppState>((set, get) => ({
         updates.instanceName = v
         lsSet(LS_KEYS.instanceName, v)
       }
-    } else if (state.instanceName && state.instanceName !== 'yourOS') {
+    } else if (state.instanceName && state.instanceName !== 'yourOS' && !fetchedSettingsValueIsStale('instance_name', fetchStartedAt)) {
       backfill.instance_name = state.instanceName
     }
 
     // instance_mode
     if (hasValue(server.instance_mode)) {
-      let v = String(server.instance_mode) as InstanceMode
-      // When team mode is hidden, ignore a stale 'team' value from the
-      // server. The user may have set it in a previous session before
-      // the flag was turned off, but surfacing team UI would be wrong.
-      if (!TEAM_MODE_VISIBLE && v === 'team') v = 'personal'
-      updates.instanceMode = v
-      lsSet(LS_KEYS.instanceMode, v)
-    } else if (state.instanceMode !== 'personal') {
+      if (!fetchedSettingsValueIsStale('instance_mode', fetchStartedAt)) {
+        let v = String(server.instance_mode) as InstanceMode
+        // When team mode is hidden, ignore a stale 'team' value from the
+        // server. The user may have set it in a previous session before
+        // the flag was turned off, but surfacing team UI would be wrong.
+        if (!TEAM_MODE_VISIBLE && v === 'team') v = 'personal'
+        updates.instanceMode = v
+        lsSet(LS_KEYS.instanceMode, v)
+      }
+    } else if (state.instanceMode !== 'personal' && !fetchedSettingsValueIsStale('instance_mode', fetchStartedAt)) {
       backfill.instance_mode = state.instanceMode
     }
 
@@ -1051,7 +1058,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         updates.darkMode = v
         lsSet(LS_KEYS.darkMode, String(v))
       }
-    } else {
+    } else if (!fetchedSettingsValueIsStale('dark_mode', fetchStartedAt)) {
       backfill.dark_mode = state.darkMode
     }
 
@@ -1062,7 +1069,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         updates.accentColor = v
         lsSet(LS_KEYS.accentColor, v)
       }
-    } else if (state.accentColor && state.accentColor !== 'blue') {
+    } else if (state.accentColor && state.accentColor !== 'blue' && !fetchedSettingsValueIsStale('accent_color', fetchStartedAt)) {
       backfill.accent_color = state.accentColor
     }
 
@@ -1073,7 +1080,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         updates.defaultChatModel = v
         lsSet(LS_KEYS.defaultChatModel, v)
       }
-    } else if (state.defaultChatModel && state.defaultChatModel !== 'claude') {
+    } else if (state.defaultChatModel && state.defaultChatModel !== 'claude' && !fetchedSettingsValueIsStale('default_model', fetchStartedAt)) {
       backfill.default_model = modelKeyToServer(state.defaultChatModel)
     }
 
@@ -1084,7 +1091,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         updates.sideBySideEnabled = v
         lsSet(LS_KEYS.sideBySideEnabled, String(v))
       }
-    } else if (state.sideBySideEnabled) {
+    } else if (state.sideBySideEnabled && !fetchedSettingsValueIsStale('side_by_side_enabled', fetchStartedAt)) {
       backfill.side_by_side_enabled = state.sideBySideEnabled
     }
 
@@ -1095,16 +1102,18 @@ export const useAppStore = create<AppState>((set, get) => ({
         updates.useOstkTerms = v
         lsSet(LS_KEYS.useOstkTerms, String(v))
       }
-    } else if (state.useOstkTerms) {
+    } else if (state.useOstkTerms && !fetchedSettingsValueIsStale('use_ostk_terms', fetchStartedAt)) {
       backfill.use_ostk_terms = state.useOstkTerms
     }
 
     // tour_complete
     if (hasValue(server.tour_complete)) {
-      const v = Boolean(server.tour_complete)
-      updates.tourComplete = v
-      lsSet(LS_KEYS.tourComplete, String(v))
-    } else if (state.tourComplete) {
+      if (!fetchedSettingsValueIsStale('tour_complete', fetchStartedAt)) {
+        const v = Boolean(server.tour_complete)
+        updates.tourComplete = v
+        lsSet(LS_KEYS.tourComplete, String(v))
+      }
+    } else if (state.tourComplete && !fetchedSettingsValueIsStale('tour_complete', fetchStartedAt)) {
       backfill.tour_complete = state.tourComplete
     }
 
@@ -1119,55 +1128,69 @@ export const useAppStore = create<AppState>((set, get) => ({
         updates.enterpriseRuntimeReady = v
         lsSet(LS_KEYS.enterpriseEnabled, String(v))
       }
-    } else if (state.enterpriseEnabled) {
+    } else if (state.enterpriseEnabled && !fetchedSettingsValueIsStale('enterprise_enabled', fetchStartedAt)) {
       backfill.enterprise_enabled = state.enterpriseEnabled
     }
 
     // active_repo_path
-    const nextActiveRepo =
-      typeof server.active_repo_path === 'string' && server.active_repo_path.length > 0
-        ? server.active_repo_path
-        : null
-    updates.activeRepoPath = nextActiveRepo
-    if (nextActiveRepo) {
-      lsSet(LS_KEYS.activeRepoPath, nextActiveRepo)
-    } else {
-      lsRemove(LS_KEYS.activeRepoPath)
+    if (!fetchedSettingsValueIsStale('active_repo_path', fetchStartedAt)) {
+      const nextActiveRepo =
+        typeof server.active_repo_path === 'string' && server.active_repo_path.length > 0
+          ? server.active_repo_path
+          : null
+      updates.activeRepoPath = nextActiveRepo
+      if (nextActiveRepo) {
+        lsSet(LS_KEYS.activeRepoPath, nextActiveRepo)
+      } else {
+        lsRemove(LS_KEYS.activeRepoPath)
+      }
     }
 
     // whats_new_last_seen
     if (hasValue(server.whats_new_last_seen)) {
-      const v = String(server.whats_new_last_seen)
-      updates.whatsNewLastSeen = v
-      lsSet(LS_KEYS.whatsNewLastSeen, v)
-    } else if (state.whatsNewLastSeen) {
+      if (!fetchedSettingsValueIsStale('whats_new_last_seen', fetchStartedAt)) {
+        const v = String(server.whats_new_last_seen)
+        updates.whatsNewLastSeen = v
+        lsSet(LS_KEYS.whatsNewLastSeen, v)
+      }
+    } else if (state.whatsNewLastSeen && !fetchedSettingsValueIsStale('whats_new_last_seen', fetchStartedAt)) {
       backfill.whats_new_last_seen = state.whatsNewLastSeen
     }
 
     // gmail_unread_at_top
     if (hasValue(server.gmail_unread_at_top)) {
-      const v = Boolean(server.gmail_unread_at_top)
-      updates.gmailUnreadAtTop = v
-      lsSet(LS_KEYS.gmailUnreadAtTop, String(v))
-    } else {
+      if (!fetchedSettingsValueIsStale('gmail_unread_at_top', fetchStartedAt)) {
+        const v = Boolean(server.gmail_unread_at_top)
+        updates.gmailUnreadAtTop = v
+        lsSet(LS_KEYS.gmailUnreadAtTop, String(v))
+      }
+    } else if (!fetchedSettingsValueIsStale('gmail_unread_at_top', fetchStartedAt)) {
       backfill.gmail_unread_at_top = state.gmailUnreadAtTop
     }
 
     // agents_last_viewed
     if (hasValue(server.agents_last_viewed)) {
-      const v = String(server.agents_last_viewed)
-      updates.agentsLastViewed = v
-      lsSet(LS_KEYS.agentsLastViewed, v)
-    } else if (state.agentsLastViewed) {
+      if (!fetchedSettingsValueIsStale('agents_last_viewed', fetchStartedAt)) {
+        const v = String(server.agents_last_viewed)
+        updates.agentsLastViewed = v
+        lsSet(LS_KEYS.agentsLastViewed, v)
+      }
+    } else if (state.agentsLastViewed && !fetchedSettingsValueIsStale('agents_last_viewed', fetchStartedAt)) {
       backfill.agents_last_viewed = state.agentsLastViewed
     }
 
     // custom_agent_templates
     if (hasValue(server.custom_agent_templates) && Array.isArray(server.custom_agent_templates)) {
-      const v = server.custom_agent_templates as CustomAgentTemplate[]
-      updates.customAgentTemplates = v
-      lsSet(LS_KEYS.customAgentTemplates, JSON.stringify(v))
-    } else if (state.customAgentTemplates && state.customAgentTemplates.length > 0) {
+      if (!fetchedSettingsValueIsStale('custom_agent_templates', fetchStartedAt)) {
+        const v = server.custom_agent_templates as CustomAgentTemplate[]
+        updates.customAgentTemplates = v
+        lsSet(LS_KEYS.customAgentTemplates, JSON.stringify(v))
+      }
+    } else if (
+      state.customAgentTemplates &&
+      state.customAgentTemplates.length > 0 &&
+      !fetchedSettingsValueIsStale('custom_agent_templates', fetchStartedAt)
+    ) {
       backfill.custom_agent_templates = state.customAgentTemplates
     }
 
@@ -1177,10 +1200,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       Array.isArray(server.dashboard_widgets) &&
       (server.dashboard_widgets as unknown[]).every((x) => typeof x === 'string')
     ) {
-      const v = migrateBriefingWidgetId(server.dashboard_widgets as string[])
-      updates.dashboardWidgets = v
-      lsSet(LS_KEYS.dashboardWidgets, JSON.stringify(v))
-    } else {
+      if (!fetchedSettingsValueIsStale('dashboard_widgets', fetchStartedAt)) {
+        const v = migrateBriefingWidgetId(server.dashboard_widgets as string[])
+        updates.dashboardWidgets = v
+        lsSet(LS_KEYS.dashboardWidgets, JSON.stringify(v))
+      }
+    } else if (!fetchedSettingsValueIsStale('dashboard_widgets', fetchStartedAt)) {
       backfill.dashboard_widgets = state.dashboardWidgets
     }
 
@@ -1192,10 +1217,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       typeof server.dashboard_widget_sizes === 'object' &&
       !Array.isArray(server.dashboard_widget_sizes)
     ) {
-      const v = sanitizeWidgetSizes(server.dashboard_widget_sizes)
-      updates.dashboardWidgetSizes = v
-      lsSet(LS_KEYS.dashboardWidgetSizes, JSON.stringify(v))
-    } else if (Object.keys(state.dashboardWidgetSizes).length > 0) {
+      if (!fetchedSettingsValueIsStale('dashboard_widget_sizes', fetchStartedAt)) {
+        const v = sanitizeWidgetSizes(server.dashboard_widget_sizes)
+        updates.dashboardWidgetSizes = v
+        lsSet(LS_KEYS.dashboardWidgetSizes, JSON.stringify(v))
+      }
+    } else if (
+      Object.keys(state.dashboardWidgetSizes).length > 0 &&
+      !fetchedSettingsValueIsStale('dashboard_widget_sizes', fetchStartedAt)
+    ) {
       backfill.dashboard_widget_sizes = state.dashboardWidgetSizes
     }
 
@@ -1214,6 +1244,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       { serverKey: 'dashboard_layout', storeKey: 'dashboardLayout', lsKey: LS_KEYS.dashboardLayout, defaultVal: 'full' },
       { serverKey: 'status_dot_style', storeKey: 'statusDotStyle', lsKey: LS_KEYS.statusDotStyle, defaultVal: 'dots' },
       { serverKey: 'greeting_style', storeKey: 'greetingStyle', lsKey: LS_KEYS.greetingStyle, defaultVal: 'time' },
+      { serverKey: 'show_budget_caps', storeKey: 'showBudgetCaps', lsKey: LS_KEYS.showBudgetCaps, defaultVal: false },
     ]
     for (const field of appearanceFields) {
       if (hasValue(server[field.serverKey])) {
@@ -1224,7 +1255,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           ;(updates as Record<string, unknown>)[field.storeKey] = v
           lsSet(field.lsKey, String(v))
         }
-      } else {
+      } else if (!fetchedSettingsValueIsStale(field.serverKey, fetchStartedAt)) {
         const current = state[field.storeKey]
         if (current !== field.defaultVal) {
           backfill[field.serverKey] = current
@@ -1239,19 +1270,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     // does not know are appended with the server's value instead of being
     // dropped: dropping them silently un-hid a saved hide on reload (→2885).
     if (hasValue(server.features) && typeof server.features === 'object') {
-      const serverFeatures = server.features as Record<string, boolean>
-      const merged = state.features.map((f) => {
-        const serverVal = serverFeatures[f.label]
-        return serverVal !== undefined ? { ...f, enabled: serverVal } : f
-      })
-      const knownLabels = new Set(merged.map((f) => f.label))
-      for (const [label, enabled] of Object.entries(serverFeatures)) {
-        if (!knownLabels.has(label)) {
-          merged.push({ label, enabled: Boolean(enabled) })
+      if (!fetchedSettingsValueIsStale('features', fetchStartedAt)) {
+        const serverFeatures = server.features as Record<string, boolean>
+        const merged = state.features.map((f) => {
+          const serverVal = serverFeatures[f.label]
+          return serverVal !== undefined ? { ...f, enabled: serverVal } : f
+        })
+        const knownLabels = new Set(merged.map((f) => f.label))
+        for (const [label, enabled] of Object.entries(serverFeatures)) {
+          if (!knownLabels.has(label)) {
+            merged.push({ label, enabled: Boolean(enabled) })
+          }
         }
+        updates.features = applyFeatureOrder(merged)
       }
-      updates.features = applyFeatureOrder(merged)
-    } else {
+    } else if (!fetchedSettingsValueIsStale('features', fetchStartedAt)) {
       // Backfill: send client defaults to server so they persist.
       const featuresObj: Record<string, boolean> = {}
       state.features.forEach((f) => { featuresObj[f.label] = f.enabled })
@@ -1291,7 +1324,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
         } catch { /* org fetch is non-blocking */ }
         // Auto-migrate: if enterprise is active but instance mode was never set to team.
-        // Only do this when team mode is visible — if the flag is off, enterprise
+        // Only do this when team mode is visible: if the flag is off, enterprise
         // detection must not silently switch the user into team mode.
         const current = get()
         if (TEAM_MODE_VISIBLE && current.instanceMode === 'personal') {

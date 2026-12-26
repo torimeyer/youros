@@ -44,11 +44,11 @@ export function SpawnAgentModal({ path, title, checks, onClose, onSpawned }: Spa
       onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
     >
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-6 max-w-md w-full mx-4 shadow-xl">
-        <h2 className="text-white text-lg font-semibold mb-1">Spawn agent</h2>
+        <h2 className="text-slate-900 dark:text-white text-lg font-semibold mb-1">Spawn agent</h2>
         <p className="text-slate-600 dark:text-slate-400 text-sm mb-4">{title}</p>
 
         <div className="flex gap-4 mb-4">
-          <label className="flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
+          <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
             <input
               type="radio"
               name="spawn-model"
@@ -59,7 +59,7 @@ export function SpawnAgentModal({ path, title, checks, onClose, onSpawned }: Spa
             />
             Claude
           </label>
-          <label className="flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
+          <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
             <input
               type="radio"
               name="spawn-model"
@@ -92,7 +92,7 @@ export function SpawnAgentModal({ path, title, checks, onClose, onSpawned }: Spa
           <button
             data-testid="cancel-spawn-btn"
             onClick={onClose}
-            className="px-4 py-2 text-sm text-slate-600 dark:text-slate-400 hover:text-white rounded-lg border border-slate-200 dark:border-slate-700 hover:border-slate-500 transition-colors"
+            className="px-4 py-2 text-sm text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-lg border border-slate-200 dark:border-slate-700 hover:border-slate-500 transition-colors"
           >
             Cancel
           </button>

@@ -39,11 +39,12 @@ export default function AdhdCheckin({ running_count, agents, intervalSeconds }: 
       <div className="bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-4 shadow-2xl">
         <div className="flex items-center gap-2 mb-2">
           <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-          <span className="text-sm font-medium text-white">
+          <span className="text-sm font-medium text-slate-900 dark:text-white">
             {running_count} agent{running_count > 1 ? "s" : ""} working
           </span>
           <button
             onClick={() => setVisible(false)}
+            aria-label="Dismiss check-in"
             className="ml-auto text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
           >
             <Icon name="close" size={16} />
@@ -56,7 +57,7 @@ export default function AdhdCheckin({ running_count, agents, intervalSeconds }: 
                 {agent.task || agent.name.split("/").pop()}
               </span>
               {agent.current_step && (
-                <span> — {agent.current_step.slice(0, 60)}</span>
+                <span>: {agent.current_step.slice(0, 60)}</span>
               )}
             </div>
           ))}

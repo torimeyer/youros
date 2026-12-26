@@ -50,6 +50,7 @@ export function InlineTextPrompt({ label, placeholder, prefix, onSubmit, onCance
         <button
           onClick={submit}
           disabled={!value.trim()}
+          aria-label="Send"
           data-testid="inline-text-prompt-submit"
           className="px-3 py-1.5 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/40 text-blue-700 dark:text-blue-300 text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
         >

@@ -113,6 +113,27 @@ export interface AgentInfo {
  *   - status === 'running' AND pid present AND recent heartbeat  → alive
  *   - any other status  → null (badge not shown)
  */
+export const TERMINAL_AGENT_STATUSES = new Set<string>([
+  "completed",
+  "completed_timeout",
+  "cancelled",
+  "canceled",
+  "failed",
+  "error",
+  "rate_limited",
+  "terminated_stale",
+  "stopped",
+  "abandoned",
+  "killed",
+  "timeout",
+  "succeeded",
+]);
+
+export function isTerminalAgentStatus(status?: string | null): boolean {
+  if (!status) return false;
+  return TERMINAL_AGENT_STATUSES.has(status.trim().toLowerCase());
+}
+
 export function computeAgentGhostState(
   agent: Pick<AgentInfo, "status" | "pid" | "last_heartbeat_at">,
   now: number,
@@ -120,6 +141,7 @@ export function computeAgentGhostState(
   const active =
     agent.status === "running" ||
     agent.status === "spawned" ||
+    agent.status === "starting" ||
     agent.status === "stalled";
   if (!active && agent.status !== "abandoned") return null;
   if (agent.status === "abandoned") return "ghost";

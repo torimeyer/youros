@@ -41,8 +41,8 @@ const mockRepos = [
     ostk_socket_live: true,
   },
   {
-    name: 'pepper-runway',
-    path: '/Users/dev/pepper-runway',
+    name: 'demo-web-app',
+    path: '/Users/dev/demo-web-app',
     is_active: false,
     branch: 'feat/treehouse',
     ostk_initialized: false,
@@ -108,10 +108,10 @@ describe('Projects page managed repositories section', () => {
     expect(within(reposSection).getByText('Active')).toBeInTheDocument()
     expect(within(reposSection).getByTestId('repo-ostk-badge-torios')).toHaveTextContent('ostk')
 
-    expect(within(reposSection).getByText('pepper-runway')).toBeInTheDocument()
-    expect(within(reposSection).getByText('/Users/dev/pepper-runway')).toBeInTheDocument()
+    expect(within(reposSection).getByText('demo-web-app')).toBeInTheDocument()
+    expect(within(reposSection).getByText('/Users/dev/demo-web-app')).toBeInTheDocument()
     expect(within(reposSection).getByText('feat/treehouse')).toBeInTheDocument()
-    expect(within(reposSection).getByTestId('repo-ostk-badge-pepper-runway')).toHaveTextContent('no .ostk')
+    expect(within(reposSection).getByTestId('repo-ostk-badge-demo-web-app')).toHaveTextContent('no .ostk')
 
     // Workspace folders section stays visible underneath with a clear subheading
     expect(screen.getByText('Workspace folders')).toBeInTheDocument()
@@ -120,8 +120,8 @@ describe('Projects page managed repositories section', () => {
 
   it('switches the active repo, updates app store, and dispatches ACTIVE_REPO_CHANGED_EVENT', async () => {
     mockedApiPost.mockResolvedValue({
-      active_repo_path: '/Users/dev/pepper-runway',
-      name: 'pepper-runway',
+      active_repo_path: '/Users/dev/demo-web-app',
+      name: 'demo-web-app',
       ostk_initialized: false,
       ostk_socket_live: false,
     })
@@ -132,20 +132,20 @@ describe('Projects page managed repositories section', () => {
     try {
       renderProjects()
 
-      const switchBtn = await screen.findByTestId('switch-repo-pepper-runway')
+      const switchBtn = await screen.findByTestId('switch-repo-demo-web-app')
       fireEvent.click(switchBtn)
 
       await waitFor(() => {
         expect(mockedApiPost).toHaveBeenCalledWith('/projects/active-repo', {
-          path: '/Users/dev/pepper-runway',
+          path: '/Users/dev/demo-web-app',
         })
       })
 
-      expect(useAppStore.getState().activeRepoPath).toBe('/Users/dev/pepper-runway')
+      expect(useAppStore.getState().activeRepoPath).toBe('/Users/dev/demo-web-app')
       expect(onRepoChanged).toHaveBeenCalledTimes(1)
       const eventDetail = (onRepoChanged.mock.calls[0][0] as CustomEvent).detail
       expect(eventDetail).toMatchObject({
-        path: '/Users/dev/pepper-runway',
+        path: '/Users/dev/demo-web-app',
         ostk_initialized: false,
         ostk_socket_live: false,
       })
@@ -161,7 +161,7 @@ describe('Projects page managed repositories section', () => {
         return Promise.resolve({
           active_repo_path: '/Users/dev/torios',
           repos: mockRepos.map((r) =>
-            r.name === 'pepper-runway' && initialized
+            r.name === 'demo-web-app' && initialized
               ? { ...r, ostk_initialized: true, ostk_socket_live: true }
               : r,
           ),
@@ -181,7 +181,7 @@ describe('Projects page managed repositories section', () => {
         initialized = true
         return Promise.resolve({
           initialized: true,
-          path: '/Users/dev/pepper-runway',
+          path: '/Users/dev/demo-web-app',
           ostk_initialized: true,
           ostk_socket_live: true,
         })
@@ -191,19 +191,19 @@ describe('Projects page managed repositories section', () => {
 
     renderProjects()
 
-    const initBtn = await screen.findByTestId('repo-init-ostk-pepper-runway')
+    const initBtn = await screen.findByTestId('repo-init-ostk-demo-web-app')
     fireEvent.click(initBtn)
 
     await waitFor(() => {
       expect(mockedApiPost).toHaveBeenCalledWith('/projects/ostk-init', {
-        path: '/Users/dev/pepper-runway',
+        path: '/Users/dev/demo-web-app',
       })
     })
 
     await waitFor(() => {
-      expect(screen.getByTestId('repo-ostk-badge-pepper-runway')).toHaveTextContent('ostk')
+      expect(screen.getByTestId('repo-ostk-badge-demo-web-app')).toHaveTextContent('ostk')
     })
-    expect(screen.queryByTestId('repo-init-ostk-pepper-runway')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('repo-init-ostk-demo-web-app')).not.toBeInTheDocument()
   })
 
   it('refreshes both repos and workspace folders when clicking Refresh', async () => {
@@ -248,7 +248,7 @@ describe('Projects page managed repositories section', () => {
     // Back to All and filter by repo branch
     fireEvent.click(screen.getByTestId('projects-tab-all'))
     fireEvent.change(screen.getByTestId('projects-search-input'), { target: { value: 'treehouse' } })
-    expect(screen.getByText('pepper-runway')).toBeInTheDocument()
+    expect(screen.getByText('demo-web-app')).toBeInTheDocument()
     expect(screen.queryByText('torios')).not.toBeInTheDocument()
     expect(screen.queryByText('observations')).not.toBeInTheDocument()
   })

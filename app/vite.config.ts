@@ -1,5 +1,5 @@
 import { createLogger, defineConfig } from 'vite'
-import type { Logger } from 'vite'
+import type { Logger, ProxyOptions } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import fs from 'node:fs'
@@ -10,17 +10,16 @@ import path from 'node:path'
 import {
   bindDynamicProxyTarget,
   resolveActiveBackendTarget,
-} from './src/lib/viteProxyTarget'
+} from './viteProxyTarget'
 
 // Needle 287 (round 3): when the backend restarts, vite's default
 // proxy agent keeps dead keep-alive sockets in its pool and routes
 // new requests to them, causing every /api/* fetch to hang for 30
-// seconds before timing out. Tori saw this as red status dots and
-// hung Tasks/Agents/Briefing pages every time I restarted uvicorn.
+// seconds before timing out.
 //
-// Previous fix (now superseded by →1431): forced Connection:close on
+// Previous fix (now superseded by ->1431): forced Connection:close on
 // every proxied request so sockets were never pooled. That worked but
-// caused a new problem in Vite 8 — see backendAgent comment below.
+// caused a new problem in Vite 8; see backendAgent comment below.
 // Current fix: pooled https.Agent with keepAlive + error handler that
 // converts ECONNRESET (dead socket) to a fast 502.
 
@@ -30,7 +29,9 @@ import {
 // ERR_SSL_PROTOCOL_ERROR if vite is plain HTTP. Serve HTTPS here too
 // using the same self-signed cert the backend uses, so the browser
 // never has to pick between http/https and there is only one scheme.
-const myosDir = path.join(os.homedir(), '.youros')
+// Honor YOUROS_HOME so isolated Playwright E2E runs never load real
+// ~/.youros/localhost.key when spinning up plain-HTTP sandbox servers.
+const myosDir = process.env.YOUROS_HOME || path.join(os.homedir(), '.youros')
 const keyPath = path.join(myosDir, 'localhost.key')
 const certPath = path.join(myosDir, 'localhost.crt')
 const httpsConfig = fs.existsSync(keyPath) && fs.existsSync(certPath)
@@ -42,19 +43,19 @@ const httpsConfig = fs.existsSync(keyPath) && fs.existsSync(certPath)
 const backendScheme = httpsConfig ? 'https' : 'http'
 const backendTarget = () => resolveActiveBackendTarget({ scheme: backendScheme })
 
-// →1431 Vite 8 uses http2.createSecureServer which enables HTTP/2 multiplexing.
+// ->1431 Vite 8 uses http2.createSecureServer which enables HTTP/2 multiplexing.
 // The browser can open 50+ concurrent streams over one connection; each becomes
 // a separate proxied HTTP/1.1 request. http-proxy-3 defaults to agent:false (no
 // connection pooling), so every proxied request performs a fresh TLS handshake
 // to https://127.0.0.1:8000. Under dashboard-mount bursts, simultaneous backend
 // TLS handshakes saturate Node's event loop and incoming browser TLS ClientHellos
-// get no ServerHello — the wedge.
+// get no ServerHello (the wedge).
 //
 // Fix: share a persistent pooled https.Agent across all proxied requests.
-// keepAlive:true     — reuse backend TLS connections; amortise the handshake cost
-// keepAliveMsecs     — TCP keep-alive probe interval; dead sockets are detected fast
-// maxSockets:10      — cap concurrent backend TLS connections; protects the event loop
-// rejectUnauthorized — accept the self-signed localhost cert (same as secure:false)
+// keepAlive:true     : reuse backend TLS connections; amortise the handshake cost
+// keepAliveMsecs     : TCP keep-alive probe interval; dead sockets are detected fast
+// maxSockets:24      : cap concurrent backend TLS connections; protects the event loop
+// rejectUnauthorized : accept the self-signed localhost cert (same as secure:false)
 //
 // Needle 287 (dead-socket hangs after backend restart) is still covered: when the
 // backend restarts the OS closes the socket, ECONNRESET fires immediately, and the
@@ -62,16 +63,16 @@ const backendTarget = () => resolveActiveBackendTarget({ scheme: backendScheme }
 const backendAgent = new (httpsConfig ? https : http).Agent({
   keepAlive: true,
   keepAliveMsecs: 5_000,
-  // →2777: 24, up from 10. The pool used to be shared with the app's 8
+  // ->2777: 24, up from 10. The pool used to be shared with the app's
   // long-lived /api/ws streams per tab; two tabs alone exhausted it and
   // ordinary saves queued inside the agent with no socket, no timer, and
-  // no error — a silent black hole. Streams now ride their own agent
+  // no error (a silent black hole). Streams now ride their own agent
   // (below), and HTTP keeps headroom for burst mounts.
   maxSockets: 24,
   rejectUnauthorized: false,
 })
 
-// →2777: dedicated agent for the /api/ws live-update streams. Each stream
+// ->2777: dedicated agent for the /api/ws and /ws live-update streams. Each stream
 // is one long-lived connection; pooling buys nothing and lets streams pin
 // pool slots that HTTP saves need. No keepAlive: one handshake per stream
 // open is cheap, and stream sockets never enter a reuse pool to go stale.
@@ -80,11 +81,11 @@ const wsAgent = new (httpsConfig ? https : http).Agent({
   rejectUnauthorized: false,
 })
 
-// →2521 console.error writes synchronously when vite's stderr is a TTY.
+// ->2521 console.error writes synchronously when vite's stderr is a TTY.
 // When 50+ ECONNRESET proxy errors fire simultaneously (backend restart),
 // the 4 KB PTY kernel buffer fills; subsequent writes block until the
 // terminal emulator reads. Under heavy background load (pytest + agents
-// competing for CPU), reads are slow — each blocked write holds the Node.js
+// competing for CPU), reads are slow; each blocked write holds the Node.js
 // event loop, new TLS handshakes queue up, and curl times out (exit 28,
 // http_code 000) even though the vite process stays alive and listening.
 // Fix: one log line per 5-second burst window; the suppressed count prints
@@ -107,13 +108,39 @@ function proxyErrLog(prefix: string, err: unknown) {
   }
 }
 
-// →2764 Vite 8 forwards browser console output to this process
+function createLongRunningApiProxy(label: string): ProxyOptions {
+  return {
+    target: backendTarget(),
+    secure: false,
+    changeOrigin: true,
+    proxyTimeout: 120_000,
+    agent: backendAgent,
+    configure: (proxy, opts) => {
+      bindDynamicProxyTarget(proxy, opts, backendTarget)
+      proxy.on('error', (err, _req, res) => {
+        // Dead sockets (backend restart) still fail fast: ECONNRESET
+        // fires immediately regardless of proxyTimeout.
+        proxyErrLog(`[vite proxy /api ${label}] error:`, err)
+        try {
+          if (res && 'writeHead' in res && !res.headersSent) {
+            res.writeHead(502, { 'Content-Type': 'text/plain' })
+            res.end('Upstream unavailable')
+          }
+        } catch {
+          // response already torn down
+        }
+      })
+    },
+  }
+}
+
+// ->2764 Vite 8 forwards browser console output to this process
 // (server.forwardConsole, enabled by default when vite detects an agent
 // environment, e.g. during agent-driven browser tests). The built-in
 // vite:forward-console plugin writes one logger line per browser console
 // call with NO limit; a crash-looping component can push hundreds of
 // "[console.error]" lines per second. Those writes are synchronous, so
-// they hit the same wall as →2521: when stdout is a full pipe or a slow
+// they hit the same wall as ->2521: when stdout is a full pipe or a slow
 // PTY, one blocked write holds the Node event loop forever (port stays
 // LISTEN, nothing is accepted, zero CPU). The primary defence is
 // scripts/dev-frontend.sh sending all vite output to a real file; this
@@ -133,7 +160,7 @@ function relayLineAllowed(): boolean {
   if (now - _relayWindowTs > RELAY_WINDOW_MS) {
     if (_relayDropped > 0) {
       baseLogger.warn(
-        `[browser-console relay] ${_relayDropped} line(s) suppressed in the last burst (→2764 rate limit)`,
+        `[browser-console relay] ${_relayDropped} line(s) suppressed in the last burst (->2764 rate limit)`,
         { timestamp: true },
       )
     }
@@ -188,21 +215,21 @@ const relayRateLimitedLogger: Logger = {
 }
 
 export default defineConfig({
-  // →2764 route every log line (including the browser-console relay)
+  // ->2764 route every log line (including the browser-console relay)
   // through the burst-window rate limiter above.
   customLogger: relayRateLimitedLogger,
   plugins: [react(), tailwindcss()],
-  // →1798 Vite 8 blank-page fix: three-part defence against CJS chunk hash
+  // ->1798 Vite 8 blank-page fix: three-part defence against CJS chunk hash
   // divergence.
   //
-  // holdUntilCrawlEnd:true — wait for the full import-graph crawl before
+  // holdUntilCrawlEnd:true : wait for the full import-graph crawl before
   // emitting the pre-bundled chunk so all modules receive the same
   // browserHash in one shot. The Vite 5-era false value (needle 1145) was
   // needed because the 50 ms crawl-end idle timer never expired under
   // request bursts; Vite 8 replaced that timer with an accurate crawl
   // barrier, so true is now safe and correct.
   //
-  // ignoreOutdatedRequests:true — when a browser tab already loaded a chunk
+  // ignoreOutdatedRequests:true : when a browser tab already loaded a chunk
   // with an old hash and then the optimizer runs again (e.g. on first lazy-
   // load), Vite 8 would normally throw a 504 "Outdated request" for the
   // stale URL. With this flag set, Vite serves the fresh module instead of
@@ -218,7 +245,7 @@ export default defineConfig({
     // hook with "Cannot read properties of null (reading 'useState')".
     // Pinning these (plus resolve.dedupe below) keeps one React per session.
     //
-    // →2958: pinning only holds WITHIN one server run. A tab that stays
+    // ->2958: pinning only holds WITHIN one server run. A tab that stays
     // open across a dev-server restart can still mix chunk stamps from two
     // optimizer runs (seen 2026-07-19: react v=c7ea90ff + react-dom
     // v=0233d0f5 in one stack) and crash the same way. The ErrorBoundary
@@ -237,10 +264,10 @@ export default defineConfig({
     dedupe: ['react', 'react-dom'],
   },
   server: {
-    port: 3010,
+    port: Number(process.env.VITE_PORT) || 3010,
     // Force IPv4 binding. Without this vite defaults to ::1 (IPv6-only)
     // which enters a stuck state after idle periods and refuses all
-    // connections — the "wedge". Needle 1138/1142.
+    // connections (the "wedge"). Needle 1138/1142.
     host: '127.0.0.1',
     https: httpsConfig,
     // Fail hard instead of silently falling back to 3011 when 3010 is
@@ -249,43 +276,23 @@ export default defineConfig({
     // occupied we WANT to know immediately.
     strictPort: true,
     proxy: {
-      // →2626: AI "suggest" endpoints (spec clarity, task clarify, spec
-      // wizard) call Claude and legitimately take 5-30s before the FIRST
-      // byte arrives — measured 5.3-6.4s for a healthy call on an idle
-      // machine. http-proxy's proxyTimeout is a socket-inactivity timer and
-      // FastAPI sends nothing until the handler returns, so the blanket 5s
-      // timeout on '/api' below killed every one of those requests with a
-      // 502 "Upstream unavailable". Give AI routes a 120s window; the
-      // frontend's own 30s REQUEST_TIMEOUT_MS stays the effective UI
-      // ceiling. Keys starting with "^" are RegExps in vite, and this entry
-      // must sit ABOVE '/api' because vite picks the first matching key in
+      // ->2626: AI "suggest" endpoints, spec wizard, cross-critique,
+      // long-poll agent nudges, and forced cost refreshes legitimately take
+      // 5-30s+ before the FIRST byte arrives. http-proxy's proxyTimeout is a
+      // socket-inactivity timer and FastAPI sends nothing until the handler
+      // returns, so the blanket 5s timeout on '/api' below would kill these
+      // requests with a 502 "Upstream unavailable". Give them a 120s window.
+      // Keys starting with "^" are RegExps in vite, and these entries must
+      // sit ABOVE '/api' because vite picks the first matching key in
       // insertion order.
-      '^/api/.+/suggest(\\?|$)': {
-        target: backendTarget(),
-        secure: false,
-        changeOrigin: true,
-        proxyTimeout: 120_000,
-        agent: backendAgent,
-        configure: (proxy, opts) => {
-          bindDynamicProxyTarget(proxy, opts, backendTarget)
-          proxy.on('error', (err, _req, res) => {
-            // Dead sockets (backend restart) still fail fast: ECONNRESET
-            // fires immediately regardless of proxyTimeout.
-            proxyErrLog('[vite proxy /api ai-suggest] error:', err)
-            try {
-              if (res && 'writeHead' in res && !res.headersSent) {
-                res.writeHead(502, { 'Content-Type': 'text/plain' })
-                res.end('Upstream unavailable')
-              }
-            } catch {
-              // response already torn down
-            }
-          })
-        },
-      },
-      // →2777: live-update streams get their own lane. This entry must sit
+      '^/api/.+/suggest(\\?|$)': createLongRunningApiProxy('ai-suggest'),
+      '^/api/agents/[^/]+/nudges(\\?|$)': createLongRunningApiProxy('agent-nudges'),
+      '^/api/specs/.+/cross-critique(\\?|$)': createLongRunningApiProxy('spec-cross-critique'),
+      '^/api/specs/wizard/': createLongRunningApiProxy('specs-wizard'),
+      '^/api/costs\\?.*refresh=true': createLongRunningApiProxy('costs-refresh'),
+      // ->2777: live-update streams get their own lane. This entry must sit
       // ABOVE '/api' (vite picks the first matching key in insertion order)
-      // so the 8 per-tab /api/ws streams never occupy the pooled HTTP
+      // so the per-tab /api/ws streams never occupy the pooled HTTP
       // agent's slots. proxyTimeout stays unset: streams are idle by design.
       '^/api/ws/': {
         target: backendTarget(),
@@ -314,7 +321,7 @@ export default defineConfig({
         // /api/ws/agents/state). Without ws:true the proxy treats
         // WS handshakes as plain HTTP and the upgrade is rejected.
         ws: true,
-        // Pooled TLS agent — see backendAgent comment above (→1431).
+        // Pooled TLS agent; see backendAgent comment above (->1431).
         agent: backendAgent,
         configure: (proxy, opts) => {
           bindDynamicProxyTarget(proxy, opts, backendTarget)
@@ -336,20 +343,15 @@ export default defineConfig({
           })
         },
       },
-      // →1631: apply the same backendAgent + changeOrigin + error-handler
-      // that was added to /api in →1431. Without agent: backendAgent, each
-      // of the three simultaneous WS upgrade handshakes (dashboard/data,
-      // notifications, calendar/events) makes a fresh TLS negotiation to the
-      // backend. Under HTTP/2 multiplexing that saturates Node's event loop
-      // and all three WS connections fail. changeOrigin fixes the Host header
-      // sent to uvicorn (was localhost:3010, must be localhost:8000).
+      // ->1631 & ->2777: /ws WebSocket routes use wsAgent without the 5s HTTP
+      // inactivity proxyTimeout so idle chat/stream sockets are never cut off
+      // or pooled onto HTTP slots.
       '/ws': {
         target: backendTarget(),
         ws: true,
         secure: false,
         changeOrigin: true,
-        proxyTimeout: 5000,
-        agent: backendAgent,
+        agent: wsAgent,
         configure: (proxy, opts) => {
           bindDynamicProxyTarget(proxy, opts, backendTarget)
           proxy.on('error', (err, _req, res) => {

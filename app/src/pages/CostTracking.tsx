@@ -75,6 +75,7 @@ export default function CostTracking() {
 
   const costsRequest = useRef(0)
   const plansRequest = useRef(0)
+  const cacheHealthRequest = useRef(0)
 
   const [cached, setCached] = useState<{ key: string; data: CostData | null }>(() => ({
     key: viewKey,
@@ -113,15 +114,28 @@ export default function CostTracking() {
 
   const fetchCacheHealth = useCallback(
     async (readNow = false) => {
+      const id = ++cacheHealthRequest.current
       await Promise.all([
         api
           .get<SavingsData>(`/costs/savings?period=${period}${readNow ? '&refresh=true' : ''}`)
-          .then((res) => setSavings({ key: period, data: res }))
-          .catch((e) => reportError('Failed to fetch history compression', e)),
+          .then((res) => {
+            if (cacheHealthRequest.current !== id) return
+            setSavings({ key: period, data: res })
+          })
+          .catch((e) => {
+            if (cacheHealthRequest.current !== id) return
+            reportError('Failed to fetch history compression', e)
+          }),
         api
           .get<KernelCacheData>(`/costs/kernel-cache?period=${period}`)
-          .then((res) => setKernelCache({ key: period, data: res }))
-          .catch((e) => reportError('Failed to fetch cache details', e)),
+          .then((res) => {
+            if (cacheHealthRequest.current !== id) return
+            setKernelCache({ key: period, data: res })
+          })
+          .catch((e) => {
+            if (cacheHealthRequest.current !== id) return
+            reportError('Failed to fetch cache details', e)
+          }),
       ])
     },
     [period]

@@ -529,7 +529,7 @@ export default function AiToolImporter() {
             >
               <span className="flex items-center gap-1.5">
                 <Icon name="upload_file" size={16} className="text-slate-500 dark:text-slate-400" />
-                Paste or upload a file from Claude.ai / ChatGPT
+                Paste or upload a file from another AI assistant
               </span>
               <Icon
                 name={customOpen ? 'expand_less' : 'expand_more'}

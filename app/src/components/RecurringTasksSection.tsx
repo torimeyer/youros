@@ -225,7 +225,7 @@ export default function RecurringTasksSection({ cardClass, showSuggestions }: Pr
         </div>
         <button
           onClick={openAdd}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-700 dark:text-slate-300 hover:text-white hover:border-slate-600 transition-colors"
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:border-slate-600 transition-colors"
           data-testid="recurring-add-button"
         >
           <Icon name="add" size={16} />
@@ -308,7 +308,7 @@ export default function RecurringTasksSection({ cardClass, showSuggestions }: Pr
                   aria-pressed={rule.active}
                   className={`text-xs px-2 py-1 rounded transition-colors ${
                     rule.active
-                      ? "text-emerald-300 hover:text-emerald-200"
+                      ? "text-emerald-700 hover:text-emerald-800 dark:text-emerald-300 dark:hover:text-emerald-200"
                       : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
                   }`}
                   title={rule.active ? "Pause this recurring task" : "Resume this recurring task"}
@@ -340,10 +340,10 @@ export default function RecurringTasksSection({ cardClass, showSuggestions }: Pr
         >
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl w-full max-w-lg p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-start justify-between mb-4">
-              <h3 className="text-white font-semibold text-lg">New recurring task</h3>
+              <h3 className="text-slate-900 dark:text-white font-semibold text-lg">New recurring task</h3>
               <button
                 onClick={close}
-                className="text-slate-500 hover:text-white transition-colors"
+                className="text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
                 aria-label="Close"
               >
                 <Icon name="close" size={20} />
@@ -358,7 +358,7 @@ export default function RecurringTasksSection({ cardClass, showSuggestions }: Pr
                   value={form.title}
                   onChange={(e) => setForm({ ...form, title: e.target.value })}
                   placeholder="Weekly status update"
-                  className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-pink-500"
+                  className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-pink-500"
                   data-testid="recurring-title-input"
                 />
               </div>
@@ -370,7 +370,7 @@ export default function RecurringTasksSection({ cardClass, showSuggestions }: Pr
                   onChange={(e) => setForm({ ...form, description: e.target.value })}
                   placeholder="What needs to be done and why."
                   rows={2}
-                  className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-pink-500"
+                  className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-pink-500"
                 />
               </div>
 
@@ -380,7 +380,7 @@ export default function RecurringTasksSection({ cardClass, showSuggestions }: Pr
                   <select
                     value={form.priority}
                     onChange={(e) => setForm({ ...form, priority: e.target.value })}
-                    className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-pink-500"
+                    className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white focus:outline-none focus:border-pink-500"
                   >
                     <option value="P0">P0 (top priority)</option>
                     <option value="P1">P1 (normal)</option>
@@ -393,7 +393,7 @@ export default function RecurringTasksSection({ cardClass, showSuggestions }: Pr
                   <select
                     value={form.kind}
                     onChange={(e) => setForm({ ...form, kind: e.target.value as ScheduleKind })}
-                    className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-pink-500"
+                    className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white focus:outline-none focus:border-pink-500"
                     data-testid="recurring-kind-select"
                   >
                     <option value="daily">Daily</option>
@@ -412,7 +412,7 @@ export default function RecurringTasksSection({ cardClass, showSuggestions }: Pr
                   value={form.ac}
                   onChange={(e) => setForm({ ...form, ac: e.target.value })}
                   placeholder="How you'll know the task is done."
-                  className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-pink-500"
+                  className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-pink-500"
                 />
               </div>
 
@@ -460,7 +460,7 @@ export default function RecurringTasksSection({ cardClass, showSuggestions }: Pr
                         day_of_month: Math.max(1, Math.min(31, Number(e.target.value) || 1)),
                       })
                     }
-                    className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-pink-500"
+                    className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-slate-900 dark:text-white focus:outline-none focus:border-pink-500"
                   />
                   <p className="text-xs text-slate-500 mt-1">
                     If a month is shorter (like February), the task fires on that month's last day.
@@ -474,7 +474,7 @@ export default function RecurringTasksSection({ cardClass, showSuggestions }: Pr
             <div className="flex items-center justify-end gap-2 mt-6">
               <button
                 onClick={close}
-                className="px-4 py-2 text-slate-600 dark:text-slate-400 hover:text-white text-sm rounded-lg transition-colors"
+                className="px-4 py-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-sm rounded-lg transition-colors"
               >
                 Cancel
               </button>

@@ -837,4 +837,35 @@ describe('MissionControlFleetStrip (→3094)', () => {
     expect(within(supervised).queryByTestId('seat-terminal-badge')).toBeNull()
     expect(within(supervised).queryByTestId('seat-bg-badge')).toBeNull()
   })
+
+  it('does not mark seat as Nudged when POST /agents/{seat}/nudge fails', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/sessions') {
+        return Promise.resolve({
+          sessions: [
+            { id: 'claude-alpha', name: 'claude-alpha', runtime: 'claude', status: 'active', touched_files: ['api/routers/search.py'] },
+            { id: 'gemini-beta', name: 'gemini-beta', runtime: 'gemini', status: 'active', touched_files: ['api/routers/search.py'] },
+          ],
+        })
+      }
+      return Promise.resolve(null)
+    })
+    mockedApiPost.mockRejectedValue(new Error('seat unreachable'))
+
+    renderStrip()
+
+    const banner = await screen.findByTestId('mission-control-conflict-banner')
+    fireEvent.click(within(banner).getByRole('button', { name: /Nudge Agent/i }))
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/agents/claude-alpha/nudge',
+        expect.any(Object),
+      )
+    })
+
+    expect(within(banner).queryByRole('button', { name: /^Nudged$/i })).toBeNull()
+    expect(within(banner).getByRole('button', { name: /Nudge Agent/i })).toBeInTheDocument()
+    expect(await within(banner).findByRole('alert')).toHaveTextContent(/seat unreachable/i)
+  })
 })

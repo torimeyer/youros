@@ -110,7 +110,7 @@ function FileShareView({ item }: { item: FileSnapshotItem }) {
         </div>
       )}
       {item.is_binary ? (
-        <p className="text-sm text-slate-500 italic">Binary file — preview not available.</p>
+        <p className="text-sm text-slate-500 italic">Binary file: preview not available.</p>
       ) : (
         <pre className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-wrap font-mono bg-slate-100 dark:bg-slate-800/50 rounded-lg p-4 overflow-x-auto leading-relaxed max-h-[60vh] overflow-y-auto">
           {item.content || <span className="text-slate-600 italic">Empty file.</span>}
@@ -212,7 +212,7 @@ export default function ShareView() {
         {/* Header */}
         <div className="mb-8">
           <p className="text-xs text-slate-500 uppercase tracking-wider mb-2">{typeLabel}</p>
-          <h1 className="text-2xl font-bold text-white mb-1">{share.title}</h1>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white mb-1">{share.title}</h1>
           <p className="text-xs text-slate-500">Shared on {new Date(share.created_at).toLocaleDateString()} &middot; Expires {expiresDate}</p>
         </div>
 

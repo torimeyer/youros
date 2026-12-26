@@ -56,7 +56,7 @@ export default function GuessWho() {
       void confirm({
         title: youWon ? 'You won!' : 'The computer won!',
         message: youWon
-          ? `You guessed it — the computer's food was ${aiSecret.emoji} ${aiSecret.name}. Play again?`
+          ? `You guessed it: the computer's food was ${aiSecret.emoji} ${aiSecret.name}. Play again?`
           : `The computer guessed your ${userSecret?.emoji} ${userSecret?.name}. Play again?`,
         confirmLabel: 'Play again',
         cancelLabel: 'Quit',
@@ -93,7 +93,7 @@ export default function GuessWho() {
     setUserSecret(it)
     setPhase('play')
     setTurn('you')
-    setLog([{ who: 'ai', text: `Great, you picked a food. I picked one too — now ask me yes/no questions!` }])
+    setLog([{ who: 'ai', text: `Great, you picked a food. I picked one too. Now ask me yes/no questions!` }])
   }
 
   // --- Your turn: ask the computer a free-text yes/no question ---
@@ -104,7 +104,7 @@ export default function GuessWho() {
     setNotice('')
     setPending(true)
     try {
-      const resp = await api.post<AnswerResp>('/api/guesswho/answer', {
+      const resp = await api.post<AnswerResp>('/guesswho/answer', {
         item_name: aiSecret.name,
         item_attributes: aiSecret.attrs,
         question: q,

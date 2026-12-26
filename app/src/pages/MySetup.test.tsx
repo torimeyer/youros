@@ -121,4 +121,42 @@ describe('MySetup', () => {
       expect(screen.getByText(/Couldn't load your setup/)).toBeInTheDocument()
     })
   })
+
+  it('does not write to clipboard and shows error banner when markdown export responds with !resp.ok', async () => {
+    mockedGet.mockResolvedValueOnce(mockSummary)
+    global.fetch = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      text: () => Promise.resolve('Internal Server Error'),
+    }) as ReturnType<typeof vi.fn>
+
+    renderMySetup()
+
+    const copyBtn = await waitFor(() => screen.getByTestId('copy-markdown-btn'))
+    fireEvent.click(copyBtn)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
+  })
+
+  it('does not download blob and shows error banner when json export responds with !resp.ok', async () => {
+    mockedGet.mockResolvedValueOnce(mockSummary)
+    global.fetch = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      blob: () => Promise.resolve(new Blob(['error'], { type: 'text/plain' })),
+    }) as ReturnType<typeof vi.fn>
+
+    renderMySetup()
+
+    const downloadBtn = await waitFor(() => screen.getByTestId('download-config-btn'))
+    fireEvent.click(downloadBtn)
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+    expect(global.URL.createObjectURL).not.toHaveBeenCalled()
+  })
 })

@@ -58,15 +58,14 @@ interface SpecsResponse {
 }
 
 /**
- * Global release-notes watcher. Polls /specs every 2 seconds and pops a
+ * Global release-notes watcher. Polls /specs every 5 seconds and pops a
  * modal once per spec the moment it transitions to ``complete``. Mounted
- * in Layout so it fires regardless of which page the user is on — Tori
- * was missing the notification because the per-page implementation only
- * ran while Specs.tsx was mounted, and the transition usually happens
- * while she's watching the chat or the agents list.
+ * in Layout so it fires regardless of which page the user is on, since a
+ * per-page watcher only ran while Specs.tsx was mounted and the transition
+ * often happens while viewing chat or the agents list.
  *
  * Dedup is in-memory only (Set on a ref). A hard-refresh resets the
- * Set, which is exactly what we want for a fresh demo run — the
+ * Set, which is what we want for a fresh demo run: the
  * celebration should fire on every new demo, not be suppressed by a
  * localStorage flag from the previous run.
  */
@@ -77,7 +76,7 @@ function loadCelebratedFromStorage(): Set<string> {
     const raw = window.localStorage.getItem(CELEBRATED_STORAGE_KEY)
     if (raw) return new Set<string>(JSON.parse(raw))
   } catch {
-    // Malformed cache — start empty.
+    // Malformed cache, start empty.
   }
   return new Set<string>()
 }
@@ -89,14 +88,14 @@ function saveCelebratedToStorage(set: Set<string>): void {
       JSON.stringify(Array.from(set))
     )
   } catch {
-    // Quota or disabled localStorage — in-memory still dedups.
+    // Quota or disabled localStorage; in-memory still dedups.
   }
 }
 
 // Permanent (never cleared) dedup key for notification IDs the user has
 // already seen. The ephemeral CELEBRATED_STORAGE_KEY is wiped on every
 // onboarded=false reset so demos can re-celebrate the same spec, but
-// notification IDs must survive that reset — otherwise the toast that
+// notification IDs must survive that reset; otherwise the toast that
 // was already dismissed comes back on the next page load.
 const SEEN_NOTIFICATION_IDS_KEY = 'myos-permanent-seen-notification-ids'
 
@@ -105,7 +104,7 @@ function loadSeenNotificationIds(): Set<string> {
     const raw = window.localStorage.getItem(SEEN_NOTIFICATION_IDS_KEY)
     if (raw) return new Set<string>(JSON.parse(raw))
   } catch {
-    // Malformed — start empty.
+    // Malformed, start empty.
   }
   return new Set<string>()
 }
@@ -117,7 +116,7 @@ function saveSeenNotificationIds(ids: Set<string>): void {
       JSON.stringify(Array.from(ids))
     )
   } catch {
-    // Quota or disabled localStorage — in-memory still dedups.
+    // Quota or disabled localStorage; in-memory still dedups.
   }
 }
 
@@ -135,9 +134,9 @@ export default function ReleaseNotesWatcher() {
   useEffect(() => {
     if (!onboarded) {
       // Clear persisted storage so the next hard-refresh (new demo run) starts
-      // with a clean celebrated set. Do NOT wipe the in-memory ref — that would
+      // with a clean celebrated set. Do NOT wipe the in-memory ref, because that would
       // allow already-dismissed modals to re-fire in the current session
-      // because the 2s poller finds the spec still complete and still recent.
+      // because the poller finds the spec still complete and still recent.
       try { window.localStorage.removeItem(CELEBRATED_STORAGE_KEY) } catch {
         // ignore
       }
@@ -223,7 +222,9 @@ export default function ReleaseNotesWatcher() {
     // old 2s cadence sent 30 requests a minute for the whole app session
     // and was a real contributor to backend load under agent activity.
     check()
-    const interval = window.setInterval(check, 5000)
+    const interval = window.setInterval(() => {
+      if (!document.hidden) check()
+    }, 5000)
     // Bus hook: any write to /specs/* anywhere in the app also nudges
     // us so we refetch within a single frame of the write that caused
     // the transition.
@@ -250,7 +251,7 @@ export default function ReleaseNotesWatcher() {
   const lastFeatureLive = useNotificationStore((s) => s.lastFeatureLive)
   // Persisted across page loads and onboarded=false resets. The ephemeral
   // celebratedRef is wiped on demo reset so the same spec can re-celebrate,
-  // but a notification the user already dismissed must never re-appear —
+  // but a notification the user already dismissed must never re-appear, so
   // that requires a key that outlives the reset.
   const seenNotificationIdsRef = useRef<Set<string>>(loadSeenNotificationIds())
   useEffect(() => {
@@ -378,7 +379,7 @@ export default function ReleaseNotesWatcher() {
               try {
                 setChatOpen(true)
               } catch {
-                // store not available — just close
+                // store not available; just close
               }
               setCurrent(null)
             }}
