@@ -2643,7 +2643,7 @@ async def test_list_grants_endpoint_returns_grants():
         mock_grants = [
             {"id": "g-010", "type": "secret", "agent": "worker", "target": "API_KEY", "status": "pending"},
         ]
-        with patch("routers.agents.ostk") as mock_ostk:
+        with patch("routers.agents_locks.ostk") as mock_ostk:
             mock_ostk.list_grants = AsyncMock(return_value=mock_grants)
             resp = await client.get("/api/agents/grants?status=pending")
 
@@ -2659,7 +2659,7 @@ async def test_list_grants_endpoint_empty():
     """GET /api/agents/grants should return empty list when no grants."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        with patch("routers.agents.ostk") as mock_ostk:
+        with patch("routers.agents_locks.ostk") as mock_ostk:
             mock_ostk.list_grants = AsyncMock(return_value=[])
             resp = await client.get("/api/agents/grants")
 
@@ -2673,7 +2673,7 @@ async def test_approve_grant_endpoint():
     """POST /api/agents/grants/{id}/approve should approve the grant."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        with patch("routers.agents.ostk") as mock_ostk:
+        with patch("routers.agents_locks.ostk") as mock_ostk:
             mock_ostk.approve_grant = AsyncMock(return_value="approved g-010")
             resp = await client.post("/api/agents/grants/g-010/approve")
 
@@ -2689,7 +2689,7 @@ async def test_approve_grant_endpoint_with_body():
     """POST /api/agents/grants/{id}/approve with ttl should pass it through."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        with patch("routers.agents.ostk") as mock_ostk:
+        with patch("routers.agents_locks.ostk") as mock_ostk:
             mock_ostk.approve_grant = AsyncMock(return_value="approved")
             resp = await client.post(
                 "/api/agents/grants/g-011/approve",
@@ -2705,7 +2705,7 @@ async def test_deny_grant_endpoint():
     """POST /api/agents/grants/{id}/deny should deny the grant."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        with patch("routers.agents.ostk") as mock_ostk:
+        with patch("routers.agents_locks.ostk") as mock_ostk:
             mock_ostk.deny_grant = AsyncMock(return_value="denied g-010")
             resp = await client.post("/api/agents/grants/g-010/deny")
 
@@ -2721,7 +2721,7 @@ async def test_deny_grant_endpoint_with_reason():
     """POST /api/agents/grants/{id}/deny with reason should pass it through."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        with patch("routers.agents.ostk") as mock_ostk:
+        with patch("routers.agents_locks.ostk") as mock_ostk:
             mock_ostk.deny_grant = AsyncMock(return_value="denied")
             resp = await client.post(
                 "/api/agents/grants/g-012/deny",
@@ -2737,7 +2737,7 @@ async def test_approve_grant_endpoint_error():
     """POST /api/agents/grants/{id}/approve should return 400 on OstkError."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        with patch("routers.agents.ostk") as mock_ostk:
+        with patch("routers.agents_locks.ostk") as mock_ostk:
             mock_ostk.approve_grant = AsyncMock(side_effect=OstkError("request not found"))
             resp = await client.post("/api/agents/grants/bad-id/approve")
 
@@ -2750,7 +2750,7 @@ async def test_deny_grant_endpoint_error():
     """POST /api/agents/grants/{id}/deny should return 400 on OstkError."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        with patch("routers.agents.ostk") as mock_ostk:
+        with patch("routers.agents_locks.ostk") as mock_ostk:
             mock_ostk.deny_grant = AsyncMock(side_effect=OstkError("request not found"))
             resp = await client.post("/api/agents/grants/bad-id/deny")
 
@@ -2763,7 +2763,7 @@ async def test_list_grants_endpoint_server_error():
     """GET /api/agents/grants should return 500 when ostk raises an unexpected error."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        with patch("routers.agents.ostk") as mock_ostk:
+        with patch("routers.agents_locks.ostk") as mock_ostk:
             mock_ostk.list_grants = AsyncMock(side_effect=OstkError("daemon crashed"))
             resp = await client.get("/api/agents/grants")
 
@@ -13523,10 +13523,10 @@ async def test_template_spawn_appears_in_running_snapshot(tmp_path, monkeypatch)
     """
     from routers import agents as agents_module
     from routers.agents import (
-        _compute_running_snapshot,
         active_agents,
         agent_metadata,
     )
+    from routers.agents_live import _compute_running_snapshot
 
     class _FakeStdin:
         def __init__(self):

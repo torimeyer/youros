@@ -7,18 +7,16 @@ import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Optional
-from fastapi import APIRouter, Body, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
 from models.schemas import (
     AgentNudge,
     AgentNudgeReply,
     AgentSpawn,
-    GrantApprove,
-    GrantDeny,
     TERMINAL_AGENT_STATUSES,
 )
-from services.ostk import ostk, OstkError, OstkLockUnavailableError
+from services.ostk import ostk, OstkError
 from services.agentfile_parser import get_agent_config
 import services.agent_memory as agent_memory_svc
 from services import chat_ack_bot
@@ -34,7 +32,6 @@ from services.event_bus import (
     AGENT_COMPLETED,
 )
 from services.grants_events import GrantsEventBus
-import services.locks_events as _locks_events_mod
 from services import process_control
 from services.cli_paths import prepare_subprocess_argv
 from services.platform_helpers import create_dir_link
@@ -1720,7 +1717,6 @@ async def _terminate_pid_with_sigkill_fallback(pid: int) -> bool:
     return True
 
 
-
 def _fire_prompt_cleanup(proc, prompt_path: str) -> None:
     """Delete a prompt temp file once the agent reading it has exited."""
 
@@ -3347,7 +3343,6 @@ if _recover_bulk_cancelled_agents():
 # Spawn-lock TTL sweep
 # ---------------------------------------------------------------------------
 
-import fnmatch as _fnmatch
 import os as _os
 
 _LOCK_SWEEP_TERMINAL_STATUSES = TERMINAL_AGENT_STATUSES | frozenset({"timeout"})
@@ -4703,7 +4698,6 @@ def _resolve_own_log_path_cached(name: str) -> Optional[Path]:
     result = _resolve_own_log_path(name)
     _own_log_cache[name] = (now + _RESOLVE_TTL_SECONDS, result)
     return result
-
 
 
 def _get_per_agent_transcript_bytes(name: str) -> int:
@@ -8926,6 +8920,16 @@ def __getattr__(name):  # PEP 562
         return get_files_dir()
     raise AttributeError(name)
 
+
+def _files_dir() -> Path:
+    """The generated-files folder, for use inside this module.
+
+    ``__getattr__`` above only answers ``module.NAME`` from outside. A bare
+    ``MYOS_FILES_DIR`` in here is a NameError unless a test has patched it.
+    """
+    return sys.modules[__name__].MYOS_FILES_DIR
+
+
 # Minimum summary length (characters, after strip) that qualifies as a
 # real artifact. Short summaries like "Done" or "ok" would clutter the
 # Files tab with acks, so we skip them.
@@ -9106,19 +9110,19 @@ def _save_agent_output_to_files(
 
     written: list[Path] = []
     try:
-        MYOS_FILES_DIR.mkdir(parents=True, exist_ok=True)
+        _files_dir().mkdir(parents=True, exist_ok=True)
         now = datetime.now(timezone.utc)
         now_iso = now.isoformat()
         slug = _slugify_agent_name(agent_name)
         timestamp = _artifact_timestamp(now)
-        target = MYOS_FILES_DIR / f"{slug}-{timestamp}.md"
+        target = _files_dir() / f"{slug}-{timestamp}.md"
 
         # Same-minute reruns of the same agent must not collide. Append
         # a numeric suffix until we land on a free filename. Keeps both
         # runs visible on the Files tab.
         if target.exists():
             for i in range(2, 100):
-                candidate = MYOS_FILES_DIR / f"{slug}-{timestamp}-{i}.md"
+                candidate = _files_dir() / f"{slug}-{timestamp}-{i}.md"
                 if not candidate.exists():
                     target = candidate
                     break
@@ -9211,7 +9215,7 @@ def _save_agent_output_to_files(
         # stable path so chat can reference "the roadmap.md" by name.
         # Keep that shortcut working alongside the timestamped copy.
         if is_roadmap:
-            roadmap_target = MYOS_FILES_DIR / "roadmap.md"
+            roadmap_target = _files_dir() / "roadmap.md"
             roadmap_front_matter = (
                 "---\n"
                 f"source: {agent_name}\n"
@@ -9298,13 +9302,13 @@ def _retroactively_save_agent_summaries(limit: int = 50) -> int:
         return 0
 
     try:
-        MYOS_FILES_DIR.mkdir(parents=True, exist_ok=True)
+        _files_dir().mkdir(parents=True, exist_ok=True)
     except Exception:
         return 0
 
     existing_slugs: set[str] = set()
     try:
-        for p in MYOS_FILES_DIR.glob("*.md"):
+        for p in _files_dir().glob("*.md"):
             existing_slugs.add(p.stem)
     except Exception:
         pass
@@ -9351,7 +9355,7 @@ def _retroactively_save_agent_summaries(limit: int = 50) -> int:
         target_stem = f"{slug}-{timestamp}"
         if target_stem in existing_slugs:
             continue
-        target = MYOS_FILES_DIR / f"{target_stem}.md"
+        target = _files_dir() / f"{target_stem}.md"
         if target.exists():
             continue
 
@@ -11409,555 +11413,14 @@ async def list_agent_nudges(
     }
 
 
-@router.get("/agents/delegate")
-async def delegation_suggestions(needle_id: Optional[str] = None):
-    """Return tasks that are good candidates for agent delegation.
+from routers import agents_templates  # noqa: E402
 
-    Wraps ``ostk work radiate`` which finds nearby open tasks that could
-    be handed off to an agent.
-    """
-    try:
-        data = await ostk.work_radiate(needle_id or None)
-        return data
-    except OstkError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+router.include_router(agents_templates.router)
 
 
-# ── Templates list cache ────────────────────────────────────────────
-#
-# Parsing every ``.agent`` file on every /agents/templates request is
-# the dominant cost of the Templates tab on /agents. The file set
-# changes rarely (only when a user creates/edits/deletes a template or
-# an agentfile on disk), so we cache the parsed list and invalidate it
-# on two signals:
-#   (1) a manual invalidation hook the store can call when it writes
-#       custom agentfiles, and
-#   (2) a signature of (filename, mtime) across AGENTS_DIR so cold
-#       starts and direct-file edits still refresh.
-#
-# Cache hits return the cached list in microseconds; cold misses pay
-# the normal parse cost. Tests enforce both the hit path (no re-parse)
-# and the invalidation hook.
+from routers import agents_locks  # noqa: E402
 
-_templates_cache: dict[str, object] = {
-    "signature": None,  # tuple of (name, mtime_ns) pairs, or None
-    "agents_dir": None,  # the AGENTS_DIR used when the cache was built
-    "list": None,  # the cached list of template dicts
-    "build_count": 0,  # how many times we re-parsed from disk
-}
-
-
-def _agents_dir_signature() -> tuple:
-    """Build a fast invalidation signature for AGENTS_DIR.
-
-    Returns a tuple of (filename, mtime_ns) pairs for every ``.agent``
-    file in AGENTS_DIR. Cheap enough to compute on every request: one
-    directory listing plus one stat per file.
-    """
-    if not AGENTS_DIR.exists():
-        return ()
-    entries: list[tuple[str, int]] = []
-    try:
-        with os.scandir(AGENTS_DIR) as it:
-            for e in it:
-                if e.is_file() and e.name.endswith(".agent"):
-                    try:
-                        entries.append((e.name, e.stat().st_mtime_ns))
-                    except OSError:
-                        # Ignore files that vanished between scan and stat.
-                        pass
-    except OSError:
-        return ()
-    entries.sort()
-    return tuple(entries)
-
-
-def invalidate_templates_cache() -> None:
-    """Drop the cached templates list.
-
-    Called after any store action that may change the rendered templates
-    (install, uninstall, create, update, delete). The next /agents/templates
-    request repopulates the cache on demand.
-    """
-    _templates_cache["signature"] = None
-    _templates_cache["list"] = None
-
-
-def _build_templates_list() -> list[dict]:
-    """Build the deduped templates list for the Agents page.
-
-    Uses a module-level cache keyed on (AGENTS_DIR, file signatures).
-    Cache hits skip all parsing. Invalidation triggers:
-      * any ``.agent`` file in AGENTS_DIR has a different mtime
-      * AGENTS_DIR itself was swapped (tests use monkeypatch)
-      * ``invalidate_templates_cache()`` was called manually
-
-    Rules (tested in tests/test_agent_templates.py):
-
-    1. Alias-only agentfiles (those whose body contains ``ALIAS <target>``)
-       are NOT returned as their own rows. Instead, their stem is folded
-       into the target row's ``aliases`` list so the UI can render a chip
-       like ``alias: elit`` under the target card. Examples: ``saa.agent``
-       (alias of ``builder``), ``elit.agent`` (alias of ``explain-plain``).
-    2. Fleet member agentfiles (``fleet-<parent>-<role>.agent``, where a
-       parent fleet template with id ``fleet-<parent>`` exists in
-       ``BUILTIN_FLEET_TEMPLATES``) are NOT returned as rows. They are
-       team members spawned through the Fleets panel, not standalone
-       templates.
-    3. Case-insensitive deduplication by stem: ``Explain-plain`` and
-       ``Explain Plain`` would otherwise render as two cards because the
-       frontend fetches both ``/agents/templates`` (stems) and
-       ``/agents/persona-templates`` (Title Case names). The first
-       occurrence by sorted stem wins.
-
-    Alias resolution still works for the chat matcher and spawn path.
-    This only changes what appears on the Agents templates grid.
-    """
-    # Cache check before any import or I/O work. The signature is a
-    # cheap directory scan; the previous cold-path was glob + read_text
-    # + parse per file, so this shortcut is a large win on every hit.
-    signature = _agents_dir_signature()
-    cached_sig = _templates_cache.get("signature")
-    cached_dir = _templates_cache.get("agents_dir")
-    cached_list = _templates_cache.get("list")
-    if (
-        cached_list is not None
-        and cached_sig == signature
-        and cached_dir == AGENTS_DIR
-    ):
-        return cached_list  # type: ignore[return-value]
-
-    from services.agentfile_parser import (
-        build_capabilities_summary,
-        parse_agentfile,
-        AgentfileParseError,
-    )
-    from services.fleet_templates import BUILTIN_FLEET_TEMPLATES
-
-    if not AGENTS_DIR.exists():
-        _templates_cache["signature"] = signature
-        _templates_cache["agents_dir"] = AGENTS_DIR
-        _templates_cache["list"] = []
-        _templates_cache["build_count"] = int(_templates_cache.get("build_count", 0) or 0) + 1
-        return []
-
-    # Step 1: parse every .agent file.
-    parsed: list[tuple[Path, dict, object]] = []
-    for f in sorted(AGENTS_DIR.glob("*.agent")):
-        content = f.read_text()
-        entry: dict = {
-            "name": f.stem,
-            "file": f.name,
-            "content": content[:500],
-            "capabilities": None,
-            "parse_error": None,
-        }
-        config = None
-        try:
-            config = parse_agentfile(f)
-            entry["capabilities"] = build_capabilities_summary(config)
-            entry["description"] = config.description or ""
-            entry["mcp_servers"] = config.mcp_servers
-            entry["skills"] = config.skills
-        except AgentfileParseError as exc:
-            entry["parse_error"] = str(exc)
-        parsed.append((f, entry, config))
-
-    # Step 2: build the alias_target -> [alias_stem, ...] map so alias-only
-    # files can be folded into their target card as chips.
-    alias_map: dict[str, list[str]] = {}
-    for f, entry, config in parsed:
-        if config is not None and getattr(config, "alias", ""):
-            alias_map.setdefault(config.alias, []).append(f.stem)
-
-    # Step 3: determine fleet parent IDs so we can filter out member files.
-    # Members follow ``fleet-<parent>-<role>`` where ``fleet-<parent>`` is
-    # a top-level fleet template ID.
-    fleet_parent_ids: set[str] = {
-        fleet["id"] for fleet in BUILTIN_FLEET_TEMPLATES
-    }
-
-    def _is_fleet_member(stem: str) -> bool:
-        # If the stem is EXACTLY a parent (e.g. ``fleet-build-website``) it's
-        # the parent card itself, not a member. If it extends the parent with
-        # ``-<role>`` (e.g. ``fleet-build-website-product-manager``), it's a
-        # member and must be filtered out.
-        for parent in fleet_parent_ids:
-            if stem == parent:
-                return False
-            if stem.startswith(parent + "-"):
-                return True
-        return False
-
-    # Step 4: collapse case-insensitive stem duplicates. First occurrence
-    # (by sorted order) wins so the output is deterministic.
-    templates: list[dict] = []
-    seen_stems: set[str] = set()
-    for f, entry, config in parsed:
-        # Skip alias-only files: they never get their own card.
-        if config is not None and getattr(config, "alias", ""):
-            continue
-        # Skip fleet member files: parent fleet card lives in the Fleets panel.
-        if _is_fleet_member(f.stem):
-            continue
-        key = f.stem.strip().lower()
-        if key in seen_stems:
-            continue
-        seen_stems.add(key)
-        # Attach aliases (if any alias files point to this stem).
-        aliases = sorted(alias_map.get(f.stem, []))
-        if aliases:
-            entry["aliases"] = aliases
-        templates.append(entry)
-
-    # Populate the cache so the next request is a hit. Store under the
-    # signature we captured at the top of this function, not a fresh
-    # one, to avoid racing with concurrent writes.
-    _templates_cache["signature"] = signature
-    _templates_cache["agents_dir"] = AGENTS_DIR
-    _templates_cache["list"] = templates
-    _templates_cache["build_count"] = int(_templates_cache.get("build_count", 0) or 0) + 1
-    return templates
-
-
-@router.get("/agents/roadmap-output")
-async def get_roadmap_output():
-    """Return the raw text of ~/.youros/files/roadmap.md for frontend parsing."""
-    from services.files_dir import get_files_dir
-    roadmap_path = get_files_dir() / "roadmap.md"
-    if not roadmap_path.exists():
-        raise HTTPException(status_code=404, detail="No roadmap found")
-    content = roadmap_path.read_text(encoding="utf-8")
-    return {"content": content, "path": roadmap_path.as_posix()}
-
-
-@router.get("/agents/templates")
-async def list_templates():
-    """List every Agentfile in the repo with parsed capabilities.
-
-    Each entry carries a ``capabilities`` field so the Agents page can
-    show writes, restrictions, budget, time limit, and sandbox in plain
-    language before the user hits Spawn. If an Agentfile fails to
-    parse, the entry still appears with ``parse_error`` set, so the UI
-    can mark the card unspawnable and tell the user to fix the file.
-
-    Alias-only files (e.g. ``elit.agent``, ``saa.agent``) and fleet
-    member files (``fleet-build-website-product-manager.agent`` etc.)
-    are filtered out so the grid shows one card per real template.
-    Aliases are attached to their target card as a list so the UI can
-    render them as chips under the title. See ``_build_templates_list``.
-    """
-    return {"templates": _build_templates_list()}
-
-
-# ── PM Agent Templates (built-in + custom CRUD) ─────────────────────
-
-
-from services.agent_templates_store import agent_templates_store  # noqa: E402
-
-
-@router.get("/agents/pm-templates")
-async def list_pm_templates():
-    """List all installed agent templates (built-ins + user-installed marketplace + custom).
-
-    ``source=builtin`` entries are always present.
-    ``source=marketplace`` entries appear here only when installed=True.
-    ``source=custom`` entries are always present.
-    """
-    return {"templates": agent_templates_store.list_installed()}
-
-
-@router.get("/agents/pm-templates/marketplace")
-async def list_marketplace_templates():
-    """List marketplace templates not yet installed by the user.
-
-    Each entry is augmented with ``declared_mcps`` and ``declared_skills``
-    parsed from the corresponding agentfile so the Agents page can display
-    which integrations an agent will use before the user spawns it.
-    """
-    from services.agentfile_parser import get_agent_config_by_template
-    templates = [dict(t) for t in agent_templates_store.list_marketplace()]
-    for t in templates:
-        stem = t["name"].lower().replace(" ", "-")
-        config = get_agent_config_by_template(stem)
-        if config:
-            t["declared_mcps"] = config.mcp_servers
-            t["declared_skills"] = config.skills
-    return {"templates": templates}
-
-
-@router.post("/agents/pm-templates/install-persona")
-async def install_persona_templates(body: dict):
-    """Install all marketplace templates for a given persona.
-
-    Body: { "persona_id": "pm" }
-    Returns the list of newly installed templates.
-    Called during onboarding when the user picks a persona.
-    """
-    persona_id = (body.get("persona_id") or "").strip()
-    if not persona_id:
-        raise HTTPException(status_code=400, detail="persona_id is required")
-    installed = agent_templates_store.install_for_persona(persona_id)
-    return {"installed": installed, "count": len(installed)}
-
-
-@router.post("/agents/pm-templates")
-async def create_pm_template(body: dict):
-    """Create a new custom agent template."""
-    name = (body.get("name") or "").strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="name is required")
-    template = agent_templates_store.create(body)
-    return {"template": template}
-
-
-@router.put("/agents/pm-templates/{template_id}")
-async def update_pm_template(template_id: str, body: dict):
-    """Update an existing custom agent template."""
-    if template_id.startswith("builtin-"):
-        raise HTTPException(status_code=400, detail="Built-in templates cannot be edited")
-    updated = agent_templates_store.update(template_id, body)
-    if updated is None:
-        raise HTTPException(status_code=404, detail="Template not found")
-    return {"template": updated}
-
-
-@router.delete("/agents/pm-templates/{template_id}")
-async def delete_pm_template(template_id: str):
-    """Delete a custom agent template."""
-    if template_id.startswith("builtin-"):
-        raise HTTPException(status_code=400, detail="Built-in templates cannot be deleted")
-    deleted = agent_templates_store.delete(template_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Template not found")
-    return {"result": "deleted", "id": template_id}
-
-
-# ── Persona-aware templates ──────────────────────────────────────────
-
-
-@router.get("/agents/persona-templates")
-async def list_persona_templates(persona: str = "pm"):
-    """Return installed templates for the given persona.
-
-    Built-in templates (source=builtin) are always included.
-    Marketplace templates are included only when they list the requested
-    persona in their ``personas`` field and are currently installed.
-
-    If ``persona`` is empty the PM set is returned as a safe default.
-    """
-    from services.agentfile_parser import get_agent_config_by_template
-    effective_persona = (persona or "pm").strip()
-    templates = [dict(t) for t in agent_templates_store.list_for_persona(effective_persona)]
-    for t in templates:
-        stem = t["name"].lower().replace(" ", "-")
-        config = get_agent_config_by_template(stem)
-        if config:
-            t["declared_mcps"] = config.mcp_servers
-            t["declared_skills"] = config.skills
-    return {"templates": templates, "persona": effective_persona}
-
-
-# ── User-created templates (persona-agnostic) ────────────────────────
-
-
-@router.get("/agents/user-templates")
-async def list_user_templates():
-    """Return all user-created custom templates.
-
-    These templates are not scoped to any persona. They appear in the
-    Agent Templates section regardless of which persona the user has set.
-    """
-    return {"templates": agent_templates_store.list_user_custom()}
-
-
-@router.post("/agents/user-templates")
-async def create_user_template(body: dict):
-    """Create a new user custom template (persona-agnostic)."""
-    name = (body.get("name") or "").strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="name is required")
-    template = agent_templates_store.create(body)
-    return {"template": template}
-
-
-@router.put("/agents/user-templates/{template_id}")
-async def update_user_template(template_id: str, body: dict):
-    """Update an existing user custom template."""
-    if template_id.startswith("builtin-"):
-        raise HTTPException(status_code=400, detail="Built-in templates cannot be edited")
-    updated = agent_templates_store.update(template_id, body)
-    if updated is None:
-        raise HTTPException(status_code=404, detail="Template not found")
-    return {"template": updated}
-
-
-@router.delete("/agents/user-templates/{template_id}")
-async def delete_user_template(template_id: str):
-    """Delete a user custom template."""
-    if template_id.startswith("builtin-"):
-        raise HTTPException(status_code=400, detail="Built-in templates cannot be deleted")
-    deleted = agent_templates_store.delete(template_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Template not found")
-    return {"result": "deleted", "id": template_id}
-
-
-# ── Template aliases ────────────────────────────────────────────────
-
-
-@router.patch("/agents/templates/{template_id}/alias")
-async def set_template_alias(template_id: str, body: dict):
-    """Set or clear a user alias for a template.
-
-    Send ``{"alias": "my-shortcut"}`` to set, or ``{"alias": null}`` to clear.
-    Alias rules: 2-30 chars, lowercase letters, digits, and hyphens only.
-    No collisions with existing template names or other aliases.
-    """
-    alias = body.get("alias")
-    if alias is None:
-        result = agent_templates_store.clear_alias(template_id)
-        return {"template": result}
-
-    if not isinstance(alias, str):
-        raise HTTPException(status_code=400, detail="alias must be a string or null")
-
-    try:
-        result = agent_templates_store.set_alias(template_id, alias)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return {"template": result}
-
-
-@router.get("/agents/templates/{template_id}/alias")
-async def get_template_alias(template_id: str):
-    """Return the current user alias for a template, or null."""
-    alias = agent_templates_store.get_alias(template_id)
-    return {"template_id": template_id, "alias": alias}
-
-
-# ── Template descriptions ───────────────────────────────────────────
-
-
-@router.patch("/agents/templates/{template_id}/description")
-async def set_template_description(template_id: str, body: dict):
-    """Save a user-edited description for a template.
-
-    Send ``{"description": "new text"}`` to set, or ``{"description": null}``
-    to clear a builtin / marketplace override and fall back to the shipped
-    blurb. Custom templates cannot have their description cleared to null
-    because they require a description, the call is treated as a no-op in
-    that case.
-    """
-    description = body.get("description")
-    if description is None:
-        try:
-            result = agent_templates_store.clear_description(template_id)
-        except ValueError as e:
-            raise HTTPException(status_code=404, detail=str(e))
-        return {"template": result}
-
-    if not isinstance(description, str):
-        raise HTTPException(status_code=400, detail="description must be a string or null")
-
-    try:
-        result = agent_templates_store.set_description(template_id, description)
-    except ValueError as e:
-        # 404 when the template id does not exist; 400 for validation.
-        detail = str(e)
-        status = 404 if detail.startswith("No template") else 400
-        raise HTTPException(status_code=status, detail=detail)
-    return {"template": result}
-
-
-@router.get("/agents/templates/{template_id}/description")
-async def get_template_description(template_id: str):
-    """Return the merged description for a template (user override wins)."""
-    description = agent_templates_store.get_description(template_id)
-    if description is None:
-        raise HTTPException(status_code=404, detail=f"No template with id '{template_id}'.")
-    return {"template_id": template_id, "description": description}
-
-
-# ── Grants / Permission Requests ────────────────────────────────────
-
-
-def _normalize_grants(raw_grants: list) -> list[dict]:
-    normalized: list[dict] = []
-    for g in raw_grants:
-        agent = g.get("agent_alias") or g.get("agent") or ""
-        if not agent or agent == "unknown":
-            continue
-        normalized.append({
-            "id": g.get("id", ""),
-            "agent": agent,
-            "type": g.get("request_type") or g.get("type") or "other",
-            "target": g.get("target", ""),
-            "status": g.get("status", "pending"),
-            "detail": g.get("reason") or g.get("detail") or "",
-            "requested_at": g.get("timestamp") or g.get("requested_at") or "",
-        })
-    return normalized
-
-
-async def _publish_grants_state() -> None:
-    try:
-        raw_grants = await ostk.list_grants("pending")
-        normalized = _normalize_grants(raw_grants)
-        await _grants_bus.publish("snapshot", {"grants": normalized})
-    except Exception:
-        logger.exception("_publish_grants_state failed")
-
-
-async def _publish_locks_state() -> None:
-    try:
-        locks = await ostk.list_locks()
-        await _locks_events_mod.bus.publish(locks)
-    except Exception:
-        logger.exception("_publish_locks_state failed")
-
-
-@router.get("/agents/grants")
-async def list_grants(status: str = "pending"):
-    """List agent permission requests, filtered by status (default: pending).
-
-    Normalizes the ostk shape (agent_alias/request_type/timestamp) to the
-    friendlier names the frontend expects (agent/type/requested_at). Also
-    filters out grants from "unknown" agents, those are almost always
-    stale secret-lookup stubs from a missing key, not real agent requests.
-    """
-    try:
-        raw_grants = await ostk.list_grants(status)
-    except OstkError as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-    normalized = _normalize_grants(raw_grants)
-    return {"grants": normalized, "status_filter": status}
-
-
-@router.post("/agents/grants/{grant_id}/approve")
-async def approve_grant(grant_id: str, body: Optional[GrantApprove] = None):
-    """Approve a pending permission request."""
-    ttl = body.ttl if body else 0
-    scope = body.scope if body else None
-    try:
-        result = await ostk.approve_grant(grant_id, ttl=ttl, scope=scope)
-        asyncio.create_task(_publish_grants_state())
-        return {"result": result, "grant_id": grant_id, "action": "approved"}
-    except OstkError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-@router.post("/agents/grants/{grant_id}/deny")
-async def deny_grant(grant_id: str, body: Optional[GrantDeny] = None):
-    """Deny a pending permission request."""
-    reason = body.reason if body else "not permitted"
-    try:
-        result = await ostk.deny_grant(grant_id, reason=reason)
-        asyncio.create_task(_publish_grants_state())
-        return {"result": result, "grant_id": grant_id, "action": "denied"}
-    except OstkError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+router.include_router(agents_locks.router)
 
 
 # ── Agent Correction (needle 333) ──────────────────────────────────
@@ -12080,130 +11543,6 @@ async def get_context_pressure(name: str):
     if data is None:
         return {"available": False, "agent": name}
     return {"available": True, "agent": name, **data}
-
-
-# ── Coordination Locks (needle 338) ───────────────────────────────
-
-
-@router.get("/agents/locks")
-async def list_locks():
-    """List all active coordination locks."""
-    locks = await ostk.list_locks()
-    return {"locks": locks}
-
-
-class LockAcquire(BaseModel):
-    name: str
-
-
-@router.post("/agents/locks")
-async def acquire_lock(body: LockAcquire):
-    """Take a coordination lock by name (the fleet strip's "Acquire Lock").
-
-    Returns 409 with the kernel's reason when the lock cannot be taken, so
-    the UI can show the failure instead of pretending it worked (→3191).
-    Returns 503 when the kernel daemon, the one lock table, cannot be
-    reached (→3200): nothing was locked.
-    """
-    name = body.name.strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="Lock name cannot be empty")
-    from services.spawn_isolation import compute_path_conflicts
-
-    held = compute_path_conflicts([name])
-    if held:
-        _, spawn_id, path = held[0]
-        raise HTTPException(
-            status_code=409,
-            detail=f"Agent {spawn_id} is working on {path}. Wait for it to finish, then try again.",
-        )
-    try:
-        result = await ostk.create_lock(name)
-    except OstkLockUnavailableError as e:
-        raise HTTPException(status_code=503, detail=str(e))
-    except OstkError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    asyncio.create_task(_publish_locks_state())
-    return {"result": result, "lock": name, "action": "acquired"}
-
-
-@router.get("/agents/spawn-locks")
-async def get_spawn_locks(paths: Optional[str] = Query(default=None)):
-    """List active spawn path-locks, optionally filtered to entries overlapping given paths.
-
-    Query param ``paths`` is a comma-separated list of path strings. When provided,
-    only locks whose recorded glob overlaps (prefix, exact, or fnmatch) at least one
-    of the given paths are returned.
-    """
-    from services.spawn_isolation import _spawn_lock_holders, _spawn_lock_mutex
-
-    with _spawn_lock_mutex:
-        snapshot = list(_spawn_lock_holders.items())
-
-    now = time.time()
-    path_list = [p.strip() for p in paths.split(",")] if paths else None
-
-    locks = []
-    for _key, entry in snapshot:
-        spawn_id, raw_glob, acquired_epoch = entry
-        if path_list is not None:
-            matched = any(
-                raw_glob == p
-                or raw_glob.startswith(p)
-                or p.startswith(raw_glob)
-                or _fnmatch.fnmatch(p, raw_glob)
-                or _fnmatch.fnmatch(raw_glob, p)
-                for p in path_list
-            )
-            if not matched:
-                continue
-        age = int(now - acquired_epoch)
-        acquired_at = datetime.fromtimestamp(acquired_epoch, tz=timezone.utc).isoformat()
-        locks.append({
-            "spawn": spawn_id,
-            "path": raw_glob,
-            "acquired_at": acquired_at,
-            "age_seconds": age,
-        })
-
-    return {"locks": locks}
-
-
-@router.get("/agents/spawn-preflight")
-async def spawn_preflight(paths: Optional[str] = Query(default=None)):
-    """Check whether the given paths can be locked without conflict.
-
-    Query param ``paths`` is a comma-separated list of path globs.
-    Always returns HTTP 200; a non-empty ``conflicts`` list means the
-    spawn would get a 409. Shape matches the lock_conflict 409 body so
-    the frontend can reuse its conflict-display code.
-    """
-    from services.spawn_isolation import compute_path_conflicts, manual_lock_conflicts
-
-    path_list = [p.strip() for p in paths.split(",")] if paths else []
-    raw_conflicts = compute_path_conflicts(path_list) + await manual_lock_conflicts(path_list)
-    return {
-        "conflicts": [
-            {"requested": req, "held_by_spawn": holder_id, "held_path": holder_glob}
-            for req, holder_id, holder_glob in raw_conflicts
-        ]
-    }
-
-
-@router.delete("/agents/locks/{lock_name:path}")
-async def release_lock(lock_name: str):
-    """Force release a coordination lock by name.
-
-    ``:path`` because lock names are usually file paths: the UI sends
-    ``encodeURIComponent(name)`` and the router sees the decoded slashes.
-    """
-    try:
-        result = await ostk.release_lock(lock_name)
-    except OstkLockUnavailableError as e:
-        raise HTTPException(status_code=503, detail=str(e))
-    except OstkError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return {"result": result, "lock": lock_name, "action": "released"}
 
 
 @router.delete("/agents/{name}")
@@ -12491,236 +11830,9 @@ async def agent_transcript_tail_v2(name: str, lines: int = 20):
     }
 
 
-_WS_ACTIVE_STATUSES = frozenset({"running", "spawned", "starting", "stalled"})
+from routers import agents_live  # noqa: E402
 
-
-def _compute_running_snapshot() -> dict:
-    """Return running_count and agents list filtered to user-spawned active rows.
-
-    Ghost agents (stale heartbeat) are excluded so that running_count matches
-    what the Active Sessions list shows. Without this, the sidebar badge could
-    read '1' while the Active Sessions panel showed 'No agents running' —
-    the badge counted status=running agents but the list hid those whose
-    last_heartbeat_at was >120s old (mirroring computeAgentGhostState in
-    app/src/lib/agentUtils.ts).
-    """
-    from services.agent_filters import is_user_spawned_agent, is_ws_ghost
-    deleted_names = _load_deleted_agents()
-    running = []
-    for _name, _meta in agent_metadata.items():
-        if _name in deleted_names:
-            continue
-        row = {"name": _name, **_meta}
-        if is_user_spawned_agent(row) and _meta.get("status") in _WS_ACTIVE_STATUSES:
-            if is_ws_ghost(_meta):
-                continue
-            running.append({
-                "name": _name,
-                "status": _meta.get("status", "running"),
-                "task_id": _meta.get("task_id"),
-                "needle_id": _meta.get("needle_id"),
-                "label": _meta.get("label"),
-                "build_state": _meta.get("build_state"),
-            })
-    return {"running_count": len(running), "agents": running}
-
-
-@router.websocket("/ws/grants/state")
-async def grants_state_ws(websocket: WebSocket):
-    """Push grants state to clients in real time.
-
-    On connect: sends one snapshot frame with all pending grants.
-    Then subscribes to _grants_bus and forwards each event as a frame.
-    """
-    await websocket.accept()
-    try:
-        raw_grants = await ostk.list_grants("pending")
-        normalized = _normalize_grants(raw_grants)
-        await websocket.send_json({"type": "snapshot", "grants": normalized})
-        async with _grants_bus.subscribe() as q:
-            while True:
-                try:
-                    event = await asyncio.wait_for(q.get(), timeout=15.0)
-                    await websocket.send_json({"type": event.type, **event.payload})
-                except asyncio.TimeoutError:
-                    await websocket.send_json({"type": "ping"})
-    except WebSocketDisconnect:
-        pass
-    except Exception:
-        pass
-
-
-@router.websocket("/ws/locks/state")
-async def locks_state_ws(websocket: WebSocket):
-    """Push coordination lock state to clients in real time.
-
-    On connect: sends one snapshot frame with all active locks.
-    Then subscribes to the locks event bus and forwards each frame.
-    """
-    await websocket.accept()
-    try:
-        locks = await ostk.list_locks()
-        await websocket.send_json({"type": "snapshot", "locks": locks})
-        async with _locks_events_mod.bus.subscribe() as q:
-            while True:
-                try:
-                    event = await asyncio.wait_for(q.get(), timeout=15.0)
-                    await websocket.send_json({"type": "snapshot", "locks": event})
-                except asyncio.TimeoutError:
-                    await websocket.send_json({"type": "ping"})
-    except WebSocketDisconnect:
-        pass
-    except Exception:
-        pass
-
-
-async def _ws_keepalive(websocket: WebSocket) -> None:
-    while True:
-        await asyncio.sleep(15)
-        try:
-            await websocket.send_json({"type": "ping"})
-        except Exception:
-            break
-
-
-@router.websocket("/ws/agents/state")
-async def agents_state_ws(websocket: WebSocket):
-    """Push running-agent count to clients in real time.
-
-    On connect: sends one snapshot frame.
-    On every mutation (register, complete, cancel, stale-sweep): sends a delta
-    frame with the recomputed running_count and agents list.
-    Sends a keepalive ping every 15 seconds so proxies do not idle-drop the
-    socket.
-    """
-    await websocket.accept()
-    keepalive: asyncio.Task | None = None
-    try:
-        await websocket.send_json({"type": "snapshot", **_compute_running_snapshot()})
-        keepalive = asyncio.create_task(_ws_keepalive(websocket))
-        # →2946: subscribes to the consolidated bus; only the agent domain
-        # events surface here so the frame shape is unchanged for clients.
-        async with _event_bus.subscribe() as q:
-            while True:
-                try:
-                    event = await asyncio.wait_for(q.get(), timeout=1.0)
-                except asyncio.TimeoutError:
-                    continue
-                if event.type not in (AGENT_DELTA, AGENT_SWEEP):
-                    continue
-                frame: dict = {
-                    "type": event.type.split(".", 1)[1],
-                    **_compute_running_snapshot(),
-                }
-                if event.type == AGENT_DELTA:
-                    frame["changed"] = event.payload
-                await websocket.send_json(frame)
-    except WebSocketDisconnect:
-        pass
-    except Exception:
-        pass
-    finally:
-        if keepalive:
-            keepalive.cancel()
-
-
-@router.websocket("/ws/agents/{name}/stream")
-async def agent_attach_stream(websocket: WebSocket, name: str):
-    """Stream a running agent's live output via ``ostk attach``.
-
-    This endpoint spawns ``ostk attach <name>`` as a subprocess and
-    forwards every line of stdout to the WebSocket client as a JSON
-    message with ``{"type": "output", "data": "<line>"}``. When the
-    subprocess exits (agent completes or is killed) the endpoint sends
-    ``{"type": "done", "return_code": N}`` and closes the socket.
-
-    If the client disconnects first, the subprocess is killed so we
-    do not leak orphan processes.
-    """
-    import shutil
-
-    await websocket.accept()
-
-    # Reject path traversal in the agent name.
-    if "/" in name or ".." in name:
-        await websocket.send_json({"type": "error", "data": "Invalid agent name"})
-        await websocket.close()
-        return
-
-    # Locate the ostk binary. Prefer the PATH lookup so tests can
-    # substitute a mock, fall back to the MYOS_OSTK_BIN env override,
-    # then the canonical per-user install path under ~/.local/bin.
-    # Never hardcode a literal username. The binary has to exist or
-    # the subprocess spawn below will fail fast with a clear error.
-    import os
-    ostk_bin = (
-        resolve_cli_binary("ostk", env_override="MYOS_OSTK_BIN")
-        or os.environ.get("MYOS_OSTK_BIN")
-        or str(Path.home() / ".local" / "bin" / "ostk")
-    )
-
-    proc: Optional[asyncio.subprocess.Process] = None
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            ostk_bin, "attach", name,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-
-        async def _stream_output():
-            """Forward subprocess stdout to the WebSocket client."""
-            assert proc is not None and proc.stdout is not None
-            try:
-                async for raw_line in proc.stdout:
-                    line = raw_line.decode(errors="replace").rstrip("\n\r")
-                    await websocket.send_json({"type": "output", "data": line})
-                # Subprocess ended. Wait for the exit code.
-                return_code = await proc.wait()
-                await websocket.send_json({
-                    "type": "done",
-                    "return_code": return_code,
-                })
-            except WebSocketDisconnect:
-                pass
-            except Exception:
-                logger.exception("agent stream _stream_output failed for %s", name)
-
-        async def _read_client():
-            """Keep reading from the client so we detect disconnects."""
-            try:
-                while True:
-                    await websocket.receive_text()
-            except WebSocketDisconnect:
-                pass
-            except Exception:
-                logger.exception("agent stream _read_client failed for %s", name)
-
-        output_task = asyncio.create_task(_stream_output())
-        client_read_task = asyncio.create_task(_read_client())
-        try:
-            _done, _pending = await asyncio.wait(
-                [output_task, client_read_task],
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            for task in _pending:
-                task.cancel()
-            # Await cancelled tasks so they process CancelledError and are not
-            # destroyed while pending ("Task was destroyed but it is pending!").
-            if _pending:
-                await asyncio.gather(*_pending, return_exceptions=True)
-        except Exception:
-            logger.exception("agent stream task wait failed for %s", name)
-            output_task.cancel()
-            client_read_task.cancel()
-            await asyncio.gather(output_task, client_read_task, return_exceptions=True)
-    finally:
-        # Always kill the subprocess to avoid orphans.
-        if proc is not None and proc.returncode is None:
-            try:
-                proc.kill()
-                await proc.wait()
-            except (ProcessLookupError, OSError):
-                pass
+router.include_router(agents_live.router)
 
 
 # ---------------------------------------------------------------------------
@@ -12822,91 +11934,10 @@ async def complete_chat_session(
 # All state is in-memory (same contract as agent_metadata).
 # ---------------------------------------------------------------------------
 
-class _TeamCreate(BaseModel):
-    parent_task_id: str
-    description: str = ""
 
+from routers import agents_teams  # noqa: E402
 
-class _TeamMemberAdd(BaseModel):
-    agent_name: str
-    role: str = "member"
-
-
-class _TeamTaskAdd(BaseModel):
-    task_id: str
-
-
-@router.post("/teams")
-async def create_team(body: _TeamCreate):
-    team = _teams_svc.create_team(body.parent_task_id, body.description)
-    return team
-
-
-@router.get("/teams")
-async def list_teams():
-    return {"teams": _teams_svc.list_teams()}
-
-
-@router.get("/teams/{team_id}")
-async def get_team(team_id: str):
-    team = _teams_svc.get_team(team_id)
-    if team is None:
-        raise HTTPException(status_code=404, detail=f"team {team_id!r} not found")
-    return team
-
-
-@router.post("/teams/{team_id}/members")
-async def add_team_member(team_id: str, body: _TeamMemberAdd):
-    try:
-        team = _teams_svc.add_teammate(team_id, body.agent_name, body.role)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return team
-
-
-@router.delete("/teams/{team_id}/members/{agent_name}")
-async def remove_team_member(team_id: str, agent_name: str):
-    try:
-        team = _teams_svc.remove_teammate(team_id, agent_name)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return team
-
-
-@router.post("/teams/{team_id}/tasks")
-async def add_task_to_team(team_id: str, body: _TeamTaskAdd):
-    try:
-        team = _teams_svc.add_task_to_team(team_id, body.task_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return team
-
-
-@router.get("/teams/{team_id}/idle-check")
-async def team_idle_check(team_id: str, agent_name: str = ""):
-    """Check TeammateIdle gate for *agent_name* in *team_id*.
-
-    Queries the live ostk open task list so the check reflects current
-    state. The agent_name query param is optional; when absent returns
-    the parent task open/closed status for the whole team.
-    """
-    team = _teams_svc.get_team(team_id)
-    if team is None:
-        raise HTTPException(status_code=404, detail=f"team {team_id!r} not found")
-    try:
-        raw_tasks = await ostk.list_tasks(status="open")
-        open_ids = {t.get("id", "") for t in raw_tasks if t.get("id")}
-    except Exception:
-        open_ids = set()
-    if not agent_name:
-        parent_open = team["parent_task_id"] in open_ids
-        return {
-            "team_id": team_id,
-            "parent_task_id": team["parent_task_id"],
-            "parent_task_open": parent_open,
-        }
-    result = _teams_svc.teammate_idle_check(team_id, agent_name, open_ids)
-    return {"team_id": team_id, "agent_name": agent_name, **result}
+router.include_router(agents_teams.router)
 
 
 # ---------------------------------------------------------------------------
@@ -12915,191 +11946,9 @@ async def team_idle_check(team_id: str, agent_name: str = ""):
 # ---------------------------------------------------------------------------
 
 
-class _AgentMergeAndReapRequest(BaseModel):
-    repo_path: Optional[str] = None
-    branch_name: Optional[str] = None
-    worktree_path: Optional[str] = None
-    target_branch: Optional[str] = None
+from routers import agents_finish  # noqa: E402
 
-
-class _AgentResetSavePointRequest(BaseModel):
-    worktree_path: Optional[str] = None
-    base_sha: Optional[str] = None
-    repo_path: Optional[str] = None
-
-
-class _AgentPinDecisionRequest(BaseModel):
-    key: str
-    value: str
-    reason: Optional[str] = None
-    repo_path: Optional[str] = None
-
-
-@router.post("/agents/{name}/merge-and-reap")
-async def merge_and_reap_agent_endpoint(
-    name: str,
-    body: Optional[_AgentMergeAndReapRequest] = Body(default=None),
-):
-    from services.spawn_pipeline import (
-        BranchNotFoundError,
-        MergeConflictError,
-        merge_and_reap_worktree,
-        resolve_target_repo,
-    )
-
-    canonical = _resolve_agent_name(name)
-    meta = agent_metadata.get(canonical)
-    if meta is None and (body is None or not body.branch_name):
-        raise HTTPException(status_code=404, detail=f"Agent {name!r} not found")
-
-    explicit_repo = (body.repo_path if body else None) or (meta or {}).get("repo_path")
-    repo_root = resolve_target_repo(explicit_repo)
-
-    branch_name = (
-        (body.branch_name if body else None)
-        or (meta or {}).get("branch_name")
-        or (meta or {}).get("worktree_branch")
-    )
-    if not branch_name:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Agent {name!r} has no worktree branch recorded to merge",
-        )
-
-    wt_raw = (body.worktree_path if body else None) or (meta or {}).get("worktree_path")
-    wt_path = Path(wt_raw) if wt_raw else None
-    target_branch = body.target_branch if body else None
-
-    try:
-        result = await asyncio.to_thread(
-            merge_and_reap_worktree,
-            repo_root=repo_root,
-            branch_name=branch_name,
-            worktree_path=wt_path,
-            target_branch=target_branch,
-        )
-    except MergeConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except BranchNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    merged_at = datetime.now(timezone.utc).isoformat()
-    if meta is not None:
-        meta["merged_at"] = merged_at
-        meta["merged_sha"] = result.get("merged_sha")
-        await _save_agent_state_async()
-
-    return {"agent": canonical, "merged_at": merged_at, **result}
-
-
-@router.post("/agents/{name}/reset-save-point")
-async def reset_agent_save_point_endpoint(
-    name: str,
-    body: Optional[_AgentResetSavePointRequest] = Body(default=None),
-):
-    from services.spawn_pipeline import reset_to_save_point
-
-    canonical = _resolve_agent_name(name)
-    meta = agent_metadata.get(canonical)
-    if meta is None and (body is None or not (body.worktree_path and body.base_sha)):
-        raise HTTPException(status_code=404, detail=f"Agent {name!r} not found")
-
-    wt_raw = (body.worktree_path if body else None) or (meta or {}).get("worktree_path")
-    if not wt_raw:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Agent {name!r} has no worktree_path recorded",
-        )
-
-    base_sha = (body.base_sha if body else None) or (meta or {}).get("base_sha")
-    if not base_sha:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Agent {name!r} has no base_sha save point recorded",
-        )
-
-    repo_raw = (body.repo_path if body else None) or (meta or {}).get("repo_path")
-    repo_root = Path(repo_raw) if repo_raw else None
-
-    try:
-        result = await asyncio.to_thread(
-            reset_to_save_point,
-            worktree_path=Path(wt_raw),
-            base_sha=base_sha,
-            repo_root=repo_root,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    if meta is not None:
-        meta["last_reset_at"] = datetime.now(timezone.utc).isoformat()
-        await _save_agent_state_async()
-
-    return {"agent": canonical, **result}
-
-
-@router.post("/agents/{name}/pin-decision")
-async def pin_agent_decision_endpoint(
-    name: str,
-    body: _AgentPinDecisionRequest,
-):
-    from services.spawn_pipeline import pin_decision, resolve_target_repo
-
-    canonical = _resolve_agent_name(name)
-    meta = agent_metadata.get(canonical)
-    explicit_repo = body.repo_path or (meta or {}).get("repo_path")
-    repo_root = resolve_target_repo(explicit_repo)
-
-    try:
-        result = await asyncio.to_thread(
-            pin_decision,
-            repo_root=repo_root,
-            key=body.key,
-            value=body.value,
-            reason=body.reason,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    return {"agent": canonical, **result}
-
-
-class _AgentRuntimeHandoffRequest(BaseModel):
-    target_runtime: str
-    target_model: Optional[str] = None
-    task_id: Optional[str] = None
-    transition_note: Optional[str] = None
-    repo_path: Optional[str] = None
-    context_pages: Optional[list[str]] = None
-
-
-@router.post("/agents/{name}/handoff-runtime")
-async def handoff_agent_runtime_endpoint(
-    name: str,
-    body: _AgentRuntimeHandoffRequest,
-):
-    """Hand off an agent's worktree and task context across runtimes via ostk handoff (->3095)."""
-    from services.ostk_handoff import execute_runtime_handoff
-    from services.runtime_provider import SpawnNotSupportedError
-
-    try:
-        return await execute_runtime_handoff(
-            target_runtime=body.target_runtime,
-            agent_name=name,
-            target_model=body.target_model,
-            task_id=body.task_id,
-            transition_note=body.transition_note,
-            repo_path=body.repo_path,
-            context_pages=body.context_pages,
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except SpawnNotSupportedError as exc:
-        raise HTTPException(status_code=501, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+router.include_router(agents_finish.router)
 
 
 # ---------------------------------------------------------------------------
