@@ -1,4 +1,6 @@
 import asyncio
+from datetime import datetime, timezone
+import hmac
 import json
 import logging
 import os
@@ -6,14 +8,47 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Literal, Optional
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 import config
 from models.schemas import SpecDraft, SpecPromote, SpecDecompose
 from services import ostk as ostk_module
-from services.ostk import ostk, OstkError
+from services.atomic_io import atomic_write_text
+from services.ostk import ostk, OstkError, OstkService, SpecIdConflictError
+from services.repo_identity import (
+    RepoIdentity,
+    is_git_repo,
+    resolve_repo_identity,
+    validate_authorized_repo,
+)
+from services.settings_store import get_spec_completion_policy
 from services.spec_audit import audit_all_specs, compute_shipped, compute_husk_status
+from services.spec_mutations import (
+    SpecRevisionConflictError,
+    apply_criteria_updates,
+    edit_spec_text,
+    mutate_spec_locked,
+    parse_acceptance_criteria,
+    read_frontmatter_value,
+    read_spec_revision,
+    upsert_frontmatter_key,
+)
+from services.spec_receipts import (
+    compute_delivery_state,
+    list_receipts,
+    record_receipt,
+)
+from services.spec_report_tokens import (
+    _hash_token,
+    _read_records as _read_token_records,
+    _resolve_store_path as _resolve_token_store_path,
+    list_active_tokens,
+    mint_handoff_token,
+    revoke_handoff_token,
+    verify_handoff_token,
+)
 from services.tracing import trace_event
 from services.youros_paths import youros_home
 
@@ -716,7 +751,12 @@ async def list_specs(clear_to_build: Optional[bool] = None):
                 _path = _d.get("path", "")
                 if not _path:
                     continue
-                _claims = _spec_claims.get(_path, [])
+                _abs = (
+                    Path(os.path.expanduser(_path))
+                    if _path.startswith("/") or _path.startswith("~")
+                    else (_effective_repo_root() / _path)
+                )
+                _claims = _get_claims_for_doc(_path, _abs)
                 if not _claims:
                     continue
                 _raw_ids = _d.get("task_ids", [])
@@ -862,6 +902,45 @@ async def list_specs(clear_to_build: Optional[bool] = None):
                         f"Marked done, but {open_boxes} {noun} still unchecked "
                         "in the spec file."
                     )
+
+            for d in docs:
+                raw_path = d.get("path", "")
+                abs_path: Optional[Path] = None
+                text = ""
+                if raw_path:
+                    abs_path = (
+                        Path(os.path.expanduser(raw_path))
+                        if raw_path.startswith("/") or raw_path.startswith("~")
+                        else (_effective_repo_root() / raw_path)
+                    )
+                    try:
+                        if abs_path.exists():
+                            text = abs_path.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        text = ""
+                d["project_id"] = read_frontmatter_value(text, "project_id") or None
+                d["repo_path"] = read_frontmatter_value(text, "repo_path") or None
+                d["target_branch"] = read_frontmatter_value(text, "target_branch") or None
+                d["spec_revision"] = read_spec_revision(text)
+                raw_sid = (
+                    str(d.get("spec_id") or read_frontmatter_value(text, "spec_id") or "")
+                    .strip()
+                    .upper()
+                )
+                if _SPEC_ID_RE.fullmatch(raw_sid):
+                    receipts = list_receipts(raw_sid)
+                    active_tokens = list_active_tokens(raw_sid)
+                else:
+                    receipts = []
+                    active_tokens = []
+                claims = _get_claims_for_doc(raw_path, abs_path)
+                d["delivery_state"] = compute_delivery_state(
+                    str(d.get("status") or ""),
+                    receipts,
+                    active_claims=claims,
+                )
+                d["receipt_count"] = len(receipts)
+                d["active_handoff_tokens_count"] = len(active_tokens)
             return docs
 
         docs = await asyncio.to_thread(_enrich_specs_sync, docs, needle_statuses)
@@ -978,6 +1057,970 @@ async def list_artifacts(
     return {"artifacts": records, "count": len(records)}
 
 
+# ---------------------------------------------------------------------------
+# Cross-session spec sync: by-id resolution, repo linking, handoff tokens,
+# structured delivery reports, and plan-to-spec creation.
+# Registered before all /{spec_path:path} wildcard routes so FastAPI matches
+# every /specs/by-id/..., /specs/plans, and /specs/from-plan route cleanly.
+# ---------------------------------------------------------------------------
+
+_SPEC_ID_RE = re.compile(r"^S\d{1,5}$")
+_STRICT_LOOPBACK_HOSTS = frozenset(
+    {"127.0.0.1", "::1", "localhost", "testclient", "::ffff:127.0.0.1"}
+)
+_spec_background_tasks: set[asyncio.Task] = set()
+
+
+def _normalize_spec_id_or_400(spec_id: str) -> str:
+    """Validate spec_id against ^S\\d{1,5}$ (case-insensitive) and return uppercase."""
+    normalized = (spec_id or "").strip().upper()
+    if not _SPEC_ID_RE.fullmatch(normalized):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid spec_id {spec_id!r}. Expected format S### (for example S001).",
+        )
+    return normalized
+
+
+def _spec_scan_dirs() -> list[Path]:
+    """Return active spec directories scanned for spec_id lookup and allocation."""
+    return [ostk_module.USER_SPECS_DIR, _effective_repo_root() / "docs" / "spec"]
+
+
+def _resolve_active_spec_by_id(spec_id: str) -> Optional[Path]:
+    """Resolve an active spec file by spec_id, raising 400 on invalid format or 409 on conflict."""
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    try:
+        return OstkService.resolve_spec_by_id(norm_id, _spec_scan_dirs(), strict=True)
+    except SpecIdConflictError as exc:
+        names = ", ".join(p.name for p in exc.paths)
+        raise HTTPException(
+            status_code=409,
+            detail=f"Multiple active specs share spec_id {norm_id}: {names}",
+        ) from exc
+
+
+def _find_archived_spec_by_id(spec_id: str) -> Optional[Path]:
+    """Return the archived spec file for spec_id if present, else None."""
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    return OstkService.find_archived_spec_by_id(norm_id, _spec_scan_dirs())
+
+
+def _spec_claim_key(spec_file: Path) -> str:
+    """Compute the canonical _spec_claims map key matching list_docs display paths."""
+    try:
+        return str(spec_file.relative_to(Path(ostk.cwd)))
+    except ValueError:
+        return str(spec_file)
+
+
+def _get_claims_for_doc(doc_path: str, abs_path: Optional[Path] = None) -> list[dict]:
+    """Look up active claims for a spec by display path or resolved absolute path."""
+    if doc_path and doc_path in _spec_claims:
+        return list(_spec_claims.get(doc_path, []))
+    if abs_path is not None:
+        key_from_file = _spec_claim_key(abs_path)
+        if key_from_file in _spec_claims:
+            return list(_spec_claims.get(key_from_file, []))
+        abs_str = str(abs_path)
+        if abs_str in _spec_claims:
+            return list(_spec_claims.get(abs_str, []))
+        try:
+            res_str = str(abs_path.resolve())
+            if res_str in _spec_claims:
+                return list(_spec_claims.get(res_str, []))
+        except OSError:
+            pass
+    return []
+
+
+def _get_claims_for_spec_file(spec_file: Path) -> list[dict]:
+    """Return active claims recorded for an on-disk spec file."""
+    return _get_claims_for_doc(_spec_claim_key(spec_file), spec_file)
+
+
+def _resolve_creation_repo_identity(repo_path: Optional[str]) -> Optional[RepoIdentity]:
+    """Resolve canonical repository identity for spec creation.
+
+    Uses an explicit repo_path when provided (validating it is a real git repo),
+    otherwise falls back to projects.get_active_repo_path() only if it is a
+    valid git repository.
+    """
+    if repo_path is not None and repo_path.strip():
+        try:
+            return validate_authorized_repo(repo_path, discovered_repos=None)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        from routers import projects as projects_router
+
+        active = projects_router.get_active_repo_path()
+        if active and is_git_repo(Path(active)):
+            return resolve_repo_identity(active)
+    except Exception:
+        return None
+    return None
+
+
+def _stamp_creation_frontmatter(
+    content: str, identity: Optional[RepoIdentity]
+) -> str:
+    """Stamp spec_revision and optional canonical repository fields into frontmatter."""
+    updated = upsert_frontmatter_key(content, "spec_revision", "1")
+    if identity is not None:
+        updated = upsert_frontmatter_key(updated, "project_id", identity.project_id)
+        updated = upsert_frontmatter_key(
+            updated, "repo_path", identity.canonical_repo_path
+        )
+        updated = upsert_frontmatter_key(
+            updated, "target_branch", identity.target_branch
+        )
+    return updated
+
+
+def _require_strict_loopback(request: Request) -> None:
+    """Reject any non-loopback client or forwarded proxy hop with HTTP 403."""
+    client_host = getattr(getattr(request, "client", None), "host", None)
+    if not client_host or client_host.strip() not in _STRICT_LOOPBACK_HOSTS:
+        raise HTTPException(
+            status_code=403,
+            detail="Spec report endpoint only accepts local loopback requests.",
+        )
+
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        hops = [part.strip() for part in xff.split(",") if part.strip()]
+        if not hops or any(hop not in _STRICT_LOOPBACK_HOSTS for hop in hops):
+            raise HTTPException(
+                status_code=403,
+                detail="Spec report endpoint rejects non-loopback forwarded requests.",
+            )
+
+    x_real_ip = (request.headers.get("x-real-ip") or "").strip()
+    if x_real_ip and x_real_ip not in _STRICT_LOOPBACK_HOSTS:
+        raise HTTPException(
+            status_code=403,
+            detail="Spec report endpoint rejects non-loopback proxy requests.",
+        )
+
+
+def _authenticate_handoff_bearer(request: Request, norm_spec_id: str) -> dict:
+    """Verify scoped Bearer handoff token; 401 on missing/unknown, 403 on wrong-spec/revoked/expired."""
+    auth_header = (request.headers.get("authorization") or "").strip()
+    if not auth_header.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail="Missing Authorization Bearer handoff token.",
+        )
+    raw_token = auth_header[7:].strip()
+    if not raw_token:
+        raise HTTPException(
+            status_code=401,
+            detail="Missing Authorization Bearer handoff token.",
+        )
+
+    verified = verify_handoff_token(raw_token, norm_spec_id)
+    if verified is not None:
+        return verified
+
+    # Distinguish an unknown token (401) from a real minted token that is
+    # revoked, expired, or scoped to another spec (403).
+    candidate_hash = _hash_token(raw_token)
+    known_record = False
+    for record in _read_token_records(_resolve_token_store_path()):
+        stored_hash = record.get("token_hash")
+        if isinstance(stored_hash, str) and hmac.compare_digest(
+            stored_hash, candidate_hash
+        ):
+            known_record = True
+    if known_record:
+        raise HTTPException(
+            status_code=403,
+            detail="Handoff token is revoked, expired, or scoped to a different spec.",
+        )
+    raise HTTPException(status_code=401, detail="Invalid handoff token.")
+
+
+def _extract_markdown_title(text: str, fallback: str) -> str:
+    """Extract title from YAML frontmatter or first H1 heading, falling back to stem."""
+    fm_title = read_frontmatter_value(text, "title").strip()
+    if fm_title:
+        return fm_title
+    body = _strip_frontmatter(text)
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("# "):
+            candidate = stripped[2:].strip()
+            if candidate:
+                return candidate
+    return fallback
+
+
+def _strip_frontmatter(text: str) -> str:
+    """Return markdown content without any leading YAML frontmatter block."""
+    lines = text.split("\n")
+    if lines and lines[0].strip() == "---":
+        for idx in range(1, len(lines)):
+            if lines[idx].strip() == "---":
+                return "\n".join(lines[idx + 1 :]).lstrip("\n")
+    return text
+
+
+def _claim_matches_owner(
+    claim: dict, token_id: str, session_id: Optional[str]
+) -> bool:
+    if token_id and claim.get("token_id") == token_id:
+        return True
+    if session_id and claim.get("session_id") == session_id:
+        return True
+    return False
+
+
+class SpecRepoUpdate(BaseModel):
+    repo_path: str
+    target_branch: Optional[str] = None
+
+
+class SpecHandoffTokenRequest(BaseModel):
+    role: Literal["implement", "review", "verify"] = "implement"
+    session_id: Optional[str] = None
+
+
+class SpecExternalReportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Optional[Literal["in-progress", "ready-for-review", "complete"]] = None
+    source: str = "agent"
+    agent: Optional[str] = None
+    role: Optional[Literal["implement", "review", "verify"]] = None
+    commit_sha: Optional[str] = None
+    repo_path: Optional[str] = None
+    project_id: Optional[str] = None
+    branch: Optional[str] = None
+    summary: str = ""
+    test_results: Optional[str] = None
+    receipt_id: Optional[str] = None
+    expected_revision: Optional[int] = None
+    criteria_results: list[dict] = Field(default_factory=list)
+
+
+class SpecFromPlanRequest(BaseModel):
+    plan_path: Optional[str] = None
+    markdown_content: Optional[str] = None
+    title: Optional[str] = None
+    repo_path: Optional[str] = None
+
+
+@router.patch("/specs/by-id/{spec_id}/repo")
+async def patch_spec_repo_by_id(spec_id: str, body: SpecRepoUpdate):
+    """Link or relink an active spec to an authorized discovered git repository."""
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    spec_file = _resolve_active_spec_by_id(norm_id)
+    if spec_file is None:
+        if _find_archived_spec_by_id(norm_id) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Spec {norm_id} is archived and cannot be modified.",
+            )
+        raise HTTPException(status_code=404, detail=f"Spec {norm_id} not found.")
+
+    from routers import projects as projects_router
+
+    repos_resp = await projects_router.list_git_repos()
+    discovered_repos = (
+        repos_resp.get("repos", []) if isinstance(repos_resp, dict) else []
+    )
+    try:
+        identity = validate_authorized_repo(body.repo_path, discovered_repos)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    target_branch = (body.target_branch or "").strip() or identity.target_branch
+
+    def _mutate(text: str, _rev: int) -> tuple[str, None]:
+        updated = upsert_frontmatter_key(text, "project_id", identity.project_id)
+        updated = upsert_frontmatter_key(
+            updated, "repo_path", identity.canonical_repo_path
+        )
+        updated = upsert_frontmatter_key(updated, "target_branch", target_branch)
+        return updated, None
+
+    _, new_rev, _ = mutate_spec_locked(spec_file, _mutate)
+    return {
+        "ok": True,
+        "spec_id": norm_id,
+        "project_id": identity.project_id,
+        "repo_path": identity.canonical_repo_path,
+        "target_branch": target_branch,
+        "spec_revision": new_rev,
+    }
+
+
+@router.post("/specs/by-id/{spec_id}/handoff-token")
+async def create_spec_handoff_token(
+    spec_id: str,
+    body: SpecHandoffTokenRequest = Body(default_factory=SpecHandoffTokenRequest),
+):
+    """Mint a scoped bearer handoff token for a promoted active spec."""
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    spec_file = _resolve_active_spec_by_id(norm_id)
+    if spec_file is None:
+        if _find_archived_spec_by_id(norm_id) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Spec {norm_id} is archived and cannot issue handoff tokens.",
+            )
+        raise HTTPException(status_code=404, detail=f"Spec {norm_id} not found.")
+
+    try:
+        if spec_file.resolve().is_relative_to(ostk_module.USER_DRAFTS_DIR.resolve()):
+            raise HTTPException(
+                status_code=400,
+                detail="Draft specs must be promoted before minting a handoff token.",
+            )
+    except OSError:
+        pass
+
+    text = spec_file.read_text(encoding="utf-8", errors="replace")
+    fm_status = (read_frontmatter_value(text, "status") or "").strip().lower()
+    fm_spec_id = (read_frontmatter_value(text, "spec_id") or "").strip().upper()
+    if fm_status == "draft" or not _SPEC_ID_RE.fullmatch(fm_spec_id):
+        raise HTTPException(
+            status_code=400,
+            detail="Draft specs must be promoted with a spec_id before minting a handoff token.",
+        )
+
+    minted = mint_handoff_token(
+        norm_id,
+        role=body.role,
+        session_id=body.session_id,
+    )
+    return {
+        **minted,
+        "spec_revision": read_spec_revision(text),
+        "project_id": read_frontmatter_value(text, "project_id") or None,
+        "repo_path": read_frontmatter_value(text, "repo_path") or None,
+        "target_branch": read_frontmatter_value(text, "target_branch") or None,
+        "criteria": parse_acceptance_criteria(text),
+    }
+
+
+@router.delete("/specs/by-id/{spec_id}/handoff-token/{token_id}")
+async def delete_spec_handoff_token(spec_id: str, token_id: str):
+    """Revoke one handoff token scoped to spec_id."""
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    revoked = revoke_handoff_token(norm_id, token_id=token_id)
+    return {
+        "ok": True,
+        "spec_id": norm_id,
+        "token_id": token_id,
+        "revoked": revoked,
+    }
+
+
+@router.delete("/specs/by-id/{spec_id}/handoff-tokens")
+async def delete_all_spec_handoff_tokens(spec_id: str):
+    """Revoke all handoff tokens scoped to spec_id."""
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    revoked = revoke_handoff_token(norm_id)
+    return {
+        "ok": True,
+        "spec_id": norm_id,
+        "revoked": revoked,
+    }
+
+
+@router.get("/specs/by-id/{spec_id}/receipts")
+async def get_spec_receipts_by_id(spec_id: str):
+    """Return structured delivery receipts, claims, criteria, and active tokens for a spec."""
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    spec_file = _resolve_active_spec_by_id(norm_id)
+    receipts = list_receipts(norm_id)
+    active_tokens = list_active_tokens(norm_id)
+    completion_policy = get_spec_completion_policy()
+
+    if spec_file is None:
+        archived_file = _find_archived_spec_by_id(norm_id)
+        if archived_file is not None:
+            text = archived_file.read_text(encoding="utf-8", errors="replace")
+            status = read_frontmatter_value(text, "status") or "complete"
+            return {
+                "spec_id": norm_id,
+                "spec_revision": read_spec_revision(text),
+                "status": status,
+                "delivery_state": compute_delivery_state(status, receipts, []),
+                "project_id": read_frontmatter_value(text, "project_id") or None,
+                "repo_path": read_frontmatter_value(text, "repo_path") or None,
+                "target_branch": read_frontmatter_value(text, "target_branch") or None,
+                "receipts": receipts,
+                "claims": [],
+                "criteria": parse_acceptance_criteria(text),
+                "active_tokens": active_tokens,
+                "completion_policy": completion_policy,
+            }
+        if receipts:
+            return {
+                "spec_id": norm_id,
+                "spec_revision": None,
+                "status": "deleted",
+                "delivery_state": compute_delivery_state("deleted", receipts, []),
+                "project_id": None,
+                "repo_path": None,
+                "target_branch": None,
+                "receipts": receipts,
+                "claims": [],
+                "criteria": [],
+                "active_tokens": active_tokens,
+                "completion_policy": completion_policy,
+            }
+        raise HTTPException(status_code=404, detail=f"Spec {norm_id} not found.")
+
+    text = spec_file.read_text(encoding="utf-8", errors="replace")
+    status = read_frontmatter_value(text, "status") or "spec"
+    claims = _get_claims_for_spec_file(spec_file)
+    return {
+        "spec_id": norm_id,
+        "spec_revision": read_spec_revision(text),
+        "status": status,
+        "delivery_state": compute_delivery_state(status, receipts, active_claims=claims),
+        "project_id": read_frontmatter_value(text, "project_id") or None,
+        "repo_path": read_frontmatter_value(text, "repo_path") or None,
+        "target_branch": read_frontmatter_value(text, "target_branch") or None,
+        "receipts": receipts,
+        "claims": claims,
+        "criteria": parse_acceptance_criteria(text),
+        "active_tokens": active_tokens,
+        "completion_policy": completion_policy,
+    }
+
+
+@router.post("/specs/by-id/{spec_id}/report")
+async def report_spec_progress_by_id(
+    spec_id: str,
+    body: SpecExternalReportRequest,
+    request: Request,
+):
+    """Accept an authenticated loopback delivery report for a spec by spec_id."""
+    _require_strict_loopback(request)
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    token_record = _authenticate_handoff_bearer(request, norm_id)
+
+    effective_role = body.role or token_record.get("role") or "implement"
+    token_id = token_record["token_id"]
+    session_id = token_record.get("session_id")
+    effective_session_id = session_id or token_id
+
+    spec_file = _resolve_active_spec_by_id(norm_id)
+    if spec_file is None:
+        orphan_project_id = (body.project_id or "").strip() or None
+        orphan_repo_path = (body.repo_path or "").strip() or None
+        if orphan_repo_path and not orphan_project_id:
+            try:
+                orphan_ident = resolve_repo_identity(orphan_repo_path)
+                orphan_project_id = orphan_ident.project_id
+                orphan_repo_path = orphan_ident.canonical_repo_path
+            except Exception:
+                pass
+        receipt, created = record_receipt(
+            norm_id,
+            {
+                "receipt_id": body.receipt_id,
+                "project_id": orphan_project_id,
+                "repo_path": orphan_repo_path,
+                "branch": body.branch,
+                "commit_sha": body.commit_sha,
+                "source": body.source,
+                "session_id": effective_session_id,
+                "role": effective_role,
+                "summary": body.summary,
+                "test_results": body.test_results,
+                "evidence_source": "agent_reported",
+                "spec_revision": None,
+                "criteria_reported": body.criteria_results,
+                "delivery_event": "orphan",
+            },
+        )
+        return {
+            "ok": True,
+            "archived_or_missing": True,
+            "spec_id": norm_id,
+            "receipt": receipt,
+            "receipt_created": created,
+        }
+
+    # Canonical repository identity check before mutating the spec.
+    initial_text = spec_file.read_text(encoding="utf-8", errors="replace")
+    spec_project_id = read_frontmatter_value(initial_text, "project_id") or None
+    spec_repo_path = read_frontmatter_value(initial_text, "repo_path") or None
+    if not spec_project_id and spec_repo_path:
+        try:
+            spec_project_id = resolve_repo_identity(spec_repo_path).project_id
+        except Exception:
+            spec_project_id = None
+
+    supplied_repo_raw = (body.repo_path or "").strip()
+    supplied_project_raw = (body.project_id or "").strip()
+    supplied_commit = (body.commit_sha or "").strip()
+    resolved_supplied_repo_path: Optional[str] = None
+    resolved_supplied_project_id: Optional[str] = None
+
+    if supplied_repo_raw:
+        try:
+            supplied_ident = resolve_repo_identity(supplied_repo_raw)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Could not resolve supplied repo_path: {exc}",
+            ) from exc
+        resolved_supplied_repo_path = supplied_ident.canonical_repo_path
+        resolved_supplied_project_id = supplied_ident.project_id
+        if supplied_project_raw and supplied_project_raw != resolved_supplied_project_id:
+            raise HTTPException(
+                status_code=409,
+                detail="Reported project_id does not match supplied repo_path.",
+            )
+    elif supplied_project_raw:
+        resolved_supplied_project_id = supplied_project_raw
+
+    if (spec_project_id or spec_repo_path) and (
+        supplied_commit or supplied_repo_raw or supplied_project_raw
+    ):
+        if not resolved_supplied_project_id or resolved_supplied_project_id != spec_project_id:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Repository mismatch for {norm_id}: spec is linked to "
+                    f"{spec_project_id or spec_repo_path}, report supplied "
+                    f"{resolved_supplied_project_id or 'no matching repository'}."
+                ),
+            )
+
+    policy = get_spec_completion_policy()
+    if body.status == "complete":
+        if policy == "complete_on_report":
+            delivery_event = "complete"
+            should_complete = True
+        else:
+            delivery_event = "implementation_reported"
+            should_complete = False
+    elif effective_role == "review":
+        delivery_event = "review"
+        should_complete = False
+    elif body.status == "ready-for-review":
+        delivery_event = "implementation_reported"
+        should_complete = False
+    else:
+        delivery_event = "progress"
+        should_complete = False
+
+    # A retry after a lost response must succeed without changing anything, even
+    # though its expected_revision is now out of date because of itself.
+    if body.receipt_id and body.receipt_id.strip():
+        prior_receipts = list_receipts(norm_id)
+        replayed = next(
+            (r for r in prior_receipts if r.get("receipt_id") == body.receipt_id.strip()),
+            None,
+        )
+        if replayed is not None:
+            current_status = (
+                (read_frontmatter_value(initial_text, "status") or "spec").strip().lower()
+            )
+            current_claims = _get_claims_for_spec_file(spec_file)
+            return {
+                "ok": True,
+                "spec_id": norm_id,
+                "status": current_status,
+                "delivery_state": compute_delivery_state(
+                    current_status, prior_receipts, active_claims=current_claims
+                ),
+                "spec_revision": read_spec_revision(initial_text),
+                "completion_policy": policy,
+                "transitioned_to_complete": False,
+                "receipt": replayed,
+                "receipt_created": False,
+                "criteria_applied": [],
+                "criteria_rejected": [],
+                "claims": current_claims,
+            }
+
+    def _mutate(text: str, _current_rev: int) -> tuple[str, dict]:
+        updated, applied, rejected = apply_criteria_updates(
+            text, body.criteria_results
+        )
+        previous_status = (read_frontmatter_value(updated, "status") or "spec").strip().lower()
+        final_status = previous_status
+        transitioned = False
+
+        if should_complete and previous_status == "complete":
+            pass  # keep the original closed_at
+        elif should_complete:
+            updated = upsert_frontmatter_key(updated, "status", "complete")
+            closed_iso = (
+                datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            )
+            updated = upsert_frontmatter_key(updated, "closed_at", closed_iso)
+            final_status = "complete"
+            transitioned = True
+        elif body.status in ("in-progress", "ready-for-review", "complete"):
+            if previous_status in ("spec", "ready", "draft", ""):
+                updated = upsert_frontmatter_key(updated, "status", "building")
+                final_status = "building"
+
+        return updated, {
+            "applied": applied,
+            "rejected": rejected,
+            "final_status": final_status,
+            "transitioned_to_complete": transitioned,
+        }
+
+    try:
+        _, new_rev, mutation_info = mutate_spec_locked(
+            spec_file,
+            _mutate,
+            expected_revision=body.expected_revision,
+        )
+    except SpecRevisionConflictError as exc:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": str(exc),
+                "current_revision": exc.current_revision,
+                "expected_revision": exc.expected_revision,
+                "criteria": exc.criteria,
+            },
+        )
+
+    final_status = mutation_info["final_status"]
+    transitioned_to_complete = bool(mutation_info["transitioned_to_complete"])
+    criteria_applied = mutation_info["applied"]
+    criteria_rejected = mutation_info["rejected"]
+
+    # Session-scoped claim ownership and release.
+    spec_key = _spec_claim_key(spec_file)
+    existing_claims = list(_spec_claims.get(spec_key, []))
+    now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    agent_label = (body.agent or "").strip() or session_id or token_id
+
+    if body.status in ("complete", "ready-for-review"):
+        remaining = [
+            c
+            for c in existing_claims
+            if not _claim_matches_owner(c, token_id, session_id)
+        ]
+        if remaining:
+            _spec_claims[spec_key] = remaining
+        else:
+            _spec_claims.pop(spec_key, None)
+    else:
+        updated_existing = False
+        for claim in existing_claims:
+            if _claim_matches_owner(claim, token_id, session_id):
+                claim["agent"] = agent_label
+                claim["source"] = body.source
+                claim["role"] = effective_role
+                claim["token_id"] = token_id
+                claim["session_id"] = session_id
+                claim["updated_at"] = now_iso
+                updated_existing = True
+                break
+        if not updated_existing:
+            existing_claims.append(
+                {
+                    "agent": agent_label,
+                    "source": body.source,
+                    "role": effective_role,
+                    "token_id": token_id,
+                    "session_id": session_id,
+                    "started_at": now_iso,
+                    "task_ids": [],
+                }
+            )
+        _spec_claims[spec_key] = existing_claims
+    _save_assignments()
+
+    receipt, created = record_receipt(
+        norm_id,
+        {
+            "receipt_id": body.receipt_id,
+            "project_id": resolved_supplied_project_id or spec_project_id,
+            "repo_path": resolved_supplied_repo_path or spec_repo_path,
+            "branch": body.branch,
+            "commit_sha": body.commit_sha,
+            "source": body.source,
+            "session_id": effective_session_id,
+            "role": effective_role,
+            "summary": body.summary,
+            "test_results": body.test_results,
+            "evidence_source": "agent_reported",
+            "spec_revision": str(new_rev),
+            "criteria_reported": criteria_applied,
+            "delivery_event": delivery_event,
+        },
+    )
+
+    if transitioned_to_complete and created:
+        bg_task = asyncio.create_task(
+            asyncio.to_thread(_fire_spec_complete_notification, str(spec_file))
+        )
+        _spec_background_tasks.add(bg_task)
+        bg_task.add_done_callback(_spec_background_tasks.discard)
+
+    all_receipts = list_receipts(norm_id)
+    current_claims = list(_spec_claims.get(spec_key, []))
+    delivery_state = compute_delivery_state(
+        final_status,
+        all_receipts,
+        active_claims=current_claims,
+    )
+    return {
+        "ok": True,
+        "spec_id": norm_id,
+        "status": final_status,
+        "delivery_state": delivery_state,
+        "spec_revision": new_rev,
+        "completion_policy": policy,
+        "transitioned_to_complete": transitioned_to_complete,
+        "receipt": receipt,
+        "receipt_created": created,
+        "criteria_applied": criteria_applied,
+        "criteria_rejected": criteria_rejected,
+        "claims": current_claims,
+    }
+
+
+def _tracked_plan_spec_ids() -> dict[str, str]:
+    """Map resolved source_plan_path -> spec_id across active USER_SPECS_DIR specs."""
+    tracked: dict[str, str] = {}
+    specs_dir = ostk_module.USER_SPECS_DIR
+    if not specs_dir.is_dir():
+        return tracked
+    for md in sorted(specs_dir.glob("*.md")):
+        try:
+            text = md.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        source_plan = read_frontmatter_value(text, "source_plan_path").strip()
+        sid = read_frontmatter_value(text, "spec_id").strip().upper()
+        if not source_plan or not sid:
+            continue
+        try:
+            key = str(Path(source_plan).expanduser().resolve())
+        except OSError:
+            key = source_plan
+        tracked[key] = sid
+    return tracked
+
+
+@router.get("/specs/plans")
+async def list_spec_plans():
+    """List recent markdown plan files under youros_home()/plans."""
+    plans_dir = youros_home() / "plans"
+    if not plans_dir.is_dir():
+        return {"plans": []}
+
+    tracked = _tracked_plan_spec_ids()
+    entries: list[tuple[float, dict]] = []
+    for md in plans_dir.glob("*.md"):
+        if not md.is_file():
+            continue
+        try:
+            stat = md.stat()
+            resolved_str = str(md.resolve())
+            text = md.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        fallback_title = md.stem.replace("-", " ").replace("_", " ").strip() or md.stem
+        title = _extract_markdown_title(text, fallback_title)
+        modified_at = (
+            datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+        entries.append(
+            (
+                stat.st_mtime,
+                {
+                    "filename": md.name,
+                    "path": resolved_str,
+                    "title": title,
+                    "modified_at": modified_at,
+                    "already_tracked_spec_id": tracked.get(resolved_str),
+                },
+            )
+        )
+
+    entries.sort(key=lambda item: item[0], reverse=True)
+    return {"plans": [item[1] for item in entries[:30]]}
+
+
+@router.post("/specs/from-plan")
+async def create_spec_from_plan(body: SpecFromPlanRequest):
+    """Create (or return existing) promoted spec from a local plan file or markdown."""
+    raw_plan_path = (body.plan_path or "").strip()
+    raw_markdown = body.markdown_content
+    if not raw_plan_path and not (raw_markdown and raw_markdown.strip()):
+        raise HTTPException(
+            status_code=400,
+            detail="Provide either plan_path or non-empty markdown_content.",
+        )
+
+    source_plan_path: Optional[str] = None
+    fallback_title = "Untitled Plan Spec"
+    plan_markdown = ""
+
+    if raw_plan_path:
+        if "\x00" in raw_plan_path:
+            raise HTTPException(status_code=400, detail="Invalid plan_path.")
+        try:
+            resolved_plan = Path(raw_plan_path).expanduser().resolve()
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid plan_path: {exc}") from exc
+
+        allowed_plan_dirs: list[Path] = [(youros_home() / "plans").resolve()]
+        from routers import projects as projects_router
+
+        repos_resp = await projects_router.list_git_repos()
+        discovered_repos = (
+            repos_resp.get("repos", []) if isinstance(repos_resp, dict) else []
+        )
+        for repo in discovered_repos:
+            if not isinstance(repo, dict):
+                continue
+            for key in ("canonical_repo_path", "path"):
+                rval = repo.get(key)
+                if isinstance(rval, str) and rval.strip():
+                    try:
+                        allowed_plan_dirs.append(
+                            (Path(rval.strip()).expanduser().resolve() / "plans").resolve()
+                        )
+                    except OSError:
+                        pass
+            for wt in repo.get("worktrees") or []:
+                if isinstance(wt, str) and wt.strip():
+                    try:
+                        allowed_plan_dirs.append(
+                            (Path(wt.strip()).expanduser().resolve() / "plans").resolve()
+                        )
+                    except OSError:
+                        pass
+
+        in_allowed = any(
+            resolved_plan.is_relative_to(allowed_dir)
+            for allowed_dir in allowed_plan_dirs
+        )
+        if not in_allowed:
+            raise HTTPException(
+                status_code=403,
+                detail="Plan path must live under ~/.youros/plans or an authorized repository's plans/ folder.",
+            )
+        if not resolved_plan.exists():
+            raise HTTPException(
+                status_code=404, detail=f"Plan file not found: {raw_plan_path}"
+            )
+        if not resolved_plan.is_file() or resolved_plan.suffix.lower() != ".md":
+            raise HTTPException(
+                status_code=400, detail="Plan path must point to a markdown (.md) file."
+            )
+
+        plan_markdown = resolved_plan.read_text(encoding="utf-8", errors="replace")
+        source_plan_path = str(resolved_plan)
+        fallback_title = (
+            resolved_plan.stem.replace("-", " ").replace("_", " ").strip()
+            or fallback_title
+        )
+
+        # Idempotent check across active specs in USER_SPECS_DIR.
+        specs_dir = ostk_module.USER_SPECS_DIR
+        if specs_dir.is_dir():
+            for md in sorted(specs_dir.glob("*.md")):
+                try:
+                    existing_text = md.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                existing_source = read_frontmatter_value(
+                    existing_text, "source_plan_path"
+                ).strip()
+                if not existing_source:
+                    continue
+                try:
+                    existing_resolved = str(Path(existing_source).expanduser().resolve())
+                except OSError:
+                    existing_resolved = existing_source
+                if existing_resolved == source_plan_path:
+                    return {
+                        "ok": True,
+                        "created": False,
+                        "spec_id": read_frontmatter_value(existing_text, "spec_id").strip().upper(),
+                        "path": str(md),
+                        "title": read_frontmatter_value(existing_text, "title") or md.stem,
+                        "project_id": read_frontmatter_value(existing_text, "project_id") or None,
+                        "repo_path": read_frontmatter_value(existing_text, "repo_path") or None,
+                        "target_branch": read_frontmatter_value(existing_text, "target_branch") or None,
+                        "spec_revision": read_spec_revision(existing_text),
+                        "source_plan_path": source_plan_path,
+                    }
+    else:
+        plan_markdown = raw_markdown or ""
+
+    title = (body.title or "").strip() or _extract_markdown_title(
+        plan_markdown, fallback_title
+    )
+    title = " ".join(title.splitlines()).strip() or fallback_title
+
+    identity = _resolve_creation_repo_identity(body.repo_path)
+    new_spec_id = OstkService._next_spec_id(_spec_scan_dirs())
+    promoted_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    clean_body = _strip_frontmatter(plan_markdown).strip()
+    fm_lines = [
+        "---",
+        f"title: {title}",
+        "status: spec",
+        f"spec_id: {new_spec_id}",
+        f"promoted_at: {promoted_at}",
+        "spec_revision: 1",
+    ]
+    if identity is not None:
+        fm_lines.append(f"project_id: {identity.project_id}")
+        fm_lines.append(f"repo_path: {identity.canonical_repo_path}")
+        fm_lines.append(f"target_branch: {identity.target_branch}")
+    if source_plan_path:
+        fm_lines.append(f"source_plan_path: {source_plan_path}")
+    fm_lines.append("---")
+
+    full_content = "\n".join(fm_lines) + "\n\n" + clean_body + "\n"
+
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:80] or "plan-spec"
+    specs_dir = ostk_module.USER_SPECS_DIR
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    candidate_name = f"{slug}.md"
+    suffix = 2
+    while (specs_dir / candidate_name).exists():
+        candidate_name = f"{slug}-{suffix}.md"
+        suffix += 1
+    dest_file = specs_dir / candidate_name
+    atomic_write_text(dest_file, full_content)
+
+    trace_event(
+        "spec_created_from_plan",
+        spec_id=new_spec_id,
+        path=str(dest_file),
+        source_plan_path=source_plan_path,
+    )
+    return {
+        "ok": True,
+        "created": True,
+        "spec_id": new_spec_id,
+        "path": str(dest_file),
+        "title": title,
+        "project_id": identity.project_id if identity else None,
+        "repo_path": identity.canonical_repo_path if identity else None,
+        "target_branch": identity.target_branch if identity else None,
+        "spec_revision": 1,
+        "source_plan_path": source_plan_path,
+    }
+
+
 class ArtifactRegisterBody(BaseModel):
     artifact_path: str
     journey_id: Optional[str] = None
@@ -998,8 +2041,12 @@ async def register_artifact(spec_path: str, body: ArtifactRegisterBody):
     return record_artifact(artifact_path, spec_path, journey_id=body.journey_id)
 
 
+class SpecDraftCreate(SpecDraft):
+    repo_path: Optional[str] = None
+
+
 @router.post("/specs/draft")
-async def create_draft(body: SpecDraft):
+async def create_draft(body: SpecDraftCreate):
     """Create a new draft document or a task, depending on kind.
 
     When kind='task' (default): adds a task to the task store and
@@ -1025,14 +2072,17 @@ async def create_draft(body: SpecDraft):
             status_code=400,
             detail="Titles containing 'hook' belong in ~/.youros/hooks/, not as a spec draft.",
         )
+    identity = _resolve_creation_repo_identity(body.repo_path)
     from services.spec_templates import canonical_spec_template_body
     _slug = re.sub(r"[^a-z0-9]+", "-", body.title.lower()).strip("-")[:80] or "untitled"
     ostk_module.USER_DRAFTS_DIR.mkdir(parents=True, exist_ok=True)
     _draft_file = ostk_module.USER_DRAFTS_DIR / f"{_slug}.md"
-    _draft_file.write_text(
+    draft_content = _stamp_creation_frontmatter(
         f"---\ntitle: {body.title}\nstatus: draft\n---\n\n"
-        + canonical_spec_template_body()
+        + canonical_spec_template_body(),
+        identity,
     )
+    _draft_file.write_text(draft_content)
     result = str(_draft_file)
 
     # Auto-generate acceptance criteria and append to the draft.
@@ -1125,7 +2175,8 @@ class SpecFromTemplate(BaseModel):
     # Optional free-text note the user typed when applying the template.
     # Captured cleanly without duplicating any structured input answers.
     note: Optional[str] = None
-    kind: str = "spec"  # "spec" (default) or "task"
+    kind: str = "spec"  # "draft", "spec" (default for legacy API callers), or "task"
+    repo_path: Optional[str] = None
 
 
 @router.get("/specs/templates")
@@ -1142,20 +2193,25 @@ async def list_spec_templates_endpoint():
 
 @router.post("/specs/from-template")
 async def create_from_template(body: SpecFromTemplate):
-    """Create a spec from a starter template, or a task when kind='task'.
+    """Create a draft or spec from a starter template, or a task when kind='task'.
 
-    When kind='spec' (default): renders one clean spec markdown document
-    with structured sections and acceptance criteria, avoids overwriting
-    any existing file with the same slug, and auto-promotes to ready.
+    When kind='draft': renders one clean draft markdown document with
+    structured sections and acceptance criteria so the user can enhance it
+    with codebase context before promoting and building.
+
+    When kind='spec': renders one clean spec markdown document and
+    auto-promotes to ready.
 
     When kind='task': creates a task using the template title and the
     user's note (or joined inputs) as description.
 
-    Returns ``{"result": path, "status": "ready", "promoted_path": path,
-    "template_id": id}``. A 404 is returned when the template id is not
-    known.
+    A 404 is returned when the template id is not known.
     """
-    from services.spec_templates import get_spec_template, render_spec_from_template
+    from services.spec_templates import (
+        derive_spec_title,
+        get_spec_template,
+        render_spec_from_template,
+    )
 
     template = get_spec_template(body.template_id)
     if template is None:
@@ -1164,8 +2220,7 @@ async def create_from_template(body: SpecFromTemplate):
             detail=f"Plan template '{body.template_id}' not found",
         )
 
-    raw_title = (body.title or template["name"]).strip()
-    title = " ".join(raw_title.splitlines()).strip() or template["name"]
+    title = derive_spec_title(template, body.title, inputs=body.inputs)
 
     if body.kind == "task":
         description = (body.note or "").strip()
@@ -1197,6 +2252,7 @@ async def create_from_template(body: SpecFromTemplate):
         candidate_name = f"{_slug}-{suffix}.md"
         suffix += 1
 
+    identity = _resolve_creation_repo_identity(body.repo_path)
     rendered_body = render_spec_from_template(
         template,
         title,
@@ -1211,17 +2267,20 @@ async def create_from_template(body: SpecFromTemplate):
         f"---\n\n"
     )
     _draft_file = ostk_module.USER_DRAFTS_DIR / candidate_name
-    _draft_file.write_text(frontmatter + rendered_body)
+    _draft_file.write_text(
+        _stamp_creation_frontmatter(frontmatter + rendered_body, identity)
+    )
     draft_path = str(_draft_file)
 
     criteria: list[str] = template.get("acceptance_criteria", []) or []
     ac_written = bool(criteria)
 
-    # Auto-promote when acceptance criteria are present so the new spec
-    # lands in ready state. If promote fails, fall back to draft.
+    # Auto-promote when kind='spec' and acceptance criteria are present so
+    # promoted template specs land in ready state. When kind='draft', keep as
+    # a draft so the user can enhance it with codebase context before building.
     status = "draft"
     promoted_path: str | None = None
-    if ac_written:
+    if ac_written and body.kind != "draft":
         try:
             promoted_path = await ostk.doc_promote(draft_path)
             status = "ready"
@@ -1538,15 +2597,14 @@ async def patch_spec_clarity(spec_path: str, body: SpecClarityFix):
     if not Path(abs_path).exists():
         raise HTTPException(status_code=404, detail="Spec file not found")
 
-    text = Path(abs_path).read_text(encoding="utf-8")
-
     section_header = _CLARITY_CHECK_SECTION.get(body.check, "## Notes")
-    if section_header in text:
-        text = text.replace(section_header, f"{section_header}\n{body.fix}", 1)
-    else:
-        text = text.rstrip() + f"\n\n{section_header}\n{body.fix}\n"
 
-    Path(abs_path).write_text(text, encoding="utf-8")
+    def _add_fix(text: str) -> str:
+        if section_header in text:
+            return text.replace(section_header, f"{section_header}\n{body.fix}", 1)
+        return text.rstrip() + f"\n\n{section_header}\n{body.fix}\n"
+
+    edit_spec_text(abs_path, _add_fix)
 
     from services.gemini_ready import compute_spec_readiness
     r = compute_spec_readiness(abs_path)
@@ -1555,6 +2613,9 @@ async def patch_spec_clarity(spec_path: str, body: SpecClarityFix):
 
 class SpecBodyUpdate(BaseModel):
     body: str
+    # Revision the editor was opened on. When it no longer matches, the save is
+    # refused with 409 so it cannot erase criteria another session checked off.
+    expected_revision: Optional[int] = None
 
 
 @router.patch("/specs/{spec_path:path}/body")
@@ -1572,22 +2633,25 @@ async def patch_spec_body(spec_path: str, body: SpecBodyUpdate):
     if not Path(abs_path).exists():
         raise HTTPException(status_code=404, detail="Spec file not found")
 
-    text = Path(abs_path).read_text(encoding="utf-8")
+    def _replace_body(text: str) -> str:
+        # Preserve YAML frontmatter (between the opening and closing ---) and
+        # replace only the markdown content that follows it.
+        if text.startswith("---\n"):
+            end = text.find("\n---\n", 4)
+            if end != -1:
+                return text[: end + 5] + body.body  # include closing ---\n
+        return body.body
 
-    # Preserve YAML frontmatter (between the opening and closing ---) and
-    # replace only the markdown content that follows it.
-    if text.startswith("---\n"):
-        end = text.find("\n---\n", 4)
-        if end != -1:
-            frontmatter = text[: end + 5]  # include closing ---\n
-            new_text = frontmatter + body.body
-        else:
-            new_text = body.body
-    else:
-        new_text = body.body
-
-    Path(abs_path).write_text(new_text, encoding="utf-8")
-    return {"ok": True}
+    try:
+        _, new_rev = edit_spec_text(
+            abs_path, _replace_body, expected_revision=body.expected_revision
+        )
+    except SpecRevisionConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="This spec changed while you were editing it.",
+        ) from exc
+    return {"ok": True, "spec_revision": new_rev}
 
 
 class SpecNoAcNeededUpdate(BaseModel):
@@ -1609,47 +2673,48 @@ async def patch_spec_no_ac_needed(spec_path: str, body: SpecNoAcNeededUpdate):
     if not Path(abs_path).exists():
         raise HTTPException(status_code=404, detail="Spec file not found")
 
-    text = Path(abs_path).read_text(encoding="utf-8")
-    lines = text.split("\n")
-    new_lines: list[str] = []
-    
-    in_fm = False
-    fm_start_idx = -1
-    fm_end_idx = -1
-    
-    if lines and lines[0].strip() == "---":
-        in_fm = True
-        fm_start_idx = 0
-        for i in range(1, len(lines)):
-            if lines[i].strip() == "---":
-                fm_end_idx = i
-                break
+    def _set_flag(text: str) -> str:
+        lines = text.split("\n")
+        new_lines: list[str] = []
 
-    if fm_start_idx == 0 and fm_end_idx > 0:
-        # We have frontmatter. Update or add the key.
-        saw_key = False
-        for i in range(len(lines)):
-            if i > fm_start_idx and i < fm_end_idx:
-                if lines[i].strip().startswith("no_ac_needed:"):
-                    indent = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
-                    new_lines.append(f"{indent}no_ac_needed: {str(body.no_ac_needed).lower()}")
-                    saw_key = True
-                    continue
-            
-            new_lines.append(lines[i])
-            
-            if i == fm_end_idx - 1 and not saw_key:
-                # Add it before the end of frontmatter
-                new_lines.append(f"no_ac_needed: {str(body.no_ac_needed).lower()}")
-    else:
-        # No frontmatter? Add it.
-        new_lines.append("---")
-        new_lines.append(f"no_ac_needed: {str(body.no_ac_needed).lower()}")
-        new_lines.append("---")
-        if lines:
-            new_lines.extend(lines)
+        in_fm = False
+        fm_start_idx = -1
+        fm_end_idx = -1
 
-    Path(abs_path).write_text("\n".join(new_lines), encoding="utf-8")
+        if lines and lines[0].strip() == "---":
+            in_fm = True
+            fm_start_idx = 0
+            for i in range(1, len(lines)):
+                if lines[i].strip() == "---":
+                    fm_end_idx = i
+                    break
+
+        if fm_start_idx == 0 and fm_end_idx > 0:
+            # We have frontmatter. Update or add the key.
+            saw_key = False
+            for i in range(len(lines)):
+                if i > fm_start_idx and i < fm_end_idx:
+                    if lines[i].strip().startswith("no_ac_needed:"):
+                        indent = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
+                        new_lines.append(f"{indent}no_ac_needed: {str(body.no_ac_needed).lower()}")
+                        saw_key = True
+                        continue
+
+                new_lines.append(lines[i])
+
+                if i == fm_end_idx - 1 and not saw_key:
+                    # Add it before the end of frontmatter
+                    new_lines.append(f"no_ac_needed: {str(body.no_ac_needed).lower()}")
+        else:
+            # No frontmatter? Add it.
+            new_lines.append("---")
+            new_lines.append(f"no_ac_needed: {str(body.no_ac_needed).lower()}")
+            new_lines.append("---")
+            if lines:
+                new_lines.extend(lines)
+        return "\n".join(new_lines)
+
+    edit_spec_text(abs_path, _set_flag)
     return {"ok": True, "no_ac_needed": body.no_ac_needed}
 
 
@@ -1687,19 +2752,17 @@ async def patch_spec_criterion(spec_path: str, body: SpecCriterionUpdate):
 
     target = body.text.strip()
     marker = "x" if body.checked else " "
-    lines = Path(abs_path).read_text(encoding="utf-8").split("\n")
-    flipped = False
-    for i, line in enumerate(lines):
-        m = _AC_CHECKBOX_LINE_RE.match(line)
-        if not m or m.group(4).strip() != target:
-            continue
-        lines[i] = f"{m.group(1)}[{marker}]{m.group(3)}{m.group(4)}"
-        flipped = True
-        break
-    if not flipped:
+
+    def _flip(text: str) -> str:
+        lines = text.split("\n")
+        for i, line in enumerate(lines):
+            m = _AC_CHECKBOX_LINE_RE.match(line)
+            if m and m.group(4).strip() == target:
+                lines[i] = f"{m.group(1)}[{marker}]{m.group(3)}{m.group(4)}"
+                return "\n".join(lines)
         raise HTTPException(status_code=404, detail="Criterion not found in spec")
 
-    Path(abs_path).write_text("\n".join(lines), encoding="utf-8")
+    edit_spec_text(abs_path, _flip)
     trace_event(
         "spec_criterion_toggle", spec_path=spec_path, checked=body.checked
     )
@@ -1729,30 +2792,31 @@ async def patch_spec_title(spec_path: str, body: SpecTitleUpdate):
     if not Path(abs_path).exists():
         raise HTTPException(status_code=404, detail="Spec file not found")
 
-    text = Path(abs_path).read_text(encoding="utf-8")
-    lines = text.split("\n")
-    new_lines: list[str] = []
-    in_fm = bool(lines and lines[0].strip() == "---")
-    saw_fm_end = False
-    h1_updated = False
+    def _set_title(text: str) -> str:
+        lines = text.split("\n")
+        new_lines: list[str] = []
+        in_fm = bool(lines and lines[0].strip() == "---")
+        saw_fm_end = False
+        h1_updated = False
 
-    for i, line in enumerate(lines):
-        if in_fm and not saw_fm_end:
-            stripped = line.strip()
-            if stripped.startswith("title:"):
-                indent = line[: len(line) - len(line.lstrip())]
-                new_lines.append(f"{indent}title: {new_title}")
+        for i, line in enumerate(lines):
+            if in_fm and not saw_fm_end:
+                stripped = line.strip()
+                if stripped.startswith("title:"):
+                    indent = line[: len(line) - len(line.lstrip())]
+                    new_lines.append(f"{indent}title: {new_title}")
+                    continue
+                if stripped == "---" and new_lines:
+                    saw_fm_end = True
+                    in_fm = False
+            elif saw_fm_end and not h1_updated and line.startswith("# "):
+                new_lines.append(f"# {new_title}")
+                h1_updated = True
                 continue
-            if stripped == "---" and new_lines:
-                saw_fm_end = True
-                in_fm = False
-        elif saw_fm_end and not h1_updated and line.startswith("# "):
-            new_lines.append(f"# {new_title}")
-            h1_updated = True
-            continue
-        new_lines.append(line)
+            new_lines.append(line)
+        return "\n".join(new_lines)
 
-    Path(abs_path).write_text("\n".join(new_lines), encoding="utf-8")
+    edit_spec_text(abs_path, _set_title)
     return {"ok": True, "title": new_title}
 
 
@@ -1848,19 +2912,24 @@ async def unlock_spec(spec_path: str):
     # Flip the status field in front matter. doc_promote writes
     # "status: spec"; unlock reverses that. We also strip any
     # promoted_at line so the new draft looks freshly-drafted.
-    text = source.read_text()
-    new_lines = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("status:") and "spec" in stripped:
-            new_lines.append("status: draft")
-        elif stripped.startswith("promoted_at:"):
-            # Drop the promoted_at marker when returning to draft.
-            continue
-        else:
-            new_lines.append(line)
-    target.write_text("\n".join(new_lines) + ("\n" if text.endswith("\n") else ""))
-    source.unlink()
+    def _move_to_draft(text: str) -> str:
+        new_lines = []
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("status:") and "spec" in stripped:
+                new_lines.append("status: draft")
+            elif stripped.startswith("promoted_at:"):
+                # Drop the promoted_at marker when returning to draft.
+                continue
+            else:
+                new_lines.append(line)
+        target.write_text("\n".join(new_lines) + ("\n" if text.endswith("\n") else ""))
+        source.unlink()
+        return text
+
+    # Hold the spec's lock across the move so an update landing at the same
+    # moment is carried into the draft instead of being dropped.
+    edit_spec_text(source, _move_to_draft)
     return {"result": target_rel, "path": target_rel}
 
 
@@ -2776,61 +3845,45 @@ async def _advance_spec_status_if_all_builder_tasks_closed_async(
     full = _effective_repo_root() / os.path.expanduser(spec_path)
     if not full.exists():
         return None
+    from datetime import datetime as _dt, timezone as _tz
+
+    completed_at = _dt.now(_tz.utc).isoformat()
+    flipped = False
+
+    def _complete(text: str) -> str:
+        nonlocal flipped
+        lines = text.split("\n")
+        if not (lines and lines[0].strip() == "---"):
+            return text
+        for i, line in enumerate(lines[1:], 1):
+            stripped = line.strip()
+            if stripped == "---":
+                break
+            if not stripped.startswith("status:"):
+                continue
+            current_val = stripped[len("status:"):].strip().strip('"').strip("'")
+            if current_val == "complete":
+                # Already complete: skip the rewrite and the notification. The
+                # notification service only collapses repeats while the row is
+                # unread; once the user reads the bell, a second call would
+                # insert a NEW row and re-fire the modal.
+                return text
+            indent = line[: len(line) - len(line.lstrip())]
+            # Write ``complete`` (not ``done``) so the reader
+            # (compute_spec_status) and the frontend recognize it.
+            lines[i] = f"{indent}status: complete"
+            flipped = True
+            # →2600: stamp the completion timestamp into the spec's own
+            # frontmatter (journey_complete) so the flag survives restarts
+            # without a new store.
+            return _frontmatter_set_key("\n".join(lines), "journey_complete", completed_at)
+        return text
+
     try:
-        text = full.read_text()
+        text, _ = edit_spec_text(full, _complete)
     except OSError:
         return None
-    lines = text.split("\n")
-    if not (lines and lines[0].strip() == "---"):
-        return None
-    new_lines: list[str] = []
-    flipped = False
-    in_fm = True
-    saw_fm_end = False
-    for line in lines:
-        if in_fm and not saw_fm_end:
-            stripped = line.strip()
-            if stripped.startswith("status:") and not flipped:
-                current_val = stripped[len("status:"):].strip().strip('"').strip("'")
-                if current_val == "complete":
-                    # Already complete — skip the rewrite and the
-                    # notification. The notification service's target-based
-                    # dedup only collapses repeats while the row is unread;
-                    # once the user reads the bell, a second call here would
-                    # insert a NEW row and re-fire the modal. Early-exit
-                    # prevents the file-mtime bump and the spurious notification.
-                    return None
-                indent = line[: len(line) - len(line.lstrip())]
-                # Write ``complete`` (not ``done``). The writer used to
-                # emit ``done`` but the reader (compute_spec_status) only
-                # knew about ``complete``, so fully-built specs with
-                # all-closed tasks landed back in the Drafts tab because
-                # the frontend's normalizeStatus mapped the unrecognized
-                # ``done`` to ``draft``. Using ``complete`` closes the
-                # status-vocabulary mismatch end to end.
-                new_lines.append(f"{indent}status: complete")
-                flipped = True
-                continue
-            if stripped == "---" and new_lines:
-                # Second --- closes the frontmatter block.
-                saw_fm_end = True
-                in_fm = False
-        new_lines.append(line)
     if flipped:
-        from datetime import datetime as _dt, timezone as _tz
-
-        completed_at = _dt.now(_tz.utc).isoformat()
-        # →2600: stamp the completion timestamp into the spec's own
-        # frontmatter (journey_complete). The spec file is the existing
-        # persistence layer for build state, so the flag survives restarts
-        # without a new store.
-        new_text = _frontmatter_set_key(
-            "\n".join(new_lines), "journey_complete", completed_at
-        )
-        try:
-            full.write_text(new_text)
-        except OSError:
-            return None
         # Fire the "Your feature is live" persistent notification here,
         # on the auto-advancer path that flips status when every builder
         # task closes. Without this, a Build-it that terminates cleanly
@@ -2885,36 +3938,29 @@ def _set_spec_status(spec_path: str, new_status: str) -> Optional[str]:
     full = _effective_repo_root() / os.path.expanduser(spec_path)
     if not full.exists():
         return None
-    try:
-        text = full.read_text()
-    except OSError:
-        return None
-    lines = text.split("\n")
-    if not (lines and lines[0].strip() == "---"):
-        return None
-    new_lines: list[str] = []
     flipped = False
-    in_fm = True
-    saw_fm_end = False
-    for line in lines:
-        if in_fm and not saw_fm_end:
+
+    def _flip(text: str) -> str:
+        nonlocal flipped
+        lines = text.split("\n")
+        if not (lines and lines[0].strip() == "---"):
+            return text
+        for i, line in enumerate(lines[1:], 1):
             stripped = line.strip()
-            if stripped.startswith("status:") and not flipped:
+            if stripped == "---":
+                break
+            if stripped.startswith("status:"):
                 indent = line[: len(line) - len(line.lstrip())]
-                new_lines.append(f"{indent}status: {new_status}")
+                lines[i] = f"{indent}status: {new_status}"
                 flipped = True
-                continue
-            if stripped == "---" and new_lines:
-                saw_fm_end = True
-                in_fm = False
-        new_lines.append(line)
-    if not flipped:
-        return None
+                return "\n".join(lines)
+        return text
+
     try:
-        full.write_text("\n".join(new_lines))
-        return spec_path
+        edit_spec_text(full, _flip)
     except OSError:
         return None
+    return spec_path if flipped else None
 
 
 async def _resolve_task_configs(spec_path: str) -> list[dict]:
@@ -3126,22 +4172,23 @@ async def patch_spec_github_pr(spec_path: str, body: SpecGithubPrUpdate):
         raise HTTPException(status_code=404, detail="Spec file not found")
 
     value = body.github_pr.strip()
-    text = Path(abs_path).read_text(encoding="utf-8")
-    if value:
-        updated = _frontmatter_set_key(text, "github_pr", value)
-    else:
+
+    def _set_link(text: str) -> str:
+        if value:
+            return _frontmatter_set_key(text, "github_pr", value)
         # Clear: drop any existing github_pr line from the frontmatter.
         lines = text.split("\n")
         if lines and lines[0].strip() == "---":
             close = next((i for i, l in enumerate(lines[1:], 1) if l.strip() == "---"), None)
             if close:
-                kept = [l for i, l in enumerate(lines) if not (0 < i < close and l.strip().startswith("github_pr:"))]
-                updated = "\n".join(kept)
-            else:
-                updated = text
-        else:
-            updated = text
-    Path(abs_path).write_text(updated, encoding="utf-8")
+                return "\n".join(
+                    l
+                    for i, l in enumerate(lines)
+                    if not (0 < i < close and l.strip().startswith("github_pr:"))
+                )
+        return text
+
+    edit_spec_text(abs_path, _set_link)
     return {"ok": True, "github_pr": value}
 
 
@@ -3157,11 +4204,15 @@ async def reconcile_spec_drift(spec_path: str):
     if not full.exists():
         raise HTTPException(status_code=404, detail=f"Spec not found: {spec_path}")
     import re as _re
-    text = full.read_text(encoding="utf-8")
-    updated = _re.sub(r'^(\s*-\s+)\[ \]', r'\1[x]', text, flags=_re.MULTILINE)
-    changed = updated != text
-    if changed:
-        full.write_text(updated, encoding="utf-8")
+    changed = False
+
+    def _check_all(text: str) -> str:
+        nonlocal changed
+        checked = _re.sub(r'^(\s*-\s+)\[ \]', r'\1[x]', text, flags=_re.MULTILINE)
+        changed = checked != text
+        return checked
+
+    updated, _ = edit_spec_text(full, _check_all)
     from services.spec_drift import compute_spec_drift
     acked = _read_frontmatter_value(updated, "drift_acked").lower() in ("true", "yes", "1")
     return {"drift": {**compute_spec_drift(str(full)), "acked": acked}, "reconciled": changed}
@@ -3178,11 +4229,13 @@ async def ack_spec_drift(spec_path: str):
     full = _effective_repo_root() / spec_path
     if not full.exists():
         raise HTTPException(status_code=404, detail=f"Spec not found: {spec_path}")
-    text = full.read_text(encoding="utf-8")
-    already = _read_frontmatter_value(text, "drift_acked").lower() in ("true", "yes", "1")
-    if not already:
-        updated = _frontmatter_set_key(text, "drift_acked", "true")
-        full.write_text(updated, encoding="utf-8")
+
+    def _ack(text: str) -> str:
+        if _read_frontmatter_value(text, "drift_acked").lower() in ("true", "yes", "1"):
+            return text
+        return _frontmatter_set_key(text, "drift_acked", "true")
+
+    edit_spec_text(full, _ack)
     from services.spec_drift import compute_spec_drift
     return {"acked": True, "drift": {**compute_spec_drift(str(full)), "acked": True}}
 
@@ -4034,20 +5087,19 @@ async def backfill_spec(slug: str):
     if not spec_file.exists():
         raise HTTPException(status_code=404, detail=f"Spec not found: {slug}")
 
-    content = spec_file.read_text()
-
     appended: list[str] = []
-    additions = []
-    for section_name, placeholder in _BACKFILL_SECTIONS:
-        if f"## {section_name}" not in content:
-            additions.append(f"\n## {section_name}\n{placeholder}\n")
-            appended.append(section_name)
 
-    if additions:
-        new_content = content.rstrip("\n") + "\n" + "".join(additions)
-        spec_file.write_text(new_content)
-    else:
-        new_content = content
+    def _add_missing(content: str) -> str:
+        additions = []
+        for section_name, placeholder in _BACKFILL_SECTIONS:
+            if f"## {section_name}" not in content:
+                additions.append(f"\n## {section_name}\n{placeholder}\n")
+                appended.append(section_name)
+        if not additions:
+            return content
+        return content.rstrip("\n") + "\n" + "".join(additions)
+
+    new_content, _ = edit_spec_text(spec_file, _add_missing)
 
     trace_event("spec_backfill", path=str(spec_file), added=appended)
     return {
@@ -4153,7 +5205,11 @@ async def reconcile_spec_ids():
         if new_text == text:
             continue  # inject failed (malformed frontmatter)
         try:
-            md.write_text(new_text)
+            edit_spec_text(
+                md,
+                lambda current: _inject_frontmatter_key(current, "spec_id", new_id),
+                bump_revision=False,
+            )
         except OSError:
             continue
         assigned.append({"file": md.name, "spec_id": new_id})
@@ -4217,6 +5273,6 @@ async def get_recent_docs_compat():
 
 
 @_compat.post("/docs/draft")
-async def create_draft_compat(body: SpecDraft):
+async def create_draft_compat(body: SpecDraftCreate):
     return await create_draft(body)
 

@@ -213,7 +213,7 @@ export function NeedsClarityChip({
         <button
           type="button"
           data-testid="needs-clarity-chip"
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-500/10 text-amber-400/60 border border-amber-500/20 cursor-pointer hover:bg-amber-500/20 transition-colors"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30 cursor-pointer hover:bg-amber-100 dark:hover:bg-amber-500/25 transition-colors"
           title="Optional tips to strengthen this spec"
           onClick={(e) => {
             e.stopPropagation()
@@ -226,7 +226,7 @@ export function NeedsClarityChip({
         <button
           type="button"
           data-testid="needs-clarity-chip"
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40 cursor-pointer hover:bg-amber-500/30 transition-colors"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-100 text-amber-900 border border-amber-300 dark:bg-amber-500/20 dark:text-amber-300 dark:border-amber-500/40 cursor-pointer hover:bg-amber-200 dark:hover:bg-amber-500/30 transition-colors"
           title={checkLines.join('\n')}
           onClick={(e) => {
             e.stopPropagation()

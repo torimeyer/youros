@@ -183,9 +183,10 @@ async def test_generate_wrapup_aggregates_all_sources(tmp_path, monkeypatch):
     assert wrapup["carry_over_tasks"][1]["priority"] == "P0"
     assert all(t["priority"] in ("P0", "P1") for t in wrapup["carry_over_tasks"])
 
-    # agent_runs_today: completed + failed from today only
+    # agent_runs_today: completed user-spawned background agents from today only (excludes failed)
     agent_names = {a["name"] for a in wrapup["agent_runs_today"]}
-    assert agent_names == {"research-agent", "broken-agent"}
+    assert agent_names == {"research-agent"}
+    assert "commits_today" in wrapup and isinstance(wrapup["commits_today"], list)
 
     # tomorrow_first_event: picks earliest tomorrow event
     assert wrapup["tomorrow_first_event"] is not None
@@ -479,3 +480,198 @@ async def test_start_briefing_scheduler_skips_under_pytest_and_standby(monkeypat
     monkeypatch.setenv("YOUROS_STANDBY", "1")
     task_under_standby = await bf.start_briefing_scheduler()
     assert task_under_standby is None
+
+
+# ---------------------------------------------------------------------------
+# Agent filtering & commits_today tests
+# ---------------------------------------------------------------------------
+
+
+def test_fetch_wrapup_agent_runs_filters_chat_sessions_and_failed(monkeypatch):
+    """_fetch_wrapup_agent_runs_today keeps only real completed user-spawned
+    background agents and drops chat turns, interactive sessions, internal
+    sources, and failed runs.
+    """
+    import routers.agents as agents_router
+    import services.briefing as bf
+
+    now_local = datetime.now().astimezone()
+    today_run_ts = now_local.replace(
+        hour=max(now_local.hour, 1), minute=0, second=0, microsecond=0
+    ).astimezone(timezone.utc).isoformat()
+
+    fake_agent_metadata = {
+        "research-brief-agent": {
+            "status": "completed",
+            "source": "api",
+            "summary": "Summarized Q2 customer notes",
+            "completed_at": today_run_ts,
+        },
+        "failed-bg-agent": {
+            "status": "failed",
+            "source": "api",
+            "summary": "Network timeout",
+            "completed_at": today_run_ts,
+        },
+        "chat-default": {
+            "status": "completed",
+            "source": "chat",
+            "summary": "Chat reply",
+            "completed_at": today_run_ts,
+        },
+        "chat-switch-abc": {
+            "status": "completed",
+            "summary": "Switched thread",
+            "completed_at": today_run_ts,
+        },
+        "chat-live-123": {
+            "status": "completed",
+            "summary": "Live chat turn",
+            "completed_at": today_run_ts,
+        },
+        "chat-dbg-99": {
+            "status": "completed",
+            "summary": "Debug chat turn",
+            "completed_at": today_run_ts,
+        },
+        "claude-code-a1b2c3": {
+            "status": "completed",
+            "summary": "Interactive session",
+            "completed_at": today_run_ts,
+        },
+        "gemini-cli-mcp-client-1234": {
+            "status": "completed",
+            "summary": "Gemini CLI session",
+            "completed_at": today_run_ts,
+        },
+        "antigravity-client-xyz": {
+            "status": "completed",
+            "summary": "IDE client session",
+            "completed_at": today_run_ts,
+        },
+        "myos-api-helper": {
+            "status": "completed",
+            "summary": "Internal API worker",
+            "completed_at": today_run_ts,
+        },
+        "audit-watcher": {
+            "status": "completed",
+            "source": "audit",
+            "summary": "Audit entry",
+            "completed_at": today_run_ts,
+        },
+        "hook-runner": {
+            "status": "completed",
+            "source": "hook",
+            "summary": "Hook entry",
+            "completed_at": today_run_ts,
+        },
+        "daemon-sync": {
+            "status": "completed",
+            "source": "daemon",
+            "summary": "Daemon entry",
+            "completed_at": today_run_ts,
+        },
+        "custom-claude-tab": {
+            "status": "completed",
+            "summary": "Claude Code session in repo",
+            "completed_at": today_run_ts,
+        },
+        "custom-gemini-tab": {
+            "status": "completed",
+            "summary": "Gemini session in repo",
+            "completed_at": today_run_ts,
+        },
+    }
+
+    with patch.object(agents_router, "agent_metadata", fake_agent_metadata):
+        runs = bf._fetch_wrapup_agent_runs_today(now_local)
+
+    assert [r["name"] for r in runs] == ["research-brief-agent"]
+    assert runs[0]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_generate_wrapup_includes_commits_today_and_updates_summary(tmp_path, monkeypatch):
+    """When no tasks were closed today but git commits landed, generate_wrapup
+    returns commits_today and summarizes the shipped commits in plain English.
+    """
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+
+    import services.briefing as bf
+    import services.ostk as ostk_module
+
+    fake_tasks = [
+        {
+            "id": "p0-1",
+            "title": "Tighten onboarding copy",
+            "priority": "P0",
+            "status": "open",
+            "created_at": "2026-04-01T09:00:00+00:00",
+        },
+        {
+            "id": "p1-1",
+            "title": "Polish sidebar spacing",
+            "priority": "P1",
+            "status": "open",
+            "created_at": "2026-04-02T09:00:00+00:00",
+        },
+    ]
+    fake_commits = [
+        {"sha": "a1b2c3d", "message": "Fix daily wrap-up agent filtering"},
+        {"sha": "e4f5g6h", "message": "Add real task titles to smart nudges"},
+        {"sha": "1122334", "message": "Include shipped commits in wrap-up"},
+        {"sha": "5566778", "message": "Add regression tests for home cleanup"},
+    ]
+
+    with (
+        patch.object(ostk_module.ostk, "list_tasks", new=AsyncMock(return_value=fake_tasks)),
+        patch.object(bf, "_fetch_wrapup_commits_today", return_value=fake_commits),
+        patch("services.google_auth.is_authenticated", return_value=False),
+        patch("services.reminders.list_upcoming", return_value=[]),
+        patch("routers.since_you_last_looked._get_completed_agents", return_value=[]),
+    ):
+        wrapup = await bf.generate_wrapup()
+
+    assert wrapup["closed_today"] == []
+    assert wrapup["commits_today"] == fake_commits
+    assert wrapup["summary"] == "Shipped 4 commits today, 2 high-priority items carrying over."
+    assert "\u2014" not in wrapup["summary"]
+
+    # Also verify 2-argument default callers still get the original phrasing
+    assert bf._build_wrapup_summary(0, 2) == "No tasks wrapped up today, 2 high-priority items carrying over."
+    assert bf._build_wrapup_summary(0, 0, 1) == "Shipped 1 commit today, with no high-priority items carrying over."
+
+
+def test_fetch_wrapup_commits_today_parses_git_output_and_fails_open(tmp_path):
+    """_fetch_wrapup_commits_today parses git log output and returns [] outside git repos."""
+    import subprocess
+    import services.briefing as bf
+    import services.ostk as ostk_module
+
+    now_local = datetime.now().astimezone()
+
+    # Non-git directory fails open to []
+    with patch.object(ostk_module.ostk, "cwd", str(tmp_path)):
+        assert bf._fetch_wrapup_commits_today(now_local) == []
+
+    # Fake git repo dir with mocked subprocess output
+    (tmp_path / ".git").mkdir()
+    fake_proc = subprocess.CompletedProcess(
+        args=["git", "log"],
+        returncode=0,
+        stdout="abc1234\x1fShip wrap-up commits\ndef5678\x1fRefine nudge titles\n",
+        stderr="",
+    )
+    with (
+        patch.object(ostk_module.ostk, "cwd", str(tmp_path)),
+        patch("subprocess.run", return_value=fake_proc) as mock_run,
+    ):
+        commits = bf._fetch_wrapup_commits_today(now_local)
+
+    assert commits == [
+        {"sha": "abc1234", "message": "Ship wrap-up commits"},
+        {"sha": "def5678", "message": "Refine nudge titles"},
+    ]
+    assert mock_run.called
+    assert mock_run.call_args.kwargs.get("timeout") == 3

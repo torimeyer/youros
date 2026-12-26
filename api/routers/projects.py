@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from services import platform_helpers, recent_deletes
 from services.pillar_store import pillar_store
+from services.repo_identity import canonicalize_repo_path, detect_target_branch
 from services.youros_paths import youros_home
 
 router = APIRouter(tags=["projects"])
@@ -463,6 +464,17 @@ def _validate_git_repo_dir(raw_path: str) -> Path:
     return resolved
 
 
+def _add_canonical_repo_fields(repos: list[dict]) -> None:
+    """Tag each repo with its parent repository and that parent's default branch."""
+    branches: dict[str, str] = {}
+    for repo in repos:
+        canonical = str(canonicalize_repo_path(repo["path"]))
+        if canonical not in branches:
+            branches[canonical] = detect_target_branch(canonical)
+        repo["canonical_repo_path"] = canonical
+        repo["target_branch"] = branches[canonical]
+
+
 @router.get("/projects/repos")
 async def list_git_repos():
     """Discover local git repositories across standard workspace roots."""
@@ -519,6 +531,8 @@ async def list_git_repos():
             **_ostk_repo_status(resolved),
         })
 
+    # May run git, so keep it off the event loop.
+    await asyncio.to_thread(_add_canonical_repo_fields, repos)
     repos.sort(
         key=lambda r: (0 if r["path"] == torios_resolved_str else 1, r["name"].lower())
     )

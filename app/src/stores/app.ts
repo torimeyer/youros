@@ -10,6 +10,8 @@ export const TEAM_MODE_VISIBLE = false
 export const ENTERPRISE_DASHBOARD_WIDGETS = new Set([
   'jira',
   'confluence',
+  'competitive_intel',
+  'dependency_map_widget',
   'jira_due_soon',
   'jira_new_on_plate',
   'jira_stale_mine',
@@ -27,6 +29,7 @@ export const DEFAULT_DASHBOARD_WIDGETS: string[] = [
   'quick_launch',
   'next_meeting',
   'recent_specs',
+  'mission_control',
   'jira',
   'confluence',
   'competitive_intel',
@@ -40,7 +43,7 @@ export const DEFAULT_DASHBOARD_WIDGETS: string[] = [
 ]
 
 // Human readable labels for each dashboard widget id. Keep this in sync
-// with DEFAULT_DASHBOARD_WIDGETS — every key here must appear in
+// with DEFAULT_DASHBOARD_WIDGETS: every key here must appear in
 // DEFAULT_DASHBOARD_WIDGETS and vice versa. The invariant test in
 // app.test.ts enforces this. Used by the customize modal.
 export const DASHBOARD_WIDGET_LABELS: Record<string, string> = {
@@ -50,6 +53,7 @@ export const DASHBOARD_WIDGET_LABELS: Record<string, string> = {
   quick_launch: 'Quick Launch',
   next_meeting: 'Next Event',
   recent_specs: 'Recent Specs',
+  mission_control: 'Mission Control',
   jira: 'Jira Issues',
   confluence: 'Confluence Pages',
   competitive_intel: 'Competitor Signals',
@@ -64,13 +68,14 @@ export const DASHBOARD_WIDGET_LABELS: Record<string, string> = {
 
 // Calm starter set shown to a brand-new user who has no saved dashboard yet
 // (G4). Chat is always available via the Open Chat button, so the home screen
-// starts as chat plus a couple of welcoming cards rather than all at once.
-// Every id must also exist in DEFAULT_DASHBOARD_WIDGETS; the rest stay one tap
-// away in Customize. The invariant test in app.test.ts enforces the subset.
+// starts with Briefing, Today's Focus, and Recent Specs rather than all cards
+// at once. Every id must also exist in DEFAULT_DASHBOARD_WIDGETS; the rest
+// stay one tap away in Customize. The invariant test in app.test.ts enforces
+// the subset.
 export const FIRST_RUN_DASHBOARD_WIDGETS: string[] = [
   'briefing',
-  'focus_first',
-  'quick_launch',
+  'todays_focus',
+  'recent_specs',
 ]
 
 // Per-widget width on the home dashboard grid. 'half' takes one of the

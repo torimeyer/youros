@@ -415,7 +415,7 @@ class TestComputeSpecStatusShippedWork:
         )
 
     def test_ac_all_met_false_does_not_flip_to_complete_for_spec(self):
-        """No regression: partial ACs + open tasks → not complete."""
+        """No regression: partial ACs + open tasks -> not complete."""
         task_ids = ["t1", "t2"]
         statuses = self._stale_task_statuses(task_ids)
         result = self.compute(
@@ -424,3 +424,145 @@ class TestComputeSpecStatusShippedWork:
         assert result != "complete", (
             f"Spec with unchecked ACs must not be 'complete', got {result!r}."
         )
+
+
+# ---------------------------------------------------------------------------
+# Claim TTL and explicit expires_at enforcement
+# ---------------------------------------------------------------------------
+
+class TestComputeSpecStatusClaimExpiration:
+    """Claims with past expires_at or stale passive claims expire automatically."""
+
+    def setup_method(self):
+        from services.ostk import OstkService
+        self.compute = OstkService.compute_spec_status
+
+    def test_passive_claim_ttl_constant_is_24h(self):
+        from services.ostk import PASSIVE_CLAIM_TTL_SECONDS
+        assert PASSIVE_CLAIM_TTL_SECONDS == 24 * 3600
+
+    def test_passive_claim_within_ttl_remains_active(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 6, 15, 10, 0, 0, tzinfo=timezone.utc)
+        claim = {
+            "agent": "passive/dev",
+            "source": "passive",
+            "started_at": "2026-06-14T11:00:00+00:00",  # 23h old
+            "task_ids": [],
+        }
+        status = self.compute("spec", [], {}, claims=[claim], now=now)
+        assert status == "in-progress"
+
+    def test_passive_claim_at_and_past_ttl_expires(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 6, 15, 10, 0, 0, tzinfo=timezone.utc)
+        claim_exact = {
+            "agent": "passive/dev",
+            "source": "passive",
+            "started_at": "2026-06-14T10:00:00+00:00",  # exactly 24h old
+            "task_ids": [],
+        }
+        claim_past = {
+            "agent": "passive/dev",
+            "source": "passive",
+            "started_at": "2026-06-14T08:00:00Z",  # 26h old, Z suffix
+            "task_ids": [],
+        }
+        assert self.compute("spec", [], {}, claims=[claim_exact], now=now) == "ready"
+        assert self.compute("spec", [], {}, claims=[claim_past], now=now) == "ready"
+
+    def test_passive_claim_missing_or_unparseable_started_at_stays_active(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 6, 15, 10, 0, 0, tzinfo=timezone.utc)
+        claim_missing = {
+            "agent": "passive/dev",
+            "source": "passive",
+            "task_ids": [],
+        }
+        claim_bad = {
+            "agent": "passive/dev",
+            "source": "passive",
+            "started_at": "not-a-timestamp",
+            "task_ids": [],
+        }
+        assert self.compute("spec", [], {}, claims=[claim_missing], now=now) == "in-progress"
+        assert self.compute("spec", [], {}, claims=[claim_bad], now=now) == "in-progress"
+
+    def test_passive_claim_with_open_task_ids_not_expired_by_passive_ttl(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 6, 20, 10, 0, 0, tzinfo=timezone.utc)
+        claim = {
+            "agent": "passive/dev",
+            "source": "passive",
+            "started_at": "2026-06-14T10:00:00+00:00",  # 6 days old, but linked task open
+            "task_ids": ["100"],
+        }
+        status = self.compute(
+            "spec", ["100"], {"100": "open"}, claims=[claim], now=now
+        )
+        assert status == "in-progress"
+
+    def test_non_passive_claim_without_expires_at_not_expired_by_passive_ttl(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 6, 20, 10, 0, 0, tzinfo=timezone.utc)
+        claim = {
+            "agent": "build-agent",
+            "source": "agent",
+            "started_at": "2026-06-14T10:00:00+00:00",
+            "task_ids": [],
+        }
+        assert self.compute("spec", [], {}, claims=[claim], now=now) == "in-progress"
+
+    def test_explicit_expires_at_in_past_expires_claim(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 6, 15, 10, 0, 0, tzinfo=timezone.utc)
+        claim_exact = {
+            "agent": "build-agent",
+            "source": "agent",
+            "started_at": "2026-06-15T09:00:00+00:00",
+            "expires_at": "2026-06-15T10:00:00+00:00",
+            "task_ids": ["100"],
+        }
+        claim_past = {
+            "agent": "build-agent",
+            "source": "agent",
+            "started_at": "2026-06-15T08:00:00Z",
+            "expires_at": "2026-06-15T09:30:00Z",
+            "task_ids": [],
+        }
+        assert (
+            self.compute("spec", ["100"], {"100": "open"}, claims=[claim_exact], now=now)
+            == "ready"
+        )
+        assert self.compute("spec", [], {}, claims=[claim_past], now=now) == "ready"
+
+    def test_explicit_expires_at_in_future_keeps_claim_active(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 6, 15, 10, 0, 0, tzinfo=timezone.utc)
+        claim = {
+            "agent": "build-agent",
+            "source": "agent",
+            "started_at": "2026-06-15T09:00:00+00:00",
+            "expires_at": "2026-06-15T11:00:00+00:00",
+            "task_ids": [],
+        }
+        assert self.compute("spec", [], {}, claims=[claim], now=now) == "in-progress"
+
+    def test_expired_passive_claim_allows_ac_all_met_complete(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 6, 16, 10, 0, 0, tzinfo=timezone.utc)
+        claim = {
+            "agent": "passive/dev",
+            "source": "passive",
+            "started_at": "2026-06-14T10:00:00+00:00",
+            "task_ids": [],
+        }
+        status = self.compute(
+            "building",
+            ["100"],
+            {"100": "open"},
+            ac_all_met=True,
+            claims=[claim],
+            now=now,
+        )
+        assert status == "complete"

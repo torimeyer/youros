@@ -206,7 +206,7 @@ if [ -n "${API_STAGED}" ]; then
       say "running pytest on:"
       echo "${UNIQ_TARGETS}" | sed 's/^/    /'
       # shellcheck disable=SC2086
-      ( cd "${REPO_DIR}" && run_with_timeout "${YOUROS_HOOK_STEP_TIMEOUT}" "${VENV_PY}" -m pytest -x -q --no-header ${UNIQ_TARGETS} )
+      ( cd "${REPO_DIR}" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL && run_with_timeout "${YOUROS_HOOK_STEP_TIMEOUT}" "${VENV_PY}" -m pytest -x -q --no-header ${UNIQ_TARGETS} )
       PYT_STATUS=$?
       if [ "${PYT_STATUS}" -eq 0 ]; then
         ok "pytest passed."

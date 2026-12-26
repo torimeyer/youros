@@ -444,8 +444,8 @@ app.include_router(secrets.router, prefix="/api")
 app.include_router(chat_models_router.router, prefix="/api")
 app.include_router(activity.router, prefix="/api")
 app.include_router(trace.router, prefix="/api")
-app.include_router(spec_critique_router.router, prefix="/api")
 app.include_router(specs.router, prefix="/api")
+app.include_router(spec_critique_router.router, prefix="/api")
 app.include_router(specs._compat, prefix="/api")
 app.include_router(spec_drive.router, prefix="/api")
 app.include_router(guesswho.router, prefix="/api")
@@ -1126,9 +1126,10 @@ async def schedule_merge_debt_watcher():
 async def schedule_spec_commit_scanner():
     """Start the background task that passively detects spec work via git commits (→1427).
 
-    Runs ``services.spec_commit_scanner.scan_and_claim`` every 60 s in a
-    thread so the git subprocess calls don't block the event loop.  This is
-    the fallback for environments where the post-commit hook is not installed.
+    Runs ``services.spec_commit_scanner.scan_all_repos`` every 60 s so
+    blocking git subprocesses run off the event loop across all discovered
+    and spec-linked canonical repositories. This is the fallback for
+    environments where the post-commit hook is not installed.
     """
     import asyncio
 
@@ -1137,14 +1138,22 @@ async def schedule_spec_commit_scanner():
         _log = _logging.getLogger(__name__)
         # Give other startup tasks a moment to settle.
         await asyncio.sleep(5)
-        from services.spec_commit_scanner import scan_and_claim
+        from services.spec_commit_scanner import scan_all_repos
         while True:
             try:
-                result = await scan_and_claim()
-                if result.get("claims_recorded", 0) > 0:
+                result = await scan_all_repos()
+                if (
+                    result.get("claims_recorded", 0) > 0
+                    or result.get("receipts_recorded", 0) > 0
+                    or result.get("specs_completed", 0) > 0
+                ):
                     _log.info(
-                        "spec_commit_scanner: %d claim(s) from %d commit(s)",
-                        result["claims_recorded"], result["commits_scanned"],
+                        "spec_commit_scanner: %d claim(s), %d receipt(s), %d completed from %d commit(s) across %d repo(s)",
+                        result.get("claims_recorded", 0),
+                        result.get("receipts_recorded", 0),
+                        result.get("specs_completed", 0),
+                        result.get("commits_scanned", 0),
+                        result.get("repos_scanned", 0),
                     )
             except Exception:
                 _log.exception("spec_commit_scanner tick failed")

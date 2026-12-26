@@ -243,3 +243,968 @@ async def test_scan_and_claim_no_double_claim_when_slug_and_task_match_same_spec
     # Should claim exactly once, not twice
     assert result["claims_recorded"] == 1
     assert len(claims_recorded) == 1
+
+
+# ---------------------------------------------------------------------------
+# Phase 3A: Multi-repo, full-body parsing, checkpoints, scoping, and policy
+# ---------------------------------------------------------------------------
+
+import json
+import os
+import subprocess
+import time
+
+
+def _git(repo: Path, *args: str, env_extra: Optional[dict[str, str]] = None) -> str:
+    env = os.environ.copy()
+    env.setdefault("GIT_AUTHOR_NAME", "Test Dev")
+    env.setdefault("GIT_AUTHOR_EMAIL", "dev@example.com")
+    env.setdefault("GIT_COMMITTER_NAME", "Test Dev")
+    env.setdefault("GIT_COMMITTER_EMAIL", "dev@example.com")
+    if env_extra:
+        env.update(env_extra)
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+def _init_git_repo(path: Path, initial_branch: str = "main") -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    _git(path, "init", "-b", initial_branch)
+    _git(path, "config", "user.name", "Test Dev")
+    _git(path, "config", "user.email", "dev@example.com")
+    return path
+
+
+def _commit_file(
+    repo: Path,
+    filename: str,
+    content: str,
+    message: str,
+    *,
+    commit_date: Optional[str] = None,
+) -> str:
+    target = repo / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    _git(repo, "add", filename)
+    env_extra = None
+    if commit_date:
+        env_extra = {
+            "GIT_AUTHOR_DATE": commit_date,
+            "GIT_COMMITTER_DATE": commit_date,
+        }
+    _git(repo, "commit", "-m", message, env_extra=env_extra)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _write_spec(
+    specs_dir: Path,
+    filename: str,
+    *,
+    spec_id: Optional[str] = None,
+    status: str = "in-progress",
+    repo_path: Optional[Path] = None,
+    project_id: Optional[str] = None,
+    target_branch: Optional[str] = None,
+    promoted_at: Optional[str] = None,
+    created_at: Optional[str] = None,
+) -> Path:
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    lines = ["---", f"title: {filename}", f"status: {status}"]
+    if spec_id is not None:
+        lines.append(f"spec_id: {spec_id}")
+    if project_id is not None:
+        lines.append(f"project_id: {project_id}")
+    if repo_path is not None:
+        lines.append(f"repo_path: {repo_path}")
+    if target_branch is not None:
+        lines.append(f"target_branch: {target_branch}")
+    if promoted_at is not None:
+        lines.append(f"promoted_at: {promoted_at}")
+    if created_at is not None:
+        lines.append(f"created_at: {created_at}")
+    lines.extend(["---", "", "# Spec body", ""])
+    p = specs_dir / filename
+    p.write_text("\n".join(lines), encoding="utf-8")
+    return p
+
+
+def test_spec_id_and_closes_regex_rules():
+    from services.spec_commit_scanner import CLOSES_SPEC_RE, SPEC_ID_REF_RE
+
+    assert [m.group(1).upper() for m in SPEC_ID_REF_RE.finditer("Work on S029 and s1042")] == [
+        "S029",
+        "S1042",
+    ]
+    # Short tokens like S1 or S2 must NOT trigger false positives
+    assert SPEC_ID_REF_RE.findall("stage S1 and S2 or S12 or S123456 or XS029") == []
+
+    assert [m.group(1).upper() for m in CLOSES_SPEC_RE.finditer("feat: done\n\nCloses S029")] == [
+        "S029"
+    ]
+    assert [m.group(1).upper() for m in CLOSES_SPEC_RE.finditer("closes s001")] == ["S001"]
+    # Never match Ships or Completes
+    assert CLOSES_SPEC_RE.findall("Ships S029\nCompletes S030\nFixes S031\nCloses S1") == []
+
+
+def test_recent_commits_captures_multiline_body_pipes_and_timestamp(tmp_path):
+    from services.spec_commit_scanner import _recent_commits
+
+    repo = _init_git_repo(tmp_path / "repo")
+    sha = _commit_file(
+        repo,
+        "a.txt",
+        "hello",
+        "feat: handle A | B | C\n\nDetailed body with | pipes.\nCloses S029\n",
+        commit_date="2026-06-15T14:30:00Z",
+    )
+
+    commits = _recent_commits(repo, n=5)
+    assert len(commits) == 1
+    c = commits[0]
+    assert c["hash"] == sha
+    assert len(c["hash"]) == 40
+    assert c["author"] == "Test Dev"
+    assert c["committed_at"].startswith("2026-06-15T14:30:00")
+    assert "feat: handle A | B | C" in c["message"]
+    assert "Detailed body with | pipes." in c["message"]
+    assert "Closes S029" in c["message"]
+    assert not c["message"].endswith("\n")
+
+
+@pytest.mark.asyncio
+async def test_scan_all_repos_enforces_canonical_repo_scoping_and_worktrees(tmp_path):
+    from services import spec_commit_scanner as scs
+    from services.repo_identity import resolve_repo_identity
+    from services.spec_mutations import read_frontmatter_value
+    from services.spec_receipts import list_receipts
+
+    repo_a = _init_git_repo(tmp_path / "repo-a")
+    repo_b = _init_git_repo(tmp_path / "repo-b")
+    _commit_file(repo_a, "init.txt", "a", "init a", commit_date="2026-06-10T10:00:00Z")
+    _commit_file(repo_b, "init.txt", "b", "init b", commit_date="2026-06-10T10:00:00Z")
+
+    # Add a linked git worktree for repo_a on a feature branch
+    wt_a = tmp_path / "repo-a-wt"
+    _git(repo_a, "worktree", "add", "-b", "feat/s029", str(wt_a))
+
+    specs_dir = tmp_path / "specs"
+    receipts_dir = tmp_path / "receipts"
+    checkpoints_path = tmp_path / "checkpoints.json"
+    locks_dir = tmp_path / "locks"
+
+    spec_a = _write_spec(
+        specs_dir,
+        "feature-a.md",
+        spec_id="S029",
+        status="in-progress",
+        repo_path=wt_a,  # linked via worktree path; must resolve to repo_a canonical project_id
+        promoted_at="2026-06-10T11:00:00Z",
+    )
+
+    # First tick establishes baseline for repo_a (deduped with wt_a) and repo_b
+    with patch.object(scs, "_record_passive_claim", AsyncMock()):
+        res1 = await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo_a, wt_a, repo_b],
+            establish_baseline=True,
+            locks_dir=locks_dir,
+        )
+    assert res1["repos_scanned"] == 2  # wt_a collapsed into repo_a
+
+    # Commit "Closes S029" in Repo B on main: must NOT touch spec_a
+    _commit_file(
+        repo_b,
+        "wrong.txt",
+        "x",
+        "feat: unrelated\n\nCloses S029",
+        commit_date="2026-06-11T10:00:00Z",
+    )
+    with patch.object(scs, "_record_passive_claim", AsyncMock()):
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo_a, wt_a, repo_b],
+            establish_baseline=True,
+            completion_policy="complete_on_merge",
+            locks_dir=locks_dir,
+        )
+    assert read_frontmatter_value(spec_a.read_text(), "status") == "in-progress"
+    assert list_receipts("S029", receipts_dir=receipts_dir) == []
+
+    # Now commit "Closes S029" inside repo_a's worktree on feat/s029
+    wt_sha = _commit_file(
+        wt_a,
+        "work.txt",
+        "impl",
+        "feat: build feature\n\nCloses S029",
+        commit_date="2026-06-11T12:00:00Z",
+    )
+    with patch.object(scs, "_record_passive_claim", AsyncMock()) as mock_claim:
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo_a, wt_a, repo_b],
+            establish_baseline=True,
+            completion_policy="complete_on_merge",
+            locks_dir=locks_dir,
+        )
+
+    # Non-target branch: receipt recorded as implementation_reported, NOT complete
+    assert read_frontmatter_value(spec_a.read_text(), "status") == "in-progress"
+    receipts = list_receipts("S029", receipts_dir=receipts_dir)
+    assert len(receipts) == 1
+    assert receipts[0]["evidence_source"] == "git_detected"
+    assert receipts[0]["delivery_event"] == "implementation_reported"
+    assert receipts[0]["commit_sha"] == wt_sha
+    assert receipts[0]["branch"] == "feat/s029"
+    assert receipts[0]["project_id"] == resolve_repo_identity(repo_a).project_id
+    assert mock_claim.await_count >= 1
+
+
+@pytest.mark.asyncio
+async def test_scan_all_repos_ignores_unlinked_archived_completed_and_duplicate_specs(tmp_path):
+    from services import spec_commit_scanner as scs
+    from services.spec_mutations import read_frontmatter_value
+    from services.spec_receipts import list_receipts
+
+    repo = _init_git_repo(tmp_path / "repo")
+    _commit_file(repo, "init.txt", "init", "init", commit_date="2026-06-10T10:00:00Z")
+
+    specs_dir = tmp_path / "specs"
+    receipts_dir = tmp_path / "receipts"
+    checkpoints_path = tmp_path / "checkpoints.json"
+    locks_dir = tmp_path / "locks"
+
+    # Unlinked spec (no project_id, no repo_path)
+    unlinked = _write_spec(
+        specs_dir,
+        "unlinked.md",
+        spec_id="S030",
+        status="in-progress",
+        promoted_at="2026-06-10T11:00:00Z",
+    )
+    # Archived spec
+    archived = _write_spec(
+        specs_dir / "archive",
+        "archived.md",
+        spec_id="S031",
+        status="in-progress",
+        repo_path=repo,
+        promoted_at="2026-06-10T11:00:00Z",
+    )
+    # Already verified/complete spec
+    verified = _write_spec(
+        specs_dir,
+        "already-verified.md",
+        spec_id="S032",
+        status="verified",
+        repo_path=repo,
+        promoted_at="2026-06-10T11:00:00Z",
+    )
+    # Duplicate spec_id S033 across two active specs
+    dup1 = _write_spec(
+        specs_dir,
+        "dup-one.md",
+        spec_id="S033",
+        status="in-progress",
+        repo_path=repo,
+        promoted_at="2026-06-10T11:00:00Z",
+    )
+    dup2 = _write_spec(
+        specs_dir,
+        "dup-two.md",
+        spec_id="S033",
+        status="in-progress",
+        repo_path=repo,
+        promoted_at="2026-06-10T11:00:00Z",
+    )
+
+    with patch.object(scs, "_record_passive_claim", AsyncMock()):
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            establish_baseline=True,
+            completion_policy="complete_on_merge",
+            locks_dir=locks_dir,
+        )
+
+    _commit_file(
+        repo,
+        "all.txt",
+        "x",
+        "feat: test guards\n\nCloses S030\nCloses S031\nCloses S032\nCloses S033",
+        commit_date="2026-06-11T12:00:00Z",
+    )
+
+    with patch.object(scs, "_record_passive_claim", AsyncMock()):
+        res = await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            establish_baseline=True,
+            completion_policy="complete_on_merge",
+            locks_dir=locks_dir,
+        )
+
+    assert res["specs_completed"] == 0
+    assert read_frontmatter_value(unlinked.read_text(), "status") == "in-progress"
+    assert read_frontmatter_value(archived.read_text(), "status") == "in-progress"
+    assert read_frontmatter_value(verified.read_text(), "status") == "verified"
+    assert read_frontmatter_value(dup1.read_text(), "status") == "in-progress"
+    assert read_frontmatter_value(dup2.read_text(), "status") == "in-progress"
+    for sid in ("S030", "S031", "S032", "S033"):
+        assert list_receipts(sid, receipts_dir=receipts_dir) == []
+
+
+@pytest.mark.asyncio
+async def test_scan_all_repos_timestamp_guard_and_baseline(tmp_path):
+    from services import spec_commit_scanner as scs
+    from services.spec_mutations import read_frontmatter_value
+    from services.spec_receipts import list_receipts
+
+    repo = _init_git_repo(tmp_path / "repo")
+    # Historical commit BEFORE first scan (baseline must not retroactively complete S034)
+    _commit_file(
+        repo,
+        "hist.txt",
+        "old",
+        "feat: historical\n\nCloses S034",
+        commit_date="2026-06-20T10:00:00Z",
+    )
+
+    specs_dir = tmp_path / "specs"
+    receipts_dir = tmp_path / "receipts"
+    checkpoints_path = tmp_path / "checkpoints.json"
+    locks_dir = tmp_path / "locks"
+
+    spec = _write_spec(
+        specs_dir,
+        "guarded.md",
+        spec_id="S034",
+        status="in-progress",
+        repo_path=repo,
+        promoted_at="2026-06-15T12:00:00Z",
+    )
+
+    # Tick 1: baseline only
+    with patch.object(scs, "_record_passive_claim", AsyncMock()):
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            establish_baseline=True,
+            completion_policy="complete_on_merge",
+            locks_dir=locks_dir,
+        )
+    assert read_frontmatter_value(spec.read_text(), "status") == "in-progress"
+    assert list_receipts("S034", receipts_dir=receipts_dir) == []
+
+    # Backdated commit strictly older than promoted_at must be ignored
+    _commit_file(
+        repo,
+        "backdated.txt",
+        "old2",
+        "feat: backdated\n\nCloses S034",
+        commit_date="2026-06-14T12:00:00Z",
+    )
+    with patch.object(scs, "_record_passive_claim", AsyncMock()):
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            establish_baseline=True,
+            completion_policy="complete_on_merge",
+            locks_dir=locks_dir,
+        )
+    assert read_frontmatter_value(spec.read_text(), "status") == "in-progress"
+    assert list_receipts("S034", receipts_dir=receipts_dir) == []
+
+    # Fresh commit newer than promoted_at completes S034
+    _commit_file(
+        repo,
+        "fresh.txt",
+        "new",
+        "feat: real delivery\n\nCloses S034",
+        commit_date="2026-06-15T13:00:00Z",
+    )
+    notified: list[str] = []
+    with (
+        patch.object(scs, "_record_passive_claim", AsyncMock()),
+        patch.object(scs, "_schedule_completion_notification", side_effect=lambda p: notified.append(p)),
+    ):
+        res = await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            establish_baseline=True,
+            completion_policy="complete_on_merge",
+            locks_dir=locks_dir,
+        )
+    assert res["specs_completed"] == 1
+    text = spec.read_text()
+    assert read_frontmatter_value(text, "status") == "complete"
+    assert read_frontmatter_value(text, "closed_at") != ""
+    assert len(notified) == 1
+    assert notified[0] == str(spec.resolve())
+
+
+@pytest.mark.asyncio
+async def test_scan_all_repos_catches_over_10_commits_across_ticks_with_persistent_checkpoints(tmp_path):
+    from services import spec_commit_scanner as scs
+    from services.spec_mutations import read_frontmatter_value
+    from services.spec_receipts import list_receipts
+
+    repo = _init_git_repo(tmp_path / "repo")
+    _commit_file(repo, "f0.txt", "0", "init", commit_date="2026-06-10T10:00:00Z")
+
+    specs_dir = tmp_path / "specs"
+    receipts_dir = tmp_path / "receipts"
+    checkpoints_path = tmp_path / "checkpoints.json"
+    locks_dir = tmp_path / "locks"
+
+    spec = _write_spec(
+        specs_dir,
+        "batched.md",
+        spec_id="S036",
+        status="in-progress",
+        repo_path=repo,
+        promoted_at="2026-06-10T10:00:00Z",
+    )
+
+    with patch.object(scs, "_record_passive_claim", AsyncMock()):
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            establish_baseline=True,
+            max_commits_per_ref=5,
+            locks_dir=locks_dir,
+        )
+
+    # Create 14 commits after baseline: #2 mentions S036, #13 closes S036
+    shas: list[str] = []
+    for idx in range(1, 15):
+        if idx == 2:
+            msg = "wip: progress on S036"
+        elif idx == 13:
+            msg = "feat: finish work\n\nCloses S036"
+        else:
+            msg = f"chore: step {idx}"
+        shas.append(
+            _commit_file(
+                repo,
+                f"f{idx}.txt",
+                str(idx),
+                msg,
+                commit_date=f"2026-06-11T10:{idx:02d}:00Z",
+            )
+        )
+
+    with (
+        patch.object(scs, "_record_passive_claim", AsyncMock()),
+        patch.object(scs, "_schedule_completion_notification"),
+    ):
+        # Tick 1: commits 1..5 -> sees progress on S036 (#2)
+        r1 = await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            max_commits_per_ref=5,
+            completion_policy="complete_on_merge",
+            locks_dir=locks_dir,
+        )
+        assert r1["commits_scanned"] == 5
+        assert read_frontmatter_value(spec.read_text(), "status") == "in-progress"
+        assert [r["delivery_event"] for r in list_receipts("S036", receipts_dir=receipts_dir)] == [
+            "progress"
+        ]
+
+        # Tick 2: commits 6..10
+        r2 = await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            max_commits_per_ref=5,
+            completion_policy="complete_on_merge",
+            locks_dir=locks_dir,
+        )
+        assert r2["commits_scanned"] == 5
+        assert read_frontmatter_value(spec.read_text(), "status") == "in-progress"
+
+        # Tick 3: commits 11..14 -> sees Closes S036 (#13)
+        r3 = await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            max_commits_per_ref=5,
+            completion_policy="complete_on_merge",
+            locks_dir=locks_dir,
+        )
+        assert r3["commits_scanned"] == 4
+        assert r3["specs_completed"] == 1
+        assert read_frontmatter_value(spec.read_text(), "status") == "complete"
+        events = [r["delivery_event"] for r in list_receipts("S036", receipts_dir=receipts_dir)]
+        assert events == ["progress", "merged"]
+
+    # Checkpoint persisted to disk at final SHA
+    saved = json.loads(checkpoints_path.read_text())
+    canonical_key = str(repo.resolve())
+    assert saved["repos"][canonical_key]["refs"]["main"]["sha"] == shas[-1]
+
+
+@pytest.mark.asyncio
+async def test_scan_all_repos_recovers_after_rebase_or_force_push(tmp_path):
+    from services import spec_commit_scanner as scs
+    from services.spec_receipts import list_receipts
+
+    repo = _init_git_repo(tmp_path / "repo")
+    _commit_file(repo, "init.txt", "0", "init", commit_date="2026-06-10T10:00:00Z")
+    _git(repo, "checkout", "-b", "feat/s037")
+    c1 = _commit_file(repo, "a.txt", "1", "wip: S037 draft", commit_date="2026-06-11T10:00:00Z")
+
+    specs_dir = tmp_path / "specs"
+    receipts_dir = tmp_path / "receipts"
+    checkpoints_path = tmp_path / "checkpoints.json"
+    locks_dir = tmp_path / "locks"
+
+    _write_spec(
+        specs_dir,
+        "rebase.md",
+        spec_id="S037",
+        status="in-progress",
+        repo_path=repo,
+        promoted_at="2026-06-10T10:00:00Z",
+    )
+
+    with patch.object(scs, "_record_passive_claim", AsyncMock()):
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            establish_baseline=True,
+            locks_dir=locks_dir,
+        )
+
+    # Rewrite feat/s037 history so checkpoint c1 is no longer an ancestor
+    (repo / "a.txt").write_text("2", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _git(
+        repo,
+        "commit",
+        "--amend",
+        "-m",
+        "feat: rebased\n\nCloses S037",
+        env_extra={
+            "GIT_AUTHOR_DATE": "2026-06-11T12:00:00Z",
+            "GIT_COMMITTER_DATE": "2026-06-11T12:00:00Z",
+        },
+    )
+    c2 = _git(repo, "rev-parse", "HEAD")
+    assert c2 != c1
+
+    # Also set checkpoint updated_at earlier than c2 so --since picks up c2
+    cp = json.loads(checkpoints_path.read_text())
+    cp["repos"][str(repo.resolve())]["refs"]["feat/s037"]["updated_at"] = "2026-06-11T10:00:00Z"
+    checkpoints_path.write_text(json.dumps(cp))
+
+    with patch.object(scs, "_record_passive_claim", AsyncMock()):
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            locks_dir=locks_dir,
+        )
+        # Second scan is idempotent
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            locks_dir=locks_dir,
+        )
+
+    receipts = list_receipts("S037", receipts_dir=receipts_dir)
+    assert len(receipts) == 1
+    assert receipts[0]["commit_sha"] == c2
+    assert receipts[0]["delivery_event"] == "implementation_reported"
+
+
+@pytest.mark.asyncio
+async def test_scan_all_repos_policy_require_review_and_plain_mentions(tmp_path):
+    from services import spec_commit_scanner as scs
+    from services.spec_mutations import read_frontmatter_value
+    from services.spec_receipts import compute_delivery_state, list_receipts
+
+    repo = _init_git_repo(tmp_path / "repo")
+    _commit_file(repo, "init.txt", "0", "init", commit_date="2026-06-10T10:00:00Z")
+
+    specs_dir = tmp_path / "specs"
+    receipts_dir = tmp_path / "receipts"
+    checkpoints_path = tmp_path / "checkpoints.json"
+    locks_dir = tmp_path / "locks"
+
+    spec_review = _write_spec(
+        specs_dir,
+        "review-policy.md",
+        spec_id="S039",
+        status="in-progress",
+        repo_path=repo,
+        promoted_at="2026-06-10T10:00:00Z",
+    )
+    spec_plain = _write_spec(
+        specs_dir,
+        "plain-mention.md",
+        spec_id="S040",
+        status="in-progress",
+        repo_path=repo,
+        promoted_at="2026-06-10T10:00:00Z",
+    )
+
+    with patch.object(scs, "_record_passive_claim", AsyncMock()):
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            establish_baseline=True,
+            locks_dir=locks_dir,
+        )
+
+    # Ships S040 / Completes S040 must only count as plain progress mention, never complete
+    _commit_file(
+        repo,
+        "p.txt",
+        "1",
+        "feat: Ships S040 and Completes S040",
+        commit_date="2026-06-11T10:00:00Z",
+    )
+    _commit_file(
+        repo,
+        "r.txt",
+        "2",
+        "feat: land\n\nCloses S039",
+        commit_date="2026-06-11T11:00:00Z",
+    )
+
+    with patch.object(scs, "_record_passive_claim", AsyncMock()):
+        res = await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            completion_policy="require_review",
+            locks_dir=locks_dir,
+        )
+
+    assert res["specs_completed"] == 0
+    assert read_frontmatter_value(spec_review.read_text(), "status") == "in-progress"
+    assert read_frontmatter_value(spec_plain.read_text(), "status") == "in-progress"
+
+    r_review = list_receipts("S039", receipts_dir=receipts_dir)
+    assert len(r_review) == 1
+    assert r_review[0]["delivery_event"] == "merged"
+    assert compute_delivery_state("in-progress", r_review) == "merged"
+
+    r_plain = list_receipts("S040", receipts_dir=receipts_dir)
+    assert len(r_plain) == 1
+    assert r_plain[0]["delivery_event"] == "progress"
+
+
+@pytest.mark.asyncio
+async def test_scan_all_repos_lock_prevents_overlap_and_round_robin_advances(tmp_path):
+    from services import spec_commit_scanner as scs
+
+    repo_a = _init_git_repo(tmp_path / "alpha")
+    repo_b = _init_git_repo(tmp_path / "beta")
+    _commit_file(repo_a, "a.txt", "a", "init a", commit_date="2026-06-10T10:00:00Z")
+    _commit_file(repo_b, "b.txt", "b", "init b", commit_date="2026-06-10T10:00:00Z")
+
+    specs_dir = tmp_path / "specs"
+    specs_dir.mkdir()
+    checkpoints_path = tmp_path / "checkpoints.json"
+
+    # Overlapping tick must skip cleanly while _scan_lock is held
+    async with scs._scan_lock:
+        skipped = await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            repo_paths=[repo_a, repo_b],
+        )
+    assert skipped.get("skipped_overlapping") is True
+    assert skipped["repos_scanned"] == 0
+
+    # Round-robin cursor advances when tick budget stops after 1st repo
+    scanned_order: list[str] = []
+    real_scan = scs._scan_repo_refs_sync
+
+    def slow_scan(repo_info, *args, **kwargs):
+        scanned_order.append(Path(repo_info["canonical_repo_path"]).name)
+        time.sleep(0.06)
+        return real_scan(repo_info, *args, **kwargs)
+
+    with patch.object(scs, "_scan_repo_refs_sync", side_effect=slow_scan):
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            repo_paths=[repo_a, repo_b],
+            tick_budget_seconds=0.02,
+            per_repo_timeout_seconds=2.0,
+        )
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            repo_paths=[repo_a, repo_b],
+            tick_budget_seconds=0.02,
+            per_repo_timeout_seconds=2.0,
+        )
+
+    assert scanned_order == ["alpha", "beta"]
+
+
+@pytest.mark.asyncio
+async def test_scan_all_repos_new_branch_after_baseline_and_timeout_resilience(tmp_path):
+    from services import spec_commit_scanner as scs
+    from services.spec_receipts import list_receipts
+
+    repo_a = _init_git_repo(tmp_path / "alpha")
+    repo_b = _init_git_repo(tmp_path / "beta")
+    _commit_file(repo_a, "a.txt", "0", "init a", commit_date="2026-06-10T10:00:00Z")
+    _commit_file(repo_b, "b.txt", "0", "init b", commit_date="2026-06-10T10:00:00Z")
+
+    specs_dir = tmp_path / "specs"
+    receipts_dir = tmp_path / "receipts"
+    checkpoints_path = tmp_path / "checkpoints.json"
+    locks_dir = tmp_path / "locks"
+
+    _write_spec(
+        specs_dir,
+        "new-branch.md",
+        spec_id="S041",
+        status="in-progress",
+        repo_path=repo_b,
+        promoted_at="2026-06-10T10:00:00Z",
+    )
+
+    with patch.object(scs, "_record_passive_claim", AsyncMock()):
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo_a, repo_b],
+            establish_baseline=True,
+            locks_dir=locks_dir,
+        )
+
+    # Create a brand new feature branch on repo_b after baseline and commit Closes S041
+    _git(repo_b, "checkout", "-b", "feat/s041")
+    sha = _commit_file(
+        repo_b,
+        "feat.txt",
+        "1",
+        "feat: new branch\n\nCloses S041",
+        commit_date="2026-06-11T10:00:00Z",
+    )
+
+    real_scan = scs._scan_repo_refs_sync
+
+    def hang_alpha(repo_info, *args, **kwargs):
+        if Path(repo_info["canonical_repo_path"]).name == "alpha":
+            time.sleep(0.5)
+        return real_scan(repo_info, *args, **kwargs)
+
+    with (
+        patch.object(scs, "_scan_repo_refs_sync", side_effect=hang_alpha),
+        patch.object(scs, "_record_passive_claim", AsyncMock()),
+    ):
+        res = await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo_a, repo_b],
+            per_repo_timeout_seconds=0.1,
+            tick_budget_seconds=5.0,
+            locks_dir=locks_dir,
+        )
+
+    assert res["repos_scanned"] >= 1
+    receipts = list_receipts("S041", receipts_dir=receipts_dir)
+    assert len(receipts) == 1
+    assert receipts[0]["commit_sha"] == sha
+    assert receipts[0]["branch"] == "feat/s041"
+    assert receipts[0]["delivery_event"] == "implementation_reported"
+
+
+def test_main_schedule_spec_commit_scanner_wires_scan_all_repos():
+    import inspect
+    import main as api_main
+
+    src = inspect.getsource(api_main.schedule_spec_commit_scanner)
+    assert "scan_all_repos" in src
+
+
+@pytest.mark.asyncio
+async def test_scan_all_repos_custom_target_branch_and_complete_on_report_policy(tmp_path):
+    from services import spec_commit_scanner as scs
+    from services.spec_mutations import read_frontmatter_value
+    from services.spec_receipts import list_receipts
+
+    repo = _init_git_repo(tmp_path / "repo")
+    _commit_file(repo, "init.txt", "0", "init", commit_date="2026-06-10T10:00:00Z")
+    _git(repo, "checkout", "-b", "release")
+    _git(repo, "checkout", "main")
+
+    specs_dir = tmp_path / "specs"
+    receipts_dir = tmp_path / "receipts"
+    checkpoints_path = tmp_path / "checkpoints.json"
+    locks_dir = tmp_path / "locks"
+
+    spec_custom = _write_spec(
+        specs_dir,
+        "custom-branch.md",
+        spec_id="S042",
+        status="in-progress",
+        repo_path=repo,
+        target_branch="release",
+        promoted_at="2026-06-10T10:00:00Z",
+    )
+    spec_report_policy = _write_spec(
+        specs_dir,
+        "report-policy.md",
+        spec_id="S043",
+        status="in-progress",
+        repo_path=repo,
+        promoted_at="2026-06-10T10:00:00Z",
+    )
+
+    with patch.object(scs, "_record_passive_claim", AsyncMock()):
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            establish_baseline=True,
+            locks_dir=locks_dir,
+        )
+
+    # Closes S042 on main (not its target_branch "release") -> implementation_reported only
+    _commit_file(repo, "m.txt", "1", "feat: on main\n\nCloses S042", commit_date="2026-06-11T10:00:00Z")
+    with (
+        patch.object(scs, "_record_passive_claim", AsyncMock()),
+        patch.object(scs, "_schedule_completion_notification"),
+    ):
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            completion_policy="complete_on_merge",
+            locks_dir=locks_dir,
+        )
+    assert read_frontmatter_value(spec_custom.read_text(), "status") == "in-progress"
+    assert [r["delivery_event"] for r in list_receipts("S042", receipts_dir=receipts_dir)] == [
+        "implementation_reported"
+    ]
+
+    # Closes S042 on release -> merged + completed
+    _git(repo, "checkout", "release")
+    _commit_file(repo, "rel.txt", "2", "feat: on release\n\nCloses S042", commit_date="2026-06-11T11:00:00Z")
+    with (
+        patch.object(scs, "_record_passive_claim", AsyncMock()),
+        patch.object(scs, "_schedule_completion_notification"),
+    ):
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            completion_policy="complete_on_merge",
+            locks_dir=locks_dir,
+        )
+    assert read_frontmatter_value(spec_custom.read_text(), "status") == "complete"
+
+    # Closes S043 on main with complete_on_report policy -> merged receipt, stays in-progress
+    _git(repo, "checkout", "main")
+    _commit_file(repo, "r2.txt", "3", "feat: report policy\n\nCloses S043", commit_date="2026-06-11T12:00:00Z")
+    with patch.object(scs, "_record_passive_claim", AsyncMock()):
+        await scs.scan_all_repos(
+            specs_dir=specs_dir,
+            checkpoints_path=checkpoints_path,
+            receipts_dir=receipts_dir,
+            repo_paths=[repo],
+            completion_policy="complete_on_report",
+            locks_dir=locks_dir,
+        )
+    assert read_frontmatter_value(spec_report_policy.read_text(), "status") == "in-progress"
+    assert [r["delivery_event"] for r in list_receipts("S043", receipts_dir=receipts_dir)] == ["merged"]
+
+
+@pytest.mark.asyncio
+async def test_collect_candidate_repo_paths_merges_specs_projects_and_project_root(tmp_path):
+    from services import spec_commit_scanner as scs
+
+    repo_spec = _init_git_repo(tmp_path / "from-spec")
+    repo_proj = _init_git_repo(tmp_path / "from-projects")
+    repo_root = _init_git_repo(tmp_path / "from-root")
+
+    specs_dir = tmp_path / "specs"
+    _write_spec(
+        specs_dir,
+        "linked.md",
+        spec_id="S044",
+        status="in-progress",
+        repo_path=repo_spec,
+    )
+    spec_index = scs._build_spec_index(specs_dir)
+
+    with (
+        patch("routers.projects.list_git_repos", AsyncMock(return_value={"repos": [{"path": str(repo_proj)}]})),
+        patch("config.PROJECT_ROOT", repo_root),
+    ):
+        paths = await scs._collect_candidate_repo_paths(spec_index)
+
+    resolved_set = {str(Path(p).resolve()) for p in paths}
+    assert str(repo_spec.resolve()) in resolved_set
+    assert str(repo_proj.resolve()) in resolved_set
+    assert str(repo_root.resolve()) in resolved_set
+
+
+def test_checkpoint_does_not_advance_when_commit_details_cannot_be_read(tmp_path):
+    """A failed git read must be retried next tick, not silently skipped."""
+    from services import spec_commit_scanner as scanner
+
+    repo = _init_git_repo(tmp_path / "repo")
+    _commit_file(repo, "a.txt", "one", "first")
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    _commit_file(repo, "a.txt", "two", "Closes S042")
+
+    with patch.object(scanner, "_fetch_commits_by_shas", return_value=[]):
+        commits, checkpoint = scanner._commits_since_checkpoint(repo, "main", base)
+    assert commits == []
+    assert checkpoint == base
+
+    commits, checkpoint = scanner._commits_since_checkpoint(repo, "main", base)
+    assert [c["message"] for c in commits] == ["Closes S042"]
+    assert checkpoint == _git(repo, "rev-parse", "HEAD").strip()

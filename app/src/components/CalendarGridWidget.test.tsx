@@ -202,3 +202,110 @@ describe('CalendarGridWidget — Week navigation', () => {
     expect(fridayCol).not.toHaveClass('ring-1')
   })
 })
+
+// --- Agenda view ---
+
+describe('CalendarGridWidget - Agenda view', () => {
+  it('renders grouped day headings and full event titles with All day and formatted times', () => {
+    const events = [
+      ev('e3', 'Quarterly architecture planning session', '2026-05-24T14:00:00', '2026-05-24T15:00:00'),
+      ev('e2', 'Design review with engineering team', '2026-05-23T09:30:00', '2026-05-23T10:30:00'),
+      evAllDay('e1', 'Memorial Day company holiday', '2026-05-22'),
+      ev('e4', 'Afternoon customer sync', '2026-05-22T14:00:00', '2026-05-22T14:30:00'),
+    ]
+    render(<CalendarGridWidget events={events} range="agenda" />)
+
+    expect(screen.getByTestId('cal-grid-agenda')).toBeInTheDocument()
+    expect(screen.queryByTestId('cal-week-prev')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cal-week-next')).not.toBeInTheDocument()
+
+    expect(screen.getByText('Today · Fri, May 22')).toBeInTheDocument()
+    expect(screen.getByText('Tomorrow · Sat, May 23')).toBeInTheDocument()
+    expect(screen.getByText('Sun, May 24')).toBeInTheDocument()
+
+    const row1 = screen.getByTestId('cal-grid-event-e1')
+    expect(row1).toHaveTextContent('Memorial Day company holiday')
+    expect(row1).toHaveTextContent('All day')
+
+    const row4 = screen.getByTestId('cal-grid-event-e4')
+    expect(row4).toHaveTextContent('Afternoon customer sync')
+    expect(row4).toHaveTextContent('2:00 PM')
+
+    const row2 = screen.getByTestId('cal-grid-event-e2')
+    expect(row2).toHaveTextContent('Design review with engineering team')
+    expect(row2).toHaveTextContent('9:30 AM')
+
+    const row3 = screen.getByTestId('cal-grid-event-e3')
+    expect(row3).toHaveTextContent('Quarterly architecture planning session')
+    expect(row3).toHaveTextContent('2:00 PM')
+
+    // Chronological order: e1 (today all-day) -> e4 (today 2pm) -> e2 (tomorrow) -> e3 (May 24)
+    const renderedIds = screen
+      .getAllByTestId(/^cal-grid-event-/)
+      .map(el => el.getAttribute('data-testid'))
+    expect(renderedIds).toEqual([
+      'cal-grid-event-e1',
+      'cal-grid-event-e4',
+      'cal-grid-event-e2',
+      'cal-grid-event-e3',
+    ])
+  })
+
+  it('shows empty placeholder when no events exist', () => {
+    render(<CalendarGridWidget events={[]} range="agenda" />)
+    expect(screen.getByTestId('cal-grid-agenda')).toBeInTheDocument()
+    expect(screen.getByTestId('cal-grid-empty')).toBeInTheDocument()
+    expect(screen.getByText('No upcoming events.')).toBeInTheDocument()
+    expect(screen.queryByTestId('cal-agenda-toggle')).not.toBeInTheDocument()
+  })
+
+  it('caps at 6 events and expands/collapses via cal-agenda-toggle without bubbling clicks', () => {
+    const events = Array.from({ length: 8 }, (_, i) =>
+      ev(
+        `e${i + 1}`,
+        `Upcoming event number ${i + 1}`,
+        `2026-05-22T${String(9 + i).padStart(2, '0')}:00:00`,
+        `2026-05-22T${String(9 + i).padStart(2, '0')}:30:00`,
+      ),
+    )
+    const onParentClick = vi.fn()
+    render(
+      <div onClick={onParentClick}>
+        <CalendarGridWidget events={events} range="agenda" />
+      </div>,
+    )
+
+    expect(screen.getAllByTestId(/^cal-grid-event-/)).toHaveLength(6)
+    expect(screen.queryByTestId('cal-grid-event-e7')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cal-grid-event-e8')).not.toBeInTheDocument()
+
+    const toggle = screen.getByTestId('cal-agenda-toggle')
+    expect(toggle).toHaveTextContent('View all 8 events')
+
+    fireEvent.click(toggle)
+    expect(onParentClick).not.toHaveBeenCalled()
+    expect(screen.getAllByTestId(/^cal-grid-event-/)).toHaveLength(8)
+    expect(screen.getByTestId('cal-grid-event-e7')).toBeInTheDocument()
+    expect(screen.getByTestId('cal-grid-event-e8')).toBeInTheDocument()
+    expect(toggle).toHaveTextContent('Show fewer')
+
+    fireEvent.click(toggle)
+    expect(onParentClick).not.toHaveBeenCalled()
+    expect(screen.getAllByTestId(/^cal-grid-event-/)).toHaveLength(6)
+    expect(toggle).toHaveTextContent('View all 8 events')
+  })
+
+  it('does not render toggle when event count is at or below the cap of 6', () => {
+    const events = Array.from({ length: 6 }, (_, i) =>
+      ev(
+        `e${i + 1}`,
+        `Event ${i + 1}`,
+        `2026-05-22T${String(9 + i).padStart(2, '0')}:00:00`,
+        `2026-05-22T${String(9 + i).padStart(2, '0')}:30:00`,
+      ),
+    )
+    render(<CalendarGridWidget events={events} range="agenda" />)
+    expect(screen.getAllByTestId(/^cal-grid-event-/)).toHaveLength(6)
+    expect(screen.queryByTestId('cal-agenda-toggle')).not.toBeInTheDocument()
+  })
+})

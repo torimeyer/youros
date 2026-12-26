@@ -28,6 +28,7 @@ export interface SpecTemplateDetailsValues {
   title: string;
   note: string;
   inputs?: Record<string, string>;
+  kind: "draft" | "spec";
 }
 
 interface Props {
@@ -85,15 +86,9 @@ export default function SpecTemplateDetailsModal({
   const requiredFilled = !hasUserInputs || template!.user_inputs!.filter((i) => i.required).every((i) => fieldValues[i.key]?.trim());
   const canSubmit = trimmedTitle.length > 0 && !submitting && requiredFilled;
 
-  function buildSpecMessage(inputs: SpecUserInput[], values: Record<string, string>): string {
-    return inputs
-      .filter((inp) => values[inp.key]?.trim())
-      .map((inp) => `${inp.label}: ${values[inp.key].trim()}`)
-      .join("\n");
-  }
-
   const handleSubmit = () => {
     if (!canSubmit) return;
+    const trimmedNote = note.trim();
     if (hasUserInputs) {
       const cleanedInputs: Record<string, string> = {};
       for (const inp of template.user_inputs!) {
@@ -102,11 +97,15 @@ export default function SpecTemplateDetailsModal({
           cleanedInputs[inp.key] = trimmed;
         }
       }
-      const builtNote = buildSpecMessage(template.user_inputs!, fieldValues);
-      onSubmit({ title: trimmedTitle, note: builtNote, inputs: cleanedInputs });
+      onSubmit({
+        title: trimmedTitle,
+        note: trimmedNote,
+        inputs: cleanedInputs,
+        kind: "draft",
+      });
       return;
     }
-    onSubmit({ title: trimmedTitle, note: note.trim() });
+    onSubmit({ title: trimmedTitle, note: trimmedNote, kind: "draft" });
   };
 
   const handleTitleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -266,22 +265,30 @@ export default function SpecTemplateDetailsModal({
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 mt-6">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-sm rounded-lg transition-colors"
-            data-testid="spec-template-cancel"
+        <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <p
+            className="text-xs text-slate-500 dark:text-slate-400"
+            data-testid="spec-template-draft-helper"
           >
-            Cancel
-          </button>
-          <button
-            onClick={handleSubmit}
-            disabled={!canSubmit}
-            data-testid="spec-template-apply"
-            className="bg-blue-500 hover:bg-blue-600 disabled:bg-blue-500/40 disabled:cursor-not-allowed text-white rounded-lg px-4 py-2 text-sm transition-colors"
-          >
-            {submitting ? "Creating spec..." : "Create spec"}
-          </button>
+            Creates a draft so you can refine it with codebase context before building.
+          </p>
+          <div className="flex items-center justify-end gap-2 shrink-0">
+            <button
+              onClick={onClose}
+              className="px-4 py-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-sm rounded-lg transition-colors"
+              data-testid="spec-template-cancel"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={handleSubmit}
+              disabled={!canSubmit}
+              data-testid="spec-template-apply"
+              className="bg-blue-500 hover:bg-blue-600 disabled:bg-blue-500/40 disabled:cursor-not-allowed text-white rounded-lg px-4 py-2 text-sm transition-colors"
+            >
+              {submitting ? "Creating draft..." : "Create draft"}
+            </button>
+          </div>
         </div>
       </div>
     </div>

@@ -17,8 +17,8 @@
         "curl --connect-timeout"
       ],
       "_meta": {
-        "title": "Always spawn agents for fix/diagnose/saa",
-        "description": "When a message starts with saa, diagnose, or fix, block inline edits and require an Agent spawn instead. No inline work, even for small items.",
+        "title": "Spawn agents for fix and diagnose requests",
+        "description": "When a message starts with a trigger word, route work to a background agent instead of inline edits.",
         "category": "agent_flow",
         "params": {
           "trigger_words": {
@@ -45,8 +45,8 @@
       "sentinel_ttl_seconds": 120,
       "depth_probe_cadence_seconds": 60,
       "_meta": {
-        "title": "Require Monitor paired with every Agent spawn",
-        "description": "When ADHD mode is active (~/.youros/.adhd_mode exists), every Agent spawn must be accompanied by a Monitor call in the same turn. Blocks Agent if no Monitor was armed within the sentinel window.",
+        "title": "Pair a live monitor with every agent spawn",
+        "description": "When active monitoring mode is enabled, require a live status monitor whenever a background agent is started.",
         "category": "agent_flow",
         "params": {
           "sentinel_ttl_seconds": {
@@ -75,8 +75,8 @@
         "manpath", "prompt", "psvar", "argv", "signals", "options"
       ],
       "_meta": {
-        "title": "Guard against common Bash foot-guns",
-        "description": "Blocks several easy mistakes in Bash calls: curl without a timeout, bare npm run dev, raw vitest, auto-starting servers, assigning to zsh read-only variables, and git stash without a descriptive label.",
+        "title": "Block risky shell commands",
+        "description": "Prevents hanging network calls without timeouts, accidental dev-server starts, and unlabeled git stashes.",
         "category": "tool_guards",
         "params": {
           "require_curl_timeout": {
@@ -118,13 +118,13 @@
       "max_uncommitted_files": 5,
       "_meta": {
         "title": "Warn when too many uncommitted files pile up",
-        "description": "On each new message, checks how many files have uncommitted changes. If the count is at or above the threshold, surfaces a non-blocking reminder to commit before stacking more work.",
+        "description": "Reminds you to commit your work before stacking too many unsaved file changes.",
         "category": "quality",
         "params": {
           "max_uncommitted_files": {
             "type": "int",
             "label": "Uncommitted file threshold",
-            "help": "Number of uncommitted files that triggers the reminder. Five is the default from the 2026-04-27 retro."
+            "help": "Number of uncommitted files that triggers the reminder. Default is 5."
           }
         }
       }
@@ -135,8 +135,8 @@
       "subject_types_close": ["fix", "feat", "perf", "refactor"],
       "scan_subject_only": true,
       "_meta": {
-        "title": "Auto-close tracked tasks when a commit references them",
-        "description": "After each git commit, scans the subject line for →NNN references. If the commit type is in the allowed list (fix, feat, perf, refactor), the matching task is closed automatically.",
+        "title": "Auto-close tasks from commits",
+        "description": "Closes linked tasks automatically when a commit message references them.",
         "category": "infrastructure",
         "params": {
           "subject_types_close": {
@@ -147,7 +147,7 @@
           "scan_subject_only": {
             "type": "bool",
             "label": "Scan subject line only (not body)",
-            "help": "When true, only →NNN references in the first commit line trigger a close. Body references are treated as mentions."
+            "help": "When true, only task references in the first commit line trigger a close. Body references are treated as mentions."
           }
         }
       }
@@ -178,8 +178,8 @@
         "update", "modify", "replace", "remove"
       ],
       "_meta": {
-        "title": "Route Task spawns through the backend for real isolation",
-        "description": "Native Task/Agent calls that look like they will mutate the repo are intercepted and rerouted through /api/agents/spawn, which creates a proper git worktree. Read-only Task calls pass through unchanged.",
+        "title": "Isolate editing agents in separate copies",
+        "description": "Routes code-editing agent requests into isolated git worktrees while letting read-only lookups run directly.",
         "category": "agent_flow",
         "params": {
           "edit_verbs": {
@@ -341,8 +341,8 @@
     "worktree_cwd_guard": {
       "enabled": true,
       "_meta": {
-        "title": "Block cwd-leaks in git-worktree subagents (→1311)",
-        "description": "When CLAUDE_PROJECT_DIR points to a .claude/worktrees/agent-* path, blocks two leak paths: (1) mcp__ostk__bash git write ops (commit/add/push/stash) without cwd= or with cwd= pointing to the parent repo; (2) mcp__ostk__fs_ops with an absolute path under the parent repo root instead of the worktree. Both patterns cause writes/commits to land on main instead of the agent's isolated branch.",
+        "title": "Keep agent git commands inside their isolated branch",
+        "description": "Prevents background agents from accidentally committing or writing files into the main repository instead of their own copy.",
         "category": "tool_guards",
         "params": {}
       }
@@ -368,8 +368,8 @@
     "home_scan_guard": {
       "enabled": true,
       "_meta": {
-        "title": "Block broad home-directory scans from agent sessions",
-        "description": "Blocks find, grep -r, and ls -R commands rooted at the home directory, ~/Documents, ~/Desktop, ~/Downloads, or ~/Library/Mobile Documents (iCloud). Those sweeps trigger macOS privacy permission popups for every file touched. Agents only need the project folder, /tmp, and ~/.youros.",
+        "title": "Protect personal Mac folders",
+        "description": "Stops agents from scanning your home folder, Desktop, Documents, Downloads, or iCloud Drive.",
         "category": "tool_guards",
         "params": {}
       }

@@ -101,32 +101,28 @@ async def test_ai_suggests_existing_labels():
 
 
 @pytest.mark.asyncio
-async def test_ai_suggests_new_label_when_nothing_fits():
-    """If no existing label matches and Claude returns NEW:, create the label."""
+async def test_ai_new_label_output_is_ignored_and_never_created():
+    """Even if Claude emits NEW:, it is ignored and create_label is never called."""
     fake_client = AsyncMock()
     fake_client.messages.create = AsyncMock(
         return_value=_claude_text("NEW: feature-flags\n")
     )
 
-    fake_label = {"id": "l-ff", "name": "feature-flags", "color": "#06b6d4"}
-
     with patch("services.label_suggester.get_ai_client", return_value=fake_client), \
-         patch.object(label_suggester.labels_store, "create_label", return_value=fake_label) as mock_create:
+         patch.object(label_suggester.labels_store, "create_label") as mock_create:
         result = await suggest_labels(
             "Wire up gradual rollout toggles",
             "we need a way to ship a feature to 5 percent of users first",
             EXISTING_LABELS,
         )
 
-    assert mock_create.called
-    assert len(result) == 1
-    assert result[0]["name"] == "feature-flags"
-    assert result[0]["is_new"] is True
+    assert not mock_create.called
+    assert result == []
 
 
 @pytest.mark.asyncio
 async def test_invalid_new_label_name_is_dropped():
-    """A NEW: suggestion that is not a valid name should be discarded."""
+    """A NEW: suggestion is discarded and create_label is never called."""
     fake_client = AsyncMock()
     fake_client.messages.create = AsyncMock(
         return_value=_claude_text("NEW: this is not a valid name with spaces\n")
@@ -145,8 +141,8 @@ async def test_invalid_new_label_name_is_dropped():
 
 
 @pytest.mark.asyncio
-async def test_existing_labels_take_priority_over_new():
-    """If Claude returns both an existing label and NEW:, prefer the existing one."""
+async def test_existing_labels_returned_while_new_line_dropped():
+    """If Claude returns both an existing label and NEW:, only the existing one is returned."""
     fake_client = AsyncMock()
     fake_client.messages.create = AsyncMock(
         return_value=_claude_text("docs\nNEW: documentation\n")
@@ -163,6 +159,7 @@ async def test_existing_labels_take_priority_over_new():
     names = [r["name"] for r in result]
     assert "docs" in names
     assert "documentation" not in names
+    assert all(r["is_new"] is False for r in result)
     assert not mock_create.called
 
 
@@ -234,38 +231,28 @@ def test_stable_color_for_name_is_deterministic():
 
 
 @pytest.mark.asyncio
-async def test_mint_then_reuse_no_duplicate():
-    """Mint a missing label -> same input again -> same label returned, no second mint."""
-    minted_color = _stable_color_for_name("rollout-flags")
-    minted = {"id": "abc12345", "name": "rollout-flags", "color": minted_color}
-
+async def test_empty_existing_labels_returns_empty_with_zero_claude_calls():
+    """When existing_labels is empty, return [] immediately without calling Claude or creating labels."""
     fake_client = AsyncMock()
     fake_client.messages.create = AsyncMock(
         return_value=_claude_text("NEW: rollout-flags\n")
     )
 
-    # First call: label does not exist -> create_label succeeds.
     with patch("services.label_suggester.get_ai_client", return_value=fake_client), \
-         patch.object(label_suggester.labels_store, "create_label", return_value=minted) as mock_create1, \
-         patch.object(label_suggester.labels_store, "list_labels", return_value=[]):
-        result1 = await suggest_labels("gradual rollout", "ship to 5 percent", [])
+         patch.object(label_suggester.labels_store, "create_label") as mock_create:
+        result = await suggest_labels("gradual rollout", "ship to 5 percent", [])
 
-    assert result1[0]["name"] == "rollout-flags"
-    assert result1[0]["is_new"] is True
-    assert mock_create1.call_count == 1
+    assert result == []
+    assert fake_client.messages.create.call_count == 0
+    assert get_call_count() == 0
+    assert not mock_create.called
 
-    # Same call again (cache cleared): create_label raises ValueError (label now exists);
-    # list_labels returns it -> no duplicate, same label returned.
-    clear_cache()
 
-    with patch("services.label_suggester.get_ai_client", return_value=fake_client), \
-         patch.object(label_suggester.labels_store, "create_label", side_effect=ValueError("already exists")) as mock_create2, \
-         patch.object(label_suggester.labels_store, "list_labels", return_value=[minted]):
-        result2 = await suggest_labels("gradual rollout", "ship to 5 percent", [])
-
-    assert result2[0]["name"] == "rollout-flags"
-    assert mock_create2.call_count == 1  # tried once, got ValueError, looked up instead
-    assert result1[0]["color"] == result2[0]["color"]  # color is stable: same name, same color
+def test_prompt_does_not_allow_new_labels():
+    """Classifier prompt instructs strict selection from existing labels with no NEW: syntax."""
+    system, user = label_suggester._build_prompt("Fix login", "auth timeout", EXISTING_LABELS)
+    assert "NEW:" not in system
+    assert "NEW:" not in user
 
 
 @pytest.mark.asyncio

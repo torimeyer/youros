@@ -283,6 +283,147 @@ describe('Dashboard Morning Briefing reminders and Daily Wrap-Up', () => {
     expect(within(panel).getByText('You closed 2 tasks and completed 2 agent runs today.')).toBeInTheDocument()
     expect(screen.getByTestId('briefing-tab-wrapup')).toHaveAttribute('aria-pressed', 'true')
   })
+
+  it('renders compact 4-stat bar including commits_today and omits empty detail sections', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 10, 10, 0, 0))
+
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/dashboard') return Promise.resolve(baseDashboardData)
+      if (path === '/dashboard/compounds') return Promise.resolve({ top: null, all: [] })
+      if (path === '/settings') {
+        return Promise.resolve({
+          briefing_enabled: true,
+          briefing_wrapup_enabled: true,
+          briefing_evening_time: '17:30',
+        })
+      }
+      if (path === '/briefing') {
+        return Promise.resolve({
+          show: true,
+          briefing: 'Good morning summary.',
+          action_items: [],
+        })
+      }
+      if (path === '/briefing/wrapup') {
+        return Promise.resolve({
+          show: true,
+          dismissed: false,
+          summary: 'Busy coding day with 2 commits.',
+          closed_today: [],
+          carry_over_tasks: [],
+          agent_runs_today: [],
+          commits_today: [
+            { sha: 'abcdef123456', message: 'Polish Home dashboard layout' },
+            { sha: '1234567890ab', message: 'Add Agenda calendar default' },
+          ],
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderDashboard()
+    await screen.findByText('Good morning summary.')
+    fireEvent.click(screen.getByTestId('briefing-tab-wrapup'))
+
+    const panel = await screen.findByTestId('daily-wrapup-panel')
+    const statsBar = within(panel).getByTestId('wrapup-stats-bar')
+    expect(within(statsBar).getByTestId('wrapup-stat-closed')).toHaveTextContent('0')
+    expect(within(statsBar).getByTestId('wrapup-stat-carryover')).toHaveTextContent('0')
+    expect(within(statsBar).getByTestId('wrapup-stat-agents')).toHaveTextContent('0')
+    expect(within(statsBar).getByTestId('wrapup-stat-commits')).toHaveTextContent('2')
+
+    // Empty detail sections should NOT render tall empty cards.
+    expect(within(panel).queryByTestId('wrapup-section-closed')).toBeNull()
+    expect(within(panel).queryByTestId('wrapup-section-carryover')).toBeNull()
+    expect(within(panel).queryByTestId('wrapup-section-agents')).toBeNull()
+
+    // Non-empty commits section renders short sha and commit messages.
+    const commitsSection = within(panel).getByTestId('wrapup-section-commits')
+    expect(within(commitsSection).getByText('abcdef1')).toBeInTheDocument()
+    expect(within(commitsSection).getByText('Polish Home dashboard layout')).toBeInTheDocument()
+    expect(within(commitsSection).getByText('Add Agenda calendar default')).toBeInTheDocument()
+  })
+
+  it('caps wrap-up lists at 5 items and toggles between View all (N) and Show fewer', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 10, 10, 0, 0))
+
+    const closedItems = Array.from({ length: 7 }, (_, i) => ({
+      id: `closed-${i + 1}`,
+      title: `Closed task ${i + 1}`,
+    }))
+    const commitItems = Array.from({ length: 6 }, (_, i) => ({
+      sha: `a00000${i + 1}beef`,
+      message: `Commit message ${i + 1}`,
+    }))
+
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/dashboard') return Promise.resolve(baseDashboardData)
+      if (path === '/dashboard/compounds') return Promise.resolve({ top: null, all: [] })
+      if (path === '/settings') {
+        return Promise.resolve({
+          briefing_enabled: true,
+          briefing_wrapup_enabled: true,
+          briefing_evening_time: '17:30',
+        })
+      }
+      if (path === '/briefing') {
+        return Promise.resolve({
+          show: true,
+          briefing: 'Good morning summary.',
+          action_items: [],
+        })
+      }
+      if (path === '/briefing/wrapup') {
+        return Promise.resolve({
+          show: true,
+          dismissed: false,
+          summary: 'Big sprint day.',
+          closed_today: closedItems,
+          carry_over_tasks: [],
+          agent_runs_today: [],
+          commits_today: commitItems,
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderDashboard()
+    await screen.findByText('Good morning summary.')
+    fireEvent.click(screen.getByTestId('briefing-tab-wrapup'))
+
+    const panel = await screen.findByTestId('daily-wrapup-panel')
+
+    // Closed today capped at 5
+    const closedSection = within(panel).getByTestId('wrapup-section-closed')
+    expect(within(closedSection).getByText('Closed task 1')).toBeInTheDocument()
+    expect(within(closedSection).getByText('Closed task 5')).toBeInTheDocument()
+    expect(within(closedSection).queryByText('Closed task 6')).toBeNull()
+    expect(within(closedSection).queryByText('Closed task 7')).toBeNull()
+
+    const expandClosed = within(closedSection).getByTestId('wrapup-expand-closed')
+    expect(expandClosed).toHaveTextContent('View all (7)')
+    fireEvent.click(expandClosed)
+    expect(within(closedSection).getByText('Closed task 6')).toBeInTheDocument()
+    expect(within(closedSection).getByText('Closed task 7')).toBeInTheDocument()
+    expect(expandClosed).toHaveTextContent('Show fewer')
+
+    fireEvent.click(expandClosed)
+    expect(within(closedSection).queryByText('Closed task 6')).toBeNull()
+    expect(expandClosed).toHaveTextContent('View all (7)')
+
+    // Commits today capped at 5
+    const commitsSection = within(panel).getByTestId('wrapup-section-commits')
+    expect(within(commitsSection).getByText('Commit message 5')).toBeInTheDocument()
+    expect(within(commitsSection).queryByText('Commit message 6')).toBeNull()
+
+    const expandCommits = within(commitsSection).getByTestId('wrapup-expand-commits')
+    expect(expandCommits).toHaveTextContent('View all (6)')
+    fireEvent.click(expandCommits)
+    expect(within(commitsSection).getByText('Commit message 6')).toBeInTheDocument()
+    expect(expandCommits).toHaveTextContent('Show fewer')
+  })
 })
 
 describe('Settings briefing and daily wrap-up schedule controls', () => {

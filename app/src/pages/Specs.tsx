@@ -20,6 +20,7 @@ import { Button, EmptyState, ErrorBanner, PageHeader, PageExplainer, FilterTabs 
 import { SpecDriveSync } from "../components/SpecDriveSync";
 import SpecWizard from "../components/SpecWizard";
 import ReceiptPanel from "../components/ReceiptPanel";
+import SpecDeliveryPanel from "../components/SpecDeliveryPanel";
 
 // --- Data types ---
 
@@ -74,6 +75,38 @@ interface Spec {
   // plain-language sentence; ac_open_count is the number of open boxes.
   ac_open_count?: number;
   status_warning?: string;
+  project_id?: string;
+  repo_path?: string;
+  target_branch?: string;
+  spec_revision?: number;
+  delivery_state?: string;
+  receipt_count?: number;
+  active_handoff_tokens_count?: number;
+}
+
+interface PlanCandidate {
+  filename?: string;
+  name?: string;
+  path: string;
+  title?: string;
+  modified_at?: string;
+  updated_at?: string;
+  already_tracked_spec_id?: string | null;
+  spec_id?: string | null;
+  existing_spec_id?: string | null;
+  already_tracked?: boolean;
+}
+
+interface SpecPlansResponse {
+  plans?: PlanCandidate[];
+}
+
+function getRepoBasename(repoPath?: string): string {
+  if (!repoPath) return "";
+  const cleaned = repoPath.trim().replace(/\/+$/, "");
+  if (!cleaned) return "";
+  const parts = cleaned.split("/");
+  return parts[parts.length - 1] || cleaned;
 }
 
 interface SpecsResponse {
@@ -647,8 +680,14 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const [renameTitle, setRenameTitle] = useState("");
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [editBody, setEditBody] = useState("");
+  const [editRevision, setEditRevision] = useState<number | undefined>(undefined);
   const [editSaving, setEditSaving] = useState(false);
   const [historyQuery, setHistoryQuery] = useState("");
+  const [showPlanImport, setShowPlanImport] = useState(false);
+  const [planCandidates, setPlanCandidates] = useState<PlanCandidate[]>([]);
+  const [loadingPlans, setLoadingPlans] = useState(false);
+  const [importingPlanPath, setImportingPlanPath] = useState<string | null>(null);
+  const [planImportError, setPlanImportError] = useState("");
 
   // Release-notes modal moved to a global watcher in Layout
   // (ReleaseNotesWatcher). Keeping the detection in this page meant
@@ -666,17 +705,33 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const handleSaveBody = async (doc: Spec) => {
     setEditSaving(true);
     try {
-      await api.patch(`/specs/${encodeDocPath(doc.path)}/body`, { body: editBody });
+      const saved = await api.patch<{ spec_revision?: number }>(
+        `/specs/${encodeDocPath(doc.path)}/body`,
+        {
+          body: editBody,
+          ...(editRevision !== undefined ? { expected_revision: editRevision } : {}),
+        }
+      );
       setDocs((prev) =>
-        prev.map((d) => (d.path === doc.path ? { ...d, body: editBody } : d))
+        prev.map((d) =>
+          d.path === doc.path
+            ? { ...d, body: editBody, spec_revision: saved?.spec_revision ?? d.spec_revision }
+            : d
+        )
       );
       setEditingPath(null);
       setMessage("Saved");
       setMessageType("success");
       setTimeout(() => setMessage(""), 2000);
-    } catch {
-      setMessage("Save failed");
+    } catch (err) {
+      const changedElsewhere = (err as { status?: number } | null)?.status === 409;
+      setMessage(
+        changedElsewhere
+          ? "Not saved: this spec changed while you were editing. Copy your text, press Cancel, then Edit again to get the latest version."
+          : "Save failed"
+      );
       setMessageType("error");
+      if (changedElsewhere) void fetchDocs();
     } finally {
       setEditSaving(false);
     }
@@ -921,17 +976,18 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     setTemplateLoading(template.id);
     setTemplateError("");
     try {
+      const requestedKind = values.kind ?? "spec";
       const payload: {
         template_id: string;
         title: string;
         note: string;
-        kind: "spec";
+        kind: "spec" | "draft";
         inputs?: Record<string, string>;
       } = {
         template_id: template.id,
         title: values.title,
         note: values.note,
-        kind: "spec",
+        kind: requestedKind,
       };
       if (values.inputs !== undefined) {
         payload.inputs = values.inputs;
@@ -948,7 +1004,11 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
       if (openPath) {
         setExpandedPath(openPath);
       }
-      showMessage(`Spec created from "${template.name}". Ready to build.`);
+      showMessage(
+        requestedKind === "draft"
+          ? `Draft created from "${template.name}".`
+          : `Spec created from "${template.name}". Ready to build.`
+      );
       setSelectedTemplate(null);
     } catch {
       setTemplateError(
@@ -956,6 +1016,52 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
       );
     } finally {
       setTemplateLoading(null);
+    }
+  };
+
+  const handleOpenPlanImport = async () => {
+    setShowPlanImport(true);
+    setPlanImportError("");
+    setLoadingPlans(true);
+    try {
+      const res = await api.get<SpecPlansResponse>("/specs/plans");
+      setPlanCandidates(Array.isArray(res?.plans) ? res.plans : []);
+    } catch {
+      setPlanCandidates([]);
+      setPlanImportError("Could not load recent plans.");
+    } finally {
+      setLoadingPlans(false);
+    }
+  };
+
+  const handleImportPlan = async (plan: PlanCandidate) => {
+    if (importingPlanPath) return;
+    setImportingPlanPath(plan.path);
+    setPlanImportError("");
+    try {
+      const res = await api.post<{
+        spec_id?: string;
+        path?: string;
+        result?: string;
+      }>("/specs/from-plan", {
+        plan_path: plan.path,
+        ...(plan.title ? { title: plan.title } : {}),
+      });
+      await fetchDocs();
+      const createdPath = res?.path || res?.result;
+      if (createdPath) {
+        setExpandedPath(createdPath);
+      }
+      setShowPlanImport(false);
+      showMessage(
+        res?.spec_id
+          ? `Imported plan as tracked spec ${res.spec_id}.`
+          : "Plan imported as a tracked spec."
+      );
+    } catch {
+      setPlanImportError("Could not import that plan. Try again.");
+    } finally {
+      setImportingPlanPath(null);
     }
   };
 
@@ -1326,13 +1432,23 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
             </span>
           }
           secondaryActions={
-            <Button
-              variant="secondary"
-              size="md"
-              onClick={() => navigate("/specs/import")}
-            >
-              Import
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="md"
+                data-testid="import-from-plan-button"
+                onClick={handleOpenPlanImport}
+              >
+                Import from plan
+              </Button>
+              <Button
+                variant="secondary"
+                size="md"
+                onClick={() => navigate("/specs/import")}
+              >
+                Import
+              </Button>
+            </div>
           }
           primaryAction={
             <Button
@@ -1712,6 +1828,35 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                       </div>
                     </div>
 
+                    {/* Repository and review state sit on their own line so they
+                        never squeeze the title out of a narrow card. */}
+                    {(getRepoBasename(doc.repo_path) ||
+                      doc.delivery_state === "ready_for_review" ||
+                      doc.delivery_state === "merged") && (
+                      <div className="mt-2 ml-8 flex flex-wrap items-center gap-2">
+                        {doc.repo_path && getRepoBasename(doc.repo_path) && (
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 flex-shrink-0"
+                            data-testid="spec-repo-pill"
+                            title={doc.repo_path}
+                          >
+                            <Icon name="folder" size={12} className="text-slate-500 dark:text-slate-400" />
+                            {getRepoBasename(doc.repo_path)}
+                          </span>
+                        )}
+                        {(doc.delivery_state === "ready_for_review" ||
+                          doc.delivery_state === "merged") &&
+                          getDocStage(doc) !== "complete" && (
+                            <span
+                              className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30 flex-shrink-0"
+                              data-testid="spec-delivery-state-badge"
+                            >
+                              Ready for review
+                            </span>
+                          )}
+                      </div>
+                    )}
+
                     {/* →2959: the backend attaches a ready-to-show sentence when
                         a done spec's file still has unchecked boxes (→2955).
                         Shown verbatim. Informs, never blocks: nothing else on the
@@ -1792,6 +1937,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setEditBody(doc.body || "");
+                                  setEditRevision(doc.spec_revision);
                                   setEditingPath(doc.path);
                                 }}
                                 className="flex items-center gap-1 text-xs text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
@@ -1861,10 +2007,50 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                         />
                       )}
 
-                      {/* Cryptographic receipt verification for linked spec tasks */}
-                      <ReceiptPanel
-                        taskId={tasks[0]?.id ?? doc.task_ids?.[0]}
-                        agentName={tasks[0]?.assigned_agent ?? undefined}
+                      {/* Cryptographic receipt verification for linked spec tasks.
+                          Only shown once the spec is complete or at least one linked task
+                          has closed, avoiding premature Missing Proof alarms while agents
+                          are still actively starting or building. */}
+                      {(() => {
+                        const hasClosedTask =
+                          tasks.some((t) => t.status === "closed") ||
+                          (tasks.length === 0 && (doc.task_summary?.closed ?? 0) > 0);
+                        const hasOpenTasks =
+                          tasks.some((t) => t.status === "open") ||
+                          (doc.task_summary?.open ?? 0) > 0;
+                        const receiptTask =
+                          tasks.find((t) => t.status === "closed") ?? tasks[0];
+
+                        if (doc.status === "complete" || hasClosedTask) {
+                          return (
+                            <ReceiptPanel
+                              taskId={receiptTask?.id ?? doc.task_ids?.[0]}
+                              agentName={receiptTask?.assigned_agent ?? undefined}
+                            />
+                          );
+                        }
+
+                        if (doc.status === "in-progress" || hasOpenTasks) {
+                          return (
+                            <div
+                              className="mt-3 flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 px-3 py-2 text-xs text-slate-600 dark:text-slate-400"
+                              data-testid="receipt-waiting-note"
+                            >
+                              <Icon name="schedule" size={14} className="text-slate-500 dark:text-slate-400 flex-shrink-0" />
+                              <span>Waiting for first commit and test run from builder agents.</span>
+                            </div>
+                          );
+                        }
+
+                        return null;
+                      })()}
+
+                      {/* Cross-session delivery sync: repo link, handoff prompt, timeline */}
+                      <SpecDeliveryPanel
+                        doc={doc}
+                        criteria={criteria}
+                        onUpdated={fetchDocs}
+                        onMessage={showMessage}
                       />
 
                       {/* Path */}
@@ -2264,6 +2450,109 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
         onClose={handleCloseTemplateDetails}
         onSubmit={handleApplyTemplate}
       />
+
+      {/* Import from plan modal */}
+      {showPlanImport && (
+        <div
+          role="dialog"
+          aria-label="Import from plan"
+          data-testid="import-from-plan-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => setShowPlanImport(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl w-full max-w-lg max-h-[80vh] flex flex-col shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <Icon name="description" size={18} className="text-blue-600 dark:text-blue-400" />
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Import from plan
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setShowPlanImport(false)}
+                className="text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
+              >
+                <Icon name="close" size={20} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-2.5">
+              <p className="text-xs text-slate-600 dark:text-slate-400 mb-2">
+                Turn a recent plan file from your plans folder into a tracked spec with a Spec ID.
+              </p>
+
+              {planImportError && (
+                <p className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 rounded-lg px-3 py-2">
+                  {planImportError}
+                </p>
+              )}
+
+              {loadingPlans ? (
+                <p className="text-sm text-slate-500 dark:text-slate-400 py-6 text-center">
+                  Loading recent plans...
+                </p>
+              ) : planCandidates.length === 0 ? (
+                <p className="text-sm text-slate-500 dark:text-slate-400 py-6 text-center">
+                  No plan files found yet.
+                </p>
+              ) : (
+                planCandidates.map((plan) => {
+                  const trackedId =
+                    plan.already_tracked_spec_id ||
+                    plan.existing_spec_id ||
+                    plan.spec_id ||
+                    null;
+                  const isTracked = Boolean(trackedId || plan.already_tracked);
+                  const displayName =
+                    plan.title ||
+                    plan.filename ||
+                    plan.name ||
+                    getRepoBasename(plan.path);
+                  const isImporting = importingPlanPath === plan.path;
+
+                  return (
+                    <div
+                      key={plan.path}
+                      data-testid="import-plan-row"
+                      className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                          {displayName}
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                          {plan.filename || plan.name || plan.path}
+                        </p>
+                      </div>
+
+                      {isTracked ? (
+                        <span className="flex-shrink-0 inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30">
+                          {trackedId ? `Already tracked (${trackedId})` : "Already tracked"}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="import-plan-submit"
+                          disabled={importingPlanPath !== null}
+                          onClick={() => handleImportPlan(plan)}
+                          className="flex-shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white dark:bg-blue-500 dark:hover:bg-blue-400 dark:text-slate-950 transition-colors disabled:opacity-50"
+                        >
+                          {isImporting ? "Importing..." : "Import"}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* →2550: Journey Timeline modal */}
       {journeyModal && (

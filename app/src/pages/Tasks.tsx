@@ -291,6 +291,7 @@ export default function Tasks() {
   const [labels, setLabels] = useState<Label[]>([]);
   const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled);
   const enterpriseRuntimeReady = useAppStore((s) => s.enterpriseRuntimeReady);
+  const [selectedLabelId, setSelectedLabelId] = useState<string | null>(null);
   // Org theme list (spec S009 Track 0.2). Empty means no themes are
   // configured, so the theme filter stays hidden and nothing changes.
   const [orgPillars, setOrgPillars] = useState<string[]>([]);
@@ -1416,6 +1417,10 @@ export default function Tasks() {
       filteredTasks = filteredTasks.filter((t) => t.pillar === pillarFilter);
     }
 
+    if (selectedLabelId) {
+      filteredTasks = filteredTasks.filter((t) => (t.label_ids ?? []).includes(selectedLabelId));
+    }
+
     if (!isLegacyView && selectedStatus === "all") {
       filteredTasks = [...filteredTasks].sort((a, b) => {
         // 1. Status group: running agents first, closed last
@@ -1491,7 +1496,7 @@ export default function Tasks() {
 
 
     return filteredTasks;
-  }, [tasks, isLegacyView, statusFilter, selectedStatus, showNeedsClarity, pillarFilter, runningAgentTaskIds, sortBy, closedSortOrder, onlyClosedSelected, labels]);
+  }, [tasks, isLegacyView, statusFilter, selectedStatus, showNeedsClarity, pillarFilter, selectedLabelId, runningAgentTaskIds, sortBy, closedSortOrder, onlyClosedSelected, labels]);
 
   // Render groups: wave-grouped when sortBy==="wave", flat for "all" view, priority-grouped otherwise.
   // Grouping walks the whole filtered list; memoized for the same reason.
@@ -2064,9 +2069,10 @@ export default function Tasks() {
         ) : activeTab === "labels" ? (
           <LabelsView
             onFilterByLabel={(id) => {
+              setSelectedLabelId(id);
               if (id) setActiveTab("tasks");
             }}
-            activeLabelId={null}
+            activeLabelId={selectedLabelId}
             onLabelsChanged={() => {
               fetchLabels();
               fetchTasks();
@@ -2109,6 +2115,37 @@ export default function Tasks() {
               }}
               onSortByChange={setSortBy}
 />
+
+            {/* Active label filter chip */}
+            {selectedLabelId && (() => {
+              const activeLabel = labelsById.get(selectedLabelId);
+              const labelColor = activeLabel?.color ?? "#64748b";
+              const labelName = activeLabel?.name ?? "Label";
+              return (
+                <div className="flex items-center gap-2 mb-4">
+                  <span
+                    data-testid="active-label-filter-chip"
+                    className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200"
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                      style={{ backgroundColor: labelColor }}
+                    />
+                    <span>{labelName}</span>
+                    <button
+                      type="button"
+                      data-testid="clear-label-filter"
+                      onClick={() => setSelectedLabelId(null)}
+                      className="inline-flex items-center gap-0.5 ml-1 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors"
+                      aria-label="Clear label filter"
+                    >
+                      <span>Clear</span>
+                      <span aria-hidden="true">×</span>
+                    </button>
+                  </span>
+                </div>
+              );
+            })()}
 
             {/* Theme filter, only when the org has themes configured */}
             {orgPillars.length > 0 && (

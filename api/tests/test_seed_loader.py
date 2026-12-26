@@ -22,7 +22,9 @@ def label_env(tmp_path):
     """Isolated seeds dir plus labels store. Yields (seeds_dir, store)."""
     seeds_dir = tmp_path / "seeds"
     seeds_dir.mkdir()
-    store = LabelsStore(path=tmp_path / "labels.json")
+    labels_path = tmp_path / "labels.json"
+    labels_path.write_text("[]")
+    store = LabelsStore(path=labels_path)
     with patch("services.labels_store.labels_store", store):
         yield seeds_dir, store
 

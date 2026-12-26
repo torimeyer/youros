@@ -2,7 +2,8 @@ import { ChatGptPlanCard } from "../components/ChatGptPlanCard";
 import { useChatModels } from "../lib/chatModels";
 import { GeminiPlanStatus, type AntigravityStatus } from "../components/GeminiPlanStatus";
 import { useState, useEffect, useRef } from 'react';
-import { NavLink } from 'react-router-dom';
+import GuardrailsPanel from '../components/GuardrailsPanel';
+import SpecSyncSettingsCard from '../components/SpecSyncSettingsCard';
 import { useAppStore, PROVIDER_TO_MODEL, type AccentColor } from '../stores/app';
 import Icon from '../components/Icon';
 import PageShell from '../components/PageShell';
@@ -1241,19 +1242,14 @@ export default function Settings() {
             )}
           </div>
 
-          {/* Rules link (E) */}
-          <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
-            <div>
-              <p className="text-sm text-slate-700 dark:text-slate-300">Rules</p>
-              <p className="text-xs text-slate-500">The rules your agents always follow.</p>
-            </div>
-            <NavLink
-              to="/settings/rules"
-              data-testid="settings-rules-link"
-              className="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-600 text-slate-800 dark:text-slate-200 transition-colors"
-            >
-              Open
-            </NavLink>
+          {/* Agent Guardrails */}
+          <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800">
+            <GuardrailsPanel embedded />
+          </div>
+
+          {/* External Spec Sync */}
+          <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800">
+            <SpecSyncSettingsCard />
           </div>
           </div>
           </div>

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { useAppStore, TEAM_MODE_VISIBLE, DEFAULT_FEATURE_TOGGLES, DEFAULT_DASHBOARD_WIDGETS, FIRST_RUN_DASHBOARD_WIDGETS, readInitialDashboardWidgets, readInitialDashboardWidgetSizes, widgetDefaultSize, DASHBOARD_WIDGET_LABELS, HYDRATION_SETTINGS_TIMEOUT_MS, HYDRATION_ENTERPRISE_TIMEOUT_MS, HYDRATION_RETRY_DELAYS_MS, cancelHydrationRetry } from './app'
+import { useAppStore, TEAM_MODE_VISIBLE, DEFAULT_FEATURE_TOGGLES, DEFAULT_DASHBOARD_WIDGETS, ENTERPRISE_DASHBOARD_WIDGETS, FIRST_RUN_DASHBOARD_WIDGETS, readInitialDashboardWidgets, readInitialDashboardWidgetSizes, widgetDefaultSize, DASHBOARD_WIDGET_LABELS, HYDRATION_SETTINGS_TIMEOUT_MS, HYDRATION_ENTERPRISE_TIMEOUT_MS, HYDRATION_RETRY_DELAYS_MS, cancelHydrationRetry } from './app'
 import { api } from '../lib/api'
 import {
   recordSettingsWriteStart,
@@ -984,6 +984,33 @@ describe('widget list invariants', () => {
     for (const id of FIRST_RUN_DASHBOARD_WIDGETS) {
       expect(DEFAULT_DASHBOARD_WIDGETS).toContain(id)
     }
+  })
+
+  it('gates competitive_intel and dependency_map_widget behind ENTERPRISE_DASHBOARD_WIDGETS', () => {
+    expect(ENTERPRISE_DASHBOARD_WIDGETS.has('competitive_intel')).toBe(true)
+    expect(ENTERPRISE_DASHBOARD_WIDGETS.has('dependency_map_widget')).toBe(true)
+    expect(FIRST_RUN_DASHBOARD_WIDGETS).not.toContain('competitive_intel')
+    expect(FIRST_RUN_DASHBOARD_WIDGETS).not.toContain('dependency_map_widget')
+  })
+
+  it('registers mission_control as opt-in and keeps FIRST_RUN_DASHBOARD_WIDGETS calm', () => {
+    expect(DEFAULT_DASHBOARD_WIDGETS).toContain('mission_control')
+    expect(DASHBOARD_WIDGET_LABELS['mission_control']).toBe('Mission Control')
+    expect(FIRST_RUN_DASHBOARD_WIDGETS).toEqual(['briefing', 'todays_focus', 'recent_specs'])
+    expect(FIRST_RUN_DASHBOARD_WIDGETS).not.toContain('mission_control')
+    expect(FIRST_RUN_DASHBOARD_WIDGETS).not.toContain('quick_launch')
+    expect(FIRST_RUN_DASHBOARD_WIDGETS).not.toContain('focus_first')
+  })
+
+  it('does not auto-inject mission_control into existing saved widget lists', async () => {
+    localStorage.setItem('myos-dashboard-widgets', JSON.stringify(['briefing', 'todays_focus']))
+    expect(readInitialDashboardWidgets()).toEqual(['briefing', 'todays_focus'])
+
+    vi.mocked(api.get).mockResolvedValueOnce({
+      dashboard_widgets: ['briefing', 'todays_focus'],
+    })
+    await useAppStore.getState().hydrateFromServer()
+    expect(useAppStore.getState().dashboardWidgets).toEqual(['briefing', 'todays_focus'])
   })
 
   it('ships the six saved-view presets in the registry, off for first-run users', () => {
