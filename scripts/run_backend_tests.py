@@ -30,7 +30,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 API = REPO / "api"
 CHUNKS_PER_WORKER = 3
-CHUNK_TIMEOUT_S = 600
+CHUNK_TIMEOUT_S = 180
 # Rough start-up cost of a test file, in "tests", so tiny files still count.
 FILE_WEIGHT = 2
 
@@ -75,7 +75,7 @@ def parse_counts(output: str) -> dict[str, int]:
 
 
 def run_chunk(python: str, files: list[Path], extra: list[str]) -> tuple[int, str]:
-    cmd = [python, "-m", "pytest", "-p", "release_coverage", "-q", "--tb=short", "--timeout=120", *extra, *map(str, files)]
+    cmd = [python, "-m", "pytest", "-p", "release_coverage", "-q", "--tb=short", "--timeout=60", "--timeout-method=thread", *extra, *map(str, files)]
     with tempfile.TemporaryFile() as out_file:
         proc = subprocess.Popen(
             cmd,
