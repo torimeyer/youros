@@ -353,6 +353,16 @@ final class YourOSShellState: ObservableObject {
             let plistFeedURLString = Bundle.main.infoDictionary?["SUFeedURL"] as? String
             let installedAppURL = Bundle.main.bundleURL
 
+            // Until signed automatic Sparkle updates are configured (SUFeedURL),
+            // open the official GitHub Releases page so users get honest manual updates.
+            if !FileManager.default.fileExists(atPath: localFeedURL.path),
+               (plistFeedURLString?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                if let releasesURL = URL(string: "https://github.com/torimeyer/youros/releases/latest") {
+                    NSWorkspace.shared.open(releasesURL)
+                }
+                return
+            }
+
             await updaterController.checkForUpdatesFromMenu(
                 currentVersion: currentVersion,
                 verifiedOrigin: verifiedOrigin,
