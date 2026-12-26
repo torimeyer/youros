@@ -44,7 +44,7 @@ from services.slow_call_middleware import SlowCallMiddleware
 from services.app_paths import get_dist_dir
 from services.cli_paths import resolve_cli_binary
 
-from routers import tasks, dashboard, settings, agents, chat, status, projects, transcripts, costs, auth, onboarding, onboarding_pack, search, threads, secrets, activity, specs, guesswho, files, beautify, drive, notifications, upgrade, sync, calendar, gmail, gmail_reply, gmail_triage, meeting_prep, meeting_tasks as meeting_tasks_router, workspace, briefing, workflows, export, task_suggestions as task_suggestions_router, recurring_tasks as recurring_tasks_router, agent_patterns, agentfiles, indexing, knowledge, predictions, growth, task_audit, github, push, decisions, sessions, prototypes, models as models_router, probes, trace, providers, adoption, since_you_last_looked, agent_undo, mcp_catalog, my_setup, gemini as gemini_router, inbox as inbox_router, spec_drive
+from routers import tasks, dashboard, settings, agents, chat, status, projects, transcripts, costs, auth, onboarding, onboarding_pack, search, threads, secrets, activity, specs, guesswho, files, beautify, drive, notifications, upgrade, sync, calendar, gmail, gmail_reply, gmail_triage, meeting_prep, meeting_tasks as meeting_tasks_router, workspace, briefing, workflows, export, task_suggestions as task_suggestions_router, recurring_tasks as recurring_tasks_router, agent_patterns, agentfiles, indexing, knowledge, predictions, growth, task_audit, github, push, decisions, sessions, prototypes, models as models_router, probes, trace, providers, since_you_last_looked, agent_undo, mcp_catalog, my_setup, gemini as gemini_router, inbox as inbox_router, spec_drive
 from routers import theme_rollup
 from routers import tool_approvals as tool_approvals_router
 from routers import tack as tack_router
@@ -419,7 +419,6 @@ app.include_router(tasks.router, prefix="/api")
 app.include_router(events_router.router)
 app.include_router(task_audit.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")
-app.include_router(adoption.router, prefix="/api")
 app.include_router(since_you_last_looked.router, prefix="/api")
 app.include_router(adhd_router.router, prefix="/api")
 app.include_router(settings.router, prefix="/api")

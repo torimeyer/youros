@@ -48,9 +48,10 @@ _config_mod.PROJECT_ROOT = _fake_root
 (_fake_root / "README.md").write_text("# Test Root")
 # Seed the fake root with real agentfiles so templates-based spawns work
 # without requiring each test to mock the agentfile parser.
-for agent_file in REAL_PROJECT_ROOT.glob("agents/*.agent"):
-    dest = _fake_root / "agents" / agent_file.name
+for agent_file in REAL_PROJECT_ROOT.glob("agents/**/*.agent"):
+    dest = _fake_root / agent_file.relative_to(REAL_PROJECT_ROOT)
     if not dest.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(agent_file, dest)
 
 # Also seed the manifest
@@ -133,6 +134,9 @@ def _isolate_settings_store(tmp_path, monkeypatch, request):
     seed = _Settings().model_dump()
     if is_ent:
         seed["enterprise_enabled"] = True
+        monkeypatch.setenv("YOUROS_TEAM_MODE_ENABLED", "1")
+    else:
+        monkeypatch.delenv("YOUROS_TEAM_MODE_ENABLED", raising=False)
     tmp_settings.write_text(_json.dumps(seed))
     monkeypatch.setattr(ss_mod, "SETTINGS_PATH", tmp_settings)
 
@@ -370,8 +374,8 @@ def _reset_template_persona_cache():
 
 
 @pytest.fixture(autouse=True)
-def clear_costs_caches():
-    """Reset the costs aggregation cache and savings TTL cache before each test.
+def clear_costs_caches(tmp_path, monkeypatch):
+    """Reset the costs aggregation cache, SQLite usage ledger path, and savings TTL cache before each test.
 
     Both caches are module-level singletons that persist across tests.
     Without this reset, a test that warms the cache can cause a subsequent
@@ -381,9 +385,25 @@ def clear_costs_caches():
     import tempfile
     from pathlib import Path
     from routers import costs as costs_router
+    from routers import usage as usage_router
     from services.token_metrics import invalidate_savings_cache
+    from services.usage_ledger import get_usage_ledger
+
+    # Give each test an isolated YOUROS_HOME subdirectory so usage_ledger.db
+    # and any lazy data_path() callers never bleed across tests.
+    isolated_youros_home = tmp_path / "usage_fixture"
+    isolated_youros_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(get_usage_ledger(), "_explicit_db_path", isolated_youros_home / "usage_ledger.db")
+    monkeypatch.setattr(costs_router, "_local_sources_config_path", lambda: isolated_youros_home / "usage_sources.json")
+    monkeypatch.setenv("YOUROS_ENABLE_EXTERNAL_USAGE_IMPORT", "0")
+
+    ledger = get_usage_ledger()
+    ledger._initialized_for = None
+
+    costs_router._raw_events_cache.clear()
     costs_router._agg_cache.clear()
     costs_router._savings_cache.clear()
+    usage_router.reset_session_tokens_cache()
     # Redirect the savings disk snapshot to a per-test tmp file so cold-path
     # tests that patch _compute_savings_for_period still see a cache miss,
     # and so we never clobber the real user snapshot under ~/.youros/.
@@ -395,8 +415,11 @@ def clear_costs_caches():
         yield
     finally:
         costs_router._savings_snapshot_path = original_path_fn
+        costs_router._raw_events_cache.clear()
         costs_router._agg_cache.clear()
         costs_router._savings_cache.clear()
+        usage_router.reset_session_tokens_cache()
+        ledger._initialized_for = None
         invalidate_savings_cache()
         # Clean up per-test tmpdir. shutil.rmtree handles the case where a
         # background _refresh_savings_async thread raced teardown and wrote

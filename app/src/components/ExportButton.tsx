@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import Icon from "./Icon";
 
 export type ExportFormat = "markdown" | "csv";
+export type ExportButtonVariant = "menu-item" | "button";
 
 interface Props {
   /** Path the export endpoint lives at, e.g. "/api/export/tasks?status=open" */
@@ -10,6 +11,8 @@ interface Props {
   formats?: ExportFormat[];
   /** Friendly label that appears in the success message, e.g. "tasks" */
   contentLabel?: string;
+  /** Visual variant: full-width menu item (default) or standalone toolbar button */
+  variant?: ExportButtonVariant;
 }
 
 const FORMAT_LABELS: Record<ExportFormat, string> = {
@@ -26,6 +29,7 @@ export default function ExportButton({
   buildUrl,
   formats = ["markdown", "csv"],
   contentLabel = "file",
+  variant = "menu-item",
 }: Props) {
   const [open, setOpen] = useState(false);
   const [confirmation, setConfirmation] = useState<string | null>(null);
@@ -65,12 +69,19 @@ export default function ExportButton({
     setConfirmation(`Downloaded ${contentLabel}.${FORMAT_EXT[format]}`);
   };
 
+  const isButton = variant === "button";
+  const wrapperClass = isButton ? "relative w-auto" : "relative w-full";
+  const triggerClass = isButton
+    ? "inline-flex items-center justify-center gap-2 px-3.5 py-2 min-h-[44px] rounded-lg text-sm font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+    : "w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300";
+
   return (
-    <div className="relative w-full" ref={ref}>
+    <div className={wrapperClass} ref={ref}>
       <button
+        type="button"
         data-testid="export-button"
         onClick={() => setOpen((v) => !v)}
-        className="w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
+        className={triggerClass}
         title="Download as a file"
       >
         <Icon name="download" className="text-slate-600 dark:text-slate-400 text-sm" />
@@ -83,6 +94,7 @@ export default function ExportButton({
         >
           {formats.map((f) => (
             <button
+              type="button"
               key={f}
               data-testid={`export-option-${f}`}
               onClick={() => triggerDownload(f)}
@@ -96,7 +108,7 @@ export default function ExportButton({
       {confirmation && (
         <div
           data-testid="export-confirmation"
-          className="absolute right-0 top-10 text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-md px-2 py-1 whitespace-nowrap"
+          className="absolute right-0 top-10 text-xs text-emerald-800 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 rounded-md px-2 py-1 whitespace-nowrap"
         >
           {confirmation}
         </div>

@@ -497,6 +497,7 @@ def _parse_kernel_counter_line(raw: bytes) -> Optional[dict]:
 
 def _find_last_kernel_squash_counters(
     max_scan_bytes: int = 8 * 1024 * 1024,
+    metrics_path: Optional[Path] = None,
 ) -> Optional[dict]:
     """Return the counter totals stored in the most recent recorder event.
 
@@ -506,10 +507,11 @@ def _find_last_kernel_squash_counters(
     marker within the cap is treated as "no previous event", which only
     re-baselines (zero-delta event), never fabricates savings.
     """
+    target_path = metrics_path if metrics_path is not None else _METRICS_PATH
     try:
-        if not _METRICS_PATH.exists():
+        if not target_path.exists():
             return None
-        size = _METRICS_PATH.stat().st_size
+        size = target_path.stat().st_size
     except OSError:
         return None
     if size == 0:
@@ -519,7 +521,7 @@ def _find_last_kernel_squash_counters(
     buf = b""
     pos = size
     try:
-        with open(_METRICS_PATH, "rb") as f:
+        with open(target_path, "rb") as f:
             while pos > 0 and (size - pos) < max_scan_bytes:
                 step = min(chunk_size, pos)
                 pos -= step
@@ -561,27 +563,31 @@ def _build_squash_event(
     }
 
 
-def _append_metrics_event(event: dict) -> bool:
-    _ensure_parent()
+def _append_metrics_event(event: dict, metrics_path: Optional[Path] = None) -> bool:
+    target_path = metrics_path if metrics_path is not None else _METRICS_PATH
     try:
-        with open(_METRICS_PATH, "a", encoding="utf-8") as f:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    try:
+        with open(target_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(event, separators=(",", ":")) + "\n")
         return True
     except OSError:
         return False
 
 
-def record_compression_event() -> Optional[dict]:
+def record_compression_event(metrics_path: Optional[Path] = None) -> Optional[dict]:
     """Read kernel squash counters; append the delta as a squash event.
 
     Returns the appended event dict, or ``None`` when nothing was
     appended (kernel failure, no counter advance, or write failure).
     """
     with _COMPRESSION_LOCK:
-        return _record_compression_event_locked()
+        return _record_compression_event_locked(metrics_path=metrics_path)
 
 
-def _record_compression_event_locked() -> Optional[dict]:
+def _record_compression_event_locked(metrics_path: Optional[Path] = None) -> Optional[dict]:
     global _LAST_SQUASH_COUNTERS
 
     payload = _run_ostk_metrics_json()
@@ -598,14 +604,14 @@ def _record_compression_event_locked() -> Optional[dict]:
         "token_savings": _as_int(squash.get("token_savings")),
     }
 
-    last = _LAST_SQUASH_COUNTERS or _find_last_kernel_squash_counters()
+    last = _LAST_SQUASH_COUNTERS or _find_last_kernel_squash_counters(metrics_path=metrics_path)
 
     if last is None:
         # First run ever: establish the baseline with a zero-delta event.
         # The session's pre-existing compression is already inside the
         # all-time number; attributing it to today would be fabrication.
         event = _build_squash_event(0, 0, 0, current)
-        if not _append_metrics_event(event):
+        if not _append_metrics_event(event, metrics_path=metrics_path):
             return None
         _LAST_SQUASH_COUNTERS = current
         return event
@@ -638,7 +644,7 @@ def _record_compression_event_locked() -> Optional[dict]:
     event = _build_squash_event(
         d_original, max(d_compressed, 0), max(d_tokens, 0), current
     )
-    if not _append_metrics_event(event):
+    if not _append_metrics_event(event, metrics_path=metrics_path):
         # Leave the baseline untouched so a later attempt retries the delta.
         return None
     _LAST_SQUASH_COUNTERS = current
@@ -651,6 +657,8 @@ def maybe_record_compression() -> Optional[threading.Thread]:
     At most one kernel read per ``_COMPRESSION_RECORD_INTERVAL_SECONDS``,
     run on a daemon thread because callers sit on the event loop. Returns
     the started thread (so tests can join it) or ``None`` when throttled.
+    Captures ``_METRICS_PATH`` at spawn time so background completion never
+    leaks into a different path if ``_METRICS_PATH`` is monkeypatched later.
     Never raises.
     """
     global _LAST_COMPRESSION_ATTEMPT
@@ -662,15 +670,20 @@ def maybe_record_compression() -> Optional[threading.Thread]:
         ):
             return None
         _LAST_COMPRESSION_ATTEMPT = now
-        thread = threading.Thread(target=_record_compression_thread, daemon=True)
+        captured_path = _METRICS_PATH
+        thread = threading.Thread(
+            target=_record_compression_thread,
+            args=(captured_path,),
+            daemon=True,
+        )
         thread.start()
         return thread
     except Exception:
         return None
 
 
-def _record_compression_thread() -> None:
+def _record_compression_thread(metrics_path: Optional[Path] = None) -> None:
     try:
-        record_compression_event()
+        record_compression_event(metrics_path=metrics_path)
     except Exception:
         pass

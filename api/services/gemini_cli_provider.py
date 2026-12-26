@@ -1087,6 +1087,7 @@ async def stream_chat(
                 "Gemini CLI OAuth failed; retrying once with GEMINI_API_KEY."
             )
             outcome = await _run_attempt(prompt, session_args, api_key=fallback_api_key)
+            outcome["used_paid_api_key"] = True
             if outcome["start_error"]:
                 await websocket.send_json({"type": "error", "data": outcome["start_error"]})
                 return ""
@@ -1115,6 +1116,22 @@ async def stream_chat(
             _gemini_tab_session_lengths[tab_id] = (final_sid, len(messages) + 1)
 
     await websocket.send_json({"type": "done", "usage": outcome["usage"]})
+
+    if outcome.get("used_paid_api_key"):
+        try:
+            from services.chat_providers import _extract_chat_topic, _log_chat_completion
+
+            u = outcome.get("usage") or {}
+            _log_chat_completion(
+                model=model or "gemini-2.5-flash",
+                input_tokens=int(u.get("input_tokens", 0) or 0),
+                output_tokens=int(u.get("output_tokens", 0) or 0),
+                provider="gemini",
+                topic=_extract_chat_topic(messages),
+                auth_mode="api_key",
+            )
+        except Exception:
+            pass
 
     try:
         from services.chat_latency import TurnLatencySample, record_turn_latency

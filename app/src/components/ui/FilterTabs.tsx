@@ -1,9 +1,10 @@
-import React from 'react'
+import React, { useRef } from 'react'
 import Icon from '../Icon'
 
 export interface FilterTabItem {
   id: string
   label: string
+  shortLabel?: string
   count?: number
   icon?: string
   testId?: string
@@ -15,6 +16,7 @@ export interface FilterTabsProps {
   onChange: (id: string) => void
   variant?: 'underline' | 'pills'
   accent?: 'default' | 'blue'
+  semantics?: 'filter' | 'tabs'
   fullWidth?: boolean
   trailing?: React.ReactNode
   ariaLabel?: string
@@ -28,12 +30,52 @@ export default function FilterTabs({
   onChange,
   variant = 'underline',
   accent = 'default',
+  semantics = 'filter',
   fullWidth = false,
   trailing,
   ariaLabel,
   testId,
   className = '',
 }: FilterTabsProps) {
+  const trayRef = useRef<HTMLDivElement>(null)
+  const isTabMode = semantics === 'tabs'
+  const hasMatchingActive = items.some((item) => item.id === activeId)
+
+  function handleTabKeyDown(e: React.KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (!isTabMode || items.length === 0) return
+    let targetIdx: number | null = null
+    if (e.key === 'ArrowRight') {
+      targetIdx = (index + 1) % items.length
+    } else if (e.key === 'ArrowLeft') {
+      targetIdx = (index - 1 + items.length) % items.length
+    } else if (e.key === 'Home') {
+      targetIdx = 0
+    } else if (e.key === 'End') {
+      targetIdx = items.length - 1
+    }
+    if (targetIdx === null) return
+    e.preventDefault()
+    const targetItem = items[targetIdx]
+    onChange(targetItem.id)
+    const tabButtons = trayRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    tabButtons?.[targetIdx]?.focus()
+  }
+
+  function renderLabel(item: FilterTabItem) {
+    if (!item.shortLabel) {
+      return <span>{item.label}</span>
+    }
+    return (
+      <>
+        <span className="sm:hidden">{item.shortLabel}</span>
+        <span className="hidden sm:inline">{item.label}</span>
+      </>
+    )
+  }
+
+  const containerRole = isTabMode ? 'tablist' : ariaLabel ? 'group' : undefined
+  const containerAriaLabel = isTabMode ? ariaLabel || 'Sections' : ariaLabel
+
   if (variant === 'pills') {
     const trayClasses = [
       'inline-flex items-center gap-1 bg-slate-100/90 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-1',
@@ -48,12 +90,14 @@ export default function FilterTabs({
         className={['flex flex-wrap items-center justify-between gap-3', className].filter(Boolean).join(' ')}
       >
         <div
-          role={ariaLabel ? 'group' : undefined}
-          aria-label={ariaLabel}
+          ref={trayRef}
+          role={containerRole}
+          aria-label={containerAriaLabel}
           className={trayClasses}
         >
-          {items.map((item) => {
+          {items.map((item, idx) => {
             const isActive = activeId === item.id
+            const isTabStop = hasMatchingActive ? isActive : idx === 0
             const activeClasses =
               accent === 'blue'
                 ? 'bg-blue-600 text-white shadow-sm font-medium'
@@ -69,11 +113,17 @@ export default function FilterTabs({
               <button
                 key={item.id}
                 type="button"
-                aria-pressed={isActive}
+                role={isTabMode ? 'tab' : undefined}
+                aria-selected={isTabMode ? isActive : undefined}
+                aria-pressed={isTabMode ? undefined : isActive}
+                aria-label={item.shortLabel ? item.label : undefined}
+                tabIndex={isTabMode ? (isTabStop ? 0 : -1) : undefined}
                 data-testid={item.testId}
                 onClick={() => onChange(item.id)}
+                onKeyDown={isTabMode ? (e) => handleTabKeyDown(e, idx) : undefined}
                 className={[
                   'inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-sm rounded-lg transition-colors whitespace-nowrap',
+                  isTabMode ? 'min-h-[44px]' : '',
                   fullWidth ? 'flex-1' : '',
                   isActive ? activeClasses : inactiveClasses,
                 ]
@@ -85,7 +135,7 @@ export default function FilterTabs({
                     <Icon name={item.icon} size={16} />
                   </span>
                 )}
-                <span>{item.label}</span>
+                {renderLabel(item)}
                 {item.count !== undefined && (
                   <span className={`px-1.5 py-0.5 text-xs rounded-full tabular-nums ${countClasses}`}>
                     {item.count}
@@ -110,14 +160,16 @@ export default function FilterTabs({
         .join(' ')}
     >
       <div
-        role={ariaLabel ? 'group' : undefined}
-        aria-label={ariaLabel}
+        ref={trayRef}
+        role={containerRole}
+        aria-label={containerAriaLabel}
         className={['flex flex-wrap items-center gap-1 -mb-px', fullWidth ? 'w-full' : '']
           .filter(Boolean)
           .join(' ')}
       >
-        {items.map((item) => {
+        {items.map((item, idx) => {
           const isActive = activeId === item.id
+          const isTabStop = hasMatchingActive ? isActive : idx === 0
           const stateClasses = isActive
             ? 'border-blue-500 text-blue-600 dark:text-blue-400 font-medium'
             : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-600'
@@ -129,11 +181,17 @@ export default function FilterTabs({
             <button
               key={item.id}
               type="button"
-              aria-pressed={isActive}
+              role={isTabMode ? 'tab' : undefined}
+              aria-selected={isTabMode ? isActive : undefined}
+              aria-pressed={isTabMode ? undefined : isActive}
+              aria-label={item.shortLabel ? item.label : undefined}
+              tabIndex={isTabMode ? (isTabStop ? 0 : -1) : undefined}
               data-testid={item.testId}
               onClick={() => onChange(item.id)}
+              onKeyDown={isTabMode ? (e) => handleTabKeyDown(e, idx) : undefined}
               className={[
                 'inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm transition-colors border-b-2 whitespace-nowrap',
+                isTabMode ? 'min-h-[44px]' : '',
                 fullWidth ? 'flex-1' : '',
                 stateClasses,
               ]
@@ -145,7 +203,7 @@ export default function FilterTabs({
                   <Icon name={item.icon} size={16} />
                 </span>
               )}
-              <span>{item.label}</span>
+              {renderLabel(item)}
               {item.count !== undefined && (
                 <span className={`px-1.5 py-0.5 text-xs rounded-full tabular-nums ${countClasses}`}>
                   {item.count}

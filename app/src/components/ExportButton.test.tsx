@@ -91,4 +91,42 @@ describe("ExportButton", () => {
     render(<ExportButton buildUrl={(f) => `/api/export/tasks?format=${f}`} />);
     expect(screen.getByTestId("export-button")).toHaveClass("w-full");
   });
+
+  it("renders a bordered toolbar button with w-auto wrapper when variant is button", () => {
+    render(
+      <ExportButton
+        variant="button"
+        contentLabel="usage-report"
+        buildUrl={(f) => `/api/export/usage?format=${f}`}
+      />
+    );
+    const btn = screen.getByTestId("export-button");
+    expect(btn).toHaveClass("inline-flex");
+    expect(btn).toHaveClass("min-h-[44px]");
+    expect(btn).toHaveClass("rounded-lg");
+    expect(btn).not.toHaveClass("w-full");
+    expect(btn.parentElement).toHaveClass("w-auto");
+    expect(btn.parentElement).not.toHaveClass("w-full");
+
+    fireEvent.click(btn);
+    fireEvent.click(screen.getByTestId("export-option-csv"));
+    expect(clickedHrefs).toHaveLength(1);
+    expect(clickedHrefs[0]).toContain("/api/export/usage?format=csv");
+  });
+
+  it("uses readable light-mode and dark-mode contrast classes on export confirmation", () => {
+    render(
+      <ExportButton
+        variant="button"
+        contentLabel="usage-report"
+        buildUrl={(f) => `/api/export/usage?format=${f}`}
+      />
+    );
+    fireEvent.click(screen.getByTestId("export-button"));
+    fireEvent.click(screen.getByTestId("export-option-csv"));
+    const toast = screen.getByTestId("export-confirmation");
+    expect(toast).toHaveClass("text-emerald-800");
+    expect(toast).toHaveClass("dark:text-emerald-300");
+    expect(toast).toHaveClass("bg-emerald-500/15");
+  });
 });

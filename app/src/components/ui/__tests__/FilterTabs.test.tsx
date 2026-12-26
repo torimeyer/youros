@@ -1,5 +1,5 @@
 import React from 'react'
-import { render, screen } from '@testing-library/react'
+import { render, screen, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi } from 'vitest'
 import FilterTabs, { type FilterTabItem } from '../FilterTabs'
@@ -107,5 +107,70 @@ describe('FilterTabs', () => {
     const pillTokens = inactivePill.className.split(/\s+/)
     expect(pillTokens).not.toContain('text-white')
     expect(pillTokens).toContain('text-slate-600')
+  })
+
+  it('renders responsive shortLabel spans when shortLabel is provided', () => {
+    const usageTabs: FilterTabItem[] = [
+      { id: 'overview', label: 'Overview', shortLabel: 'Overview', testId: 'tab-overview' },
+      { id: 'plans', label: 'Plans and Quotas', shortLabel: 'Plans', testId: 'tab-plans' },
+      { id: 'history', label: 'History and Projects', shortLabel: 'History', testId: 'tab-history' },
+    ]
+
+    render(
+      <FilterTabs
+        items={usageTabs}
+        activeId="overview"
+        onChange={vi.fn()}
+        semantics="tabs"
+      />
+    )
+
+    const plansBtn = screen.getByTestId('tab-plans')
+    const mobileSpan = plansBtn.querySelector('span.sm\\:hidden')
+    const desktopSpan = plansBtn.querySelector('span.hidden.sm\\:inline')
+    expect(mobileSpan).not.toBeNull()
+    expect(mobileSpan).toHaveTextContent('Plans')
+    expect(desktopSpan).not.toBeNull()
+    expect(desktopSpan).toHaveTextContent('Plans and Quotas')
+  })
+
+  it('supports semantics="tabs" with role="tablist", role="tab", aria-selected, min-h-[44px], and arrow key navigation', () => {
+    const onChange = vi.fn()
+    const usageTabs: FilterTabItem[] = [
+      { id: 'overview', label: 'Overview', testId: 'tab-overview' },
+      { id: 'plans', label: 'Plans and Quotas', shortLabel: 'Plans', testId: 'tab-plans' },
+      { id: 'history', label: 'History and Projects', shortLabel: 'History', testId: 'tab-history' },
+    ]
+
+    render(
+      <FilterTabs
+        items={usageTabs}
+        activeId="overview"
+        onChange={onChange}
+        semantics="tabs"
+      />
+    )
+
+    const tablist = screen.getByRole('tablist', { name: 'Sections' })
+    expect(tablist).toBeInTheDocument()
+
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs).toHaveLength(3)
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true')
+    expect(tabs[0]).toHaveAttribute('tabIndex', '0')
+    expect(tabs[0]).not.toHaveAttribute('aria-pressed')
+    expect(tabs[0].className).toContain('min-h-[44px]')
+
+    expect(tabs[1]).toHaveAttribute('aria-selected', 'false')
+    expect(tabs[1]).toHaveAttribute('tabIndex', '-1')
+
+    fireEvent.keyDown(tabs[0], { key: 'ArrowRight' })
+    expect(onChange).toHaveBeenCalledWith('plans')
+    expect(document.activeElement).toBe(tabs[1])
+
+    onChange.mockClear()
+    fireEvent.keyDown(tabs[0], { key: 'ArrowLeft' })
+    expect(onChange).toHaveBeenCalledWith('history')
+    expect(document.activeElement).toBe(tabs[2])
   })
 })

@@ -258,8 +258,9 @@ export default function App() {
               used in QA, support, and demos always land somewhere valid. */}
           <Route path="onboarding" element={<Navigate to="/" replace />} />
           <Route path="costs" element={<CostTracking />} />
+          <Route path="usage" element={<Navigate to="/costs" replace />} />
           <Route path="releases" element={<Releases />} />
-          <Route path="adoption" element={<Navigate to="/settings" replace />} />
+          <Route path="adoption" element={<Navigate to="/agents?tab=templates" replace />} />
           <Route path="settings" element={<Settings />} />
           <Route path="settings/rules" element={<SettingsRules />} />
           <Route path="privacy" element={<PrivacyPolicy />} />

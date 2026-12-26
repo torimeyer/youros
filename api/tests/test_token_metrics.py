@@ -82,14 +82,15 @@ def test_record_chat_turn_skips_zero_usage(metrics_file: Path):
 
 def test_safe_record_swallows_exceptions(metrics_file: Path):
     """A broken recorder must never raise into the chat handler."""
-    with patch.object(token_metrics, "record_chat_turn", side_effect=RuntimeError("boom")):
-        # No assertion needed beyond "this does not raise"
+    with patch.object(token_metrics, "record_chat_turn", side_effect=RuntimeError("boom")), \
+         patch.object(token_metrics, "maybe_record_compression", return_value=None):
         token_metrics.safe_record_chat_turn(
             model="x",
             input_tokens=1,
             output_tokens=1,
             has_ostk_boot=False,
         )
+    assert not metrics_file.exists()
 
 
 

@@ -326,7 +326,11 @@ _WS_HEARTBEAT_INTERVAL_S: float = 10.0
 # Module-level cache for detection results. Not perfect across processes
 # but good enough: the detection command itself is cheap and the cache
 # just prevents us from running it on every chat turn.
-_detection_cache: dict[str, Any] = {"result": None, "expires_at": 0.0}
+_detection_cache: dict[str, Any] = {
+    "result": None,
+    "expires_at": 0.0,
+    "subscription_type": None,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -534,6 +538,13 @@ def clear_detection_cache() -> None:
     """Wipe the cached detection result. Used by tests."""
     _detection_cache["result"] = None
     _detection_cache["expires_at"] = 0.0
+    _detection_cache["subscription_type"] = None
+
+
+def get_cached_subscription_type() -> Optional[str]:
+    """Return the last locally observed Claude subscription tier (e.g. 'max', 'pro'), or None."""
+    val = _detection_cache.get("subscription_type")
+    return str(val) if val else None
 
 
 def _find_claude_binary() -> Optional[str]:
@@ -671,6 +682,7 @@ async def is_claude_code_available(force: bool = False) -> bool:
                 api_provider = str(status.get("apiProvider", "")).lower()
                 subscription_raw = status.get("subscriptionType")
                 subscription = str(subscription_raw or "").lower()
+                _detection_cache["subscription_type"] = subscription or None
                 logged_in = bool(status.get("loggedIn", False))
                 # A null subscriptionType is returned by some CLI versions when
                 # the user is logged in via claude.ai. First-party auth and
@@ -1616,6 +1628,9 @@ async def stream_chat(
                 cache_creation_input_tokens=_cc,
                 cache_read_input_tokens=_cr,
                 topic=_extract_chat_topic(messages),
+                auth_mode="subscription",
+                session_id=session_uuid or None,
+                persisted_to_transcript=bool(session_uuid),
             )
         except Exception:
             pass
@@ -1716,6 +1731,9 @@ async def stream_chat(
             cache_creation_input_tokens=_cache_creation,
             cache_read_input_tokens=_cache_read,
             topic=_extract_chat_topic(messages),
+            auth_mode="subscription",
+            session_id=session_uuid or None,
+            persisted_to_transcript=bool(session_uuid),
         )
         _claude_log.info(
             "claude_code_cache cache_read=%d cache_creation=%d ratio_pct=%d",

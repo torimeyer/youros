@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import CostTracking, { shortModelName } from './CostTracking'
+import CostTracking from './CostTracking'
+import { shortModelName } from './usage/usageFormatters'
 import { useAppStore } from '../stores/app'
 
 vi.mock('../lib/api', () => ({
@@ -169,11 +170,11 @@ function renderCostTracking() {
   )
 }
 
-describe('CostTracking honest 4-bucket billing display', () => {
+describe('Usage page billing display', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
-    useAppStore.setState({ chatOpen: false, osName: 'yourOS', darkMode: true, showBudgetCaps: false })
+    useAppStore.setState({ chatOpen: false, osName: 'yourOS', darkMode: true })
     mockedApiGet.mockImplementation((path: string) => {
       if (path.startsWith('/costs/savings')) return Promise.resolve({ available: false })
       if (path.startsWith('/costs')) return Promise.resolve(mockHonestCostData)
@@ -186,7 +187,7 @@ describe('CostTracking honest 4-bucket billing display', () => {
     localStorage.clear()
   })
 
-  it('shows all four distinct billing buckets in plain English and never shows plan use as dollars spent', async () => {
+  it('separates billing methods from cost estimates and never shows plan use as dollars spent', async () => {
     renderCostTracking()
 
     await waitFor(() => {
@@ -198,26 +199,27 @@ describe('CostTracking honest 4-bucket billing display', () => {
     const estimateTile = screen.getByTestId('billing-bucket-estimate')
     const unavailableTile = screen.getByTestId('billing-bucket-unavailable')
 
-    expect(planTile).toHaveTextContent('Included in plan')
+    expect(planTile).toHaveTextContent('Included in subscription')
     expect(planTile).toHaveTextContent('450K')
     // Plan usage must NEVER be presented as dollars spent
     expect(planTile.textContent).not.toMatch(/\$\d/)
 
-    expect(apiTile).toHaveTextContent('API spend')
-    expect(apiTile).toHaveTextContent('$1.75')
+    expect(apiTile).toHaveTextContent('Metered API usage')
+    expect(screen.getByTestId('estimated-api-charges-card')).toHaveTextContent('$1.75')
 
-    expect(estimateTile).toHaveTextContent('Estimated')
+    expect(estimateTile).toHaveTextContent('Subscription API equivalent')
     expect(estimateTile).toHaveTextContent('$15.00')
+    expect(estimateTile).toHaveTextContent('not billed to you')
 
-    expect(unavailableTile).toHaveTextContent('Not available')
+    expect(unavailableTile).toHaveTextContent('Unknown billing method')
     expect(unavailableTile).toHaveTextContent('2')
   })
 
-  it('renders plain-English billing badges for models in By Model breakdown', async () => {
+  it('renders plain-English billing badges in the provider and model list', async () => {
     renderCostTracking()
 
     await waitFor(() => {
-      expect(screen.getByText('By Model')).toBeInTheDocument()
+      expect(screen.getByText('Usage by provider and model')).toBeInTheDocument()
     })
 
     expect(screen.getAllByText('Included in plan').length).toBeGreaterThanOrEqual(1)
@@ -226,11 +228,11 @@ describe('CostTracking honest 4-bucket billing display', () => {
     expect(screen.getAllByText('Not available').length).toBeGreaterThanOrEqual(1)
   })
 
-  it('renders Claude, Gemini, and Codex cards on Subscription tab with no dollar amounts', async () => {
+  it('renders Claude, Gemini, and Codex cards on Plans and Quotas with no dollar amounts', async () => {
     renderCostTracking()
 
-    await waitFor(() => expect(screen.getByTestId('tab-subscription')).toBeInTheDocument())
-    fireEvent.click(screen.getByTestId('tab-subscription'))
+    await waitFor(() => expect(screen.getByTestId('tab-plans')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('tab-plans'))
 
     await waitFor(() => {
       expect(screen.getByTestId('provider-card-claude')).toBeInTheDocument()

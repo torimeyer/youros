@@ -98,10 +98,9 @@ def test_trace_event_writes_jsonl(tmp_path):
     # Direct approach: write a minimal version that patches the file path
     import services.tracing as tm
 
-    # Patch PROJECT_ROOT so audit ends up in tmp
+    # Patch PROJECT_ROOT so audit ends up in tmp/project/.ostk
     with patch("services.tracing.PROJECT_ROOT", str(tmp_path / "project")):
-        # Now .ostk dir = tmp_path/project/../.ostk = tmp_path/.ostk
-        ostk_dir = tmp_path / ".ostk"
+        ostk_dir = tmp_path / "project" / ".ostk"
         ostk_dir.mkdir(parents=True, exist_ok=True)
 
         from services.tracing import trace_event as te
@@ -125,7 +124,7 @@ def test_trace_event_includes_trace_id(tmp_path):
     token = tm._trace_id_var.set("test-trace-xyz")
     try:
         with patch("services.tracing.PROJECT_ROOT", str(tmp_path / "project")):
-            ostk_dir = tmp_path / ".ostk"
+            ostk_dir = tmp_path / "project" / ".ostk"
             ostk_dir.mkdir(parents=True, exist_ok=True)
             tm.trace_event("agent_spawned", agent_name="test-agent")
             audit_file = ostk_dir / "audit.jsonl"
