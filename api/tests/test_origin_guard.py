@@ -37,10 +37,27 @@ def client():
 def _ws_paths() -> list[str]:
     from main import app
 
-    paths = []
-    for route in app.routes:
-        if isinstance(route, WebSocketRoute):
-            paths.append(re.sub(r"\{[^}]+\}", "x", route.path))
+    paths: list[str] = []
+
+    def _walk(routes, prefix: str = "") -> None:
+        for route in routes:
+            if isinstance(route, WebSocketRoute):
+                full = (
+                    (prefix.rstrip("/") + "/" + route.path.lstrip("/"))
+                    if prefix and route.path
+                    else (prefix or route.path)
+                )
+                paths.append(re.sub(r"\{[^}]+\}", "x", full))
+            elif getattr(route, "routes", None):
+                sub_path = getattr(route, "path", "") or ""
+                sub_prefix = (
+                    (prefix.rstrip("/") + "/" + sub_path.lstrip("/"))
+                    if prefix and sub_path
+                    else (prefix or sub_path)
+                )
+                _walk(route.routes, sub_prefix)
+
+    _walk(app.routes)
     return paths
 
 

@@ -620,7 +620,9 @@ def _reset_ostk_singleton():
 
     _clean()
     yield
-    _clean()
+    ostk_mod.ostk._socket_available = None
+    ostk_mod._audit_cache.clear()
+    ostk_mod._audit_tail.clear()
 
 
 @pytest.fixture(autouse=True)

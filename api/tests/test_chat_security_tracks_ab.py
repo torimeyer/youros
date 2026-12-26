@@ -108,7 +108,19 @@ class TestApprovalTokens:
     def test_main_app_mounts_approval_endpoint(self):
         from main import app
 
-        paths = {getattr(r, "path", "") for r in app.routes}
+        def _collect_paths(route_list, prefix=""):
+            found = set()
+            for r in route_list:
+                path = getattr(r, "path", "") or ""
+                full = f"{prefix.rstrip('/')}/{path.lstrip('/')}" if prefix and path else (prefix or path)
+                nested = getattr(r, "routes", None)
+                if nested is not None:
+                    found.update(_collect_paths(nested, full))
+                elif full:
+                    found.add(full)
+            return found
+
+        paths = _collect_paths(app.routes)
         assert "/api/chat/tool-approvals/{approval_id}/approve" in paths
 
     @pytest.mark.asyncio

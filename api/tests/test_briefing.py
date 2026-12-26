@@ -408,7 +408,19 @@ def test_briefing_endpoint_path():
     """Assert the FastAPI route is registered at /api/briefing, not the old morning path."""
     from main import app
 
-    routes = [getattr(r, "path", "") for r in app.routes]
+    def _collect_paths(route_list, prefix=""):
+        found = []
+        for r in route_list:
+            path = getattr(r, "path", "") or ""
+            full = f"{prefix.rstrip('/')}/{path.lstrip('/')}" if prefix and path else (prefix or path)
+            nested = getattr(r, "routes", None)
+            if nested is not None:
+                found.extend(_collect_paths(nested, full))
+            elif full:
+                found.append(full)
+        return found
+
+    routes = _collect_paths(app.routes)
     assert "/api/briefing" in routes, f"Expected /api/briefing in routes, got {routes}"
     assert "/api/briefing/dismiss" in routes, f"Expected /api/briefing/dismiss in routes"
     # No old morning path should survive
