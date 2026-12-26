@@ -3901,18 +3901,10 @@ export default function Agents() {
             )}
 
             {/* Active Sessions */}
-            <div className="flex items-start justify-between gap-4 mb-4">
-              <div>
-                <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
-                  Active Sessions
-                </h2>
-                <p
-                  data-testid="agents-explainer"
-                  className="text-sm text-slate-600 dark:text-slate-400 mt-0.5 max-w-3xl"
-                >
-                  Background workers that finish tasks on their own in a separate copy of your project, while you keep chatting or working on something else.
-                </p>
-              </div>
+            <div className="flex items-center justify-between gap-4 mb-4">
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+                Active Sessions
+              </h2>
               {!agentFilterParam && (() => {
                 const runningCount = activeRows.length
                 return (

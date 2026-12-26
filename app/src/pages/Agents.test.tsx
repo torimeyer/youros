@@ -7930,4 +7930,23 @@ describe('Agents page - Power user retirement, embedded Template Insights, & Ses
 
     expect(await screen.findByText('win-native.md')).toBeVisible()
   })
+
+  it('renders Active Sessions heading without the duplicate explainer subtitle', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return mockAgentsResponse
+      if (path === '/agents/templates') return mockTemplatesResponse
+      if (path.includes('/nudges')) return { agent: 'test-agent', nudges: [], session_nudges: [] }
+      return {}
+    })
+
+    renderAgents()
+
+    await waitFor(() => {
+      expect(screen.getByText('Active Sessions')).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('agents-explainer')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/Background workers that finish tasks on their own/i),
+    ).not.toBeInTheDocument()
+  })
 })

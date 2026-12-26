@@ -604,6 +604,33 @@ describe('Tasks page', () => {
     expect(docsLabels.length).toBeGreaterThanOrEqual(1)
   })
 
+  it('renders label pills in a dedicated row below the title with an accessible remove button', async () => {
+    const mockedDelete = vi.mocked(api.delete)
+    mockedDelete.mockResolvedValue({ label_ids: [] })
+
+    renderTasks()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('task-labels-row-1')).toBeInTheDocument()
+    })
+
+    const titleEl = screen.getByTestId('task-title-1')
+    const labelsRow = screen.getByTestId('task-labels-row-1')
+    // Labels row must be a sibling below the title container, not inside the title row
+    expect(titleEl.parentElement?.contains(labelsRow)).toBe(false)
+    expect(titleEl.parentElement?.nextElementSibling).toBe(labelsRow)
+
+    // Task without labels renders no empty labels row
+    expect(screen.queryByTestId('task-labels-row-2')).not.toBeInTheDocument()
+
+    // Accessible remove button removes the label via the API
+    const removeBtn = within(labelsRow).getByRole('button', { name: 'Remove Bug label' })
+    fireEvent.click(removeBtn)
+    await waitFor(() => {
+      expect(mockedDelete).toHaveBeenCalledWith('/tasks/1/labels/l1')
+    })
+  })
+
   it('shows "No tasks match this filter" when filter yields no results', async () => {
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/tasks' || path.startsWith('/tasks?')) return Promise.resolve({
@@ -2601,9 +2628,11 @@ describe('Tasks page - simplified toolbar (2-layer layout)', () => {
     })
   })
 
-  it('renders "What should I do next?" AI button in primary row', async () => {
+  it('renders "What should I do next?" inside the overflow menu rather than the primary row', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    expect(screen.queryByTestId('what-should-i-do-next')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     expect(screen.getByTestId('what-should-i-do-next')).toBeInTheDocument()
   })
 
@@ -2616,6 +2645,7 @@ describe('Tasks page - simplified toolbar (2-layer layout)', () => {
     })
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     fireEvent.click(screen.getByTestId('what-should-i-do-next'))
     await waitFor(() => expect(screen.getByText('→850 review prompts [P3]')).toBeInTheDocument())
   })
@@ -2629,14 +2659,19 @@ describe('Tasks page - simplified toolbar (2-layer layout)', () => {
     })
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     fireEvent.click(screen.getByTestId('what-should-i-do-next'))
     await waitFor(() => expect(screen.getByText('No open tasks right now.')).toBeInTheDocument())
   })
 
-  it('renders overflow menu trigger button', async () => {
+  it('renders overflow menu trigger button with centered square layout', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
-    expect(screen.getByTestId('overflow-menu-trigger')).toBeInTheDocument()
+    const trigger = screen.getByTestId('overflow-menu-trigger')
+    expect(trigger).toBeInTheDocument()
+    expect(trigger.className).toContain('inline-flex')
+    expect(trigger.className).toContain('items-center')
+    expect(trigger.className).toContain('justify-center')
   })
 
   it('overflow menu is hidden by default', async () => {
@@ -2652,10 +2687,12 @@ describe('Tasks page - simplified toolbar (2-layer layout)', () => {
     expect(screen.getByTestId('overflow-menu')).toBeInTheDocument()
   })
 
-  it('overflow menu contains Label all, Spawn agents for all, Audit for review, Delete all', async () => {
+  it('overflow menu contains What should I do next, Update waves, Label all, Spawn agents for all, Audit for review, Delete all', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
     fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
+    expect(screen.getByTestId('what-should-i-do-next')).toBeInTheDocument()
+    expect(screen.getByTestId('plan-waves-btn')).toBeInTheDocument()
     expect(screen.getByTestId('label-all-btn')).toBeInTheDocument()
     expect(screen.getByTestId('overflow-spawn-all')).toBeInTheDocument()
     expect(screen.getByTestId('tasks-audit-button')).toBeInTheDocument()
@@ -3494,16 +3531,18 @@ describe('Plan waves feature (→1181)', () => {
     })
   })
 
-  it('no longer shows a Plan waves item in the overflow menu (consolidated to toolbar →2115)', async () => {
+  it('shows Update waves inside the overflow menu instead of the primary header', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    expect(screen.queryByTestId('plan-waves-btn')).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
-    expect(screen.queryByTestId('plan-waves-button')).not.toBeInTheDocument()
+    expect(screen.getByTestId('plan-waves-btn')).toBeInTheDocument()
   })
 
   it('clicking the waves button opens the panel', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     fireEvent.click(screen.getByTestId('plan-waves-btn'))
     await waitFor(() => expect(screen.getByTestId('plan-waves-panel')).toBeInTheDocument())
   })
@@ -3511,6 +3550,7 @@ describe('Plan waves feature (→1181)', () => {
   it('panel calls GET /tasks/waves and renders waves', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     fireEvent.click(screen.getByTestId('plan-waves-btn'))
     await waitFor(() => expect(screen.getByTestId('wave-1')).toBeInTheDocument())
     expect(screen.getByTestId('wave-2')).toBeInTheDocument()
@@ -3520,6 +3560,7 @@ describe('Plan waves feature (→1181)', () => {
   it('panel shows wave needles with titles', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     fireEvent.click(screen.getByTestId('plan-waves-btn'))
     await waitFor(() => expect(screen.getByTestId('wave-needle-10')).toBeInTheDocument())
     expect(screen.getByTestId('wave-needle-11')).toBeInTheDocument()
@@ -3529,6 +3570,7 @@ describe('Plan waves feature (→1181)', () => {
   it('wave 2 shows blocked-by-prior label', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     fireEvent.click(screen.getByTestId('plan-waves-btn'))
     await waitFor(() => expect(screen.getByTestId('wave-2-blocked')).toBeInTheDocument())
   })
@@ -3536,6 +3578,7 @@ describe('Plan waves feature (→1181)', () => {
   it('close button dismisses the panel', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     fireEvent.click(screen.getByTestId('plan-waves-btn'))
     await waitFor(() => expect(screen.getByTestId('plan-waves-panel')).toBeInTheDocument())
     fireEvent.click(screen.getByTestId('plan-waves-close'))
@@ -3670,7 +3713,8 @@ describe('Plan waves button (→1370)', () => {
     })
     renderTasks()
 
-    await waitFor(() => screen.getByTestId('plan-waves-btn'))
+    await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     expect(screen.getByTestId('plan-waves-btn')).toHaveTextContent('Update waves')
   })
 
@@ -3684,9 +3728,9 @@ describe('Plan waves button (→1370)', () => {
     })
     renderTasks()
 
-    await waitFor(() => {
-      expect(screen.getByTestId('plan-waves-btn')).toHaveTextContent('Update waves')
-    })
+    await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
+    expect(screen.getByTestId('plan-waves-btn')).toHaveTextContent('Update waves')
   })
 
   it('renders wave badge on task row when assignment exists', async () => {

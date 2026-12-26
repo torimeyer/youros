@@ -1638,26 +1638,30 @@ export default function Tasks() {
     );
   };
 
-  /** Render label pills for a task */
+  /** Render label pills for a task in a consistent row below the title */
   const renderTaskLabels = (task: Task) => {
     const taskLabelIds = task.label_ids || [];
     const autoLabelIds = new Set(task.auto_label_ids || []);
-    if (taskLabelIds.length === 0) return null;
+    const resolvedLabels = taskLabelIds
+      .map((lid) => ({ lid, label: labelsById.get(lid) }))
+      .filter((entry): entry is { lid: string; label: Label } => Boolean(entry.label));
+    if (resolvedLabels.length === 0) return null;
     return (
-      <div className="flex items-center gap-1 flex-shrink-0">
-        {taskLabelIds.map((lid) => {
-          const label = labelsById.get(lid);
-          if (!label) return null;
+      <div
+        data-testid={`task-labels-row-${task.id}`}
+        className="flex items-center flex-wrap gap-1.5 mt-1.5"
+      >
+        {resolvedLabels.map(({ lid, label }) => {
           const isAuto = autoLabelIds.has(lid);
           return (
             <span
               key={lid}
-              data-testid={isAuto ? `auto-label-${task.id}-${lid}` : undefined}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium cursor-pointer hover:opacity-80"
+              data-testid={isAuto ? `auto-label-${task.id}-${lid}` : `task-label-${task.id}-${lid}`}
+              className="group/pill inline-flex items-center gap-1 h-5 pl-2 pr-1 rounded-full text-[11px] leading-none font-medium cursor-pointer select-none transition-colors"
               style={{
-                backgroundColor: label.color + "20",
+                backgroundColor: label.color + "18",
                 color: label.color,
-                border: `1px solid ${label.color}40`,
+                border: `1px solid ${label.color}33`,
               }}
               onClick={(e) => {
                 e.stopPropagation();
@@ -1665,12 +1669,22 @@ export default function Tasks() {
               }}
               title={
                 isAuto
-                  ? `Auto-applied. Click x to remove "${label.name}".`
-                  : `Click to remove "${label.name}" label`
+                  ? `Auto-applied. Click to remove "${label.name}".`
+                  : `Remove "${label.name}" label`
               }
             >
-              {label.name}
-              <Icon name="close" className="text-[9px]" />
+              <span className="truncate max-w-[160px]">{label.name}</span>
+              <button
+                type="button"
+                aria-label={`Remove ${label.name} label`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  removeLabel(task.id, lid);
+                }}
+                className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full text-[11px] leading-none opacity-45 group-hover/pill:opacity-90 hover:bg-black/10 dark:hover:bg-white/15 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current transition-opacity"
+              >
+                <span aria-hidden="true">×</span>
+              </button>
             </span>
           );
         })}
@@ -1841,47 +1855,6 @@ export default function Tasks() {
                 LIVE
               </span>
             }
-            secondaryActions={
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  data-testid="what-should-i-do-next"
-                  onClick={() => {
-                    api.get<{ message: string }>('/tasks/next')
-                      .then((res) => setBanner(res.message))
-                      .catch(() => setBanner('Could not get a suggestion right now.'));
-                  }}
-                  className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 transition-colors"
-                >
-                  <Icon name="psychology" className="text-blue-600 dark:text-blue-400 text-base" />
-                  <span className="hidden sm:inline">What should I do next?</span>
-                </button>
-                <button
-                  onClick={() => setWavesModalOpen(true)}
-                  data-testid="plan-waves-btn"
-                  className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
-                >
-                  <Icon name="account_tree" className="text-purple-600 dark:text-purple-400 text-base" />
-                  <span className="hidden sm:inline">
-                    Update waves
-                  </span>
-                  <span className="sm:hidden">Waves</span>
-                </button>
-                <div className="relative group/wavesinfo">
-                  <button
-                    data-testid="plan-waves-info"
-                    className="p-1.5 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
-                    aria-label="What are waves?"
-                    tabIndex={0}
-                  >
-                    <Icon name="info" className="text-sm" />
-                  </button>
-                  <div className="absolute right-0 top-full mt-1 z-50 hidden group-hover/wavesinfo:block group-focus-within/wavesinfo:block w-72 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed pointer-events-none">
-                    <p className="font-semibold text-slate-900 dark:text-slate-100 mb-1">What are waves?</p>
-                    <p>Waves group your tasks into batches. Tasks in the same wave can run at the same time. Each wave waits for the one before it to finish, so you always know what to start next.</p>
-                  </div>
-                </div>
-              </div>
-            }
             primaryAction={
               <Button
                 variant="primary"
@@ -1907,19 +1880,54 @@ export default function Tasks() {
             overflowMenu={
               <div className="relative" ref={overflowMenuRef}>
                 <button
+                  type="button"
                   onClick={() => setShowOverflowMenu((v) => !v)}
                   data-testid="overflow-menu-trigger"
-                  className="p-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-400"
+                  className="inline-flex items-center justify-center w-9 h-9 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-400 transition-colors"
                   title="More actions"
+                  aria-label="More actions"
                 >
-                  <Icon name="more_horiz" className="text-base" />
+                  <Icon name="more_horiz" className="text-[18px] leading-none block" />
                 </button>
                 {showOverflowMenu && (
                   <div
                     data-testid="overflow-menu"
-                    className="absolute right-0 top-full mt-1 z-50 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1 min-w-[180px]"
+                    className="absolute right-0 top-full mt-1 z-50 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1 min-w-[230px]"
                     onClick={(e) => e.stopPropagation()}
                   >
+                    <button
+                      type="button"
+                      data-testid="what-should-i-do-next"
+                      onClick={() => {
+                        setShowOverflowMenu(false);
+                        api.get<{ message: string }>('/tasks/next')
+                          .then((res) => setBanner(res.message))
+                          .catch(() => setBanner('Could not get a suggestion right now.'));
+                      }}
+                      className="w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
+                    >
+                      <Icon name="psychology" className="text-blue-600 dark:text-blue-400 text-sm" />
+                      What should I do next?
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="plan-waves-btn"
+                      onClick={() => {
+                        setShowOverflowMenu(false);
+                        setWavesModalOpen(true);
+                      }}
+                      className="w-full text-left px-3 py-2 text-sm flex items-start gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
+                      title="Waves group your tasks into batches that can run in parallel."
+                    >
+                      <Icon name="account_tree" className="text-purple-600 dark:text-purple-400 text-sm mt-0.5 shrink-0" />
+                      <span className="min-w-0">
+                        <span className="block leading-tight">Update waves</span>
+                        <span className="block text-[11px] text-slate-500 dark:text-slate-400 font-normal leading-snug mt-0.5">
+                          Group tasks into parallel batches
+                        </span>
+                      </span>
+                    </button>
+                    <div className="border-t border-slate-200 dark:border-slate-700 my-1" />
                     <button
                       data-testid="label-all-btn"
                       onClick={() => { setShowOverflowMenu(false); labelAllTasks(); }}
@@ -2383,8 +2391,8 @@ export default function Tasks() {
                           </span>
                         )}
                         {renderDependencyPills(task)}
-                        {renderTaskLabels(task)}
                       </div>
+                      {renderTaskLabels(task)}
                       {task.description && (
                         <p
                           data-testid={`task-description-${task.id}`}
