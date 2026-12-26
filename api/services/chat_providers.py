@@ -407,7 +407,7 @@ def _gemini_model_name() -> str:
 # Module-level cache for the Gemini SDK client.
 #
 # ``genai.Client(api_key=...)`` re-initializes the underlying gRPC/HTTP
-# transport on every call. For inline replies this means Tori pays a 2-8s
+# transport on every call. For inline replies this means the user pays a 2-8s
 # cold-start penalty on the *second* and every subsequent Gemini message in
 # the same backend process, even though the SDK is already imported. Caching
 # keyed on ``(api_key, model_name)`` removes that cost. The tuple is
@@ -1539,7 +1539,7 @@ def _recent_activity_context(n: int = 20, max_chars: int = 1800) -> str:
 
     Result is cached in-process for ``_ACTIVITY_CONTEXT_TTL_S`` seconds so
     back-to-back chat turns do not re-read the entire audit log (which
-    measured around 190ms on Tori's machine). The cache key includes
+    measured around 190ms on the user's machine). The cache key includes
     ``(n, max_chars)`` so callers with different args do not clobber
     each other.
     """
@@ -1865,7 +1865,7 @@ def _system_prompt() -> str:
     owner = user_name if user_name else "the user"
     # Anchor relative dates AND the local timezone so the LLM stops
     # defaulting to Pacific for any datetime it constructs for calendar
-    # events. Tori had a "Thursday at 12" end up at 2pm Central because
+    # events. The user had a "Thursday at 12" end up at 2pm Central because
     # the create_event call went out without a timezone offset and
     # Google assumed Pacific server-side. Inject the server's local
     # timezone (the user's account timezone on this machine) and
@@ -2801,7 +2801,7 @@ class ChatService:
         # even when volatile boot context changes between turns.
         # Broadcast path (disable_tools=True) uses a minimal no-tools
         # system prompt so Claude never generates XML tool calls as
-        # plain text. Sharing the regular prompt here caused Tori's
+        # plain text. Sharing the regular prompt here caused the user's
         # "Pepper - Magic Show Field Trip" bubble to stream literal
         # `<function_calls>` markup.
         if disable_tools:

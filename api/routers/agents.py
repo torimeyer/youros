@@ -10,7 +10,14 @@ from typing import Any, Iterable, Optional
 from fastapi import APIRouter, Body, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-from models.schemas import AgentSpawn, AgentNudge, AgentNudgeReply, GrantApprove, GrantDeny
+from models.schemas import (
+    AgentNudge,
+    AgentNudgeReply,
+    AgentSpawn,
+    GrantApprove,
+    GrantDeny,
+    TERMINAL_AGENT_STATUSES,
+)
 from services.ostk import ostk, OstkError, OstkLockUnavailableError
 from services.agentfile_parser import get_agent_config
 import services.agent_memory as agent_memory_svc
@@ -3335,10 +3342,7 @@ if _recover_bulk_cancelled_agents():
 import fnmatch as _fnmatch
 import os as _os
 
-_LOCK_SWEEP_TERMINAL_STATUSES = frozenset({
-    "completed", "failed", "cancelled", "terminated_stale", "timeout",
-    "abandoned", "stopped", "killed",
-})
+_LOCK_SWEEP_TERMINAL_STATUSES = TERMINAL_AGENT_STATUSES | frozenset({"timeout"})
 
 MYOS_LOCK_SWEEP_INTERVAL_S = int(
     _os.environ.get("MYOS_LOCK_SWEEP_INTERVAL_S", "300")

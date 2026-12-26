@@ -515,11 +515,6 @@ def _run_coro_sync(coro):
         return pool.submit(asyncio.run, coro).result()
 
 
-def _validate_gif_url(url: str) -> str:
-    """Validate GIF URL against SSRF targets (private/loopback/link-local hosts)."""
-    return _resolve_gif_target(url)[0]
-
-
 def _resolve_gif_target(url: str) -> tuple[str, str]:
     """Validate a GIF URL and return (url, checked public IP to connect to)."""
     from services.tool_executor import _resolve_fetch_target
@@ -908,6 +903,8 @@ async def call_model(
                 full_text = await chat_service.agent_anthropic(messages, websocket, **_claude_kwargs)
             else:
                 _claude_kwargs = {"tab_id": tab_id, "claude_tier": claude_tier}
+                if _accepts_kwarg(chat_service.stream_anthropic, "disable_tools"):
+                    _claude_kwargs["disable_tools"] = not use_tools
                 if model_id is not None and _accepts_kwarg(chat_service.stream_anthropic, "model_id"):
                     _claude_kwargs["model_id"] = model_id
                 if claude_pathway is not None and _accepts_kwarg(chat_service.stream_anthropic, "claude_pathway"):

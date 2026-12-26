@@ -165,48 +165,24 @@ def resolve_gemini_cli_model(model: Optional[str]) -> Optional[str]:
     return None
 
 
-def _nvm_version_sort_key(bin_dir: Path) -> tuple[int, ...]:
-    ver_str = bin_dir.parent.name.lstrip("vV")
-    parts: list[int] = []
-    for seg in ver_str.split("."):
-        digits = "".join(ch for ch in seg if ch.isdigit())
-        parts.append(int(digits) if digits else 0)
-    return tuple(parts)
-
-
 def _gemini_install_dirs() -> list[Path]:
     """Common locations where the gemini CLI (and node) may live when a
     non-interactive backend's PATH is minimal (for example under launchd).
 
-    Discovers ~/.nvm/versions/node/*/bin sorted newest-first alongside
-    npm global, ~/.local/bin, and Homebrew paths.
+    Delegates to ``services.cli_paths.extra_cli_dirs()`` so bundled, user-local,
+    Homebrew, and newest-first NVM Node directories share one lookup order.
     """
     import os
+    from services.cli_paths import extra_cli_dirs
 
-    home = Path.home()
     dirs: list[Path] = []
-    override = os.environ.get("GEMINI_CLI_PATH")
+    override = os.environ.get("GEMINI_CLI_PATH", "").strip()
     if override:
-        p = Path(override)
+        p = Path(override).expanduser()
         dirs.append(p.parent if p.suffix or p.name == "gemini" else p)
-
-    nvm_nodes = home / ".nvm" / "versions" / "node"
-    try:
-        if nvm_nodes.is_dir():
-            nvm_bins = [p for p in nvm_nodes.glob("*/bin") if p.is_dir()]
-            nvm_bins.sort(key=_nvm_version_sort_key, reverse=True)
-            dirs.extend(nvm_bins)
-    except Exception:
-        pass
-
-    dirs += [
-        home / ".npm-global" / "bin",
-        home / ".local" / "bin",
-        Path("/opt/homebrew/bin"),
-        Path("/usr/local/bin"),
-        home / "node_modules" / ".bin",
-        Path("/usr/local/lib/node_modules/.bin"),
-    ]
+    for directory in extra_cli_dirs():
+        if directory not in dirs:
+            dirs.append(directory)
     return dirs
 
 
@@ -260,21 +236,13 @@ def _resolve_gemini_api_key() -> str:
 
 
 def _find_gemini_binary() -> Optional[str]:
-    import os
+    from services.cli_paths import resolve_cli_binary
 
-    # 1. Standard PATH lookup (works when the backend inherited a full PATH).
-    found = shutil.which("gemini")
-    if found:
-        return found
-    # 2. Fall back to common install dirs (including NVM) that launchd PATH may miss.
-    for d in _gemini_install_dirs():
-        cand = d / "gemini"
-        try:
-            if cand.is_file() and os.access(cand, os.X_OK):
-                return str(cand)
-        except Exception:
-            continue
-    return None
+    return resolve_cli_binary(
+        "gemini",
+        env_override="GEMINI_CLI_PATH",
+        extra_dirs=_gemini_install_dirs(),
+    )
 
 
 async def is_gemini_cli_available(force: bool = False) -> bool:

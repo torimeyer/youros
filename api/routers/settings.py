@@ -1,7 +1,10 @@
+import asyncio
+from pathlib import Path
 import re
+import shutil
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from services import antigravity_provider
 from services import claude_code_provider
@@ -39,7 +42,7 @@ def _mask_value(value: str) -> str:
 
 
 def _looks_masked(value: str) -> bool:
-    return value.startswith(_MASK_PREFIX)
+    return value.startswith((_MASK_PREFIX, "***", "\u2022\u2022\u2022"))
 
 
 def _mask_secrets(obj, top_level: bool = False):
@@ -118,12 +121,16 @@ def _scrub_incoming_list(items: list, stored_items: list) -> list:
     return out
 
 
-def _scrub_incoming_secrets(body: dict, stored: dict) -> dict:
-    """Make secret fields write-only on the way in.
+_CLEAR_SECRET_SENTINEL = "__CLEAR__"
 
-    Masked or empty values are dropped so they never overwrite a stored
-    key; genuinely new full values pass through untouched. Response-only
-    has_<field> flags are stripped so they never reach the file.
+
+def _scrub_incoming_secrets(body: dict, stored: dict, *, top_level: bool = True) -> dict:
+    """Make secret fields safe on the way in.
+
+    Masked placeholder values and empty strings are dropped so untouched form
+    inputs never overwrite a stored key. Explicit ``None`` or ``"__CLEAR__"``
+    on a top-level secret key clears it to ``""``. Response-only has_<field>
+    flags are stripped so they never reach the file.
     """
     out = {}
     stored = stored if isinstance(stored, dict) else {}
@@ -134,14 +141,26 @@ def _scrub_incoming_secrets(body: dict, stored: dict) -> dict:
             and _is_secret_name(key[len("has_"):])
         ):
             continue
-        if _is_secret_name(key) and isinstance(value, str):
-            if value == "" or _looks_masked(value):
+        if _is_secret_name(key):
+            if value is None:
+                if top_level:
+                    out[key] = ""
                 continue
-            out[key] = value
-        elif isinstance(value, dict):
+            if isinstance(value, str):
+                if value == _CLEAR_SECRET_SENTINEL:
+                    if top_level:
+                        out[key] = ""
+                    continue
+                if value == "" or _looks_masked(value):
+                    continue
+                out[key] = value
+                continue
+        if isinstance(value, dict):
             stored_child = stored.get(key)
             out[key] = _scrub_incoming_secrets(
-                value, stored_child if isinstance(stored_child, dict) else {}
+                value,
+                stored_child if isinstance(stored_child, dict) else {},
+                top_level=False,
             )
         elif isinstance(value, list):
             stored_child = stored.get(key)
@@ -323,7 +342,7 @@ async def patch_settings(body: dict, request: Request = None):
     for time_field in ("briefing_morning_time", "briefing_evening_time"):
         if time_field in body:
             body[time_field] = _validate_hhmm_time(time_field, body[time_field])
-    # Observability for onboarded flips. Tori has hit cases where the
+    # Observability for onboarded flips. Users have hit cases where the
     # onboarded flag flips from false back to true without an obvious
     # trigger, so log the payload and referer to see which path
     # did the write next time it happens. Only onboarded/tour flips
@@ -376,10 +395,10 @@ async def chat_backend_status(force: bool = False):
     """
     import asyncio
 
-    # Run all three readiness probes concurrently, honoring the Gemini CLI and
-    # Antigravity TTL caches on routine Settings polls unless force=True is requested.
+    # Run all three readiness probes concurrently, honoring the provider TTL
+    # caches on routine Settings polls unless force=True is requested.
     claude_available, gemini_available, antigravity = await asyncio.gather(
-        claude_code_provider.is_claude_code_available(force=True),
+        claude_code_provider.is_claude_code_available(force=force),
         gemini_cli_provider.is_gemini_cli_available(force=force),
         antigravity_provider.status(force=force),
     )
@@ -440,19 +459,47 @@ async def get_probe_status():
     return {"last_probe_result": result}
 
 
-@router.delete("/settings/data")
-async def wipe_user_data():
-    """Delete all user data inside ~/.youros/ except settings.json."""
-    import shutil
-    from pathlib import Path
+def _wipe_user_data_dir(data_dir: Path) -> None:
+    if not data_dir.exists():
+        return
+    for item in data_dir.iterdir():
+        if item.name == "settings.json":
+            continue
+        if item.is_symlink() or item.is_file():
+            item.unlink()
+        elif item.is_dir():
+            shutil.rmtree(item)
+        else:
+            item.unlink(missing_ok=True)
 
-    data_dir = youros_home()
-    if data_dir.exists():
-        for item in data_dir.iterdir():
-            if item.name == "settings.json":
-                continue
-            if item.is_dir():
-                shutil.rmtree(item)
-            else:
-                item.unlink()
+
+@router.delete("/settings/data")
+async def wipe_user_data(
+    request: Request,
+    confirm: bool = Query(default=False),
+):
+    """Delete all user data inside ~/.youros/ except settings.json."""
+    import config
+
+    header_val = (request.headers.get("x-youros-confirm") or "").strip().lower()
+    header_confirmed = header_val in {"1", "true", "yes"}
+    if not (confirm or header_confirmed):
+        raise HTTPException(
+            status_code=400,
+            detail="Confirmation required: pass ?confirm=true or X-YourOS-Confirm: 1",
+        )
+
+    data_dir = youros_home().resolve()
+    forbidden_roots = {
+        Path("/").resolve(),
+        Path.home().resolve(),
+        Path(config.PROJECT_ROOT).resolve(),
+    }
+    if data_dir in forbidden_roots:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Refusing to wipe unsafe data directory: {data_dir}",
+        )
+
+    await asyncio.to_thread(_wipe_user_data_dir, data_dir)
     return {"ok": True}

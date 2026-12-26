@@ -1,4 +1,4 @@
-"""GET /api/since-you-last-looked — activity rollup since a given timestamp.
+"""GET /api/since-you-last-looked: activity rollup since a given timestamp.
 
 Returns buckets covering agents, files, tasks, and Google Workspace
 signals (new emails, calendar events that happened, Drive files changed
@@ -9,10 +9,11 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Query
+from models.schemas import TERMINAL_AGENT_STATUSES
 
 router = APIRouter(tags=["since_you_last_looked"])
 
-_TERMINAL_STATUSES = {"completed", "failed", "cancelled", "stopped"}
+_TERMINAL_STATUSES = TERMINAL_AGENT_STATUSES
 
 
 def _parse_iso(ts: str) -> Optional[datetime]:

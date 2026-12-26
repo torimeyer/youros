@@ -30,6 +30,7 @@ from services.ssl_bootstrap import install_certifi_default as _install_certifi_d
 _install_certifi_default()
 
 import asyncio
+import ipaddress
 from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -44,7 +45,7 @@ from services.slow_call_middleware import SlowCallMiddleware
 from services.app_paths import get_dist_dir
 from services.cli_paths import resolve_cli_binary
 
-from routers import tasks, dashboard, settings, agents, chat, status, projects, transcripts, costs, auth, onboarding, onboarding_pack, search, threads, secrets, activity, specs, guesswho, files, beautify, drive, notifications, upgrade, sync, calendar, gmail, gmail_reply, gmail_triage, meeting_prep, meeting_tasks as meeting_tasks_router, workspace, briefing, workflows, export, task_suggestions as task_suggestions_router, recurring_tasks as recurring_tasks_router, agent_patterns, agentfiles, indexing, knowledge, predictions, growth, task_audit, github, push, decisions, sessions, prototypes, models as models_router, probes, trace, providers, since_you_last_looked, agent_undo, mcp_catalog, my_setup, gemini as gemini_router, inbox as inbox_router, spec_drive
+from routers import tasks, dashboard, settings, agents, chat, status, projects, transcripts, costs, auth, onboarding, onboarding_pack, search, threads, secrets, activity, specs, guesswho, files, beautify, drive, notifications, upgrade, sync, calendar, gmail, gmail_reply, gmail_triage, meeting_prep, meeting_tasks as meeting_tasks_router, workspace, briefing, workflows, export, task_suggestions as task_suggestions_router, recurring_tasks as recurring_tasks_router, agent_patterns, agentfiles, indexing, knowledge, predictions, growth, task_audit, github, push, decisions, sessions, prototypes, models as models_router, trace, providers, since_you_last_looked, agent_undo, mcp_catalog, my_setup, gemini as gemini_router, inbox as inbox_router, spec_drive
 from routers import theme_rollup
 from routers import tool_approvals as tool_approvals_router
 from routers import tack as tack_router
@@ -382,25 +383,34 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(LoopbackGuardMiddleware)
 
 
-_STRICT_INTERNAL_LOOPBACK_HOSTS = {"127.0.0.1", "::1"}
-
-
 def _is_strict_loopback_ip(value: str) -> bool:
-    return value in _STRICT_INTERNAL_LOOPBACK_HOSTS or value.startswith("::ffff:127.")
+    cleaned = value.strip()
+    if not cleaned:
+        return False
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        return bool(mapped.is_loopback)
+    return bool(addr.is_loopback)
 
 
 def _is_strict_internal_loopback(host: str | None, forwarded_for: str | None = None) -> bool:
     """Return True only when client peer (and every X-Forwarded-For hop) is loopback."""
-    if forwarded_for:
+    if forwarded_for is not None:
         for hop in forwarded_for.split(","):
             cleaned_hop = hop.strip()
-            if cleaned_hop and not _is_strict_loopback_ip(cleaned_hop):
+            if not cleaned_hop or not _is_strict_loopback_ip(cleaned_hop):
                 return False
     if host is None:
-        return True
+        return bool(_running_under_pytest())
     cleaned = host.strip()
     if not cleaned:
-        return True
+        return bool(_running_under_pytest())
     if _is_strict_loopback_ip(cleaned):
         return True
     if cleaned == "testclient" and _running_under_pytest():
@@ -489,7 +499,6 @@ app.include_router(parked_tasks_router.router)
 app.include_router(turn_audit_router.router, prefix="/api")
 app.include_router(prototypes.router, prefix="/api")
 app.include_router(models_router.router, prefix="/api")
-app.include_router(probes.router, prefix="/api")
 app.include_router(agent_undo.router, prefix="/api")
 app.include_router(mcp_catalog.router, prefix="/api")
 app.include_router(my_setup.router, prefix="/api")
@@ -965,7 +974,7 @@ async def backfill_chat_ack_bots():
     A backend restart wipes the in-memory ack bot registry but
     ``agent_metadata`` rehydrates from disk. Without this backfill
     every subagent that was mid-flight when the server bounced would
-    lose its ack bot and Tori's inline chat would fall back to
+    lose its ack bot and the user's inline chat would fall back to
     "picked up on next mailbox check" wording for the rest of the
     run. The small asyncio.sleep mirrors the other startup hooks and
     gives the router imports time to settle before we iterate.
@@ -1013,29 +1022,32 @@ async def backfill_stuck_in_progress_tasks():
 
             live_ids = get_running_task_ids()
 
-            # Collect task IDs present in issues.jsonl (the active file).
-            ids_in_active: set[str] = set()
-            for line in issues_path.read_text().strip().splitlines():
+            # Single-pass last-occurrence-wins parse of issues.jsonl so a task
+            # later marked closed or open is never reopened from an earlier row.
+            last_by_id: dict[str, dict] = {}
+            for raw_line in issues_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                stripped = raw_line.strip()
+                if not stripped:
+                    continue
                 try:
-                    entry = json.loads(line)
-                    nid = str(entry.get("id", ""))
-                    if nid:
-                        ids_in_active.add(nid)
+                    entry = json.loads(stripped)
                 except json.JSONDecodeError:
-                    pass
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                nid = str(entry.get("id", "")).strip()
+                if nid:
+                    last_by_id[nid] = entry
+
+            ids_in_active = set(last_by_id.keys())
 
             # Reset stuck tasks in the active file via update_task_status.
-            lines = issues_path.read_text().strip().splitlines()
-            stuck_in_active = [
-                json.loads(line) for line in lines
-                if json.loads(line).get("status") == "in_progress"
-                and str(json.loads(line).get("id", "")) not in live_ids
-            ]
-            for task in stuck_in_active:
-                try:
-                    await svc.update_task_status(str(task["id"]), "open")
-                except Exception:
-                    pass
+            for nid, task in last_by_id.items():
+                if task.get("status") == "in_progress" and nid not in live_ids:
+                    try:
+                        await svc.update_task_status(nid, "open")
+                    except Exception:
+                        pass
 
             # Also scan the rotated file for tasks not present in the active
             # file. A stuck in_progress entry there would be invisible to
@@ -1048,14 +1060,19 @@ async def backfill_stuck_in_progress_tasks():
 
             # last-occurrence-wins across the rotated file
             by_id: dict[str, dict] = {}
-            for line in rotated_path.read_text().strip().splitlines():
+            for raw_line in rotated_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                stripped = raw_line.strip()
+                if not stripped:
+                    continue
                 try:
-                    entry = json.loads(line)
-                    nid = str(entry.get("id", ""))
-                    if nid:
-                        by_id[nid] = entry
+                    entry = json.loads(stripped)
                 except json.JSONDecodeError:
-                    pass
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                nid = str(entry.get("id", "")).strip()
+                if nid:
+                    by_id[nid] = entry
 
             for nid, entry in by_id.items():
                 if (

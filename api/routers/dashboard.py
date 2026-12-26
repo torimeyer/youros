@@ -11,6 +11,7 @@ from services.ostk import ostk, OstkError
 from services.labels_store import labels_store
 from services.task_labels_store import task_labels_store
 from services.task_visibility import (
+    is_ac_child_task,
     is_e2e_task,
     is_session_task,
     is_visible_task,
@@ -62,11 +63,15 @@ async def get_dashboard():
     # view. Everything runs through the shared is_visible_task helper.
     open_tasks = [
         t for t in all_tasks
-        if t.get("status") != "closed"
+        if is_visible_task(t) and not is_ac_child_task(t)
+    ]
+    closed_tasks = [
+        t for t in all_tasks
+        if t.get("status") == "closed"
         and not is_session_task(t)
         and not is_e2e_task(t)
+        and not is_ac_child_task(t)
     ]
-    closed_tasks = [t for t in all_tasks if t.get("status") == "closed"]
 
     p0 = [t for t in open_tasks if t.get("priority") == "P0"]
     p1 = [t for t in open_tasks if t.get("priority") == "P1"]
@@ -254,7 +259,10 @@ async def _build_dashboard_data() -> dict:
     except OstkError:
         all_tasks = []
 
-    open_tasks = [t for t in all_tasks if t.get("status") != "closed" and not is_session_task(t) and not is_e2e_task(t)]
+    open_tasks = [
+        t for t in all_tasks
+        if is_visible_task(t) and not is_ac_child_task(t)
+    ]
 
     return {
         "agents_count": agents_count,

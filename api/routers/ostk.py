@@ -2,35 +2,120 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from pathlib import Path
 
 from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel, field_validator
 from services import ostk_context_pages, recent_deletes
+from services.atomic_io import atomic_write_text
+from services.youros_paths import youros_home
 
 router = APIRouter(tags=["ostk"])
 
 _VERB_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]*$")
 
-_VERBS_FILE = Path(__file__).resolve().parents[2] / "config" / "custom_verbs.jsonl"
+_VERBS_LOCK = threading.RLock()
+_INITIAL_VERBS_FILE = youros_home() / "custom_verbs.jsonl"
+_VERBS_FILE: Path = _INITIAL_VERBS_FILE
+_LEGACY_VERBS_FILE: Path | None = None
+_migrated_verb_pairs: set[tuple[str, str]] = set()
 
 
-def _read_verbs() -> list[dict]:
-    if not _VERBS_FILE.exists():
+def _verbs_file() -> Path:
+    """Resolve the active custom verbs store path under ``youros_home()``."""
+    if _VERBS_FILE != _INITIAL_VERBS_FILE:
+        return Path(_VERBS_FILE)
+    return youros_home() / "custom_verbs.jsonl"
+
+
+def _legacy_verbs_file() -> Path:
+    if _LEGACY_VERBS_FILE is not None:
+        return Path(_LEGACY_VERBS_FILE)
+    import config
+
+    return Path(config.PROJECT_ROOT) / "config" / "custom_verbs.jsonl"
+
+
+def _parse_verbs_jsonl(path: Path) -> list[dict]:
+    if not path.exists():
         return []
-    verbs = []
-    for line in _VERBS_FILE.read_text().splitlines():
-        line = line.strip()
-        if line:
-            verbs.append(json.loads(line))
+    verbs: list[dict] = []
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        name = parsed.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        verbs.append(parsed)
     return verbs
 
 
+def _serialize_verbs(verbs: list[dict]) -> str:
+    return "\n".join(json.dumps(v) for v in verbs) + ("\n" if verbs else "")
+
+
+def _ensure_legacy_verbs_merged(target: Path) -> None:
+    """Idempotently merge legacy ``<repo>/config/custom_verbs.jsonl`` into ``target``.
+
+    Deduplicates by verb ``name`` with ``youros_home()`` entries winning over
+    legacy repo entries, persists atomically, and leaves the legacy file intact.
+    """
+    legacy = _legacy_verbs_file()
+    pair_key = (str(target), str(legacy))
+    if pair_key in _migrated_verb_pairs:
+        return
+    try:
+        if not legacy.exists() or legacy.resolve() == target.resolve():
+            _migrated_verb_pairs.add(pair_key)
+            return
+    except OSError:
+        return
+
+    legacy_verbs = _parse_verbs_jsonl(legacy)
+    home_verbs = _parse_verbs_jsonl(target)
+    if not legacy_verbs:
+        _migrated_verb_pairs.add(pair_key)
+        return
+
+    home_by_name: dict[str, dict] = {v["name"]: v for v in home_verbs}
+    merged_by_name: dict[str, dict] = {}
+    for v in legacy_verbs:
+        v_name = v["name"]
+        if v_name in home_by_name:
+            merged_by_name[v_name] = home_by_name[v_name]
+        elif v_name not in merged_by_name:
+            merged_by_name[v_name] = v
+    for v_name, v in home_by_name.items():
+        merged_by_name[v_name] = v
+
+    merged = list(merged_by_name.values())
+    atomic_write_text(target, _serialize_verbs(merged))
+    _migrated_verb_pairs.add(pair_key)
+
+
+def _read_verbs() -> list[dict]:
+    with _VERBS_LOCK:
+        target = _verbs_file()
+        _ensure_legacy_verbs_merged(target)
+        return _parse_verbs_jsonl(target)
+
+
 def _write_verbs(verbs: list[dict]) -> None:
-    _VERBS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    _VERBS_FILE.write_text(
-        "\n".join(json.dumps(v) for v in verbs) + ("\n" if verbs else "")
-    )
+    with _VERBS_LOCK:
+        target = _verbs_file()
+        atomic_write_text(target, _serialize_verbs(verbs))
 
 
 class VerbCreate(BaseModel):
@@ -47,9 +132,10 @@ class VerbCreate(BaseModel):
 
 @router.post("/ostk/language/verb")
 def register_verb(body: VerbCreate):
-    verbs = _read_verbs()
-    verbs.append({"name": body.name, "description": body.description})
-    _write_verbs(verbs)
+    with _VERBS_LOCK:
+        verbs = _read_verbs()
+        verbs.append({"name": body.name, "description": body.description})
+        _write_verbs(verbs)
     return {"verb": body.name, "status": "registered"}
 
 
@@ -60,11 +146,12 @@ def list_verbs():
 
 @router.delete("/ostk/language/verb/{name}")
 def delete_verb(name: str):
-    verbs = _read_verbs()
-    filtered = [v for v in verbs if v["name"] != name]
-    if len(filtered) == len(verbs):
-        raise HTTPException(status_code=404, detail=f"verb '{name}' not found")
-    _write_verbs(filtered)
+    with _VERBS_LOCK:
+        verbs = _read_verbs()
+        filtered = [v for v in verbs if v["name"] != name]
+        if len(filtered) == len(verbs):
+            raise HTTPException(status_code=404, detail=f"verb '{name}' not found")
+        _write_verbs(filtered)
     recent_deletes.record_id(f"verb:{name}")
     return {"verb": name, "status": "removed"}
 

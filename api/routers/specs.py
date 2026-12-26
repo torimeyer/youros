@@ -563,12 +563,19 @@ def _validate_doc_path(path: str) -> None:
     if ".." in p.parts:
         raise HTTPException(status_code=400, detail="Path traversal not allowed")
 
-    # Expand ~ for absolute path check
-    abs_path = Path(os.path.expanduser(path))
-    is_user_local = (
-        str(abs_path).startswith(str(ostk_module.USER_SPECS_DIR))
-        or str(abs_path).startswith(str(ostk_module.USER_DRAFTS_DIR))
-    )
+    # Expand ~ and resolve canonical paths so sibling prefix spoofs (e.g. specs_evil) fail closed.
+    expanded = os.path.expanduser(path)
+    is_user_local = False
+    if os.path.isabs(expanded):
+        resolved_abs = Path(expanded).resolve()
+        allowed_roots = (
+            Path(ostk_module.USER_SPECS_DIR).resolve(),
+            Path(ostk_module.USER_DRAFTS_DIR).resolve(),
+        )
+        is_user_local = any(
+            resolved_abs != root and resolved_abs.is_relative_to(root)
+            for root in allowed_roots
+        )
 
     if not (
         str(p).startswith("docs/draft/")
@@ -4135,19 +4142,9 @@ async def review_spec(spec_path: str):
 
 def _frontmatter_set_key(text: str, key: str, value: str) -> str:
     """Insert or replace a key in YAML frontmatter. Creates frontmatter if absent."""
-    lines = text.split("\n")
-    if not lines or lines[0].strip() != "---":
-        return f"---\n{key}: {value}\n---\n{text}"
-    close_idx = None
-    for i, line in enumerate(lines[1:], 1):
-        if line.strip() == "---":
-            close_idx = i
-            break
-    if close_idx is None:
-        return f"---\n{key}: {value}\n---\n{text}"
-    inner = [l for l in lines[1:close_idx] if not l.startswith(f"{key}:")]
-    inner.append(f"{key}: {value}")
-    return "\n".join(["---"] + inner + lines[close_idx:])
+    from services.spec_mutations import upsert_frontmatter_key
+
+    return upsert_frontmatter_key(text, key, value)
 
 
 class SpecGithubPrUpdate(BaseModel):
@@ -4776,22 +4773,16 @@ def _inject_frontmatter_key(content: str, key: str, value: str) -> str:
     If the key already exists it is left unchanged. If there is no frontmatter
     the content is returned as-is.
     """
+    from services.spec_mutations import _find_frontmatter_end, upsert_frontmatter_key
+
     lines = content.split("\n")
-    if not lines or lines[0].strip() != "---":
-        return content
-    end_idx = None
-    for i, line in enumerate(lines[1:], 1):
-        if line.strip() == "---":
-            end_idx = i
-            break
+    end_idx = _find_frontmatter_end(lines)
     if end_idx is None:
         return content
-    # Skip if key already present
     fm_block = "\n".join(lines[1:end_idx])
-    if f"\n{key}:" in f"\n{fm_block}" or fm_block.startswith(f"{key}:"):
+    if re.search(rf"(?m)^{re.escape(key)}\s*:", fm_block):
         return content
-    lines.insert(end_idx, f"{key}: {value}")
-    return "\n".join(lines)
+    return upsert_frontmatter_key(content, key, value)
 
 
 def _read_frontmatter_value(text: str, key: str) -> str:
@@ -5265,11 +5256,6 @@ _compat = APIRouter(tags=["docs-compat"])
 @_compat.get("/docs")
 async def list_docs_compat():
     return await list_specs()
-
-
-@_compat.get("/docs/recent")
-async def get_recent_docs_compat():
-    return await get_recent_specs()
 
 
 @_compat.post("/docs/draft")

@@ -549,7 +549,9 @@ def get_cached_subscription_type() -> Optional[str]:
 
 def _find_claude_binary() -> Optional[str]:
     """Return the absolute path to the ``claude`` program or None."""
-    return shutil.which("claude")
+    from services.cli_paths import resolve_cli_binary
+
+    return resolve_cli_binary("claude", env_override="CLAUDE_CLI_PATH")
 
 
 async def _run_auth_status(claude_path: str) -> Optional[dict]:

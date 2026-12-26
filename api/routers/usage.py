@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Query
+from services.cli_paths import resolve_cli_binary
 
 router = APIRouter(tags=["usage"])
 
@@ -299,6 +300,8 @@ def _local_provider_states() -> dict[str, dict[str, Any]]:
     cached_det = claude_code_provider._detection_cache.get("result")
     if not claude_bin:
         claude_conn = "not_installed"
+    elif cached_det is False:
+        claude_conn = "needs_sign_in"
     elif isinstance(cached_det, dict) and cached_det.get("authenticated") is False:
         claude_conn = "needs_sign_in"
     else:
@@ -320,7 +323,7 @@ def _local_provider_states() -> dict[str, dict[str, Any]]:
     # Gemini / Antigravity
     agy_cached = getattr(antigravity_provider, "_status", "")
     agy_bin = antigravity_provider.find_program()
-    gem_bin = shutil.which("gemini")
+    gem_bin = resolve_cli_binary("gemini", env_override="GEMINI_CLI_PATH")
     if agy_cached in ("ready", "needs_sign_in", "not_installed"):
         gemini_conn = agy_cached
     elif agy_bin or gem_bin:
@@ -350,9 +353,11 @@ async def _session_tokens() -> dict[str, Any]:
     if _session_tokens_cached_val is not None and now < _session_tokens_cached_until:
         return _session_tokens_cached_val
 
+    proc = None
     try:
+        ostk_bin = resolve_cli_binary("ostk", env_override="MYOS_OSTK_BIN") or "ostk"
         proc = await asyncio.create_subprocess_exec(
-            "ostk",
+            ostk_bin,
             "profile",
             "tokens",
             "--json",
@@ -362,7 +367,21 @@ async def _session_tokens() -> dict[str, Any]:
         stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
         parsed = json.loads(stdout)
         result = parsed if isinstance(parsed, dict) else {}
+    except asyncio.TimeoutError:
+        if proc is not None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+        result = {}
     except Exception:
+        if proc is not None and getattr(proc, "returncode", None) is None:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
         result = {}
 
     _session_tokens_cached_val = result

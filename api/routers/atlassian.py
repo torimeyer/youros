@@ -17,7 +17,13 @@ from models.schemas import TaskCreate
 from routers.tasks import create_task
 from services import atlassian as atlassian_service
 from services import atlassian_sync
-from services.oauth_state import oauth_states
+from services.oauth_state import (
+    frontend_url as _frontend_url,
+    oauth_states,
+    prune_oauth_states,
+    record_oauth_state,
+    validate_return_to as _validate_return_to,
+)
 
 router = APIRouter(tags=["atlassian"])
 
@@ -36,57 +42,6 @@ ATLASSIAN_OAUTH_SCOPES = (
     # offline_access required for refresh tokens
     "offline_access"
 )
-
-
-def _frontend_url(request: Request) -> str:
-    url = os.environ.get("FRONTEND_URL") or str(request.base_url).rstrip("/")
-    return url.replace("://127.0.0.1:", "://localhost:")
-
-
-def _validate_return_to(return_to: str, default: str, request: Request) -> str:
-    """Return a validated post-OAuth redirect target.
-
-    Accepts only exact same-origin URLs matching FRONTEND_URL or safe relative
-    paths starting with a single slash (blocking protocol-relative URLs,
-    backslashes, and authority spoofs). Anything else falls back to ``default``.
-    """
-    if not return_to or return_to != return_to.strip():
-        return default
-    if any(ch in return_to for ch in ("\r", "\n", "\x00", "\\")):
-        return default
-
-    frontend = _frontend_url(request).rstrip("/")
-    parsed_frontend = urllib.parse.urlparse(frontend)
-    expected_origin = (parsed_frontend.scheme.lower(), parsed_frontend.netloc.lower())
-
-    if return_to.startswith("/"):
-        if return_to.startswith("//") or return_to.startswith("/\\"):
-            return default
-        parsed_rel = urllib.parse.urlparse(return_to)
-        if parsed_rel.scheme or parsed_rel.netloc or "@" in parsed_rel.path:
-            return default
-        candidate = f"{frontend}{return_to}"
-        parsed_cand = urllib.parse.urlparse(candidate)
-        if (
-            (parsed_cand.scheme.lower(), parsed_cand.netloc.lower()) != expected_origin
-            or parsed_cand.username is not None
-            or parsed_cand.password is not None
-            or "@" in parsed_cand.netloc
-        ):
-            return default
-        return candidate
-
-    parsed = urllib.parse.urlparse(return_to)
-    if (
-        parsed.scheme.lower() not in ("http", "https")
-        or not parsed.netloc
-        or parsed.username is not None
-        or parsed.password is not None
-        or "@" in parsed.netloc
-        or (parsed.scheme.lower(), parsed.netloc.lower()) != expected_origin
-    ):
-        return default
-    return return_to
 
 
 class AtlassianConnectRequest(BaseModel):
@@ -128,7 +83,15 @@ async def atlassian_auth(request: Request, return_to: str = "", jira_site: str =
     state = secrets.token_urlsafe(32)
     frontend = _frontend_url(request)
     effective_return_to = _validate_return_to(return_to, f"{frontend}/", request)
-    oauth_states[state] = {"return_to": effective_return_to, "jira_site": jira_site, "confluence_site": confluence_site}
+    record_oauth_state(
+        oauth_states,
+        state,
+        {
+            "return_to": effective_return_to,
+            "jira_site": jira_site,
+            "confluence_site": confluence_site,
+        },
+    )
 
     base_url = str(request.base_url).rstrip("/")
     redirect_uri = f"{base_url}/api/atlassian/callback"
@@ -154,8 +117,10 @@ async def atlassian_callback(
     frontend_url = _frontend_url(request)
 
     if error:
-        return RedirectResponse(f"{frontend_url}/?auth_error={error}")
+        encoded_error = urllib.parse.quote(str(error), safe="")
+        return RedirectResponse(f"{frontend_url}/?auth_error={encoded_error}")
 
+    prune_oauth_states(oauth_states)
     if state not in oauth_states:
         return RedirectResponse(f"{frontend_url}/?auth_error=invalid_state")
     state_data = oauth_states.pop(state)

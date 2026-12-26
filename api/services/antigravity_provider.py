@@ -55,10 +55,9 @@ class AntigravityError(ProgramError):
 
 
 def find_program() -> Optional[str]:
-    override = os.environ.get("ANTIGRAVITY_CLI_PATH", "")
-    candidates = [override, shutil.which("agy") or "", str(Path.home() / ".local/bin/agy"),
-                  "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
-    return next((c for c in candidates if c and os.access(c, os.X_OK)), None)
+    from services.cli_paths import resolve_cli_binary
+
+    return resolve_cli_binary("agy", env_override="ANTIGRAVITY_CLI_PATH")
 
 
 def chat_folder() -> Path:

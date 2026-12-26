@@ -10,7 +10,9 @@ agent is making in api/routers/gmail.py.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+import inspect
+
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from services import gmail_reply as gmail_reply_service
@@ -70,7 +72,7 @@ async def gmail_draft_reply(body: DraftReplyBody) -> dict:
 
 
 @router.get("/gmail/send_capability")
-async def gmail_send_capability() -> dict:
+async def gmail_send_capability(request: Request) -> dict:
     """Return whether the connected Google token can send Gmail.
 
     Shape:
@@ -98,7 +100,11 @@ async def gmail_send_capability() -> dict:
         from routers.drive import drive_auth_url_for_gmail
 
         try:
-            resp = await drive_auth_url_for_gmail()
+            params = inspect.signature(drive_auth_url_for_gmail).parameters
+            if params:
+                resp = await drive_auth_url_for_gmail(request)
+            else:
+                resp = await drive_auth_url_for_gmail()
             reauth_url = resp.get("url") if isinstance(resp, dict) else None
         except Exception:
             # If the consent URL cannot be built (for example, a broken
