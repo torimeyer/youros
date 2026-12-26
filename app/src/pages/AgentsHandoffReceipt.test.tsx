@@ -146,7 +146,7 @@ describe('HandoffRuntimeModal', () => {
   })
 })
 
-describe('Agents page Hand Off Runtime + ReceiptPanel integration', () => {
+describe('Agents page Continue with another AI + ReceiptPanel integration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     window.localStorage.clear()
@@ -156,7 +156,7 @@ describe('Agents page Hand Off Runtime + ReceiptPanel integration', () => {
     useAppStore.setState({ chatOpen: true, osName: 'yourOS', darkMode: true })
   })
 
-  it('renders Hand Off Runtime button and ReceiptPanel on expanded Active agent and executes handoff + receipt actions', async () => {
+  it('renders Continue with another AI button and ReceiptPanel on expanded Active agent and executes handoff + receipt actions', async () => {
     window.sessionStorage.setItem(
       'myos.agents.activeExpanded.v1',
       JSON.stringify({ 'worker-active': true })
@@ -220,8 +220,12 @@ describe('Agents page Hand Off Runtime + ReceiptPanel integration', () => {
     })
 
     // Journey 3: Open HandoffRuntimeModal from /agents and confirm handoff
-    fireEvent.click(screen.getByTestId('handoff-agent-worker-active'))
+    const activeHandoffBtn = screen.getByTestId('handoff-agent-worker-active')
+    expect(activeHandoffBtn).toHaveTextContent('Continue with another AI')
+    expect(activeHandoffBtn).toHaveClass('shrink-0', 'whitespace-nowrap')
+    fireEvent.click(activeHandoffBtn)
     expect(screen.getByTestId('handoff-runtime-modal')).toBeInTheDocument()
+    expect(screen.getByTestId('handoff-still-running-note')).toHaveTextContent('worker-active is still running')
 
     fireEvent.click(screen.getByTestId('confirm-handoff-btn'))
     await waitFor(() => {
@@ -234,7 +238,7 @@ describe('Agents page Hand Off Runtime + ReceiptPanel integration', () => {
     })
   })
 
-  it('renders Hand Off Runtime button and ReceiptPanel on failed agent in Recent tab', async () => {
+  it('renders Continue with another AI button and ReceiptPanel on failed agent in Recent tab', async () => {
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/agents' || path.startsWith('/agents?')) {
         return Promise.resolve({
@@ -305,7 +309,7 @@ describe('Agents page Hand Off Runtime + ReceiptPanel integration', () => {
   })
 })
 
-describe('Tasks page Hand Off Runtime integration', () => {
+describe('Tasks page Continue with another AI integration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     window.localStorage.clear()
@@ -342,7 +346,7 @@ describe('Tasks page Hand Off Runtime integration', () => {
     fireEvent.click(taskRow)
 
     const handoffBtn = await screen.findByTestId('handoff-task-3096')
-    expect(handoffBtn).toBeInTheDocument()
+    expect(handoffBtn).toHaveTextContent('Continue with another AI')
 
     fireEvent.click(handoffBtn)
     expect(screen.getByTestId('handoff-runtime-modal')).toBeInTheDocument()

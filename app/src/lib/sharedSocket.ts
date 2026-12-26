@@ -31,6 +31,7 @@ type Channel = {
   ws: WebSocket | null
   listeners: Set<Listener>
   reconnectTimer: ReturnType<typeof setTimeout> | null
+  needsReconnect: boolean
   // True once the last listener has unsubscribed and the channel is being
   // torn down. Guards against a queued reconnect re-opening a dead channel.
   closing: boolean
@@ -51,13 +52,77 @@ function wsConnectingState(): number {
     : 0
 }
 
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && Boolean(document.hidden)
+}
+
 // One entry per channel path. A channel exists only while it has at least
 // one listener; it is deleted from the map when the final listener leaves.
 const channels = new Map<string, Channel>()
+let visibilityListenerAttached = false
+
+function onDocumentVisibilityChange() {
+  if (isDocumentHidden()) {
+    for (const ch of channels.values()) {
+      if (ch.reconnectTimer !== null) {
+        clearTimeout(ch.reconnectTimer)
+        ch.reconnectTimer = null
+        ch.needsReconnect = true
+      }
+    }
+    return
+  }
+
+  for (const ch of channels.values()) {
+    if (!ch.closing && ch.listeners.size > 0 && ch.ws === null && ch.needsReconnect) {
+      ch.needsReconnect = false
+      openSocket(ch)
+    }
+  }
+}
+
+function ensureVisibilityListener() {
+  if (visibilityListenerAttached || typeof document === 'undefined') return
+  document.addEventListener('visibilitychange', onDocumentVisibilityChange)
+  visibilityListenerAttached = true
+}
+
+function removeVisibilityListenerIfIdle() {
+  if (!visibilityListenerAttached || channels.size > 0 || typeof document === 'undefined') return
+  document.removeEventListener('visibilitychange', onDocumentVisibilityChange)
+  visibilityListenerAttached = false
+}
 
 function wsUrl(path: string): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   return `${protocol}//${window.location.host}${path}`
+}
+
+function scheduleReconnect(channel: Channel) {
+  // Only schedule a reconnect if the channel is still wanted (has
+  // listeners) and is not being torn down. Exactly one reconnect timer
+  // can be pending per channel, so a reconnect can never spawn a second
+  // socket.
+  if (channel.closing || channel.listeners.size === 0) return
+  ensureVisibilityListener()
+  if (isDocumentHidden()) {
+    if (channel.reconnectTimer !== null) {
+      clearTimeout(channel.reconnectTimer)
+      channel.reconnectTimer = null
+    }
+    channel.needsReconnect = true
+    return
+  }
+  channel.needsReconnect = false
+  if (channel.reconnectTimer !== null) return
+  channel.reconnectTimer = setTimeout(() => {
+    channel.reconnectTimer = null
+    if (isDocumentHidden()) {
+      channel.needsReconnect = true
+      return
+    }
+    openSocket(channel)
+  }, RECONNECT_MS)
 }
 
 function openSocket(channel: Channel) {
@@ -72,11 +137,19 @@ function openSocket(channel: Channel) {
     return
   }
 
+  if (channel.reconnectTimer !== null) {
+    clearTimeout(channel.reconnectTimer)
+    channel.reconnectTimer = null
+  }
+  channel.needsReconnect = false
+
   let ws: WebSocket
   try {
     ws = new WebSocket(wsUrl(channel.url))
   } catch (e) {
     reportError(`Shared socket connect error (${channel.url})`, e)
+    for (const l of Array.from(channel.listeners)) l.onClose?.()
+    scheduleReconnect(channel)
     return
   }
   channel.ws = ws
@@ -118,21 +191,13 @@ function openSocket(channel: Channel) {
     // Tell listeners the channel went down so they can start their own
     // HTTP fallback if they have one.
     for (const l of channel.listeners) l.onClose?.()
-    // Only schedule a reconnect if the channel is still wanted (has
-    // listeners) and is not being torn down. Exactly one reconnect timer
-    // can be pending per channel, so a reconnect can never spawn a second
-    // socket.
-    if (channel.closing || channel.listeners.size === 0) return
-    if (channel.reconnectTimer !== null) return
-    channel.reconnectTimer = setTimeout(() => {
-      channel.reconnectTimer = null
-      openSocket(channel)
-    }, RECONNECT_MS)
+    scheduleReconnect(channel)
   }
 }
 
 function teardownChannel(channel: Channel) {
   channel.closing = true
+  channel.needsReconnect = false
   if (channel.reconnectTimer !== null) {
     clearTimeout(channel.reconnectTimer)
     channel.reconnectTimer = null
@@ -159,6 +224,7 @@ function teardownChannel(channel: Channel) {
     }
   }
   channels.delete(channel.url)
+  removeVisibilityListenerIfIdle()
 }
 
 /**
@@ -175,16 +241,23 @@ export function subscribeSharedSocket(path: string, listener: Listener): () => v
       ws: null,
       listeners: new Set(),
       reconnectTimer: null,
+      needsReconnect: false,
       closing: false,
     }
     channels.set(path, channel)
+    ensureVisibilityListener()
     channel.listeners.add(listener)
     openSocket(channel)
   } else {
     channel.listeners.add(listener)
-    // If a previous teardown was in flight for this exact object but a new
-    // subscriber arrived, make sure the socket is (re)opened.
+    // If a previous teardown was in flight for this exact object or a
+    // reconnect timer was waiting, clear the timer and reopen immediately
+    // so two sockets or duplicate timers can never race.
     channel.closing = false
+    if (channel.reconnectTimer !== null) {
+      clearTimeout(channel.reconnectTimer)
+      channel.reconnectTimer = null
+    }
     openSocket(channel)
     if (channel.ws?.readyState === wsOpenState()) {
       listener.onOpen?.()
@@ -216,4 +289,5 @@ export function _resetSharedSockets(): void {
     teardownChannel(ch)
   }
   channels.clear()
+  removeVisibilityListenerIfIdle()
 }

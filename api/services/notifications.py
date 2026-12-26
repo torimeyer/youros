@@ -6,12 +6,17 @@ app restarts and git pulls without ever touching the repo.
 
 from __future__ import annotations
 
-import json
+import asyncio
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
+
+from services.atomic_io import atomic_write_json, locked_json_load
 from services.youros_paths import youros_home
+
+_captured_loop: Optional[asyncio.AbstractEventLoop] = None
 
 MYOS_DIR = youros_home()
 NOTIFICATIONS_FILE = MYOS_DIR / "notifications.json"
@@ -92,61 +97,104 @@ class Notification:
 
 
 class NotificationsService:
-    def _load(self) -> list[Notification]:
-        MYOS_DIR.mkdir(parents=True, exist_ok=True)
-        if not NOTIFICATIONS_FILE.exists():
-            return []
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+
+    def _capture_running_loop(self) -> Optional[asyncio.AbstractEventLoop]:
+        global _captured_loop
         try:
-            raw = json.loads(NOTIFICATIONS_FILE.read_text())
-            notifications = [Notification.from_dict(d) for d in raw]
-        except (json.JSONDecodeError, OSError):
-            return []
-        # One-time trim for users whose store was built before the cap
-        # existed. Writes the trimmed version back immediately so the
-        # unread badge drops on the very next poll.
-        if len(notifications) > MAX_NOTIFICATIONS:
-            notifications = notifications[:MAX_NOTIFICATIONS]
-            try:
-                NOTIFICATIONS_FILE.write_text(
-                    json.dumps([n.to_dict() for n in notifications], indent=2)
-                )
-            except OSError:
-                pass
+            loop = asyncio.get_running_loop()
+            _captured_loop = loop
+            return loop
+        except RuntimeError:
+            return None
 
-        # Prune stale roadmap_ready entries whose roadmap file no longer
-        # exists on disk. These can accumulate when test runs write to the
-        # real notification store before the conftest isolation fixture is
-        # applied, or when a user deletes their roadmap.md. Without this
-        # guard the badge stays lit forever even though no roadmap exists.
-        pruned = [
-            n for n in notifications
-            if not (
-                n.type == "roadmap_ready"
-                and n.metadata.get("roadmap_path")
-                and not Path(n.metadata["roadmap_path"]).exists()
+    def _publish_snapshot(self) -> None:
+        """Best-effort broadcast of the latest notification snapshot onto the WS bus."""
+        try:
+            from services.notifications_events import bus
+
+            payload = {"notifications": [n.to_dict() for n in self.list_all()]}
+
+            async def _emit() -> None:
+                try:
+                    await bus.publish("snapshot", payload)
+                except Exception:
+                    pass
+
+            loop = self._capture_running_loop()
+            if loop is not None:
+                loop.create_task(_emit())
+                return
+            if _captured_loop is not None and _captured_loop.is_running():
+                _captured_loop.call_soon_threadsafe(lambda: _captured_loop.create_task(_emit()))
+        except Exception:
+            pass
+
+    def _load(self) -> list[Notification]:
+        with self._lock:
+            MYOS_DIR.mkdir(parents=True, exist_ok=True)
+            if not NOTIFICATIONS_FILE.exists():
+                return []
+            raw = locked_json_load(
+                NOTIFICATIONS_FILE,
+                list,
+                lock=self._lock,
+                quarantine_corrupt=True,
             )
-        ]
-        if len(pruned) < len(notifications):
-            try:
-                NOTIFICATIONS_FILE.write_text(
-                    json.dumps([n.to_dict() for n in pruned], indent=2)
-                )
-            except OSError:
-                pass
-            notifications = pruned
+            notifications = [
+                Notification.from_dict(d) for d in raw if isinstance(d, dict)
+            ]
+            # One-time trim for users whose store was built before the cap
+            # existed. Writes the trimmed version back immediately so the
+            # unread badge drops on the very next poll.
+            if len(notifications) > MAX_NOTIFICATIONS:
+                notifications = notifications[:MAX_NOTIFICATIONS]
+                try:
+                    atomic_write_json(
+                        NOTIFICATIONS_FILE,
+                        [n.to_dict() for n in notifications],
+                    )
+                except OSError:
+                    pass
 
-        return notifications
+            # Prune stale roadmap_ready entries whose roadmap file no longer
+            # exists on disk. These can accumulate when test runs write to the
+            # real notification store before the conftest isolation fixture is
+            # applied, or when a user deletes their roadmap.md. Without this
+            # guard the badge stays lit forever even though no roadmap exists.
+            pruned = [
+                n for n in notifications
+                if not (
+                    n.type == "roadmap_ready"
+                    and n.metadata.get("roadmap_path")
+                    and not Path(n.metadata["roadmap_path"]).exists()
+                )
+            ]
+            if len(pruned) < len(notifications):
+                try:
+                    atomic_write_json(
+                        NOTIFICATIONS_FILE,
+                        [n.to_dict() for n in pruned],
+                    )
+                except OSError:
+                    pass
+                notifications = pruned
+
+            return notifications
 
     def _save(self, notifications: list[Notification]) -> None:
-        MYOS_DIR.mkdir(parents=True, exist_ok=True)
-        # Enforce the cap on every save so the store can never grow past
-        # MAX_NOTIFICATIONS even if an older version of this service wrote
-        # more entries before the cap existed.
-        if len(notifications) > MAX_NOTIFICATIONS:
-            notifications = notifications[:MAX_NOTIFICATIONS]
-        NOTIFICATIONS_FILE.write_text(
-            json.dumps([n.to_dict() for n in notifications], indent=2)
-        )
+        with self._lock:
+            MYOS_DIR.mkdir(parents=True, exist_ok=True)
+            # Enforce the cap on every save so the store can never grow past
+            # MAX_NOTIFICATIONS even if an older version of this service wrote
+            # more entries before the cap existed.
+            if len(notifications) > MAX_NOTIFICATIONS:
+                notifications = notifications[:MAX_NOTIFICATIONS]
+            atomic_write_json(
+                NOTIFICATIONS_FILE,
+                [n.to_dict() for n in notifications],
+            )
 
     def _target_key(self, n: Notification) -> Optional[str]:
         """Return a stable identity for dedup on (type, target).
@@ -174,76 +222,45 @@ class NotificationsService:
         metadata: Optional[dict] = None,
         target: Optional[str] = None,
     ) -> Notification:
-        notifications = self._load()
-        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            notifications = self._load()
+            now_iso = datetime.now(timezone.utc).isoformat()
 
-        # Build merged metadata so the target lives alongside the caller's
-        # own fields and gets persisted.
-        merged_metadata = dict(metadata or {})
-        if target is not None and "target" not in merged_metadata:
-            merged_metadata["target"] = target
+            # Build merged metadata so the target lives alongside the caller's
+            # own fields and gets persisted.
+            merged_metadata = dict(metadata or {})
+            if target is not None and "target" not in merged_metadata:
+                merged_metadata["target"] = target
 
-        n = Notification(
-            id=str(uuid.uuid4()),
-            type=type,
-            title=title,
-            body=body,
-            action_label=action_label,
-            action_url=action_url,
-            read=False,
-            created_at=now_iso,
-            metadata=merged_metadata,
-        )
+            n = Notification(
+                id=str(uuid.uuid4()),
+                type=type,
+                title=title,
+                body=body,
+                action_label=action_label,
+                action_url=action_url,
+                read=False,
+                created_at=now_iso,
+                metadata=merged_metadata,
+            )
 
-        # Singleton-event dedup: for types that represent a single
-        # user-facing event (e.g. ``roadmap_ready``), collapse any
-        # recent unread row of the same type into the incoming one no
-        # matter what target it carries. Upstream callers can legitimately
-        # fire these from multiple code paths per completion, and users
-        # must see at most one toast per burst.
-        if type in _SINGLETON_EVENT_TYPES:
-            now_dt = datetime.now(timezone.utc)
-            for existing in notifications:
-                if existing.type != type or existing.read:
-                    continue
-                try:
-                    existing_dt = datetime.fromisoformat(existing.created_at)
-                except (TypeError, ValueError):
-                    continue
-                if now_dt - existing_dt > _SINGLETON_EVENT_WINDOW:
-                    continue
-                existing.created_at = now_iso
-                existing.title = title
-                existing.body = body
-                existing.action_label = action_label
-                existing.action_url = action_url
-                prev_count = int(existing.metadata.get("count", 1) or 1)
-                existing.metadata = {
-                    **existing.metadata,
-                    **merged_metadata,
-                    "count": prev_count + 1,
-                }
-                self._save(notifications)
-                return existing
-
-        # Dedup: if a notification with the same (type, target) already
-        # exists, refresh its timestamp and bump a count instead of inserting
-        # a new row. For one-shot types like spec_complete the dedup applies
-        # even after the user has read it — a spec that shipped once never
-        # needs to announce itself again. For other types the dedup only
-        # applies while unread, so re-triggerable events (agent completion,
-        # etc.) still show up after the user clears the tray.
-        _PERMANENT_DEDUP_TYPES = {"spec_complete"}
-        new_target = self._target_key(n)
-        if new_target is not None:
-            for existing in notifications:
-                if (
-                    existing.type == type
-                    and (existing.type in _PERMANENT_DEDUP_TYPES or not existing.read)
-                    and self._target_key(existing) == new_target
-                ):
-                    if existing.type in _PERMANENT_DEDUP_TYPES:
-                        return existing  # already announced; never refresh timestamp
+            # Singleton-event dedup: for types that represent a single
+            # user-facing event (e.g. ``roadmap_ready``), collapse any
+            # recent unread row of the same type into the incoming one no
+            # matter what target it carries. Upstream callers can legitimately
+            # fire these from multiple code paths per completion, and users
+            # must see at most one toast per burst.
+            if type in _SINGLETON_EVENT_TYPES:
+                now_dt = datetime.now(timezone.utc)
+                for existing in notifications:
+                    if existing.type != type or existing.read:
+                        continue
+                    try:
+                        existing_dt = datetime.fromisoformat(existing.created_at)
+                    except (TypeError, ValueError):
+                        continue
+                    if now_dt - existing_dt > _SINGLETON_EVENT_WINDOW:
+                        continue
                     existing.created_at = now_iso
                     existing.title = title
                     existing.body = body
@@ -256,16 +273,51 @@ class NotificationsService:
                         "count": prev_count + 1,
                     }
                     self._save(notifications)
+                    self._publish_snapshot()
                     return existing
 
-        notifications.insert(0, n)
+            # Dedup: if a notification with the same (type, target) already
+            # exists, refresh its timestamp and bump a count instead of inserting
+            # a new row. For one-shot types like spec_complete the dedup applies
+            # even after the user has read it: a spec that shipped once never
+            # needs to announce itself again. For other types the dedup only
+            # applies while unread, so re-triggerable events (agent completion,
+            # etc.) still show up after the user clears the tray.
+            _PERMANENT_DEDUP_TYPES = {"spec_complete"}
+            new_target = self._target_key(n)
+            if new_target is not None:
+                for existing in notifications:
+                    if (
+                        existing.type == type
+                        and (existing.type in _PERMANENT_DEDUP_TYPES or not existing.read)
+                        and self._target_key(existing) == new_target
+                    ):
+                        if existing.type in _PERMANENT_DEDUP_TYPES:
+                            return existing  # already announced; never refresh timestamp
+                        existing.created_at = now_iso
+                        existing.title = title
+                        existing.body = body
+                        existing.action_label = action_label
+                        existing.action_url = action_url
+                        prev_count = int(existing.metadata.get("count", 1) or 1)
+                        existing.metadata = {
+                            **existing.metadata,
+                            **merged_metadata,
+                            "count": prev_count + 1,
+                        }
+                        self._save(notifications)
+                        self._publish_snapshot()
+                        return existing
 
-        # Cap the store. Drop the oldest entries once we exceed the limit
-        # so the bell can never show hundreds of stale unread items.
-        if len(notifications) > MAX_NOTIFICATIONS:
-            notifications = notifications[:MAX_NOTIFICATIONS]
+            notifications.insert(0, n)
 
-        self._save(notifications)
+            # Cap the store. Drop the oldest entries once we exceed the limit
+            # so the bell can never show hundreds of stale unread items.
+            if len(notifications) > MAX_NOTIFICATIONS:
+                notifications = notifications[:MAX_NOTIFICATIONS]
+
+            self._save(notifications)
+            self._publish_snapshot()
 
         # Fire a web push notification so the user sees it even when
         # the browser tab is in the background or closed.
@@ -302,36 +354,48 @@ class NotificationsService:
             pass
 
     def list_all(self) -> list[Notification]:
+        self._capture_running_loop()
         return self._load()
 
     def list_unread(self) -> list[Notification]:
         return [n for n in self._load() if not n.read]
 
     def mark_read(self, notification_id: str) -> bool:
-        notifications = self._load()
-        found = False
-        for n in notifications:
-            if n.id == notification_id:
-                n.read = True
-                found = True
-        if found:
-            self._save(notifications)
-        return found
+        with self._lock:
+            notifications = self._load()
+            found = False
+            for n in notifications:
+                if n.id == notification_id:
+                    n.read = True
+                    found = True
+            if found:
+                self._save(notifications)
+                self._publish_snapshot()
+            return found
 
     def mark_all_read(self) -> None:
-        notifications = self._load()
-        for n in notifications:
-            n.read = True
-        self._save(notifications)
+        with self._lock:
+            notifications = self._load()
+            for n in notifications:
+                n.read = True
+            self._save(notifications)
+            self._publish_snapshot()
 
     def delete(self, notification_id: str) -> bool:
-        notifications = self._load()
-        original_count = len(notifications)
-        notifications = [n for n in notifications if n.id != notification_id]
-        if len(notifications) < original_count:
-            self._save(notifications)
-            return True
-        return False
+        with self._lock:
+            notifications = self._load()
+            original_count = len(notifications)
+            notifications = [n for n in notifications if n.id != notification_id]
+            if len(notifications) < original_count:
+                self._save(notifications)
+                self._publish_snapshot()
+                return True
+            return False
+
+    def clear(self) -> None:
+        with self._lock:
+            self._save([])
+            self._publish_snapshot()
 
     def has_unread_of_type(self, type: str) -> bool:
         return any(n.type == type and not n.read for n in self._load())

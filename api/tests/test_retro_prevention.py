@@ -54,6 +54,12 @@ ROUTER_TEST_ALIASES = {
     "ostk": ("test_ostk_language.py",),
     "contacts": ("test_contacts.py", "test_1310_contacts.py"),
     "usage": ("test_usage.py", "test_1299_usage.py"),
+    "ai_import": ("test_ai_tool_importer.py",),
+    "capture": ("test_quick_capture.py",),
+    "engine": ("test_engine_ownership.py",),
+    "focus": ("test_focus_session.py",),
+    "menubar": ("test_menubar_and_lifecycle.py",),
+    "nudges": ("test_smart_nudges.py",),
 }
 
 # Routers that are tiny pass-throughs or covered by integration tests only.

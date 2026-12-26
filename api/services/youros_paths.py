@@ -49,14 +49,14 @@ def data_path(*parts: str) -> Path:
 
 
 def specs_dir() -> Path:
-    """User specs directory. Honors MYOS_USER_SPECS_DIR / YOUROS_USER_SPECS_DIR."""
-    env = os.environ.get("MYOS_USER_SPECS_DIR") or os.environ.get("YOUROS_USER_SPECS_DIR")
+    """User specs directory. Honors YOUROS_USER_SPECS_DIR / MYOS_USER_SPECS_DIR."""
+    env = os.environ.get("YOUROS_USER_SPECS_DIR") or os.environ.get("MYOS_USER_SPECS_DIR")
     return Path(env).expanduser() if env else youros_home() / "specs"
 
 
 def drafts_dir() -> Path:
-    """User drafts directory. Honors MYOS_USER_DRAFTS_DIR / YOUROS_USER_DRAFTS_DIR."""
-    env = os.environ.get("MYOS_USER_DRAFTS_DIR") or os.environ.get("YOUROS_USER_DRAFTS_DIR")
+    """User drafts directory. Honors YOUROS_USER_DRAFTS_DIR / MYOS_USER_DRAFTS_DIR."""
+    env = os.environ.get("YOUROS_USER_DRAFTS_DIR") or os.environ.get("MYOS_USER_DRAFTS_DIR")
     return Path(env).expanduser() if env else youros_home() / "drafts"
 
 

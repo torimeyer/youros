@@ -357,4 +357,76 @@ describe('Jira page', () => {
       expect(screen.getByTestId('jira-oauth-connect')).toBeInTheDocument()
     })
   })
+
+  it('ignores stale detail responses when switching between Jira issue keys', async () => {
+    let resolveFirst!: (val: unknown) => void
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path.includes('/atlassian/status')) {
+        return Promise.resolve({ connected: true, email: 'user@example.com', site: 'example.atlassian.net' })
+      }
+      if (path.includes('/atlassian/jira/issues')) {
+        return Promise.resolve({
+          issues: [
+            { key: 'PROJ-1', summary: 'First issue', status: 'To Do', priority: 'Low', type: 'Task', updated: '2026-04-29T00:00:00Z', url: 'https://example.atlassian.net/browse/PROJ-1' },
+            { key: 'PROJ-2', summary: 'Second issue', status: 'In Progress', priority: 'High', type: 'Bug', updated: '2026-04-29T00:00:00Z', url: 'https://example.atlassian.net/browse/PROJ-2' },
+          ],
+        })
+      }
+      if (path.includes('/atlassian/jira/issue/PROJ-1')) {
+        return new Promise((res) => {
+          resolveFirst = res
+        })
+      }
+      if (path.includes('/atlassian/jira/issue/PROJ-2')) {
+        return Promise.resolve({
+          key: 'PROJ-2',
+          summary: 'Second issue detail',
+          description_html: '<p>Second body</p>',
+          status: 'In Progress',
+          priority: 'High',
+          type: 'Bug',
+          assignee: 'Alice',
+          reporter: 'Bob',
+          created: '2026-01-01T00:00:00Z',
+          updated: '2026-04-29T00:00:00Z',
+          url: 'https://example.atlassian.net/browse/PROJ-2',
+          comments: [],
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderJira('/jira/PROJ-1')
+    await waitFor(() => expect(resolveFirst).toBeTypeOf('function'))
+
+    // Navigate back to list and open PROJ-2 before PROJ-1 finishes
+    fireEvent.click(screen.getByRole('button', { name: /Back to issues/i }))
+    await waitFor(() => expect(screen.getByTestId('jira-issue-row-PROJ-2')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('jira-issue-row-PROJ-2'))
+
+    await waitFor(() => {
+      expect(screen.getByText('Second issue detail')).toBeInTheDocument()
+    })
+
+    // Resolve stale PROJ-1 response; it must NOT overwrite PROJ-2
+    await act(async () => {
+      resolveFirst({
+        key: 'PROJ-1',
+        summary: 'Stale first issue detail',
+        description_html: '<p>First body</p>',
+        status: 'To Do',
+        priority: 'Low',
+        type: 'Task',
+        assignee: 'Alice',
+        reporter: 'Bob',
+        created: '2026-01-01T00:00:00Z',
+        updated: '2026-04-29T00:00:00Z',
+        url: 'https://example.atlassian.net/browse/PROJ-1',
+        comments: [],
+      })
+    })
+
+    expect(screen.getByText('Second issue detail')).toBeInTheDocument()
+    expect(screen.queryByText('Stale first issue detail')).toBeNull()
+  })
 })

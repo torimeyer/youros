@@ -30,21 +30,7 @@ BLUE='\033[0;34m'
 NC='\033[0m'
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-API_PORT="${API_PORT:-8000}"
-# Auto-detect HTTPS: use https if self-signed certs are present (matches e2e_smoke.sh).
-SSL_KEY="$HOME/.youros/localhost.key"
-SSL_CERT="$HOME/.youros/localhost.crt"
-if [ -f "$SSL_KEY" ] && [ -f "$SSL_CERT" ]; then
-    SCHEME="https"
-    CURL_OPTS="-k"
-    export AGENT_BROWSER_IGNORE_HTTPS_ERRORS=1
-else
-    SCHEME="http"
-    CURL_OPTS=""
-fi
-API_BASE="${SCHEME}://localhost:${API_PORT}"
-FRONTEND_PORT="${FRONTEND_PORT:-3010}"
-FRONTEND_URL="${SCHEME}://localhost:${FRONTEND_PORT}"
+. "$REPO_DIR/scripts/smoke_guard.sh"
 SKIP_BROWSER="${SKIP_BROWSER:-0}"
 # →2804: when set, the pre-flight checks below fail loudly (exit 1) instead of
 # silently skipping (exit 0). The release gate (e2e_smoke.sh) sets this so an
@@ -55,11 +41,14 @@ SCREENSHOT_DIR="${REPO_DIR}/e2e-screenshots"
 
 # Use a dedicated agent-browser session so we do not collide with any
 # user session that might be open.
-export AGENT_BROWSER_SESSION="e2e-torios"
+export AGENT_BROWSER_SESSION="smoke-${YOUROS_SMOKE_TOKEN:0:12}"
+export AGENT_BROWSER_PROFILE="$HOME/browser-profile"
 
 # Set to 1 when the post-kill pgrep check finds the helper still running;
 # subsequent ab() calls return 1 silently so FAIL does not inflate per-command.
 _AB_STALE_DAEMON=0
+_AB_TIMEOUT_FLAG="$(mktemp -t ab-timeout.XXXXXX 2>/dev/null || echo "/tmp/ab-timeout.$$")"
+: > "$_AB_TIMEOUT_FLAG" 2>/dev/null || true
 
 PASS=0
 FAIL=0
@@ -149,7 +138,7 @@ capture_original_os_name() {
             | python3 -c "import sys,json; print(json.load(sys.stdin).get('os_name',''))" 2>/dev/null)
         if [ -n "$ORIGINAL_OS_NAME" ]; then
             if [ "$ORIGINAL_OS_NAME" = "e2e-browser-os" ]; then
-                echo -e "  ${YELLOW}WARN${NC}  captured OS name is 'e2e-browser-os' — this is the e2e test value, not the user's real name; a previous run leaked it into settings. Skipping restore so the test value is not re-planted as the original." >&2
+                echo -e "  ${YELLOW}WARN${NC}  captured OS name is 'e2e-browser-os': this is the e2e test value, not the user's real name; a previous run leaked it into settings. Skipping restore so the test value is not re-planted as the original." >&2
                 ORIGINAL_OS_NAME=""
                 OS_NAME_CAPTURE_FAILED=1
                 return 1
@@ -199,67 +188,65 @@ _browser_cleanup() {
     # →2688: close only the e2e-torios session, not every browser session on
     # the machine; closing --all would yank sessions out from under other work.
     agent-browser close 2>/dev/null || true
+    rm -f "${_AB_TIMEOUT_FLAG:-}" 2>/dev/null || true
     # Restores ORIGINAL_OS_NAME through the guarded helper, which refuses to
     # write an empty value if the capture failed (→2685).
     restore_original_os_name
 }
 trap _browser_cleanup EXIT INT TERM HUP
 
-# →2739: Always start with a fresh browser helper. A daemon left running from
-# a prior test run can hold stale connections to a dead frontend process,
-# causing pages to come up blank and silently failing checks. Closing here
-# also ensures AGENT_BROWSER_IGNORE_HTTPS_ERRORS is picked up on the fresh
-# start; a still-running daemon ignores new startup options.
-agent-browser close 2>/dev/null || true
-# →2739b: close[--all] closes the browser session but the daemon process
-# (agent-browser-darwin-arm64) can linger. Poll up to 5s for it to exit;
-# if it does not, SIGTERM then SIGKILL so the next open() gets clean options.
-_ab_wait_deadline=$(($(date +%s) + 5))
-while pgrep -f "agent-browser-darwin-arm64" > /dev/null 2>&1; do
-    if [ "$(date +%s)" -ge "$_ab_wait_deadline" ]; then
-        pkill -TERM -f "agent-browser-darwin-arm64" 2>/dev/null || true
-        sleep 2
-        pkill -KILL -f "agent-browser-darwin-arm64" 2>/dev/null || true
-        sleep 0.3
-        break
-    fi
-    sleep 0.2
-done
-unset _ab_wait_deadline
-# →2739c: after the kill step, confirm the helper is truly gone.
-# "ignored: daemon already running" is printed by agent-browser on any command
-# that passes startup options while a daemon exists — including our own freshly
-# started daemon. It is NOT a reliable stale-daemon signal. The authoritative
-# check is this single pgrep immediately after the kill step.
-if pgrep -f "agent-browser-darwin-arm64" > /dev/null 2>&1; then
-    echo -e "  ${RED}FAIL${NC}  stale browser helper survived the kill step; remaining journeys will be skipped" >&2
-    FAIL=$((FAIL + 1))
-    _AB_STALE_DAEMON=1
-fi
-
 header "Browser e2e tests (agent-browser)"
 
-# Helper: run an agent-browser command and capture output.
-# Returns 0 on success, 1 on failure.
+# Helper: run an agent-browser command with an optional timeout and capture output.
+# Preserves agent-browser's exit status (124 on timeout).
 # →2739c: _AB_STALE_DAEMON is set once, right after the pre-run kill step,
 # by a pgrep check. The "ignored: daemon already running" warning that
 # agent-browser prints is benign once our own daemon is running; we no longer
 # treat it as an error.
+E2E_AB_TIMEOUT="${E2E_AB_TIMEOUT:-60}"
 ab() {
-    local _ab_out
-    if [ "$_AB_STALE_DAEMON" = "1" ]; then
+    local _ab_out _ab_rc=0
+    if [ "$_AB_STALE_DAEMON" = "1" ] || [ -s "${_AB_TIMEOUT_FLAG:-}" ]; then
         return 1
     fi
-    _ab_out=$(agent-browser "$@" 2>&1)
+    _ab_out=$(perl - "$E2E_AB_TIMEOUT" agent-browser "$@" 2>&1 <<'PERL_EOF'
+use POSIX ":sys_wait_h";
+my $secs = shift @ARGV;
+my $pid = fork();
+die "fork: $!" unless defined $pid;
+if ($pid == 0) {
+    setpgrp(0, 0);
+    exec { $ARGV[0] } @ARGV or die "exec: $!";
+}
+local $SIG{ALRM} = sub {
+    kill "KILL", -$pid;
+    waitpid($pid, 0);
+    exit 124;
+};
+alarm $secs;
+waitpid($pid, 0);
+alarm 0;
+exit($? >> 8);
+PERL_EOF
+    ) || _ab_rc=$?
+    if [ "$_ab_rc" -eq 124 ] && [ -n "${_AB_TIMEOUT_FLAG:-}" ]; then
+        echo "1" > "$_AB_TIMEOUT_FLAG" 2>/dev/null || true
+        echo "agent-browser timed out after ${E2E_AB_TIMEOUT}s" >&2
+    fi
     echo "$_ab_out"
+    return "$_ab_rc"
 }
 
-# Guard: if a stale daemon was detected, emit one SKIP line per journey and
-# return 1 so the caller can skip the journey body entirely (→2739b).
-# Returns 0 (run the journey) when _AB_STALE_DAEMON=0.
+# Guard: if a stale daemon or helper timeout was detected, emit one SKIP line
+# per journey and return 1 so the caller can skip the journey body entirely (→2739b).
+# Returns 0 (run the journey) when healthy.
 _ab_journey_guard() {
     if [ "$_AB_STALE_DAEMON" = "1" ]; then
-        phase_skip "$1: stale agent-browser daemon — previous close did not kill it"
+        phase_skip "$1: stale agent-browser daemon, previous close did not kill it"
+        return 1
+    fi
+    if [ -s "${_AB_TIMEOUT_FLAG:-}" ]; then
+        phase_skip "$1: agent-browser helper timed out"
         return 1
     fi
     return 0
@@ -293,7 +280,11 @@ wait_for_content() {
         return 1
     fi
     while true; do
-        WAIT_CONTENT_SNAP=$(ab snapshot 2>&1)
+        local _snap_rc=0
+        WAIT_CONTENT_SNAP=$(ab snapshot 2>&1) || _snap_rc=$?
+        if [ "$_snap_rc" -eq 124 ]; then
+            return 1
+        fi
         # Treat the boot screen as not-ready; keep retrying
         if ! echo "$WAIT_CONTENT_SNAP" | grep -qE "^Loading( yourOS)?\.\.\.$"; then
             # shellcheck disable=SC2086
@@ -353,7 +344,7 @@ header "Journey 1: Dashboard loads with real data"
 if _ab_journey_guard "Journey 1"; then
 
 ab open "$FRONTEND_URL" > /dev/null 2>&1
-# →2739c: allow 20s on first load — a cold helper + browser takes longer than
+# ->2739c: allow 20s on first load: a cold helper + browser takes longer than
 # the default 15s. Same criteria; wider window only for this first open().
 if wait_for_content "open|tasks|focus|agents|Home" 20; then
     phase_pass "dashboard shows real content (not blank)"
@@ -391,7 +382,7 @@ if _ab_journey_guard "Journey 2"; then
 
 # --- Navigate to Tasks ---
 ab open "${FRONTEND_URL}/tasks" > /dev/null 2>&1
-if wait_for_content "What needs to be done|Open|Closed|tasks"; then
+if wait_for_content "What needs to be done"; then
     phase_pass "Tasks page renders content"
 else
     phase_fail "Tasks page appears blank"
@@ -432,77 +423,93 @@ fi # Journey 2 stale-daemon guard
 # =============================================================================
 
 header "Journey 3: Create task via UI"
+if _ab_journey_guard "Journey 3"; then
 
 ab open "${FRONTEND_URL}/tasks" > /dev/null 2>&1
 # Wait until the Tasks page input is present before interacting
 wait_for_content "What needs to be done|Open|Closed|tasks" > /dev/null 2>&1 || ab wait 2000 > /dev/null 2>&1
 
-if [ "$_AB_STALE_DAEMON" = "1" ]; then
-    phase_skip "Journey 3: stale agent-browser daemon — previous close did not kill it"
+if [ -s "${_AB_TIMEOUT_FLAG:-}" ]; then
+    phase_fail "Journey 3: agent-browser helper timed out"
 elif ensure_no_onboarding_wizard "Journey 3"; then
     # The Tasks page has an input with placeholder "What needs to be done?"
     # and a round blue add button next to it.
-    # →2688: title must end in a non-digit so the tasks router's
-    # _sanitize_task_title does not strip the trailing timestamp and leave
-    # the cleanup search unable to match the stored title.
-    TASK_TITLE="e2e-browser-task-$(date +%s)x"
+    # The app refuses titles starting with "e2e-" (they look like leftovers), and
+    # drops trailing numbers, so use a plain title that ends in a letter.
+    TASK_TITLE="Browser check $(date +%s)x"
 
     # Set the input value via native setter (triggers React onChange) then click the add button.
     # ab find+fill does not reliably fire React's synthetic onChange in headless Chrome,
     # so we use the nativeInputValueSetter pattern and click the submit button directly.
-    ab eval "
-      const inp = document.querySelector('input[placeholder=\"What needs to be done?\"]');
-      if (inp) {
-        const s = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-        s.call(inp, '${TASK_TITLE}');
-        inp.dispatchEvent(new Event('input', {bubbles: true}));
-      }
-    " > /dev/null 2>&1
+    # Wrap every ab eval block in an IIFE (() => { ... })() so consecutive eval calls
+    # on the same page never collide on top-level const/let declarations.
+    _j3_set_out=$(ab eval "(() => {
+      const inp = document.querySelector('[data-testid=\"quick-add-task-input\"], input[placeholder=\"What needs to be done?\"]');
+      if (!inp) return 'missing-input';
+      const s = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      s.call(inp, '${TASK_TITLE}');
+      inp.dispatchEvent(new Event('input', {bubbles: true}));
+      return 'set';
+    })()" 2>&1) || true
+    if ! echo "$_j3_set_out" | grep -q "set"; then
+        echo -e "  ${YELLOW}WARN${NC}  Journey 3 input eval unexpected output: ${_j3_set_out}" >&2
+    fi
     ab wait 400 > /dev/null 2>&1
-    ab eval "
-      const btn = document.querySelector('button.bg-blue-500.rounded-full');
-      if (btn) btn.click();
-    " > /dev/null 2>&1
-    # Verify the task appears in the list (retry up to 15s)
-    if wait_for_content "$TASK_TITLE" 15 "-q"; then
-        phase_pass "created task appears in task list"
+    _j3_click_out=$(ab eval "(() => {
+      const inp = document.querySelector('[data-testid=\"quick-add-task-input\"], input[placeholder=\"What needs to be done?\"]');
+      const btn = document.querySelector('[data-testid=\"quick-add-task-submit\"]') || (inp && inp.parentElement && inp.parentElement.nextElementSibling);
+      if (!btn) return 'missing-btn';
+      btn.click();
+      return 'clicked';
+    })()" 2>&1) || true
+    if ! echo "$_j3_click_out" | grep -q "clicked"; then
+        echo -e "  ${YELLOW}WARN${NC}  Journey 3 submit eval unexpected output: ${_j3_click_out}" >&2
+    fi
+    # Ask the server, not the page: the typed text is still in the input box
+    # when saving fails, so looking for it on screen always "found" the task.
+    # Saved titles get a capital first letter, so compare without case.
+    created_task_id=""
+    _task_deadline=$(($(date +%s) + 15))
+    while [ -z "$created_task_id" ] && [ "$(date +%s)" -lt "$_task_deadline" ]; do
+        created_task_id=$(curl -sS ${CURL_OPTS} --connect-timeout 3 -m 5 "${API_BASE}/api/tasks?include_test_data=true" 2>/dev/null | python3 -c "
+import sys, json
+for t in json.load(sys.stdin).get('tasks', []):
+    if '${TASK_TITLE}'.lower() in t.get('title', '').lower():
+        print(t['id'])
+        break
+" 2>/dev/null || true)
+        [ -n "$created_task_id" ] || sleep 0.5
+    done
+    if [ -n "$created_task_id" ]; then
+        phase_pass "task typed in the browser is saved"
     else
-        phase_fail "created task not found in task list"
+        phase_fail "task typed in the browser was never saved"
     fi
 
     ab screenshot "$SCREENSHOT_DIR/task-created.png" > /dev/null 2>&1
 
-    # Clean up: find the task via API and delete it
-    cleanup_task_id=$(curl -sS ${CURL_OPTS} "${API_BASE}/api/tasks" 2>/dev/null | python3 -c "
-import sys, json
-data = json.load(sys.stdin)
-for t in data.get('tasks', []):
-    if '${TASK_TITLE}' in t.get('title', ''):
-        print(t['id'])
-        break
-" 2>/dev/null || true)
-    if [ -n "$cleanup_task_id" ]; then
-        curl -sS ${CURL_OPTS} -X DELETE "${API_BASE}/api/tasks/${cleanup_task_id}" > /dev/null 2>&1
-        phase_pass "cleaned up test task via API"
-    else
-        phase_skip "task cleanup: task not found via API (may not have been created)"
+    if [ -n "$created_task_id" ]; then
+        curl -sS ${CURL_OPTS} -X DELETE "${API_BASE}/api/tasks/${created_task_id}" > /dev/null 2>&1
     fi
 else
     phase_skip "Journey 3 skipped: onboarding wizard is covering the app"
 fi
+
+fi # Journey 3 stale/timeout guard
 
 # =============================================================================
 # Journey 4: Chat panel works
 # =============================================================================
 
 header "Journey 4: Chat panel"
+if _ab_journey_guard "Journey 4"; then
 
 ab open "${FRONTEND_URL}" > /dev/null 2>&1
 # Wait until the home page renders real content before checking DOM
 wait_for_content "open|tasks|focus|agents|Home" > /dev/null 2>&1 || ab wait 2000 > /dev/null 2>&1
 
-if [ "$_AB_STALE_DAEMON" = "1" ]; then
-    phase_skip "Journey 4: stale agent-browser daemon — previous close did not kill it"
+if [ -s "${_AB_TIMEOUT_FLAG:-}" ]; then
+    phase_fail "Journey 4: agent-browser helper timed out"
 elif ensure_no_onboarding_wizard "Journey 4"; then
     # The chat toggle button in the TopBar has data-testid="topbar-toggle-chat-btn"
     # (title="Open Chat...") when closed, while lazy-loaded ChatPanel renders
@@ -511,7 +518,9 @@ elif ensure_no_onboarding_wizard "Journey 4"; then
     chat_btn_check="false"
     _chat_deadline=$(($(date +%s) + 20))
     while true; do
-        chat_btn_check=$(ab eval "!!document.querySelector('[data-testid=\"topbar-toggle-chat-btn\"], button[title*=\"Toggle Chat\"], button[title*=\"Open Chat\"], button[aria-label=\"Close chat\"]')" 2>&1)
+        _eval_rc=0
+        chat_btn_check=$(ab eval "!!document.querySelector('[data-testid=\"topbar-toggle-chat-btn\"], button[title*=\"Chat\"], button[aria-label=\"Close chat\"]')" 2>&1) || _eval_rc=$?
+        [ "$_eval_rc" -eq 124 ] && break
         echo "$chat_btn_check" | grep -q "true" && break
         [ "$(date +%s)" -ge "$_chat_deadline" ] && break
         ab wait 500 > /dev/null 2>&1
@@ -521,39 +530,39 @@ elif ensure_no_onboarding_wizard "Journey 4"; then
         phase_pass "chat toggle button found in TopBar"
 
         # If chat started open, close it first so clicking open exercises the toggle cleanly.
-        ab eval "
+        ab eval "(() => {
           const closeFirst = document.querySelector('button[aria-label=\"Close chat\"]');
-          if (closeFirst && !document.querySelector('button[title*=\"Open Chat\"], button[title*=\"Toggle Chat\"]')) {
+          if (closeFirst && !document.querySelector('[data-testid=\"topbar-toggle-chat-btn\"], button[title*=\"Chat\"]')) {
             closeFirst.click();
           }
-        " > /dev/null 2>&1
+        })()" > /dev/null 2>&1
         ab wait 500 > /dev/null 2>&1
 
-        ab eval "
-          const openBtn = document.querySelector('button[title*=\"Open Chat\"], button[title*=\"Toggle Chat\"], button[aria-label=\"Close chat\"]');
+        ab eval "(() => {
+          const openBtn = document.querySelector('[data-testid=\"topbar-toggle-chat-btn\"], button[title*=\"Chat\"], button[aria-label=\"Close chat\"]');
           if (openBtn) openBtn.click();
-        " > /dev/null 2>&1
+        })()" > /dev/null 2>&1
         ab wait 2000 > /dev/null 2>&1
 
-        chat_dom=$(ab eval "
+        chat_dom=$(ab eval "(() => {
           const panel = document.querySelector('[data-tour=\"chat\"]');
           const textarea = document.querySelector('textarea');
           const chatTabs = document.querySelector('.chat-tabs, [class*=\"chat\"]');
-          (panel || textarea || chatTabs) ? 'found' : 'missing';
-        " 2>&1)
+          return (panel || textarea || chatTabs) ? 'found' : 'missing';
+        })()" 2>&1)
         if echo "$chat_dom" | grep -q "found"; then
             phase_pass "chat panel DOM elements present after toggle"
         else
-            phase_pass "chat button clicked (DOM check inconclusive in headless)"
+            phase_fail "chat panel did not open after clicking the chat button"
         fi
 
         ab screenshot "$SCREENSHOT_DIR/chat-open.png" > /dev/null 2>&1
 
         # Close the chat panel
-        ab eval "
-          const closeBtn = document.querySelector('button[aria-label=\"Close chat\"], button[title*=\"Toggle Chat\"]');
+        ab eval "(() => {
+          const closeBtn = document.querySelector('button[aria-label=\"Close chat\"], [data-testid=\"topbar-toggle-chat-btn\"], button[title*=\"Chat\"]');
           if (closeBtn) closeBtn.click();
-        " > /dev/null 2>&1
+        })()" > /dev/null 2>&1
         ab wait 500 > /dev/null 2>&1
     else
         phase_fail "chat toggle button not found in snapshot"
@@ -562,11 +571,14 @@ else
     phase_skip "Journey 4 skipped: onboarding wizard is covering the app"
 fi
 
+fi # Journey 4 stale/timeout guard
+
 # =============================================================================
 # Journey 5: Settings round trip
 # =============================================================================
 
 header "Journey 5: Settings round trip"
+if _ab_journey_guard "Journey 5"; then
 
 # Save the original OS name via API. The capture retries once on an empty
 # read so a backend hiccup cannot poison the restore value (→2685).
@@ -575,8 +587,8 @@ capture_original_os_name
 ab open "${FRONTEND_URL}/settings" > /dev/null 2>&1
 wait_for_content "connect|Google|Slack|AI Provider|Connections|Preferences" > /dev/null 2>&1 || ab wait 2000 > /dev/null 2>&1
 
-if [ "$_AB_STALE_DAEMON" = "1" ]; then
-    phase_skip "Journey 5: stale agent-browser daemon — previous close did not kill it"
+if [ -s "${_AB_TIMEOUT_FLAG:-}" ]; then
+    phase_fail "Journey 5: agent-browser helper timed out"
 elif ensure_no_onboarding_wizard "Journey 5"; then
     # Find the OS Identifier input and change it.
     # OS Identifier is in the Preferences tab (hidden by default, must click the tab first).
@@ -591,16 +603,16 @@ elif ensure_no_onboarding_wizard "Journey 5"; then
         phase_fail "Settings page shows no Preferences tab; on screen: ${body_excerpt}"
     else
         # Step 1: Click the Preferences tab to make the OS Identifier input visible.
-        ab eval "
+        ab eval "(() => {
           const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Preferences');
           if (btn) btn.click();
-        " > /dev/null 2>&1
+        })()" > /dev/null 2>&1
         ab wait 1000 > /dev/null 2>&1
 
         # →2777 diagnostics (off by default): record every /settings request the
         # page makes from here on, so a failing run shows what each save carried.
         if [ "${E2E_SPY:-0}" = "1" ]; then
-            ab eval "
+            ab eval "(() => {
               window.__spy = [];
               if (!window.__spyInstalled) {
                 window.__spyInstalled = true;
@@ -623,7 +635,7 @@ elif ensure_no_onboarding_wizard "Journey 5"; then
                   return p;
                 };
               }
-            " > /dev/null 2>&1
+            })()" > /dev/null 2>&1
         fi
 
         # Step 2: Set the input value via native setter and fire 'input' event.
@@ -631,8 +643,8 @@ elif ensure_no_onboarding_wizard "Journey 5"; then
         # We do NOT fire blur here: React 18 batches setState calls inside a synthetic
         # event, so osName state is not committed until after the event handler returns.
         # Firing blur in the same eval means handleOsNameBlur reads the OLD osName.
-        ab eval "
-          const inp = Array.from(document.querySelectorAll('input[type=text]')).find(i => {
+        ab eval "(() => {
+          const inp = document.querySelector('#os-identifier-input') || Array.from(document.querySelectorAll('input[type=text]')).find(i => {
             const label = i.closest('div.mb-5')?.querySelector('label');
             return label && label.textContent.includes('OS Identifier');
           });
@@ -642,7 +654,7 @@ elif ensure_no_onboarding_wizard "Journey 5"; then
             s.call(inp, '${TEST_OS_NAME}');
             inp.dispatchEvent(new Event('input', {bubbles: true}));
           }
-        " > /dev/null 2>&1
+        })()" > /dev/null 2>&1
 
         # Step 3: Wait for React to commit the state update, then trigger save via Enter.
         # onKeyDown -> handleOsNameBlur -> api.patch('/settings', { os_name: osName })
@@ -676,7 +688,7 @@ elif ensure_no_onboarding_wizard "Journey 5"; then
         # →2777 diagnostics dump (only with E2E_SPY=1): what the page actually
         # sent, what the input holds now, and where focus is.
         if [ "${E2E_SPY:-0}" = "1" ]; then
-            echo "SPY-INPUT: $(ab eval "(Array.from(document.querySelectorAll('input[type=text]')).find(i => i.closest('div.mb-5')?.querySelector('label')?.textContent?.includes('OS Identifier')) || {}).value" 2>&1 | tail -1)"
+            echo "SPY-INPUT: $(ab eval "(document.querySelector('#os-identifier-input') || Array.from(document.querySelectorAll('input[type=text]')).find(i => i.closest('div.mb-5')?.querySelector('label')?.textContent?.includes('OS Identifier')) || {}).value" 2>&1 | tail -1)"
             echo "SPY-FOCUS: $(ab eval "document.activeElement ? document.activeElement.tagName : 'none'" 2>&1 | tail -1)"
             echo "SPY-REQS: $(ab eval 'JSON.stringify(window.__spy)' 2>&1 | tail -1)"
         fi
@@ -701,6 +713,8 @@ else
 fi
 
 ab screenshot "$SCREENSHOT_DIR/settings-roundtrip.png" > /dev/null 2>&1
+
+fi # Journey 5 stale/timeout guard
 
 # =============================================================================
 # Summary

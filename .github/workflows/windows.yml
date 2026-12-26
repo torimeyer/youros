@@ -89,7 +89,12 @@ jobs:
             tests/test_mcp_catalog.py \
             tests/test_upgrade.py \
             tests/test_projects_delete.py \
-            -q
+            tests/test_spec_mutations.py \
+            tests/test_spec_receipts.py \
+            tests/test_conversation_index.py \
+            tests/test_lock_overlap.py \
+            tests/test_search.py \
+            --timeout-method=thread -q
 
   install-and-smoke:
     name: Windows Install, Start, Chat, and Uninstall

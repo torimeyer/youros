@@ -452,7 +452,7 @@ async def test_chat_create_tasks_from_roadmap_parses_and_creates(tmp_path):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["status"] == "ok"
-    assert "Created 3 needles" in body["reply"]
+    assert "Created 3 tasks" in body["reply"]
     assert body["roadmap_path"].endswith("roadmap.md")
     assert captured["kind"] == "roadmap_from_chat"
     assert captured["priority"] == "P2"

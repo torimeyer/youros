@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import asyncio
 import json
 import os
@@ -522,6 +523,7 @@ async def test_upgrade_ostk_uses_tarball_name_without_v_prefix(tmp_path):
             resp = MagicMock()
             resp.status_code = 200
             resp.json.return_value = {"tag_name": "v4.2.1"}
+            resp.text = f"{hashlib.sha256(tar_bytes).hexdigest()}  ostk.tar.gz"
             return resp
 
         def stream(self, method, url, **kwargs):

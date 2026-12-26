@@ -58,10 +58,39 @@ function renderTasks() {
 }
 
 /**
- * Single-select status filter. Clicking a pill selects it exclusively.
+ * Open the multi-select status dropdown menu if it is not already open.
+ */
+function openStatusMenu() {
+  if (!screen.queryByTestId('status-filter-menu')) {
+    fireEvent.click(screen.getByTestId('status-filter-trigger'))
+  }
+}
+
+/**
+ * Select a single status exclusively in the multi-select status dropdown,
+ * or reset to All.
  */
 function selectOnlyStatus(status: 'all' | 'open' | 'in_progress' | 'closed') {
-  fireEvent.click(screen.getByTestId(`status-filter-${status}`))
+  openStatusMenu()
+  fireEvent.click(screen.getByTestId('status-filter-all'))
+  if (status !== 'all') {
+    fireEvent.click(screen.getByTestId(`status-filter-checkbox-${status}`))
+  }
+}
+
+/**
+ * Toggle a single status checkbox inside the multi-select status dropdown.
+ */
+function toggleStatus(status: 'open' | 'in_progress' | 'closed') {
+  openStatusMenu()
+  fireEvent.click(screen.getByTestId(`status-filter-checkbox-${status}`))
+}
+
+/**
+ * Change the sort dropdown value.
+ */
+function selectSortBy(value: 'date-desc' | 'date-asc' | 'status' | 'label' | 'wave') {
+  fireEvent.change(screen.getByTestId('sort-by-select'), { target: { value } })
 }
 
 describe('Tasks page', () => {
@@ -151,13 +180,13 @@ describe('Tasks page', () => {
       expect(screen.getByText('Fix login bug')).toBeInTheDocument()
     })
 
-    // Open filter drawer to access status filter buttons
+    openStatusMenu()
 
-    const openButton = screen.getByTestId('status-filter-open')
-    expect(openButton).toHaveTextContent('3')
+    const openOption = screen.getByTestId('status-filter-open')
+    expect(openOption).toHaveTextContent('3')
 
-    const closedButton = screen.getByTestId('status-filter-closed')
-    expect(closedButton).toHaveTextContent('1')
+    const closedOption = screen.getByTestId('status-filter-closed')
+    expect(closedOption).toHaveTextContent('1')
   })
 
   it('defaults to All filter (shows all tasks including closed)', async () => {
@@ -167,7 +196,9 @@ describe('Tasks page', () => {
       expect(screen.getByText('Fix login bug')).toBeInTheDocument()
     })
 
-    // "All" pill must be active by default
+    // Status dropdown defaults to "Status: All"
+    expect(screen.getByTestId('status-filter-trigger')).toHaveTextContent('Status: All')
+    openStatusMenu()
     expect(screen.getByTestId('status-filter-all').getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByText('Fix login bug')).toBeInTheDocument()
     expect(screen.getByText('Add dark mode')).toBeInTheDocument()
@@ -191,20 +222,40 @@ describe('Tasks page', () => {
     expect(screen.queryByText('Old completed task')).not.toBeInTheDocument()
   })
 
-  it('single-select: clicking a second pill replaces the first selection', async () => {
+  it('multi-select status dropdown filters by any selected status and resets on All', async () => {
+    const multiTasks = [
+      { id: 'r1', title: 'Running work', priority: 'P0', status: 'open', created_at: '2026-05-11T12:00:03.000Z', goal: null, label_ids: [] },
+      { id: 'o1', title: 'Open work', priority: 'P1', status: 'open', created_at: '2026-05-11T12:00:02.000Z', goal: null, label_ids: [] },
+      { id: 'c1', title: 'Closed work', priority: 'P2', status: 'closed', created_at: '2024-01-01T00:00:00Z', goal: null, label_ids: [] },
+    ]
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/tasks' || path.startsWith('/tasks?')) return Promise.resolve({ tasks: multiTasks })
+      if (path === '/labels') return Promise.resolve({ labels: [] })
+      if (path === '/agents') return Promise.resolve({ agents: [{ status: 'running', task_id: 'r1' }] })
+      return Promise.resolve({})
+    })
+
     renderTasks()
 
     await waitFor(() => {
-      expect(screen.getByText('Fix login bug')).toBeInTheDocument()
+      expect(screen.getByTestId('task-in-progress-indicator-r1')).toBeInTheDocument()
     })
 
-    selectOnlyStatus('open')
-    expect(screen.getByTestId('status-filter-open').getAttribute('aria-pressed')).toBe('true')
-    expect(screen.getByTestId('status-filter-all').getAttribute('aria-pressed')).toBe('false')
+    // Select both In progress and Open
+    toggleStatus('in_progress')
+    toggleStatus('open')
 
-    selectOnlyStatus('closed')
-    expect(screen.getByTestId('status-filter-closed').getAttribute('aria-pressed')).toBe('true')
-    expect(screen.getByTestId('status-filter-open').getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByTestId('status-filter-trigger')).toHaveTextContent('Status: In progress, Open')
+    expect(screen.getByText('Running work')).toBeInTheDocument()
+    expect(screen.getByText('Open work')).toBeInTheDocument()
+    expect(screen.queryByText('Closed work')).not.toBeInTheDocument()
+
+    // Clicking All resets to show everything including Closed
+    fireEvent.click(screen.getByTestId('status-filter-all'))
+    expect(screen.getByTestId('status-filter-trigger')).toHaveTextContent('Status: All')
+    expect(screen.getByText('Running work')).toBeInTheDocument()
+    expect(screen.getByText('Open work')).toBeInTheDocument()
+    expect(screen.getByText('Closed work')).toBeInTheDocument()
   })
 
   it('clicking Closed filter shows only closed tasks', async () => {
@@ -270,7 +321,7 @@ describe('Tasks page', () => {
     await waitFor(() => {
       expect(screen.getByText('Running task (older)')).toBeInTheDocument()
     })
-    expect(screen.getByTestId('status-filter-all').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByTestId('status-filter-trigger')).toHaveTextContent('Status: All')
 
     const body = document.body.textContent || ''
     expect(body.indexOf('Running task (older)')).toBeLessThan(body.indexOf('Open task (newer)'))
@@ -311,7 +362,7 @@ describe('Tasks page', () => {
     renderTasks()
 
     await waitFor(() => {
-      expect(screen.getByTestId('status-filter-closed')).toBeInTheDocument()
+      expect(screen.getByTestId('status-filter-trigger')).toBeInTheDocument()
     })
     selectOnlyStatus('closed')
 
@@ -349,7 +400,7 @@ describe('Tasks page', () => {
 
     renderTasks()
     await waitFor(() => {
-      expect(screen.getByTestId('status-filter-closed')).toBeInTheDocument()
+      expect(screen.getByTestId('status-filter-trigger')).toBeInTheDocument()
     })
     selectOnlyStatus('closed')
 
@@ -366,15 +417,15 @@ describe('Tasks page', () => {
     expect(screen.queryByTestId('closed-sort-oldest')).not.toBeInTheDocument()
   })
 
-  it('sort-by buttons are rendered in the filter drawer', async () => {
+  it('sort-by dropdown is rendered with all sort options', async () => {
     renderTasks()
     await waitFor(() => {
       expect(screen.getByText('Fix login bug')).toBeInTheDocument()
     })
-    expect(screen.getByTestId('sort-by-date-desc')).toBeInTheDocument()
-    expect(screen.getByTestId('sort-by-date-asc')).toBeInTheDocument()
-    expect(screen.getByTestId('sort-by-status')).toBeInTheDocument()
-    expect(screen.getByTestId('sort-by-label')).toBeInTheDocument()
+    const select = screen.getByTestId('sort-by-select') as HTMLSelectElement
+    expect(select).toBeInTheDocument()
+    const values = Array.from(select.options).map((o) => o.value)
+    expect(values).toEqual(['date-desc', 'date-asc', 'status', 'label', 'wave'])
   })
 
   it('sort by date ascending shows oldest task first', async () => {
@@ -393,13 +444,13 @@ describe('Tasks page', () => {
       expect(screen.getByText('Newest task')).toBeInTheDocument()
     })
 
-    // All view: fixed sort (status → priority → date), newest first by default
+    // All view: fixed sort (status -> priority -> date), newest first by default
     const defaultBody = document.body.textContent || ''
     expect(defaultBody.indexOf('Newest task')).toBeLessThan(defaultBody.indexOf('Oldest task'))
 
     // Open filter respects date-asc sortBy
     selectOnlyStatus('open')
-    fireEvent.click(screen.getByTestId('sort-by-date-asc'))
+    selectSortBy('date-asc')
     await waitFor(() => {
       const ascBody = document.body.textContent || ''
       expect(ascBody.indexOf('Oldest task')).toBeLessThan(ascBody.indexOf('Newest task'))
@@ -424,7 +475,7 @@ describe('Tasks page', () => {
 
     // Open filter respects label sortBy
     selectOnlyStatus('open')
-    fireEvent.click(screen.getByTestId('sort-by-label'))
+    selectSortBy('label')
     await waitFor(() => {
       const body = document.body.textContent || ''
       // Bug (l1) < Docs (l2), so Alpha task should appear before Zebra task
@@ -456,9 +507,9 @@ describe('Tasks page', () => {
       expect(screen.getByText('Closed new P3')).toBeInTheDocument()
     })
 
-    // All view is the default — switch to it explicitly to be safe
+    // All view is the default; switch to it explicitly to be safe
     selectOnlyStatus('all')
-    fireEvent.click(screen.getByTestId('sort-by-date-desc'))
+    selectSortBy('date-desc')
 
     await waitFor(() => {
       const body = document.body.textContent || ''
@@ -573,7 +624,7 @@ describe('Tasks page', () => {
       expect(screen.getByText('Fix login bug')).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByTestId('status-filter-closed'))
+    selectOnlyStatus('closed')
 
     await waitFor(() => {
       expect(screen.getByText('Old completed task')).toBeInTheDocument()
@@ -602,6 +653,33 @@ describe('Tasks page', () => {
     // "Docs" label should appear on task 3
     const docsLabels = screen.getAllByText('Docs')
     expect(docsLabels.length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('renders label pills in a dedicated row below the title with an accessible remove button', async () => {
+    const mockedDelete = vi.mocked(api.delete)
+    mockedDelete.mockResolvedValue({ label_ids: [] })
+
+    renderTasks()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('task-labels-row-1')).toBeInTheDocument()
+    })
+
+    const titleEl = screen.getByTestId('task-title-1')
+    const labelsRow = screen.getByTestId('task-labels-row-1')
+    // Labels row must be a sibling below the title container, not inside the title row
+    expect(titleEl.parentElement?.contains(labelsRow)).toBe(false)
+    expect(labelsRow.previousElementSibling?.contains(titleEl)).toBe(true)
+
+    // Task without labels renders no empty labels row
+    expect(screen.queryByTestId('task-labels-row-2')).not.toBeInTheDocument()
+
+    // Accessible remove button removes the label via the API
+    const removeBtn = within(labelsRow).getByRole('button', { name: 'Remove Bug label' })
+    fireEvent.click(removeBtn)
+    await waitFor(() => {
+      expect(mockedDelete).toHaveBeenCalledWith('/tasks/1/labels/l1')
+    })
   })
 
   it('shows "No tasks match this filter" when filter yields no results', async () => {
@@ -679,8 +757,8 @@ describe('Tasks page', () => {
 
   // --- Stale Indicator ---
 
-  it('shows stale indicator on open tasks older than 7 days', async () => {
-    const oldDate = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString()
+  it('shows stale indicator on open tasks older than 90 days, labeled by age', async () => {
+    const oldDate = new Date(Date.now() - 100 * 24 * 60 * 60 * 1000).toISOString()
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/tasks' || path.startsWith('/tasks?')) return Promise.resolve({
         tasks: [
@@ -698,7 +776,7 @@ describe('Tasks page', () => {
       expect(screen.getByText('Old open task')).toBeInTheDocument()
     })
 
-    const staleLabels = screen.getAllByText('stale')
+    const staleLabels = screen.getAllByLabelText('Over 90 days old, time to review')
     expect(staleLabels).toHaveLength(1)
   })
 
@@ -720,17 +798,17 @@ describe('Tasks page', () => {
       expect(screen.queryByText('Old closed task')).not.toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByTestId('status-filter-closed'))
+    selectOnlyStatus('closed')
 
     await waitFor(() => {
       expect(screen.getByText('Old closed task')).toBeInTheDocument()
     })
 
-    expect(screen.queryByText('stale')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Over 90 days old, time to review')).not.toBeInTheDocument()
   })
 
-  it('does not show stale indicator on tasks created less than 7 days ago', async () => {
-    const recentDate = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString()
+  it('does not show stale indicator on tasks created less than 90 days ago', async () => {
+    const recentDate = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString()
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/tasks' || path.startsWith('/tasks?')) return Promise.resolve({
         tasks: [
@@ -747,7 +825,7 @@ describe('Tasks page', () => {
       expect(screen.getByText('Recent task')).toBeInTheDocument()
     })
 
-    expect(screen.queryByText('stale')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Over 90 days old, time to review')).not.toBeInTheDocument()
   })
 
   // --- Labels tab ---
@@ -761,6 +839,44 @@ describe('Tasks page', () => {
 
     const labelsTab = screen.getByRole('button', { name: 'Labels' })
     expect(labelsTab).toBeInTheDocument()
+  })
+
+  it('clicking a label on the Labels tab filters Tasks and clearing the chip restores all tasks', async () => {
+    renderTasks()
+
+    await waitFor(() => {
+      expect(screen.getByText('Fix login bug')).toBeInTheDocument()
+      expect(screen.getByText('Add dark mode')).toBeInTheDocument()
+      expect(screen.getByText('Write docs')).toBeInTheDocument()
+    })
+
+    // Switch to the Labels tab
+    fireEvent.click(screen.getByRole('button', { name: 'Labels' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('label-row-l2')).toBeInTheDocument()
+    })
+
+    // Click the "Docs" label (only task 3 "Write docs" has l2)
+    fireEvent.click(within(screen.getByTestId('label-row-l2')).getByText('Docs'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('active-label-filter-chip')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('active-label-filter-chip')).toHaveTextContent('Docs')
+    expect(screen.getByText('Write docs')).toBeInTheDocument()
+    expect(screen.queryByText('Fix login bug')).not.toBeInTheDocument()
+    expect(screen.queryByText('Add dark mode')).not.toBeInTheDocument()
+
+    // Clear the active label filter chip and verify all tasks return
+    fireEvent.click(screen.getByTestId('clear-label-filter'))
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('active-label-filter-chip')).not.toBeInTheDocument()
+    })
+    expect(screen.getByText('Fix login bug')).toBeInTheDocument()
+    expect(screen.getByText('Add dark mode')).toBeInTheDocument()
+    expect(screen.getByText('Write docs')).toBeInTheDocument()
   })
 
   // --- Kanban tab ---
@@ -1136,7 +1252,7 @@ describe('Tasks page', () => {
     fireEvent.click(screen.getByTestId('task-row-1'))
 
     await waitFor(() => {
-      expect(screen.getByText('This needle is standalone. No blockers, no dependencies, no related needles.')).toBeInTheDocument()
+      expect(screen.getByText('This task is standalone. No blockers, no dependencies, no related tasks.')).toBeInTheDocument()
     })
   })
 
@@ -1433,6 +1549,22 @@ describe('Tasks page', () => {
       expect(screen.queryByText('Deep linked task')).not.toBeInTheDocument()
     })
 
+    it('finds a closed task the default list leaves out', async () => {
+      const openOnly = focusTasks.filter((t) => t.status !== 'closed')
+      mockedApiGet.mockImplementation((path: string) => {
+        if (path === '/tasks?include_closed=true') return Promise.resolve({ tasks: focusTasks })
+        if (path === '/tasks') return Promise.resolve({ tasks: openOnly })
+        if (path === '/labels') return Promise.resolve({ labels: [] })
+        return Promise.resolve({})
+      })
+      renderWithFocus('\u2192125')
+
+      await waitFor(() => {
+        expect(screen.getByTestId('task-title-\u2192125')).toBeInTheDocument()
+        expect(screen.getByTestId('briefing-panel')).toBeInTheDocument()
+      })
+    })
+
     it('does nothing when ?focus=<unknown-id> is given', async () => {
       renderWithFocus('\u2192999')
 
@@ -1493,6 +1625,7 @@ describe('Tasks page', () => {
       await waitFor(() => {
         expect(screen.getByText('Active open task')).toBeInTheDocument()
       })
+      openStatusMenu()
       const openButton = screen.getByTestId('status-filter-open')
       expect(openButton).toHaveTextContent('3')
       const inProgressButton = screen.getByTestId('status-filter-in_progress')
@@ -1690,7 +1823,7 @@ describe('Tasks page', () => {
       // The popover dialog appears with the plain-language copy.
       const dialog = await screen.findByRole('dialog', { name: 'What does this do?' })
       expect(dialog).toBeInTheDocument()
-      expect(dialog).toHaveTextContent('Reads the needle and plans the approach')
+      expect(dialog).toHaveTextContent('Reads the task and plans the approach')
       expect(dialog).toHaveTextContent('Runs pytest and tsc to catch regressions')
       expect(dialog).toHaveTextContent('Only reports done when everything is green')
 
@@ -2233,7 +2366,7 @@ describe('Tasks page', () => {
         expect(screen.getByText('Fix login bug')).toBeInTheDocument()
       })
       // Switch to the Closed filter so the closed rows render.
-        fireEvent.click(screen.getByTestId('status-filter-closed'))
+      selectOnlyStatus('closed')
       await waitFor(() => {
         expect(screen.getByText('Done task')).toBeInTheDocument()
       })
@@ -2257,7 +2390,7 @@ describe('Tasks page', () => {
       await waitFor(() => {
         expect(screen.getByText('Fix login bug')).toBeInTheDocument()
       })
-        fireEvent.click(screen.getByTestId('status-filter-closed'))
+      selectOnlyStatus('closed')
       await waitFor(() => {
         expect(screen.getByText('Done task')).toBeInTheDocument()
       })
@@ -2328,7 +2461,7 @@ describe('Tasks page', () => {
       await waitFor(() => {
         expect(screen.getByText('Add dark mode')).toBeInTheDocument()
       })
-      fireEvent.click(screen.getByTestId('status-filter-closed'))
+      selectOnlyStatus('closed')
       await waitFor(() => {
         expect(screen.getByText('Fix login bug')).toBeInTheDocument()
       })
@@ -2601,9 +2734,11 @@ describe('Tasks page - simplified toolbar (2-layer layout)', () => {
     })
   })
 
-  it('renders "What should I do next?" AI button in primary row', async () => {
+  it('renders "What should I do next?" inside the overflow menu rather than the primary row', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    expect(screen.queryByTestId('what-should-i-do-next')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     expect(screen.getByTestId('what-should-i-do-next')).toBeInTheDocument()
   })
 
@@ -2616,6 +2751,7 @@ describe('Tasks page - simplified toolbar (2-layer layout)', () => {
     })
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     fireEvent.click(screen.getByTestId('what-should-i-do-next'))
     await waitFor(() => expect(screen.getByText('→850 review prompts [P3]')).toBeInTheDocument())
   })
@@ -2629,14 +2765,19 @@ describe('Tasks page - simplified toolbar (2-layer layout)', () => {
     })
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     fireEvent.click(screen.getByTestId('what-should-i-do-next'))
     await waitFor(() => expect(screen.getByText('No open tasks right now.')).toBeInTheDocument())
   })
 
-  it('renders overflow menu trigger button', async () => {
+  it('renders overflow menu trigger button with centered square layout', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
-    expect(screen.getByTestId('overflow-menu-trigger')).toBeInTheDocument()
+    const trigger = screen.getByTestId('overflow-menu-trigger')
+    expect(trigger).toBeInTheDocument()
+    expect(trigger.className).toContain('inline-flex')
+    expect(trigger.className).toContain('items-center')
+    expect(trigger.className).toContain('justify-center')
   })
 
   it('overflow menu is hidden by default', async () => {
@@ -2652,10 +2793,12 @@ describe('Tasks page - simplified toolbar (2-layer layout)', () => {
     expect(screen.getByTestId('overflow-menu')).toBeInTheDocument()
   })
 
-  it('overflow menu contains Label all, Spawn agents for all, Audit for review, Delete all', async () => {
+  it('overflow menu contains What should I do next, Update waves, Label all, Spawn agents for all, Audit for review, Delete all', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
     fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
+    expect(screen.getByTestId('what-should-i-do-next')).toBeInTheDocument()
+    expect(screen.getByTestId('plan-waves-btn')).toBeInTheDocument()
     expect(screen.getByTestId('label-all-btn')).toBeInTheDocument()
     expect(screen.getByTestId('overflow-spawn-all')).toBeInTheDocument()
     expect(screen.getByTestId('tasks-audit-button')).toBeInTheDocument()
@@ -2678,7 +2821,7 @@ describe('Tasks page - simplified toolbar (2-layer layout)', () => {
     fireEvent.click(screen.getByTestId('overflow-delete-all'))
     expect(screen.getByTestId('confirm-modal-backdrop')).toBeInTheDocument()
     // The modal title contains "Delete all N tasks?"
-    expect(screen.getByText(/Delete all \d+ needles?/i)).toBeInTheDocument()
+    expect(screen.getByText(/Delete all \d+ tasks?/i)).toBeInTheDocument()
   })
 
   it('confirming Delete all calls the delete endpoint with current filters', async () => {
@@ -2911,15 +3054,14 @@ describe('Tasks page - status filter and All toggle', () => {
       expect(screen.queryByText('Shelved one')).not.toBeInTheDocument()
     })
 
-    it('clicking Closed pill shows only closed rows (single-select)', async () => {
-      // Single-select: clicking Closed switches to closed-only view.
-      // Shelved tasks remain outside the pills regardless.
+    it('selecting Closed in the status dropdown shows only closed rows', async () => {
+      // Shelved tasks remain outside the status dropdown regardless.
       renderTasks()
 
       await waitFor(() => {
         expect(screen.getByText('Open one')).toBeInTheDocument()
       })
-      fireEvent.click(screen.getByTestId('status-filter-closed'))
+      selectOnlyStatus('closed')
 
       await waitFor(() => {
         expect(screen.getByText('Closed one')).toBeInTheDocument()
@@ -3020,8 +3162,8 @@ describe('Tasks page - live updates (bus + 3s poll)', () => {
     // the sibling task's delete button.
     const row = screen.getByText('Delete me please').closest('[data-testid^="task-row"], [role="listitem"], li, div')!
     const deleteBtn = Array.from(row.querySelectorAll('button')).find(
-      (b) => b.getAttribute('title') === 'Delete needle permanently'
-    ) ?? screen.getAllByTitle('Delete needle permanently')[0]
+      (b) => b.getAttribute('title') === 'Delete task permanently'
+    ) ?? screen.getAllByTitle('Delete task permanently')[0]
     fireEvent.click(deleteBtn)
 
     // Task is optimistically removed right away.
@@ -3061,7 +3203,7 @@ describe('Tasks page - live updates (bus + 3s poll)', () => {
       expect(screen.getByText('Task to undo delete')).toBeInTheDocument()
     })
 
-    const deleteBtn = screen.getByTitle('Delete needle permanently')
+    const deleteBtn = screen.getByTitle('Delete task permanently')
     fireEvent.click(deleteBtn)
 
     // Undo toast appears immediately after clicking delete.
@@ -3128,7 +3270,7 @@ describe('Tasks page - 2026-04-23 regression set', () => {
     expect(screen.queryByTestId('closed-sort-oldest')).not.toBeInTheDocument()
   })
 
-  it('exposes exactly four status pills (All / Open / In progress / Closed) with aria-pressed', async () => {
+  it('exposes Status multi-select dropdown with All + In progress / Open / Closed checkboxes and closes on Escape or outside click', async () => {
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/tasks' || path.startsWith('/tasks?')) return Promise.resolve({ tasks: [] })
       if (path === '/labels') return Promise.resolve({ labels: [] })
@@ -3136,22 +3278,39 @@ describe('Tasks page - 2026-04-23 regression set', () => {
     })
     renderTasks()
     await waitFor(() => {
-      expect(screen.getByTestId('status-filter-all')).toBeInTheDocument()
+      expect(screen.getByTestId('status-filter-trigger')).toBeInTheDocument()
     })
+    const trigger = screen.getByTestId('status-filter-trigger')
+    expect(trigger).toHaveAttribute('aria-haspopup', 'menu')
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(trigger).toHaveTextContent('Status: All')
+    expect(screen.queryByTestId('status-filter-menu')).not.toBeInTheDocument()
+
+    // Open menu
+    fireEvent.click(trigger)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('status-filter-menu')).toBeInTheDocument()
+    expect(screen.getByTestId('status-filter-all')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByTestId('status-filter-open')).toBeInTheDocument()
     expect(screen.getByTestId('status-filter-in_progress')).toBeInTheDocument()
     expect(screen.getByTestId('status-filter-closed')).toBeInTheDocument()
     expect(screen.queryByTestId('status-filter-shelved')).not.toBeInTheDocument()
     expect(screen.queryByTestId('status-filter-week')).not.toBeInTheDocument()
     expect(screen.queryByTestId('status-filter-recurring')).not.toBeInTheDocument()
-    // Default: All selected, others off.
-    expect(screen.getByTestId('status-filter-all')).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByTestId('status-filter-open')).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.getByTestId('status-filter-in_progress')).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.getByTestId('status-filter-closed')).toHaveAttribute('aria-pressed', 'false')
+
+    // Closes on Escape
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByTestId('status-filter-menu')).not.toBeInTheDocument()
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+
+    // Reopen and close on outside click
+    fireEvent.click(trigger)
+    expect(screen.getByTestId('status-filter-menu')).toBeInTheDocument()
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByTestId('status-filter-menu')).not.toBeInTheDocument()
   })
 
-  it('multi-select: clicking Closed adds it, last remaining pill cannot be deselected', async () => {
+  it('multi-select: selecting all or unchecking all shows all tasks', async () => {
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/tasks' || path.startsWith('/tasks?')) return Promise.resolve({
         tasks: [
@@ -3166,18 +3325,30 @@ describe('Tasks page - 2026-04-23 regression set', () => {
     await waitFor(() => {
       expect(screen.getByText('Open task')).toBeInTheDocument()
     })
-    // Click Closed → now open + in_progress + closed are selected.
-    fireEvent.click(screen.getByTestId('status-filter-closed'))
-    expect(screen.getByTestId('status-filter-closed')).toHaveAttribute('aria-pressed', 'true')
-    await waitFor(() => {
-      expect(screen.getByText('Closed task')).toBeInTheDocument()
-    })
 
-    // Deselect open, then in_progress; last remaining (closed) must stay on.
-    fireEvent.click(screen.getByTestId('status-filter-open'))
-    fireEvent.click(screen.getByTestId('status-filter-in_progress'))
-    fireEvent.click(screen.getByTestId('status-filter-closed'))
-    expect(screen.getByTestId('status-filter-closed')).toHaveAttribute('aria-pressed', 'true')
+    // Select only Closed
+    toggleStatus('closed')
+    expect(screen.getByTestId('status-filter-trigger')).toHaveTextContent('Status: Closed')
+    expect(screen.getByText('Closed task')).toBeInTheDocument()
+    expect(screen.queryByText('Open task')).not.toBeInTheDocument()
+
+    // Add Open: now both Open and Closed appear
+    toggleStatus('open')
+    expect(screen.getByTestId('status-filter-trigger')).toHaveTextContent('Status: Open, Closed')
+    expect(screen.getByText('Open task')).toBeInTheDocument()
+    expect(screen.getByText('Closed task')).toBeInTheDocument()
+
+    // Add In progress (all 3 checked): label collapses to Status: All
+    toggleStatus('in_progress')
+    expect(screen.getByTestId('status-filter-trigger')).toHaveTextContent('Status: All')
+
+    // Unchecking all 3 also returns to Status: All and shows all tasks
+    toggleStatus('in_progress')
+    toggleStatus('open')
+    toggleStatus('closed')
+    expect(screen.getByTestId('status-filter-trigger')).toHaveTextContent('Status: All')
+    expect(screen.getByText('Open task')).toBeInTheDocument()
+    expect(screen.getByText('Closed task')).toBeInTheDocument()
   })
 
   it('shows the in-progress indicator on a task row when an agent is running on it', async () => {
@@ -3208,11 +3379,11 @@ describe('Tasks page - 2026-04-23 regression set', () => {
     await waitFor(() => {
       expect(screen.getByTestId('task-in-progress-indicator-eff1')).toBeInTheDocument()
     })
-    // Select the In Progress pill; the task must appear (effective status = in_progress).
-    fireEvent.click(screen.getByTestId('status-filter-in_progress'))
+    // Select the In Progress filter; the task must appear (effective status = in_progress).
+    selectOnlyStatus('in_progress')
     expect(screen.getByText('Agent-backed open task')).toBeInTheDocument()
     // Flip to Open-only: effective status is in_progress so the task must disappear.
-    fireEvent.click(screen.getByTestId('status-filter-open'))
+    selectOnlyStatus('open')
     expect(screen.queryByText('Agent-backed open task')).not.toBeInTheDocument()
     // Flip to Closed-only: task also disappears.
     selectOnlyStatus('closed')
@@ -3282,7 +3453,7 @@ describe('Tasks page - 2026-04-23 regression set', () => {
       })
       expect(screen.getByTestId('task-row-→1004')).toHaveAttribute('data-in-progress', 'true')
       // Task must appear under In Progress filter.
-      fireEvent.click(screen.getByTestId('status-filter-in_progress'))
+      selectOnlyStatus('in_progress')
       expect(screen.getByText('Needle-linked task')).toBeInTheDocument()
     })
 
@@ -3455,8 +3626,8 @@ describe('real-time In progress pill via running agents store (→1118)', () => 
       expect(screen.getByText('Old completed task')).toBeInTheDocument()
     })
 
-    // Click In progress filter — closed task must NOT appear there
-    fireEvent.click(screen.getByTestId('status-filter-in_progress'))
+    // Select In progress filter; closed task must NOT appear there
+    selectOnlyStatus('in_progress')
     await waitFor(() => {
       expect(screen.queryByText('Old completed task')).not.toBeInTheDocument()
     })
@@ -3494,16 +3665,18 @@ describe('Plan waves feature (→1181)', () => {
     })
   })
 
-  it('no longer shows a Plan waves item in the overflow menu (consolidated to toolbar →2115)', async () => {
+  it('shows Update waves inside the overflow menu instead of the primary header', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    expect(screen.queryByTestId('plan-waves-btn')).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
-    expect(screen.queryByTestId('plan-waves-button')).not.toBeInTheDocument()
+    expect(screen.getByTestId('plan-waves-btn')).toBeInTheDocument()
   })
 
   it('clicking the waves button opens the panel', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     fireEvent.click(screen.getByTestId('plan-waves-btn'))
     await waitFor(() => expect(screen.getByTestId('plan-waves-panel')).toBeInTheDocument())
   })
@@ -3511,6 +3684,7 @@ describe('Plan waves feature (→1181)', () => {
   it('panel calls GET /tasks/waves and renders waves', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     fireEvent.click(screen.getByTestId('plan-waves-btn'))
     await waitFor(() => expect(screen.getByTestId('wave-1')).toBeInTheDocument())
     expect(screen.getByTestId('wave-2')).toBeInTheDocument()
@@ -3520,6 +3694,7 @@ describe('Plan waves feature (→1181)', () => {
   it('panel shows wave needles with titles', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     fireEvent.click(screen.getByTestId('plan-waves-btn'))
     await waitFor(() => expect(screen.getByTestId('wave-needle-10')).toBeInTheDocument())
     expect(screen.getByTestId('wave-needle-11')).toBeInTheDocument()
@@ -3529,6 +3704,7 @@ describe('Plan waves feature (→1181)', () => {
   it('wave 2 shows blocked-by-prior label', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     fireEvent.click(screen.getByTestId('plan-waves-btn'))
     await waitFor(() => expect(screen.getByTestId('wave-2-blocked')).toBeInTheDocument())
   })
@@ -3536,6 +3712,7 @@ describe('Plan waves feature (→1181)', () => {
   it('close button dismisses the panel', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     fireEvent.click(screen.getByTestId('plan-waves-btn'))
     await waitFor(() => expect(screen.getByTestId('plan-waves-panel')).toBeInTheDocument())
     fireEvent.click(screen.getByTestId('plan-waves-close'))
@@ -3670,7 +3847,8 @@ describe('Plan waves button (→1370)', () => {
     })
     renderTasks()
 
-    await waitFor(() => screen.getByTestId('plan-waves-btn'))
+    await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
     expect(screen.getByTestId('plan-waves-btn')).toHaveTextContent('Update waves')
   })
 
@@ -3684,9 +3862,9 @@ describe('Plan waves button (→1370)', () => {
     })
     renderTasks()
 
-    await waitFor(() => {
-      expect(screen.getByTestId('plan-waves-btn')).toHaveTextContent('Update waves')
-    })
+    await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('overflow-menu-trigger'))
+    expect(screen.getByTestId('plan-waves-btn')).toHaveTextContent('Update waves')
   })
 
   it('renders wave badge on task row when assignment exists', async () => {
@@ -3725,8 +3903,11 @@ describe('Sort by wave (→1523)', () => {
       return Promise.resolve({})
     })
     renderTasks()
-    await waitFor(() => expect(screen.getByTestId('sort-by-wave')).toBeInTheDocument())
-    expect(screen.getByTestId('sort-by-wave')).toHaveTextContent('Wave')
+    await waitFor(() => expect(screen.getByTestId('sort-by-select')).toBeInTheDocument())
+    const select = screen.getByTestId('sort-by-select') as HTMLSelectElement
+    const waveOption = Array.from(select.options).find((o) => o.value === 'wave')
+    expect(waveOption).toBeDefined()
+    expect(waveOption?.textContent).toBe('Wave')
   })
 
   it('selecting Wave groups tasks by wave name in the rendered list', async () => {
@@ -3738,8 +3919,8 @@ describe('Sort by wave (→1523)', () => {
       return Promise.resolve({})
     })
     renderTasks()
-    await waitFor(() => expect(screen.getByTestId('sort-by-wave')).toBeInTheDocument())
-    fireEvent.click(screen.getByTestId('sort-by-wave'))
+    await waitFor(() => expect(screen.getByTestId('sort-by-select')).toBeInTheDocument())
+    selectSortBy('wave')
     await waitFor(() => expect(screen.getByTestId('wave-group-1')).toBeInTheDocument())
     expect(screen.getByTestId('wave-group-1')).toHaveTextContent('Wave 1')
     expect(screen.getByTestId('wave-group-2')).toBeInTheDocument()
@@ -3756,8 +3937,8 @@ describe('Sort by wave (→1523)', () => {
       return Promise.resolve({})
     })
     renderTasks()
-    await waitFor(() => expect(screen.getByTestId('sort-by-wave')).toBeInTheDocument())
-    fireEvent.click(screen.getByTestId('sort-by-wave'))
+    await waitFor(() => expect(screen.getByTestId('sort-by-select')).toBeInTheDocument())
+    selectSortBy('wave')
     await waitFor(() => expect(screen.getByTestId('wave-group-unassigned')).toBeInTheDocument())
     expect(screen.getByTestId('wave-group-unassigned')).toHaveTextContent('Unassigned')
   })
@@ -3771,10 +3952,10 @@ describe('Sort by wave (→1523)', () => {
       return Promise.resolve({})
     })
     renderTasks()
-    await waitFor(() => expect(screen.getByTestId('sort-by-wave')).toBeInTheDocument())
-    fireEvent.click(screen.getByTestId('sort-by-wave'))
+    await waitFor(() => expect(screen.getByTestId('sort-by-select')).toBeInTheDocument())
+    selectSortBy('wave')
     await waitFor(() => expect(screen.getByTestId('wave-group-1')).toBeInTheDocument())
-    fireEvent.click(screen.getByTestId('sort-by-date-desc'))
+    selectSortBy('date-desc')
     await waitFor(() => expect(screen.queryByTestId('wave-group-1')).not.toBeInTheDocument())
     expect(screen.queryByTestId('wave-group-2')).not.toBeInTheDocument()
   })

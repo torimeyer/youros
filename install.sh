@@ -144,6 +144,26 @@ fi
 echo -e "${GREEN}All requirements met.${NC}"
 echo ""
 
+# --- Shared ostk helpers (with inline fallback for standalone curl | bash) ---
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -f "$SCRIPT_DIR/scripts/lib/install-ostk.sh" ]; then
+    # shellcheck disable=SC1091
+    . "$SCRIPT_DIR/scripts/lib/install-ostk.sh"
+else
+    ostk_verify_gzip_tarball() {
+        local archive="${1:-}"
+        [ -s "$archive" ] || return 1
+        local magic=""
+        if command -v od >/dev/null 2>&1; then
+            magic=$(od -An -tx1 -N2 "$archive" 2>/dev/null | tr -d ' \t\r\n')
+        elif command -v python3 >/dev/null 2>&1; then
+            magic=$(python3 -c 'import sys; print(open(sys.argv[1], "rb").read(2).hex())' "$archive" 2>/dev/null || true)
+        fi
+        [ "$magic" = "1f8b" ]
+    }
+fi
+
 # --- Install ostk if not present ---
 
 if ! command -v ostk &> /dev/null; then
@@ -166,8 +186,8 @@ if ! command -v ostk &> /dev/null; then
     if [ -n "$OS_TAG" ]; then
         PLATFORM="${ARCH}-${OS_TAG}"
         OSTK_REPO="os-tack/ostk.ai"
-        VERSION=$(curl -fsSL "https://api.github.com/repos/${OSTK_REPO}/releases/latest" \
-            | grep '"tag_name"' | head -1 | cut -d'"' -f4)
+        VERSION=$(curl --connect-timeout 5 -m 30 -fsSL "https://api.github.com/repos/${OSTK_REPO}/releases/latest" 2>/dev/null \
+            | grep '"tag_name"' | head -1 | cut -d'"' -f4 || true)
 
         if [ -n "$VERSION" ]; then
             # GitHub tag is "v4.0.0" but tarball filename is "ostk-4.0.0-..." (no v).
@@ -176,13 +196,17 @@ if ! command -v ostk &> /dev/null; then
             OSTK_URL="https://github.com/${OSTK_REPO}/releases/download/${VERSION}/${TARBALL}"
             OSTK_TMP=$(mktemp -d)
 
-            if curl -fsSL "$OSTK_URL" -o "$OSTK_TMP/$TARBALL" 2>/dev/null; then
-                tar -xzf "$OSTK_TMP/$TARBALL" -C "$OSTK_TMP"
-                if [ -f "$OSTK_TMP/ostk" ]; then
-                    install -m 755 "$OSTK_TMP/ostk" "$OSTK_BIN_DIR/ostk"
-                    echo -e "${GREEN}ostk ${VERSION} installed to $OSTK_BIN_DIR/ostk${NC}"
+            if curl --connect-timeout 5 -m 30 -fsSL "$OSTK_URL" -o "$OSTK_TMP/$TARBALL" 2>/dev/null; then
+                if ! ostk_verify_gzip_tarball "$OSTK_TMP/$TARBALL"; then
+                    echo -e "${YELLOW}Downloaded ostk file is not a valid gzip archive. Skipping.${NC}"
                 else
-                    echo -e "${YELLOW}Could not find ostk binary in download. Skipping.${NC}"
+                    tar -xzf "$OSTK_TMP/$TARBALL" -C "$OSTK_TMP"
+                    if [ -f "$OSTK_TMP/ostk" ]; then
+                        install -m 755 "$OSTK_TMP/ostk" "$OSTK_BIN_DIR/ostk"
+                        echo -e "${GREEN}ostk ${VERSION} installed to $OSTK_BIN_DIR/ostk${NC}"
+                    else
+                        echo -e "${YELLOW}Could not find ostk binary in download. Skipping.${NC}"
+                    fi
                 fi
             else
                 echo -e "${YELLOW}Could not download ostk automatically.${NC}"
@@ -212,7 +236,6 @@ echo ""
 # --- Locate the repo ---
 
 # If running from inside the repo, use it directly
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 if [ -f "$SCRIPT_DIR/start.sh" ] && [ -d "$SCRIPT_DIR/app" ] && [ -d "$SCRIPT_DIR/api" ]; then
     INSTALL_DIR="$SCRIPT_DIR"
     echo "Running from existing yourOS repo at $INSTALL_DIR"

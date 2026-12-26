@@ -18,16 +18,25 @@ import pytest
 from services.youros_paths import youros_home
 
 
+_IMPORT_TIME_SETTINGS_PATH = importlib.import_module("services.settings_store").SETTINGS_PATH
+_IMPORT_TIME_NOTIFICATIONS_FILE = importlib.import_module(
+    "services.notifications"
+).NOTIFICATIONS_FILE
+
+
 @pytest.fixture(autouse=True)
 def _restore_settings_path_for_data_safety(monkeypatch):
-    """Override the per-test SETTINGS_PATH redirect from conftest (→2492/→2520).
+    """Override per-test store redirects from conftest (→2492/→2520).
 
-    conftest redirects SETTINGS_PATH to a per-test tmp dir for isolation.
-    The data-safety tests need to see the canonical session value
-    (youros_home() / 'settings.json') so the canonical-location check passes.
+    conftest redirects SETTINGS_PATH and NOTIFICATIONS_FILE to per-test tmp
+    dirs for isolation. The data-safety tests restore their unpatched module
+    import values so the canonical-location check sees the real definitions.
     """
+    import services.notifications as _notif
     import services.settings_store as _ss
-    monkeypatch.setattr(_ss, "SETTINGS_PATH", youros_home() / "settings.json")
+
+    monkeypatch.setattr(_ss, "SETTINGS_PATH", _IMPORT_TIME_SETTINGS_PATH)
+    monkeypatch.setattr(_notif, "NOTIFICATIONS_FILE", _IMPORT_TIME_NOTIFICATIONS_FILE)
 
 # The repo root is three levels up from this file: api/tests/.. -> api -> repo
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -42,9 +51,9 @@ def _is_inside_repo(path: Path) -> bool:
         return False
 
 
-# Map of store module name -> the module-level path constant it exposes.
+# Map of store module name -> module-level path constant name (or tuple of names).
 # Every new *_store.py added under api/services/ MUST be added here.
-STORE_PATH_CONSTANTS = {
+STORE_PATH_CONSTANTS: dict[str, str | tuple[str, ...]] = {
     "services.settings_store": "SETTINGS_PATH",
     "services.chat_history_store": "CHAT_HISTORY_PATH",
     "services.labels_store": "LABELS_PATH",
@@ -57,6 +66,7 @@ STORE_PATH_CONSTANTS = {
     "routers.indexing": "INDEX_PATH",
     "routers.knowledge": "KNOWLEDGE_PATH",
     "routers.growth": "GROWTH_PATH",
+    "routers.ostk": "_VERBS_FILE",
     "services.imessage": "IMESSAGE_CACHE_DIR",
     "services.prototypes_store": "PROTOTYPES_PATH",
     "services.task_source_store": "TASK_SOURCE_PATH",
@@ -65,14 +75,52 @@ STORE_PATH_CONSTANTS = {
     "services.parked_tasks_store": "PARKED_TASKS_PATH",
     "services.turn_audit_store": "DATA_DIR",
     "services.pillar_store": "PILLARS_PATH",
+    "services.primitives_db": "PRIMITIVES_DB_PATH",
+    "services.google_auth": ("TOKEN_PATH", "CREDENTIALS_PATH"),
+    "services.atlassian": "CONFIG_PATH",
+    "services.slack": ("TOKEN_PATH", "WORKSPACES_DIR"),
+    "services.oauth_state": "_DRIVE_STATES_PATH",
+    "services.notifications": "NOTIFICATIONS_FILE",
+    "services.workflows": "WORKFLOWS_FILE",
+    "services.reminders": "REMINDERS_PATH",
+    "services.push": ("VAPID_KEYS_FILE", "SUBSCRIPTIONS_FILE"),
+    "services.agent_memory": "AGENT_MEMORY_DIR",
+    "services.agent_workspace": "WORKSPACE_FILE",
+    "services.briefing": "BRIEFING_STATE_PATH",
+    "services.calendar": "EVENTS_CACHE_PATH",
+    "services.atlassian_sync": "STATE_PATH",
+    "services.session_task_map": "STORE_PATH",
+    "services.settings_sync": "SYNC_CONFIG_PATH",
+    "services.shares": "SHARES_PATH",
+    "services.slack_followups": "FOLLOWUPS_PATH",
+    "services.upgrade_check": "UPGRADE_CACHE_FILE",
 }
+
+# Stores that work out their location on every call instead of at import time.
+# Map of store module name -> the function that returns the storage path.
+STORE_PATH_FUNCTIONS = {
+    "services.user_rules_store": "rules_dir",
+    "routers.ostk": "_verbs_file",
+    "services.seed_loader": "get_seeds_dir",
+}
+
+
+def _iter_store_path_constants() -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for module_name, const_or_tuple in STORE_PATH_CONSTANTS.items():
+        if isinstance(const_or_tuple, tuple):
+            for const_name in const_or_tuple:
+                pairs.append((module_name, const_name))
+        else:
+            pairs.append((module_name, const_or_tuple))
+    return pairs
 
 _IN_MEMORY_STORES = frozenset({
     "services.plan_mode_store",
 })
 
 
-@pytest.mark.parametrize("module_name,const_name", list(STORE_PATH_CONSTANTS.items()))
+@pytest.mark.parametrize("module_name,const_name", _iter_store_path_constants())
 def test_store_path_is_outside_repo(module_name: str, const_name: str):
     """Every store must write to a path outside the repo directory.
 
@@ -95,6 +143,15 @@ def test_store_path_is_outside_repo(module_name: str, const_name: str):
     )
 
 
+@pytest.mark.parametrize("module_name,func_name", list(STORE_PATH_FUNCTIONS.items()))
+def test_store_path_function_is_outside_repo(module_name: str, func_name: str):
+    """Same guarantee for stores that resolve their path when asked."""
+    path = getattr(importlib.import_module(module_name), func_name)()
+    assert isinstance(path, Path)
+    assert not _is_inside_repo(path)
+    assert path.resolve().is_relative_to(youros_home().resolve())
+
+
 def test_every_services_store_module_is_covered():
     """Fail if a new *_store.py is added to api/services/ but not listed above.
 
@@ -106,7 +163,7 @@ def test_every_services_store_module_is_covered():
         f"services.{p.stem}"
         for p in services_dir.glob("*_store.py")
     )
-    covered = sorted(STORE_PATH_CONSTANTS.keys())
+    covered = sorted({*STORE_PATH_CONSTANTS, *STORE_PATH_FUNCTIONS})
     missing = set(found_stores) - set(covered) - _IN_MEMORY_STORES
     assert not missing, (
         f"New store modules are not covered by the data-safety check: {sorted(missing)}. "
@@ -206,7 +263,7 @@ def test_myos_home_dir_is_the_canonical_location():
     ~/.local/share/myos/), update this test.
     """
     expected_prefix = youros_home().resolve()
-    for module_name, const_name in STORE_PATH_CONSTANTS.items():
+    for module_name, const_name in _iter_store_path_constants():
         module = importlib.import_module(module_name)
         path: Path = getattr(module, const_name)
         resolved = path.resolve()
@@ -218,3 +275,48 @@ def test_myos_home_dir_is_the_canonical_location():
                 "All myOS stores should live under ~/.youros/ so users have one "
                 "predictable place for their data."
             )
+
+
+def test_session_signing_secret_writes_under_youros_home(tmp_path, monkeypatch):
+    """services.session computes its signing secret path lazily under youros_home()."""
+    from services import session as session_mod
+
+    isolated_home = tmp_path / "youros_home"
+    isolated_home.mkdir()
+    monkeypatch.setenv("YOUROS_HOME", str(isolated_home))
+
+    secret = session_mod._get_secret()
+    secret_file = isolated_home / "session_secret"
+    assert secret
+    assert secret_file.exists()
+    assert not _is_inside_repo(secret_file)
+
+
+@pytest.mark.asyncio
+async def test_make_fake_proc_fixture_supports_canonical_async_subprocess_contract(
+    make_fake_proc,
+):
+    """Verify the shared make_fake_proc fixture supports stdout/stderr, stdin, wait, and signals."""
+    proc = make_fake_proc(returncode=None, pid=777, stdout=b"ok\n", stderr=b"warn\n")
+    assert proc.pid == 777
+    assert proc.returncode is None
+
+    proc.stdin.write(b"hello")
+    await proc.stdin.drain()
+    proc.stdin.close()
+    assert proc.stdin.written == b"hello"
+    assert proc.stdin.drained == 1
+    assert proc.stdin.closed is True
+
+    out, err = await proc.communicate()
+    assert out == b"ok\n"
+    assert err == b"warn\n"
+    assert await proc.wait() == 0
+
+    proc2 = make_fake_proc(returncode=None)
+    proc2.terminate()
+    assert proc2.terminated is True
+    assert proc2.returncode == -15
+    proc2.kill()
+    assert proc2.killed is True
+    assert proc2.returncode == -9

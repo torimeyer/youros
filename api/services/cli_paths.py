@@ -135,6 +135,7 @@ def extra_cli_dirs() -> list[Path]:
         candidates.extend(
             [
                 home / ".npm-global" / "bin",
+                home / "node_modules" / ".bin",
                 home / ".cargo" / "bin",
                 Path("/usr/local/lib/node_modules/.bin"),
                 Path("/usr/bin"),
@@ -231,6 +232,8 @@ def resolve_cli_binary(
         override_val = _resolve_override_value(env_override)
         if override_val:
             candidate = Path(override_val).expanduser()
+            if candidate.is_dir():
+                candidate = candidate / name
             if is_safe_executable(candidate):
                 return str(candidate)
             if _is_windows() and not candidate.suffix:

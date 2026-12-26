@@ -226,7 +226,7 @@ Opening yourOS for the first time launches a three-step setup wizard:
 - **Agents:** Spawn Claude Code background agents in separate git worktrees to prevent branch collisions, monitor live progress, delegate tasks, and edit `Agentfile` recipes.
 - **Agent & Chat Permissions:** Parallel background work runs with an autonomous default so agents can complete multi-step tasks without blocking, with an option in **Settings > Agent & Chat Permissions** to ask before commands or edits. Built-in shell and email tools in chat always ask for a one-time confirmation before running.
 - **Ideas:** Fast thought capture with automatic topic clustering and one-click promotion into tasks.
-- **Activity & Timeline:** Chronological history of agent runs, commits, specs, and task milestones.
+- **Activity & Safe Undo:** Chronological history of agent runs, commits, specs, and task milestones, plus Safe Activity Undo to preview a secret-redacted diff and cleanly revert supported agent commits or chat file edits (refuses to run if you have uncommitted edits or merge commits, and aborts automatically on conflicts).
 - **Files:** Browse workspace files with in-app markdown and code previews.
 - **Breakroom:** Lightweight arcade mini-games tucked into the bottom bar while background agents finish a test suite or build.
 - **Usage & Cost Tracking:** Honest 4-bucket usage and billing visibility broken down by model and agent run.

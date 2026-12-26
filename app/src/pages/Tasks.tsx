@@ -30,13 +30,25 @@ import { onTasksChange } from "../lib/sidebarBus";
 import TasksAuditModal from "../components/TasksAuditModal";
 import PlanWavesPanel from "../components/PlanWavesPanel";
 import RecurringTasksSection from "../components/RecurringTasksSection";
-import { FilterDrawer, type StatusFilter as StatusPill, type ClosedSortOrder, type SortBy } from "./tasks/FilterDrawer";
+import type { StatusFilter as StatusPill, ClosedSortOrder, SortBy } from "./tasks/FilterDrawer";
 // StatusFilter keeps the extended legacy set of single-select string values
 // used by Tasks.tsx internal logic (all / shelved / week / recurring). The
-// FilterDrawer component now only exposes the three real statuses
-// (open / in_progress / closed) which we track separately via
-// selectedStatuses below.
+// toolbar exposes the three real statuses (in_progress / open / closed)
+// tracked via multi-select selectedStatuses below.
 type StatusFilter = StatusPill | "all" | "shelved" | "week" | "recurring";
+type TaskStatusKey = "in_progress" | "open" | "closed";
+
+const TASK_STATUS_OPTIONS: { key: TaskStatusKey; label: string }[] = [
+  { key: "in_progress", label: "In progress" },
+  { key: "open", label: "Open" },
+  { key: "closed", label: "Closed" },
+];
+
+const TASK_STATUS_LABELS: Record<TaskStatusKey, string> = {
+  in_progress: "In progress",
+  open: "Open",
+  closed: "Closed",
+};
 
 // Statuses the user may set manually. in_progress is reserved for agents only.
 export const USER_SELECTABLE_STATUSES = ["open", "closed"] as const;
@@ -48,6 +60,36 @@ import ReceiptPanel from "../components/ReceiptPanel";
 import HandoffRuntimeModal from "../components/HandoffRuntimeModal";
 import { useAppStore } from "../stores/app";
 import { useRunningAgentsStore } from "../stores/runningAgents";
+import { isTerminalAgentStatus } from "../lib/agentUtils";
+
+interface RunningAgentLike {
+  status?: string | null;
+  task_id?: string | null;
+  needle_id?: string | number | null;
+  label?: string | null;
+  build_state?: "running" | "queued" | null;
+}
+
+function deriveRunningAgentState(agents: readonly RunningAgentLike[]) {
+  const next = new Set<string>();
+  const nextBuildStates = new Map<string, "running" | "queued">();
+  for (const a of agents) {
+    if (isTerminalAgentStatus(a.status)) continue;
+    if (a.task_id) next.add(a.task_id);
+    if (a.needle_id) next.add(`→${a.needle_id}`);
+    if (a.label) {
+      const needleInLabel = a.label.match(/^[a-z_]+-(\d{3,6})-/);
+      if (needleInLabel) next.add(`→${needleInLabel[1]}`);
+      for (const tok of a.label.split(/[^A-Za-z0-9_-]+/)) {
+        if (tok) next.add(tok);
+      }
+    }
+    if (a.build_state && a.task_id) {
+      nextBuildStates.set(a.task_id, a.build_state);
+    }
+  }
+  return { next, nextBuildStates };
+}
 
 interface Task {
   id: string;
@@ -194,12 +236,11 @@ export function getFirstSentence(text: string): string {
 // First-paint cache (needle 299).
 //
 // Why this exists:
-//   Tori filed the same bug three times. /tasks and /agents showed an
-//   empty "Loading..." state for several seconds every time she opened
-//   the pages cold. Rounds 275 and 278 fixed the backend but she still
-//   saw the blank first paint because the page renders empty until the
-//   fetch resolves. The render path measured under 300ms in tests with
-//   fake latency but that is not what Tori sees. In a real cold browser
+//   /tasks and /agents previously showed an empty "Loading..." state for
+//   several seconds every time the user opened the pages cold. Fixing the
+//   backend alone still left a blank first paint because the page rendered
+//   empty until the fetch resolved. The render path measured under 300ms in
+//   tests with fake latency, whereas in a real cold browser
 //   the gap between mount and first data is whatever the slowest thing
 //   in the pipeline takes: vite transform, JS parse, fetch, React
 //   commit, StrictMode double mount.
@@ -209,8 +250,8 @@ export function getFirstSentence(text: string): string {
 //   VERY FIRST render on the next visit paints rows from that cache
 //   instead of an empty state. The live fetch still fires in the
 //   background and overwrites the cache when it arrives. Worst case
-//   Tori sees slightly stale rows for a fraction of a second before
-//   they refresh. Best case she never sees "Loading tasks..." again.
+//   the user sees slightly stale rows for a fraction of a second before
+//   they refresh. Best case they never see "Loading tasks..." again.
 //
 // The invariant, enforced by regression tests in Tasks.test.tsx:
 //   Every page that fetches primary data on mount must paint real rows
@@ -238,13 +279,13 @@ function writeTasksCache(tasks: Task[]) {
   }
 }
 
-const STALE_DAYS = 7;
+const OLD_TASK_DAYS = 90;
 
-function isStale(task: Task): boolean {
+function isOldTask(task: Task): boolean {
   if (task.status !== "open") return false;
   const created = new Date(task.created_at).getTime();
   const now = Date.now();
-  return now - created > STALE_DAYS * 24 * 60 * 60 * 1000;
+  return now - created > OLD_TASK_DAYS * 24 * 60 * 60 * 1000;
 }
 
 interface SortableTaskWrapperProps {
@@ -282,6 +323,7 @@ export default function Tasks() {
   const navigate = useNavigate();
   const focusParam = searchParams.get("focus");
   const focusAppliedRef = useRef(false);
+  const focusClosedLookupRef = useRef<string | null>(null);
 
   // Seed tasks from the localStorage cache on first mount so the
   // very first paint shows real rows instead of a blank "Loading..."
@@ -291,6 +333,7 @@ export default function Tasks() {
   const [labels, setLabels] = useState<Label[]>([]);
   const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled);
   const enterpriseRuntimeReady = useAppStore((s) => s.enterpriseRuntimeReady);
+  const [selectedLabelId, setSelectedLabelId] = useState<string | null>(null);
   // Org theme list (spec S009 Track 0.2). Empty means no themes are
   // configured, so the theme filter stays hidden and nothing changes.
   const [orgPillars, setOrgPillars] = useState<string[]>([]);
@@ -314,11 +357,13 @@ export default function Tasks() {
   const [linkedLoading, setLinkedLoading] = useState(false);
   const [traceLoading, setTraceLoading] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  // Single-select status pill. "all" shows every non-shelved task sorted by
-  // status priority (in_progress → open → closed). The legacy statusFilter
-  // string is still used for shelved/week/recurring views triggered by code
-  // paths that call setStatusFilter directly.
-  const [selectedStatus, setSelectedStatus] = useState<StatusPill>("all");
+  // Multi-select status filter. An empty set (or all 3 selected) shows every
+  // non-shelved task sorted by status priority (in_progress, open, closed).
+  // The legacy statusFilter string is still used for shelved/week/recurring
+  // views triggered by code paths that call setStatusFilter directly.
+  const [selectedStatuses, setSelectedStatuses] = useState<Set<TaskStatusKey>>(() => new Set());
+  const [statusDropdownOpen, setStatusDropdownOpen] = useState(false);
+  const statusDropdownRef = useRef<HTMLDivElement | null>(null);
   const [closedSortOrder] = useState<ClosedSortOrder>("newest");
   const [sortBy, setSortBy] = useState<SortBy>("date-desc");
   // Agents currently running or queued. Keyed by task_id.
@@ -327,7 +372,7 @@ export default function Tasks() {
   );
   // Real-time agent list from the app-level WS feed (useRunningAgentsFeed in App.tsx).
   const storeAgents = useRunningAgentsStore((s) => s.agents);
-  // Build state per task_id: "running" | "queued" — only set for tasks that
+  // Build state per task_id: "running" | "queued", only set for tasks that
   // have a comprehensive build agent tracked in the build queue.
   const [buildStateByTaskId, setBuildStateByTaskId] = useState<
     Map<string, "running" | "queued">
@@ -397,6 +442,8 @@ export default function Tasks() {
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
   );
 
+  const includesClosedStatus = selectedStatuses.has("closed");
+
   const fetchTasks = useCallback(async () => {
     // Do NOT flip loading back on while we have cached rows to show.
     // The cache seeded the first paint with real data, so refreshing
@@ -406,10 +453,10 @@ export default function Tasks() {
     // value handles that case.
     try {
       // The live /tasks endpoint is active-only by default so the 3s poll never
-      // ships ~1400 closed needles. Only when the user explicitly opens the
-      // Closed tab do we ask the backend for closed rows. The default and All
+      // ships ~1400 closed needles. Only when the user explicitly selects the
+      // Closed status do we ask the backend for closed rows. The default and All
       // views keep the lean active-only poll. (→2026 GROUP 2)
-      const url = selectedStatus === "closed" ? "/tasks?include_closed=true" : "/tasks";
+      const url = includesClosedStatus ? "/tasks?include_closed=true" : "/tasks";
       const res = await api.get<TasksResponse>(url);
       const nextTasks = res.tasks ?? [];
       const pending = pendingDeleteIdsRef.current;
@@ -425,7 +472,7 @@ export default function Tasks() {
     } finally {
       setLoading(false);
     }
-  }, [selectedStatus]);
+  }, [includesClosedStatus]);
 
   const fetchLabels = useCallback(async () => {
     try {
@@ -538,51 +585,10 @@ export default function Tasks() {
     const refreshAgents = async () => {
       try {
         const resp = await api.get("/agents") as {
-          agents?: Array<{
-            status?: string;
-            task_id?: string | null;
-            needle_id?: string | null;
-            label?: string | null;
-            build_state?: "running" | "queued" | null;
-          }>;
+          agents?: RunningAgentLike[];
         };
         if (cancelled) return;
-        const next = new Set<string>();
-        const nextBuildStates = new Map<string, "running" | "queued">();
-        const terminal = new Set([
-          "completed",
-          "succeeded",
-          "failed",
-          "error",
-          "cancelled",
-          "canceled",
-          "stopped",
-          "timeout",
-        ]);
-        for (const a of resp?.agents ?? []) {
-          const isRunning = !a.status || !terminal.has(a.status.toLowerCase());
-          if (!isRunning) continue;
-          if (a.task_id) next.add(a.task_id);
-          // Needle-linked agents carry needle_id instead of task_id.
-          // Task ids in the UI are formatted as "→<needle_id>" (→ + number).
-          if (a.needle_id) next.add(`→${a.needle_id}`);
-          // Some agents encode the task id in their label, e.g.
-          // "plan/task-123" or "comprehensive/task-123". Accept any
-          // label containing a token that matches a known task id.
-          if (a.label) {
-            // Extract needle ID from names like "fix-1062-description-hash"
-            const needleInLabel = a.label.match(/^[a-z_]+-(\d{3,6})-/)
-            if (needleInLabel) next.add(`→${needleInLabel[1]}`)
-            for (const tok of a.label.split(/[^A-Za-z0-9_-]+/)) {
-              if (tok) next.add(tok);
-            }
-          }
-          // Track build_state for comprehensive builds so we can show
-          // "Building" vs "Queued" pills instead of the generic "In progress".
-          if (a.build_state && a.task_id) {
-            nextBuildStates.set(a.task_id, a.build_state);
-          }
-        }
+        const { next, nextBuildStates } = deriveRunningAgentState(resp?.agents ?? []);
         setRunningAgentTaskIds(next);
         setBuildStateByTaskId(nextBuildStates);
       } catch {
@@ -590,7 +596,9 @@ export default function Tasks() {
       }
     };
     refreshAgents();
-    const interval = setInterval(refreshAgents, 30000);
+    const interval = setInterval(() => {
+      if (!document.hidden) refreshAgents();
+    }, 30000);
     return () => {
       cancelled = true;
       clearInterval(interval);
@@ -598,33 +606,15 @@ export default function Tasks() {
   }, []);
 
   // Real-time fast path: re-derive runningAgentTaskIds from the app-level
-  // running agents store (populated by useRunningAgentsFeed → /ws/agents/state).
+  // running agents store (populated by useRunningAgentsFeed -> /ws/agents/state).
   // Fires within milliseconds of a WS delta instead of waiting up to 3s for
   // the HTTP poll above. The HTTP poll remains as a safety-net when WS drops.
   useEffect(() => {
-    const terminal = new Set(["completed", "succeeded", "failed", "error", "cancelled", "canceled", "stopped", "timeout"]);
-    const next = new Set<string>();
-    const nextBuildStates = new Map<string, "running" | "queued">();
-    for (const a of storeAgents) {
-      const isRunning = !a.status || !terminal.has(a.status.toLowerCase());
-      if (!isRunning) continue;
-      if (a.task_id) next.add(a.task_id);
-      if (a.needle_id) next.add(`→${a.needle_id}`);
-      if (a.label) {
-        const needleInLabel = a.label.match(/^[a-z_]+-(\d{3,6})-/);
-        if (needleInLabel) next.add(`→${needleInLabel[1]}`);
-        for (const tok of a.label.split(/[^A-Za-z0-9_-]+/)) {
-          if (tok) next.add(tok);
-        }
-      }
-      if (a.build_state && a.task_id) {
-        nextBuildStates.set(a.task_id, a.build_state);
-      }
-    }
+    const { next, nextBuildStates } = deriveRunningAgentState(storeAgents);
     // Functional updater: return prev when contents are identical so React
     // skips the re-render. Without this guard, every storeAgents reference
     // change (e.g. the 2s fallback poll in useRunningAgentsFeed) produces a
-    // new Set/Map object → Object.is fails → infinite render loop (→1730).
+    // new Set/Map object -> Object.is fails -> infinite render loop (->1730).
     setRunningAgentTaskIds(prev => {
       if (prev.size === next.size && [...next].every(id => prev.has(id))) return prev;
       return next;
@@ -656,7 +646,7 @@ export default function Tasks() {
       fetchTasks();
     });
     const interval = setInterval(() => {
-      fetchTasks();
+      if (!document.hidden) fetchTasks();
     }, 3000);
     return () => {
       off();
@@ -673,7 +663,21 @@ export default function Tasks() {
     if (tasks.length === 0) return;
 
     const match = tasks.find((t) => t.id === focusParam);
-    if (!match) return;
+    if (!match) {
+      // The normal list leaves out closed tasks. Look there once, and only
+      // switch to the Closed view when the task really is in it.
+      if (focusClosedLookupRef.current === focusParam) return;
+      focusClosedLookupRef.current = focusParam;
+      api
+        .get<TasksResponse>("/tasks?include_closed=true")
+        .then((res) => {
+          if ((res.tasks ?? []).some((t) => t.id === focusParam && t.status === "closed")) {
+            setSelectedStatuses(new Set(["closed"]));
+          }
+        })
+        .catch((e) => reportError("Failed to look up closed task", e));
+      return;
+    }
 
     focusAppliedRef.current = true;
 
@@ -692,11 +696,11 @@ export default function Tasks() {
     // sees the relevant context (e.g. deep-linking a closed task shows the
     // closed view, not everything).
     if (match.status === "closed") {
-      setSelectedStatus("closed");
+      setSelectedStatuses(new Set(["closed"]));
     } else if (runningAgentTaskIds.has(match.id)) {
-      setSelectedStatus("in_progress");
+      setSelectedStatuses(new Set(["in_progress"]));
     } else if (isActiveTask(match)) {
-      setSelectedStatus("open");
+      setSelectedStatuses(new Set(["open"]));
     }
 
     // Expand the briefing for this task.
@@ -764,6 +768,27 @@ export default function Tasks() {
     document.addEventListener("mousedown", handleMouseDown);
     return () => document.removeEventListener("mousedown", handleMouseDown);
   }, [showOverflowMenu]);
+
+  // Status filter dropdown closes on outside click or Escape.
+  useEffect(() => {
+    if (!statusDropdownOpen) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (statusDropdownRef.current && !statusDropdownRef.current.contains(e.target as Node)) {
+        setStatusDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setStatusDropdownOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [statusDropdownOpen]);
 
   // "What is comprehensive build?" help popover closes on outside click
   // and on Escape. Uses a ref so clicks inside the popover itself do
@@ -852,11 +877,17 @@ export default function Tasks() {
   };
 
   const deleteTask = (id: string) => {
-    // Cancel any previous pending delete
+    // Cancel any previous pending delete and flush it immediately while keeping
+    // its ID in pendingDeleteIdsRef until the DELETE request settles.
     if (undoDelete) {
+      const flushedId = undoDelete.task.id;
       clearTimeout(undoDelete.timer);
-      api.delete(`/tasks/${undoDelete.task.id}`).catch(() => {});
-      pendingDeleteIdsRef.current.delete(undoDelete.task.id);
+      api
+        .delete(`/tasks/${flushedId}`)
+        .catch(() => {})
+        .finally(() => {
+          pendingDeleteIdsRef.current.delete(flushedId);
+        });
     }
 
     const task = tasks.find((t) => t.id === id);
@@ -1077,7 +1108,7 @@ export default function Tasks() {
   // run tests, run pytest and tsc, only report done when everything is green.
   //
   // The backend accepts template="comprehensive" as the primary name
-  // and template="saa" as an alias, to match Tori's muscle memory.
+  // and template="saa" as a backwards-compatible alias.
   // We post "comprehensive" from the UI to keep telemetry clean.
   type SpawnMode = "plan" | "comprehensive" | "quick";
 
@@ -1094,7 +1125,7 @@ export default function Tasks() {
       let bannerLabel: string;
       // Build-mode spawns route to isolation="worktree" because their prompts
       // contain edit verbs ("implement"). The server rejects locks:["*"] for
-      // worktree spawns — the wildcard is the read-only opt-out only.
+      // worktree spawns, because the wildcard is the read-only opt-out only.
       // Plan-mode spawns have no edit verbs so they get isolation="none" where
       // locks:["*"] is the correct opt-out. Use a task-specific lock so
       // parallel spawns for different tasks never conflict with each other,
@@ -1375,7 +1406,37 @@ export default function Tasks() {
     statusFilter === "week" ||
     statusFilter === "recurring";
 
-  const onlyClosedSelected = !isLegacyView && selectedStatus === "closed";
+  const isAllStatusesSelected =
+    selectedStatuses.size === 0 || selectedStatuses.size === TASK_STATUS_OPTIONS.length;
+
+  const onlyClosedSelected =
+    !isLegacyView && selectedStatuses.size === 1 && selectedStatuses.has("closed");
+
+  const toggleStatusFilter = (status: TaskStatusKey) => {
+    setStatusFilter("all");
+    setSelectedStatuses((prev) => {
+      const next = new Set(prev);
+      if (next.has(status)) {
+        next.delete(status);
+      } else {
+        next.add(status);
+      }
+      return next;
+    });
+  };
+
+  const resetStatusFilter = () => {
+    setStatusFilter("all");
+    setSelectedStatuses(new Set());
+  };
+
+  const statusTriggerLabel = useMemo(() => {
+    if (isAllStatusesSelected) return "Status: All";
+    const activeLabels = TASK_STATUS_OPTIONS
+      .filter((opt) => selectedStatuses.has(opt.key))
+      .map((opt) => TASK_STATUS_LABELS[opt.key]);
+    return `Status: ${activeLabels.join(", ")}`;
+  }, [isAllStatusesSelected, selectedStatuses]);
 
   // Filtering + sorting pipeline. Memoized on its actual inputs (→2982) so
   // unrelated re-renders (typing in the quick-add input, hover state,
@@ -1393,17 +1454,18 @@ export default function Tasks() {
       }
       // recurring branch is handled separately in the render; skip here.
     } else {
-      // Single-select pill. Shelved tasks are a legacy bucket that the four
-      // pills do not cover, so they are always hidden here.
+      // Multi-select status filter. Shelved tasks are a legacy bucket outside
+      // the three statuses, so they are hidden here. Selecting all or none
+      // shows every non-shelved task.
       filteredTasks = filteredTasks.filter((t) => {
         if (t.status === "shelved") return false;
-        if (selectedStatus === "all") return true;
-        const effective: StatusPill = (runningAgentTaskIds.has(t.id) && t.status !== "closed")
+        if (isAllStatusesSelected) return true;
+        const effective: TaskStatusKey = (runningAgentTaskIds.has(t.id) && t.status !== "closed")
           ? "in_progress"
           : t.status === "closed"
           ? "closed"
           : "open";
-        return effective === selectedStatus;
+        return selectedStatuses.has(effective);
       });
       if (showNeedsClarity) {
         filteredTasks = filteredTasks.filter((t) => t.needs_clarity === true);
@@ -1416,7 +1478,11 @@ export default function Tasks() {
       filteredTasks = filteredTasks.filter((t) => t.pillar === pillarFilter);
     }
 
-    if (!isLegacyView && selectedStatus === "all") {
+    if (selectedLabelId) {
+      filteredTasks = filteredTasks.filter((t) => (t.label_ids ?? []).includes(selectedLabelId));
+    }
+
+    if (!isLegacyView && isAllStatusesSelected) {
       filteredTasks = [...filteredTasks].sort((a, b) => {
         // 1. Status group: running agents first, closed last
         const statusPriority = (t: typeof a) => {
@@ -1491,7 +1557,7 @@ export default function Tasks() {
 
 
     return filteredTasks;
-  }, [tasks, isLegacyView, statusFilter, selectedStatus, showNeedsClarity, pillarFilter, runningAgentTaskIds, sortBy, closedSortOrder, onlyClosedSelected, labels]);
+  }, [tasks, isLegacyView, statusFilter, isAllStatusesSelected, selectedStatuses, showNeedsClarity, pillarFilter, selectedLabelId, runningAgentTaskIds, sortBy, closedSortOrder, onlyClosedSelected, labels]);
 
   // Render groups: wave-grouped when sortBy==="wave", flat for "all" view, priority-grouped otherwise.
   // Grouping walks the whole filtered list; memoized for the same reason.
@@ -1517,7 +1583,7 @@ export default function Tasks() {
           }
           return groups;
         })()
-      : !isLegacyView && selectedStatus === "all"
+      : !isLegacyView && isAllStatusesSelected
       ? [{ key: "all-sorted", tasks: filteredTasks }]
       : PRIORITIES.reduce<{ key: string; label?: string; tasks: Task[] }[]>((acc, p) => {
           const grouped = filteredTasks.filter((t) =>
@@ -1526,7 +1592,7 @@ export default function Tasks() {
           if (grouped.length > 0) acc.push({ key: p, tasks: grouped });
           return acc;
         }, []),
-  [sortBy, filteredTasks, waveAssignments, isLegacyView, selectedStatus]);
+  [sortBy, filteredTasks, waveAssignments, isLegacyView, isAllStatusesSelected]);
 
   // Flat task list for the non-wave virtual list. In wave mode this is empty
   // because the wave groups rendering handles its own grouping and sorting.
@@ -1574,7 +1640,7 @@ export default function Tasks() {
     closedCount: tasks.filter((t) => t.status === "closed").length,
   }), [tasks, runningAgentTaskIds]);
 
-  const filterCounts: Partial<Record<StatusPill, number>> = {
+  const filterCounts: Record<TaskStatusKey, number> = {
     open: openCount,
     in_progress: inProgressCount,
     closed: closedCount,
@@ -1588,7 +1654,8 @@ export default function Tasks() {
   const filtersHidingAllTasks = false;
 
   const clearAllFilters = () => {
-    setStatusFilter("open");
+    setStatusFilter("all");
+    setSelectedStatuses(new Set());
   };
 
   /** Render dependency pills showing what blocks/depends-on this task */
@@ -1638,26 +1705,30 @@ export default function Tasks() {
     );
   };
 
-  /** Render label pills for a task */
+  /** Render label pills for a task in a consistent row below the title */
   const renderTaskLabels = (task: Task) => {
     const taskLabelIds = task.label_ids || [];
     const autoLabelIds = new Set(task.auto_label_ids || []);
-    if (taskLabelIds.length === 0) return null;
+    const resolvedLabels = taskLabelIds
+      .map((lid) => ({ lid, label: labelsById.get(lid) }))
+      .filter((entry): entry is { lid: string; label: Label } => Boolean(entry.label));
+    if (resolvedLabels.length === 0) return null;
     return (
-      <div className="flex items-center gap-1 flex-shrink-0">
-        {taskLabelIds.map((lid) => {
-          const label = labelsById.get(lid);
-          if (!label) return null;
+      <div
+        data-testid={`task-labels-row-${task.id}`}
+        className="flex items-center flex-wrap gap-1.5 mt-1.5"
+      >
+        {resolvedLabels.map(({ lid, label }) => {
           const isAuto = autoLabelIds.has(lid);
           return (
             <span
               key={lid}
-              data-testid={isAuto ? `auto-label-${task.id}-${lid}` : undefined}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium cursor-pointer hover:opacity-80"
+              data-testid={isAuto ? `auto-label-${task.id}-${lid}` : `task-label-${task.id}-${lid}`}
+              className="group/pill inline-flex items-center gap-1 h-5 pl-2 pr-1 rounded-full text-[11px] leading-none font-medium cursor-pointer select-none transition-colors"
               style={{
-                backgroundColor: label.color + "20",
+                backgroundColor: label.color + "18",
                 color: label.color,
-                border: `1px solid ${label.color}40`,
+                border: `1px solid ${label.color}33`,
               }}
               onClick={(e) => {
                 e.stopPropagation();
@@ -1665,12 +1736,22 @@ export default function Tasks() {
               }}
               title={
                 isAuto
-                  ? `Auto-applied. Click x to remove "${label.name}".`
-                  : `Click to remove "${label.name}" label`
+                  ? `Auto-applied. Click to remove "${label.name}".`
+                  : `Remove "${label.name}" label`
               }
             >
-              {label.name}
-              <Icon name="close" className="text-[9px]" />
+              <span className="truncate max-w-[160px]">{label.name}</span>
+              <button
+                type="button"
+                aria-label={`Remove ${label.name} label`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  removeLabel(task.id, lid);
+                }}
+                className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full text-[11px] leading-none opacity-45 group-hover/pill:opacity-90 hover:bg-black/10 dark:hover:bg-white/15 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current transition-opacity"
+              >
+                <span aria-hidden="true">×</span>
+              </button>
             </span>
           );
         })}
@@ -1684,13 +1765,13 @@ export default function Tasks() {
     const availableLabels = labels.filter((l) => !taskLabelIds.includes(l.id));
 
     return (
-      <div className="relative">
+      <div className="relative flex items-center">
         <button
           onClick={(e) => {
             e.stopPropagation();
             setOpenLabelDropdown(openLabelDropdown === task.id ? null : task.id);
           }}
-          className="p-1 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
+          className="flex items-center justify-center w-7 h-7 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
           title="Add a label"
         >
           <Icon name="label" className="text-sm" />
@@ -1736,14 +1817,14 @@ export default function Tasks() {
     );
 
     return (
-      <div className="relative">
+      <div className="relative flex items-center">
         <button
           onClick={(e) => {
             e.stopPropagation();
             setOpenLinkDropdown(openLinkDropdown === task.id ? null : task.id);
             setLinkTarget("");
           }}
-          className="p-1 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
+          className="flex items-center justify-center w-7 h-7 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
           title="Add a dependency"
         >
           <Icon name="account_tree" className="text-sm" />
@@ -1754,7 +1835,7 @@ export default function Tasks() {
             onClick={(e) => e.stopPropagation()}
           >
             <p className="px-3 pb-1.5 text-[10px] font-semibold text-slate-500 uppercase tracking-wide">
-              Link to another needle
+              Link to another task
             </p>
             <div className="px-3 pb-2">
               <input
@@ -1823,9 +1904,13 @@ export default function Tasks() {
       <div data-tour="tasks">
         {/* Banner */}
         {banner && banner.trim() && (
-          <div className="mb-4 px-4 py-3 bg-purple-500/20 border border-purple-500/40 rounded-lg text-sm text-purple-200 flex items-center justify-between">
+          <div className="mb-4 px-4 py-3 bg-purple-500/20 border border-purple-500/40 rounded-lg text-sm text-purple-900 dark:text-purple-200 flex items-center justify-between">
             <span>{banner}</span>
-            <button onClick={() => setBanner(null)} className="text-purple-600 dark:text-purple-400 hover:text-white ml-4">
+            <button
+              onClick={() => setBanner(null)}
+              aria-label="Dismiss banner"
+              className="text-purple-600 dark:text-purple-400 hover:text-purple-900 dark:hover:text-white ml-4"
+            >
               <Icon name="close" className="text-base" />
             </button>
           </div>
@@ -1840,47 +1925,6 @@ export default function Tasks() {
                 <span className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
                 LIVE
               </span>
-            }
-            secondaryActions={
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  data-testid="what-should-i-do-next"
-                  onClick={() => {
-                    api.get<{ message: string }>('/tasks/next')
-                      .then((res) => setBanner(res.message))
-                      .catch(() => setBanner('Could not get a suggestion right now.'));
-                  }}
-                  className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 transition-colors"
-                >
-                  <Icon name="psychology" className="text-blue-600 dark:text-blue-400 text-base" />
-                  <span className="hidden sm:inline">What should I do next?</span>
-                </button>
-                <button
-                  onClick={() => setWavesModalOpen(true)}
-                  data-testid="plan-waves-btn"
-                  className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
-                >
-                  <Icon name="account_tree" className="text-purple-600 dark:text-purple-400 text-base" />
-                  <span className="hidden sm:inline">
-                    Update waves
-                  </span>
-                  <span className="sm:hidden">Waves</span>
-                </button>
-                <div className="relative group/wavesinfo">
-                  <button
-                    data-testid="plan-waves-info"
-                    className="p-1.5 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
-                    aria-label="What are waves?"
-                    tabIndex={0}
-                  >
-                    <Icon name="info" className="text-sm" />
-                  </button>
-                  <div className="absolute right-0 top-full mt-1 z-50 hidden group-hover/wavesinfo:block group-focus-within/wavesinfo:block w-72 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed pointer-events-none">
-                    <p className="font-semibold text-slate-900 dark:text-slate-100 mb-1">What are waves?</p>
-                    <p>Waves group your tasks into batches. Tasks in the same wave can run at the same time. Each wave waits for the one before it to finish, so you always know what to start next.</p>
-                  </div>
-                </div>
-              </div>
             }
             primaryAction={
               <Button
@@ -1907,19 +1951,54 @@ export default function Tasks() {
             overflowMenu={
               <div className="relative" ref={overflowMenuRef}>
                 <button
+                  type="button"
                   onClick={() => setShowOverflowMenu((v) => !v)}
                   data-testid="overflow-menu-trigger"
-                  className="p-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-400"
+                  className="inline-flex items-center justify-center w-9 h-9 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-400 transition-colors"
                   title="More actions"
+                  aria-label="More actions"
                 >
-                  <Icon name="more_horiz" className="text-base" />
+                  <Icon name="more_horiz" className="text-[18px] leading-none block" />
                 </button>
                 {showOverflowMenu && (
                   <div
                     data-testid="overflow-menu"
-                    className="absolute right-0 top-full mt-1 z-50 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1 min-w-[180px]"
+                    className="absolute right-0 top-full mt-1 z-50 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1 min-w-[230px]"
                     onClick={(e) => e.stopPropagation()}
                   >
+                    <button
+                      type="button"
+                      data-testid="what-should-i-do-next"
+                      onClick={() => {
+                        setShowOverflowMenu(false);
+                        api.get<{ message: string }>('/tasks/next')
+                          .then((res) => setBanner(res.message))
+                          .catch(() => setBanner('Could not get a suggestion right now.'));
+                      }}
+                      className="w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
+                    >
+                      <Icon name="psychology" className="text-blue-600 dark:text-blue-400 text-sm" />
+                      What should I do next?
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="plan-waves-btn"
+                      onClick={() => {
+                        setShowOverflowMenu(false);
+                        setWavesModalOpen(true);
+                      }}
+                      className="w-full text-left px-3 py-2 text-sm flex items-start gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
+                      title="Waves group your tasks into batches that can run in parallel."
+                    >
+                      <Icon name="account_tree" className="text-purple-600 dark:text-purple-400 text-sm mt-0.5 shrink-0" />
+                      <span className="min-w-0">
+                        <span className="block leading-tight">Update waves</span>
+                        <span className="block text-[11px] text-slate-500 dark:text-slate-400 font-normal leading-snug mt-0.5">
+                          Group tasks into parallel batches
+                        </span>
+                      </span>
+                    </button>
+                    <div className="border-t border-slate-200 dark:border-slate-700 my-1" />
                     <button
                       data-testid="label-all-btn"
                       onClick={() => { setShowOverflowMenu(false); labelAllTasks(); }}
@@ -2056,9 +2135,10 @@ export default function Tasks() {
         ) : activeTab === "labels" ? (
           <LabelsView
             onFilterByLabel={(id) => {
+              setSelectedLabelId(id);
               if (id) setActiveTab("tasks");
             }}
-            activeLabelId={null}
+            activeLabelId={selectedLabelId}
             onLabelsChanged={() => {
               fetchLabels();
               fetchTasks();
@@ -2072,6 +2152,8 @@ export default function Tasks() {
                 <input
                   ref={inputRef}
                   type="text"
+                  data-testid="quick-add-task-input"
+                  aria-label="New task title"
                   value={newTaskTitle}
                   onChange={(e) => setNewTaskTitle(e.target.value)}
                   onKeyDown={handleKeyDown}
@@ -2081,26 +2163,164 @@ export default function Tasks() {
               </div>
               <button
                 onClick={addTask}
+                data-testid="quick-add-task-submit"
+                aria-label="Add task"
                 className="w-11 h-11 sm:w-9 sm:h-9 flex items-center justify-center bg-blue-600 hover:bg-blue-500 rounded-lg text-white shrink-0 transition-colors"
               >
                 <Icon name="add" className="text-lg" />
               </button>
             </div>
 
-            {/* Always-visible filter panel */}
-            <FilterDrawer
-              open={true}
-              selectedStatus={selectedStatus}
-              filterCounts={filterCounts}
-              sortBy={sortBy}
-              onStatusChange={(s) => {
-                setSelectedStatus(s);
-                // Leaving a legacy view snaps statusFilter back to "all"
-                // so legacy branches become no-ops.
-                setStatusFilter("all");
-              }}
-              onSortByChange={setSortBy}
-/>
+            {/* Compact single-line filter and sort toolbar */}
+            <div
+              data-testid="filter-drawer"
+              className="mb-4 flex flex-wrap items-center justify-between gap-2"
+            >
+              {/* Multi-select Status dropdown */}
+              <div
+                ref={statusDropdownRef}
+                data-testid="filter-drawer-status-row"
+                className="relative"
+              >
+                <button
+                  type="button"
+                  data-testid="status-filter-trigger"
+                  aria-haspopup="menu"
+                  aria-expanded={statusDropdownOpen}
+                  onClick={() => setStatusDropdownOpen((open) => !open)}
+                  className="inline-flex items-center gap-1.5 max-w-full bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/80 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors"
+                >
+                  <span className="truncate max-w-[200px] sm:max-w-none">{statusTriggerLabel}</span>
+                  <Icon
+                    name="expand_more"
+                    className={`text-base text-slate-500 dark:text-slate-400 shrink-0 transition-transform ${
+                      statusDropdownOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+                {statusDropdownOpen && (
+                  <div
+                    data-testid="status-filter-menu"
+                    role="group"
+                    aria-label="Filter by status"
+                    className="absolute left-0 top-full mt-1.5 z-40 min-w-[210px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg py-1.5"
+                  >
+                    <button
+                      type="button"
+                      data-testid="status-filter-all"
+                      aria-pressed={isAllStatusesSelected}
+                      onClick={() => {
+                        resetStatusFilter();
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-xs sm:text-sm text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/60 transition-colors"
+                    >
+                      <span className="font-medium">All</span>
+                      {isAllStatusesSelected ? (
+                        <Icon name="check" className="text-sm text-blue-600 dark:text-blue-400" />
+                      ) : (
+                        <span className="text-xs text-blue-600 dark:text-blue-400">Clear</span>
+                      )}
+                    </button>
+                    <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+                    {TASK_STATUS_OPTIONS.map(({ key, label }) => {
+                      const checked = selectedStatuses.has(key);
+                      const count = filterCounts[key];
+                      return (
+                        <label
+                          key={key}
+                          data-testid={`status-filter-${key}`}
+                          className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs sm:text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/60 cursor-pointer select-none transition-colors"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              data-testid={`status-filter-checkbox-${key}`}
+                              checked={checked}
+                              onChange={() => toggleStatusFilter(key)}
+                              className="h-3.5 w-3.5 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                            />
+                            <span>{label}</span>
+                          </span>
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                              checked
+                                ? "bg-blue-500/20 text-blue-700 dark:text-blue-300 font-medium"
+                                : "bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-400"
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Compact Sort dropdown */}
+              <div
+                data-testid="filter-drawer-sort-row"
+                className="flex items-center gap-2"
+              >
+                <label
+                  htmlFor="tasks-sort-select"
+                  className="text-xs font-medium text-slate-500 dark:text-slate-400 shrink-0"
+                >
+                  Sort
+                </label>
+                <div className="relative">
+                  <select
+                    id="tasks-sort-select"
+                    data-testid="sort-by-select"
+                    aria-label="Sort tasks"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as SortBy)}
+                    className="appearance-none bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/80 border border-slate-200 dark:border-slate-700 rounded-lg pl-3 pr-8 py-1.5 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 cursor-pointer transition-colors"
+                  >
+                    <option value="date-desc">Newest first</option>
+                    <option value="date-asc">Oldest first</option>
+                    <option value="status">Status</option>
+                    <option value="label">Label</option>
+                    <option value="wave">Wave</option>
+                  </select>
+                  <Icon
+                    name="expand_more"
+                    className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-base text-slate-500 dark:text-slate-400"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Active label filter chip */}
+            {selectedLabelId && (() => {
+              const activeLabel = labelsById.get(selectedLabelId);
+              const labelColor = activeLabel?.color ?? "#64748b";
+              const labelName = activeLabel?.name ?? "Label";
+              return (
+                <div className="flex items-center gap-2 mb-4">
+                  <span
+                    data-testid="active-label-filter-chip"
+                    className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200"
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                      style={{ backgroundColor: labelColor }}
+                    />
+                    <span>{labelName}</span>
+                    <button
+                      type="button"
+                      data-testid="clear-label-filter"
+                      onClick={() => setSelectedLabelId(null)}
+                      className="inline-flex items-center gap-0.5 ml-1 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors"
+                      aria-label="Clear label filter"
+                    >
+                      <span>Clear</span>
+                      <span aria-hidden="true">×</span>
+                    </button>
+                  </span>
+                </div>
+              );
+            })()}
 
             {/* Theme filter, only when the org has themes configured */}
             {orgPillars.length > 0 && (
@@ -2277,7 +2497,7 @@ export default function Tasks() {
                             className="text-sm bg-slate-100 dark:bg-slate-800 border border-blue-500 rounded px-1.5 py-1 w-full focus:outline-none text-slate-800 dark:text-slate-200 resize-none leading-snug"
                           />
                         ) : (
-                          <>
+                          <span className="flex items-center gap-1.5 min-w-0 max-w-full">
                             <span
                               data-testid={`task-title-${task.id}`}
                               className={`text-sm line-clamp-2 break-words min-w-0 cursor-text ${task.status === "closed" ? "line-through text-slate-500" : ""} ${task.status === "shelved" ? "text-slate-500" : ""}`}
@@ -2305,7 +2525,7 @@ export default function Tasks() {
                             >
                               <Icon name="edit" className="text-xs" />
                             </button>
-                          </>
+                          </span>
                         )}
                         {task.status === "shelved" && (
                           <span
@@ -2360,12 +2580,6 @@ export default function Tasks() {
                             {new Date(task.closed_at).toLocaleDateString([], { month: 'short', day: 'numeric' })}
                           </span>
                         )}
-                        {isStale(task) && (
-                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-                            <Icon name="schedule" className="text-[11px] text-slate-500" />
-                            stale
-                          </span>
-                        )}
                         {waveAssignments[task.id] != null && (
                           <span
                             data-testid={`wave-badge-${task.id}`}
@@ -2383,8 +2597,16 @@ export default function Tasks() {
                           </span>
                         )}
                         {renderDependencyPills(task)}
-                        {renderTaskLabels(task)}
+                      {task.unblocks && task.unblocks > 0 && (
+                        <span
+                          className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
+                          title={`Completing this task unblocks ${task.unblocks} other tasks`}
+                        >
+                          unblocks {task.unblocks}
+                        </span>
+                      )}
                       </div>
+                      {renderTaskLabels(task)}
                       {task.description && (
                         <p
                           data-testid={`task-description-${task.id}`}
@@ -2415,8 +2637,8 @@ export default function Tasks() {
                           autoLabelTask(task.id);
                         }}
                         disabled={autoLabelingTaskId === task.id}
-                        className="p-1 text-slate-600 hover:text-purple-600 dark:hover:text-purple-400 disabled:opacity-50 transition-colors"
-                        title="Auto-label this needle"
+                        className="flex items-center justify-center w-7 h-7 shrink-0 text-slate-600 hover:text-purple-600 dark:hover:text-purple-400 disabled:opacity-50 transition-colors"
+                        title="Auto-label this task"
                       >
                         {autoLabelingTaskId === task.id ? (
                           <Icon name="hourglass_empty" className="text-sm animate-spin" />
@@ -2426,13 +2648,13 @@ export default function Tasks() {
                       </button>
                     )}
                     {/* Action menu (plan / implement / break down) */}
-                    <div className="relative">
+                    <div className="relative flex items-center">
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
                           setOpenActionMenu(openActionMenu === task.id ? null : task.id);
                         }}
-                        className="p-1 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
+                        className="flex items-center justify-center w-7 h-7 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
                         title="Actions"
                       >
                         <Icon name="more_vert" className="text-sm text-slate-600 dark:text-slate-400" />
@@ -2492,7 +2714,7 @@ export default function Tasks() {
                               <p>Comprehensive build spawns an agent that works the way you would want it to:</p>
                               <ol className="list-decimal list-inside space-y-0.5">
                                 <li>Loads workspace context.</li>
-                                <li>Reads the needle and plans the approach.</li>
+                                <li>Reads the task and plans the approach.</li>
                                 <li>Builds the solution.</li>
                                 <li>Writes tests.</li>
                                 <li>Runs the tests and fixes anything red.</li>
@@ -2574,7 +2796,17 @@ export default function Tasks() {
                         </div>
                       )}
                     </div>
-                    <div className="relative">
+                    <div className="relative flex flex-col items-center justify-center gap-1 w-8 shrink-0">
+                      {isOldTask(task) && (
+                        <span
+                          role="img"
+                          className="flex text-amber-600 dark:text-amber-400"
+                          title={`Over ${OLD_TASK_DAYS} days old, time to review`}
+                          aria-label={`Over ${OLD_TASK_DAYS} days old, time to review`}
+                        >
+                          <Icon name="error" className="text-base" />
+                        </span>
+                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -2587,14 +2819,6 @@ export default function Tasks() {
                       >
                         {task.priority}
                       </button>
-                      {task.unblocks && task.unblocks > 0 && (
-                        <span
-                          className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
-                          title={`Completing this needle unblocks ${task.unblocks} other needles`}
-                        >
-                          unblocks {task.unblocks}
-                        </span>
-                      )}
                       {openPriorityDropdown === task.id && (
                         <div className="absolute right-0 top-full mt-1 z-50 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-1 min-w-[80px]">
                           {PRIORITIES.map((p) => (
@@ -2627,8 +2851,8 @@ export default function Tasks() {
                         e.stopPropagation();
                         deleteTask(task.id);
                       }}
-                      className="p-1 rounded text-slate-500 opacity-60 hover:opacity-100 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors shrink-0"
-                      title="Delete needle permanently"
+                      className="flex items-center justify-center w-7 h-7 rounded text-slate-500 opacity-60 hover:opacity-100 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors shrink-0"
+                      title="Delete task permanently"
                       aria-label={`Delete task ${task.title}`}
                     >
                       <Icon name="delete" className="text-sm" />
@@ -2719,7 +2943,7 @@ export default function Tasks() {
                                 </div>
                               )}
                               {!task.description && (
-                                <p className="text-slate-500">No briefing available for this needle.</p>
+                                <p className="text-slate-500">No briefing available for this task.</p>
                               )}
                             </div>
                           )}
@@ -2818,7 +3042,7 @@ export default function Tasks() {
 
                               {briefing.neighbors.length > 0 && (
                                 <div>
-                                  <h4 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide mb-1">Related needles</h4>
+                                  <h4 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide mb-1">Related tasks</h4>
                                   <ul className="space-y-1">
                                     {briefing.neighbors.map((n, i) => (
                                       <li key={i} className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
@@ -2831,7 +3055,7 @@ export default function Tasks() {
                               )}
 
                               {briefing.blocked_by.length === 0 && briefing.unblocks.length === 0 && briefing.neighbors.length === 0 && (
-                                <p className="text-slate-500">This needle is standalone. No blockers, no dependencies, no related needles.</p>
+                                <p className="text-slate-500">This task is standalone. No blockers, no dependencies, no related tasks.</p>
                               )}
                             </div>
                           )}
@@ -2856,7 +3080,7 @@ export default function Tasks() {
                         </div>
                       )}
 
-                      {/* Notes editor — shown at the bottom of the context tab */}
+                      {/* Notes editor: shown at the bottom of the context tab */}
                       {detailTab === "context" && (
                         <div className="mt-4 border-t border-slate-200 dark:border-slate-700 pt-4">
                           <h4 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide mb-2">Notes</h4>
@@ -2902,7 +3126,7 @@ export default function Tasks() {
                             </div>
                           )}
                           {!traceLoading && !trace && (
-                            <p className="text-slate-500">No history available for this needle.</p>
+                            <p className="text-slate-500">No history available for this task.</p>
                           )}
                           {!traceLoading && trace && (
                             <div className="space-y-3">
@@ -3084,7 +3308,7 @@ export default function Tasks() {
                               )}
 
                               {linkedContext.emails.length === 0 && linkedContext.events.length === 0 && linkedContext.files.length === 0 && (
-                                <p className="text-slate-500">No related emails, events, or files found for this needle.</p>
+                                <p className="text-slate-500">No related emails, events, or files found for this task.</p>
                               )}
                             </div>
                           )}
@@ -3098,11 +3322,12 @@ export default function Tasks() {
                         <button
                           type="button"
                           data-testid={`handoff-task-${task.id}`}
+                          title="Start a new Claude or Gemini agent that picks up this work"
                           onClick={() => setHandoffTask(task)}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-500/15 text-blue-600 dark:text-blue-400 hover:bg-blue-500/25 transition-colors"
                         >
                           <Icon name="swap_horiz" className="text-sm" />
-                          Hand Off Runtime
+                          Continue with another AI
                         </button>
                       </div>
 
@@ -3118,7 +3343,7 @@ export default function Tasks() {
                       <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800">
                         {commitTaskId === task.id ? (
                           <div className="space-y-2">
-                            <h4 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide">Link a commit to this needle</h4>
+                            <h4 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide">Link a commit to this task</h4>
                             <div className="flex items-center gap-2">
                               <input
                                 type="text"
@@ -3164,7 +3389,7 @@ export default function Tasks() {
                             data-testid="commit-trigger-btn"
                           >
                             <Icon name="commit" className="text-sm" />
-                            Link a commit to this needle
+                            Link a commit to this task
                           </button>
                         )}
                       </div>
@@ -3195,10 +3420,10 @@ export default function Tasks() {
             <div className="flex items-center justify-between mt-6 text-sm" data-testid="tasks-footer">
               <div className="flex items-center gap-4 flex-wrap">
                 <span className="text-slate-600 dark:text-slate-400" data-testid="footer-open-count">
-                  <span className="text-white font-medium">{visibleCount}</span> Open
+                  <span className="text-slate-900 dark:text-white font-medium">{visibleCount}</span> Open
                 </span>
                 <span className="text-slate-600 dark:text-slate-400" data-testid="footer-closed-count">
-                  <span className="text-white font-medium">{closedCount}</span> Closed
+                  <span className="text-slate-900 dark:text-white font-medium">{closedCount}</span> Closed
                 </span>
                 {filtersHidingAllTasks && (
                   <span className="text-slate-500 text-xs" data-testid="filters-hiding-hint">
@@ -3215,7 +3440,7 @@ export default function Tasks() {
 
               </div>
               <span className="text-slate-600 text-xs">
-                Press <kbd className="px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 rounded text-slate-600 dark:text-slate-400">/</kbd> for new needle
+                Press <kbd className="px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 rounded text-slate-600 dark:text-slate-400">/</kbd> for new task
               </span>
             </div>
           </>
@@ -3242,8 +3467,8 @@ export default function Tasks() {
 
       <ConfirmModal
         open={deleteAllConfirmOpen}
-        title={`Delete all ${filteredTasks.length} needle${filteredTasks.length === 1 ? "" : "s"}?`}
-        message="This removes every needle currently visible with your filters. It cannot be undone."
+        title={`Delete all ${filteredTasks.length} task${filteredTasks.length === 1 ? "" : "s"}?`}
+        message="This removes every task currently visible with your filters. It cannot be undone."
         confirmLabel="Delete all"
         danger
         onConfirm={executeDeleteAll}
@@ -3325,11 +3550,11 @@ export default function Tasks() {
         >
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-6 max-w-lg w-full mx-4 shadow-xl">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-white text-lg font-semibold">Clarify before building</h2>
+              <h2 className="text-slate-900 dark:text-white text-lg font-semibold">Clarify before building</h2>
               <button
                 type="button"
                 onClick={() => setPendingClaritySpawn(null)}
-                className="text-slate-600 dark:text-slate-400 hover:text-white"
+                className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
                 aria-label="Close"
               >
                 <Icon name="close" />
@@ -3357,7 +3582,7 @@ export default function Tasks() {
           data-testid="undo-delete-task-toast"
           className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-800 dark:text-slate-200 px-4 py-3 rounded-xl shadow-lg"
         >
-          <span>Needle deleted.</span>
+          <span>Task deleted.</span>
           <button
             data-testid="undo-delete-task-button"
             onClick={handleUndo}

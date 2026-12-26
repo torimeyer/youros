@@ -12,6 +12,7 @@ import jwt
 import time
 import os
 from pathlib import Path
+from services.atomic_io import SECRET_FILE_MODE, atomic_write_text
 from services.youros_paths import youros_home
 
 SESSION_COOKIE_NAME = "myos_session"
@@ -25,8 +26,7 @@ def _get_secret() -> str:
         return secret_path.read_text().strip()
     import secrets
     secret = secrets.token_hex(32)
-    secret_path.parent.mkdir(parents=True, exist_ok=True)
-    secret_path.write_text(secret)
+    atomic_write_text(secret_path, secret, mode=SECRET_FILE_MODE)
     return secret
 
 

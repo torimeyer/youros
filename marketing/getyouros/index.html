@@ -95,7 +95,7 @@
     <div class="container">
       <div class="hero-badge">
         <span class="hero-badge-dot" aria-hidden="true"></span>
-        Open source · macOS, Linux, and Windows · Built on ostk
+        Open source · macOS and Linux · Built on ostk
       </div>
 
       <h1 class="hero-title">An OS that <span class="hero-title-gradient">works the way you do</span>.</h1>
@@ -127,7 +127,7 @@
 
       <div class="quick-install">
         <div class="quick-install-header">
-          <span class="quick-install-label">Quick start (macOS and Linux; <a href="/install">Windows steps</a>)</span>
+          <span class="quick-install-label">Quick start (macOS, Linux, and Windows via WSL2)</span>
           <button type="button" class="copy-btn" data-copy-target="#hero-install-cmd" aria-label="Copy quick start install commands">Copy</button>
         </div>
         <pre id="hero-install-cmd"><code>git clone https://github.com/torimeyer/youros.git ~/youros
@@ -156,51 +156,61 @@ cd ~/youros
         <div class="tab-panel" role="tabpanel" id="panel-home" aria-labelledby="tab-home">
           <div class="showcase-frame">
             <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/home-phone.webp" width="860" height="1120">
-              <img src="/assets/app/home.webp" width="1920" height="1080" loading="eager" alt="yourOS home screen with a morning summary, top priority tasks, and chat open beside it.">
+              <source media="(max-width: 767px)" srcset="/assets/app/home-phone-v2.webp" width="860" height="1120">
+              <img src="/assets/app/home-v2.webp" width="1920" height="1080" loading="eager" alt="yourOS home screen with a morning summary, top priority task, upcoming agenda, and multi-AI chat open beside it.">
             </picture>
           </div>
-          <p class="showcase-caption">Start with what matters: today's top task, what your agents are doing, and quick actions.</p>
+          <p class="showcase-caption">Start with what matters: today's top task, your agenda, and multi-AI chat right beside it.</p>
         </div>
 
         <div class="tab-panel" role="tabpanel" id="panel-specs" aria-labelledby="tab-specs" hidden>
           <div class="showcase-frame">
             <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/specs-phone.webp" width="860" height="1120">
-              <img src="/assets/app/specs.webp" width="1920" height="1080" decoding="async" alt="yourOS Specs screen listing three plans that are ready to build.">
+              <source media="(max-width: 767px)" srcset="/assets/app/specs-phone-v2.webp" width="860" height="1120">
+              <img src="/assets/app/specs-v2.webp" width="1920" height="1080" decoding="async" alt="yourOS Specs screen showing the Checkout Discount Codes spec with acceptance criteria and cross-model critique.">
             </picture>
           </div>
-          <p class="showcase-caption">Turn a rough idea into a plan with a clear checklist, then break it into tasks.</p>
+          <p class="showcase-caption">Turn a rough idea into a structured spec with clear acceptance criteria, then break it into tasks.</p>
         </div>
 
         <div class="tab-panel" role="tabpanel" id="panel-tasks" aria-labelledby="tab-tasks" hidden>
           <div class="showcase-frame">
             <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/tasks-phone.webp" width="860" height="1120">
-              <img src="/assets/app/tasks.webp" width="1920" height="1080" decoding="async" alt="yourOS Tasks screen with seven prioritized tasks.">
+              <source media="(max-width: 767px)" srcset="/assets/app/tasks-phone-v2.webp" width="860" height="1120">
+              <img src="/assets/app/tasks-v2.webp" width="1920" height="1080" decoding="async" alt="yourOS Tasks screen with dependency-linked tasks targeted to frontend and backend repos.">
             </picture>
           </div>
-          <p class="showcase-caption">Keep priorities in order and link what blocks what.</p>
+          <p class="showcase-caption">Keep priorities in order, target specific repos, and link what blocks what.</p>
         </div>
 
         <div class="tab-panel" role="tabpanel" id="panel-agents" aria-labelledby="tab-agents" hidden>
           <div class="showcase-frame">
             <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/agents-phone.webp" width="860" height="1120">
-              <img src="/assets/app/agents.webp" width="1920" height="1080" decoding="async" alt="yourOS Agents screen with three agents running.">
+              <source media="(max-width: 767px)" srcset="/assets/app/agents-phone-v2.webp" width="860" height="1120">
+              <img src="/assets/app/agents-v2.webp" width="1920" height="1080" decoding="async" alt="yourOS Agents screen showing Active, Recent, Templates, and Teams tabs, running workers, a live task.md checklist, and Continue with another AI buttons.">
             </picture>
           </div>
-          <p class="showcase-caption">See every background agent, what it is working on, and which ones need you.</p>
+          <p class="showcase-caption">See every background agent under Active, Recent, Templates, and Teams, track live <code>task.md</code> checklists, or continue work with another AI.</p>
         </div>
       </div>
       <p class="showcase-note">Real screens from the app, filled with sample work.</p>
 
       <figure class="tour">
-        <video controls muted playsinline preload="none" poster="/assets/app/agents.webp" width="1280" height="720" aria-label="A 17 second silent tour of yourOS">
-          <source src="/assets/demo/youros-tour.mp4" type="video/mp4">
+        <video controls muted playsinline preload="none" poster="/assets/app/home-v2.webp" width="1280" height="720" aria-label="A 30 second silent captioned tour of yourOS">
+          <source src="/assets/demo/youros-tour-v2.mp4" type="video/mp4">
         </video>
-        <figcaption class="showcase-note">A 17 second tour, no sound.</figcaption>
+        <figcaption class="showcase-note">30-second captioned preview (no sound).</figcaption>
       </figure>
+
+      <details class="tour" style="margin-top: 1.5rem;">
+        <summary class="btn btn-secondary" style="display: inline-flex; cursor: pointer; list-style: none;">Watch full demo (1:45, with narration)</summary>
+        <figure style="margin-top: 1rem;">
+          <video controls playsinline preload="none" poster="/assets/app/specs-v2.webp" width="1280" height="720" aria-label="Full 1 minute 45 second narrated demo of yourOS">
+            <source src="/assets/demo/youros-demo-v1.mp4" type="video/mp4">
+          </video>
+          <figcaption class="showcase-note">Full 1:45 narrated walkthrough with captions: Claude, Gemini, and Codex in one thread, structured specs, parallel agents, test receipts, and safe Undo.</figcaption>
+        </figure>
+      </details>
     </div>
   </section>
 
@@ -262,27 +272,83 @@ cd ~/youros
     <div class="container">
       <div class="section-header">
         <span class="section-eyebrow">What is inside</span>
-        <h2 class="section-title" id="features-title">And the everyday things</h2>
-        <p class="section-subtitle">Every screen reads from the same place, so your notes, tasks, and agents stay in step.</p>
+        <h2 class="section-title" id="features-title">Built for how you actually ship</h2>
+        <p class="section-subtitle">Your AI tools are powerful individually. yourOS gives them a shared local workspace to plan, collaborate, execute, and verify work without losing context.</p>
       </div>
 
-      <div class="grid-4">
+      <div class="grid-features">
         <article class="feature-card">
-          <h3>Switch models, keep the conversation</h3>
-          <p>Start with Claude, ask Gemini or Codex for a second opinion, and switch back. Each model sees the conversation so far (Codex is chat today; parallel background agents run on Claude Code).</p>
+          <h3>One conversation. Multiple AIs.</h3>
+          <p>Switch between Claude, Gemini, and Codex inside a chat tab while retaining conversation context, plus read-only repo structure and secret-filtered source excerpts.</p>
         </article>
         <article class="feature-card">
-          <h3>Ideas to tasks</h3>
-          <p>Save a thought before it slips away, then promote it to a plan or a task when it is ready.</p>
+          <h3>From idea to execution</h3>
+          <p>Turn rough thoughts into structured specs with 8 templates and clear acceptance criteria, then link dependencies and target tasks to specific repos.</p>
         </article>
         <article class="feature-card">
-          <h3>Search everything</h3>
-          <p>Find past plans, tasks, and decisions from one search box.</p>
+          <h3>Parallel agents</h3>
+          <p>Run Claude Code background agents in isolated git worktrees with live checklists, or use <strong>Continue with another AI</strong> on Agents to hand work off with a note.</p>
         </article>
         <article class="feature-card">
-          <h3>Honest usage</h3>
-          <p>Clear 4-bucket usage and billing visibility by model and agent run, so nothing surprises you.</p>
+          <h3>Stay in control</h3>
+          <p>Choose your permission defaults, inspect commit and test receipts before merging, and undo supported agent commits and chat file edits with a secret-redacted diff preview.</p>
         </article>
+        <article class="feature-card">
+          <h3>Never lose your place</h3>
+          <p>Search saved AI sessions in Recall, start with Morning Briefings and Quick Capture, and keep your workspace state across restarts.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Bring your own tools</h3>
+          <p>Use your existing AI accounts, write shared Custom Chat Rules once across providers, import existing AI tool configs, and connect hosted tools like Vercel and PostHog without local server setup.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="usage" aria-labelledby="usage-title">
+    <div class="container">
+      <div class="section-header">
+        <span class="section-eyebrow">Usage &amp; Billing</span>
+        <h2 class="section-title" id="usage-title">Clear estimates, never surprise charges</h2>
+        <p class="section-subtitle">yourOS separates flat-rate subscriptions (Claude, Google plans, and ChatGPT plans) from metered API-key requests. Dollar figures are local estimates from token counts and published rates; your provider invoice stays the source of truth for actual billed amounts, and subscription API equivalents are never billed to you.</p>
+      </div>
+
+      <div class="showcase" data-tabs>
+        <div class="tab-list" role="tablist" aria-label="yourOS usage screens">
+          <button type="button" class="tab-btn" role="tab" id="tab-usage-overview" aria-selected="true" aria-controls="panel-usage-overview" tabindex="0">Overview</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-usage-plans" aria-selected="false" aria-controls="panel-usage-plans" tabindex="-1">Plans</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-usage-history" aria-selected="false" aria-controls="panel-usage-history" tabindex="-1">History</button>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-usage-overview" aria-labelledby="tab-usage-overview">
+          <div class="showcase-frame">
+            <picture>
+              <source media="(max-width: 767px)" srcset="/assets/app/usage-overview-phone.webp" width="860" height="1120">
+              <img src="/assets/app/usage-overview.webp" width="1920" height="1080" loading="eager" alt="yourOS Usage Overview tab showing Estimated API charges, Tokens processed, Model requests, Agent runs, and billing breakdown.">
+            </picture>
+          </div>
+          <p class="showcase-caption">Overview separates subscription tokens from metered API-key spend and shows estimated API charges alongside non-billed subscription equivalents.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-usage-plans" aria-labelledby="tab-usage-plans" hidden>
+          <div class="showcase-frame">
+            <picture>
+              <source media="(max-width: 767px)" srcset="/assets/app/usage-plans-phone.webp" width="860" height="1120">
+              <img src="/assets/app/usage-plans.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Plans and Quotas tab showing Claude Max, Gemini Antigravity, and Codex Plus connection status and local quota windows.">
+            </picture>
+          </div>
+          <p class="showcase-caption">Plans and Quotas shows local plan readiness, daily activity, and last-reported local quota windows, with paid API fallback off by default.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-usage-history" aria-labelledby="tab-usage-history" hidden>
+          <div class="showcase-frame">
+            <picture>
+              <source media="(max-width: 767px)" srcset="/assets/app/usage-history-phone.webp" width="860" height="1120">
+              <img src="/assets/app/usage-history.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Usage History tab showing usage by project, usage by spec build, local source toggles, and CSV or Markdown download.">
+            </picture>
+          </div>
+          <p class="showcase-caption">History groups usage by project and spec build, lets you exclude local provider sources or clear imported rows, and exports filtered CSV or Markdown reports.</p>
+        </div>
       </div>
     </div>
   </section>
@@ -320,7 +386,7 @@ cd ~/youros
       <div class="section-header">
         <span class="section-eyebrow">Get started</span>
         <h2 class="section-title" id="cta-title">Run your own personal AI workspace today</h2>
-        <p class="section-subtitle">Install yourOS locally on macOS, Linux, or Windows in a few minutes, or explore the source code and documentation on GitHub.</p>
+        <p class="section-subtitle">Install yourOS locally on macOS, Linux, or Windows via WSL2 in a few minutes, or explore the source code and documentation on GitHub.</p>
       </div>
       <div class="hero-actions">
         <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
@@ -359,16 +425,17 @@ cd ~/youros
     "youros"
   ],
   "applicationCategory": "DeveloperApplication",
-  "operatingSystem": "macOS, Linux, Windows",
+  "operatingSystem": "macOS, Linux",
   "url": "https://getyouros.com/",
   "downloadUrl": "https://getyouros.com/install",
   "installUrl": "https://getyouros.com/install",
   "image": "https://getyouros.com/assets/share-card.png",
   "screenshot": [
-    "https://getyouros.com/assets/app/home.webp",
-    "https://getyouros.com/assets/app/specs.webp",
-    "https://getyouros.com/assets/app/tasks.webp",
-    "https://getyouros.com/assets/app/agents.webp"
+    "https://getyouros.com/assets/app/home-v2.webp",
+    "https://getyouros.com/assets/app/specs-v2.webp",
+    "https://getyouros.com/assets/app/tasks-v2.webp",
+    "https://getyouros.com/assets/app/agents-v2.webp",
+    "https://getyouros.com/assets/app/usage-overview.webp"
   ],
   "license": "https://opensource.org/license/mit",
   "isAccessibleForFree": true,
@@ -401,12 +468,24 @@ cd ~/youros
 {
   "@context": "https://schema.org",
   "@type": "VideoObject",
-  "name": "yourOS tour",
-  "description": "A 17 second silent tour of yourOS: home, specs, tasks, and agents, with chat beside them.",
-  "thumbnailUrl": "https://getyouros.com/assets/share-card.png",
+  "name": "yourOS 30-second captioned preview",
+  "description": "A 30 second silent captioned preview of yourOS: switching between Claude, Gemini, and Codex in one thread, structured specs, parallel agents, and safe Undo.",
+  "thumbnailUrl": "https://getyouros.com/assets/app/home-v2.webp",
   "uploadDate": "2026-12-25T00:00:00Z",
-  "contentUrl": "https://getyouros.com/assets/demo/youros-tour.mp4",
-  "duration": "PT17S"
+  "contentUrl": "https://getyouros.com/assets/demo/youros-tour-v2.mp4",
+  "duration": "PT30S"
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "VideoObject",
+  "name": "yourOS full narrated demo",
+  "description": "A 1 minute 45 second narrated walkthrough of yourOS covering multi-AI chat, structured specs, parallel Claude Code worktree agents, test receipts, safe Undo, and Recall.",
+  "thumbnailUrl": "https://getyouros.com/assets/app/specs-v2.webp",
+  "uploadDate": "2026-12-25T00:00:00Z",
+  "contentUrl": "https://getyouros.com/assets/demo/youros-demo-v1.mp4",
+  "duration": "PT1M45S"
 }
 </script>
 

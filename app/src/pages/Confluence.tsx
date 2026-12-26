@@ -1,8 +1,9 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { formatDate } from '../lib/time'
 import { useParams, useNavigate } from 'react-router-dom'
 import Icon from '../components/Icon'
 import PageShell from '../components/PageShell'
+import AtlassianConnect from '../components/AtlassianConnect'
 import { ConnectCard, LoadingState, EmptyState, ErrorBanner } from '../components/ui'
 import { api } from '../lib/api'
 
@@ -39,14 +40,7 @@ export default function Confluence() {
   const [loading, setLoading] = useState(true)
   const [detailLoading, setDetailLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  const [connectEmail, setConnectEmail] = useState('')
-  const [connectToken, setConnectToken] = useState('')
-  const [connectSite, setConnectSite] = useState('')
-  const [connecting, setConnecting] = useState(false)
-  const [connectError, setConnectError] = useState<string | null>(null)
-  const [oauthAvailable, setOauthAvailable] = useState(false)
-  const [forceTokenForm, setForceTokenForm] = useState(false)
+  const detailSeqRef = useRef(0)
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -69,72 +63,58 @@ export default function Confluence() {
   }, [])
 
   const fetchDetail = useCallback(async (id: string) => {
+    const seq = ++detailSeqRef.current
+    setDetail(null)
     setDetailLoading(true)
     setError(null)
     try {
       const res = await api.get<ConfluencePageDetail>(`/atlassian/confluence/page/${id}`)
+      if (seq !== detailSeqRef.current) return
       setDetail(res)
     } catch (err: unknown) {
+      if (seq !== detailSeqRef.current) return
       setError(err instanceof Error ? err.message : 'Failed to load page')
     } finally {
-      setDetailLoading(false)
+      if (seq === detailSeqRef.current) {
+        setDetailLoading(false)
+      }
     }
   }, [])
 
   useEffect(() => {
-    setForceTokenForm(false)
+    if (!pageId) {
+      detailSeqRef.current += 1
+      setDetail(null)
+      setDetailLoading(false)
+      setError(null)
+    }
     ;(async () => {
-      try {
-        const defaults = await api.get<{ site: string; oauth_available?: boolean }>('/atlassian/defaults')
-        if (defaults.site) setConnectSite(defaults.site)
-        if (defaults.oauth_available) setOauthAvailable(true)
-      } catch {
-        // ignore — pre-fill is best-effort
+      if (!status) {
+        setLoading(true)
       }
-    })()
-  }, [])
-
-  useEffect(() => {
-    ;(async () => {
-      setLoading(true)
       const s = await fetchStatus()
       if (s?.connected) {
         if (pageId) {
+          setLoading(false)
           await fetchDetail(pageId)
-        } else {
-          await fetchPages()
+          return
         }
+        await fetchPages()
       }
       setLoading(false)
     })()
   }, [pageId, fetchStatus, fetchPages, fetchDetail])
 
-  const handleConnect = async () => {
-    setConnectError(null)
-    if (!connectEmail.trim() || !connectToken.trim() || !connectSite.trim()) {
-      setConnectError('All fields are required.')
-      return
-    }
-    setConnecting(true)
-    try {
-      await api.post('/atlassian/connect', {
-        email: connectEmail,
-        api_token: connectToken,
-        site: connectSite,
-      })
-      const s = await fetchStatus()
-      if (s?.connected) {
+  const handleConnected = useCallback(async () => {
+    const s = await fetchStatus()
+    if (s?.connected) {
+      if (pageId) {
+        await fetchDetail(pageId)
+      } else {
         await fetchPages()
       }
-      setConnectEmail('')
-      setConnectToken('')
-      setConnectSite('')
-    } catch (err: unknown) {
-      setConnectError(err instanceof Error ? err.message : 'Connection failed')
-    } finally {
-      setConnecting(false)
     }
-  }
+  }, [pageId, fetchStatus, fetchDetail, fetchPages])
 
   const handleDisconnect = async () => {
     try {
@@ -166,77 +146,13 @@ export default function Confluence() {
             title="Connect Confluence"
             description="See your recently-updated Confluence pages inside yourOS. You need an Atlassian API token."
             primaryAction={
-              oauthAvailable && !forceTokenForm ? (
-                <div className="w-full space-y-3 text-left">
-                  <button
-                    onClick={() => window.open('/api/atlassian/auth', '_self')}
-                    className="w-full py-3 bg-blue-600 hover:bg-blue-500 rounded-xl font-medium transition-colors text-white"
-                    data-testid="confluence-oauth-connect"
-                  >
-                    Connect Confluence
-                  </button>
-                  <button
-                    onClick={() => setForceTokenForm(true)}
-                    className="text-xs text-slate-600 dark:text-slate-400 underline hover:opacity-80"
-                    data-testid="confluence-use-token"
-                  >
-                    Use a token instead
-                  </button>
-                </div>
-              ) : (
-                <div className="w-full space-y-3 text-left">
-                  <div>
-                    <label className="block text-sm text-slate-600 dark:text-slate-400 mb-1">Site URL</label>
-                    <input
-                      type="text"
-                      value={connectSite}
-                      onChange={(e) => setConnectSite(e.target.value)}
-                      placeholder="yourco.atlassian.net"
-                      className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-500 outline-none focus:border-blue-500/50"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm text-slate-600 dark:text-slate-400 mb-1">Email</label>
-                    <input
-                      type="email"
-                      value={connectEmail}
-                      onChange={(e) => setConnectEmail(e.target.value)}
-                      placeholder="you@company.com"
-                      className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-500 outline-none focus:border-blue-500/50"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm text-slate-600 dark:text-slate-400 mb-1">API Token</label>
-                    <input
-                      type="password"
-                      value={connectToken}
-                      onChange={(e) => setConnectToken(e.target.value)}
-                      placeholder="ATATT3x..."
-                      className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-500 outline-none focus:border-blue-500/50"
-                    />
-                  </div>
-                  <button
-                    onClick={handleConnect}
-                    disabled={connecting}
-                    className="w-full py-3 bg-slate-200 dark:bg-slate-700 hover:bg-slate-600 rounded-xl font-medium transition-colors disabled:opacity-50"
-                  >
-                    {connecting ? 'Connecting...' : 'Connect'}
-                  </button>
-                  <p className="text-xs text-slate-500">
-                    Create a token at{' '}
-                    <a
-                      href="https://id.atlassian.com/manage-profile/security/api-tokens"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300"
-                    >
-                      id.atlassian.com
-                    </a>
-                  </p>
-                </div>
-              )
+              <AtlassianConnect
+                product="confluence"
+                variant="card"
+                returnTo="/confluence"
+                onConnected={handleConnected}
+              />
             }
-            error={connectError ?? undefined}
           />
       </PageShell>
     )
@@ -248,7 +164,7 @@ export default function Confluence() {
       <PageShell title="Confluence" data-testid="confluence-page">
         <button
             onClick={() => navigate('/confluence')}
-            className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400 hover:text-white text-sm mb-4 transition-colors"
+            className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-sm mb-4 transition-colors"
           >
             <Icon name="arrow_back" size={16} />
             Back to pages
@@ -272,6 +188,7 @@ export default function Confluence() {
                   rel="noreferrer"
                   className="shrink-0 p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
                   title="Open in Confluence"
+                  aria-label="Open in Confluence"
                 >
                   <Icon name="open_in_new" size={16} className="text-slate-600 dark:text-slate-400" />
                 </a>
@@ -354,7 +271,7 @@ export default function Confluence() {
                 >
                   <div className="flex items-center gap-2">
                     <Icon name="article" size={14} className="text-slate-500 shrink-0" />
-                    <span className="flex-1 text-sm font-medium text-white truncate">
+                    <span className="flex-1 text-sm font-medium text-slate-900 dark:text-white truncate">
                       {page.title}
                     </span>
                     <span className="text-xs text-slate-500 shrink-0">{formatDate(page.updated)}</span>

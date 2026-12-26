@@ -5,14 +5,56 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  OSTK_VERSION: v7.7.7
+  OSTK_TEST_VERSION: v7.7.7
+
 jobs:
-  frontend:
-    name: Frontend Typecheck and Unit Tests
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        name: Check for secrets and identify documentation-only changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            BASE=$(git hash-object -t tree -w /dev/null)
+          fi
+          git diff --no-ext-diff -U0 "$BASE" HEAD > "$RUNNER_TEMP/changes.diff"
+          bash scripts/scan-secrets.sh < "$RUNNER_TEMP/changes.diff"
+          git diff --name-only "$BASE" HEAD > "$RUNNER_TEMP/paths"
+          if grep -qvE '^(docs/.*\.(md|txt)|[^/]+\.md)$' "$RUNNER_TEMP/paths"; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  frontend-shards:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    name: Frontend shard (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check frontend UI files for em-dashes
+        if: matrix.shard == 1
+        run: bash scripts/check-no-emdash-frontend.sh --ui
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -25,6 +67,11 @@ jobs:
         run: npm ci
         working-directory: app
 
+      - name: Build app
+        if: matrix.shard == 1
+        working-directory: app
+        run: npm run build
+
       - name: Typecheck app
         run: npx tsc -p tsconfig.app.json --noEmit
         working-directory: app
@@ -34,11 +81,39 @@ jobs:
         working-directory: app
 
       - name: Run frontend unit tests
-        run: npx vitest run
+        run: npx vitest run --shard=${{ matrix.shard }}/4
         working-directory: app
 
-  backend:
-    name: Backend Core, Security, and Migration Tests
+  frontend:
+    name: Frontend Typecheck and Unit Tests
+    needs: [changes, frontend-shards]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify frontend status
+        run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "Changes check failed."
+            exit 1
+          fi
+          if [ "${{ needs.changes.outputs.code }}" != "true" ]; then
+            echo "Docs-only change: frontend checks fast-passed."
+            exit 0
+          fi
+          if [ "${{ needs.frontend-shards.result }}" != "success" ]; then
+            echo "One or more frontend shards failed."
+            exit 1
+          fi
+
+  backend-shards:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    name: Backend shard (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -55,35 +130,164 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r api/requirements.txt pytest pytest-asyncio httpx
 
+      - name: Cache pinned ostk binary
+        id: cache-ostk
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/ostk
+          key: ostk-${{ runner.os }}-${{ runner.arch }}-${{ env.OSTK_VERSION }}
+
+      - name: Install pinned ostk binary
+        if: steps.cache-ostk.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          mkdir -p "$HOME/.local/bin"
+          ARCH="$(uname -m)"
+          [ "$ARCH" = "arm64" ] && ARCH="aarch64"
+          VER="${OSTK_VERSION}"
+          curl -fsSL --connect-timeout 5 -m 20 \
+            "https://github.com/os-tack/ostk.ai/releases/download/${VER}/ostk-${VER#v}-${ARCH}-unknown-linux-musl.tar.gz" \
+            -o /tmp/ostk.tgz
+          tar -xzf /tmp/ostk.tgz -C /tmp
+          install -m 755 /tmp/ostk "$HOME/.local/bin/ostk"
+
+      - name: Expose cached ostk on PATH
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
       - name: Create yourOS data directory
         run: mkdir -p ~/.youros
 
-      - name: Run core, security, durability, and migration tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run full backend suite in ordered partitions
+        timeout-minutes: 8
+        run: python scripts/run_backend_tests.py --workers 1 --part ${{ matrix.shard }}/4
+
+  enterprise-backend-tests:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: Backend Enterprise Mode Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: api/requirements.txt
+
+      - name: Install Python dependencies
+        run: pip install -r api/requirements.txt pytest pytest-asyncio httpx
+
+      - name: Cache pinned ostk binary
+        id: cache-ostk
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/ostk
+          key: ostk-${{ runner.os }}-${{ runner.arch }}-${{ env.OSTK_VERSION }}
+
+      - name: Install pinned ostk binary
+        if: steps.cache-ostk.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          mkdir -p "$HOME/.local/bin"
+          ARCH="$(uname -m)"
+          [ "$ARCH" = "arm64" ] && ARCH="aarch64"
+          VER="${OSTK_VERSION}"
+          curl -fsSL --connect-timeout 5 -m 20 \
+            "https://github.com/os-tack/ostk.ai/releases/download/${VER}/ostk-${VER#v}-${ARCH}-unknown-linux-musl.tar.gz" \
+            -o /tmp/ostk.tgz
+          tar -xzf /tmp/ostk.tgz -C /tmp
+          install -m 755 /tmp/ostk "$HOME/.local/bin/ostk"
+
+      - name: Expose cached ostk on PATH
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Create yourOS data directory
+        run: mkdir -p ~/.youros
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run enterprise backend tests and verify non-zero pass count
         working-directory: api
         run: |
-          python -m pytest \
-            tests/test_zero_nr_guard.py \
-            tests/test_security_sprint1.py \
-            tests/test_chat_tool_guardrails.py \
-            tests/test_loopback_ws_guard.py \
-            tests/test_sprint1_durability_install.py \
-            tests/test_data_migrations.py \
-            tests/test_onboarding.py \
-            tests/test_settings.py \
-            tests/test_health.py \
-            tests/test_youros_doctor.py \
-            tests/test_agents_snapshot_concurrent.py \
-            -q
+          set -eo pipefail
+          python -m pytest tests/ -m enterprise -q --tb=short --timeout=60 --timeout-method=thread | tee /tmp/enterprise-pytest.log
+          python - <<'PY'
+          import re, sys
+          text = open("/tmp/enterprise-pytest.log", encoding="utf-8").read()
+          m = re.search(r"(\d+)\s+passed\b", text)
+          passed = int(m.group(1)) if m else 0
+          if passed <= 0:
+              print(f"Expected > 0 enterprise backend tests to pass, got {passed}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified {passed} enterprise backend tests passed.")
+          PY
+
+  backend:
+    name: Backend Core, Security, and Migration Tests
+    needs: [changes, backend-shards, enterprise-backend-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify backend status
+        run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "Changes check failed."
+            exit 1
+          fi
+          if [ "${{ needs.changes.outputs.code }}" != "true" ]; then
+            echo "Docs-only change: backend checks fast-passed."
+            exit 0
+          fi
+          if [ "${{ needs.backend-shards.result }}" != "success" ]; then
+            echo "One or more backend shards failed."
+            exit 1
+          fi
+          if [ "${{ needs.enterprise-backend-tests.result }}" != "success" ]; then
+            echo "Enterprise backend tests failed."
+            exit 1
+          fi
 
   install-and-hygiene:
+    needs: changes
+    if: always()
     name: Install and Repo Hygiene Checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.code == 'true'
+
+      - name: Cache pinned ostk check metadata
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ostk-ci
+          key: ostk-release-meta-${{ env.OSTK_VERSION }}
 
       - name: Run install and start script checks
+        if: needs.changes.outputs.code == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OSTK_TEST_VERSION: ${{ env.OSTK_VERSION }}
         run: bash tests/test_install.sh
+
+      - name: Fast-pass docs-only change
+        if: needs.changes.outputs.code != 'true'
+        run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "Changes check failed."
+            exit 1
+          fi
+          echo "Docs-only change: install and hygiene checks fast-passed."

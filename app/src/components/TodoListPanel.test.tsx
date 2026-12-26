@@ -63,3 +63,15 @@ describe('TodoListPanel', () => {
     expect(screen.getByTestId('todo-item-pending')).toBeTruthy()
   })
 })
+
+it('summarizes remaining work and groups the numbered steps', () => {
+  render(<TodoListPanel todos={[
+    {subject: 'Read', status: 'completed', minutes: 3, group: 'Review'},
+    {subject: 'Verify', status: 'in_progress', minutes: 2},
+    {subject: 'Publish', status: 'pending', minutes: 1},
+  ]} />)
+  expect(screen.getByText(/1 of 3 steps done.*33%.*2 left.*~3m remaining/)).toBeTruthy()
+  expect(screen.getByText('Review')).toBeTruthy()
+  expect(screen.getByRole('progressbar')).toHaveAttribute('value', '1')
+  expect(screen.getByText('2. Verify')).toBeTruthy()
+})

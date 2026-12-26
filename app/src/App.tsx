@@ -5,7 +5,6 @@ import { Layout } from './components/Layout'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { TEAM_MODE_VISIBLE, useAppStore } from './stores/app'
 import { useRunningAgentsFeed } from './hooks/useRunningAgentsFeed'
-import { useSessionsFeed } from './hooks/useSessionsFeed'
 import { useDashboardFeed } from './hooks/useDashboardFeed'
 import { useNotificationsFeed } from './hooks/useNotificationsFeed'
 import { useGrantsFeed } from './hooks/useGrantsFeed'
@@ -90,7 +89,6 @@ function RouteNotFound() {
 
 const AppFeeds = memo(function AppFeeds() {
   useRunningAgentsFeed()
-  useSessionsFeed()
   useDashboardFeed()
   useNotificationsFeed()
   // ->3191: the Agents page reads grantsStore and locksStore; these two
@@ -150,7 +148,7 @@ export default function App() {
   // true. Blocking on hydration guarantees the wizard appears after
   // a reset without requiring a DevTools LocalStorage purge.
   //
-  // Hydration always resolves quickly — hydrateFromServer sets
+  // Hydration always resolves quickly: hydrateFromServer sets
   // hydrated=true both on success AND on fetch error (see
   // stores/app.ts), so an unreachable backend falls through to
   // localStorage within the same tick instead of hanging here.
@@ -258,8 +256,9 @@ export default function App() {
               used in QA, support, and demos always land somewhere valid. */}
           <Route path="onboarding" element={<Navigate to="/" replace />} />
           <Route path="costs" element={<CostTracking />} />
+          <Route path="usage" element={<Navigate to="/costs" replace />} />
           <Route path="releases" element={<Releases />} />
-          <Route path="adoption" element={<Navigate to="/settings" replace />} />
+          <Route path="adoption" element={<Navigate to="/agents?tab=templates" replace />} />
           <Route path="settings" element={<Settings />} />
           <Route path="settings/rules" element={<SettingsRules />} />
           <Route path="privacy" element={<PrivacyPolicy />} />

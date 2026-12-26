@@ -1,4 +1,5 @@
 """Tests for /api/usage (→1299)."""
+import json
 import pytest
 from unittest.mock import patch, AsyncMock
 from httpx import AsyncClient, ASGITransport
@@ -80,7 +81,7 @@ async def test_usage_response_shape():
     assert isinstance(c["messages_today"], int)
     assert isinstance(c["tokens_today"], int)
     assert isinstance(c["total_messages"], int)
-    assert len(c["recent_daily"]) == 5
+    assert len(c["recent_daily"]) == 7
     assert isinstance(c["quota_available"], bool)
     assert "quota_note" in c
 
@@ -88,7 +89,7 @@ async def test_usage_response_shape():
     assert g["auth_source"] == "gemini_cli"
     assert isinstance(g["messages_today"], int)
     assert isinstance(g["tokens_today"], int)
-    assert len(g["recent_daily"]) == 5
+    assert len(g["recent_daily"]) == 7
 
 
 @pytest.mark.asyncio
@@ -180,4 +181,461 @@ async def test_usage_empty_costs():
     data = resp.json()
     assert data["claude"]["messages_today"] == 0
     assert data["gemini"]["messages_today"] == 0
-    assert len(data["claude"]["recent_daily"]) == 5
+    assert len(data["claude"]["recent_daily"]) == 7
+
+
+@pytest.mark.asyncio
+async def test_usage_per_provider_recent_daily_and_cache_tokens():
+    """Each provider's 7-day chart reflects only its own daily activity and tokens_today includes cache tokens."""
+    from datetime import date, timedelta
+    from main import app
+
+    today_str = date.today().isoformat()
+    yesterday_str = (date.today() - timedelta(days=1)).isoformat()
+
+    mock_all = {
+        "by_provider": [
+            {
+                "provider": "claude",
+                "requests": 10,
+                "total_input_tokens": 56_000,
+                "output_tokens": 4_000,
+                "total_tokens": 60_000,
+                "billing_method": "subscription",
+            },
+            {
+                "provider": "gemini",
+                "requests": 3,
+                "total_input_tokens": 8_000,
+                "output_tokens": 2_000,
+                "total_tokens": 10_000,
+                "billing_method": "subscription",
+            },
+        ],
+        "by_model": [
+            {
+                "model": "claude-opus-4-7",
+                "provider": "claude",
+                "count": 10,
+                "input_tokens": 1_000,
+                "cache_creation_input_tokens": 5_000,
+                "cache_read_input_tokens": 50_000,
+                "output_tokens": 4_000,
+                "billing_kind": "plan",
+            },
+            {
+                "model": "claude-sonnet-4-6",
+                "provider": "claude",
+                "count": 1,
+                "input_tokens": 500,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "output_tokens": 100,
+                "billing_kind": "estimate",
+            },
+            {
+                "model": "antigravity-unreported",
+                "provider": "gemini",
+                "count": 3,
+                "input_tokens": 8_000,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "output_tokens": 2_000,
+                "billing_kind": "plan",
+            },
+        ],
+        "by_date": [
+            {
+                "date": yesterday_str,
+                "count": 3,
+                "input_tokens": 8_000,
+                "output_tokens": 2_000,
+                "by_provider": {
+                    "gemini": {"count": 3, "input_tokens": 8_000, "output_tokens": 2_000, "total_tokens": 10_000},
+                },
+            },
+            {
+                "date": today_str,
+                "count": 10,
+                "input_tokens": 1_000,
+                "cache_creation_input_tokens": 5_000,
+                "cache_read_input_tokens": 50_000,
+                "output_tokens": 4_000,
+                "by_provider": {
+                    "claude": {"count": 10, "input_tokens": 56_000, "output_tokens": 4_000, "total_tokens": 60_000},
+                },
+            },
+        ],
+    }
+    mock_today = {
+        "by_provider": [
+            {
+                "provider": "claude",
+                "requests": 10,
+                "total_input_tokens": 56_000,
+                "output_tokens": 4_000,
+                "total_tokens": 60_000,
+                "billing_method": "subscription",
+            },
+        ],
+        "by_model": [
+            {
+                "model": "claude-opus-4-7",
+                "provider": "claude",
+                "count": 10,
+                "input_tokens": 1_000,
+                "cache_creation_input_tokens": 5_000,
+                "cache_read_input_tokens": 50_000,
+                "output_tokens": 4_000,
+                "billing_kind": "plan",
+            },
+        ],
+        "by_date": [],
+    }
+
+    def fake_get_costs_cached(period, audit_path=None):
+        return mock_all if period == "all" else mock_today
+
+    with (
+        patch("routers.usage._session_tokens", new=AsyncMock(return_value={})),
+        patch("routers.costs._get_costs_cached", side_effect=fake_get_costs_cached),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/api/usage")
+
+    assert resp.status_code == 200
+    data = resp.json()
+
+    # Cache-read + cache-write + new input + output are all included in tokens_today
+    assert data["claude"]["tokens_today"] == 60_000
+    # Plan billing kind is preserved instead of flipping to "estimate" from a legacy row
+    assert data["claude"]["billing_kind"] == "plan"
+
+    claude_days = {d["date"]: d for d in data["claude"]["recent_daily"]}
+    gemini_days = {d["date"]: d for d in data["gemini"]["recent_daily"]}
+    codex_days = {d["date"]: d for d in data["codex"]["recent_daily"]}
+
+    assert claude_days[today_str]["messages"] == 10
+    assert claude_days[yesterday_str]["messages"] == 0
+    assert gemini_days[yesterday_str]["messages"] == 3
+    assert gemini_days[today_str]["messages"] == 0
+    assert codex_days[today_str]["messages"] == 0
+    assert codex_days[yesterday_str]["messages"] == 0
+
+
+@pytest.mark.asyncio
+async def test_usage_exposes_quota_windows_and_expired_status():
+    """Account-scoped Codex quota snapshots mark expired reset windows without assuming 0% reset."""
+    import time
+    from main import app
+    from services.usage_adapters.models import QuotaSnapshotRecord
+    from services.usage_ledger import get_usage_ledger
+
+    now_ts = time.time()
+    ledger = get_usage_ledger()
+    ledger.commit_batch(
+        events=[],
+        quotas=[
+            QuotaSnapshotRecord(
+                provider="codex",
+                account_key="default",
+                window_key="five_hour",
+                status="ok",
+                observed_at_epoch=now_ts - 120,
+                used_percent=34.0,
+                resets_at_epoch=int(now_ts + 3600),
+                plan_tier="pro",
+                source_path="test_rollout.jsonl",
+            ),
+            QuotaSnapshotRecord(
+                provider="codex",
+                account_key="default",
+                window_key="seven_day",
+                status="ok",
+                observed_at_epoch=now_ts - 86400 * 3,
+                used_percent=91.0,
+                resets_at_epoch=int(now_ts - 600),
+                plan_tier="pro",
+                source_path="test_rollout.jsonl",
+            ),
+        ],
+    )
+
+    empty = {"by_model": [], "by_date": []}
+    with (
+        patch("routers.usage._session_tokens", new=AsyncMock(return_value={})),
+        patch("routers.costs._get_costs_cached", return_value=empty),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/api/usage")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["claude"]["manage_url"] == "https://claude.ai/settings/usage"
+    assert data["codex"]["manage_url"] == "https://chatgpt.com/settings/usage"
+    assert isinstance(data["allow_paid_fallback"], bool)
+
+    windows = {w["window_key"]: w for w in data["codex"]["quota_windows"]}
+    assert windows["five_hour"]["status"] == "ok"
+    assert windows["five_hour"]["is_expired"] is False
+    assert windows["five_hour"]["used_percent"] == 34.0
+
+    assert windows["seven_day"]["status"] == "expired"
+    assert windows["seven_day"]["is_expired"] is True
+    assert windows["seven_day"]["used_percent"] == 91.0
+
+
+@pytest.mark.asyncio
+async def test_usage_quota_snapshots_do_not_leak_across_accounts():
+    """Switching signed-in Codex accounts never displays the previous account's quota snapshot."""
+    import time
+    from main import app
+    from services.usage_adapters.models import QuotaSnapshotRecord
+    from services.usage_ledger import get_usage_ledger
+
+    now_ts = time.time()
+    ledger = get_usage_ledger()
+    ledger.commit_batch(
+        events=[],
+        quotas=[
+            QuotaSnapshotRecord(
+                provider="codex",
+                account_key="alice@example.com",
+                window_key="five_hour",
+                status="ok",
+                observed_at_epoch=now_ts - 30,
+                used_percent=88.0,
+                resets_at_epoch=int(now_ts + 3600),
+                plan_tier="pro",
+                source_path="alice.jsonl",
+            ),
+            QuotaSnapshotRecord(
+                provider="codex",
+                account_key="default",
+                window_key="five_hour",
+                status="ok",
+                observed_at_epoch=now_ts - 30,
+                used_percent=77.0,
+                resets_at_epoch=int(now_ts + 3600),
+                plan_tier="plus",
+                source_path="default.jsonl",
+            ),
+        ],
+    )
+
+    empty = {"by_model": [], "by_date": []}
+    with (
+        patch("routers.usage._session_tokens", new=AsyncMock(return_value={})),
+        patch("routers.costs._get_costs_cached", return_value=empty),
+        patch(
+            "services.chatgpt_sign_in.status",
+            return_value={"state": "ready", "email": "bob@example.com", "waiting": False, "problem": ""},
+        ),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/api/usage")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["codex"]["account_label"] == "bob@example.com"
+    assert data["codex"]["quota_windows"] == []
+    assert data["codex"]["quota_available"] is False
+
+
+@pytest.mark.asyncio
+async def test_codex_sync_leaves_unattributed_files_separate_from_signed_in_account(tmp_path, monkeypatch):
+    """Step 270: historical Codex files without account_email are stored under 'unattributed', never stamped with active account."""
+    import time
+    from main import app
+    from routers import costs as costs_router
+    from services.usage_ledger import get_usage_ledger
+
+    fake_home = tmp_path / "home"
+    codex_dir = fake_home / ".codex" / "sessions"
+    codex_dir.mkdir(parents=True)
+    now_ts = int(time.time())
+    (codex_dir / "historical-no-email.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"timestamp": "2026-12-25T10:00:00Z", "type": "session_meta", "payload": {"id": "hist-1"}}),
+                json.dumps({"timestamp": "2026-12-25T10:00:01Z", "type": "turn_context", "payload": {"model": "gpt-5-codex"}}),
+                json.dumps({
+                    "timestamp": "2026-12-25T10:00:02Z",
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "token_count",
+                        "info": {"total_token_usage": {"total_tokens": 500}, "last_token_usage": {"input_tokens": 400, "cached_input_tokens": 0, "output_tokens": 100, "total_tokens": 500}},
+                        "rate_limits": {"plan_type": "plus", "primary": {"used_percent": 65.0, "resets_at": now_ts + 3600}},
+                    },
+                }),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("YOUROS_ENABLE_EXTERNAL_USAGE_IMPORT", "1")
+    monkeypatch.setattr(costs_router.Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setattr(costs_router, "CLAUDE_CODE_TRANSCRIPTS_DIR", fake_home / ".claude" / "projects")
+    monkeypatch.setattr(costs_router, "AUDIT_PATH", tmp_path / "audit.jsonl")
+    monkeypatch.setattr(costs_router, "youros_home", lambda: fake_home / ".youros")
+    monkeypatch.setattr(costs_router, "_last_external_sync_mono", -1e9)
+
+    with (
+        patch("routers.usage._session_tokens", new=AsyncMock(return_value={})),
+        patch("services.chatgpt_sign_in.status", return_value={"state": "ready", "email": "alice@example.com", "waiting": False, "problem": ""}),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/api/usage?refresh=true")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    # Unattributed snapshot stays under "unattributed", NOT stamped onto alice@example.com
+    ledger = get_usage_ledger()
+    assert "five_hour" in ledger.get_quota_snapshots("codex", account_key="unattributed")
+    assert ledger.get_quota_snapshots("codex", account_key="alice@example.com") == {}
+    assert data["codex"]["account_label"] == "alice@example.com"
+    assert data["codex"]["quota_windows"] == []
+
+
+@pytest.mark.asyncio
+async def test_account_switching_with_expired_quota_snapshots():
+    """Step 139: switching accounts accurately surfaces each account's active vs expired quota windows without cross-leak."""
+    import time
+    from main import app
+    from services.usage_adapters.models import QuotaSnapshotRecord
+    from services.usage_ledger import get_usage_ledger
+
+    now_ts = time.time()
+    ledger = get_usage_ledger()
+    ledger.commit_batch(
+        events=[],
+        quotas=[
+            QuotaSnapshotRecord(
+                provider="codex",
+                account_key="alice@example.com",
+                window_key="five_hour",
+                status="ok",
+                observed_at_epoch=now_ts - 60,
+                used_percent=22.0,
+                resets_at_epoch=int(now_ts + 3600),
+                plan_tier="pro",
+                source_path="alice.jsonl",
+            ),
+            QuotaSnapshotRecord(
+                provider="codex",
+                account_key="alice@example.com",
+                window_key="seven_day",
+                status="ok",
+                observed_at_epoch=now_ts - 86400 * 2,
+                used_percent=94.0,
+                resets_at_epoch=int(now_ts - 600),
+                plan_tier="pro",
+                source_path="alice.jsonl",
+            ),
+            QuotaSnapshotRecord(
+                provider="codex",
+                account_key="bob@example.com",
+                window_key="five_hour",
+                status="ok",
+                observed_at_epoch=now_ts - 3600 * 6,
+                used_percent=81.0,
+                resets_at_epoch=int(now_ts - 300),
+                plan_tier="plus",
+                source_path="bob.jsonl",
+            ),
+        ],
+    )
+
+    empty = {"by_model": [], "by_date": []}
+
+    async def fetch_for(email: str) -> dict:
+        with (
+            patch("routers.usage._session_tokens", new=AsyncMock(return_value={})),
+            patch("routers.costs._get_costs_cached", return_value=empty),
+            patch("services.chatgpt_sign_in.status", return_value={"state": "ready", "email": email, "waiting": False, "problem": ""}),
+        ):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                return (await client.get("/api/usage")).json()["codex"]
+
+    alice = await fetch_for("alice@example.com")
+    assert alice["plan_tier"] == "pro"
+    assert alice["quota_available"] is True
+    alice_wins = {w["window_key"]: w for w in alice["quota_windows"]}
+    assert alice_wins["five_hour"]["status"] == "ok" and alice_wins["five_hour"]["is_expired"] is False
+    assert alice_wins["seven_day"]["status"] == "expired" and alice_wins["seven_day"]["is_expired"] is True
+
+    bob = await fetch_for("bob@example.com")
+    assert bob["plan_tier"] == "plus"
+    assert bob["quota_available"] is False
+    assert len(bob["quota_windows"]) == 1
+    assert bob["quota_windows"][0]["window_key"] == "five_hour"
+    assert bob["quota_windows"][0]["status"] == "expired"
+    assert bob["quota_windows"][0]["is_expired"] is True
+    assert bob["quota_windows"][0]["used_percent"] == 81.0
+
+
+@pytest.mark.asyncio
+async def test_two_account_codex_rebuild_after_switching_accounts(tmp_path, monkeypatch):
+    """Step 272: rebuilding a two-account fixture after switching accounts keeps each account's readings strictly isolated."""
+    import time
+    from main import app
+    from routers import costs as costs_router
+
+    fake_home = tmp_path / "home"
+    codex_dir = fake_home / ".codex" / "sessions"
+    codex_dir.mkdir(parents=True)
+    now_ts = int(time.time())
+
+    def _write_codex_file(fname: str, sid: str, email: str | None, pct: float, tier: str) -> None:
+        meta_payload: dict = {"id": sid}
+        if email is not None:
+            meta_payload["account_email"] = email
+        (codex_dir / fname).write_text(
+            "\n".join(
+                [
+                    json.dumps({"timestamp": "2026-12-25T10:00:00Z", "type": "session_meta", "payload": meta_payload}),
+                    json.dumps({"timestamp": "2026-12-25T10:00:01Z", "type": "turn_context", "payload": {"model": "gpt-5-codex"}}),
+                    json.dumps({
+                        "timestamp": "2026-12-25T10:00:02Z",
+                        "type": "event_msg",
+                        "payload": {
+                            "type": "token_count",
+                            "info": {"total_token_usage": {"total_tokens": 300}, "last_token_usage": {"input_tokens": 200, "cached_input_tokens": 0, "output_tokens": 100, "total_tokens": 300}},
+                            "rate_limits": {"plan_type": tier, "primary": {"used_percent": pct, "resets_at": now_ts + 3600}},
+                        },
+                    }),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    _write_codex_file("acct-alice.jsonl", "s-alice", "Alice@Example.com", 19.0, "pro")
+    _write_codex_file("acct-bob.jsonl", "s-bob", "bob@example.com", 73.0, "plus")
+    _write_codex_file("acct-legacy.jsonl", "s-legacy", None, 99.0, "plus")
+
+    monkeypatch.setenv("YOUROS_ENABLE_EXTERNAL_USAGE_IMPORT", "1")
+    monkeypatch.setattr(costs_router.Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setattr(costs_router, "CLAUDE_CODE_TRANSCRIPTS_DIR", fake_home / ".claude" / "projects")
+    monkeypatch.setattr(costs_router, "AUDIT_PATH", tmp_path / "audit.jsonl")
+    monkeypatch.setattr(costs_router, "youros_home", lambda: fake_home / ".youros")
+
+    async def rebuild_and_fetch(email: str) -> dict:
+        monkeypatch.setattr(costs_router, "_last_external_sync_mono", -1e9)
+        with (
+            patch("routers.usage._session_tokens", new=AsyncMock(return_value={})),
+            patch("services.chatgpt_sign_in.status", return_value={"state": "ready", "email": email, "waiting": False, "problem": ""}),
+        ):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                await client.post("/api/costs/clear-ledger")
+                monkeypatch.setattr(costs_router, "_last_external_sync_mono", -1e9)
+                return (await client.get("/api/usage?refresh=true")).json()["codex"]
+
+    alice_res = await rebuild_and_fetch("alice@example.com")
+    assert alice_res["plan_tier"] == "pro"
+    assert [w["used_percent"] for w in alice_res["quota_windows"]] == [19.0]
+
+    bob_res = await rebuild_and_fetch("bob@example.com")
+    assert bob_res["plan_tier"] == "plus"
+    assert [w["used_percent"] for w in bob_res["quota_windows"]] == [73.0]

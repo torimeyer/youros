@@ -18,7 +18,7 @@ function setStatus(on) {
     status.textContent = 'Capture is ON';
     status.className = 'status on';
   } else {
-    status.textContent = 'Capture is OFF — click to enable';
+    status.textContent = 'Capture is OFF (click to enable)';
     status.className = 'status off';
   }
 }

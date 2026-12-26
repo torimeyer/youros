@@ -99,7 +99,7 @@ function renderDashboard() {
   )
 }
 
-describe('Dashboard Day Summary', () => {
+describe("Dashboard Today's Focus and loading skeleton", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockNavigate.mockClear()
@@ -108,7 +108,6 @@ describe('Dashboard Day Summary', () => {
 
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/dashboard') return Promise.resolve(mockDashboardData)
-      if (path === '/dashboard/summary') return Promise.resolve(mockSummaryData)
       if (path === '/dashboard/compounds') return Promise.resolve(mockCompoundsData)
       if (path === '/dashboard/diff') return Promise.resolve(mockSessionDiff)
       if (path.startsWith('/costs')) return Promise.resolve(mockCostData)
@@ -117,90 +116,31 @@ describe('Dashboard Day Summary', () => {
     })
   })
 
-  it('renders the Day Summary card', async () => {
+  it("keeps Today's Focus clean without duplicating Day Summary or calling /dashboard/summary", async () => {
     renderDashboard()
     await waitFor(() => {
-      expect(screen.getByText('Day Summary')).toBeInTheDocument()
+      expect(screen.getByTestId('widget-todays-focus')).toBeInTheDocument()
+      expect(screen.getByText('Fix login flow')).toBeInTheDocument()
     })
+    expect(screen.queryByText('Day Summary')).toBeNull()
+    expect(screen.queryByText(/Nothing to summarize yet/)).toBeNull()
+    const summaryCalls = mockedApiGet.mock.calls.filter((c) => c[0] === '/dashboard/summary')
+    expect(summaryCalls).toHaveLength(0)
   })
 
-  it('shows summary bullets from API', async () => {
+  it('renders the Welcome heading before the Briefing banner in DOM order', async () => {
     renderDashboard()
-    await waitFor(() => {
-      expect(screen.getByText('You closed 4 tasks today. Nice work!')).toBeInTheDocument()
-      expect(screen.getByText('5 tasks still open.')).toBeInTheDocument()
-      expect(screen.getByText('Top priority: Fix login flow')).toBeInTheDocument()
-      expect(screen.getByText('Agents today: 2 started, 1 finished.')).toBeInTheDocument()
-    })
-  })
-
-  it('shows empty state when summary returns no bullets', async () => {
-    mockedApiGet.mockImplementation((path: string) => {
-      if (path === '/dashboard') return Promise.resolve(mockDashboardData)
-      if (path === '/dashboard/summary') return Promise.resolve({ bullets: [] })
-      if (path === '/dashboard/compounds') return Promise.resolve(mockCompoundsData)
-      if (path === '/dashboard/diff') return Promise.resolve(mockSessionDiff)
-      if (path.startsWith('/costs')) return Promise.resolve(mockCostData)
-      if (path === '/labels') return Promise.resolve({ labels: [] })
-      return Promise.reject(new Error(`unmocked path: ${path}`))
-    })
-
-    renderDashboard()
-    await waitFor(() => {
-      expect(screen.getByText(/Nothing to summarize yet/)).toBeInTheDocument()
-    })
-  })
-
-  it("has a Refresh summary option in the Today's Focus widget menu", async () => {
-    renderDashboard()
-    await waitFor(() => {
-      expect(screen.getByText('Day Summary')).toBeInTheDocument()
-    })
-    // Refresh lives in the Today's Focus three-dot menu now that the
-    // Day Summary card is folded into Today's Focus
-    fireEvent.click(screen.getByTestId('widget-menu-trigger-todays_focus'))
-    await waitFor(() => {
-      expect(screen.getByTestId('widget-menu-todays-focus-refresh')).toBeInTheDocument()
-    })
-  })
-
-  it('calls the summary API again when Refresh is clicked from the menu', async () => {
-    renderDashboard()
-    await waitFor(() => {
-      expect(screen.getByText('Day Summary')).toBeInTheDocument()
-    })
-
-    const summaryCallsBefore = mockedApiGet.mock.calls.filter(
-      (c) => c[0] === '/dashboard/summary'
-    ).length
-
-    // Refresh lives in the Today's Focus three-dot menu
-    fireEvent.click(screen.getByTestId('widget-menu-trigger-todays_focus'))
-    await waitFor(() => {
-      expect(screen.getByTestId('widget-menu-todays-focus-refresh')).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByTestId('widget-menu-todays-focus-refresh'))
-
-    await waitFor(() => {
-      const summaryCallsAfter = mockedApiGet.mock.calls.filter(
-        (c) => c[0] === '/dashboard/summary'
-      ).length
-      expect(summaryCallsAfter).toBeGreaterThan(summaryCallsBefore)
-    })
-  })
-
-  it('fetches dashboard summary on initial load', async () => {
-    renderDashboard()
-    await waitFor(() => {
-      expect(mockedApiGet).toHaveBeenCalledWith('/dashboard/summary')
-    })
+    const heading = await screen.findByRole('heading', { name: /Welcome to ToriOS/i })
+    const briefing = await screen.findByTestId('widget-briefing')
+    expect(
+      heading.compareDocumentPosition(briefing) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
   })
 
   it('renders skeleton blocks while briefing is loading', () => {
     // Keep briefing in loading state by never resolving the /briefing call
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/dashboard') return Promise.resolve(mockDashboardData)
-      if (path === '/dashboard/summary') return Promise.resolve(mockSummaryData)
       if (path === '/dashboard/compounds') return Promise.resolve(mockCompoundsData)
       if (path === '/dashboard/diff') return Promise.resolve(mockSessionDiff)
       if (path.startsWith('/costs')) return Promise.resolve(mockCostData)
@@ -507,20 +447,11 @@ describe('Dashboard widget customization', () => {
     await waitFor(() => {
       expect(screen.getByText("Today's Focus")).toBeInTheDocument()
       expect(screen.getByText('Quick Launch')).toBeInTheDocument()
-      expect(screen.getByText('Day Summary')).toBeInTheDocument()
     })
+    expect(screen.queryByText('Day Summary')).toBeNull()
   })
 
-  it('renders every widget id from DEFAULT_DASHBOARD_WIDGETS even when API data is empty', async () => {
-    // Regression for the briefing card bug. The customize modal lists
-    // every widget in DEFAULT_DASHBOARD_WIDGETS as a toggle, but the
-    // dashboard render functions used to return null when their data
-    // source was empty. Toggling a card on did nothing visible. Every
-    // render function in Dashboard.tsx must now produce a DOM node with
-    // its widget testid even when the API returns empty data so the
-    // user always sees a placeholder instead of a missing card.
-    // Empty-but-shaped data for every endpoint. The dashboard should
-    // render every widget's empty state when its data source is empty.
+  it('renders personal widgets even when API data is empty and hides Focus on this first when nothing is blocked', async () => {
     const emptyDashboard = {
       counts: { open: 0, closed: 0, p0: 0, p1: 0, p2: 0 },
       focus: [],
@@ -531,26 +462,23 @@ describe('Dashboard widget customization', () => {
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/dashboard') return Promise.resolve(emptyDashboard)
       if (path === '/dashboard/summary') return Promise.resolve({ bullets: [] })
-      if (path === '/dashboard/compounds') return Promise.resolve({ top: null, items: [] })
+      if (path === '/dashboard/compounds') return Promise.resolve({ top: null, all: [] })
       if (path === '/dashboard/diff') return Promise.resolve({ added: [], removed: [] })
       if (path.startsWith('/costs')) return Promise.resolve({ entries: [] })
       if (path === '/labels') return Promise.resolve({ labels: [] })
       if (path === '/briefing') return Promise.resolve({ show: false, briefing: null })
-      if (path === '/calendar/events') return Promise.resolve({ events: [] })
+      if (path.startsWith('/calendar/events')) return Promise.resolve({ events: [] })
       return Promise.reject(new Error(`unmocked path: ${path}`))
     })
 
     useAppStore.setState({
+      enterpriseEnabled: false,
       dashboardWidgets: [...DEFAULT_DASHBOARD_WIDGETS],
     })
     renderDashboard()
 
-    // Every widget in the canonical list MUST render its testid, even
-    // when the API has nothing to show. If any of these fails, a render
-    // function is silently returning null and the toggle is broken.
     const expectedTestIds = [
       'widget-briefing',
-      'widget-focus-first',
       'widget-todays-focus',
       'widget-quick-launch',
       'widget-next-meeting',
@@ -561,6 +489,11 @@ describe('Dashboard widget customization', () => {
         expect(screen.getByTestId(testId)).toBeInTheDocument()
       })
     }
+    // Focus on this first stays hidden when nothing is blocking other tasks.
+    expect(screen.queryByTestId('widget-focus-first')).toBeNull()
+    // Enterprise PM widgets never appear on personal Home.
+    expect(screen.queryByTestId('widget-competitive-intel-wrapper')).toBeNull()
+    expect(screen.queryByTestId('widget-dependency-map-widget')).toBeNull()
   })
 
   it('hides widgets that are not in the dashboardWidgets preference', async () => {
@@ -571,10 +504,8 @@ describe('Dashboard widget customization', () => {
     await waitFor(() => {
       expect(screen.getByText("Today's Focus")).toBeInTheDocument()
     })
-    // Quick Launch should be gone. Day Summary renders inside Today's
-    // Focus now, so it stays visible whenever that card is on.
     expect(screen.queryByText('Quick Launch')).toBeNull()
-    expect(screen.getByText('Day Summary')).toBeInTheDocument()
+    expect(screen.queryByText('Day Summary')).toBeNull()
   })
 
   it('renders visible grid widgets in the saved order', async () => {
@@ -632,7 +563,7 @@ describe('Dashboard widget customization', () => {
     expect(useAppStore.getState().dashboardWidgets).toContain('quick_launch')
   })
 
-  it('toggling on Next Event shows an empty-state card when there are no meetings', async () => {
+  it('toggling on Next Event shows the Agenda empty state when there are no meetings', async () => {
     useAppStore.setState({ dashboardWidgets: ['todays_focus'] })
     renderDashboard()
     await waitFor(() => expect(screen.getByText("Today's Focus")).toBeInTheDocument())
@@ -646,25 +577,36 @@ describe('Dashboard widget customization', () => {
     await waitFor(() => {
       expect(screen.getByTestId('widget-next-meeting')).toBeInTheDocument()
     })
-    // Widget renders the month grid (default range) even with no events.
-    expect(screen.getByTestId('cal-grid-month')).toBeInTheDocument()
+    // Widget renders the Agenda view (default range) even with no events.
+    await waitFor(() => {
+      expect(screen.getByTestId('cal-grid-agenda')).toBeInTheDocument()
+    })
   })
 
-  it('toggling on Focus on this first shows an empty-state card when there are no blocking tasks', async () => {
-    useAppStore.setState({ dashboardWidgets: ['todays_focus'] })
-    renderDashboard()
+  it('hides Focus on this first when nothing is blocked and shows it when a blocker exists', async () => {
+    useAppStore.setState({ dashboardWidgets: ['focus_first', 'todays_focus'] })
+    const { unmount } = renderDashboard()
     await waitFor(() => expect(screen.getByText("Today's Focus")).toBeInTheDocument())
     expect(screen.queryByTestId('widget-focus-first')).toBeNull()
+    expect(screen.queryByText(/Nothing blocking others right now/i)).toBeNull()
+    unmount()
 
-    fireEvent.click(screen.getByRole('button', { name: /Customize dashboard/i }))
-    const dialog = screen.getByRole('dialog', { name: /Customize dashboard/i })
-    fireEvent.click(within(dialog).getByRole('switch', { name: /Show Focus on this first/i }))
-    fireEvent.click(within(dialog).getByRole('button', { name: /^Save$/ }))
-
-    await waitFor(() => {
-      expect(screen.getByTestId('widget-focus-first')).toBeInTheDocument()
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/dashboard') return Promise.resolve(mockDashboardData)
+      if (path === '/dashboard/compounds') {
+        return Promise.resolve({
+          top: { id: 'b-1', title: 'Unblock release pipeline', blocks_count: 2 },
+          all: [{ id: 'b-1', title: 'Unblock release pipeline', blocks_count: 2 }],
+        })
+      }
+      if (path === '/briefing') return Promise.resolve({ show: false, briefing: null })
+      return Promise.resolve({})
     })
-    expect(screen.getByText(/Nothing blocking others right now/i)).toBeInTheDocument()
+
+    renderDashboard()
+    const card = await screen.findByTestId('widget-focus-first')
+    expect(within(card).getByText('Unblock release pipeline')).toBeInTheDocument()
+    expect(within(card).getByRole('heading', { name: 'Unblock release pipeline' }).className).toContain('text-slate-900')
   })
 })
 
@@ -1145,20 +1087,31 @@ describe('calendar widget range selector', () => {
     })
   })
 
-  it('defaults to Month and fetches /calendar/events?days=30', async () => {
+  it('defaults to Agenda, fetches /calendar/events?days=14, and omits the Month button', async () => {
     renderDashboard()
     await waitFor(() => {
       expect(screen.getByTestId('widget-next-meeting')).toBeInTheDocument()
     })
-    // Month button is the active selection on first render.
-    const monthBtn = screen.getByTestId('calendar-range-month')
-    expect(monthBtn).toHaveAttribute('aria-pressed', 'true')
-    // Default Month sends ?days=30.
+    const agendaBtn = screen.getByTestId('calendar-range-agenda')
+    expect(agendaBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByTestId('calendar-range-month')).toBeNull()
     const calendarCalls = mockedApiGet.mock.calls
       .map((c) => c[0])
       .filter((p) => typeof p === 'string' && p.startsWith('/calendar/events'))
     expect(calendarCalls.length).toBeGreaterThan(0)
-    expect(calendarCalls).toContain('/calendar/events?days=30')
+    expect(calendarCalls).toContain('/calendar/events?days=14')
+    await waitFor(() => {
+      expect(screen.getByTestId('cal-grid-agenda')).toBeInTheDocument()
+    })
+  })
+
+  it('migrates legacy saved month range in localStorage to Agenda', async () => {
+    localStorage.setItem('myos.calendar_widget_range', 'month')
+    renderDashboard()
+    await waitFor(() => {
+      expect(screen.getByTestId('widget-next-meeting')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('calendar-range-agenda')).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('switching to Day re-fetches with ?days=1 and persists to localStorage', async () => {
@@ -1175,25 +1128,18 @@ describe('calendar widget range selector', () => {
     expect(localStorage.getItem('myos.calendar_widget_range')).toBe('day')
   })
 
-  it('switching to Month from Week re-fetches with ?days=30 and persists to localStorage', async () => {
+  it('switching to Week re-fetches /calendar/events and persists to localStorage', async () => {
     renderDashboard()
     await waitFor(() => expect(screen.getByTestId('widget-next-meeting')).toBeInTheDocument())
 
-    // First switch to Week so we have a non-Month starting state.
     fireEvent.click(screen.getByTestId('calendar-range-week'))
-    await waitFor(() => {
-      expect(screen.getByTestId('calendar-range-week')).toHaveAttribute('aria-pressed', 'true')
-    })
-
-    // Now switch to Month.
-    fireEvent.click(screen.getByTestId('calendar-range-month'))
 
     await waitFor(() => {
       const calls = mockedApiGet.mock.calls.map((c) => c[0])
-      expect(calls).toContain('/calendar/events?days=30')
+      expect(calls).toContain('/calendar/events')
     })
-    expect(screen.getByTestId('calendar-range-month')).toHaveAttribute('aria-pressed', 'true')
-    expect(localStorage.getItem('myos.calendar_widget_range')).toBe('month')
+    expect(screen.getByTestId('calendar-range-week')).toHaveAttribute('aria-pressed', 'true')
+    expect(localStorage.getItem('myos.calendar_widget_range')).toBe('week')
   })
 
   it('restores the saved range across remount', async () => {
@@ -1287,17 +1233,27 @@ describe('Widget three-dot menu and header overlap fix', () => {
     expect(screen.getByTestId('widget-menu-trigger-quick_launch')).toBeInTheDocument()
   })
 
-  it('todays_focus widget menu contains Refresh summary and Hide widget options', async () => {
+  it('todays_focus widget menu contains Hide widget and omits Refresh summary', async () => {
     renderDashboard()
     await waitFor(() => {
       expect(screen.getByTestId('widget-menu-trigger-todays_focus')).toBeInTheDocument()
     })
     fireEvent.click(screen.getByTestId('widget-menu-trigger-todays_focus'))
-    await waitFor(() => {
-      expect(screen.getByTestId('widget-menu-todays-focus-refresh')).toBeInTheDocument()
-    })
-    expect(screen.getByText('Refresh summary')).toBeInTheDocument()
     expect(screen.getByText('Hide widget')).toBeInTheDocument()
+    expect(screen.queryByTestId('widget-menu-todays-focus-refresh')).toBeNull()
+    expect(screen.queryByText('Refresh summary')).toBeNull()
+  })
+
+  it("reserves right padding (pr-24) on Today's Focus and Upcoming events headers so floating controls never overlap", async () => {
+    renderDashboard()
+    await waitFor(() => {
+      expect(screen.getByTestId('widget-todays-focus')).toBeInTheDocument()
+      expect(screen.getByTestId('widget-next-meeting')).toBeInTheDocument()
+    })
+    const todaysHeading = screen.getByRole('heading', { name: "Today's Focus" })
+    const upcomingHeading = screen.getByRole('heading', { name: 'Upcoming events' })
+    expect(todaysHeading.parentElement?.parentElement?.className).toContain('pr-24')
+    expect(upcomingHeading.parentElement?.parentElement?.className).toContain('pr-24')
   })
 })
 
@@ -1530,7 +1486,7 @@ describe('Blockers widget removal (→2924)', () => {
   it('renders no blockers widget and never calls its endpoint', async () => {
     renderDashboard()
     await waitFor(() => {
-      expect(screen.getByText('Day Summary')).toBeInTheDocument()
+      expect(screen.getByTestId('widget-todays-focus')).toBeInTheDocument()
     })
     expect(screen.queryByTestId('widget-blockers-widget')).toBeNull()
     const blockerCalls = mockedApiGet.mock.calls.filter((c) =>
@@ -1545,7 +1501,7 @@ describe('Blockers widget removal (→2924)', () => {
     useAppStore.setState({ dashboardWidgets: ['todays_focus', 'blockers_widget', 'quick_launch'] })
     renderDashboard()
     await waitFor(() => {
-      expect(screen.getByText('Day Summary')).toBeInTheDocument()
+      expect(screen.getByTestId('widget-todays-focus')).toBeInTheDocument()
     })
     expect(screen.queryByTestId('widget-blockers-widget')).toBeNull()
     expect(screen.getByTestId('widget-move-handle-quick_launch')).toBeInTheDocument()
@@ -1567,7 +1523,25 @@ describe('Unified Mission Control Fleet Strip on Dashboard (→3094)', () => {
     })
   })
 
-  it('mounts MissionControlFleetStrip on / with live seats, ostk trust warning, and file conflict actions', async () => {
+  it('hides MissionControlFleetStrip by default unless mission_control is enabled in dashboardWidgets', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/dashboard') return Promise.resolve(mockDashboardData)
+      if (path === '/dashboard/compounds') return Promise.resolve(mockCompoundsData)
+      if (path === '/briefing') return Promise.resolve({ show: false, briefing: null })
+      return Promise.resolve({})
+    })
+
+    renderDashboard()
+    await waitFor(() => {
+      expect(screen.getByTestId('widget-todays-focus')).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('mission-control-strip')).toBeNull()
+  })
+
+  it('mounts MissionControlFleetStrip on / when mission_control is enabled', async () => {
+    useAppStore.setState({
+      dashboardWidgets: ['todays_focus', 'mission_control'],
+    })
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/dashboard') return Promise.resolve(mockDashboardData)
       if (path === '/dashboard/summary') return Promise.resolve(mockSummaryData)

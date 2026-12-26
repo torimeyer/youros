@@ -16,7 +16,7 @@ router = APIRouter()
 _gemini_status_cache: Optional[dict] = None
 _gemini_cache_ts: float = 0.0
 _CACHE_TTL = 600.0
-_DETECT_TIMEOUT = 5.0
+_DETECT_TIMEOUT = 3.5
 
 
 def _verify_gemini_models_reachable(
@@ -147,7 +147,10 @@ async def _detect_gemini() -> dict:
             api_reachable = False
             api_error = None
             try:
-                await asyncio.to_thread(_verify_gemini_models_reachable, api_key=key)
+                await asyncio.wait_for(
+                    asyncio.to_thread(_verify_gemini_models_reachable, api_key=key),
+                    timeout=_DETECT_TIMEOUT,
+                )
                 api_reachable = True
             except Exception as api_exc:
                 api_error = str(api_exc)[:300]

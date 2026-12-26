@@ -455,3 +455,55 @@ describe('Backlog →1501: cards link to detail pages', () => {
     expect(link).toHaveAttribute('href', '/specs?focus=docs%2Fspec%2Fauth.md')
   })
 })
+
+describe('Backlog real /api/specs payload without id or task_ids and separate spec vs task status buckets', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.localStorage.clear()
+  })
+
+  it('renders real /specs docs without id or task_ids, displays Building specs in In progress, and excludes closed/complete tasks and complete specs', async () => {
+    mockedApiGet.mockImplementation((url: string) => {
+      if (url === '/specs') {
+        return Promise.resolve({
+          docs: [
+            { path: 'docs/draft/new-idea.md', filename: 'new-idea.md', spec_id: null, title: 'New Idea Draft', status: 'draft', body: 'Draft body' },
+            { path: 'docs/spec/ready-one.md', filename: 'ready-one.md', spec_id: 'S010', title: 'Promoted Spec', status: 'draft', effective_status: 'ready', body: 'Ready body' },
+            { path: 'docs/spec/building-one.md', filename: 'building-one.md', spec_id: 'S011', title: 'Active Spec Build', status: 'spec', effective_status: 'in-progress', body: 'Building body' },
+            { path: 'docs/spec/done-one.md', filename: 'done-one.md', spec_id: 'S012', title: 'Shipped Spec', status: 'complete', effective_status: 'complete', body: 'Done body' },
+          ],
+        })
+      }
+      if (url === '/tasks') {
+        return Promise.resolve({
+          tasks: [
+            { id: '101', title: 'Open Work', status: 'open', priority: 'P1' },
+            { id: '102', title: 'Running Work', status: 'in_progress', priority: 'P1' },
+            { id: '103', title: 'Closed Work', status: 'closed', priority: 'P2' },
+            { id: '104', title: 'Completed Work', status: 'complete', priority: 'P2' },
+          ],
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderBacklog('/backlog')
+
+    await waitFor(() => {
+      expect(screen.getByText('New Idea Draft')).toBeInTheDocument()
+      expect(screen.getByText('Promoted Spec')).toBeInTheDocument()
+      expect(screen.getByText('Active Spec Build')).toBeInTheDocument()
+    })
+
+    expect(within(screen.getByTestId('kanban-column-drafts')).getByText('New Idea Draft')).toBeInTheDocument()
+    expect(within(screen.getByTestId('kanban-column-ready-specs')).getByText('Promoted Spec')).toBeInTheDocument()
+    const inProgressCol = screen.getByTestId('kanban-column-in-progress')
+    expect(within(inProgressCol).getByText('Active Spec Build')).toBeInTheDocument()
+    expect(within(inProgressCol).getByText('Running Work')).toBeInTheDocument()
+    expect(within(inProgressCol).getByText('Building')).toBeInTheDocument()
+
+    expect(screen.queryByText('Shipped Spec')).toBeNull()
+    expect(screen.queryByText('Closed Work')).toBeNull()
+    expect(screen.queryByText('Completed Work')).toBeNull()
+  })
+})

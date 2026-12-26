@@ -14,6 +14,7 @@ from typing import Optional, Union
 
 from config import PROJECT_ROOT, OSTK_DIR as _OSTK_DIR
 from services.atomic_io import atomic_write_text
+from services.spec_mutations import edit_spec_text
 from services.ostk_socket import get_ostk_socket
 from services.youros_paths import youros_home
 
@@ -58,6 +59,23 @@ class OstkLockUnavailableError(OstkError):
     """
 
 
+class SpecIdConflictError(ValueError):
+    """Raised when strict spec_id resolution matches more than one active file."""
+
+    def __init__(
+        self,
+        spec_id: str,
+        paths: list[Path],
+        message: Optional[str] = None,
+    ) -> None:
+        self.spec_id = spec_id
+        self.paths: list[Path] = list(paths)
+        if message is None:
+            joined = ", ".join(str(p) for p in self.paths)
+            message = f"Multiple active specs share spec_id {spec_id!r}: {joined}"
+        super().__init__(message)
+
+
 # The kernel appends a telemetry trailer (``[ostk:telemetry]`` plus
 # optional ``[whoami]`` / ``[health]`` lines) to every text reply and
 # every tool error it sends over the socket.
@@ -98,6 +116,9 @@ def _redact_text(text: str, secrets: list[str]) -> str:
         if secret:
             text = text.replace(secret, "[REDACTED]")
     return text
+
+
+def _strip_kernel_trailer(text: str) -> str:
     """Drop the kernel's telemetry trailer from a socket reply."""
     if text.startswith(_KERNEL_TRAILER):
         return ""
@@ -122,6 +143,34 @@ COMPLETED_SPEC_STATUSES: frozenset[str] = frozenset({
     "closed",
     "archived",
 })
+
+PASSIVE_CLAIM_TTL_SECONDS: int = 24 * 3600
+
+
+def _parse_iso_utc(raw: object) -> Optional[datetime]:
+    """Parse an ISO-8601 timestamp string or datetime into an aware UTC datetime."""
+    if isinstance(raw, datetime):
+        return (
+            raw.replace(tzinfo=timezone.utc)
+            if raw.tzinfo is None
+            else raw.astimezone(timezone.utc)
+        )
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    if s.endswith(("Z", "z")):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    return (
+        dt.replace(tzinfo=timezone.utc)
+        if dt.tzinfo is None
+        else dt.astimezone(timezone.utc)
+    )
 
 _ARCHIVE_TS_PREFIX_RE = re.compile(r"^(?:\d{4}-\d{2}-\d{2}|\d{8})T\d{6}Z-")
 _INLINE_STATUS_RE = re.compile(
@@ -420,6 +469,10 @@ def _normalize_id(tid) -> str:
         return str(int(s))
     except (ValueError, OverflowError):
         return s
+
+
+# Most extra matches (by number or title words) one search adds.
+_SEARCH_TITLE_MATCH_LIMIT = 10
 
 
 def _read_active_store_ids(root: Path) -> Optional[set]:
@@ -2246,21 +2299,62 @@ class OstkService:
     # --- Search ---
 
     async def search_near(self, query: str) -> dict:
-        """Search tasks by concept using ostk work near.
+        """Search tasks by number, by title words, or by concept.
 
-        Returns a dict with 'tasks' (list of matching needles).
-        The CLI output is parsed into structured results.
+        ``ostk work near`` only reads the text of open tasks, so on its own it
+        cannot find a task by number or find anything finished. Those come
+        from the task list. Order: exact number, open tasks, closed tasks.
         """
-        tasks: list[dict] = []
+        from services.task_visibility import is_ac_child_task, is_e2e_task, is_session_task
 
-        # Search tasks (needles) via ostk work near
+        number = re.sub(r"^#?\s*(?:→|->)?\s*", "", query.strip())
+        by_number = number.isdigit()
+
+        near: list[dict] = []
+        if not by_number:
+            try:
+                near = self._parse_near_output(await self._run("work", "near", query))
+            except OstkError:
+                # "no open needles matching ..." is not a real error
+                pass
+
         try:
-            raw = await self._run("work", "near", query)
-            tasks = self._parse_near_output(raw)
+            known = {
+                _normalize_id(str(t.get("id") or "")): t
+                for t in await self.list_tasks()
+                if not (is_e2e_task(t) or is_session_task(t) or is_ac_child_task(t))
+            }
         except OstkError:
-            # "no open needles matching ..." is not a real error
-            pass
+            known = {}
 
+        # near cuts titles short, so prefer the full row when we have it.
+        found: dict[str, dict] = {}
+        for hit in near:
+            key = _normalize_id(hit["id"])
+            found[key] = known.get(key, hit)
+
+        words = query.lower().split()
+        matches: list[tuple[str, dict]] = []
+        for key, task in known.items():
+            title = (task.get("title") or "").lower()
+            if key in found:
+                continue
+            if (by_number and key.startswith(number)) or (
+                words and all(w in title for w in words)
+            ):
+                matches.append((key, task))
+        matches.sort(key=lambda m: (m[0] != number, m[1].get("status") == "closed"))
+        found.update(matches[:_SEARCH_TITLE_MATCH_LIMIT])
+
+        tasks = [
+            {
+                "id": t["id"],
+                "priority": t.get("priority") or "",
+                "title": t.get("title") or "",
+                "status": t.get("status") or "open",
+            }
+            for t in found.values()
+        ]
         return {"tasks": tasks, "query": query}
 
     def _parse_near_output(self, output: str) -> list[dict]:
@@ -3672,15 +3766,16 @@ class OstkService:
         ``work list --json`` emits the arrow-prefixed form ("→407"). Both
         map to the same task; without this normalization the spec status
         never flipped to Complete because the lookup always missed.
+
+        ostk also pads small numbers for display ("→007") while the ledger
+        stores 7, so leading zeros are dropped too. Without that, none of a
+        new user's first 99 tasks could be matched.
         """
         if not tid:
             return ""
         s = str(tid).strip()
-        if s.startswith("→"):
-            return s[1:]
-        if s.startswith("->"):
-            return s[2:]
-        return s
+        s = s.removeprefix("→").removeprefix("->")
+        return s.lstrip("0") or "0" if s.isdecimal() else s
 
     def _parse_doc_frontmatter(self, path: Path, fallback_status: str) -> dict:
         """Read YAML front matter from a markdown file.
@@ -3858,38 +3953,100 @@ class OstkService:
         return criteria
 
     @staticmethod
+    def _compile_spec_id_pattern(spec_id: str) -> tuple[str, Optional[re.Pattern[str]]]:
+        """Normalize spec_id and build a case-insensitive frontmatter regex."""
+        norm_id = (spec_id or "").strip().upper()
+        if not norm_id:
+            return "", None
+        m = re.fullmatch(r"S0*(\d+)", norm_id)
+        if m:
+            num = int(m.group(1))
+            if num == 0:
+                expr = r"^spec_id:\s*S0+\s*$"
+            else:
+                expr = rf"^spec_id:\s*S0*{num}\s*$"
+        else:
+            expr = r"^spec_id:\s*" + re.escape(norm_id) + r"\s*$"
+        return norm_id, re.compile(expr, re.MULTILINE | re.IGNORECASE)
+
+    @staticmethod
     def _next_spec_id(scan_dirs: "list[Path]") -> str:
         """Return the next sequential spec ID (S001, S002, ...).
 
-        Scans all *.md files in scan_dirs for ``spec_id: SXXX`` frontmatter
-        lines and returns the next unused ID.
+        Scans all *.md files in scan_dirs and their archive/ subdirectories
+        for ``spec_id: SXXX`` frontmatter lines so archived IDs are never reused.
         """
-        import re as _re
-        _id_re = _re.compile(r"^spec_id:\s*S(\d+)", _re.MULTILINE)
+        _id_re = re.compile(r"^spec_id:\s*S(\d+)", re.MULTILINE | re.IGNORECASE)
         max_num = 0
         for d in scan_dirs:
             if not d.is_dir():
                 continue
-            for md in d.glob("*.md"):
-                try:
-                    text = md.read_text(errors="replace")
-                    for m in _id_re.finditer(text):
-                        max_num = max(max_num, int(m.group(1)))
-                except OSError:
-                    pass
+            dirs_to_scan = [d]
+            archive_dir = d / "archive"
+            if archive_dir.is_dir():
+                dirs_to_scan.append(archive_dir)
+            for scan_dir in dirs_to_scan:
+                for md in scan_dir.glob("*.md"):
+                    try:
+                        text = md.read_text(errors="replace")
+                        for m in _id_re.finditer(text):
+                            max_num = max(max_num, int(m.group(1)))
+                    except OSError:
+                        pass
         return f"S{max_num + 1:03d}"
 
     @staticmethod
-    def resolve_spec_by_id(spec_id: str, scan_dirs: "list[Path]") -> "Path | None":
-        """Return the Path of the spec file bearing spec_id, or None."""
-        import re as _re
-        pattern = _re.compile(
-            r"^spec_id:\s*" + _re.escape(spec_id) + r"\s*$", _re.MULTILINE
-        )
+    def resolve_spec_by_id(
+        spec_id: str,
+        scan_dirs: "list[Path]",
+        *,
+        strict: bool = False,
+    ) -> "Path | None":
+        """Return the active Path of the spec file bearing spec_id, or None.
+
+        Only scans top-level *.md files in scan_dirs (never archive/).
+        When ``strict=True`` and more than one distinct file matches, raises
+        ``SpecIdConflictError``.
+        """
+        norm_id, pattern = OstkService._compile_spec_id_pattern(spec_id)
+        if pattern is None:
+            return None
+        seen: set[Path] = set()
+        matches: list[Path] = []
         for d in scan_dirs:
             if not d.is_dir():
                 continue
-            for md in d.glob("*.md"):
+            for md in sorted(d.glob("*.md")):
+                try:
+                    if pattern.search(md.read_text(errors="replace")):
+                        resolved = md.resolve()
+                        if resolved not in seen:
+                            seen.add(resolved)
+                            matches.append(md)
+                except OSError:
+                    pass
+        if not matches:
+            return None
+        if strict and len(matches) > 1:
+            raise SpecIdConflictError(norm_id, matches)
+        return matches[0]
+
+    @staticmethod
+    def find_archived_spec_by_id(
+        spec_id: str,
+        scan_dirs: "list[Path]",
+    ) -> "Path | None":
+        """Return the archived Path bearing spec_id under scan_dirs/archive, or None."""
+        _, pattern = OstkService._compile_spec_id_pattern(spec_id)
+        if pattern is None:
+            return None
+        for d in scan_dirs:
+            if not d.is_dir():
+                continue
+            archive_dir = d / "archive"
+            if not archive_dir.is_dir():
+                continue
+            for md in sorted(archive_dir.glob("*.md")):
                 try:
                     if pattern.search(md.read_text(errors="replace")):
                         return md
@@ -3906,17 +4063,21 @@ class OstkService:
         """
         if not path.exists():
             return
-        text = path.read_text()
+        edit_spec_text(path, lambda text: self._with_status(text, status))
+
+    @staticmethod
+    def _with_status(text: str, status: str) -> str:
+        """Return spec text with its frontmatter ``status:`` set."""
         lines = text.split("\n")
         if not lines or lines[0].strip() != "---":
-            return
+            return text
         end = None
         for i, line in enumerate(lines[1:], 1):
             if line.strip() == "---":
                 end = i
                 break
         if end is None:
-            return
+            return text
 
         # Rewrite or append status: inside the frontmatter block
         fm_lines = lines[1:end]
@@ -3930,7 +4091,7 @@ class OstkService:
             fm_lines.append(f"status: {status}")
 
         new_lines = ["---"] + fm_lines + ["---"] + lines[end + 1:]
-        path.write_text("\n".join(new_lines))
+        return "\n".join(new_lines)
 
     def _write_release_notes_to_frontmatter(self, path: "Path", notes: list[str]) -> None:
         """Persist a release_notes list into a spec's YAML frontmatter (inline JSON).
@@ -3941,17 +4102,23 @@ class OstkService:
         """
         if not path.exists():
             return
-        text = path.read_text()
+        edit_spec_text(
+            path, lambda text: self._with_release_notes(text, notes), bump_revision=False
+        )
+
+    @staticmethod
+    def _with_release_notes(text: str, notes: list[str]) -> str:
+        """Return spec text with its frontmatter ``release_notes:`` set."""
         lines = text.split("\n")
         if not lines or lines[0].strip() != "---":
-            return
+            return text
         end = None
         for i, line in enumerate(lines[1:], 1):
             if line.strip() == "---":
                 end = i
                 break
         if end is None:
-            return
+            return text
 
         import json as _json
         serialised = _json.dumps(notes, ensure_ascii=False)
@@ -3966,7 +4133,7 @@ class OstkService:
             fm_lines.append(f"release_notes: {serialised}")
 
         new_lines = ["---"] + fm_lines + ["---"] + lines[end + 1:]
-        path.write_text("\n".join(new_lines))
+        return "\n".join(new_lines)
 
     def _write_tasks_to_frontmatter(self, spec_path: str, task_ids: list[str]) -> None:
         """Write task IDs into a spec's YAML front matter ``tasks:`` field.
@@ -3977,11 +4144,19 @@ class OstkService:
         if not full_path.exists():
             return
 
-        text = full_path.read_text()
+        edit_spec_text(
+            full_path,
+            lambda text: self._with_linked_tasks(text, task_ids),
+            bump_revision=False,
+        )
+
+    @staticmethod
+    def _with_linked_tasks(text: str, task_ids: list[str]) -> str:
+        """Return spec text with task_ids merged into its ``tasks:`` field."""
         lines = text.split("\n")
 
         if not (lines and lines[0].strip() == "---"):
-            return
+            return text
 
         end = None
         for i, line in enumerate(lines[1:], 1):
@@ -3989,7 +4164,7 @@ class OstkService:
                 end = i
                 break
         if end is None:
-            return
+            return text
 
         # Parse existing task IDs from front matter
         existing_ids: list[str] = []
@@ -4041,7 +4216,7 @@ class OstkService:
             new_fm = fm_lines + tasks_yaml_lines
 
         new_lines = ["---"] + new_fm + ["---"] + lines[end + 1:]
-        full_path.write_text("\n".join(new_lines))
+        return "\n".join(new_lines)
 
     def _resolve_spec_path(self, spec_path: str) -> Path:
         """Resolve a spec path to a full filesystem path, with validation."""
@@ -4159,16 +4334,19 @@ class OstkService:
         full = Path(self.cwd) / spec_path
         if not full.exists():
             return
-        text = full.read_text()
-        new_lines: list[str] = []
-        for line in text.split("\n"):
-            stripped = line.lstrip()
-            if stripped.startswith("- [ ]"):
-                indent = line[: len(line) - len(stripped)]
-                new_lines.append(indent + "- [x]" + stripped[5:])
-            else:
-                new_lines.append(line)
-        full.write_text("\n".join(new_lines))
+
+        def _check_all(text: str) -> str:
+            new_lines: list[str] = []
+            for line in text.split("\n"):
+                stripped = line.lstrip()
+                if stripped.startswith("- [ ]"):
+                    indent = line[: len(line) - len(stripped)]
+                    new_lines.append(indent + "- [x]" + stripped[5:])
+                else:
+                    new_lines.append(line)
+            return "\n".join(new_lines)
+
+        edit_spec_text(full, _check_all)
 
     async def spec_build(self, spec_path: str) -> dict:
         """Build agent configs for a spec's open tasks.
@@ -4229,6 +4407,7 @@ class OstkService:
         task_statuses: dict[str, str],
         ac_all_met: bool = False,
         claims: Optional[list[dict]] = None,
+        now: Optional[datetime] = None,
     ) -> str:
         """Derive a spec's lifecycle status from its tasks and active claims.
 
@@ -4245,8 +4424,9 @@ class OstkService:
         tasks yet (it was registered before decomposition); once all spec-
         level tasks are closed the empty-list claim auto-releases.
 
-        Claim auto-release is computed here on every call rather than
-        requiring a separate cleanup step.  There is no heartbeat timer.
+        Claims expire automatically when an explicit ``expires_at`` timestamp
+        is at or before ``now``, or when a passive claim with empty ``task_ids``
+        has aged at least ``PASSIVE_CLAIM_TTL_SECONDS`` since ``started_at``.
 
         ``ac_all_met`` short-circuits to ``complete`` when every
         acceptance criterion is checked and no build agent is actively
@@ -4257,20 +4437,39 @@ class OstkService:
         if base_norm in ("draft", "plan"):
             return base_norm
 
+        if now is None:
+            current_time = datetime.now(timezone.utc)
+        elif now.tzinfo is None:
+            current_time = now.replace(tzinfo=timezone.utc)
+        else:
+            current_time = now.astimezone(timezone.utc)
+
         # Determine whether any spec-level tasks are still open.
         statuses = [task_statuses.get(tid, "open") for tid in task_ids]
         all_tasks_closed = bool(task_ids) and all(s == "closed" for s in statuses)
         any_task_open = any(s != "closed" for s in statuses)
 
         # Determine whether any claims are still active.
-        # A claim is active when at least one of its listed task_ids is
-        # not yet closed.  An empty task_ids list is active only when
-        # the spec still has open tasks (or no tasks at all) - once
+        # A claim is active when it has not expired and at least one of its
+        # listed task_ids is not yet closed. An empty task_ids list is active
+        # only while the spec still has open tasks (or no tasks at all) - once
         # every spec-level task is closed, empty-list claims auto-release.
         active_claims: list[dict] = []
         for claim in (claims or []):
+            expires_dt = _parse_iso_utc(claim.get("expires_at"))
+            if expires_dt is not None and expires_dt <= current_time:
+                continue
+
             claim_tids = claim.get("task_ids") or []
             if not claim_tids:
+                if (claim.get("source") or "").strip().lower() == "passive":
+                    started_dt = _parse_iso_utc(claim.get("started_at"))
+                    if (
+                        started_dt is not None
+                        and (current_time - started_dt).total_seconds()
+                        >= PASSIVE_CLAIM_TTL_SECONDS
+                    ):
+                        continue
                 # Empty task_ids: active only while the spec has work left.
                 if not all_tasks_closed:
                     active_claims.append(claim)
@@ -4944,7 +5143,7 @@ class OstkService:
         except json.JSONDecodeError:
             return []
 
-    async def profile_cache(self, per_driver: bool = False) -> dict:
+    async def profile_cache(self, per_driver: bool = False, since: Optional[str] = None) -> dict:
         """Return cache efficiency metrics from ``ostk profile cache --json``.
 
         Returns an empty dict when the command fails or there are no rows.
@@ -4952,6 +5151,8 @@ class OstkService:
         args = ["profile", "cache", "--json"]
         if per_driver:
             args.append("--per-driver")
+        if since:
+            args.extend(["--since", since])
         try:
             raw = await self._run(*args, timeout=15)
         except OstkError:

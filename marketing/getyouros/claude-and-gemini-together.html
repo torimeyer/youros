@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>How to use Claude and Gemini together | yourOS</title>
-<meta name="description" content="Ways to use Claude and Gemini together, what changed with Gemini CLI sign-in in June 2026, and how to have one model check the other.">
+<meta name="description" content="Ways to use Claude, Gemini, and Codex together, account requirements, and how chat model switching differs from handing off a background agent.">
 <link rel="canonical" href="https://getyouros.com/claude-and-gemini-together">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta property="og:site_name" content="yourOS">
@@ -43,7 +43,7 @@
   "@context": "https://schema.org",
   "@type": "TechArticle",
   "headline": "How to use Claude and Gemini together",
-  "description": "Ways to use Claude and Gemini together, what changed with Gemini CLI sign-in in June 2026, and how to have one model check the other.",
+  "description": "Ways to use Claude, Gemini, and Codex together, account requirements, and how chat model switching differs from handing off a background agent.",
   "url": "https://getyouros.com/claude-and-gemini-together",
   "image": "https://getyouros.com/assets/share-card.png",
   "datePublished": "2026-12-25",
@@ -139,9 +139,9 @@
 
   <section class="doc-section">
     <div class="container container-narrow">
-      <h2>Check your Gemini access first</h2>
-      <p>Google changed Gemini CLI on June 18, 2026. Free access and Google AI Pro and Ultra plans moved to a different tool, Antigravity CLI. Gemini CLI now serves organizations with Gemini Code Assist Standard or Enterprise licenses, plus paid API keys. Google explains this on the <a href="https://github.com/google-gemini/gemini-cli" target="_blank" rel="noopener noreferrer">Gemini CLI page</a>.</p>
-      <p>yourOS uses Antigravity, so your Google plan works. Install it, sign in once, and pick Gemini in chat.</p>
+      <h2>Check your Gemini and Codex access</h2>
+      <p>Google changed Gemini CLI on June 18, 2026. Free access and Google AI Pro and Ultra plans moved to a different tool, Antigravity CLI. Gemini CLI now serves organizations with Gemini Code Assist Standard or Enterprise licenses, plus paid API keys. Google explains this on the <a href="https://github.com/google-gemini/gemini-cli" target="_blank" rel="noopener noreferrer">Gemini CLI page</a>. yourOS supports Antigravity, Gemini CLI, and optional Gemini API keys.</p>
+      <p><strong>Codex setup and account requirements:</strong> Codex chat in yourOS requires an eligible <strong>ChatGPT plan</strong> (such as Plus or Pro, with workspace support for third-party local apps) and the <strong>Codex CLI (version 0.180 or newer)</strong> installed on your computer. In <strong>Settings</strong>, click <strong>Sign in with ChatGPT</strong> to connect your account once. yourOS keeps its own owner-only sign-in file separate from your standalone Codex CLI login and runs Codex with file, command, and browser tools disabled. Codex is supported for <strong>chat</strong> today; parallel background agents run on Claude Code.</p>
     </div>
   </section>
 
@@ -159,16 +159,20 @@
 
   <section class="doc-section">
     <div class="container container-narrow">
-      <h2>What yourOS adds</h2>
-      <p>Without a shared workspace, you copy text between windows. In yourOS, both are in the same chat panel, with your plans and tasks beside them. Switch mid-conversation and the new one gets everything said so far, or choose All to ask both at once.</p>
-      <div class="showcase-frame"><picture><source media="(max-width: 767px)" srcset="/assets/app/home-phone.webp" width="860" height="1120"><img src="/assets/app/home.webp" width="1920" height="1080" loading="lazy" alt="yourOS home screen with chat open and buttons for Claude, Gemini, and All"></picture></div>
+      <h2>Chat switching vs. continuing an agent with another AI</h2>
+      <p>Without a shared workspace, you copy text between windows. In yourOS, Claude, Gemini, and Codex sit in the same chat panel with your plans and tasks beside them, and there are two distinct ways to move work across models:</p>
+      <ul>
+        <li><strong>Switching models inside a chat conversation:</strong> pick Claude, Gemini, Codex, or All below the chat box to stay in the same conversation tab. The new model receives the conversation so far. In chat, only Claude has editing and tool access; Gemini and Codex run with file and command tools turned off.</li>
+        <li><strong>"Continue with another AI" on the Agents or Tasks page:</strong> this does not switch the model inside an already running worker. Instead, it starts a <strong>separate new background worker</strong> (on Claude or Gemini) with a handoff package containing the original request, the earlier agent's working folder (if still present), optional saved context pages, and your transition note. If the original worker is still running, yourOS warns you so you can cancel it first before two workers touch the same files.</li>
+      </ul>
+      <div class="showcase-frame"><picture><source media="(max-width: 767px)" srcset="/assets/app/home-phone.webp" width="860" height="1120"><img src="/assets/app/home.webp" width="1920" height="1080" loading="lazy" alt="yourOS home screen with chat open and model switcher buttons"></picture></div>
     </div>
   </section>
 
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>Try yourOS</h2>
-      <p>It is free, open source, and runs on macOS, Linux, and Windows.</p>
+      <p>It is free, open source, and runs on macOS and Linux.</p>
       <div class="hero-actions doc-actions">
         <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
         <a class="btn btn-secondary btn-lg" href="/privacy">Read the privacy page</a>

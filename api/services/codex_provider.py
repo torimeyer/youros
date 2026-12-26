@@ -271,6 +271,14 @@ async def _ask(worker: Worker, question: Question, websocket: Any) -> tuple[str,
             reply += piece
             if piece:
                 await websocket.send_json({"type": "token", "data": piece})
+        elif method == "turn/plan/updated":
+            statuses = {"inProgress": "in_progress", "completed": "completed", "pending": "pending"}
+            todos = [
+                {"subject": step["step"], "status": statuses.get(step.get("status"), "pending")}
+                for step in params.get("plan") or [] if isinstance(step, dict) and step.get("step")
+            ]
+            if todos:
+                await websocket.send_json({"type": "todo-list", "todos": todos})
         elif method == "item/completed" and not reply:
             item = params.get("item") or {}
             if item.get("type") == "agentMessage" and item.get("text"):

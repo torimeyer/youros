@@ -12,7 +12,8 @@ import {
   readActiveBackendPort,
   resetActiveBackendPortCache,
   resolveActiveBackendTarget,
-} from './viteProxyTarget'
+} from '../../viteProxyTarget'
+import viteConfig from '../../vite.config'
 
 function atomicWritePort(filePath: string, value: string): void {
   const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`
@@ -303,10 +304,50 @@ describe('viteProxyTarget', () => {
     }
   })
 
-  it('wires bindDynamicProxyTarget into all four proxy routes in app/vite.config.ts', () => {
+  it('wires bindDynamicProxyTarget into all proxy routes and honors YOUROS_HOME, VITE_PORT, wsAgent, and long-poll exemptions in app/vite.config.ts', () => {
     const viteConfigPath = path.resolve(__dirname, '../../vite.config.ts')
     const content = fs.readFileSync(viteConfigPath, 'utf8')
     const matches = content.match(/bindDynamicProxyTarget\s*\(/g) ?? []
     expect(matches.length).toBeGreaterThanOrEqual(4)
+    expect(content).toContain('process.env.YOUROS_HOME')
+    expect(content).toContain('process.env.VITE_PORT')
+
+    // Check proxy exemptions and /ws wsAgent configuration
+    expect(content).toContain('^/api/agents/[^/]+/nudges(\\\\?|$)')
+    expect(content).toContain('^/api/specs/.+/cross-critique(\\\\?|$)')
+    expect(content).toContain('^/api/specs/wizard/')
+    expect(content).toContain('^/api/costs\\\\?.*refresh=true')
+
+    const wsSection = content.slice(content.indexOf("'/ws':"))
+    expect(wsSection).toContain('agent: wsAgent')
+    expect(wsSection).not.toContain('proxyTimeout: 5000')
+
+    const proxy =
+      (viteConfig as { server?: { proxy?: Record<string, { proxyTimeout?: number; ws?: boolean }> } })
+        .server?.proxy ?? {}
+    const matchEntry = (url: string) => {
+      for (const context of Object.keys(proxy)) {
+        const hit = context.startsWith('^')
+          ? new RegExp(context).test(url)
+          : url.startsWith(context)
+        if (hit) return proxy[context]
+      }
+      return undefined
+    }
+
+    for (const longUrl of [
+      '/api/agents/worker-1/nudges',
+      '/api/agents/worker-1/nudges?wait=25',
+      '/api/specs/my-spec.md/cross-critique',
+      '/api/specs/%2Ftmp%2Fspec.md/cross-critique?runtime=codex',
+      '/api/specs/wizard/generate',
+      '/api/costs?refresh=true',
+      '/api/costs?window=30d&refresh=true',
+    ]) {
+      expect(matchEntry(longUrl)?.proxyTimeout, longUrl).toBe(120_000)
+    }
+    expect(matchEntry('/api/costs')?.proxyTimeout).toBe(5000)
+    expect(matchEntry('/ws/chat')?.ws).toBe(true)
+    expect(matchEntry('/ws/chat')?.proxyTimeout).toBeUndefined()
   })
 })

@@ -26,7 +26,7 @@ import pytest
 # ---------------------------------------------------------------------------
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-SCRIPT = Path.home() / ".youros" / "pre-design-audit.py"
+SCRIPT = REPO_ROOT / "scripts" / "pre-design-audit.py"
 
 
 def _load_audit_module():

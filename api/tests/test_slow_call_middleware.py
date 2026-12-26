@@ -48,7 +48,7 @@ async def reset_ring():
 
 
 @pytest_asyncio.fixture
-async def test_client():
+async def _make_test_client():
     app = _make_test_app()
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
@@ -56,15 +56,15 @@ async def test_client():
 
 
 @pytest.mark.asyncio
-async def test_fast_request_not_in_ring(test_client):
-    resp = await test_client.get("/fast")
+async def test_fast_request_not_in_ring(_make_test_client):
+    resp = await _make_test_client.get("/fast")
     assert resp.status_code == 200
     assert get_slow_calls() == []
 
 
 @pytest.mark.asyncio
-async def test_slow_request_appears_in_ring(test_client):
-    resp = await test_client.get("/slow")
+async def test_slow_request_appears_in_ring(_make_test_client):
+    resp = await _make_test_client.get("/slow")
     assert resp.status_code == 200
     ring = get_slow_calls()
     assert len(ring) == 1
@@ -75,9 +75,9 @@ async def test_slow_request_appears_in_ring(test_client):
 
 
 @pytest.mark.asyncio
-async def test_slow_calls_endpoint_returns_entry(test_client):
-    await test_client.get("/slow")
-    resp = await test_client.get("/internal/slow-calls")
+async def test_slow_calls_endpoint_returns_entry(_make_test_client):
+    await _make_test_client.get("/slow")
+    resp = await _make_test_client.get("/internal/slow-calls")
     assert resp.status_code == 200
     data = resp.json()
     assert isinstance(data, list)
@@ -87,8 +87,8 @@ async def test_slow_calls_endpoint_returns_entry(test_client):
 
 
 @pytest.mark.asyncio
-async def test_fast_not_in_slow_calls_endpoint(test_client):
-    await test_client.get("/fast")
-    resp = await test_client.get("/internal/slow-calls")
+async def test_fast_not_in_slow_calls_endpoint(_make_test_client):
+    await _make_test_client.get("/fast")
+    resp = await _make_test_client.get("/internal/slow-calls")
     assert resp.status_code == 200
     assert resp.json() == []

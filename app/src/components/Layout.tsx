@@ -10,7 +10,6 @@ import { useUserActivity } from '../hooks/useUserActivity'
 import { useAdhdMode } from '../hooks/useAdhdMode'
 import { useAppStore } from '../stores/app'
 import AdhdCheckin from './AdhdCheckin'
-import WelcomeBack from './WelcomeBack'
 import { Footer } from './Footer'
 
 const ChatPanel = lazy(() =>
@@ -64,7 +63,7 @@ export function Layout() {
   const navigate = useNavigate()
 
   useUserActivity()
-  const { config: adhdConfig, checkIn, showWelcomeBack, contextRebuild, dismissWelcomeBack } = useAdhdMode()
+  const { config: adhdConfig, checkIn } = useAdhdMode()
 
   // Lazy-mount ChatPanel on first open so initial closed/mobile boot stays
   // lightweight while preserving tabs across subsequent close/open toggles.
@@ -203,9 +202,6 @@ export function Layout() {
           agents={checkIn.agents}
           intervalSeconds={adhdConfig.check_in_seconds}
         />
-      )}
-      {showWelcomeBack && contextRebuild && (
-        <WelcomeBack context={contextRebuild} onDismiss={dismissWelcomeBack} />
       )}
       <main
         id="main-content"

@@ -1,0 +1,142 @@
+"""Local task.md artifacts. A checkbox changes only on an explicit model update."""
+import hashlib
+import os
+import re
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Literal
+
+from services.youros_paths import youros_home
+
+Kind = Literal["chat", "agent"]
+RULE = """For every multi-step job start with a numbered plain-English roadmap.
+Use '# Task: <title>', optional '## <milestone>' headings and one line per deliverable
+like '- [ ] 1. Check the layout (~2m)'. Number continuously from 1. Estimate 1-3m
+each (5m only for indivisible waits). Split parallel changes, cleanup, unit tests,
+browser tests, visual review, docs, preflight, commit and each deploy into separate
+steps when applicable. Include only authorized work. Mark [/] before starting,
+[x] immediately when verified. Leave blocked work unchecked. Include subprogress
+on long steps. Begin progress messages with '**Plan: Step X of Y (Z% done, N left, ~Tm remaining).**'"""
+CHAT_RULE = RULE + """
+yourOS saves your roadmap as task.md automatically. Print it as Markdown outside
+code fences. For updates repeat only changed checkbox lines with the same numbers,
+e.g. '- [x] 1. Check the layout (~2m)'. Omit the title to resume. A title always starts a new plan.
+If using TodoWrite instead, send the full list on every change including estimates.
+Skip the checklist for single-step jobs and simple questions."""
+
+MARK = {"pending": " ", "in_progress": "/", "completed": "x"}
+STATUS = {v: k for k, v in MARK.items()}
+ITEM = re.compile(r"^- \[([ xX/])\]\s+(\d+)[.)]\s+(.+)$")
+TIME = re.compile(r"\s*\(?~(1|2|3|5)m\)?\s*$")
+
+
+def plan_path(kind: Kind, key: str) -> Path:
+    if kind not in ("chat", "agent"):
+        raise ValueError("Unknown task owner")
+    return youros_home() / "plans" / kind / hashlib.sha256(key.encode()).hexdigest() / "task.md"
+
+
+def agent_instruction(name: str) -> str:
+    path = plan_path("agent", name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return f"{RULE}\nKeep the live checklist in {path}. After the title show steps done, left and minutes remaining."
+
+
+def _item(subject, status, group=""):
+    subject = " ".join(subject.split())[:600]
+    estimate = TIME.search(subject)
+    return dict(subject=TIME.sub("", subject), status=status, group=group,
+                minutes=int(estimate[1]) if estimate else 2)
+
+
+def read_plan(kind: Kind, key: str) -> dict:
+    path = plan_path(kind, key)
+    plan = {"title": "", "todos": []}
+    try:
+        if path.is_symlink() or path.stat().st_size > 512_000:
+            return plan
+        lines = path.read_text(encoding="utf8").splitlines()
+    except (OSError, UnicodeError):
+        return plan
+    group = ""
+    for line in lines:
+        if line.startswith("# "):
+            plan["title"] = line[2:].removeprefix("Task: ").strip()
+        elif line.startswith("## "):
+            group = line[3:].strip()
+        elif match := ITEM.match(line):
+            plan["todos"].append(_item(match[3], STATUS[match[1].lower()], group))
+    return plan
+
+
+def _write(key, title, todos):
+    path = plan_path("chat", key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    left = [t for t in todos if t["status"] != "completed"]
+    done = len(todos) - len(left)
+    minutes = sum(t["minutes"] for t in left)
+    lines = [f"# Task: {title}", "", f"Progress: {done} of {len(todos)} steps done "
+             f"({round(done * 100 / len(todos))}%), {len(left)} left, ~{minutes}m remaining.", ""]
+    group = ""
+    for i, item in enumerate(todos, 1):
+        if item["group"] != group:
+            group = item["group"]
+            lines.append(f"## {group}")
+        lines.append(f"- [{MARK[item['status']]}] {i}. {item['subject']} (~{item['minutes']}m)")
+    with NamedTemporaryFile(mode="w", encoding="utf8", dir=path.parent, delete=False) as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(f.name, path)
+
+
+class TaskStream:
+    def __init__(self, key):
+        self.key = key
+        self.buffer = self.group = self.title = ""
+        self.fenced = False
+        self.todos = []
+
+    def consume(self, frame):
+        kind = frame.get("type")
+        changed = False
+        if kind == "todo-list" and isinstance(frame.get("todos"), list):
+            self.todos = [_item(t.get("subject") or t.get("content"), t["status"])
+                          for t in frame["todos"] if isinstance(t, dict)
+                          and t.get("status") in MARK and isinstance(t.get("subject") or t.get("content"), str)]
+            self.title = self.title or "Work plan"
+            changed = True
+        elif kind in ("token", "text", "done", "error"):
+            chunk = frame.get("data") if kind in ("token", "text") else "\n"
+            if not isinstance(chunk, str):
+                return
+            lines = (self.buffer + chunk).split("\n")
+            self.buffer = lines.pop()[-2048:]
+            for raw in lines:
+                line = raw.strip()
+                if line.startswith(("```", "~~~")):
+                    self.fenced = not self.fenced
+                if self.fenced:
+                    continue
+                if line.startswith("# Task: "):
+                    self.title = line[8:][:180]
+                    self.todos = []
+                    changed = False
+                    self.group = ""
+                elif self.title and line.startswith("## "):
+                    self.group = line[3:][:120]
+                elif m := ITEM.match(line):
+                    index = int(m[2]) - 1
+                    if not self.title:
+                        old = read_plan("chat", self.key)
+                        if not 0 <= index < len(old["todos"]):
+                            continue
+                        if old["todos"][index]["subject"] != _item(m[3], "pending")["subject"]:
+                            continue
+                        self.title, self.todos = old["title"], old["todos"]
+                    if not 0 <= index <= len(self.todos) or index >= 500:
+                        continue
+                    group = self.todos[index]["group"] if index < len(self.todos) else self.group
+                    self.todos[index:index+1] = [_item(m[3], STATUS[m[1].lower()], group)]
+                    changed = True
+        if changed and self.todos:
+            _write(self.key, self.title, self.todos)
+            return {"type": "todo-list", "title": self.title, "todos": self.todos, "tab_id": self.key}

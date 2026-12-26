@@ -1,18 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRunningAgentsStore, type RunningAgent, type TerminatedAgent } from '../stores/runningAgents'
-import { ACTIVE_HEARTBEAT_FRESHNESS_MS } from '../lib/agentUtils'
+import { isDismissed, onAgentsChange } from '../lib/sidebarBus'
+import {
+  isUserSpawnedAgent,
+  isAgentActive,
+  ACTIVE_HEARTBEAT_FRESHNESS_MS,
+} from '../lib/agentUtils'
 import { api } from '../lib/api'
 
-const ACTIVE_STATUSES = new Set(['running', 'spawned', 'starting', 'stalled'])
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && Boolean(document.hidden)
+}
 
 /**
  * Exclude dead/stale ghost rows (explicit null PID or heartbeat older than
- * ACTIVE_HEARTBEAT_FRESHNESS_MS) so the sidebar agent badge matches the
- * Agents page's Active Sessions list, while still accepting minimal mock
- * fixtures that omit liveness metadata.
+ * ACTIVE_HEARTBEAT_FRESHNESS_MS) and align stalled-agent liveness with
+ * isAgentActive so the sidebar agent badge matches the Agents page's Active
+ * Sessions list, while still accepting minimal mock fixtures that omit
+ * liveness metadata.
  */
 export function isLiveFeedAgent(agent: RunningAgent, now: number = Date.now()): boolean {
-  if (!ACTIVE_STATUSES.has(agent.status)) return false
+  if (agent.name === 'daemon' || isDismissed(agent.name) || !isUserSpawnedAgent(agent)) return false
+  const hasLivenessMetadata =
+    agent.last_heartbeat_at !== undefined || agent.pid !== undefined
+  if (!hasLivenessMetadata && agent.status === 'stalled') {
+    return true
+  }
+  if (
+    !isAgentActive(
+      { status: agent.status, last_heartbeat_at: agent.last_heartbeat_at ?? undefined },
+      now,
+    )
+  ) {
+    return false
+  }
   if (agent.last_heartbeat_at) {
     const age = now - Date.parse(agent.last_heartbeat_at)
     if (!Number.isNaN(age)) {
@@ -22,6 +43,7 @@ export function isLiveFeedAgent(agent: RunningAgent, now: number = Date.now()): 
   if (agent.pid === null) return false
   return true
 }
+
 const FALLBACK_DELAY_MS = 3000
 const FALLBACK_POLL_MS = 2000
 // A burst of agent events (spawn wave, sweep) collapses into one refetch.
@@ -51,7 +73,6 @@ export function useRunningAgentsFeed() {
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const fallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const refetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const prevAgentsRef = useRef<RunningAgent[]>(useRunningAgentsStore.getState().agents)
   const reqSeqRef = useRef(0)
   const lastAppliedSeqRef = useRef(0)
   const mountedRef = useRef(true)
@@ -76,20 +97,14 @@ export function useRunningAgentsFeed() {
       }
       lastAppliedSeqRef.current = seq
       setPollFailed(false)
-      const running = list.filter((a) => isLiveFeedAgent(a))
-      // Skip setSnapshot when the agent list is identical. list.filter()
-      // always returns a new array reference, which would cause storeAgents
-      // to change every tick even when nothing is running (→1730).
-      const prev = prevAgentsRef.current
-      const changed =
-        prev.length !== running.length ||
-        running.some((a, i) => a.name !== prev[i]?.name || a.status !== prev[i]?.status)
-      if (!changed) return
-      prevAgentsRef.current = running
+      // Compare with the actual store (which also receives optimistic spawns).
+      // Its setter preserves references on identical snapshots.
+      const now = Date.now()
+      const running = [...new Map(list.filter(a => isLiveFeedAgent(a, now)).map(a => [a.name, a])).values()]
       setSnapshot(running.length, running)
     } catch {
       // Transient network or gateway error during backend restart: preserve
-      // prevAgentsRef and the store snapshot (stale-while-reconnecting) until
+      // the store snapshot (stale-while-reconnecting) until
       // a real 200 OK snapshot arrives (→3109).
       if (mountedRef.current && seq >= lastAppliedSeqRef.current) {
         setPollFailed(true)
@@ -112,41 +127,75 @@ export function useRunningAgentsFeed() {
       // fallback below keeps the panel populated.
       return
     }
-    const es = new EventSource(EVENTS_STREAM_PATH)
-    es.onopen = () => {
-      setIsConnected(true)
-      // The stream sends no initial snapshot; fetch one so the panel is
-      // fresh immediately on connect and reconnect.
-      void refetchSnapshot()
-    }
-    es.onerror = () => {
-      // EventSource reconnects on its own; flag the gap so the REST
-      // fallback keeps the panel fresh meanwhile.
+    let es: EventSource | null = null
+
+    const closeStream = () => {
+      if (es !== null) {
+        es.close()
+        es = null
+      }
       setIsConnected(false)
     }
-    es.onmessage = (event) => {
-      let frame: BusEvent
-      try {
-        frame = JSON.parse(event.data) as BusEvent
-      } catch {
-        return // keepalives and malformed frames carry no agent state
+
+    const openStream = () => {
+      if (es !== null) return
+      const next = new EventSource(EVENTS_STREAM_PATH)
+      es = next
+      next.onopen = () => {
+        setIsConnected(true)
+        // The stream sends no initial snapshot; fetch one so the panel is
+        // fresh immediately on connect and reconnect.
+        void refetchSnapshot()
       }
-      if (!frame.type || !frame.type.startsWith('agent.')) return
-      if (
-        frame.type === 'agent.delta' &&
-        frame.payload?.terminal === true &&
-        frame.payload.feedback
-      ) {
-        setTerminatedAgent({
-          name: frame.payload.name ?? '',
-          status: frame.payload.status ?? '',
-          feedback: frame.payload.feedback,
-        } as TerminatedAgent)
+      next.onerror = () => {
+        // EventSource reconnects on its own; flag the gap so the REST
+        // fallback keeps the panel fresh meanwhile.
+        setIsConnected(false)
       }
-      scheduleRefetch()
+      next.onmessage = (event) => {
+        let frame: BusEvent
+        try {
+          frame = JSON.parse(event.data) as BusEvent
+        } catch {
+          return // keepalives and malformed frames carry no agent state
+        }
+        if (!frame.type || !frame.type.startsWith('agent.')) return
+        if (
+          frame.type === 'agent.delta' &&
+          frame.payload?.terminal === true &&
+          frame.payload.feedback
+        ) {
+          setTerminatedAgent({
+            name: frame.payload.name ?? '',
+            status: frame.payload.status ?? '',
+            feedback: frame.payload.feedback,
+          } as TerminatedAgent)
+        }
+        scheduleRefetch()
+      }
     }
+
+    // Full-page navigations place prior documents in Chromium's Back-Forward
+    // Cache without running React unmount cleanups. Close the HTTP/1.1 SSE
+    // socket on pagehide so cached pages never starve Chrome's 6-connection
+    // per-origin pool, and reopen if restored from BFCache.
+    const onPageHide = () => {
+      closeStream()
+    }
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        openStream()
+      }
+    }
+
+    openStream()
+    window.addEventListener('pagehide', onPageHide)
+    window.addEventListener('pageshow', onPageShow)
+
     return () => {
-      es.close()
+      window.removeEventListener('pagehide', onPageHide)
+      window.removeEventListener('pageshow', onPageShow)
+      closeStream()
       if (refetchTimerRef.current !== null) {
         clearTimeout(refetchTimerRef.current)
         refetchTimerRef.current = null
@@ -160,8 +209,7 @@ export function useRunningAgentsFeed() {
   useEffect(() => {
     setConnected(isHealthy)
 
-    if (isHealthy) {
-      // Stream connected and latest snapshot succeeded: stop fallback polling
+    const stopFallbackPolling = () => {
       if (fallbackTimerRef.current !== null) {
         clearTimeout(fallbackTimerRef.current)
         fallbackTimerRef.current = null
@@ -170,27 +218,75 @@ export function useRunningAgentsFeed() {
         clearInterval(pollRef.current)
         pollRef.current = null
       }
+    }
+
+    const startFallbackPolling = () => {
+      if (isHealthy || isDocumentHidden()) return
+      if (pollRef.current === null && fallbackTimerRef.current === null) {
+        fallbackTimerRef.current = setTimeout(() => {
+          fallbackTimerRef.current = null
+          if (pollRef.current !== null || isDocumentHidden()) return
+          pollRef.current = setInterval(() => {
+            if (isDocumentHidden()) return
+            void refetchSnapshot()
+          }, FALLBACK_POLL_MS)
+        }, FALLBACK_DELAY_MS)
+      }
+    }
+
+    if (isHealthy) {
+      // Stream connected and latest snapshot succeeded: stop fallback polling
+      stopFallbackPolling()
       return
     }
 
     // Stream down or snapshot poll failed: start fallback poll after FALLBACK_DELAY_MS
-    if (pollRef.current === null && fallbackTimerRef.current === null) {
-      fallbackTimerRef.current = setTimeout(() => {
-        fallbackTimerRef.current = null
-        if (pollRef.current !== null) return
-        pollRef.current = setInterval(() => {
-          void refetchSnapshot()
-        }, FALLBACK_POLL_MS)
-      }, FALLBACK_DELAY_MS)
+    startFallbackPolling()
+
+    const onVisibilityChange = () => {
+      if (isDocumentHidden()) {
+        stopFallbackPolling()
+      } else {
+        startFallbackPolling()
+      }
     }
+    document.addEventListener('visibilitychange', onVisibilityChange)
 
     return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       if (fallbackTimerRef.current !== null) {
         clearTimeout(fallbackTimerRef.current)
         fallbackTimerRef.current = null
       }
     }
   }, [isHealthy, setConnected, refetchSnapshot])
+
+  // Heartbeats can expire without a terminal event. Reconcile while the
+  // stream is quiet, after local mutations, and on return from sleep or hidden tab.
+  useEffect(() => {
+    const unsubscribe = onAgentsChange(scheduleRefetch)
+    const timer = isHealthy
+      ? setInterval(() => {
+          if (isDocumentHidden()) return
+          void refetchSnapshot()
+        }, 30_000)
+      : null
+    const onVisibilityChange = () => {
+      if (!isDocumentHidden()) {
+        scheduleRefetch()
+      }
+    }
+    window.addEventListener('focus', scheduleRefetch)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      unsubscribe()
+      if (timer !== null) clearInterval(timer)
+      window.removeEventListener('focus', scheduleRefetch)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      if (refetchTimerRef.current !== null) clearTimeout(refetchTimerRef.current)
+      refetchTimerRef.current = null
+    }
+  }, [isHealthy, refetchSnapshot, scheduleRefetch])
 
   // Cleanup on unmount
   useEffect(() => {

@@ -1,5 +1,5 @@
 /**
- * myOS Gemini Capture — content script
+ * yourOS Gemini Capture: content script
  * Watches the Gemini chat DOM for new turns and forwards them to the background service worker.
  * Only emits when captureEnabled is true in chrome.storage.local.
  */

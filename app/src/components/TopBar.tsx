@@ -7,7 +7,6 @@ import { api } from '../lib/api'
 import { useAppStore } from '../stores/app'
 import { useNotificationStore } from '../stores/notifications'
 import { useNotificationsStore } from '../stores/notificationsStore'
-import { isPushSupported, isSubscribed } from '../lib/pushNotifications'
 import { isMacOs, modKeyPrefix } from '../lib/platform'
 
 const modKey = modKeyPrefix()
@@ -90,7 +89,7 @@ function extractDigestFromResponse(payload: unknown): FocusDigestData | null {
 // cover the common demo flows (roadmap generation, agent finished,
 // sync-status, task overdue, spec/feature completion) without toasting
 // chatter. spec_complete is included because a Build-it landing is one
-// of the loudest wins in the app and Tori must never miss it: without
+// of the loudest wins in the app and the user must never miss it: without
 // this row, the backend wrote "Your feature is live" to the drawer but
 // no toast popped, making the landing feel silent.
 const TOAST_WORTHY_PERSISTENT_TYPES = new Set<string>([
@@ -343,13 +342,6 @@ export default function TopBar() {
     }
   }, [wsNotifications, addPersistentToast, snapshotReceived, focusActive])
 
-  // Check push subscription state on mount
-  useEffect(() => {
-    if (isPushSupported()) {
-      isSubscribed().catch(() => {})
-    }
-  }, [])
-
   // Track online/offline state
   useEffect(() => {
     const goOnline = () => setIsOffline(false)
@@ -404,7 +396,8 @@ export default function TopBar() {
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          className="w-full relative group flex items-center bg-white dark:bg-slate-900 rounded-lg pl-10 pr-4 py-2 text-sm text-slate-500 hover:text-slate-600 dark:hover:text-slate-400 transition-all cursor-pointer border border-transparent hover:border-slate-200 dark:hover:border-slate-700"
+          data-testid="topbar-search-btn"
+          className="w-full relative group flex items-center bg-white dark:bg-slate-900 rounded-lg pl-10 pr-4 py-2 text-sm text-slate-500 hover:text-slate-600 dark:hover:text-slate-400 transition-all cursor-pointer border border-slate-200 dark:border-slate-700/80 hover:border-slate-300 dark:hover:border-slate-600"
         >
           <Icon name="search" className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 group-hover:text-blue-500" />
           <span>Search {displayOsName}</span>

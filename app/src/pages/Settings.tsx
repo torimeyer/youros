@@ -2,7 +2,8 @@ import { ChatGptPlanCard } from "../components/ChatGptPlanCard";
 import { useChatModels } from "../lib/chatModels";
 import { GeminiPlanStatus, type AntigravityStatus } from "../components/GeminiPlanStatus";
 import { useState, useEffect, useRef } from 'react';
-import { NavLink } from 'react-router-dom';
+import GuardrailsPanel from '../components/GuardrailsPanel';
+import SpecSyncSettingsCard from '../components/SpecSyncSettingsCard';
 import { useAppStore, PROVIDER_TO_MODEL, type AccentColor } from '../stores/app';
 import Icon from '../components/Icon';
 import PageShell from '../components/PageShell';
@@ -272,7 +273,6 @@ export default function Settings() {
       const fetchStartedAt = Date.now();
       const accentColorBeforeFetch = useAppStore.getState().accentColor;
       const defaultChatModelBeforeFetch = useAppStore.getState().defaultChatModel;
-      const useOstkTermsBeforeFetch = useAppStore.getState().useOstkTerms;
       try {
         const data = await api.get<SettingsData>('/settings');
         if (data.accent_color && useAppStore.getState().accentColor === accentColorBeforeFetch && !fetchedSettingsValueIsStale('accent_color', fetchStartedAt)) {
@@ -380,14 +380,6 @@ export default function Settings() {
         if (typeof (data as any).standing_instructions === 'string') {
           setStandingInstructions((data as any).standing_instructions);
           setSavedStandingInstructions((data as any).standing_instructions);
-        }
-        if ((data as any).use_ostk_terms !== undefined && useAppStore.getState().useOstkTerms === useOstkTermsBeforeFetch && !fetchedSettingsValueIsStale('use_ostk_terms', fetchStartedAt)) {
-          // Same treatment as accent color above: setUseOstkTerms PATCHes
-          // back to the server, so apply the fetched toggle directly (→2778).
-          // Barrier guard (→2778) additionally discards replies whose fetch
-          // started after a save had already landed.
-          localStorage.setItem('myos-use-ostk-terms', String((data as any).use_ostk_terms));
-          useAppStore.setState({ useOstkTerms: (data as any).use_ostk_terms });
         }
         const prefRaw = (data as any).chat_backend_preference;
         if (prefRaw === 'auto' || prefRaw === 'claude_code' || prefRaw === 'anthropic_api') {
@@ -1011,7 +1003,7 @@ export default function Settings() {
     if (!ok) return;
     setWipeDataError(null);
     try {
-      await api.delete('/settings/data');
+      await api.delete('/settings/data?confirm=true');
       window.location.reload();
     } catch {
       setWipeDataError('Something went wrong. Please try again.');
@@ -1242,19 +1234,14 @@ export default function Settings() {
             )}
           </div>
 
-          {/* Rules link (E) */}
-          <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
-            <div>
-              <p className="text-sm text-slate-700 dark:text-slate-300">Rules</p>
-              <p className="text-xs text-slate-500">The rules your agents always follow.</p>
-            </div>
-            <NavLink
-              to="/settings/rules"
-              data-testid="settings-rules-link"
-              className="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-600 text-slate-800 dark:text-slate-200 transition-colors"
-            >
-              Open
-            </NavLink>
+          {/* Agent Guardrails */}
+          <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800">
+            <GuardrailsPanel embedded />
+          </div>
+
+          {/* External Spec Sync */}
+          <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800">
+            <SpecSyncSettingsCard />
           </div>
           </div>
           </div>
@@ -2714,7 +2701,7 @@ export default function Settings() {
                 <h2 className="text-lg font-semibold">ADHD mode</h2>
                 <Toggle checked={adhdEnabled} onChange={handleAdhdToggle} testId="adhd-toggle" label="ADHD mode" />
               </div>
-              <p className="text-sm text-slate-600 dark:text-slate-400 mb-5">Get regular check-ins while agents work, see where you left off when you come back, and get one clear recommendation instead of a list.</p>
+              <p className="text-sm text-slate-600 dark:text-slate-400 mb-5">Get regular check-ins while agents work. Turn on Reduce choices to see one recommendation at a time.</p>
               <div className={`space-y-5 ${adhdEnabled ? '' : 'opacity-40 pointer-events-none'}`}>
                 <div>
                   <label htmlFor="adhd-interval-slider" className="text-sm text-slate-700 dark:text-slate-300 mb-1 block">Check-in interval</label>
@@ -2734,13 +2721,6 @@ export default function Settings() {
                     />
                     <span className="text-sm text-slate-700 dark:text-slate-300 w-16 text-right font-mono">{adhdCheckInSeconds}s</span>
                   </div>
-                </div>
-                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                  <div className="pr-3">
-                    <p className="text-sm text-slate-700 dark:text-slate-300">Welcome back summary</p>
-                    <p className="text-xs text-slate-500">When you return after 5+ minutes, show you where you left off</p>
-                  </div>
-                  <div className="w-2 h-2 rounded-full bg-green-400 flex-shrink-0" title="Always on when focus mode is active" />
                 </div>
                 <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
                   <div className="pr-3">

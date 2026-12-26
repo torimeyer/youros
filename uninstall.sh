@@ -66,7 +66,7 @@ fi
 confirm() {
     local msg="$1"
     if [ "$YES" -eq 1 ]; then
-        echo "  ($msg — auto-yes)"
+        echo "  ($msg, auto-yes)"
         return 0
     fi
     read -r -p "  $msg [y/N] " reply

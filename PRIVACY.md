@@ -73,7 +73,7 @@ When you ask yourOS to do something that requires a connected tool (read a GitHu
 
 When daily briefings are enabled in Settings (the default), startup pre-generation may read today's Google Calendar events if Google is connected. Turning briefings off in Settings disables that startup fetch.
 
-Chat cannot use any of these tools until you switch on "Allow in chat" for a tool in Settings; once allowed, chat can send requests to that tool's service, and those requests leave your laptop the same way.
+Chat cannot use connected services or external MCP tools until you switch on "Allow in chat" for that tool in Settings; once allowed, chat can send requests to that tool's service, and those requests leave your laptop the same way. Built-in high-risk mutating tools (`send_email`, `delete_emails`, `run_command`, `chat_monitor`, plus file and git edits `write_file`, `edit_file`, and `git_commit` when running in "ask before edits" mode) require explicit in-app approval before acting.
 
 ### Pages chat opens for you
 

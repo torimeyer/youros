@@ -6,7 +6,7 @@ closed. The service itself never auto-closes anything. Closing happens
 when the user clicks Approve in the review UI.
 
 REVIEW ONLY INVARIANT: The audit never auto closes anything. Every
-proposed outcome requires Tori to approve it one by one in the review
+proposed outcome requires the user to approve it one by one in the review
 list. No code path in this module may call ostk.close_task. Closing
 lives exclusively in the router's /approve endpoint, which only runs
 when the user clicks the Close button for one specific task.
@@ -55,11 +55,11 @@ logger = logging.getLogger("myos.task_audit")
 # Standing invariant for the whole Tasks audit feature. Referenced from
 # the judge function so a future reader cannot miss it. If you ever find
 # yourself wanting to close a task from inside this service, stop and
-# read this line again. The answer is always no. Tori approves every
+# read this line again. The answer is always no. The user approves every
 # close by hand in the review list.
 AUDIT_REVIEW_ONLY_INVARIANT = (
     "The audit never auto closes anything. Every proposed outcome "
-    "requires Tori to approve it one by one in the review list."
+    "requires you to approve it one by one in the review list."
 )
 
 
@@ -606,7 +606,7 @@ async def run_audit_job(job_id: str) -> None:
     live progress.
 
     Invariant (see :data:`AUDIT_REVIEW_ONLY_INVARIANT`): the audit
-    never auto closes anything. Every proposed outcome requires Tori to
+    never auto closes anything. Every proposed outcome requires the user to
     approve it one by one in the review list. This function proposes
     verdicts into the review list. It must never call ostk.close_task.
     Closing lives only in the /approve endpoint, which the user drives

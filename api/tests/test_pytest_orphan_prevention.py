@@ -107,12 +107,12 @@ def test_worktree_gate_has_timeout_flag():
 
 
 def test_e2e_smoke_has_timeout_flag():
-    """e2e_smoke.sh must pass --timeout to pytest."""
-    smoke = REPO_ROOT / "scripts" / "e2e_smoke.sh"
-    text = smoke.read_text()
-    # Check that the pytest invocation line includes --timeout
-    pytest_lines = [l for l in text.splitlines() if "pytest" in l and "--timeout" in l]
+    """The smoke run hands pytest to run_backend_tests.py, which must pass --timeout."""
+    smoke = (REPO_ROOT / "scripts" / "e2e_smoke.sh").read_text()
+    assert "scripts/run_backend_tests.py" in smoke
+    runner = (REPO_ROOT / "scripts" / "run_backend_tests.py").read_text()
+    pytest_lines = [l for l in runner.splitlines() if '"pytest"' in l and "--timeout" in l]
     assert pytest_lines, (
-        "scripts/e2e_smoke.sh must include --timeout=N in the pytest invocation. "
+        "scripts/run_backend_tests.py must include --timeout=N in the pytest invocation. "
         "Without it the full suite can hang forever."
     )

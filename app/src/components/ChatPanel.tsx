@@ -36,7 +36,7 @@ import {
 } from '../lib/roadmapChatCommand'
 import { isPeerChatIntent } from '../lib/peerChatIntentDetector'
 import { PlanBanner } from './PlanBanner'
-import { TodoListPanel, type Todo } from './TodoListPanel'
+import { LiveTaskPlan, type TaskPlan } from './TodoListPanel'
 import FileChangesPanel, { type FileChange } from './FileChangesPanel'
 import AttachmentPicker, { type AttachmentFile } from './AttachmentPicker'
 import { PeerChatTurnsPicker } from './PeerChatTurnsPicker'
@@ -136,6 +136,7 @@ interface ToolCall {
 }
 
 interface Message {
+  server_saved?: boolean
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
@@ -177,6 +178,25 @@ interface GiphyResult {
   url: string
   preview: string
   title: string
+}
+
+// Older clients omitted the assistant ID. Keep the browser bubble (and
+// its reactions) when the only other reply in that turn is its server copy.
+// Never hide a message that another thread or reply points to.
+function reconcileLegacyReplies(messages: Message[]): Message[] {
+  const referenced = new Set(messages.flatMap(m => [m.replyTo, m.thread_id]))
+  return messages.filter((msg, i) => {
+    if (!msg.server_saved || !msg.id?.startsWith('srv-') || msg.role !== 'assistant' ||
+        !msg.content || !msg.model || referenced.has(msg.id)) return true
+    const before = messages[i - 1]
+    const after = messages[i + 1]
+    const client = before?.role === 'user' ? after : before
+    const start = client === after ? i - 1 : i - 2
+    if (messages[start]?.role !== 'user' || messages[start + 3]?.role === 'assistant') return true
+    return !(client?.role === 'assistant' && !client.server_saved &&
+      client.model === msg.model && client.content === msg.content &&
+      (client.thread_id ?? null) === (msg.thread_id ?? null))
+  })
 }
 
 export interface ChatTab {
@@ -498,6 +518,9 @@ function ReplyPreview({ message, onClick }: { message: Message | undefined; onCl
   )
 }
 
+const GIPHY_DEBOUNCE_MS = 250
+const GIPHY_TIMEOUT_MS = 8000
+
 function GiphyPicker({ initialSearch, onSelect, onClose }: {
   initialSearch?: string
   onSelect: (url: string) => void
@@ -506,26 +529,99 @@ function GiphyPicker({ initialSearch, onSelect, onClose }: {
   const [search, setSearch] = useState(initialSearch || '')
   const [results, setResults] = useState<GiphyResult[]>([])
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const requestIdRef = useRef(0)
 
   useEffect(() => {
     inputRef.current?.focus()
   }, [])
 
   useEffect(() => {
-    if (!search.trim()) { setResults([]); return }
-    const timer = setTimeout(async () => {
-      setLoading(true)
-      try {
-        const resp = await fetch(`/api/giphy/search?q=${encodeURIComponent(search.trim())}&limit=12`)
-        const data = await resp.json()
-        setResults(data)
-      } catch {
-        setResults([])
-      }
+    const requestId = ++requestIdRef.current
+    const trimmed = search.trim()
+    if (!trimmed) {
+      setResults([])
+      setError(null)
       setLoading(false)
-    }, 350)
-    return () => clearTimeout(timer)
+      return
+    }
+
+    const controller = new AbortController()
+    let timedOut = false
+    let timeoutId: ReturnType<typeof setTimeout> | null = null
+
+    const timer = setTimeout(async () => {
+      if (requestId !== requestIdRef.current) return
+      setLoading(true)
+      setError(null)
+      timeoutId = setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, GIPHY_TIMEOUT_MS)
+
+      try {
+        const resp = await fetch(
+          `/api/giphy/search?q=${encodeURIComponent(trimmed)}&limit=12`,
+          { signal: controller.signal },
+        )
+        if (requestId !== requestIdRef.current) return
+
+        if (!resp.ok) {
+          let detail = 'GIF search failed. Please try again.'
+          try {
+            const errBody = await resp.json()
+            if (errBody && typeof errBody.detail === 'string' && errBody.detail.trim()) {
+              detail = errBody.detail.trim()
+            }
+          } catch {
+            // Non-JSON error body; keep plain-English fallback.
+          }
+          setResults([])
+          setError(detail)
+          return
+        }
+
+        if (resp.headers?.get?.('x-giphy-status') === 'unconfigured') {
+          setResults([])
+          setError('GIF search is not configured yet (set GIPHY_API_KEY).')
+          return
+        }
+
+        const data = await resp.json()
+        if (requestId !== requestIdRef.current) return
+        if (!Array.isArray(data)) {
+          setResults([])
+          setError('GIF search returned an unexpected response.')
+          return
+        }
+        setResults(data)
+        setError(null)
+      } catch (err) {
+        if (requestId !== requestIdRef.current) return
+        if (timedOut) {
+          setResults([])
+          setError('GIF search timed out. Please try again.')
+        } else if ((err as { name?: string })?.name === 'AbortError') {
+          return
+        } else {
+          setResults([])
+          setError('Could not load GIFs right now. Please try again.')
+        }
+      } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId)
+        if (requestId === requestIdRef.current) {
+          setLoading(false)
+        }
+      }
+    }, GIPHY_DEBOUNCE_MS)
+
+    return () => {
+      clearTimeout(timer)
+      if (timeoutId !== null) clearTimeout(timeoutId)
+      controller.abort()
+      setLoading(false)
+    }
   }, [search])
 
   return (
@@ -544,11 +640,16 @@ function GiphyPicker({ initialSearch, onSelect, onClose }: {
         </button>
       </div>
       {loading && (
-        <div className="flex justify-center py-4">
+        <div className="flex justify-center py-4" role="status" aria-label="Searching GIFs">
           <span className="inline-block w-5 h-5 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" />
         </div>
       )}
-      {!loading && results.length > 0 && (
+      {!loading && error && (
+        <p role="alert" className="text-center text-amber-600 dark:text-amber-400 text-xs py-3">
+          {error}
+        </p>
+      )}
+      {!loading && !error && results.length > 0 && (
         <div className="grid grid-cols-3 gap-1.5 max-h-52 overflow-y-auto">
           {results.map(gif => (
             <button
@@ -562,10 +663,10 @@ function GiphyPicker({ initialSearch, onSelect, onClose }: {
           ))}
         </div>
       )}
-      {!loading && search.trim() && results.length === 0 && (
+      {!loading && !error && search.trim() && results.length === 0 && (
         <p className="text-center text-slate-500 text-xs py-3">No GIFs found</p>
       )}
-      {!search.trim() && !loading && (
+      {!search.trim() && !loading && !error && (
         <p className="text-center text-slate-600 text-xs py-3">Type to search for GIFs</p>
       )}
       <p className="text-[10px] text-slate-600 mt-2 text-right">Powered by GIPHY</p>
@@ -599,7 +700,6 @@ export function ChatPanel() {
   const chatPrefill = useAppStore((s) => s.chatPrefill)
   const setChatPrefill = useAppStore((s) => s.setChatPrefill)
   const sidebarPosition = useAppStore((s) => s.sidebarPosition)
-  const useOstkTerms = useAppStore((s) => s.useOstkTerms)
   const displayOsName = useAppStore((s) => s.displayOsName())
 
   // One-time "New" pulse on the All pill after a Build-it feature lands.
@@ -636,7 +736,7 @@ export function ChatPanel() {
   const [tabs, setTabs] = useState<ChatTab[]>(() => {
     try {
       const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(CHAT_CACHE_KEY) : null
-      const msgs: Message[] = saved ? JSON.parse(saved) : []
+      const msgs: Message[] = saved ? reconcileLegacyReplies(JSON.parse(saved)) : []
       const firstTab: ChatTab = { id: genId(), name: deriveTabName(msgs), messages: msgs }
       return [firstTab]
     } catch {
@@ -755,7 +855,7 @@ export function ChatPanel() {
   } | null>(null)
   const [inlinePrompt, setInlinePrompt] = useState<{ label: string; placeholder: string; prefix: string } | null>(null)
   const [planBannerPending, setPlanBannerPending] = useState<{ id: string; plan: string } | null>(null)
-  const [currentTodos, setCurrentTodos] = useState<Todo[]>([])
+  const [plans, setPlans] = useState<Record<string, TaskPlan>>({})
 
   // Per-provider explicit model selections (persisted to localStorage and /settings).
   const selectedModelsUserEditedRef = useRef<Set<string>>(new Set())
@@ -981,7 +1081,7 @@ export function ChatPanel() {
   // we append a plain-language bubble and drop the entry so the
   // effect stops polling. Without this the chat goes silent after the
   // "Spawn agent" card until the user asks manually, which was the
-  // feedback regression Tori saw on optimize-inline-chat-speed.
+  // feedback regression seen on optimize-inline-chat-speed.
   type TrackedAgent = { name: string }
   const [trackedAgents, setTrackedAgents] = useState<TrackedAgent[]>([])
   const [stepProgress, setStepProgress] = useState<{ step: number; maxSteps: number } | null>(null)
@@ -1576,7 +1676,7 @@ export function ChatPanel() {
     } else if (lastMessage.type === 'memory_remove_ambiguous') {
       useMemoryToastStore.getState().triggerForgotAmbiguous(lastMessage.data as unknown as string[])
     } else if (lastMessage.type === 'memory_remove_failed') {
-      // No matching bullet — show a brief "I don't have a preference about that." toast.
+      // No matching bullet: show a brief "I don't have a preference about that." toast.
       useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
     } else if (lastMessage.type === 'plan_banner') {
       const data = lastMessage.data as unknown as { id: string; plan: string }
@@ -1586,9 +1686,9 @@ export function ChatPanel() {
         setPlanBannerPending({ id: data.id, plan: data.plan })
       }
     } else if (lastMessage.type === 'todo-list') {
-      const data = lastMessage as unknown as { todos: Todo[] }
+      const data = lastMessage as unknown as TaskPlan
       if (Array.isArray(data.todos)) {
-        setCurrentTodos(data.todos)
+        setPlans(prev => ({ ...prev, [targetTabId]: data }))
       }
     } else if (lastMessage.type === 'receipts-warning') {
       const warningMsg = (lastMessage as unknown as { message: string }).message
@@ -1697,7 +1797,7 @@ export function ChatPanel() {
       setActiveStreamingBubbleIds(new Set())
       // Mark the turn as finished. The drain useEffect below picks up
       // any queued messages when both isStreaming and placeholderAwaitingServer
-      // settle to false — this covers done AND all other terminal paths
+      // settle to false; this covers done AND all other terminal paths
       // (error, plan_banner, timeout) without needing per-handler cleanup.
       turnInFlightRef.current = false
       // Start the 500ms grace window before showing "Done." in the bubble.
@@ -1888,7 +1988,7 @@ export function ChatPanel() {
           updated[idx] = {
             ...last,
             content:
-              'No response after 10 seconds — the server may have restarted. ' +
+              'No response after 10 seconds: the server may have restarted. ' +
               'Please try again.',
             isError: true,
           }
@@ -1933,7 +2033,7 @@ export function ChatPanel() {
   // error, timeout, plan_banner, etc.), isStreaming and
   // placeholderAwaitingServer both settle to false. This effect fires at
   // that point and sends the next queued message so callers never need to
-  // think about the queue — they just call sendMessage and it happens.
+  // think about the queue; they just call sendMessage and it happens.
   useEffect(() => {
     if (isStreaming || placeholderAwaitingServer) return
     turnInFlightRef.current = false
@@ -1980,7 +2080,7 @@ export function ChatPanel() {
         if (cancelled) return
         const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
         if (serverTabs.length > 0) {
-          setTabs(serverTabs)
+          setTabs(serverTabs.map(tab => ({ ...tab, messages: reconcileLegacyReplies(tab.messages ?? []) })))
           const activeId = data.active_tab_id && serverTabs.some((t) => t.id === data.active_tab_id)
             ? data.active_tab_id
             : serverTabs[0].id
@@ -2171,7 +2271,7 @@ export function ChatPanel() {
     }
   }, [runningAgentsList, runningAgentsConnected, trackedAgents])
 
-  // Spawn-agent follow-up feedback — WS-driven (replaces 30s HTTP poll).
+  // Spawn-agent follow-up feedback: WS-driven (replaces 30s HTTP poll).
   // When the backend transitions a tracked agent to a terminal state it
   // fires a delta on /api/ws/agents/state that includes `feedback` and
   // `terminal=true`. useRunningAgentsFeed writes this to lastTerminatedAgent
@@ -2382,7 +2482,6 @@ export function ChatPanel() {
     text: string,
     options?: { modelOverride?: string; forceSingleModel?: boolean },
   ) => {
-    setCurrentTodos([])
     // Handle /giphy command
     if (text.trim().toLowerCase().startsWith('/giphy')) {
       const searchTerm = text.trim().slice(6).trim()
@@ -2526,6 +2625,7 @@ export function ChatPanel() {
     send({
       model: wsModel,
       messages: apiMessages,
+      assistant_message_id: assistantMessage.id,
       tools: true,
       tab_id: activeTabId,
       replyToId: effectiveReplyingTo || undefined,
@@ -2634,7 +2734,7 @@ export function ChatPanel() {
               ? {
                   ...m,
                   content:
-                    'I could not create needles from the roadmap: ' +
+                    'I could not create tasks from the roadmap: ' +
                     (err?.message || 'unknown error'),
                   isError: true,
                 }
@@ -2716,6 +2816,7 @@ export function ChatPanel() {
 
     // Send messages with GIF URLs so the AI can see them
     const apiMessages = updatedMessages.map(m => ({
+      id: m.id,
       role: m.role,
       content: m.gifUrl ? `[gif:${m.gifUrl}]` : (m.content || ''),
     }))
@@ -2726,6 +2827,7 @@ export function ChatPanel() {
     send({
       model: `@${defaultChatModel}`,
       messages: apiMessages,
+      assistant_message_id: assistantMessage.id,
       tools: true,
       tab_id: activeTabId,
       // All pill: when sideBySideEnabled is on, fan out to Claude
@@ -2856,7 +2958,7 @@ export function ChatPanel() {
   const handleInputKeyDown = (e: React.KeyboardEvent) => {
     if (tackKeyHandlerRef.current?.(e)) return
 
-    // Slash popover key handling — intercept before tack and send.
+    // Slash popover key handling: intercept before tack and send.
     if (slashQuery !== null && visibleSlashCommands.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
@@ -2959,6 +3061,7 @@ export function ChatPanel() {
     })
     if (!ok) return
     const freshTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
+    setPlans({})
     setTabs([freshTab])
     setActiveTabId(freshTab.id)
     setHistoryTrimNoticeByTab({})
@@ -3223,7 +3326,19 @@ export function ChatPanel() {
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto px-4 lg:px-10 py-4 space-y-4">
+      <style>{`
+        .chat-work { container-type: inline-size; }
+        .chat-work-inner > .task-plan { max-height: 40%; border-top-width: 1px; }
+        @container (min-width: 760px) {
+          .chat-work-inner { flex-direction: row; }
+          .chat-work-inner > .task-plan { max-height: 100%; width: 38%; border-top-width: 0; border-left-width: 1px; }
+          .chat-work-inner > .task-plan:has(button[aria-expanded=false]) { width: 12rem; }
+
+        }
+      `}</style>
+      <div className="chat-work flex flex-1 min-h-0 flex-col">
+      <div className="chat-work-inner flex flex-1 min-h-0 flex-col">
+      <div className="chat-transcript min-h-0 min-w-0 flex-1 overflow-y-auto px-4 lg:px-10 py-4 space-y-4">
         {messages.length === 0 && (
           <div className="flex flex-col items-center justify-center py-12 px-6">
             <Icon name="chat" className="text-5xl text-slate-700 mb-3" />
@@ -3237,11 +3352,11 @@ export function ChatPanel() {
                 { icon: 'checklist', text: 'Help me plan my week', send: true },
                 {
                   icon: 'bolt',
-                  text: useOstkTerms ? 'Break this into needles' : 'Break this into tasks',
+                  text: 'Break this into tasks',
                   send: false,
                   label: 'What project or goal?',
                   placeholder: 'e.g. Launch the new onboarding flow',
-                  prefix: useOstkTerms ? 'Break this into needles: ' : 'Break this into tasks: ',
+                  prefix: 'Break this into tasks: ',
                 },
                 { icon: 'summarize', text: 'Write a status update', send: false, label: 'About what?', placeholder: 'e.g. last week\'s sprint', prefix: 'Write a status update about ' },
               ].map((s) => (
@@ -3408,7 +3523,7 @@ export function ChatPanel() {
                             // path where the set is not populated.
                             streaming={
                               // When any tool call is pending (result === undefined),
-                              // the pre-tool text is already finalized — Anthropic's
+                              // the pre-tool text is already finalized, since Anthropic's
                               // protocol sends all text tokens before the first tool_use.
                               // It's safe (and correct) to render markdown immediately
                               // rather than waiting for `done` which may never arrive
@@ -3479,13 +3594,13 @@ export function ChatPanel() {
                     )}
                   </div>
 
-                  {/* Receipts gate — amber/green pill when the model claims done (→1534). */}
+                  {/* Receipts gate: amber/green pill when the model claims done (->1534). */}
                   {msg.receiptsStatus
                     ? <ReceiptsPill status={msg.receiptsStatus} />
                     : msg.receiptsWarning && (
                       <div
                         data-testid="receipts-warning-bubble"
-                        className="mt-1.5 flex items-start gap-2 px-3 py-2 rounded-lg bg-yellow-500/10 border border-yellow-500/30 text-yellow-200 text-xs"
+                        className="mt-1.5 flex items-start gap-2 px-3 py-2 rounded-lg bg-yellow-500/10 border border-yellow-500/30 text-yellow-800 dark:text-yellow-200 text-xs"
                       >
                         <span className="shrink-0 mt-0.5">⚠</span>
                         <span>{msg.receiptsWarning}</span>
@@ -3493,7 +3608,7 @@ export function ChatPanel() {
                     )
                   }
 
-                  {/* File changes audit trail — inline collapsed diff + undo per file */}
+                  {/* File changes audit trail: inline collapsed diff + undo per file */}
                   {msg.role === 'assistant' && msg.turn_id && msg.fileChanges && msg.fileChanges.length > 0 && (
                     <FileChangesPanel turnId={msg.turn_id} files={msg.fileChanges} />
                   )}
@@ -3706,9 +3821,6 @@ export function ChatPanel() {
             onCancel={() => setInlinePrompt(null)}
           />
         )}
-        {currentTodos.length > 0 && (
-          <TodoListPanel todos={currentTodos} />
-        )}
         {planBannerPending && (
           <PlanBanner
             plan={planBannerPending.plan}
@@ -3731,6 +3843,12 @@ export function ChatPanel() {
           />
         )}
         <div ref={messagesEndRef} />
+      </div>
+
+      {(historyHydrated || plans[activeTabId]) && (
+        <LiveTaskPlan key={activeTabId} kind="chat" owner={activeTabId} live={isStreaming} frame={plans[activeTabId]} />
+      )}
+      </div>
       </div>
 
       {/* Giphy picker */}
@@ -4015,7 +4133,7 @@ export function ChatPanel() {
                       className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer shrink-0"
                     >
                       <Icon name="swap_horiz" className="text-sm text-slate-500 dark:text-slate-400" />
-                      <span>Hand off</span>
+                      <span className="whitespace-nowrap">Hand off</span>
                       <svg
                         aria-hidden="true"
                         viewBox="0 0 12 12"

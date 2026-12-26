@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import SettingsRules from "./SettingsRules";
+import GuardrailsPanel from "../components/GuardrailsPanel";
 
 // Mock the api client.
 vi.mock("../lib/api", () => ({
@@ -35,7 +36,7 @@ const mockedGet = vi.mocked(api.get);
 const mockedPut = vi.mocked(api.put);
 const mockedPost = vi.mocked(api.post);
 
-const sampleRules = [
+const customOnlyRules = [
   {
     key: "saa_must_spawn",
     enabled: false,
@@ -43,8 +44,9 @@ const sampleRules = [
       trigger_words: ["saa", "diagnose", "fix"],
     },
     meta: {
-      title: "Always spawn agents for fix/diagnose/saa",
-      description: "Block inline edits after the trigger word.",
+      title: "Spawn agents for fix and diagnose requests",
+      description:
+        "When a message starts with a trigger word, route work to a background agent instead of inline edits.",
       category: "agent_flow",
       params: {
         trigger_words: {
@@ -58,7 +60,7 @@ const sampleRules = [
     source: "default",
   },
   {
-    key: "needle_hygiene",
+    key: "task_hygiene",
     enabled: true,
     params: {
       min_title_length: 5,
@@ -78,19 +80,64 @@ const sampleRules = [
     default_enabled: true,
     source: "default",
   },
+];
+
+const mixedRules = [
   {
-    key: "ghost_reaper_live_pid_check",
+    key: "incremental_commit_warning",
+    enabled: true,
+    params: { max_uncommitted_files: 5 },
+    meta: {
+      title: "Warn when too many uncommitted files pile up",
+      description:
+        "Reminds you to commit your work before stacking too many unsaved file changes.",
+      category: "quality",
+      params: {
+        max_uncommitted_files: {
+          type: "int",
+          label: "Uncommitted file threshold",
+          help: "Number of uncommitted files that triggers the reminder.",
+        },
+      },
+    },
+    default_enabled: true,
+    source: "default",
+  },
+  {
+    key: "bash_guards",
+    enabled: true,
+    params: { require_curl_timeout: true },
+    meta: {
+      title: "Block risky shell commands",
+      description:
+        "Prevents hanging network calls without timeouts, accidental dev-server starts, and unlabeled git stashes.",
+      category: "tool_guards",
+      params: {
+        require_curl_timeout: {
+          type: "bool",
+          label: "Require --connect-timeout on curl",
+          help: "Blocks curl commands that omit --connect-timeout.",
+        },
+      },
+    },
+    default_enabled: true,
+    source: "default",
+  },
+  {
+    key: "home_scan_guard",
     enabled: true,
     params: {},
     meta: {
-      title: "Check process is actually dead before reaping it",
-      description: "Prevents reaping agents whose process is still alive.",
-      category: "infrastructure",
+      title: "Protect personal Mac folders",
+      description:
+        "Stops agents from scanning your home folder, Desktop, Documents, Downloads, or iCloud Drive.",
+      category: "tool_guards",
       params: {},
     },
     default_enabled: true,
     source: "default",
   },
+  ...customOnlyRules,
 ];
 
 function renderPage() {
@@ -104,42 +151,97 @@ function renderPage() {
 describe("SettingsRules", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockedGet.mockResolvedValue(structuredClone(sampleRules));
-    mockedPut.mockResolvedValue(structuredClone(sampleRules[0]));
+    mockedGet.mockResolvedValue(structuredClone(customOnlyRules));
+    mockedPut.mockResolvedValue(structuredClone(customOnlyRules[0]));
     mockedPost.mockResolvedValue({});
   });
 
-  it("renders a card for each rule from /api/rules", async () => {
+  it("renders a Back to Settings link and Agent Guardrails heading", async () => {
+    renderPage();
+    const backLink = screen.getByTestId("back-to-settings-link");
+    expect(backLink).toHaveAttribute("href", "/settings");
+    expect(backLink).toHaveTextContent("← Back to Settings");
+    expect(
+      screen.getByRole("heading", { name: "Agent Guardrails" }),
+    ).toBeInTheDocument();
+  });
+
+  it("renders all rules directly when no everyday guardrail keys are present", async () => {
     renderPage();
     await waitFor(() => {
       expect(
         screen.getByTestId("rule-card-saa_must_spawn"),
       ).toBeInTheDocument();
     });
-    // Default category is agent_flow (first in CATEGORY_ORDER with rules).
+    expect(screen.getByTestId("rule-card-task_hygiene")).toBeInTheDocument();
     expect(
-      screen.getByText("Always spawn agents for fix/diagnose/saa"),
-    ).toBeInTheDocument();
+      screen.queryByTestId("advanced-rules-toggle"),
+    ).not.toBeInTheDocument();
   });
 
-  it("groups rules by meta.category and switches with the left nav", async () => {
+  it("splits everyday guardrails from collapsed Advanced hook rules accordion", async () => {
+    mockedGet.mockResolvedValueOnce(structuredClone(mixedRules));
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("rule-card-bash_guards")).toBeInTheDocument();
+    });
+
+    // Everyday guardrails render in curated order (bash_guards, home_scan_guard, incremental_commit_warning).
+    const primaryList = screen.getByTestId("primary-rules-list");
+    const rowIds = Array.from(
+      primaryList.querySelectorAll('[data-testid^="rule-card-"]'),
+    ).map((el) => el.getAttribute("data-testid"));
+    expect(rowIds).toEqual([
+      "rule-card-bash_guards",
+      "rule-card-home_scan_guard",
+      "rule-card-incremental_commit_warning",
+    ]);
+
+    // Advanced hook rules are collapsed by default.
+    const advToggle = screen.getByTestId("advanced-rules-toggle");
+    expect(advToggle).toHaveAttribute("aria-expanded", "false");
+    expect(advToggle).toHaveTextContent("Advanced hook rules (2)");
+    expect(
+      screen.queryByTestId("rule-card-saa_must_spawn"),
+    ).not.toBeInTheDocument();
+
+    // Expanding the accordion shows the remaining rules.
+    fireEvent.click(advToggle);
+    expect(advToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("rule-card-saa_must_spawn")).toBeInTheDocument();
+    expect(screen.getByTestId("rule-card-task_hygiene")).toBeInTheDocument();
+  });
+
+  it("keeps parameter inputs collapsed until Customize is clicked", async () => {
     renderPage();
     await waitFor(() => {
-      expect(screen.getByTestId("rule-category-agent_flow")).toBeInTheDocument();
-    });
-    // Quality category should also appear.
-    const qualityBtn = screen.getByTestId("rule-category-quality");
-    expect(qualityBtn).toBeInTheDocument();
-    // Initially only agent_flow rules are visible.
-    expect(
-      screen.queryByTestId("rule-card-needle_hygiene"),
-    ).not.toBeInTheDocument();
-    fireEvent.click(qualityBtn);
-    await waitFor(() => {
       expect(
-        screen.getByTestId("rule-card-needle_hygiene"),
+        screen.getByTestId("rule-card-saa_must_spawn"),
       ).toBeInTheDocument();
     });
+
+    expect(
+      screen.queryByTestId("rule-saa_must_spawn-param-trigger_words"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("rule-reset-saa_must_spawn"),
+    ).not.toBeInTheDocument();
+
+    const customizeBtn = screen.getByTestId("rule-customize-saa_must_spawn");
+    expect(customizeBtn).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(customizeBtn);
+    expect(customizeBtn).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByTestId("rule-saa_must_spawn-param-trigger_words"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("rule-reset-saa_must_spawn"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("rule-activity-link-saa_must_spawn"),
+    ).toBeInTheDocument();
   });
 
   it("toggles a rule's enabled state and PUTs with optimistic update", async () => {
@@ -152,9 +254,8 @@ describe("SettingsRules", () => {
     const toggle = screen.getByTestId("rule-toggle-saa_must_spawn");
     expect(toggle).toHaveAttribute("aria-checked", "false");
 
-    // Backend responds successfully with the updated row.
     mockedPut.mockResolvedValueOnce({
-      ...sampleRules[0],
+      ...customOnlyRules[0],
       enabled: true,
       source: "user",
     });
@@ -169,7 +270,6 @@ describe("SettingsRules", () => {
         enabled: true,
       });
     });
-    // Success toast appears.
     await waitFor(() => {
       expect(screen.getByTestId("toast-success")).toBeInTheDocument();
     });
@@ -187,11 +287,9 @@ describe("SettingsRules", () => {
     mockedPut.mockRejectedValueOnce(new Error("boom"));
 
     fireEvent.click(toggle);
-    // Optimistic flip first.
     expect(toggle).toHaveAttribute("aria-checked", "true");
 
     await waitFor(() => {
-      // Rolled back.
       expect(toggle).toHaveAttribute("aria-checked", "false");
     });
     await waitFor(() => {
@@ -203,9 +301,11 @@ describe("SettingsRules", () => {
     renderPage();
     await waitFor(() => {
       expect(
-        screen.getByTestId("rule-saa_must_spawn-param-trigger_words"),
+        screen.getByTestId("rule-customize-saa_must_spawn"),
       ).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByTestId("rule-customize-saa_must_spawn"));
+
     const input = screen.getByTestId(
       "rule-saa_must_spawn-param-trigger_words",
     ) as HTMLInputElement;
@@ -225,9 +325,11 @@ describe("SettingsRules", () => {
     renderPage();
     await waitFor(() => {
       expect(
-        screen.getByTestId("rule-saa_must_spawn-param-trigger_words"),
+        screen.getByTestId("rule-customize-saa_must_spawn"),
       ).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByTestId("rule-customize-saa_must_spawn"));
+
     const input = screen.getByTestId(
       "rule-saa_must_spawn-param-trigger_words",
     ) as HTMLInputElement;
@@ -236,16 +338,17 @@ describe("SettingsRules", () => {
     expect(mockedPut).not.toHaveBeenCalled();
   });
 
-  it("resets a single rule to default and refreshes the card", async () => {
+  it("resets a single rule to default and refreshes the list", async () => {
     renderPage();
     await waitFor(() => {
       expect(
-        screen.getByTestId("rule-reset-saa_must_spawn"),
+        screen.getByTestId("rule-customize-saa_must_spawn"),
       ).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByTestId("rule-customize-saa_must_spawn"));
+
     mockedPost.mockResolvedValueOnce({});
-    // After reset, the backend returns the rule with enabled=false and source=default.
-    mockedGet.mockResolvedValueOnce(structuredClone(sampleRules));
+    mockedGet.mockResolvedValueOnce(structuredClone(customOnlyRules));
 
     fireEvent.click(screen.getByTestId("rule-reset-saa_must_spawn"));
 
@@ -254,7 +357,6 @@ describe("SettingsRules", () => {
         key: "saa_must_spawn",
       });
     });
-    // GET fires again to reload the list.
     await waitFor(() => {
       expect(mockedGet).toHaveBeenCalledTimes(2);
     });
@@ -266,25 +368,41 @@ describe("SettingsRules", () => {
       expect(screen.getByTestId("reset-all-rules")).toBeInTheDocument();
     });
     fireEvent.click(screen.getByTestId("reset-all-rules"));
-    // Confirm dialog appears.
     expect(screen.getByText("Reset all rules?")).toBeInTheDocument();
-    // Confirm.
     fireEvent.click(screen.getByTestId("confirm-modal-confirm"));
     await waitFor(() => {
       expect(mockedPost).toHaveBeenCalledWith("/rules/reset", {});
     });
   });
 
-  it("shows the source badge based on `source` field", async () => {
-    const overridden = structuredClone(sampleRules);
+  it("shows Customized badge with accessible contrast only for user-overridden rules", async () => {
+    const overridden = structuredClone(customOnlyRules);
     overridden[0].source = "user";
     overridden[0].enabled = true;
     mockedGet.mockResolvedValueOnce(overridden);
     renderPage();
+
     await waitFor(() => {
       expect(
         screen.getByTestId("rule-source-saa_must_spawn"),
-      ).toHaveTextContent("user override");
+      ).toHaveTextContent("Customized");
+    });
+
+    const badge = screen.getByTestId("rule-source-saa_must_spawn");
+    expect(badge.className).toContain("bg-blue-50");
+    expect(badge.className).toContain("text-blue-700");
+
+    // Default rules do not render the Customized badge.
+    expect(
+      screen.queryByTestId("rule-source-task_hygiene"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("accepts wrapped { rules: [...] } responses from GET /rules", async () => {
+    mockedGet.mockResolvedValueOnce({ rules: structuredClone(mixedRules) });
+    renderPage();
+    await waitFor(() => {
+      expect(screen.getByTestId("rule-card-bash_guards")).toBeInTheDocument();
     });
   });
 
@@ -294,5 +412,24 @@ describe("SettingsRules", () => {
     await waitFor(() => {
       expect(screen.getByTestId("rules-load-error")).toBeInTheDocument();
     });
+  });
+
+  it("renders compact embedded header inside Settings when embedded prop is true", async () => {
+    mockedGet.mockResolvedValueOnce(structuredClone(mixedRules));
+    render(
+      <MemoryRouter>
+        <GuardrailsPanel embedded />
+      </MemoryRouter>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("rule-card-bash_guards")).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("heading", { name: "Agent Guardrails" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Safety defaults your agents follow automatically."),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("reset-all-rules")).toBeInTheDocument();
   });
 });

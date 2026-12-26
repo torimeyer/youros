@@ -15,8 +15,7 @@ interface TourStep {
   position: 'right' | 'bottom' | 'left' | 'top'
 }
 
-function getTourSteps(useOstkTerms: boolean): TourStep[] {
-  const itemPlural = useOstkTerms ? 'needles' : 'tasks'
+function getTourSteps(): TourStep[] {
   return [
     {
       selector: '[data-tour="dashboard"]',
@@ -27,8 +26,8 @@ function getTourSteps(useOstkTerms: boolean): TourStep[] {
     },
     {
       selector: '[data-tour="tasks"]',
-      title: useOstkTerms ? 'Needles' : 'Tasks',
-      description: `Keep track of what you need to do. Add ${itemPlural}, set priorities, link them together, and organize with labels and groups.`,
+      title: 'Tasks',
+      description: 'Keep track of what you need to do. Add tasks, set priorities, link them together, and organize with labels and groups.',
       route: '/tasks',
       position: 'bottom',
     },
@@ -48,14 +47,14 @@ function getTourSteps(useOstkTerms: boolean): TourStep[] {
     {
       selector: '[data-tour="agents"]',
       title: 'Agents',
-      description: `Send background AI agents to work on ${itemPlural} for you. See what they can do, hand off work, and track their progress.`,
+      description: 'Send background AI agents to work on tasks for you. See what they can do, hand off work, and track their progress.',
       route: '/agents',
       position: 'bottom',
     },
     {
       selector: '[data-tour="search"]',
       title: 'Search',
-      description: `Press ${isMacOs() ? 'Cmd+K' : 'Ctrl+K'} to search across all your ${itemPlural} and jump anywhere fast. That is the tour. Try asking the chat a question next.`,
+      description: `Press ${isMacOs() ? 'Cmd+K' : 'Ctrl+K'} to search across all your tasks and jump anywhere fast. That is the tour. Try asking the chat a question next.`,
       route: '/',
       position: 'bottom',
     },
@@ -74,9 +73,8 @@ export default function GuidedTour({ onComplete }: GuidedTourProps) {
   const tooltipRef = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
   const setTourComplete = useAppStore((s) => s.setTourComplete)
-  const useOstkTerms = useAppStore((s) => s.useOstkTerms)
 
-  const tourSteps = getTourSteps(Boolean(useOstkTerms))
+  const tourSteps = getTourSteps()
   const total = tourSteps.length
   const current = tourSteps[step]
 

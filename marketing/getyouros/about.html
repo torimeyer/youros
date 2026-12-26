@@ -112,7 +112,15 @@
       "name": "Does it work on Windows?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. Native Windows support is new: install it from PowerShell using the Windows tab on the install page, then open http://localhost:8000 in your browser. Running it inside WSL2 (Windows Subsystem for Linux) also works."
+        "text": "Not natively yet. yourOS runs natively on macOS and Linux. Native Windows support is still in development and unverified, so direct Windows install instructions are disabled. Today, Windows users can run yourOS inside WSL2 (Windows Subsystem for Linux) with Ubuntu by following the Linux steps inside WSL2 and opening http://localhost:8000 in their Windows browser."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What is the difference between Work mode and Team mode?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Work mode is an optional solo setting available today that turns on Portfolio, Executive Summary, Slack, Jira, and Confluence views plus 5-minute Atlassian checks on your own computer. Team mode is a separate multi-user mode with invites, shared team views, and admin controls; it is turned off in solo installs while shared small-team workspaces remain on the roadmap."
       }
     },
     {
@@ -254,7 +262,9 @@
       <h3>Does yourOS track me?</h3>
       <p>No. It has no usage analytics, crash reports, or error tracking.</p>
       <h3>Does it work on Windows?</h3>
-      <p>Yes. Native Windows support is new: install it from PowerShell using the Windows tab on the <a href="/install">install page</a>, then open <code>http://localhost:8000</code> in your browser. Running it inside WSL2 (Windows Subsystem for Linux) also works.</p>
+      <p>Not natively yet. yourOS runs natively on macOS and Linux. Native Windows support is still in development and unverified, so direct Windows install instructions remain disabled until native checks pass. Today, Windows users can use the WSL2 workaround: install Ubuntu inside WSL2 (Windows Subsystem for Linux), follow the Ubuntu steps on the <a href="/install">install page</a>, and open <code>http://localhost:8000</code> in their Windows browser.</p>
+      <h3>What is the difference between Work mode and Team mode?</h3>
+      <p><strong>Work mode</strong> is an optional solo setting available today (off by default in Settings). Turning it on reveals Portfolio, Executive Summary, Slack, Jira, and Confluence views for your own workspace and checks Jira and Confluence every 5 minutes when Atlassian is connected. Turning it off pauses background checks and hides those views without deleting your connections. <strong>Team mode</strong> is a separate multi-user mode for invites, shared workspaces, and admin policies; it stays off in solo installs while shared small-team workspaces remain on the <a href="/roadmap">roadmap</a>.</p>
       <h3>Do I need to know how to code?</h3>
       <p>You need to be comfortable pasting a few commands into a terminal to install it. After that, you work in plain language in your browser.</p>
       <h3>What is ostk?</h3>
@@ -267,7 +277,7 @@
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>Try yourOS</h2>
-      <p>It is free, open source, and runs on macOS, Linux, and Windows.</p>
+      <p>It is free, open source, and runs on macOS and Linux.</p>
       <div class="hero-actions doc-actions">
         <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
         <a class="btn btn-secondary btn-lg" href="/privacy">Read the privacy page</a>

@@ -77,19 +77,26 @@ export default function McpInstaller({ onClose }: McpInstallerProps) {
 
   useEffect(() => {
     api
-      .get<{ catalog: CatalogEntry[]; categories?: CatalogCategory[] }>('/api/mcp/catalog')
+      .get<{ catalog: CatalogEntry[]; categories?: CatalogCategory[] }>('/mcp/catalog')
       .then(data => {
         setCatalog(data.catalog ?? []);
         if (Array.isArray(data.categories) && data.categories.length > 0) {
           setCategories(data.categories);
         }
-      });
-    api.get<{ installed: string[] }>('/api/mcp/installed').then(data => {
-      setInstalled(new Set(data.installed ?? []));
-    });
-    api.get<{ mcp_servers?: McpServerEntry[] }>('/api/settings').then(data => {
-      setMcpServers(data.mcp_servers ?? []);
-    });
+      })
+      .catch(() => {});
+    api
+      .get<{ installed: string[] }>('/mcp/installed')
+      .then(data => {
+        setInstalled(new Set(data.installed ?? []));
+      })
+      .catch(() => {});
+    api
+      .get<{ mcp_servers?: McpServerEntry[] }>('/settings')
+      .then(data => {
+        setMcpServers(data.mcp_servers ?? []);
+      })
+      .catch(() => {});
   }, []);
 
   const showToast = (message: string, ok: boolean) => {
@@ -117,7 +124,7 @@ export default function McpInstaller({ onClose }: McpInstallerProps) {
       payload.extra_config_value = extraValue.trim();
     }
     try {
-      const result = await api.post<{ ok: boolean; message: string }>('/api/mcp/install', payload);
+      const result = await api.post<{ ok: boolean; message: string }>('/mcp/install', payload);
       if (result.ok) {
         setInstalled(prev => new Set([...prev, entry.name]));
         if (configuring === entry.name) {
@@ -170,7 +177,7 @@ export default function McpInstaller({ onClose }: McpInstallerProps) {
     const previous = mcpServers;
     setMcpServers(next);
     try {
-      await api.patch('/api/settings', { mcp_servers: next });
+      await api.patch('/settings', { mcp_servers: next });
     } catch {
       setMcpServers(previous);
       showToast('Could not save that change. Please try again.', false);

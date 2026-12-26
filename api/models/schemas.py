@@ -79,22 +79,20 @@ class Settings(BaseModel):
     # can land back on the right step after the browser returns. Cleared
     # immediately after it is consumed (set to null). None = no pending restore.
     onboarding_step: Optional[int] = None
-    # Absolute path where torios stores user-visible files (briefs,
+    # Absolute path where yourOS stores user-visible files (briefs,
     # roadmaps, automation outputs). None means fall back to the default
     # ~/.youros/files. See api/services/files_dir.py.
     files_dir: Optional[str] = None
     os_name: str = "yourOS"
     # Instance name shown in the app. yourOS is the product; every user
     # names their own instance. Default matches the product name so the
-    # app still reads correctly for a user who never changes it. Tori's
-    # instance is "toriOS". Set by the onboarding wizard and the
-    # Settings page.
+    # app still reads correctly for a user who never changes it.
+    # Set by the onboarding wizard and the Settings page.
     instance_name: str = "yourOS"
     user_name: str = ""
     dark_mode: bool = True
     accent_color: str = "blue"
     default_model: str = "@claude"
-    use_ostk_terms: bool = False
     tour_complete: bool = False
     whats_new_last_seen: str = ""
     agents_last_viewed: str = ""
@@ -217,11 +215,19 @@ class SettingsUpdate(BaseModel):
     active_repo_path: Optional[str] = None
 
 
-class MCPServer(BaseModel):
-    name: str
-    url: str
-    auth_token: str = ""
-    enabled: bool = True
+# Canonical terminal agent lifecycle statuses shared across backend sweeps,
+# lock release, and frontend task/notification reconciliation.
+TERMINAL_AGENT_STATUSES: frozenset[str] = frozenset({
+    "completed",
+    "completed_timeout",
+    "cancelled",
+    "failed",
+    "rate_limited",
+    "terminated_stale",
+    "stopped",
+    "abandoned",
+    "killed",
+})
 
 
 class AgentSpawn(BaseModel):

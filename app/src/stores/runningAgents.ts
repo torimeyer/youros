@@ -40,7 +40,7 @@ export const useRunningAgentsStore = create<RunningAgentsState>((set) => ({
     // the incoming snapshot is content-equal, so no subscriber re-renders for
     // a no-op WS frame. See storeEquality.ts (→1730).
     set((prev) =>
-      prev.count === count && shallowEqualArray(prev.agents, agents)
+      prev.lastUpdatedAt !== null && prev.count === count && shallowEqualArray(prev.agents, agents)
         ? prev
         : { count, agents, lastUpdatedAt: new Date().toISOString() },
     ),

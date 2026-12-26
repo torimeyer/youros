@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import PageShell from "../components/PageShell";
 import Icon from "../components/Icon";
@@ -363,8 +363,11 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
   // Track all known kinds (from the initial unfiltered load) so the dropdown
   // stays populated even when filters are active.
   const [allKnownKinds, setAllKnownKinds] = useState<string[]>([]);
+  const listReqSeqRef = useRef(0);
+  const detailReqSeqRef = useRef(0);
 
   const fetchTranscripts = async (search?: string, range?: DateRange, kind?: string) => {
+    const seq = ++listReqSeqRef.current;
     setLoading(true);
     setError("");
     try {
@@ -375,6 +378,7 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
       const query = params.toString();
       const url = `/transcripts${query ? `?${query}` : ""}`;
       const data = await api.get<TranscriptListResponse>(url);
+      if (seq !== listReqSeqRef.current) return;
       const items = data.transcripts || [];
       setTranscripts(items);
       setResultCount(data.total ?? items.length);
@@ -385,9 +389,12 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
         setAllKnownKinds(kinds);
       }
     } catch {
+      if (seq !== listReqSeqRef.current) return;
       setError("Could not load conversations. Check that the backend is running and try again.");
     } finally {
-      setLoading(false);
+      if (seq === listReqSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -420,18 +427,23 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
   };
 
   const openTranscript = async (sessionId: string) => {
+    const seq = ++detailReqSeqRef.current;
     setSelectedId(sessionId);
     setDetailLoading(true);
     setDetailError("");
     setDetail(null);
     try {
       const data = await api.get<TranscriptDetail>(`/transcripts/${sessionId}?limit=200`);
+      if (seq !== detailReqSeqRef.current) return;
       setDetail(data);
     } catch {
+      if (seq !== detailReqSeqRef.current) return;
       setDetail(null);
       setDetailError("Could not find a saved transcript for this session.");
     } finally {
-      setDetailLoading(false);
+      if (seq === detailReqSeqRef.current) {
+        setDetailLoading(false);
+      }
     }
   };
 
@@ -448,8 +460,10 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
   }, [searchParams]);
 
   const goBack = () => {
+    detailReqSeqRef.current += 1;
     setSelectedId(null);
     setDetail(null);
+    setDetailLoading(false);
     setDetailError("");
   };
 
@@ -473,6 +487,7 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
         <div className="flex items-center gap-4 mb-6">
           <button
             onClick={goBack}
+            aria-label="Back to transcripts"
             className="p-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <Icon name="arrow_back" size={20} />
@@ -653,6 +668,7 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
           {searchInput && (
             <button
               onClick={clearSearch}
+              aria-label="Clear search"
               className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
             >
               <Icon name="close" size={16} />

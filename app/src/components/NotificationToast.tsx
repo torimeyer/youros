@@ -111,21 +111,22 @@ function Toast({
       <div className="flex-1 min-w-0">
         {statusLabel ? (
           <>
-            <p className="text-sm font-medium text-white">{statusLabel}</p>
+            <p className="text-sm font-medium text-slate-900 dark:text-white">{statusLabel}</p>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed break-words line-clamp-2">
               {name}
             </p>
           </>
         ) : (
           <>
-            <p className="text-sm font-medium text-white truncate">{name}</p>
+            <p className="text-sm font-medium text-slate-900 dark:text-white truncate">{name}</p>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">{bodyText}</p>
           </>
         )}
       </div>
       <button
         onClick={onDismiss}
-        className="text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 shrink-0 transition-colors"
+        aria-label="Dismiss notification"
+        className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 shrink-0 transition-colors"
       >
         <Icon name="close" size={14} />
       </button>

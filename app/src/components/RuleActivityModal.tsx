@@ -97,7 +97,7 @@ export default function RuleActivityModal({
           <div>
             <h2
               id="rule-activity-modal-title"
-              className="text-white font-semibold text-base"
+              className="text-slate-900 dark:text-white font-semibold text-base"
             >
               Recent activity
             </h2>
@@ -110,7 +110,7 @@ export default function RuleActivityModal({
                 data-testid="rule-activity-filter"
                 value={filter}
                 onChange={(e) => setFilter(e.target.value as DecisionFilter)}
-                className="ml-2 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-white text-sm rounded px-2 py-1"
+                className="ml-2 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-sm rounded px-2 py-1"
               >
                 <option value="all">All</option>
                 <option value="block">Blocks only</option>
@@ -120,7 +120,7 @@ export default function RuleActivityModal({
             <button
               data-testid="rule-activity-close"
               onClick={onClose}
-              className="text-slate-600 dark:text-slate-400 hover:text-white text-sm px-2 py-1 rounded transition-colors"
+              className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-sm px-2 py-1 rounded transition-colors"
               aria-label="Close"
             >
               Close

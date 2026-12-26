@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { useAppStore, TEAM_MODE_VISIBLE, DEFAULT_FEATURE_TOGGLES, DEFAULT_DASHBOARD_WIDGETS, FIRST_RUN_DASHBOARD_WIDGETS, readInitialDashboardWidgets, readInitialDashboardWidgetSizes, widgetDefaultSize, DASHBOARD_WIDGET_LABELS, HYDRATION_SETTINGS_TIMEOUT_MS, HYDRATION_ENTERPRISE_TIMEOUT_MS, HYDRATION_RETRY_DELAYS_MS, cancelHydrationRetry } from './app'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { useAppStore, TEAM_MODE_VISIBLE, DEFAULT_FEATURE_TOGGLES, DEFAULT_DASHBOARD_WIDGETS, ENTERPRISE_DASHBOARD_WIDGETS, FIRST_RUN_DASHBOARD_WIDGETS, readInitialDashboardWidgets, readInitialDashboardWidgetSizes, widgetDefaultSize, DASHBOARD_WIDGET_LABELS, HYDRATION_SETTINGS_TIMEOUT_MS, HYDRATION_RETRY_DELAYS_MS, cancelHydrationRetry, notifySettingsSaveError } from './app'
 import { api } from '../lib/api'
 import {
   recordSettingsWriteStart,
@@ -47,7 +47,6 @@ describe('useAppStore', () => {
       darkMode: true,
       accentColor: 'blue',
       defaultChatModel: 'claude',
-      useOstkTerms: false,
       tourComplete: false,
       whatsNewLastSeen: '',
       customAgentTemplates: [],
@@ -323,11 +322,6 @@ describe('useAppStore', () => {
       expect(api.patch).toHaveBeenCalledWith('/settings', { default_model: '@gemini' })
     })
 
-    it('setUseOstkTerms writes to the server', () => {
-      useAppStore.getState().setUseOstkTerms(true)
-      expect(api.patch).toHaveBeenCalledWith('/settings', { use_ostk_terms: true })
-    })
-
     it('hideFeature turns one feature off and writes the whole features list to the server', () => {
       useAppStore.setState({
         features: [
@@ -432,7 +426,6 @@ describe('useAppStore', () => {
         dark_mode: false,
         accent_color: 'purple',
         default_model: '@gemini',
-        use_ostk_terms: true,
       })
 
       await useAppStore.getState().hydrateFromServer()
@@ -443,7 +436,6 @@ describe('useAppStore', () => {
       expect(state.darkMode).toBe(false)
       expect(state.accentColor).toBe('purple')
       expect(state.defaultChatModel).toBe('gemini')
-      expect(state.useOstkTerms).toBe(true)
     })
 
     it('translates server @claude model format to plain claude', async () => {
@@ -671,19 +663,6 @@ describe('useAppStore', () => {
       }
     })
 
-    it('a hydration reply never overwrites use_ostk_terms whose save is still on the wire (→2778)', async () => {
-      recordSettingsWriteStart(['use_ostk_terms'])
-      try {
-        useAppStore.setState({ useOstkTerms: true })
-        vi.mocked(api.get).mockResolvedValueOnce({ onboarded: true, use_ostk_terms: false })
-        await useAppStore.getState().hydrateFromServer()
-        expect(useAppStore.getState().useOstkTerms).toBe(true)
-      } finally {
-        recordSettingsWriteSettled(['use_ostk_terms'])
-        cancelHydrationRetry()
-      }
-    })
-
     it('a hydration reply never overwrites instance_name whose save is still on the wire (→2778)', async () => {
       recordSettingsWriteStart(['instance_name'])
       try {
@@ -722,12 +701,116 @@ describe('useAppStore', () => {
         cancelHydrationRetry()
       }
     })
+
+    it('hydrates show_budget_caps from server, backfills non-default true, and honors the write barrier', async () => {
+      useAppStore.setState({ showBudgetCaps: false })
+      vi.mocked(api.get).mockResolvedValueOnce({ onboarded: true, show_budget_caps: true })
+      await useAppStore.getState().hydrateFromServer()
+      expect(useAppStore.getState().showBudgetCaps).toBe(true)
+      expect(localStorage.getItem('myos-show-budget-caps')).toBe('true')
+
+      // Backfills when local is true and server omits show_budget_caps
+      vi.mocked(api.patch).mockClear()
+      vi.mocked(api.get).mockResolvedValueOnce({ onboarded: true })
+      await useAppStore.getState().hydrateFromServer()
+      expect(api.patch).toHaveBeenCalledWith(
+        '/settings',
+        expect.objectContaining({ show_budget_caps: true }),
+      )
+
+      // Honors write barrier when show_budget_caps save is in flight
+      recordSettingsWriteStart(['show_budget_caps'])
+      try {
+        useAppStore.setState({ showBudgetCaps: true })
+        vi.mocked(api.get).mockResolvedValueOnce({ onboarded: true, show_budget_caps: false })
+        await useAppStore.getState().hydrateFromServer()
+        expect(useAppStore.getState().showBudgetCaps).toBe(true)
+      } finally {
+        recordSettingsWriteSettled(['show_budget_caps'])
+        cancelHydrationRetry()
+      }
+    })
+
+    it('honors the write barrier across all remaining hydrated settings fields', async () => {
+      const guardedKeys = [
+        'onboarded',
+        'instance_mode',
+        'tour_complete',
+        'active_repo_path',
+        'whats_new_last_seen',
+        'gmail_unread_at_top',
+        'agents_last_viewed',
+        'custom_agent_templates',
+        'dashboard_widgets',
+        'dashboard_widget_sizes',
+        'features',
+      ]
+      recordSettingsWriteStart(guardedKeys)
+      try {
+        const localTemplates = [
+          { name: 'Fresh', description: 'Local', icon: 'bolt', model: 'sonnet', budget: 1 },
+        ]
+        useAppStore.setState({
+          onboarded: true,
+          instanceMode: 'personal',
+          tourComplete: true,
+          activeRepoPath: '/Users/dev/fresh-repo',
+          whatsNewLastSeen: '2026-12-25',
+          gmailUnreadAtTop: false,
+          agentsLastViewed: '2026-12-25T10:00:00Z',
+          customAgentTemplates: localTemplates,
+          dashboardWidgets: ['briefing'],
+          dashboardWidgetSizes: { briefing: 'full' },
+          features: [{ label: 'Tasks', enabled: false }],
+        })
+        vi.mocked(api.get).mockResolvedValueOnce({
+          onboarded: false,
+          instance_mode: 'team',
+          tour_complete: false,
+          active_repo_path: '/Users/dev/stale-repo',
+          whats_new_last_seen: '2026-01-01',
+          gmail_unread_at_top: true,
+          agents_last_viewed: '2026-01-01T00:00:00Z',
+          custom_agent_templates: [],
+          dashboard_widgets: ['briefing', 'recent_specs'],
+          dashboard_widget_sizes: { briefing: 'half' },
+          features: { Tasks: true },
+        })
+
+        await useAppStore.getState().hydrateFromServer()
+
+        const s = useAppStore.getState()
+        expect(s.onboarded).toBe(true)
+        expect(s.tourComplete).toBe(true)
+        expect(s.activeRepoPath).toBe('/Users/dev/fresh-repo')
+        expect(s.whatsNewLastSeen).toBe('2026-12-25')
+        expect(s.gmailUnreadAtTop).toBe(false)
+        expect(s.agentsLastViewed).toBe('2026-12-25T10:00:00Z')
+        expect(s.customAgentTemplates).toEqual(localTemplates)
+        expect(s.dashboardWidgets).toEqual(['briefing'])
+        expect(s.dashboardWidgetSizes).toEqual({ briefing: 'full' })
+        expect(s.features).toEqual([{ label: 'Tasks', enabled: false }])
+      } finally {
+        recordSettingsWriteSettled(guardedKeys)
+        cancelHydrationRetry()
+      }
+    })
+
+    it('exports notifySettingsSaveError helper that dispatches the persistent save error toast', () => {
+      notifySettingsSaveError()
+      expect(mockAddPersistentToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'error',
+          title: "Couldn't save",
+        }),
+      )
+    })
   })
 })
 
 // Bug 1: team mode must never leak through when TEAM_MODE_VISIBLE = false
 
-describe('useAppStore — team mode gate (TEAM_MODE_VISIBLE=false)', () => {
+describe('useAppStore: team mode gate (TEAM_MODE_VISIBLE=false)', () => {
   beforeEach(() => {
     vi.mocked(api.get).mockReset().mockResolvedValue({})
     vi.mocked(api.patch).mockReset().mockResolvedValue({})
@@ -766,7 +849,7 @@ describe('useAppStore — team mode gate (TEAM_MODE_VISIBLE=false)', () => {
 
   it('displayOsName returns osName even when orgName is set and server had team mode', async () => {
     useAppStore.setState({ osName: 'yourOS', orgName: 'Acme', instanceMode: 'personal' })
-    // Simulate stale server returning team mode — hydration should neutralise it
+    // Simulate stale server returning team mode: hydration should neutralise it
     vi.mocked(api.get).mockResolvedValueOnce({ instance_mode: 'team', onboarded: true })
     await useAppStore.getState().hydrateFromServer()
     expect(useAppStore.getState().displayOsName()).toBe('yourOS')
@@ -787,9 +870,9 @@ describe('useAppStore — team mode gate (TEAM_MODE_VISIBLE=false)', () => {
     const enterprisePromise = new Promise((res) => { resolveEnterprise = res })
 
     vi.mocked(api.get)
-      .mockResolvedValueOnce({ onboarded: true, enterprise_enabled: true })  // /settings — resolves immediately
-      .mockResolvedValueOnce({ authenticated: true, enterprise: true, email: 'a@b.com', role: 'member' })  // /enterprise/me — resolves immediately
-      .mockReturnValueOnce(enterprisePromise as Promise<unknown>)  // /enterprise — deferred
+      .mockResolvedValueOnce({ onboarded: true, enterprise_enabled: true })  // /settings: resolves immediately
+      .mockResolvedValueOnce({ authenticated: true, enterprise: true, email: 'a@b.com', role: 'member' })  // /enterprise/me: resolves immediately
+      .mockReturnValueOnce(enterprisePromise as Promise<unknown>)  // /enterprise: deferred
 
     const hydrationPromise = useAppStore.getState().hydrateFromServer()
 
@@ -984,6 +1067,33 @@ describe('widget list invariants', () => {
     for (const id of FIRST_RUN_DASHBOARD_WIDGETS) {
       expect(DEFAULT_DASHBOARD_WIDGETS).toContain(id)
     }
+  })
+
+  it('gates competitive_intel and dependency_map_widget behind ENTERPRISE_DASHBOARD_WIDGETS', () => {
+    expect(ENTERPRISE_DASHBOARD_WIDGETS.has('competitive_intel')).toBe(true)
+    expect(ENTERPRISE_DASHBOARD_WIDGETS.has('dependency_map_widget')).toBe(true)
+    expect(FIRST_RUN_DASHBOARD_WIDGETS).not.toContain('competitive_intel')
+    expect(FIRST_RUN_DASHBOARD_WIDGETS).not.toContain('dependency_map_widget')
+  })
+
+  it('registers mission_control as opt-in and keeps FIRST_RUN_DASHBOARD_WIDGETS calm', () => {
+    expect(DEFAULT_DASHBOARD_WIDGETS).toContain('mission_control')
+    expect(DASHBOARD_WIDGET_LABELS['mission_control']).toBe('Mission Control')
+    expect(FIRST_RUN_DASHBOARD_WIDGETS).toEqual(['briefing', 'todays_focus', 'recent_specs'])
+    expect(FIRST_RUN_DASHBOARD_WIDGETS).not.toContain('mission_control')
+    expect(FIRST_RUN_DASHBOARD_WIDGETS).not.toContain('quick_launch')
+    expect(FIRST_RUN_DASHBOARD_WIDGETS).not.toContain('focus_first')
+  })
+
+  it('does not auto-inject mission_control into existing saved widget lists', async () => {
+    localStorage.setItem('myos-dashboard-widgets', JSON.stringify(['briefing', 'todays_focus']))
+    expect(readInitialDashboardWidgets()).toEqual(['briefing', 'todays_focus'])
+
+    vi.mocked(api.get).mockResolvedValueOnce({
+      dashboard_widgets: ['briefing', 'todays_focus'],
+    })
+    await useAppStore.getState().hydrateFromServer()
+    expect(useAppStore.getState().dashboardWidgets).toEqual(['briefing', 'todays_focus'])
   })
 
   it('ships the six saved-view presets in the registry, off for first-run users', () => {

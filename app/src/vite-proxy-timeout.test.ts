@@ -30,7 +30,7 @@ describe('dev proxy timeouts (→2626)', () => {
     const urls = [
       // spec clarity suggest, encoded and raw absolute spec paths
       '/api/specs/%2FUsers%2Ftori%2F.youros%2Fspecs%2Ffoo.md/clarity/suggest',
-      '/api/specs//Users/tori/.youros/specs/foo.md/clarity/suggest',
+      '/api/specs//Users/alex/.youros/specs/foo.md/clarity/suggest',
       // task clarify suggest (same panel in task mode)
       '/api/tasks/task-123/clarify/suggest',
       // spec wizard suggest (same latency profile, same 502 failure mode)

@@ -406,9 +406,9 @@ async def _spawn_claude_reusing_worktree(req: SpawnRequest) -> SpawnResult:
     branch_name = extra.get("reuse_branch_name") or extra.get("branch_name")
     base_sha = req.base_sha or extra.get("base_sha")
 
-    resolved_model = req.model or "claude-sonnet-4-5"
+    resolved_model = req.model or "claude-sonnet-4-6"
     if resolved_model in {"", "default", "gemini", "gemini-3.1-pro"}:
-        resolved_model = "claude-sonnet-4-5"
+        resolved_model = "claude-sonnet-4-6"
 
     composed_prompt = req.prompt or ""
     try:
@@ -695,10 +695,18 @@ async def execute_runtime_handoff(
         context_pages=effective_context_pages,
     )
 
+    from services.live_task_plan import read_plan
+    plan = read_plan("agent", (source_meta or {}).get("plan_key") or source_agent) if source_agent else {"todos": []}
+    unfinished = [item["subject"] for item in plan["todos"] if item["status"] != "completed"]
+    if unfinished:
+        handoff_prompt += "\n\nUnfinished checklist from the previous run:\n" + "\n".join(
+            f"- {subject}" for subject in unfinished
+        )[:8000]
+
     default_model_for_runtime = (
         target_model.strip()
         if (target_model and target_model.strip())
-        else ("gemini-3.1-pro" if norm_runtime == "gemini" else "claude-sonnet-4-5")
+        else ("gemini-3.1-pro" if norm_runtime == "gemini" else "claude-sonnet-4-6")
     )
 
     spawn_req = SpawnRequest(

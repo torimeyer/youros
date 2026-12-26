@@ -10,7 +10,14 @@ from typing import Any, Iterable, Optional
 from fastapi import APIRouter, Body, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-from models.schemas import AgentSpawn, AgentNudge, AgentNudgeReply, GrantApprove, GrantDeny
+from models.schemas import (
+    AgentNudge,
+    AgentNudgeReply,
+    AgentSpawn,
+    GrantApprove,
+    GrantDeny,
+    TERMINAL_AGENT_STATUSES,
+)
 from services.ostk import ostk, OstkError, OstkLockUnavailableError
 from services.agentfile_parser import get_agent_config
 import services.agent_memory as agent_memory_svc
@@ -1657,15 +1664,16 @@ async def _terminate_with_sigkill_fallback(proc) -> bool:
                 if hasattr(proc, 'kill'):
                     proc.kill()  # SIGKILL to the process
                 elif hasattr(proc, 'pid'):
-                    import os
-                    os.kill(proc.pid, signal.SIGKILL)
+                    process_control.force_kill_pid(proc.pid)
             except (ProcessLookupError, OSError):
                 pass
             # Kill the entire process group so children (e.g. a pytest run
             # spawned directly by the agent subprocess) are not left as
             # ppid=1 orphans. With start_new_session=True the agent's pgid
             # equals its own pid; os.getpgid raises OSError if already gone.
-            if hasattr(proc, 'pid'):
+            if hasattr(proc, 'pid') and process_control.is_windows():
+                await process_control.kill_process_tree_async(proc.pid)
+            elif hasattr(proc, 'pid'):
                 try:
                     import os as _os
                     _os.killpg(_os.getpgid(proc.pid), signal.SIGKILL)
@@ -1690,7 +1698,7 @@ async def _terminate_pid_with_sigkill_fallback(pid: int) -> bool:
     time of the call). Escalates to SIGKILL in the background after
     ``CANCEL_SIGKILL_GRACE_SECONDS``.
     """
-    if not _is_pid_alive(pid):
+    if not pid or pid <= 0 or not _is_pid_alive(pid):
         return False
     try:
         await asyncio.to_thread(process_control.terminate_pid, pid)
@@ -2502,9 +2510,14 @@ def _read_handoff_note(name: str) -> Optional[str]:
 def _estimate_cost(model: str, tokens_used: int) -> float:
     """Estimate dollar cost from token count and model.
 
-    Returns a rough estimate. The real cost depends on the input/output
-    split, but this gives a useful ballpark for the UI.
+    Returns 0.0 for plan-backed placeholder runtime identifiers (such as
+    claude-code-subscription or codex) that have no split token pricing, and
+    otherwise returns a rough blended estimate for aggregate token totals.
     """
+    from services.usage_pricing import is_subscription_placeholder_model
+
+    if is_subscription_placeholder_model(model):
+        return 0.0
     rate = _COST_PER_MILLION_TOKENS.get(model, 6.0)
     return round(tokens_used * rate / 1_000_000, 4)
 
@@ -3181,7 +3194,7 @@ def _recover_stale_agents():
         # →2640 fix 6(b): build a reason, send SIGTERM to reap any zombie,
         # and record the outcome in terminated_reason so the user can see why.
         _stale_reason = "backend restart: no liveness signals"
-        if pid:
+        if pid and pid > 0:
             try:
                 process_control.terminate_pid(pid)
                 _stale_reason = f"backend restart: SIGTERM sent to pid={pid}"
@@ -3337,10 +3350,7 @@ if _recover_bulk_cancelled_agents():
 import fnmatch as _fnmatch
 import os as _os
 
-_LOCK_SWEEP_TERMINAL_STATUSES = frozenset({
-    "completed", "failed", "cancelled", "terminated_stale", "timeout",
-    "abandoned", "stopped", "killed",
-})
+_LOCK_SWEEP_TERMINAL_STATUSES = TERMINAL_AGENT_STATUSES | frozenset({"timeout"})
 
 MYOS_LOCK_SWEEP_INTERVAL_S = int(
     _os.environ.get("MYOS_LOCK_SWEEP_INTERVAL_S", "300")
@@ -3805,6 +3815,8 @@ def _run_enrich_pipeline(
         )
         agent["recovery_count"] = meta.get("recovery_count", 0)
         agent["max_recoveries"] = MAX_RECOVERY_ATTEMPTS
+        if meta.get("plan_key") and not agent.get("plan_key"):
+            agent["plan_key"] = meta["plan_key"]
         # Sanitize string fields that may carry raw control bytes from
         # heartbeat step messages, spawn prompts, or external tool output.
         for field in _SANITIZE_FIELDS:
@@ -5843,7 +5855,7 @@ async def list_agents(
     if summary:
         compact_keys = ("name", "source", "status", "spawned_at", "transcript_bytes",
                         "kernel_event_index", "per_agent_transcript_bytes",
-                        "last_heartbeat_at", "description", "model")
+                        "last_heartbeat_at", "description", "model", "plan_key")
         return {"agents": [{k: a.get(k) for k in compact_keys if a.get(k) is not None} for a in agents]}
     from services.agent_filters import is_user_spawned_agent as _is_user_spawned
     try:
@@ -6695,6 +6707,7 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
                 # /recover (max_recoveries), worktree unlock on terminal
                 # status, and needle release all see ostk-run agents.
                 _ostk_model = MODEL_MAP.get(body.model, body.model)
+                from uuid import uuid4 as _ostk_uuid4
                 spawn_meta = _compose_spawn_meta(
                     body,
                     model=_ostk_model,
@@ -6702,6 +6715,7 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
                     worktree_path=_ostk_wt_path,
                     worktree_branch=_ostk_wt_branch,
                 )
+                spawn_meta["plan_key"] = f"{body.name}:{_ostk_uuid4().hex}"
                 agent_metadata[body.name] = spawn_meta
                 await _save_agent_state_async()
                 _set_agent_status(body.name, "running")
@@ -7458,6 +7472,13 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
         mailbox_block = agent_mailbox_instruction_short(body.name)
     else:
         mailbox_block = agent_mailbox_instruction(body.name)
+    from services.live_task_plan import agent_instruction
+    from uuid import uuid4
+    plan_key = f"{body.name}:{uuid4().hex}"
+    try:
+        mailbox_block += "\n\n" + agent_instruction(plan_key)
+    except OSError:
+        logger.warning("Could not prepare agent checklist", exc_info=True)
     if _demo_mode_active():
         mailbox_block += _DEMO_BUILD_RULE
     if prompt_with_memory:
@@ -8186,6 +8207,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             worktree_path=_worktree_path,
             worktree_branch=_worktree_branch,
         )
+        spawn_meta["plan_key"] = plan_key
         agent_metadata[body.name] = spawn_meta
         await _save_agent_state_async()
         _set_agent_status(body.name, "running")
@@ -8290,6 +8312,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
                     "tokens_used": 0,
                     "source": body.source or "api",
                     "recovery_note": "claude_bin_stale_retry",
+                    "plan_key": plan_key,
                 }
                 await _save_agent_state_async()
                 return {
@@ -8717,6 +8740,8 @@ async def register_agent(body: AgentSpawn, request: Request = None):
     # Workflow linkage: preserve the run ID so the reconcile pass can find
     # this agent later when the workflow finishes. Carry forward any existing
     # workflow_run_id on re-register so it is never lost.
+    if existing.get("plan_key"):
+        record["plan_key"] = existing["plan_key"]
     workflow_run_id = body.workflow_run_id or existing.get("workflow_run_id")
     if workflow_run_id:
         record["workflow_run_id"] = workflow_run_id

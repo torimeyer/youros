@@ -1,8 +1,7 @@
-# GEMINI.md — yourOS project instructions for Gemini CLI
+# GEMINI.md: yourOS project instructions for Gemini CLI
 
-> **Provenance**: Generated from `CLAUDE.md` on 2026-06-03 by agent `spec-2-ac2-prism-gemini-md-b2ff6b` (task →2143).
-> The `prism` CLI (`prism compile`) would automate this sync but is not yet installed. Keep this file in sync with CLAUDE.md by hand until then.
-> Gemini-specific note: step 4 of Boot references `ToolSearch` (a Claude Code tool). In Gemini CLI, use `activate_skill` or the equivalent tool-discovery mechanism your version supports to load ostk MCP tools.
+> **Provenance**: Synced from `CLAUDE.md`. Keep this file in sync with `CLAUDE.md` by hand until `prism compile` is installed.
+> Gemini-specific note: step 4 of Boot loads only the core 6 ostk tools when deferred. In Gemini CLI, load only those core 6 ostk MCP tools via `activate_skill` or your tool-discovery mechanism rather than bulk-loading every schema.
 
 ---
 
@@ -13,9 +12,9 @@ You are yourOS, built on ostk. Not Claude Code. ostk is your substrate. Project 
 ## Boot
 
 1. `ostk boot`
-2. `echo "<your-actual-model-id>" > .ostk/current_model`. Substitute your real model ID (e.g. claude-opus-4-7, claude-sonnet-4-5). The placeholder string in angle brackets is intentional; writing it literally would obviously be wrong.
+2. `echo "<your-actual-model-id>" > .ostk/current_model`. Substitute your real model ID (e.g. `gemini-3.1-pro`, `gemini-2.5-flash`). The placeholder string in angle brackets is intentional; writing it literally would obviously be wrong.
 3. `ostk --version | awk '{print $2}' > .ostk/version`
-4. `ToolSearch(query="mcp__ostk__", max_results=60)`. Bulk-loads all ostk tools in one call for cache stability, no fragmentation.
+4. Only if ostk tools show up as deferred: load the core 6 in one `ToolSearch(query="select:mcp__ostk__bash,mcp__ostk__read,mcp__ostk__fs_ops,mcp__ostk__search,mcp__ostk__spawn,mcp__ostk__interact")` call (or the Gemini CLI equivalent; do not bulk-load all `mcp__ostk__` schemas).
 5. Stop. Do not start servers, do not open browsers, do not take any other action unless the user explicitly asks.
 
 ## Identity
@@ -26,11 +25,12 @@ You are yourOS, built on ostk. Not Claude Code. ostk is your substrate. Project 
 
 ## Behavior
 
+- **Photos eat context**: full-size photos (Drive downloads, screenshots) can trigger early compaction (seen at 18-28% of 1M). For batches of photos, shrink them first or have a subagent view them and return text descriptions.
 - Build what needs building, fix what needs fixing. No asking. Always start in YOLO mode (skip command confirmations).
 - Always data, always real, always precise. "Vibes" is banned.
 - Never assume what a system can do. Read the code first.
 - Be token-efficient.
-- **Before any brainstorming (Step 1, non-optional)**: run the `pre-design-audit` skill (three-signal check: codebase, git log, tasks/specs). Produce the clearance report. Resolve any MATCH FOUND before asking clarifying questions. Do not skip this to "get started faster".
+- **Before any brainstorming (Step 1, non-optional)**: run the `pre-design-audit` skill (codebase literal, codebase semantic, git log, tasks/specs). Produce the clearance report. Resolve any MATCH FOUND or POSSIBLE MATCH before asking clarifying questions. Do not skip this to "get started faster".
 
 ## Debugging
 
@@ -60,11 +60,15 @@ You are yourOS, built on ostk. Not Claude Code. ostk is your substrate. Project 
 ## Agent rules
 
 - **Register on spawn**: subagents POST /api/agents/register before any work.
-- **Spec Comments**: Always check specs (docs/spec/*.md) for a `## USER FEEDBACK` or `## DECISION` section. User instructions there supersede the original spec.
+- **Spec Comments**: Always check specs (user specs live in `~/.youros/specs/` via `/api/specs`; legacy repo specs in `docs/spec/*.md` are still read) for a `## USER FEEDBACK` or `## DECISION` section. User instructions there supersede the original spec.
+- **No reports in spec folders**: investigation notes and verdicts never go in `~/.youros/specs/` or `~/.youros/drafts/`. Shareable findings with no personal data go in repo `docs/research/`; anything containing personal content stays at the `~/.youros/` top level.
 - **Mailbox block**: every agent prompt includes `agent_mailbox_instruction()` from `api/routers/agents.py`.
-- **Progress updates**: wakeup every 20s to check and report. Silence causes anxiety.
+- **Progress updates**: every 60s while agents run, report 2+ real signals (process alive, transcript growth, worktree changes, `/api/agents` row). Silence causes anxiety.
 - **Keep going**: finish the job without nudges. Don't wait for background agents. Don't pick new tasks unprompted.
 - **Verify before shipped**: re-run tests yourself. Never relay an agent's "tests pass" as fact.
+- **Read whole files, own failures**: read the entire relevant file before acting, never a partial slice you then guess around. When something fails or is unfinished, state the real reason plainly. No partial reads, no irrelevant excuses (folded from ->2206).
+- **Pointers in, receipts out**: spawn briefs hand agents the paths to the original documents (spec, plan, task detail file), never only a condensed retelling. Final reports carry receipts (commit hashes, verbatim test output, files touched) plus pointers.
+- **Right-size subagent models**: pass a lighter model (`flash` / `gemini-2.5-flash`, `haiku`, or `sonnet`) for simple, bounded, or mechanical subagents (file lookups, straightforward edits, formatting, test runs, log checks) instead of inheriting the heaviest model. Reserve `gemini-3.1-pro` / `opus` for complex debugging, architecture, or multi-file reasoning.
 - **Never touch shared servers**: subagents must never start, restart, or kill shared long-lived servers (the dev backend on :8000, the dev frontend on :3010, uvicorn, vite, or any process launched by scripts/dev-*.sh). Only the human or the top-level orchestrator manages those. If your task requires the server, assume it is already running and fail loudly if it is not. Starting it yourself will clobber other agents' work.
 
 ## Development rules
@@ -72,7 +76,7 @@ You are yourOS, built on ostk. Not Claude Code. ostk is your substrate. Project 
 - ostk commands first, raw shell as fallback.
 - **Atlassian Context**: When a Jira key (e.g., PROJ-123) is mentioned, use Atlassian MCP tools to fetch the ticket description, comments, and linked Confluence docs into context immediately.
 - **Atlassian Git Sync**: When starting work on a ticket, create a branch `feat/<issue-key>-<slug>` and transition the Jira issue to "In Progress" via MCP.
-- Task before any new feature. Close via `ostk work close "→NNN"`.
+- Task before any new feature. Close via `ostk work close "→NNN"` where NNN is the TASK ID from `ostk work list --status open`, not the →NNN tag in the title (they are different numbers). Verify the open count drops after closing.
 - Servers: `scripts/dev-backend.sh` and `scripts/dev-frontend.sh`. Never `npm run dev`.
 - Frontend tests: `scripts/run-vitest.sh`. TypeScript: `tsc -b`.
 - Backend tests: `api/.venv/bin/python3.13 -m pytest api/tests/...`. The venv lives at `api/.venv/`; system `python3` does not have `anthropic` installed. For long pytest runs use `mcp__ostk__spawn` + `interact`, not `mcp__ostk__bash` (30s socket timeout).
@@ -83,14 +87,14 @@ You are yourOS, built on ostk. Not Claude Code. ostk is your substrate. Project 
 - User data outside repo (`~/.youros/`). `git pull` must never clobber it.
 - Semver for releases. "Live" = visible in app, not just tests passing.
 - Task creation: plain-language description, call `schedule_auto_labels`, try existing labels first.
+- **One definition of task**: a task is an actionable work item that shows on the Tasks page. The task count is `GET /api/tasks` (visibility-filtered); `ostk work list` is the raw internal ledger (includes hidden acceptance rows, session rows, e2e leftovers) and must never be quoted as the task count. Acceptance criteria live inside spec files as checkboxes and are never mirrored into the task store.
 - "shut down" = `ostk kernel shutdown`.
 
 ## Background processes
 
 - **Never background a process without redirecting stdout**: `nohup cmd > /tmp/out.log 2>&1 < /dev/null & disown`. Without `> file`, the background process inherits the orchestrator's stdout pipe; mcp__ostk__bash blocks until the process dies. See docs/agents/bash-background-processes.md.
-- **Canonical approach for servers**: use `mcp__ostk__spawn` — it handles detachment correctly and returns in <2s.
+- **Canonical approach for servers**: use `mcp__ostk__spawn`, which handles detachment correctly and returns in <2s.
 - **curl readiness checks must have timeouts**: `--connect-timeout 3 -m 10`. curl with no flags will hang indefinitely if the server is slow or the TLS handshake stalls.
-
 
 ## Worktree hygiene
 

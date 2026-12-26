@@ -96,3 +96,28 @@ async def test_cold_start_blocks_once_and_caches(monkeypatch):
     result = await gem.gemini_status()
     assert result == fresh
     assert gem._gemini_status_cache == fresh
+
+
+@pytest.mark.asyncio
+async def test_slow_cold_start_probe_finishes_within_five_second_client_deadline(monkeypatch):
+    """Steps 50 & 51: _DETECT_TIMEOUT stays comfortably below the 5.0s smoke/hydration deadline."""
+    assert gem._DETECT_TIMEOUT <= 3.5
+
+    gem._gemini_status_cache = None
+    gem._gemini_cache_ts = 0.0
+    gem._gemini_refreshing = False
+
+    async def _slow_network(_fn):
+        await asyncio.sleep(10.0)
+        return {"available": True}
+
+    monkeypatch.setattr(gem, "run_network", _slow_network)
+    monkeypatch.setattr("services.ostk_secrets.get_gemini_key", AsyncMock(return_value=None))
+    monkeypatch.setattr(gem, "_DETECT_TIMEOUT", 0.15)
+
+    t0 = time.monotonic()
+    result = await gem.gemini_status()
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 0.8
+    assert result["available"] is False

@@ -17,35 +17,6 @@ interface CheckInData {
   timestamp: string
 }
 
-interface ContextRebuild {
-  active_agents: Array<{
-    name: string
-    task: string
-    current_step: string
-    status: string
-  }>
-  recent_agents: Array<{
-    name: string
-    task: string
-    summary: string
-    status: string
-    completed_at: string
-    output_path?: string
-  }>
-  in_progress_tasks: Array<{
-    id: string
-    title: string
-    priority?: string
-    labels: string[]
-  }>
-  last_chat: {
-    role: string
-    preview: string
-    timestamp?: string
-  } | null
-  next_step: string
-}
-
 const DEFAULTS: AdhdConfig = {
   enabled: false,
   check_in_seconds: 30,
@@ -55,11 +26,7 @@ const DEFAULTS: AdhdConfig = {
 export function useAdhdMode() {
   const [config, setConfig] = useState<AdhdConfig>(DEFAULTS)
   const [checkIn, setCheckIn] = useState<CheckInData | null>(null)
-  const [showWelcomeBack, setShowWelcomeBack] = useState(false)
-  const [contextRebuild, setContextRebuild] = useState<ContextRebuild | null>(null)
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const lastActivityRef = useRef(Date.now())
-  const awayThresholdMs = 5 * 60 * 1000
 
   useEffect(() => {
     api.get<AdhdConfig>('/adhd/config').then(setConfig).catch(() => {})
@@ -78,15 +45,6 @@ export function useAdhdMode() {
     try {
       const data = await api.get<CheckInData>('/adhd/check-in')
       setCheckIn(data)
-    } catch {
-      // silent
-    }
-  }, [])
-
-  const fetchContextRebuild = useCallback(async () => {
-    try {
-      const data = await api.get<ContextRebuild>('/adhd/context-rebuild')
-      setContextRebuild(data)
     } catch {
       // silent
     }
@@ -112,48 +70,10 @@ export function useAdhdMode() {
     }
   }, [config.enabled, config.check_in_seconds, fetchCheckIn])
 
-  useEffect(() => {
-    if (!config.enabled) return
-
-    const trackActivity = () => {
-      lastActivityRef.current = Date.now()
-    }
-
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        const away = Date.now() - lastActivityRef.current
-        if (away >= awayThresholdMs) {
-          fetchContextRebuild()
-          setShowWelcomeBack(true)
-        }
-        lastActivityRef.current = Date.now()
-      } else {
-        lastActivityRef.current = Date.now()
-      }
-    }
-
-    window.addEventListener('mousemove', trackActivity, { passive: true })
-    window.addEventListener('keydown', trackActivity, { passive: true })
-    document.addEventListener('visibilitychange', onVisibilityChange)
-
-    return () => {
-      window.removeEventListener('mousemove', trackActivity)
-      window.removeEventListener('keydown', trackActivity)
-      document.removeEventListener('visibilitychange', onVisibilityChange)
-    }
-  }, [config.enabled, fetchContextRebuild, awayThresholdMs])
-
-  const dismissWelcomeBack = useCallback(() => {
-    setShowWelcomeBack(false)
-  }, [])
-
   return {
     config,
     updateConfig,
     checkIn,
-    showWelcomeBack,
-    contextRebuild,
-    dismissWelcomeBack,
     isAdhdMode: config.enabled,
     isFocusMode: config.enabled && config.focus_mode,
   }

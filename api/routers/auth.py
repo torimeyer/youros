@@ -19,18 +19,16 @@ from services.google_auth import SCOPES as _DRIVE_SCOPES
 from services.google_auth import save_token as _save_google_token
 from services.oauth_state import (
     drive_oauth_states as _drive_oauth_states,
+    frontend_url as _frontend_url,
     load_drive_oauth_states,
     oauth_states as _oauth_states,
+    prune_oauth_states,
+    record_oauth_state,
     save_drive_oauth_states,
 )
-from config import FRONTEND_URL_DEFAULT
 from services.settings_store import settings_store
 
 router = APIRouter(tags=["auth"])
-
-
-def _frontend_url(request: Request) -> str:
-    return os.environ.get("FRONTEND_URL", FRONTEND_URL_DEFAULT)
 
 
 # Unified scope set: Drive/Calendar/Gmail surfaces share one consent with Gemini AI.
@@ -62,7 +60,7 @@ async def google_auth(request: Request):
         return RedirectResponse(f"{_frontend_url(request)}/?setup_google=1")
 
     state = secrets.token_urlsafe(32)
-    _oauth_states[state] = True
+    record_oauth_state(_oauth_states, state, True)
 
     redirect_uri = _google_redirect_uri(request)
 
@@ -90,11 +88,13 @@ async def google_callback(request: Request, code: str = "", state: str = "", err
     frontend_url = _frontend_url(request)
 
     if error:
-        return RedirectResponse(f"{frontend_url}/?auth_error=" + error, status_code=302)
+        encoded_error = urllib.parse.quote(str(error), safe="")
+        return RedirectResponse(f"{frontend_url}/?auth_error={encoded_error}", status_code=302)
 
     # --- Drive/Calendar/Gmail path ---
     # Reload persisted states in case this is a fresh server process.
     _drive_oauth_states.update(load_drive_oauth_states())
+    prune_oauth_states(_drive_oauth_states)
     if state and state in _drive_oauth_states:
         state_data = _drive_oauth_states.pop(state)
         save_drive_oauth_states(_drive_oauth_states)
@@ -119,6 +119,7 @@ async def google_callback(request: Request, code: str = "", state: str = "", err
         return RedirectResponse(f"{return_to}{sep}connected=true", status_code=302)
 
     # --- Gemini AI path ---
+    prune_oauth_states(_oauth_states)
     if not state or state not in _oauth_states:
         return RedirectResponse(f"{frontend_url}/?auth_error=invalid_state", status_code=302)
     del _oauth_states[state]
@@ -184,7 +185,7 @@ async def slack_login(request: Request):
         return RedirectResponse(f"{frontend_url}/?auth_error=slack_not_configured")
 
     state = secrets.token_urlsafe(32)
-    _oauth_states[state] = True
+    record_oauth_state(_oauth_states, state, True)
 
     params = {
         "client_id": client_id,
@@ -203,8 +204,10 @@ async def slack_callback(request: Request, code: str = "", state: str = "", erro
     frontend_url = _frontend_url(request)
 
     if error:
-        return RedirectResponse(f"{frontend_url}/?auth_error=" + error)
+        encoded_error = urllib.parse.quote(str(error), safe="")
+        return RedirectResponse(f"{frontend_url}/?auth_error={encoded_error}")
 
+    prune_oauth_states(_oauth_states)
     if not state or state not in _oauth_states:
         return RedirectResponse(f"{frontend_url}/?auth_error=invalid_state")
     del _oauth_states[state]

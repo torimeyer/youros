@@ -359,6 +359,10 @@ async def test_usage_endpoint_includes_codex_and_billing_kinds():
     assert codex["messages_today"] == 3
     assert codex["tokens_today"] == 6_500
     assert codex["total_messages"] == 8
-    assert len(codex["recent_daily"]) == 5
+    from datetime import date, timedelta
+    today = date.today()
+    assert [row["date"] for row in codex["recent_daily"]] == [
+        (today - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)
+    ]
     assert isinstance(codex["quota_available"], bool)
     assert "quota_note" in codex

@@ -274,4 +274,53 @@ describe('ChatModelPicker', () => {
     expect(popover.className).toContain('right-0')
     expect(popover.className).not.toContain('left-0')
   })
+
+  it('does not poison module-global cachedCatalog when initial fetch fails so subsequent mounts retry and load server models', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce({ ok: false, status: 503 } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ...MOCK_CHAT_OPTIONS,
+          claude: {
+            default: 'claude-custom-live',
+            models: [{ id: 'claude-custom-live', label: 'Claude Live Server', tier: 'sonnet' }],
+          },
+        }),
+      } as Response)
+
+    const { unmount } = render(
+      <ChatModelPicker
+        provider="claude"
+        selectedModelId=""
+        onSelectModel={vi.fn()}
+        claudePathway="auto"
+        onSelectClaudePathway={vi.fn()}
+        geminiPathway="auto"
+        onSelectGeminiPathway={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId('chat-model-picker-trigger')).toHaveTextContent('Sonnet 5.5')
+    unmount()
+
+    render(
+      <ChatModelPicker
+        provider="claude"
+        selectedModelId=""
+        onSelectModel={vi.fn()}
+        claudePathway="auto"
+        onSelectClaudePathway={vi.fn()}
+        geminiPathway="auto"
+        onSelectGeminiPathway={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
+      expect(screen.getByTestId('chat-model-picker-trigger')).toHaveTextContent('Claude Live Server')
+    })
+  })
 })

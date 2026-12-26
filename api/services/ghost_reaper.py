@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+from models.schemas import TERMINAL_AGENT_STATUSES
 from services import process_control
 
 logger = logging.getLogger(__name__)
@@ -305,16 +306,28 @@ async def _sweep_wallclock_exceeded(
 
     killed = 0
     for name, pid in victims:
+        live_meta = agent_metadata.get(name)
+        if not isinstance(live_meta, dict):
+            continue
+        live_status = (live_meta.get("status") or "").strip().lower()
+        if live_status in TERMINAL_AGENT_STATUSES:
+            continue
+        try:
+            live_pid = int(live_meta.get("pid")) if live_meta.get("pid") is not None else None
+        except (ValueError, TypeError):
+            live_pid = None
+        if live_pid != pid:
+            continue
+
         try:
             process_control.probe_pid(pid)
             await asyncio.to_thread(process_control.force_kill_pid, pid)
             logger.info("wallclock_reaper: SIGKILL name=%s pid=%d", name, pid)
         except (ProcessLookupError, OSError):
             pass
-        if name in agent_metadata:
-            agent_metadata[name]["status"] = "killed"
-            agent_metadata[name]["killed_reason"] = "exceeded max wallclock"
-            killed += 1
+        live_meta["status"] = "killed"
+        live_meta["killed_reason"] = "exceeded max wallclock"
+        killed += 1
 
     if killed:
         _save_agent_state()

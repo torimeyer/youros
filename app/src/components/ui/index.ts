@@ -4,9 +4,6 @@ export type { CardProps } from './Card'
 export { default as Button } from './Button'
 export type { ButtonProps } from './Button'
 
-export { default as TextField } from './TextField'
-export type { TextFieldProps } from './TextField'
-
 export { default as EmptyState } from './EmptyState'
 export type { EmptyStateProps } from './EmptyState'
 

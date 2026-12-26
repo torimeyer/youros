@@ -51,9 +51,9 @@ def trace_event(name: str, **kwargs: Any) -> None:
         # Tier B: structured log (always)
         logger.info(line)
 
-        # Tier A: durable append to audit.jsonl
+        # Tier A: durable append to project .ostk/audit.jsonl
         try:
-            ostk_dir = Path(PROJECT_ROOT).parent / ".ostk"
+            ostk_dir = Path(PROJECT_ROOT) / ".ostk"
             audit_path = ostk_dir / "audit.jsonl"
             audit_path.parent.mkdir(parents=True, exist_ok=True)
             with audit_path.open("a", encoding="utf-8") as fh:

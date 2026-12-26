@@ -52,8 +52,11 @@ class TestWriteStatusToFrontmatter:
     def test_noop_on_missing_file(self, tmp_path):
         missing = tmp_path / "ghost.md"
         self.svc.cwd = str(tmp_path)
-        # Must not raise
+        before_entries = sorted(tmp_path.iterdir())
+        # Must not raise or create a stray file on disk
         self.svc._write_status_to_frontmatter(missing, "complete")
+        assert not missing.exists()
+        assert sorted(tmp_path.iterdir()) == before_entries
 
     def test_noop_on_file_without_frontmatter(self, tmp_path):
         spec = tmp_path / "plain.md"

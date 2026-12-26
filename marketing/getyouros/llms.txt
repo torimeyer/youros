@@ -1,26 +1,28 @@
 # yourOS
 
-> A free, open source workspace for Claude Code. Keep plans, tasks, and agents on your own computer, and switch between Claude and Gemini mid-conversation.
+> A free, open source workspace for Claude Code. Keep plans, tasks, and agents on your own computer, and switch between Claude, Gemini, and Codex mid-conversation.
 
-yourOS (formerly toriOS) is an app that runs on top of Claude Code. It is not a replacement for macOS or Linux. It opens in a web browser and runs on the user's own computer.
+yourOS (formerly toriOS) is an app that runs on top of Claude Code. It is not a replacement for macOS or Linux. It opens in a web browser at https://localhost:8000 and runs on the user's own computer.
 
 ## Key facts
 - Price: free, MIT license. Users pay only for the AI they use.
-- Platforms: macOS, Linux, and Windows (native Windows support is new and installs from PowerShell; WSL2 also works). No phone app.
-- Needs: Python 3.11 or newer, Node 18 or newer, git, and curl.
-- Claude: uses an existing Claude Code sign-in, or an Anthropic API key.
-- Gemini: uses a Google plan through Google's Antigravity program, or a Gemini API key. Organizations can use Gemini CLI with a Gemini Code Assist license.
+- Platforms: macOS and Linux natively; Windows only via the WSL2 Ubuntu workaround (install inside WSL2 Ubuntu and open http://localhost:8000 in Windows). Native Windows installer and public Mac .dmg download are still in development and not yet released. No phone app.
+- Needs: Python 3.11 or newer, Node 18 or newer, git, and curl (on Debian/Ubuntu, also python3-venv).
+- Claude: uses an existing Claude Code sign-in, or an optional Anthropic API key. Runs chat and parallel background agents.
+- Gemini: uses a Google plan through Google's Antigravity program, Gemini CLI with a Gemini Code Assist license, or an optional Gemini API key.
+- Codex: chat-only via a locally installed Codex CLI (0.180 or newer) and Sign in with ChatGPT (ChatGPT plan). Runs in an isolated ~/.youros/codex-home/ folder with tools disabled.
 - API keys are never used without permission when a plan cannot answer.
-- Data: stored on the user's computer in ~/.youros/. Chats go to the chosen AI provider. No telemetry.
+- Modes: optional solo Work mode turns on Portfolio, Executive Summary, Slack, Jira, and Confluence views; multi-user Team mode is disabled in solo installs and planned on the roadmap.
+- Data: stored on the user's computer in ~/.youros/ (including plans/, specs/, drafts/, usage_ledger.db, and credentials in 0600/0700 permissions). Chats go only to the chosen AI provider. No telemetry.
 - Built on ostk (https://ostk.ai).
 
 ## What it does
-- Plans (called specs) with checklists that break into tasks.
+- Plans (called specs) with checklists that break into tasks, plus live task.md checklists saved under ~/.youros/plans/.
 - Tasks with priorities and links showing what blocks what.
-- Background agents that each work in a separate git worktree, with approve and deny for risky actions.
-- Switch between Claude and Gemini in the middle of a chat. The new model gets the conversation so far. You can also ask both at once.
+- Background agents that each work in a separate git worktree (on Claude Code), with approve and deny for risky actions and "Continue with another AI" to start a new handoff worker.
+- Switch between Claude, Gemini, and Codex in the middle of a chat. The new model gets the conversation so far. You can also ask all at once.
 - Search across past plans, tasks, and decisions.
-- Token use by model and by agent.
+- Local usage tracking across Overview, Plans, and History (estimated API charges vs flat-rate plan usage, quota snapshots, per-source exclusions, and CSV/Markdown exports).
 
 ## Pages
 - Home: https://getyouros.com/

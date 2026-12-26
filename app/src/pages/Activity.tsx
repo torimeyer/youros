@@ -1156,7 +1156,9 @@ export default function Activity() {
   // to the loading spinner every 10 seconds.
   useEffect(() => {
     if (tab !== "events") return;
-    const id = setInterval(() => fetchActivity(true), 10_000);
+    const id = setInterval(() => {
+      if (!document.hidden) fetchActivity(true);
+    }, 10_000);
     return () => clearInterval(id);
   }, [tab, fetchActivity]);
 

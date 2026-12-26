@@ -489,8 +489,17 @@ echo "=== Live checks ==="
 echo ""
 
 OSTK_REPO="os-tack/ostk.ai"
-VERSION=$(curl -fsSL "https://api.github.com/repos/${OSTK_REPO}/releases/latest" 2>/dev/null \
-    | grep '"tag_name"' | head -1 | cut -d'"' -f4)
+VERSION="${OSTK_TEST_VERSION:-}"
+if [ -z "$VERSION" ]; then
+    VERSION=$(curl -fsSL --connect-timeout 3 -m 5 "https://api.github.com/repos/${OSTK_REPO}/releases/latest" 2>/dev/null \
+        | grep '"tag_name"' | head -1 | cut -d'"' -f4) || VERSION=""
+    if [ -z "$VERSION" ]; then
+        latest=$(curl --connect-timeout 3 -m 5 -fsIL -o /dev/null -w '%{url_effective}' "https://github.com/$OSTK_REPO/releases/latest") || latest=""
+        VERSION="${latest##*/}"
+    fi
+fi
+[[ "$VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || VERSION=""
+export OSTK_TEST_VERSION="$VERSION"
 
 if [ -n "$VERSION" ]; then
     assert "ostk latest release exists ($VERSION)" 0

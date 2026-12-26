@@ -25,8 +25,9 @@ const CATALOG = [
 
 beforeEach(() => {
   mockApi.get.mockImplementation((url: string) => {
-    if (url === '/api/mcp/catalog') return Promise.resolve({ catalog: CATALOG });
-    if (url === '/api/mcp/installed') return Promise.resolve({ installed: ['Slack'] });
+    if (url === '/mcp/catalog') return Promise.resolve({ catalog: CATALOG });
+    if (url === '/mcp/installed') return Promise.resolve({ installed: ['Slack'] });
+    if (url === '/settings') return Promise.resolve({ mcp_servers: [] });
     return Promise.resolve({});
   });
   mockApi.post.mockResolvedValue({ ok: true, message: 'GitHub was added successfully.' });
@@ -71,7 +72,7 @@ describe('McpInstaller', () => {
 
     fireEvent.click(screen.getByTestId('mcp-install-btn-GitHub'));
 
-    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', { name: 'GitHub' });
+    expect(mockApi.post).toHaveBeenCalledWith('/mcp/install', { name: 'GitHub' });
 
     await waitFor(() => {
       expect(screen.getByTestId('mcp-installer-toast')).toBeDefined();
@@ -142,9 +143,9 @@ describe('McpInstaller', () => {
 describe('McpInstaller allow in chat', () => {
   const settingsWith = (servers: unknown[]) => {
     mockApi.get.mockImplementation((url: string) => {
-      if (url === '/api/mcp/catalog') return Promise.resolve({ catalog: CATALOG });
-      if (url === '/api/mcp/installed') return Promise.resolve({ installed: ['Slack'] });
-      if (url === '/api/settings') return Promise.resolve({ mcp_servers: servers });
+      if (url === '/mcp/catalog') return Promise.resolve({ catalog: CATALOG });
+      if (url === '/mcp/installed') return Promise.resolve({ installed: ['Slack'] });
+      if (url === '/settings') return Promise.resolve({ mcp_servers: servers });
       return Promise.resolve({});
     });
   };
@@ -192,7 +193,7 @@ describe('McpInstaller allow in chat', () => {
     fireEvent.click(screen.getByTestId('mcp-allow-chat-Slack'));
 
     await waitFor(() => {
-      expect(mockApi.patch).toHaveBeenCalledWith('/api/settings', {
+      expect(mockApi.patch).toHaveBeenCalledWith('/settings', {
         mcp_servers: [
           { name: 'GitHub', url: 'https://gh.example/mcp' },
           { name: 'Slack', allowed_in_chat: true },
@@ -212,7 +213,7 @@ describe('McpInstaller allow in chat', () => {
     fireEvent.click(screen.getByTestId('mcp-allow-chat-Slack'));
 
     await waitFor(() => {
-      expect(mockApi.patch).toHaveBeenCalledWith('/api/settings', {
+      expect(mockApi.patch).toHaveBeenCalledWith('/settings', {
         mcp_servers: [{ name: 'Slack', allowed_in_chat: false }],
       });
     });
@@ -303,9 +304,9 @@ describe('McpInstaller inline setup and auto-detected credentials', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockApi.get.mockImplementation((url: string) => {
-      if (url === '/api/mcp/catalog') return Promise.resolve({ catalog: FULL_CATALOG });
-      if (url === '/api/mcp/installed') return Promise.resolve({ installed: [] });
-      if (url === '/api/settings') return Promise.resolve({ mcp_servers: [] });
+      if (url === '/mcp/catalog') return Promise.resolve({ catalog: FULL_CATALOG });
+      if (url === '/mcp/installed') return Promise.resolve({ installed: [] });
+      if (url === '/settings') return Promise.resolve({ mcp_servers: [] });
       return Promise.resolve({});
     });
     mockApi.post.mockResolvedValue({ ok: true, message: 'Added successfully.' });
@@ -322,7 +323,7 @@ describe('McpInstaller inline setup and auto-detected credentials', () => {
 
     fireEvent.click(screen.getByTestId('mcp-install-btn-GitHub'));
 
-    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', { name: 'GitHub' });
+    expect(mockApi.post).toHaveBeenCalledWith('/mcp/install', { name: 'GitHub' });
     await waitFor(() => {
       expect(screen.getByTestId('mcp-badge-GitHub')).toBeDefined();
     });
@@ -341,7 +342,7 @@ describe('McpInstaller inline setup and auto-detected credentials', () => {
     fireEvent.change(input, { target: { value: 'BSA_live_123' } });
     fireEvent.click(screen.getByTestId('mcp-config-submit-Brave Search'));
 
-    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', {
+    expect(mockApi.post).toHaveBeenCalledWith('/mcp/install', {
       name: 'Brave Search',
       config_value: 'BSA_live_123',
     });
@@ -373,7 +374,7 @@ describe('McpInstaller inline setup and auto-detected credentials', () => {
     fireEvent.change(input, { target: { value: 'postgresql://u:p@localhost:5432/app' } });
     fireEvent.click(screen.getByTestId('mcp-config-submit-Postgres'));
 
-    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', {
+    expect(mockApi.post).toHaveBeenCalledWith('/mcp/install', {
       name: 'Postgres',
       config_value: 'postgresql://u:p@localhost:5432/app',
     });
@@ -393,7 +394,7 @@ describe('McpInstaller inline setup and auto-detected credentials', () => {
 
     fireEvent.click(screen.getByTestId('mcp-config-submit-Org Docs'));
 
-    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', {
+    expect(mockApi.post).toHaveBeenCalledWith('/mcp/install', {
       name: 'Org Docs',
       config_value: '/Users/demo',
     });
@@ -415,7 +416,7 @@ describe('McpInstaller inline setup and auto-detected credentials', () => {
     });
     fireEvent.click(screen.getByTestId('mcp-config-submit-Jira'));
 
-    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', {
+    expect(mockApi.post).toHaveBeenCalledWith('/mcp/install', {
       name: 'Jira',
       config_value: 'jira_tok_1',
       extra_config_value: 'user@company.com',
@@ -431,7 +432,7 @@ describe('McpInstaller inline setup and auto-detected credentials', () => {
 
     fireEvent.click(screen.getByTestId('mcp-install-btn-Context7'));
 
-    expect(mockApi.post).toHaveBeenCalledWith('/api/mcp/install', { name: 'Context7' });
+    expect(mockApi.post).toHaveBeenCalledWith('/mcp/install', { name: 'Context7' });
     await waitFor(() => {
       expect(screen.getByTestId('mcp-badge-Context7')).toBeDefined();
     });
@@ -561,11 +562,11 @@ describe('McpInstaller category filter tabs', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockApi.get.mockImplementation((url: string) => {
-      if (url === '/api/mcp/catalog') {
+      if (url === '/mcp/catalog') {
         return Promise.resolve({ catalog: CATEGORIZED_CATALOG, categories: CATEGORIES });
       }
-      if (url === '/api/mcp/installed') return Promise.resolve({ installed: [] });
-      if (url === '/api/settings') return Promise.resolve({ mcp_servers: [] });
+      if (url === '/mcp/installed') return Promise.resolve({ installed: [] });
+      if (url === '/settings') return Promise.resolve({ mcp_servers: [] });
       return Promise.resolve({});
     });
   });
@@ -653,9 +654,9 @@ describe('McpInstaller category filter tabs', () => {
 
   it('falls back cleanly to 5 default category tabs without Local & Memory when API omits categories', async () => {
     mockApi.get.mockImplementation((url: string) => {
-      if (url === '/api/mcp/catalog') return Promise.resolve({ catalog: CATEGORIZED_CATALOG });
-      if (url === '/api/mcp/installed') return Promise.resolve({ installed: [] });
-      if (url === '/api/settings') return Promise.resolve({ mcp_servers: [] });
+      if (url === '/mcp/catalog') return Promise.resolve({ catalog: CATEGORIZED_CATALOG });
+      if (url === '/mcp/installed') return Promise.resolve({ installed: [] });
+      if (url === '/settings') return Promise.resolve({ mcp_servers: [] });
       return Promise.resolve({});
     });
 
@@ -674,5 +675,16 @@ describe('McpInstaller category filter tabs', () => {
     fireEvent.click(screen.getByTestId('mcp-category-tab-cloud'));
     expect(screen.getByTestId('mcp-entry-Supabase')).toBeDefined();
     expect(screen.queryByTestId('mcp-entry-GitHub')).toBeNull();
+  });
+
+  it('catches rejected mount fetches cleanly without unhandled promise rejections', async () => {
+    mockApi.get.mockRejectedValue(new Error('offline'));
+    render(<McpInstaller />);
+    await waitFor(() => {
+      expect(mockApi.get).toHaveBeenCalledWith('/mcp/catalog');
+      expect(mockApi.get).toHaveBeenCalledWith('/mcp/installed');
+      expect(mockApi.get).toHaveBeenCalledWith('/settings');
+    });
+    expect(screen.getByTestId('mcp-installer')).toBeDefined();
   });
 });

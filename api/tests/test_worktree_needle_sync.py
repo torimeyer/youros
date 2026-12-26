@@ -214,11 +214,13 @@ def test_daemon_detection_false_on_ostk_error():
         assert not _ostk_daemon_running()
 
 
-def test_worktree_without_needles_symlink_fails_ostk_add(ostk_main_repo: Path, tmp_path: Path):
-    """Without the symlink fix, ostk work add fails with a lock error.
+def test_worktree_without_needles_symlink_never_reaches_main_ledger(ostk_main_repo: Path, tmp_path: Path):
+    """Without the symlink fix, a task added in a worktree is lost to main.
 
-    This documents the pre-fix behaviour so the regression test is
-    self-explanatory: the fix is the needles/ symlink.
+    Older ostk versions refused the command outright. Newer ones create a
+    separate ledger inside the worktree and report success, which is quieter
+    and worse. Either way the main ledger never sees the task, and that is
+    what the needles/ symlink fixes.
 
     Skipped when the ostk daemon is running: the daemon routes around the
     missing directory, which is correct behaviour but means the daemon-down
@@ -239,9 +241,10 @@ def test_worktree_without_needles_symlink_fails_ostk_add(ostk_main_repo: Path, t
         capture_output=True,
         text=True,
     )
-    assert result.returncode != 0, (
-        "Expected ostk work add to fail without needles/ directory, but it succeeded."
-    )
-    assert "issues.lock" in result.stderr or "No such file" in result.stderr, (
-        f"Expected lock/missing-file error in stderr, got: {result.stderr!r}"
-    )
+    if result.returncode != 0:
+        assert "issues.lock" in result.stderr or "No such file" in result.stderr, (
+            f"Expected lock/missing-file error in stderr, got: {result.stderr!r}"
+        )
+    main_ledger = ostk_main_repo / ".ostk" / "needles" / "issues.jsonl"
+    recorded = main_ledger.read_text() if main_ledger.exists() else ""
+    assert "should fail needle" not in recorded

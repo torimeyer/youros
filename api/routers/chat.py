@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 
 from services import ai_models, chat_revision
 from services.chat_history_store import chat_history_store
@@ -25,6 +25,7 @@ from services.chat_providers import (
     stream_group_broadcast,
     stream_multi_ai_conversation,
 )
+from services.live_task_plan import Kind, TaskStream, plan_path, read_plan
 from services.memory_trigger import handle as _handle_memory_trigger
 from config import PROJECT_ROOT
 from services.chat_context_provider import context_provider
@@ -515,11 +516,6 @@ def _run_coro_sync(coro):
         return pool.submit(asyncio.run, coro).result()
 
 
-def _validate_gif_url(url: str) -> str:
-    """Validate GIF URL against SSRF targets (private/loopback/link-local hosts)."""
-    return _resolve_gif_target(url)[0]
-
-
 def _resolve_gif_target(url: str) -> tuple[str, str]:
     """Validate a GIF URL and return (url, checked public IP to connect to)."""
     from services.tool_executor import _resolve_fetch_target
@@ -908,6 +904,8 @@ async def call_model(
                 full_text = await chat_service.agent_anthropic(messages, websocket, **_claude_kwargs)
             else:
                 _claude_kwargs = {"tab_id": tab_id, "claude_tier": claude_tier}
+                if _accepts_kwarg(chat_service.stream_anthropic, "disable_tools"):
+                    _claude_kwargs["disable_tools"] = not use_tools
                 if model_id is not None and _accepts_kwarg(chat_service.stream_anthropic, "model_id"):
                     _claude_kwargs["model_id"] = model_id
                 if claude_pathway is not None and _accepts_kwarg(chat_service.stream_anthropic, "claude_pathway"):
@@ -944,6 +942,11 @@ async def call_model(
     return full_text
 
 
+@router.get("/api/task-plan/{kind}")
+def get_task_plan(kind: Kind, key: str):
+    return read_plan(kind, key)
+
+
 @router.get("/api/chat/history")
 async def get_chat_history():
     """Return all saved chat tabs and the active tab id."""
@@ -964,6 +967,7 @@ async def put_chat_history(body: dict):
 async def delete_chat_history_tab(tab_id: str):
     """Delete a single chat tab and record a tombstone so stale devices cannot resurrect it."""
     saved = chat_history_store.delete_tab_tombstone(tab_id)
+    plan_path("chat", tab_id).unlink(missing_ok=True)
     resp: dict = {"result": "deleted", "data": saved, "tabs": saved.get("tabs", [])}
     if "revision" in saved:
         resp["revision"] = saved["revision"]
@@ -974,6 +978,8 @@ async def delete_chat_history_tab(tab_id: str):
 async def clear_chat_history():
     """Clear all saved chat tabs."""
     chat_history_store.clear()
+    for path in plan_path("chat", "").parents[1].glob("*/task.md"):
+        path.unlink(missing_ok=True)
     return {"result": "cleared"}
 
 
@@ -1129,14 +1135,14 @@ async def chat_create_tasks_from_roadmap(body: Optional[dict] = None):
     count = len(created)
     if count == 0:
         reply = (
-            "Those items were already open needles, so nothing new was "
+            "Those items were already open tasks, so nothing new was "
             "created."
         )
     else:
-        noun = "needle" if count == 1 else "needles"
+        noun = "task" if count == 1 else "tasks"
         reply = (
             f"Created {count} {noun} from {roadmap_path.name}. "
-            "See them on the [Needles page](/tasks)."
+            "See them on the [Tasks page](/tasks)."
         )
     return {
         "status": "ok",
@@ -1167,33 +1173,155 @@ async def start_peer_chat(body: dict):
     return {"ok": True, "turns": turns}
 
 
+_GIPHY_HTTP_TIMEOUT = httpx.Timeout(5.0, connect=3.0)
+_GIPHY_CACHE_TTL_S = 60.0
+_GIPHY_CACHE_MAX_ENTRIES = 64
+_giphy_cache: dict[tuple[str, int], tuple[float, list[dict]]] = {}
+
+
+def _pick_giphy_image_urls(item: dict) -> tuple[str, str] | None:
+    """Return (full_url, preview_url) for a GIPHY result, or None if unusable.
+
+    Prefers lightweight thumbnails (preview_gif, fixed_width_small,
+    fixed_width_downsampled) for the picker grid so thumbnails load quickly.
+    """
+    images = item.get("images")
+    if not isinstance(images, dict):
+        return None
+
+    def _url_for(key: str) -> str:
+        entry = images.get(key)
+        if isinstance(entry, dict):
+            val = entry.get("url")
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        return ""
+
+    full_url = (
+        _url_for("fixed_height")
+        or _url_for("fixed_width")
+        or _url_for("downsized")
+        or _url_for("original")
+    )
+    preview_url = (
+        _url_for("preview_gif")
+        or _url_for("fixed_width_small")
+        or _url_for("fixed_width_downsampled")
+        or _url_for("fixed_height_small")
+        or _url_for("fixed_height_downsampled")
+        or full_url
+    )
+    if not full_url:
+        full_url = preview_url
+    if not full_url:
+        return None
+    return full_url, preview_url
+
+
 @router.get("/api/giphy/search")
-async def search_giphy(q: str = Query(...), limit: int = Query(default=12, le=25)):
-    """Search Giphy for GIFs."""
+async def search_giphy(
+    q: str = Query(...),
+    limit: int = Query(default=12, le=25),
+    response: Response = None,  # type: ignore[assignment]
+):
+    """Search Giphy for GIFs with a short timeout and in-memory TTL cache."""
+    query = q.strip()
+    if not query:
+        return []
+
     api_key = os.environ.get("GIPHY_API_KEY", "").strip()
     if not api_key:
+        if response is not None:
+            response.headers["X-Giphy-Status"] = "unconfigured"
         return []
-    async with httpx.AsyncClient() as client:
-        resp = await client.get(
-            "https://api.giphy.com/v1/gifs/search",
-            params={"api_key": api_key, "q": q, "limit": limit, "rating": "g"},
+
+    cache_key = (query.lower(), int(limit))
+    now = time.monotonic()
+    cached = _giphy_cache.get(cache_key)
+    if cached is not None:
+        cached_at, cached_items = cached
+        if now - cached_at < _GIPHY_CACHE_TTL_S:
+            if response is not None:
+                response.headers["X-Giphy-Cache"] = "hit"
+            return list(cached_items)
+        _giphy_cache.pop(cache_key, None)
+
+    try:
+        async with httpx.AsyncClient(timeout=_GIPHY_HTTP_TIMEOUT) as client:
+            resp = await client.get(
+                "https://api.giphy.com/v1/gifs/search",
+                params={"api_key": api_key, "q": query, "limit": limit, "rating": "g"},
+            )
+    except httpx.TimeoutException:
+        raise HTTPException(
+            status_code=504,
+            detail="GIPHY search timed out. Please try again.",
         )
+    except httpx.HTTPError:
+        raise HTTPException(
+            status_code=502,
+            detail="Could not reach GIPHY right now. Please try again.",
+        )
+
+    if resp.status_code == 429:
+        raise HTTPException(
+            status_code=429,
+            detail="GIPHY is rate-limiting searches right now. Try again in a moment.",
+        )
+    if resp.status_code in (401, 403):
+        raise HTTPException(
+            status_code=502,
+            detail="GIPHY API key was rejected. Check GIPHY_API_KEY.",
+        )
+    if resp.status_code >= 400:
+        raise HTTPException(
+            status_code=502,
+            detail="GIPHY search failed right now. Please try again.",
+        )
+
+    try:
         data = resp.json()
-        return [
+    except ValueError:
+        raise HTTPException(
+            status_code=502,
+            detail="GIPHY returned an unreadable response. Please try again.",
+        )
+
+    results: list[dict] = []
+    for g in data.get("data", []):
+        if not isinstance(g, dict):
+            continue
+        urls = _pick_giphy_image_urls(g)
+        if not urls:
+            continue
+        full_url, preview_url = urls
+        results.append(
             {
-                "id": g["id"],
-                "url": g["images"]["fixed_height"]["url"],
-                "preview": g["images"]["fixed_height_small"]["url"],
-                "title": g["title"],
+                "id": str(g.get("id") or full_url),
+                "url": full_url,
+                "preview": preview_url,
+                "title": str(g.get("title") or ""),
             }
-            for g in data.get("data", [])
-        ]
+        )
+
+    if len(_giphy_cache) >= _GIPHY_CACHE_MAX_ENTRIES:
+        expired = [k for k, (ts, _) in _giphy_cache.items() if now - ts >= _GIPHY_CACHE_TTL_S]
+        for k in expired:
+            _giphy_cache.pop(k, None)
+        while len(_giphy_cache) >= _GIPHY_CACHE_MAX_ENTRIES:
+            oldest_key = next(iter(_giphy_cache))
+            _giphy_cache.pop(oldest_key, None)
+
+    _giphy_cache[cache_key] = (now, results)
+    if response is not None:
+        response.headers["X-Giphy-Cache"] = "miss"
+    return list(results)
 
 
 _SLASH_HELP_TEXT = (
     "Available commands:\n"
     "  /status   . Show system status\n"
-    "  /tasks    . List open needles\n"
+    "  /tasks    . List open tasks\n"
     "  /commit <message> . Commit with a message\n"
     "  /agents   . Show active and recent agents\n"
     "  /build-spec <slug> . Claim a spec and flip its status to Building\n"
@@ -1239,9 +1367,9 @@ async def _handle_slash_command(text: str, websocket: WebSocket, tab_id: str = "
         try:
             tasks = await ostk.list_tasks(status="open")
             if not tasks:
-                result = "No open needles."
+                result = "No open tasks."
             else:
-                lines = [f"Open needles ({len(tasks)}):"]
+                lines = [f"Open tasks ({len(tasks)}):"]
                 for t in tasks[:30]:
                     tid = t.get("id", "?")
                     title = t.get("title", "Untitled")
@@ -1433,6 +1561,7 @@ class _TerminalTrackingWS:
         self._inner = inner
         self.terminal_sent: bool = False
         self._tab_id = tab_id
+        self._plan = TaskStream(tab_id) if tab_id else None
         # Set when the client disconnected mid-turn. The turn keeps running
         # to completion; failed sends are swallowed instead of raising.
         self.client_gone: bool = False
@@ -1445,6 +1574,15 @@ class _TerminalTrackingWS:
         return "".join(self.collected_tokens)
 
     async def send_json(self, data: dict) -> None:
+        if self._plan and isinstance(data, dict):
+            try:
+                update = self._plan.consume(data)
+                if update and data.get("type") == "todo-list":
+                    data = update
+                elif update and not self.client_gone:
+                    await self._inner.send_json(update)
+            except (OSError, ValueError, TypeError):
+                _context_log.warning("Could not update task checklist", exc_info=True)
         # Inject tab_id into every streaming frame so the frontend can filter by tab
         is_terminal = (
             isinstance(data, dict) and data.get("type") in _TERMINAL_FRAME_TYPES

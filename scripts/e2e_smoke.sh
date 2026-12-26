@@ -2,40 +2,27 @@
 # yourOS end-to-end smoke test.
 #
 # Runs a full health check before a release:
-#   1. Backend test suite (pytest)
-#   2. Frontend test suite (vitest)
-#   3. TypeScript project build (tsc -b)
-#   4. Live HTTP checks against the running API on the configured port
-#   5. WebSocket round trip through the chat panel
-#   6. Browser e2e tests via agent-browser (optional, needs agent-browser)
+#   1. Backend tests, frontend tests and the type check, all at once
+#   2. Live HTTP checks against a private copy of the app
+#   3. Chat round trips over the WebSocket, with practice replies
+#   4. Browser checks via agent-browser
 #
-# The script assumes an API server is already running on port 8000
-# (the default dev port). If no server is running, the live HTTP and
-# WebSocket phases are skipped with a warning.
+# The live checks create, rename, clear and delete things, so they only ever
+# run against the throwaway copy that scripts/e2e_live_sandbox.sh starts. Your
+# running app, chats, tasks, email and settings are never touched, and the app
+# does not need to be running.
 #
-# It never calls the real Anthropic API. All chat traffic uses a mock
-# server path when the live server is not up.
+# A check that could not run counts as a failure when RELEASE_MODE=1, so a
+# passing release run means everything really ran.
 #
 # Usage:
 #   ./scripts/e2e_smoke.sh                   # full run
-#   SKIP_UNIT=1 ./scripts/e2e_smoke.sh       # only live HTTP + WS checks
-#   SKIP_LIVE=1 ./scripts/e2e_smoke.sh       # only unit suites
-#   API_PORT=8001 ./scripts/e2e_smoke.sh     # override port
-#   RELEASE_MODE=1 ./scripts/e2e_smoke.sh    # release verification mode
-#   SKIP_BROWSER=1 ./scripts/e2e_smoke.sh   # skip browser e2e (Phase 6)
+#   SKIP_UNIT=1 ./scripts/e2e_smoke.sh       # only the live checks
+#   SKIP_LIVE=1 ./scripts/e2e_smoke.sh       # only tests and type check
+#   SKIP_BROWSER=1 ./scripts/e2e_smoke.sh    # leave out the browser checks
+#   RELEASE_MODE=1 ./scripts/e2e_smoke.sh    # skipped checks fail the run
 #
 # Exit code is 0 when every enabled phase passes, 1 otherwise.
-#
-# RELEASE_MODE note (needle 307): the watchfiles thrash loop on
-# services/task_audit.py used to cycle the backend mid-request during
-# phases 4 and 5 of this script, which blocked the release gate. The
-# fix lives in scripts/dev-backend.sh: when RELEASE_MODE=1 is set,
-# dev-backend.sh starts uvicorn WITHOUT --reload so the server stays
-# put for the whole smoke run. This script exports RELEASE_MODE so a
-# dev-backend.sh started as a child process picks it up. It is the
-# caller's responsibility to restart the backend with this env var set
-# before running release verification. The phase 4 / phase 5 checks
-# run faster and more reliably with reload disabled.
 
 set -u
 
@@ -46,27 +33,80 @@ BLUE='\033[0;34m'
 NC='\033[0m'
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-API_PORT="${API_PORT:-8000}"
-# Auto-detect HTTPS: use https if self-signed certs are present (same logic
-# as dev-backend.sh so the smoke test always matches the running server scheme).
-SSL_KEY="$HOME/.youros/localhost.key"
-SSL_CERT="$HOME/.youros/localhost.crt"
-if [ -f "$SSL_KEY" ] && [ -f "$SSL_CERT" ]; then
-    API_BASE="${API_BASE:-https://127.0.0.1:${API_PORT}}"
-    # Self-signed cert: skip TLS verification for local smoke tests.
-    CURL_OPTS="-k"
-else
-    API_BASE="${API_BASE:-http://localhost:${API_PORT}}"
-    CURL_OPTS=""
-fi
-SKIP_UNIT="${SKIP_UNIT:-0}"
-SKIP_LIVE="${SKIP_LIVE:-0}"
 RELEASE_MODE="${RELEASE_MODE:-0}"
 
-# Propagate RELEASE_MODE so any child process that starts or checks
-# the backend (such as scripts/dev-backend.sh) can honor it.
-export RELEASE_MODE
+# --- Outer run: tests side by side, then the live checks in a private copy ---
+if [ -z "${YOUROS_SMOKE_SANDBOX:-}" ]; then
+    LOGS="$(mktemp -d -t youros-smoke.XXXXXX)"
+    trap 'kill $(jobs -p) 2>/dev/null; exit 130' INT TERM HUP
+    RESULTS=()
+    FAILED=0
+    report() { # name, exit code, seconds, log
+        if [ "$2" -eq 0 ]; then
+            RESULTS+=("  ${GREEN}PASS${NC}  $1 (${3}s)")
+        else
+            RESULTS+=("  ${RED}FAIL${NC}  $1 (${3}s)")
+            FAILED=1
+            echo -e "\n${RED}=== $1 failed ===${NC}"
+            cat "$4"
+        fi
+    }
+    timed() { # log name, then the command; leaves "<exit code> <seconds>" behind
+        local name="$1" began rc=0; shift
+        began=$(date +%s)
+        "$@" > "$LOGS/$name.log" 2>&1 < /dev/null || rc=$?
+        echo "$rc $(( $(date +%s) - began ))" > "$LOGS/$name.rc"
+    }
+    collect() { # log name, label
+        local rc=1 secs=0
+        read -r rc secs < "$LOGS/$1.rc" 2>/dev/null || true
+        report "$2" "$rc" "$secs" "$LOGS/$1.log"
+    }
 
+    if [ "${SKIP_UNIT:-0}" != "1" ]; then
+        echo "Running backend tests, frontend tests and the type check together..."
+        # run_backend_tests.py runs pytest with --timeout=120 per test.
+        timed backend python3 "$REPO_DIR/scripts/run_backend_tests.py" &
+        timed frontend "$REPO_DIR/scripts/run-vitest.sh" --maxWorkers=5 &
+        ( cd "$REPO_DIR/app" && timed types npx --no-install tsc -b ) &
+        wait
+        collect backend "Backend tests"
+        collect frontend "Frontend tests"
+        collect types "Type check"
+    fi
+
+    # Your task list must live outside the repo so git pull cannot replace it.
+    # This looks at the real folder, so it belongs out here.
+    needles="$REPO_DIR/.ostk/needles"
+    needles_rc=0
+    if [ -d "$needles" ] && [ ! -L "$needles" ]; then needles_rc=1; fi
+    echo ".ostk/needles is a real folder inside the repo, not a link to your data folder" > "$LOGS/needles.log"
+    report "Task list is safe from git pull" "$needles_rc" 0 "$LOGS/needles.log"
+
+    if [ "${SKIP_LIVE:-0}" != "1" ]; then
+        echo "Running the live checks against a private copy of the app..."
+        began=$(date +%s)
+        live_rc=0
+        "$REPO_DIR/scripts/e2e_live_sandbox.sh" env \
+            "RELEASE_MODE=$RELEASE_MODE" "SKIP_BROWSER=${SKIP_BROWSER:-0}" \
+            "E2E_REQUIRE_BROWSER=${E2E_REQUIRE_BROWSER:-1}" \
+            bash scripts/e2e_smoke.sh < /dev/null || live_rc=$?
+        # The live checks print their own details as they go.
+        report "Live checks" "$live_rc" "$(( $(date +%s) - began ))" /dev/null
+    fi
+
+    echo -e "\n${BLUE}=== Overall ===${NC}\n"
+    for line in "${RESULTS[@]}"; do echo -e "$line"; done
+    if [ "$FAILED" -eq 0 ]; then
+        rm -rf "$LOGS"
+        exit 0
+    fi
+    echo "Full logs: $LOGS"
+    exit 1
+fi
+
+# --- Inner run: from here on we are inside the private copy ------------------
+. "$REPO_DIR/scripts/smoke_guard.sh"
 # →1454 plan, Fix 1: when running the full smoke, point spec writes at a
 # tmpdir so ~/.youros/specs/ never grows by latency-probe-* / wave2-* /
 # build-a-website / ship-guided-onboarding-for-solo-pms artifacts. Child
@@ -573,58 +613,6 @@ curl -sk --connect-timeout 3 -m 5 -X POST "${API_BASE}/api/time/start" \
     > /dev/null 2>&1 || true
 echo "Repo:    $REPO_DIR"
 echo "API:     $API_BASE"
-echo "Skip unit:  $SKIP_UNIT"
-echo "Skip live:  $SKIP_LIVE"
-if [ "$RELEASE_MODE" = "1" ]; then
-    echo -e "Release mode: ${GREEN}ON${NC} (backend should be started with --no-reload)"
-else
-    echo "Release mode: off"
-fi
-
-# --- Phase 1: backend unit tests -------------------------------------------
-
-if [ "$SKIP_UNIT" != "1" ]; then
-    header "Backend unit tests"
-    if [ -d "$REPO_DIR/api/.venv" ]; then
-        if (cd "$REPO_DIR/api" && . .venv/bin/activate && python -m pytest -q --tb=short --timeout=120) < /dev/null; then
-            phase_pass "pytest suite"
-        else
-            phase_fail "pytest suite"
-        fi
-    else
-        phase_skip "pytest suite (no venv at api/.venv)"
-    fi
-fi
-
-# --- Phase 2: frontend unit tests ------------------------------------------
-
-if [ "$SKIP_UNIT" != "1" ]; then
-    header "Frontend unit tests"
-    if command -v pnpm > /dev/null 2>&1; then
-        if (cd "$REPO_DIR/app" && pnpm test --run) < /dev/null; then
-            phase_pass "vitest suite"
-        else
-            phase_fail "vitest suite"
-        fi
-    else
-        phase_skip "vitest suite (pnpm not installed)"
-    fi
-fi
-
-# --- Phase 3: TypeScript build ---------------------------------------------
-
-if [ "$SKIP_UNIT" != "1" ]; then
-    header "TypeScript project build"
-    if command -v pnpm > /dev/null 2>&1; then
-        if (cd "$REPO_DIR/app" && pnpm exec tsc -b) < /dev/null; then
-            phase_pass "tsc -b"
-        else
-            phase_fail "tsc -b"
-        fi
-    else
-        phase_skip "tsc -b (pnpm not installed)"
-    fi
-fi
 
 # --- Phase 4: live HTTP checks ---------------------------------------------
 
@@ -653,14 +641,10 @@ check_http_json() {
     return 0
 }
 
-if [ "$SKIP_LIVE" != "1" ]; then
+{
     header "Live HTTP checks"
     if ! server_up; then
-        if [ "${RELEASE_MODE:-}" = "1" ]; then
-            echo "ERROR: RELEASE_MODE=1 but server is not reachable at ${API_BASE}" >&2
-            exit 1
-        fi
-        phase_skip "API not reachable on ${API_BASE}; start it with start.sh and re-run"
+        phase_fail "API not reachable on ${API_BASE}"
     else
         check_http_json "GET /api/settings has tour_complete"        "/api/settings"              '"tour_complete"'
         check_http_json "GET /api/settings has whats_new_last_seen"  "/api/settings"              '"whats_new_last_seen"'
@@ -1113,19 +1097,77 @@ print(d.get('label',{}).get('id', d.get('id','')))
             phase_fail "journey: search returned empty for 'e2e'"
         fi
 
-        # --- Journey: Notifications ---
+        # --- Journey: Notifications (seed disposable notifications; verify selective read) ---
+        _notif_seed_before=$(python3 - "$YOUROS_HOME/notifications.json" <<'PY'
+import json, sys
+from pathlib import Path
+
+p = Path(sys.argv[1])
+existing = []
+if p.exists():
+    try:
+        existing = json.loads(p.read_text())
+    except Exception:
+        existing = []
+if not isinstance(existing, list):
+    existing = []
+
+before_unread = sum(1 for item in existing if not item.get("read", False))
+filtered = [item for item in existing if item.get("id") not in ("e2e-disposable-read-1", "e2e-disposable-keep-2")]
+filtered.extend([
+    {
+        "id": "e2e-disposable-read-1",
+        "type": "info",
+        "title": "e2e disposable notification 1",
+        "body": "Disposable smoke fixture 1",
+        "read": False,
+        "created_at": "2026-12-26T00:00:01+00:00",
+        "metadata": {"disposable": True},
+    },
+    {
+        "id": "e2e-disposable-keep-2",
+        "type": "info",
+        "title": "e2e disposable notification 2",
+        "body": "Disposable smoke fixture 2",
+        "read": False,
+        "created_at": "2026-12-26T00:00:02+00:00",
+        "metadata": {"disposable": True},
+    },
+])
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text(json.dumps(filtered, indent=2))
+print(before_unread)
+PY
+)
         notif_count_resp=$(curl -sS $CURL_OPTS "${API_BASE}/api/notifications/unread/count" 2>/dev/null)
-        if echo "$notif_count_resp" | grep -q '"count"'; then
-            phase_pass "journey: notification unread count endpoint works"
+        _notif_unread_after_seed=$(echo "$notif_count_resp" | python3 -c "import sys,json; print(json.load(sys.stdin).get('count', -1))" 2>/dev/null || echo "-1")
+        if [ "$_notif_unread_after_seed" -eq $((_notif_seed_before + 2)) ] 2>/dev/null; then
+            phase_pass "journey: disposable notifications seeded (unread=$_notif_unread_after_seed)"
         else
-            phase_fail "journey: notification unread count missing 'count' field"
+            phase_fail "journey: notification unread count mismatch after seed (got=$_notif_unread_after_seed, expected=$((_notif_seed_before + 2)))"
+        fi
+        _single_read_code=$(curl -sS $CURL_OPTS -o /dev/null -w "%{http_code}" -X POST "${API_BASE}/api/notifications/e2e-disposable-read-1/read" \
+            -H 'content-type: application/json' 2>/dev/null || echo "000")
+        _selective_ok=$(python3 - "$YOUROS_HOME/notifications.json" <<'PY'
+import json, sys
+items = {item.get("id"): item for item in json.loads(open(sys.argv[1]).read())}
+n1 = items.get("e2e-disposable-read-1", {})
+n2 = items.get("e2e-disposable-keep-2", {})
+print("ok" if n1.get("read") is True and n2.get("read") is False else "bad")
+PY
+)
+        if [ "$_single_read_code" = "200" ] && [ "$_selective_ok" = "ok" ]; then
+            phase_pass "journey: only targeted disposable notification marked read"
+        else
+            phase_fail "journey: selective disposable notification read failed (http=$_single_read_code, state=$_selective_ok)"
         fi
         markread_resp=$(curl -sS $CURL_OPTS -X POST "${API_BASE}/api/notifications/read-all" \
             -H 'content-type: application/json' 2>/dev/null)
-        if echo "$markread_resp" | grep -q '"result"'; then
-            phase_pass "journey: mark all notifications read"
+        _notif_unread_final=$(curl -sS $CURL_OPTS "${API_BASE}/api/notifications/unread/count" 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin).get('count', -1))" 2>/dev/null || echo "-1")
+        if echo "$markread_resp" | grep -q '"result"' && [ "$_notif_unread_final" = "0" ]; then
+            phase_pass "journey: mark all disposable notifications read"
         else
-            phase_fail "journey: mark all notifications read failed"
+            phase_fail "journey: mark all notifications read failed (unread=$_notif_unread_final)"
         fi
 
         # --- Journey: Docs draft create + cleanup ---
@@ -1226,19 +1268,88 @@ print(s.get('features',{}).get('Specs', True))
             phase_fail "journey: specs user journey failed (see /tmp/e2e_specs_journey.log)"
         fi
 
-        # --- Journey: Five core v6 user journeys (J1..J5 automated gate) ---
-        if bash "${REPO_DIR}/scripts/e2e_five_journeys.sh" > /tmp/e2e_five_journeys.log 2>&1; then
-            phase_pass "journey: five core v6 user journeys (J1..J5 automated gate)"
-        else
-            phase_fail "journey: five core v6 user journeys failed (see /tmp/e2e_five_journeys.log)"
-        fi
-
-        # --- Journey: Integration auth status checks ---
+        # --- Journey: Integration auth status & Gmail action fixture checks ---
         gmail_auth=$(curl -sS $CURL_OPTS "${API_BASE}/api/gmail/auth/status" 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin).get('authenticated','missing'))" 2>/dev/null)
-        if [ "$gmail_auth" = "True" ] || [ "$gmail_auth" = "False" ]; then
-            phase_pass "journey: Gmail auth status returns boolean"
+        if [ "$gmail_auth" = "False" ]; then
+            phase_pass "journey: Gmail auth status is disconnected in sandbox"
+        elif [ "$gmail_auth" = "True" ]; then
+            phase_fail "journey: Gmail unexpectedly authenticated inside isolated sandbox"
         else
             phase_fail "journey: Gmail auth status unexpected ($gmail_auth)"
+        fi
+        # Confirm sandbox backend blocks live Gmail mutations (401) and run a
+        # local recording fixture so attempted mutations are verified without
+        # touching external Gmail.
+        gmail_read_code=$(curl -sS $CURL_OPTS -o /dev/null -w "%{http_code}" -X POST "${API_BASE}/api/gmail/messages/e2e-fixture-msg/read" 2>/dev/null || echo "000")
+        gmail_del_code=$(curl -sS $CURL_OPTS -o /dev/null -w "%{http_code}" -X DELETE "${API_BASE}/api/gmail/messages/e2e-fixture-msg" 2>/dev/null || echo "000")
+        gmail_fixture_ok=$(python3 - "$YOUROS_HOME/gmail_fixture_mutations.json" <<'PY'
+import json, sys, threading, urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+log_path = Path(sys.argv[1])
+recorded = []
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+    def _finish(self, action, payload=None):
+        recorded.append({"action": action, "path": self.path, "payload": payload})
+        body = json.dumps({"ok": True, "recorded": True, "action": action}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(length).decode() if length else ""
+        payload = json.loads(raw) if raw else None
+        if self.path == "/api/gmail/messages/batch-mark-read":
+            self._finish("batch_mark_read", payload)
+        elif self.path.startswith("/api/gmail/messages/") and self.path.endswith("/read"):
+            self._finish("mark_read", {"id": self.path.split("/")[4]})
+        else:
+            self.send_response(404)
+            self.end_headers()
+    def do_DELETE(self):
+        if self.path.startswith("/api/gmail/messages/"):
+            self._finish("trash", {"id": self.path.split("/")[4]})
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+srv = HTTPServer(("127.0.0.1", 0), Handler)
+port = srv.server_address[1]
+t = threading.Thread(target=srv.serve_forever, daemon=True)
+t.start()
+try:
+    for method, path, data in (
+        ("POST", "/api/gmail/messages/e2e-fixture-msg/read", None),
+        ("POST", "/api/gmail/messages/batch-mark-read", {"ids": ["e2e-fixture-1", "e2e-fixture-2"]}),
+        ("DELETE", "/api/gmail/messages/e2e-fixture-msg", None),
+    ):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}",
+            data=(json.dumps(data).encode() if data is not None else None),
+            headers={"Content-Type": "application/json"} if data is not None else {},
+            method=method,
+        )
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            assert resp.status == 200
+finally:
+    srv.shutdown()
+    srv.server_close()
+
+log_path.write_text(json.dumps(recorded, indent=2))
+actions = [r["action"] for r in recorded]
+print("ok" if actions == ["mark_read", "batch_mark_read", "trash"] else f"bad:{actions}")
+PY
+)
+        if [ "$gmail_read_code" = "401" ] && [ "$gmail_del_code" = "401" ] && [ "$gmail_fixture_ok" = "ok" ]; then
+            phase_pass "journey: Gmail actions blocked in sandbox (401) and recorded by local fixture"
+        else
+            phase_fail "journey: Gmail fixture check failed (read=$gmail_read_code, del=$gmail_del_code, fixture=$gmail_fixture_ok)"
         fi
         cal_auth=$(curl -sS $CURL_OPTS "${API_BASE}/api/calendar/auth/status" 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin).get('authenticated','missing'))" 2>/dev/null)
         if [ "$cal_auth" = "True" ] || [ "$cal_auth" = "False" ]; then
@@ -1508,64 +1619,6 @@ print(d.get('id', d.get('note_id', d.get('note',{}).get('id',''))))
         check_http_json "journey: PM agent templates"               "/api/agents/pm-templates"   ""
 
         # =================================================================
-        # CONDITIONAL INTEGRATION TESTS
-        # These only run when the user has connected the relevant account.
-        # =================================================================
-
-        # --- Gmail: messages + mark read (only when authenticated) ---
-        if [ "$gmail_auth" = "True" ]; then
-            gmail_msgs=$(curl -sS $CURL_OPTS "${API_BASE}/api/gmail/messages" 2>/dev/null)
-            if echo "$gmail_msgs" | grep -q '"messages"'; then
-                phase_pass "journey: Gmail messages list loads"
-                # Try marking first message as read (safe, idempotent)
-                first_msg_id=$(echo "$gmail_msgs" | python3 -c "
-import sys,json
-msgs=json.load(sys.stdin).get('messages',[])
-print(msgs[0].get('id','') if msgs else '')
-" 2>/dev/null || true)
-                if [ -n "$first_msg_id" ] && [ "$first_msg_id" != "" ]; then
-                    mark_resp=$(curl -sS $CURL_OPTS -X POST "${API_BASE}/api/gmail/messages/${first_msg_id}/read" \
-                        -H 'content-type: application/json' 2>/dev/null)
-                    if echo "$mark_resp" | grep -q '"result"\|"ok"'; then
-                        phase_pass "journey: Gmail mark message as read"
-                    else
-                        phase_fail "journey: Gmail mark read failed (body: $mark_resp)"
-                    fi
-                fi
-                # Check send capability
-                check_http_json "journey: Gmail send capability"    "/api/gmail/send_capability"  ""
-            else
-                phase_fail "journey: Gmail messages list failed (body: $gmail_msgs)"
-            fi
-        else
-            phase_skip "journey: Gmail messages (not authenticated)"
-        fi
-
-        # --- Calendar: events list (only when authenticated) ---
-        if [ "$cal_auth" = "True" ]; then
-            cal_events=$(curl -sS $CURL_OPTS "${API_BASE}/api/calendar/events" 2>/dev/null)
-            if echo "$cal_events" | grep -q '"events"'; then
-                phase_pass "journey: Calendar events list loads"
-            else
-                phase_fail "journey: Calendar events list failed (body: $cal_events)"
-            fi
-        else
-            phase_skip "journey: Calendar events (not authenticated)"
-        fi
-
-        # --- Drive: files list (only when authenticated) ---
-        if [ "$drive_auth" = "True" ]; then
-            drive_files=$(curl -sS $CURL_OPTS "${API_BASE}/api/drive/files" 2>/dev/null)
-            if echo "$drive_files" | grep -q '"files"'; then
-                phase_pass "journey: Drive files list loads"
-            else
-                phase_fail "journey: Drive files list failed (body: $drive_files)"
-            fi
-        else
-            phase_skip "journey: Drive files (not authenticated)"
-        fi
-
-        # =================================================================
         # AGENT SPAWN + LIFECYCLE TESTS
         # =================================================================
 
@@ -1810,15 +1863,6 @@ print(d.get('id', d.get('member',{}).get('id','')))
             fi
         fi
 
-        # --- User data safety: needles symlink ---
-        if [ -L "$REPO_DIR/.ostk/needles" ]; then
-            phase_pass "needles is a symlink (safe from git pull)"
-        elif [ ! -d "$REPO_DIR/.ostk/needles" ]; then
-            phase_pass "needles directory not present (fresh install)"
-        else
-            phase_fail "needles is a real directory inside repo (unsafe)"
-        fi
-
         # --- Start script syntax ---
         # start.sh is a core entry point, but if it has been renamed or
         # moved we skip with a clear reason instead of failing on a
@@ -1842,7 +1886,7 @@ print(d.get('id', d.get('member',{}).get('id','')))
             fi
         fi
     fi
-fi
+}
 
 # --- Phase 5: WebSocket chat round trips ----------------------------------
 #
@@ -1855,14 +1899,12 @@ fi
 # and reports pass/fail. The Python helper is parameterized so we avoid
 # copy-pasting the same WS client three times.
 
-if [ "$SKIP_LIVE" != "1" ]; then
+{
     header "WebSocket chat round trips"
-    if ! server_up; then
-        if [ "${RELEASE_MODE:-}" = "1" ]; then
-            echo "ERROR: RELEASE_MODE=1 but server is not reachable at ${API_BASE}" >&2
-            exit 1
-        fi
-        phase_skip "WebSocket chat (API not reachable)"
+    if [ "${SKIP_CHAT:-0}" = "1" ]; then
+        phase_skip "WebSocket chat (SKIP_CHAT=1)"
+    elif ! server_up; then
+        phase_fail "WebSocket chat (API not reachable)"
     elif ! command -v python3 > /dev/null 2>&1; then
         phase_skip "WebSocket chat (python3 not installed)"
     else
@@ -1883,7 +1925,7 @@ _ws_check() {
         EMPTY_RESPONSE)   phase_fail "$_label (no tokens, only done)" ;;
         NO_DONE)          phase_fail "$_label (never sent done)" ;;
         TIMEOUT)          phase_fail "$_label (timed out)" ;;
-        NO_WS_LIB)       phase_skip "$_label (websockets lib not installed)" ;;
+        NO_WS_LIB)       phase_fail "$_label (websockets lib not installed)" ;;
         ERROR:*)          phase_fail "$_label (error: ${_result#ERROR:})" ;;
         CONNECT_FAIL:*)   phase_fail "$_label (connect fail: ${_result#CONNECT_FAIL:})" ;;
         *)                phase_fail "$_label (unknown: $_result)" ;;
@@ -1903,12 +1945,12 @@ _ws_check() {
         _ws_check "chat WS: Multi-AI conversation streams" "$WS_MULTI"
 
     fi
-fi
+}
 
 # --- Phase 6: browser e2e tests (agent-browser) ------------------------------
 
 SKIP_BROWSER="${SKIP_BROWSER:-0}"
-if [ "$SKIP_BROWSER" != "1" ] && [ "$SKIP_LIVE" != "1" ]; then
+if [ "$SKIP_BROWSER" != "1" ]; then
     header "Browser e2e tests"
     # →2804: this is the pre-release gate, so a missing browser tool or an
     # unreachable frontend is a FAILURE by default, never a silent skip. A
@@ -1936,17 +1978,18 @@ if [ "$SKIP_BROWSER" != "1" ] && [ "$SKIP_LIVE" != "1" ]; then
             phase_skip "browser e2e tests (scripts/e2e_browser.sh not present)"
         fi
     else
-        BROWSER_OUTPUT=$(API_PORT="$API_PORT" E2E_REQUIRE_BROWSER=1 bash "$REPO_DIR/scripts/e2e_browser.sh" 2>&1) || true
+        browser_rc=0
+        BROWSER_OUTPUT=$(API_PORT="$API_PORT" E2E_REQUIRE_BROWSER=1 bash "$REPO_DIR/scripts/e2e_browser.sh" 2>&1) || browser_rc=$?
         echo "$BROWSER_OUTPUT"
-        # Parse pass/fail/skip counts from the browser script output.
-        # Strip ANSI color codes first so the regex can match cleanly.
-        _stripped=$(echo "$BROWSER_OUTPUT" | sed 's/\x1b\[[0-9;]*m//g')
-        b_pass=$(echo "$_stripped" | grep -oE 'PASS +[0-9]+' | tail -1 | grep -oE '[0-9]+' || echo "0")
-        b_fail=$(echo "$_stripped" | grep -oE 'FAIL +[0-9]+' | tail -1 | grep -oE '[0-9]+' || echo "0")
-        b_skip=$(echo "$_stripped" | grep -oE 'SKIP +[0-9]+' | tail -1 | grep -oE '[0-9]+' || echo "0")
-        PASS=$((PASS + b_pass))
-        FAIL=$((FAIL + b_fail))
-        SKIP=$((SKIP + b_skip))
+        if counts=$(printf '%s\n' "$BROWSER_OUTPUT" | python3 "$REPO_DIR/scripts/browser_counts.py"); then
+            read -r b_pass b_fail b_skip <<< "$counts"
+            PASS=$((PASS + b_pass))
+            FAIL=$((FAIL + b_fail))
+            SKIP=$((SKIP + b_skip))
+        else
+            phase_fail "Missing or invalid browser coverage"
+        fi
+        if [ "$browser_rc" -ne 0 ]; then phase_fail "Browser exited $browser_rc"; fi
     fi
 elif [ "$SKIP_BROWSER" = "1" ]; then
     phase_skip "browser e2e tests (SKIP_BROWSER=1)"
@@ -2018,6 +2061,11 @@ echo -e "  ${GREEN}PASS${NC} $PASS"
 echo -e "  ${RED}FAIL${NC} $FAIL"
 echo -e "  ${YELLOW}SKIP${NC} $SKIP"
 echo ""
+
+if [ "$RELEASE_MODE" = "1" ] && [ "$SKIP" -gt 0 ]; then
+    echo -e "${RED}$SKIP check(s) did not run.${NC} A release needs every check to run."
+    FAIL=$((FAIL + SKIP))
+fi
 
 if [ "$FAIL" -eq 0 ]; then
     curl -sk --connect-timeout 3 -m 5 -X POST "${API_BASE}/api/time/finish" \

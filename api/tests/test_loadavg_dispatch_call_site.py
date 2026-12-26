@@ -14,8 +14,10 @@ Fails BEFORE fix: [loadavg] shows "0 open" (cached register) or is absent.
 Passes AFTER fix: [loadavg] shows "2 open" (live disk read).
 """
 
+import contextlib
 import json
 import os
+import select
 import subprocess
 import sys
 import tempfile
@@ -25,7 +27,8 @@ from pathlib import Path
 import pytest
 
 OSTK_BIN = os.environ.get("OSTK_BIN", "ostk")
-NOW_ISO = "2099-01-01T00:00:00Z"  # far-future last_seen → always alive
+NOW_ISO = "2099-01-01T00:00:00Z"  # far-future last_seen -> always alive
+_MCP_IO_TIMEOUT_S = 5.0
 
 
 def _write_issues(issues_path: Path, entries: list[dict]) -> None:
@@ -59,6 +62,34 @@ def _start_ostk_mcp(cwd: str) -> subprocess.Popen:
     )
 
 
+@contextlib.contextmanager
+def _managed_ostk_mcp(cwd: str):
+    proc = _start_ostk_mcp(cwd)
+    try:
+        yield proc
+    finally:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=_MCP_IO_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            pass
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                with contextlib.suppress(OSError):
+                    stream.close()
+
+
+def _readline_with_timeout(proc: subprocess.Popen, timeout: float = _MCP_IO_TIMEOUT_S) -> str:
+    assert proc.stdout is not None
+    ready, _, _ = select.select([proc.stdout], [], [], timeout)
+    if not ready:
+        raise TimeoutError(f"ostk MCP response timed out after {timeout}s")
+    return proc.stdout.readline()
+
+
 def _mcp_initialize(proc: subprocess.Popen) -> None:
     req = _mcp_line({
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -68,9 +99,10 @@ def _mcp_initialize(proc: subprocess.Popen) -> None:
             "clientInfo": {"name": "test", "version": "0"},
         },
     })
+    assert proc.stdin is not None
     proc.stdin.write(req)
     proc.stdin.flush()
-    proc.stdout.readline()  # consume initialize response
+    _readline_with_timeout(proc)  # consume initialize response
     # Required by MCP spec: client must send initialized notification before calling tools
     notif = _mcp_line({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
     proc.stdin.write(notif)
@@ -82,9 +114,10 @@ def _mcp_tool_call(proc: subprocess.Popen, call_id: int, name: str, args: dict) 
         "jsonrpc": "2.0", "id": call_id, "method": "tools/call",
         "params": {"name": name, "arguments": args},
     })
+    assert proc.stdin is not None
     proc.stdin.write(req)
     proc.stdin.flush()
-    raw = proc.stdout.readline()
+    raw = _readline_with_timeout(proc)
     return json.loads(raw)
 
 
@@ -117,17 +150,10 @@ def test_loadavg_line_present_and_nonzero():
             {"name": "agent-b", "status": "active", "last_seen": NOW_ISO},
         ])
 
-        proc = _start_ostk_mcp(tmpdir)
-        try:
+        with _managed_ostk_mcp(tmpdir) as proc:
             _mcp_initialize(proc)
             # Any tool call triggers the footer
             response = _mcp_tool_call(proc, 2, "search", {"query": "probe", "scope": "work"})
-        finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
 
     assert "result" in response, f"MCP error: {response}"
     content = response["result"]["content"]
@@ -141,7 +167,7 @@ def test_loadavg_line_present_and_nonzero():
     )
     assert loadavg_line is not None, (
         f"[loadavg] line missing from MCP tool response.\n"
-        f"dispatch.rs must call generate_loadavg_line() — see →1199.\n"
+        f"dispatch.rs must call generate_loadavg_line() (see →1199).\n"
         f"Full response text:\n{text}"
     )
 
@@ -153,7 +179,7 @@ def test_loadavg_line_present_and_nonzero():
         "The live disk read must show non-zero counts."
     )
     assert "0 open" not in loadavg_line, (
-        f"[loadavg] shows 0 open — cached register still in use.\n"
+        f"[loadavg] shows 0 open, cached register still in use.\n"
         f"Got: {loadavg_line!r}"
     )
 
@@ -178,16 +204,9 @@ def test_loadavg_fleet_nonzero():
             {"name": "fleet-3", "status": "active", "last_seen": NOW_ISO},
         ])
 
-        proc = _start_ostk_mcp(tmpdir)
-        try:
+        with _managed_ostk_mcp(tmpdir) as proc:
             _mcp_initialize(proc)
             response = _mcp_tool_call(proc, 2, "search", {"query": "probe", "scope": "work"})
-        finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
 
     text = response.get("result", {}).get("content", [{}])[0].get("text", "")
     loadavg_line = next(
@@ -195,6 +214,6 @@ def test_loadavg_fleet_nonzero():
     )
     assert loadavg_line is not None, f"[loadavg] missing: {text}"
     assert "fleet: 0/0" not in loadavg_line, (
-        f"[loadavg] fleet is 0/0 — agents.jsonl is not being read.\n"
+        f"[loadavg] fleet is 0/0, agents.jsonl is not being read.\n"
         f"Got: {loadavg_line!r}"
     )

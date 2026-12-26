@@ -209,6 +209,7 @@ export default function SpecWizard({ onComplete, onCancel }: Props) {
           </span>
           <button
             onClick={() => removeFromList(items, setItems, i)}
+            aria-label={`Remove ${item}`}
             className="text-slate-500 hover:text-red-600 dark:hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity"
           >
             <Icon name="close" size={16} />
@@ -224,11 +225,12 @@ export default function SpecWizard({ onComplete, onCancel }: Props) {
             if (e.key === "Enter") addToList(items, setItems, newItem, setNewItem);
           }}
           placeholder={placeholder}
-          className="flex-1 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+          className="flex-1 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
         />
         <button
           onClick={() => addToList(items, setItems, newItem, setNewItem)}
           disabled={!newItem.trim()}
+          aria-label="Add item"
           className="text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 disabled:opacity-30"
         >
           <Icon name="add" size={20} />
@@ -247,7 +249,7 @@ export default function SpecWizard({ onComplete, onCancel }: Props) {
             data-testid="mode-task"
             className={`flex-1 flex items-center justify-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-colors ${
               mode === "task"
-                ? "bg-slate-200 dark:bg-slate-700 text-white"
+                ? "bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white"
                 : "text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
             }`}
           >
@@ -259,7 +261,7 @@ export default function SpecWizard({ onComplete, onCancel }: Props) {
             data-testid="mode-spec"
             className={`flex-1 flex items-center justify-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-colors ${
               mode === "spec"
-                ? "bg-slate-200 dark:bg-slate-700 text-white"
+                ? "bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white"
                 : "text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
             }`}
           >
@@ -267,7 +269,11 @@ export default function SpecWizard({ onComplete, onCancel }: Props) {
             Spec
           </button>
         </div>
-        <button onClick={onCancel} className="ml-2 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300">
+        <button
+          onClick={onCancel}
+          aria-label="Close"
+          className="ml-2 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+        >
           <Icon name="close" size={20} />
         </button>
       </div>
@@ -288,7 +294,7 @@ export default function SpecWizard({ onComplete, onCancel }: Props) {
                 onChange={(e) => setTaskTitle(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter" && taskTitle.trim()) handleSaveTask(); }}
                 placeholder="e.g. Fix dark mode flicker on settings page"
-                className="w-full bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                className="w-full bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
                 data-testid="task-title"
                 autoFocus
               />
@@ -302,7 +308,7 @@ export default function SpecWizard({ onComplete, onCancel }: Props) {
                 value={taskDesc}
                 onChange={(e) => setTaskDesc(e.target.value)}
                 placeholder="Any extra context..."
-                className="w-full bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                className="w-full bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
                 data-testid="task-desc"
               />
             </div>
@@ -346,7 +352,7 @@ export default function SpecWizard({ onComplete, onCancel }: Props) {
                 </div>
                 <span
                   className={`text-xs ${
-                    i === stepIndex ? "text-white font-medium" : "text-slate-500"
+                    i === stepIndex ? "text-slate-900 dark:text-white font-medium" : "text-slate-500"
                   }`}
                 >
                   {s}
@@ -372,7 +378,7 @@ export default function SpecWizard({ onComplete, onCancel }: Props) {
                     onClick={() => setSpecType(opt.value)}
                     className={`flex items-start gap-3 rounded-xl border p-4 text-left transition-colors ${
                       specType === opt.value
-                        ? "border-blue-500 bg-blue-500/10 text-white"
+                        ? "border-blue-500 bg-blue-500/10 text-slate-900 dark:text-white"
                         : "border-slate-200 dark:border-slate-700 bg-slate-50/40 dark:bg-slate-800/40 text-slate-700 dark:text-slate-300 hover:border-slate-500"
                     }`}
                   >
@@ -396,7 +402,7 @@ export default function SpecWizard({ onComplete, onCancel }: Props) {
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="Name this spec..."
-                  className="w-full bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                  className="w-full bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
                   data-testid="wizard-title"
                   autoFocus
                 />
@@ -410,14 +416,14 @@ export default function SpecWizard({ onComplete, onCancel }: Props) {
                   onChange={(e) => setProblem(e.target.value)}
                   placeholder="e.g. PMs forget which tasks relate to their upcoming meetings, so they walk into meetings unprepared..."
                   rows={4}
-                  className="w-full bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
+                  className="w-full bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-3 text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
                   data-testid="wizard-problem"
                 />
               </div>
               {afterStatement && (
                 <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg px-4 py-3">
                   <p className="text-xs text-blue-600 dark:text-blue-400 mb-1">After this ships:</p>
-                  <p className="text-sm text-white">{afterStatement}</p>
+                  <p className="text-sm text-slate-900 dark:text-white">{afterStatement}</p>
                 </div>
               )}
             </div>
@@ -467,7 +473,7 @@ export default function SpecWizard({ onComplete, onCancel }: Props) {
                     onClick={() => setProduces(opt.value)}
                     className={`flex items-start gap-3 rounded-xl border p-4 text-left transition-colors ${
                       produces === opt.value
-                        ? "border-blue-500 bg-blue-500/10 text-white"
+                        ? "border-blue-500 bg-blue-500/10 text-slate-900 dark:text-white"
                         : "border-slate-200 dark:border-slate-700 bg-slate-50/40 dark:bg-slate-800/40 text-slate-700 dark:text-slate-300 hover:border-slate-500"
                     }`}
                   >
@@ -530,7 +536,7 @@ export default function SpecWizard({ onComplete, onCancel }: Props) {
 
           {step === "Review" && (
             <div className="space-y-4 text-sm">
-              <h3 className="text-white font-semibold text-base">{title}</h3>
+              <h3 className="text-slate-900 dark:text-white font-semibold text-base">{title}</h3>
 
               <div>
                 <h4 className="text-slate-600 dark:text-slate-400 text-xs uppercase tracking-wider mb-1">Type</h4>

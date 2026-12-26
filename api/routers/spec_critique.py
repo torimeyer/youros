@@ -77,9 +77,11 @@ def _resolve_spec_file(spec_path: str, active_repo: Path) -> Path:
             specs_dir() / rel_clean,
             drafts_dir() / rel_clean,
             active_repo / "docs" / "spec" / Path(rel_clean).name,
+            active_repo / "plans" / Path(rel_clean).name,
             specs_dir() / Path(rel_clean).name,
             drafts_dir() / Path(rel_clean).name,
             Path(config.PROJECT_ROOT) / rel_clean,
+            Path(config.PROJECT_ROOT) / "plans" / Path(rel_clean).name,
         ])
 
     allowed_roots = [
@@ -87,17 +89,16 @@ def _resolve_spec_file(spec_path: str, active_repo: Path) -> Path:
         drafts_dir().resolve(),
         youros_home().resolve(),
         (active_repo / "docs").resolve(),
+        (active_repo / "plans").resolve(),
         (Path(config.PROJECT_ROOT) / "docs").resolve(),
+        (Path(config.PROJECT_ROOT) / "plans").resolve(),
     ]
 
     for cand in candidates:
         if not cand.is_file():
             continue
         resolved = cand.resolve()
-        if any(
-            resolved == root or str(resolved).startswith(str(root) + os.sep)
-            for root in allowed_roots
-        ):
+        if any(resolved.is_relative_to(root) for root in allowed_roots):
             return resolved
 
     raise HTTPException(status_code=404, detail=f"Spec not found: {spec_path}")
@@ -211,6 +212,18 @@ def _extract_create_candidates(spec_text: str) -> list[str]:
     return found
 
 
+async def _communicate_or_kill(proc: Any, timeout: float = 20.0) -> tuple[bytes, bytes]:
+    try:
+        return await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        await proc.wait()
+        raise
+
+
 async def _run_optional_live_critique(
     runtime: str,
     model: Optional[str],
@@ -248,7 +261,36 @@ async def _run_optional_live_critique(
                 cwd=str(repo_root),
                 env=augmented_subprocess_env(_build_subprocess_env()),
             )
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=20.0)
+            out, _ = await _communicate_or_kill(proc, timeout=20.0)
+            if proc.returncode == 0 and out:
+                return out.decode("utf-8", errors="replace").strip()[:1500]
+        elif runtime == "codex":
+            from services import codex_provider
+
+            codex_bin = codex_provider.find_program() or resolve_cli_binary(
+                "codex", env_override="CODEX_CLI_PATH"
+            )
+            if not codex_bin:
+                return None
+            cmd = [
+                codex_bin,
+                "exec",
+                "--sandbox",
+                "read-only",
+                "--skip-git-repo-check",
+            ]
+            if model:
+                cmd.extend(["-m", model])
+            cmd.append(prompt)
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=str(repo_root),
+                env=augmented_subprocess_env(),
+            )
+            out, _ = await _communicate_or_kill(proc, timeout=20.0)
             if proc.returncode == 0 and out:
                 return out.decode("utf-8", errors="replace").strip()[:1500]
         else:
@@ -256,7 +298,7 @@ async def _run_optional_live_critique(
                 _build_subprocess_env as _build_claude_env,
             )
 
-            claude_bin = resolve_cli_binary("claude")
+            claude_bin = resolve_cli_binary("claude", env_override="CLAUDE_CLI_PATH")
             if not claude_bin:
                 return None
             cmd = [
@@ -288,7 +330,7 @@ async def _run_optional_live_critique(
                 cwd=str(repo_root),
                 env=augmented_subprocess_env(_build_claude_env()),
             )
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=20.0)
+            out, _ = await _communicate_or_kill(proc, timeout=20.0)
             if proc.returncode == 0 and out:
                 return out.decode("utf-8", errors="replace").strip()[:1500]
     except Exception as exc:
@@ -304,10 +346,13 @@ async def cross_critique_spec(
     """Run a Pre-Design Audit and structural cross-critique against the active repository."""
     req = body or SpecCrossCritiqueRequest()
     norm_runtime = (req.reviewer_runtime or "gemini").strip().lower()
-    if norm_runtime not in {"gemini", "claude"}:
+    if norm_runtime not in {"gemini", "claude", "codex"}:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported reviewer_runtime {req.reviewer_runtime!r}; expected 'gemini' or 'claude'.",
+            detail=(
+                f"Unsupported reviewer_runtime {req.reviewer_runtime!r}; "
+                "expected 'gemini', 'claude', or 'codex'."
+            ),
         )
 
     repo_root = spawn_pipeline.resolve_target_repo(req.repo_path)
@@ -378,8 +423,13 @@ async def cross_critique_spec(
             })
 
     audit_clear = len(matched_existing_files) == 0
-    effective_model = req.reviewer_model or (
-        "gemini-3.1-pro" if norm_runtime == "gemini" else "claude-sonnet-4-5"
+    default_models = {
+        "gemini": "gemini-3.1-pro",
+        "claude": "claude-sonnet-4-5",
+        "codex": "gpt-5-codex",
+    }
+    effective_model = req.reviewer_model or default_models.get(
+        norm_runtime, "claude-sonnet-4-5"
     )
     if audit_clear:
         summary = (

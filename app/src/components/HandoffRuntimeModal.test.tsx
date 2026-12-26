@@ -329,3 +329,53 @@ describe('HandoffRuntimeModal ostk tiered context pages integration (→3114)', 
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('HandoffRuntimeModal explains what will happen in plain words', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockedGet.mockResolvedValue({ available: false, pages: [] })
+  })
+
+  it('says a new agent picks up the work, and never says "runtime"', () => {
+    render(
+      <HandoffRuntimeModal
+        isOpen={true}
+        onClose={vi.fn()}
+        agentName="usage-builder"
+        currentModel="gemini-3.1-pro"
+      />
+    )
+
+    const dialog = screen.getByRole('dialog', { name: 'Continue with another AI' })
+    expect(dialog).toHaveTextContent('Starts a new agent that picks up where usage-builder left off.')
+    expect(dialog).toHaveTextContent('original request')
+    expect(screen.getByLabelText('Which AI')).toHaveValue('claude')
+    expect(screen.getByLabelText('Model')).toBeInTheDocument()
+    expect(screen.getByLabelText('Note for the new agent (optional)')).toBeInTheDocument()
+    expect(screen.getByTestId('confirm-handoff-btn')).toHaveTextContent('Start new agent')
+    expect(dialog.textContent).not.toMatch(/runtime|needle|hand ?off/i)
+    expect(screen.queryByTestId('handoff-still-running-note')).not.toBeInTheDocument()
+  })
+
+  it('warns that the current agent keeps going when it is still running', () => {
+    render(
+      <HandoffRuntimeModal
+        isOpen={true}
+        onClose={vi.fn()}
+        agentName="usage-builder"
+        currentModel="gemini-3.1-pro"
+        sourceStillRunning
+      />
+    )
+
+    expect(screen.getByTestId('handoff-still-running-note')).toHaveTextContent(
+      'usage-builder is still running and will not stop on its own.'
+    )
+  })
+
+  it('describes starting from a task without naming an agent', () => {
+    render(<HandoffRuntimeModal isOpen={true} onClose={vi.fn()} taskId="3096" />)
+
+    expect(screen.getByRole('dialog')).toHaveTextContent('Starts a new agent on task 3096.')
+  })
+})

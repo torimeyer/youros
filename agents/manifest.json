@@ -16,7 +16,7 @@
       ],
       "quality_gates": {
         "ac": [
-          "python3 -m pytest api/tests/ -x -q",
+          "api/.venv/bin/python3.13 -m pytest api/tests/ -x -q",
           "cd app && npx tsc -b"
         ],
         "review": [
@@ -33,7 +33,7 @@
       ],
       "quality_gates": {
         "ac": [
-          "python3 -m pytest api/tests/ -x -q"
+          "api/.venv/bin/python3.13 -m pytest api/tests/ -x -q"
         ],
         "review": [
           "security"
@@ -83,7 +83,7 @@
       ],
       "quality_gates": {
         "ac": [
-          "python3 -m pytest api/tests/ -x -q",
+          "api/.venv/bin/python3.13 -m pytest api/tests/ -x -q",
           "scripts/run-vitest.sh"
         ],
         "standards": ".standards.md"
@@ -170,7 +170,7 @@
     },
     "interactive-debug": {
       "name": "Interactive Debug",
-      "desc": "Walk through a tricky bug step by step \u2014 the agent asks one question at a time to narrow down the cause, instead of guessing from a one-shot description."
+      "desc": "Walk through a tricky bug step by step: the agent asks one question at a time to narrow down the cause, instead of guessing from a one-shot description."
     },
     "investor-update": {
       "name": "Investor Update",

@@ -359,9 +359,11 @@ printf '%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$AGENT_NAME" \
             -X POST "${API_BASE}/api/agents/${AGENT_NAME}/heartbeat" \
             > /dev/null 2>&1 || true
 
-        status=$(AGENT_NAME="$AGENT_NAME" curl -sSk --connect-timeout 3 -m 5 \
+        # AGENT_NAME goes on python3, which reads it. On curl it never reached
+        # the lookup, so a finished agent kept its loop for the full 45 minutes.
+        status=$(curl -sSk --connect-timeout 3 -m 5 \
             "${API_BASE}/api/agents" 2>/dev/null \
-            | python3 -c "
+            | AGENT_NAME="$AGENT_NAME" python3 -c "
 import os, sys, json
 try:
     d = json.load(sys.stdin)

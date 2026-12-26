@@ -150,7 +150,7 @@ class TestCheckIn:
                 "status": "running",
                 "task": "",
                 "source": "claude-code",
-                "description": "Claude Code session (cwd: /Users/tori/project)",
+                "description": "Claude Code session (cwd: /Users/alex/project)",
             }
         }
         with patch("routers.agents.agent_metadata", meta):

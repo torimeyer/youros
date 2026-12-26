@@ -167,59 +167,25 @@ def resolve_gemini_cli_model(model: Optional[str]) -> Optional[str]:
     return None
 
 
-def _nvm_version_sort_key(bin_dir: Path) -> tuple[int, ...]:
-    ver_str = bin_dir.parent.name.lstrip("vV")
-    parts: list[int] = []
-    for seg in ver_str.split("."):
-        digits = "".join(ch for ch in seg if ch.isdigit())
-        parts.append(int(digits) if digits else 0)
-    return tuple(parts)
-
-
 def _gemini_install_dirs() -> list[Path]:
     """Common locations where the gemini CLI (and node) may live when a
     non-interactive backend's PATH is minimal (for example under launchd).
 
-    Discovers ~/.nvm/versions/node/*/bin sorted newest-first alongside
-    npm global, ~/.local/bin, Windows AppData/npm, and Homebrew paths.
+    Delegates to ``services.cli_paths.extra_cli_dirs()`` so bundled, user-local,
+    Homebrew, and newest-first NVM Node directories share one lookup order.
     """
     import os
     from services.cli_paths import extra_cli_dirs
 
-    home = Path.home()
     dirs: list[Path] = []
-    override = os.environ.get("GEMINI_CLI_PATH")
+    override = os.environ.get("GEMINI_CLI_PATH", "").strip()
     if override:
-        p = Path(override)
+        p = Path(override).expanduser()
         dirs.append(p.parent if p.suffix or p.name == "gemini" else p)
-
-    dirs.extend(extra_cli_dirs())
-
-    nvm_nodes = home / ".nvm" / "versions" / "node"
-    try:
-        if nvm_nodes.is_dir():
-            nvm_bins = [p for p in nvm_nodes.glob("*/bin") if p.is_dir()]
-            nvm_bins.sort(key=_nvm_version_sort_key, reverse=True)
-            dirs.extend(nvm_bins)
-    except Exception:
-        pass
-
-    dirs += [
-        home / ".npm-global" / "bin",
-        home / ".local" / "bin",
-        Path("/opt/homebrew/bin"),
-        Path("/usr/local/bin"),
-        home / "node_modules" / ".bin",
-        Path("/usr/local/lib/node_modules/.bin"),
-    ]
-    deduped: list[Path] = []
-    seen: set[str] = set()
-    for d in dirs:
-        key = str(d)
-        if key not in seen:
-            seen.add(key)
-            deduped.append(d)
-    return deduped
+    for directory in extra_cli_dirs():
+        if directory not in dirs:
+            dirs.append(directory)
+    return dirs
 
 
 def _build_subprocess_env(api_key: Optional[str] = None) -> dict[str, str]:
@@ -272,28 +238,13 @@ def _resolve_gemini_api_key() -> str:
 
 
 def _find_gemini_binary() -> Optional[str]:
-    import os
-    from services import cli_paths
+    from services.cli_paths import resolve_cli_binary
 
-    override = os.environ.get("GEMINI_CLI_PATH", "").strip()
-    if override:
-        cand = Path(override).expanduser()
-        if cli_paths.is_safe_executable(cand):
-            return str(cand)
-
-    # 1. Standard PATH lookup (honors test patches to services.gemini_cli_provider.shutil.which).
-    found = shutil.which("gemini")
-    if found:
-        found_path = Path(found)
-        if cli_paths.is_safe_executable(found_path) or not found_path.exists():
-            return found
-
-    # 2. Fall back to install dirs (including Windows .cmd/.exe and NVM).
-    for d in _gemini_install_dirs():
-        resolved = cli_paths._probe_directory_for_binary(Path(d), "gemini")
-        if resolved:
-            return resolved
-    return None
+    return resolve_cli_binary(
+        "gemini",
+        env_override="GEMINI_CLI_PATH",
+        extra_dirs=_gemini_install_dirs(),
+    )
 
 
 async def is_gemini_cli_available(force: bool = False) -> bool:
@@ -1117,6 +1068,7 @@ async def stream_chat(
                 "Gemini CLI OAuth failed; retrying once with GEMINI_API_KEY."
             )
             outcome = await _run_attempt(prompt, session_args, api_key=fallback_api_key)
+            outcome["used_paid_api_key"] = True
             if outcome["start_error"]:
                 await websocket.send_json({"type": "error", "data": outcome["start_error"]})
                 return ""
@@ -1145,6 +1097,22 @@ async def stream_chat(
             _gemini_tab_session_lengths[tab_id] = (final_sid, len(messages) + 1)
 
     await websocket.send_json({"type": "done", "usage": outcome["usage"]})
+
+    if outcome.get("used_paid_api_key"):
+        try:
+            from services.chat_providers import _extract_chat_topic, _log_chat_completion
+
+            u = outcome.get("usage") or {}
+            _log_chat_completion(
+                model=model or "gemini-2.5-flash",
+                input_tokens=int(u.get("input_tokens", 0) or 0),
+                output_tokens=int(u.get("output_tokens", 0) or 0),
+                provider="gemini",
+                topic=_extract_chat_topic(messages),
+                auth_mode="api_key",
+            )
+        except Exception:
+            pass
 
     try:
         from services.chat_latency import TurnLatencySample, record_turn_latency

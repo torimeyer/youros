@@ -2,10 +2,14 @@
 requires-python = ">=3.11"
 dependencies = [
     "google-cloud-aiplatform>=1.71",
+    "PyYAML>=6.0",
+    "cryptography>=42.0.0",
+    "certifi>=2024.0.0",
 ]
 
 [tool.pytest.ini_options]
 timeout = 60
+timeout_method = "signal"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-m 'not enterprise'"
 markers = [

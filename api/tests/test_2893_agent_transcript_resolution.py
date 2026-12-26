@@ -63,7 +63,9 @@ def _reset_transcript_caches():
 
 
 def _project_label(project_root: Path) -> str:
-    return str(project_root).replace("/", "-").lstrip("-")
+    from services.youros_paths import encode_claude_project_slug
+
+    return encode_claude_project_slug(project_root).lstrip("-")
 
 
 def _write_orchestrator_session(project_dir: Path, session_id: str) -> Path:

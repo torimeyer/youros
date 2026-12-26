@@ -4007,7 +4007,7 @@ class TestResolveDefaultBackend:
     async def test_no_subscription_auto_falls_back_to_api_key(self):
         """When subscription is not available and preference is 'auto', the
         default must fall back to anthropic_api."""
-        with patch(
+        with patch("services.claude_code_provider.sign_in_check_failed", return_value=False), patch(
             "services.chat_providers.settings_store"
         ) as mock_settings, patch(
             "services.claude_code_provider.is_claude_code_available",

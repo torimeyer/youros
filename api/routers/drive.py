@@ -42,8 +42,11 @@ from services.google_auth import (
 from services.oauth_state import (
     _STATE_TTL_SECONDS,
     drive_oauth_states as _drive_oauth_states,
+    frontend_url as _frontend_url,
     load_drive_oauth_states as _load_oauth_states,
+    record_oauth_state,
     save_drive_oauth_states as _save_oauth_states,
+    validate_return_to as _validate_return_to,
 )
 
 router = APIRouter(tags=["drive"])
@@ -182,11 +185,15 @@ async def drive_auth_url(request: Request, return_to: str = ""):
     effective_return_to = _validate_return_to(return_to, f"{frontend}/drive", request)
     state = secrets.token_urlsafe(32)
     redirect_uri = build_redirect_uri(request)
-    _drive_oauth_states[state] = {
-        "return_to": effective_return_to,
-        "redirect_uri": redirect_uri,
-        "expires": time.time() + _STATE_TTL_SECONDS,
-    }
+    record_oauth_state(
+        _drive_oauth_states,
+        state,
+        {
+            "return_to": effective_return_to,
+            "redirect_uri": redirect_uri,
+            "expires": time.time() + _STATE_TTL_SECONDS,
+        },
+    )
     _save_oauth_states(_drive_oauth_states)
     url = get_auth_url(state, redirect_uri)
     return {"url": url}
@@ -207,11 +214,15 @@ async def drive_auth_url_for_calendar(request: Request, return_to: str = ""):
     effective_return_to = _validate_return_to(return_to, f"{frontend}/calendar", request)
     state = secrets.token_urlsafe(32)
     redirect_uri = build_redirect_uri(request)
-    _drive_oauth_states[state] = {
-        "return_to": effective_return_to,
-        "redirect_uri": redirect_uri,
-        "expires": time.time() + _STATE_TTL_SECONDS,
-    }
+    record_oauth_state(
+        _drive_oauth_states,
+        state,
+        {
+            "return_to": effective_return_to,
+            "redirect_uri": redirect_uri,
+            "expires": time.time() + _STATE_TTL_SECONDS,
+        },
+    )
     _save_oauth_states(_drive_oauth_states)
     url = get_auth_url(state, redirect_uri)
     return {"url": url}
@@ -232,18 +243,18 @@ async def drive_auth_url_for_gmail(request: Request, return_to: str = ""):
     effective_return_to = _validate_return_to(return_to, f"{frontend}/gmail", request)
     state = secrets.token_urlsafe(32)
     redirect_uri = build_redirect_uri(request)
-    _drive_oauth_states[state] = {
-        "return_to": effective_return_to,
-        "redirect_uri": redirect_uri,
-        "expires": time.time() + _STATE_TTL_SECONDS,
-    }
+    record_oauth_state(
+        _drive_oauth_states,
+        state,
+        {
+            "return_to": effective_return_to,
+            "redirect_uri": redirect_uri,
+            "expires": time.time() + _STATE_TTL_SECONDS,
+        },
+    )
     _save_oauth_states(_drive_oauth_states)
     url = get_auth_url(state, redirect_uri)
     return {"url": url}
-
-
-def _frontend_url(request: Request) -> str:
-    return os.environ.get("FRONTEND_URL", FRONTEND_URL_DEFAULT)
 
 
 # Module-level anchor for regression tests: the post-auth redirect
@@ -257,52 +268,6 @@ FRONTEND_DRIVE_URL = "/drive"
 def _frontend_drive_url(request: Request) -> str:
     """Build the default post-auth redirect URL at request time."""
     return f"{_frontend_url(request)}{FRONTEND_DRIVE_URL}"
-
-
-def _validate_return_to(return_to: str, default: str, request: Request) -> str:
-    """Validate and return a safe post-OAuth redirect target.
-
-    Accepts only exact same-origin URLs matching FRONTEND_URL or safe relative
-    paths starting with a single slash (blocking protocol-relative URLs,
-    backslashes, and authority spoofs). Anything else falls back to ``default``.
-    """
-    if not return_to or return_to != return_to.strip():
-        return default
-    if any(ch in return_to for ch in ("\r", "\n", "\x00", "\\")):
-        return default
-
-    frontend = _frontend_url(request).rstrip("/")
-    parsed_frontend = urllib.parse.urlparse(frontend)
-    expected_origin = (parsed_frontend.scheme.lower(), parsed_frontend.netloc.lower())
-
-    if return_to.startswith("/"):
-        if return_to.startswith("//") or return_to.startswith("/\\"):
-            return default
-        parsed_rel = urllib.parse.urlparse(return_to)
-        if parsed_rel.scheme or parsed_rel.netloc or "@" in parsed_rel.path:
-            return default
-        candidate = f"{frontend}{return_to}"
-        parsed_cand = urllib.parse.urlparse(candidate)
-        if (
-            (parsed_cand.scheme.lower(), parsed_cand.netloc.lower()) != expected_origin
-            or parsed_cand.username is not None
-            or parsed_cand.password is not None
-            or "@" in parsed_cand.netloc
-        ):
-            return default
-        return candidate
-
-    parsed = urllib.parse.urlparse(return_to)
-    if (
-        parsed.scheme.lower() not in ("http", "https")
-        or not parsed.netloc
-        or parsed.username is not None
-        or parsed.password is not None
-        or "@" in parsed.netloc
-        or (parsed.scheme.lower(), parsed.netloc.lower()) != expected_origin
-    ):
-        return default
-    return return_to
 
 
 # Drive OAuth callback is now handled by /api/auth/google/callback in auth.py.

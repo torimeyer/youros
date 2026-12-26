@@ -16,7 +16,7 @@ from typing import Any
 TOOLS: list[dict] = [
     {
         "name": "task.list",
-        "description": "List yourOS tasks (needles). Optionally filter by status or priority.",
+        "description": "List yourOS tasks. Optionally filter by status or priority.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -33,7 +33,7 @@ TOOLS: list[dict] = [
     },
     {
         "name": "task.add",
-        "description": "Create a new yourOS task (needle).",
+        "description": "Create a new yourOS task.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -115,6 +115,24 @@ async def handle_spec_list(_args: dict) -> Any:
     return {"docs": docs}
 
 
+def _local_api_base_url() -> str:
+    """Resolve the local backend base URL honoring PORT/UVICORN_PORT and localhost.crt."""
+    import os
+    from services.youros_paths import youros_home
+
+    raw_port = (
+        os.environ.get("PORT", "").strip()
+        or os.environ.get("UVICORN_PORT", "").strip()
+        or "8000"
+    )
+    try:
+        port = int(raw_port)
+    except ValueError:
+        port = 8000
+    scheme = "https" if (youros_home() / "localhost.crt").exists() else "http"
+    return f"{scheme}://127.0.0.1:{port}"
+
+
 async def handle_agent_spawn(args: dict) -> Any:
     import httpx
     payload = {
@@ -124,7 +142,9 @@ async def handle_agent_spawn(args: dict) -> Any:
         "description": args.get("description", args["prompt"][:80]),
     }
     async with httpx.AsyncClient(verify=False, timeout=10) as client:
-        resp = await client.post("https://127.0.0.1:8000/api/agents", json=payload)
+        resp = await client.post(
+            f"{_local_api_base_url()}/api/agents/spawn", json=payload
+        )
         resp.raise_for_status()
         return resp.json()
 

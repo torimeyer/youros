@@ -36,6 +36,12 @@ _user_drafts = _fake_root / "docs" / "draft"
 _user_specs.mkdir(parents=True, exist_ok=True)
 _user_drafts.mkdir(parents=True, exist_ok=True)
 
+# The app's own launcher sets this. Tests must not inherit it from a shell that
+# yourOS started, or sign-in redirects point at that server's address.
+os.environ.pop("FRONTEND_URL", None)
+
+os.environ["YOUROS_USER_SPECS_DIR"] = str(_user_specs)
+os.environ["YOUROS_USER_DRAFTS_DIR"] = str(_user_drafts)
 os.environ.setdefault("MYOS_USER_SPECS_DIR", str(_user_specs))
 os.environ.setdefault("MYOS_USER_DRAFTS_DIR", str(_user_drafts))
 
@@ -48,9 +54,10 @@ _config_mod.PROJECT_ROOT = _fake_root
 (_fake_root / "README.md").write_text("# Test Root")
 # Seed the fake root with real agentfiles so templates-based spawns work
 # without requiring each test to mock the agentfile parser.
-for agent_file in REAL_PROJECT_ROOT.glob("agents/*.agent"):
-    dest = _fake_root / "agents" / agent_file.name
+for agent_file in REAL_PROJECT_ROOT.glob("agents/**/*.agent"):
+    dest = _fake_root / agent_file.relative_to(REAL_PROJECT_ROOT)
     if not dest.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(agent_file, dest)
 
 # Also seed the manifest
@@ -133,6 +140,9 @@ def _isolate_settings_store(tmp_path, monkeypatch, request):
     seed = _Settings().model_dump()
     if is_ent:
         seed["enterprise_enabled"] = True
+        monkeypatch.setenv("YOUROS_TEAM_MODE_ENABLED", "1")
+    else:
+        monkeypatch.delenv("YOUROS_TEAM_MODE_ENABLED", raising=False)
     tmp_settings.write_text(_json.dumps(seed))
     monkeypatch.setattr(ss_mod, "SETTINGS_PATH", tmp_settings)
 
@@ -207,6 +217,144 @@ async def client():
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
+
+
+class _FakeProcStdin:
+    """Reusable mock for asyncio.subprocess.Process.stdin."""
+
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+        self.writes: list[bytes] = []
+        self.closed: bool = False
+        self.drained: int = 0
+
+    @property
+    def written(self) -> bytes:
+        return bytes(self._buffer)
+
+    def write(self, data: bytes | str) -> None:
+        chunk = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+        self._buffer.extend(chunk)
+        self.writes.append(chunk)
+
+    async def drain(self) -> None:
+        self.drained += 1
+
+    def close(self) -> None:
+        self.closed = True
+
+    def is_closing(self) -> bool:
+        return self.closed
+
+    async def wait_closed(self) -> None:
+        return None
+
+
+class _FakeProcStream:
+    """Reusable async stream reader mock for stdout/stderr bytes."""
+
+    def __init__(self, data: bytes = b"") -> None:
+        self.raw_bytes = bytes(data)
+        self._offset = 0
+
+    async def read(self, n: int = -1) -> bytes:
+        if self._offset >= len(self.raw_bytes):
+            return b""
+        if n is None or n < 0:
+            chunk = self.raw_bytes[self._offset:]
+            self._offset = len(self.raw_bytes)
+            return chunk
+        end = min(len(self.raw_bytes), self._offset + n)
+        chunk = self.raw_bytes[self._offset:end]
+        self._offset = end
+        return chunk
+
+    async def readline(self) -> bytes:
+        if self._offset >= len(self.raw_bytes):
+            return b""
+        nl = self.raw_bytes.find(b"\n", self._offset)
+        if nl == -1:
+            chunk = self.raw_bytes[self._offset:]
+            self._offset = len(self.raw_bytes)
+            return chunk
+        chunk = self.raw_bytes[self._offset:nl + 1]
+        self._offset = nl + 1
+        return chunk
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self) -> bytes:
+        line = await self.readline()
+        if not line:
+            raise StopAsyncIteration
+        return line
+
+
+class _CanonicalFakeProc:
+    """Canonical asyncio.subprocess.Process double shared across backend tests."""
+
+    def __init__(
+        self,
+        *,
+        returncode: int | None = 0,
+        pid: int = 42424,
+        stdout: bytes | str = b"",
+        stderr: bytes | str = b"",
+    ) -> None:
+        self.returncode: int | None = returncode
+        self._final_returncode: int = 0 if returncode is None else returncode
+        self.pid: int = pid
+        self._stdout_bytes = stdout.encode("utf-8") if isinstance(stdout, str) else bytes(stdout)
+        self._stderr_bytes = stderr.encode("utf-8") if isinstance(stderr, str) else bytes(stderr)
+        self.stdout = _FakeProcStream(self._stdout_bytes)
+        self.stderr = _FakeProcStream(self._stderr_bytes)
+        self.stdin = _FakeProcStdin()
+        self.killed: bool = False
+        self.terminated: bool = False
+
+    async def communicate(self, input: bytes | str | None = None) -> tuple[bytes, bytes]:
+        if input is not None:
+            self.stdin.write(input)
+            self.stdin.close()
+        if self.returncode is None:
+            self.returncode = self._final_returncode
+        return (self._stdout_bytes, self._stderr_bytes)
+
+    async def wait(self) -> int:
+        if self.returncode is None:
+            self.returncode = self._final_returncode
+        return self.returncode
+
+    def kill(self) -> None:
+        self.killed = True
+        self.returncode = -9
+
+    def terminate(self) -> None:
+        self.terminated = True
+        if self.returncode is None:
+            self.returncode = -15
+
+
+@pytest.fixture
+def make_fake_proc():
+    """Factory fixture returning a canonical fake async subprocess."""
+
+    def _factory(
+        *,
+        returncode: int | None = 0,
+        pid: int = 42424,
+        stdout: bytes | str = b"",
+        stderr: bytes | str = b"",
+    ) -> _CanonicalFakeProc:
+        return _CanonicalFakeProc(
+            returncode=returncode,
+            pid=pid,
+            stdout=stdout,
+            stderr=stderr,
+        )
+
+    return _factory
 
 
 @pytest_asyncio.fixture
@@ -371,8 +519,8 @@ def _reset_template_persona_cache():
 
 
 @pytest.fixture(autouse=True)
-def clear_costs_caches():
-    """Reset the costs aggregation cache and savings TTL cache before each test.
+def clear_costs_caches(tmp_path, monkeypatch):
+    """Reset the costs aggregation cache, SQLite usage ledger path, and savings TTL cache before each test.
 
     Both caches are module-level singletons that persist across tests.
     Without this reset, a test that warms the cache can cause a subsequent
@@ -382,9 +530,25 @@ def clear_costs_caches():
     import tempfile
     from pathlib import Path
     from routers import costs as costs_router
+    from routers import usage as usage_router
     from services.token_metrics import invalidate_savings_cache
+    from services.usage_ledger import get_usage_ledger
+
+    # Give each test an isolated YOUROS_HOME subdirectory so usage_ledger.db
+    # and any lazy data_path() callers never bleed across tests.
+    isolated_youros_home = tmp_path / "usage_fixture"
+    isolated_youros_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(get_usage_ledger(), "_explicit_db_path", isolated_youros_home / "usage_ledger.db")
+    monkeypatch.setattr(costs_router, "_local_sources_config_path", lambda: isolated_youros_home / "usage_sources.json")
+    monkeypatch.setenv("YOUROS_ENABLE_EXTERNAL_USAGE_IMPORT", "0")
+
+    ledger = get_usage_ledger()
+    ledger._initialized_for = None
+
+    costs_router._raw_events_cache.clear()
     costs_router._agg_cache.clear()
     costs_router._savings_cache.clear()
+    usage_router.reset_session_tokens_cache()
     # Redirect the savings disk snapshot to a per-test tmp file so cold-path
     # tests that patch _compute_savings_for_period still see a cache miss,
     # and so we never clobber the real user snapshot under ~/.youros/.
@@ -396,8 +560,11 @@ def clear_costs_caches():
         yield
     finally:
         costs_router._savings_snapshot_path = original_path_fn
+        costs_router._raw_events_cache.clear()
         costs_router._agg_cache.clear()
         costs_router._savings_cache.clear()
+        usage_router.reset_session_tokens_cache()
+        ledger._initialized_for = None
         invalidate_savings_cache()
         # Clean up per-test tmpdir. shutil.rmtree handles the case where a
         # background _refresh_savings_async thread raced teardown and wrote
@@ -598,7 +765,9 @@ def _reset_ostk_singleton():
 
     _clean()
     yield
-    _clean()
+    ostk_mod.ostk._socket_available = None
+    ostk_mod._audit_cache.clear()
+    ostk_mod._audit_tail.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -924,6 +1093,72 @@ def _guard_real_store_writes():
             f"Content before: {len(snap_threads or b'')} bytes, "
             f"after: {len(after_threads or b'')} bytes"
         )
+
+
+@pytest.fixture(autouse=True)
+def _guard_os_kill_in_tests(monkeypatch):
+    """Prevent tests with fake hardcoded PIDs from signalling unrelated OS processes.
+
+    On fresh Linux CI VMs, system/runner processes (such as GitHub Actions'
+    Runner.Worker) occupy low PIDs (1000-5000) that collide with hardcoded fake
+    PIDs in tests (e.g. 4242, 1234, 3131). Sending SIGTERM/SIGKILL to such a
+    PID kills the CI runner itself and hangs the job until the 20m watchdog.
+    Only allow non-zero signals to processes that are descendants of the
+    current pytest process; treat any other PID as absent (ProcessLookupError).
+    """
+    real_kill = os.kill
+    real_killpg = getattr(os, "killpg", None)
+    my_pid = os.getpid()
+
+    def _is_descendant(target_pid: int) -> bool:
+        if target_pid <= 0 or target_pid == my_pid:
+            return False
+        cur = target_pid
+        seen = set()
+        for _ in range(16):
+            if cur in seen or cur <= 1:
+                return False
+            seen.add(cur)
+            ppid = None
+            stat_path = Path(f"/proc/{cur}/stat")
+            if stat_path.exists():
+                try:
+                    raw = stat_path.read_text(encoding="utf-8", errors="replace")
+                    rparen = raw.rfind(")")
+                    if rparen != -1:
+                        fields = raw[rparen + 2:].split()
+                        if len(fields) >= 2:
+                            ppid = int(fields[1])
+                except Exception:
+                    ppid = None
+            if ppid is None:
+                try:
+                    out = subprocess.run(
+                        ["ps", "-o", "ppid=", "-p", str(cur)],
+                        capture_output=True, text=True, timeout=2,
+                    ).stdout.strip()
+                    ppid = int(out) if out else None
+                except Exception:
+                    return False
+            if ppid is None:
+                return False
+            if ppid == my_pid:
+                return True
+            cur = ppid
+        return False
+
+    def _safe_kill(pid: int, sig: int):
+        if sig != 0 and not _is_descendant(int(pid)):
+            raise ProcessLookupError(f"Blocked non-zero signal {sig} to non-child PID {pid} in test")
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(os, "kill", _safe_kill)
+    if real_killpg is not None:
+        def _safe_killpg(pgid: int, sig: int):
+            if sig != 0 and not _is_descendant(int(pgid)):
+                raise ProcessLookupError(f"Blocked non-zero signal {sig} to non-child PGID {pgid} in test")
+            return real_killpg(pgid, sig)
+        monkeypatch.setattr(os, "killpg", _safe_killpg)
 
 
 @pytest.fixture(autouse=True)

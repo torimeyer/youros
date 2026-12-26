@@ -667,4 +667,52 @@ describe('Transcripts page', () => {
 
     expect(screen.getByText('Transcripts')).toBeInTheDocument()
   })
+
+  it('shows a clear unavailable message instead of hanging on Loading when ?session= returns 404', async () => {
+    mockedApiGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/transcripts/missing-sess-404')) {
+        throw new Error('404 Not Found')
+      }
+      return mockTranscriptsResponse
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/transcripts?session=missing-sess-404']}>
+        <Transcripts />
+      </MemoryRouter>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Conversation unavailable')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/Could not find a saved transcript for this session/i)
+    ).toBeInTheDocument()
+  })
+
+  it('normalizes Windows backslash repo prefixes cleanly to the folder basename', async () => {
+    mockedApiGet.mockResolvedValue({
+      transcripts: [
+        {
+          session_id: 'win-repo-sess',
+          name: 'repo: C:\\Users\\tori\\claude\\torios\n\nVerify Windows transcript label',
+          project: '',
+          cwd: 'C:\\Users\\tori\\claude\\torios',
+          started_at: '2026-12-25 03:00 PM',
+          kind: 'interactive',
+          entrypoint: 'claude',
+          first_message: 'repo: C:\\Users\\tori\\claude\\torios\n\nVerify Windows transcript label',
+          message_counts: { user: 2, assistant: 2, tool_calls: 0 },
+          file_size_bytes: 1024,
+        },
+      ],
+      total: 1,
+    })
+    renderTranscripts()
+
+    expect(await screen.findByText('Verify Windows transcript label')).toBeInTheDocument()
+    expect(screen.getByText('torios')).toBeInTheDocument()
+    expect(screen.queryByText(/C:\\Users\\tori/)).not.toBeInTheDocument()
+  })
 })

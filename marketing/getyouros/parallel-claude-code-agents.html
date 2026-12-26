@@ -168,15 +168,20 @@
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>What yourOS adds</h2>
-      <p>yourOS puts agents next to the plan and tasks they came from. You can see which task each agent is on, approve or deny risky actions, and check the saved changes and test results before you combine the work.</p>
-      <div class="showcase-frame"><picture><source media="(max-width: 767px)" srcset="/assets/app/agents-phone.webp" width="860" height="1120"><img src="/assets/app/agents.webp" width="1920" height="1080" loading="lazy" alt="yourOS Agents screen with three agents running"></picture></div>
+      <p>yourOS puts agents next to the plan and tasks they came from, organized under four tabs: <strong>Active</strong>, <strong>Recent</strong>, <strong>Templates</strong>, and <strong>Teams</strong>. You can watch live <code>task.md</code> step progress, approve or deny risky actions, and check saved changes and test results before you combine the work.</p>
+      <ul>
+        <li><strong>Search and filtering vs. the sidebar count:</strong> searching or filtering on the Agents page narrows the visible worker rows (and hides the global "Cancel all" button while filtered), while the Agents badge in the left sidebar continues counting <strong>all live user-started workers</strong> across the workspace so active background work is never hidden from your total.</li>
+        <li><strong>"Continue with another AI":</strong> unlike switching models inside a chat tab, clicking <em>Continue with another AI</em> on an agent card starts a separate new background worker (Claude or Gemini) with the original request, the earlier working folder, saved context pages, and your transition note.</li>
+        <li><strong>Live progress and interruptions:</strong> live <code>task.md</code> checklists track milestones and remaining minutes, and any interrupted or failed turn leaves unfinished steps open. See the <a href="/claude-code-memory#live-plans">live task checklist guide</a> for an example and provider details.</li>
+      </ul>
+      <div class="showcase-frame"><picture><source media="(max-width: 767px)" srcset="/assets/app/agents-phone-v2.webp" width="860" height="1120"><img src="/assets/app/agents-v2.webp" width="1920" height="1080" loading="lazy" alt="yourOS Agents screen showing Active, Recent, Templates, and Teams tabs, three running workers, a live task.md checklist, and Continue with another AI buttons"></picture></div>
     </div>
   </section>
 
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>Try yourOS</h2>
-      <p>It is free, open source, and runs on macOS, Linux, and Windows.</p>
+      <p>It is free, open source, and runs on macOS and Linux.</p>
       <div class="hero-actions doc-actions">
         <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
         <a class="btn btn-secondary btn-lg" href="/privacy">Read the privacy page</a>

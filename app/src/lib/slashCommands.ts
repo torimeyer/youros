@@ -97,7 +97,7 @@ export function createSlashCommands(ctx: CommandContext): SlashCommand[] {
       keywords: ['commands', 'list', 'show'],
       trigger: () => {
         const lines = createSlashCommands(ctx).map(
-          (c) => `**${c.id}** — ${c.description}`,
+          (c) => `**${c.id}**: ${c.description}`,
         )
         ctx.addSystemMessage(`**Slash commands**\n\n${lines.join('\n')}`)
       },

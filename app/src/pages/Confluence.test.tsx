@@ -251,4 +251,64 @@ describe('Confluence page', () => {
       expect(screen.getByTestId('confluence-oauth-connect')).toBeInTheDocument()
     })
   })
+
+  it('ignores stale detail responses when switching between Confluence page IDs', async () => {
+    let resolveFirst!: (val: unknown) => void
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path.includes('/atlassian/status')) {
+        return Promise.resolve({ connected: true, email: 'user@example.com', site: 'example.atlassian.net' })
+      }
+      if (path.includes('/atlassian/confluence/pages')) {
+        return Promise.resolve({
+          pages: [
+            { id: '100', title: 'Page One', space_id: 'ENG', updated: '2026-04-28T00:00:00Z', url: 'https://example.atlassian.net/wiki/100' },
+            { id: '200', title: 'Page Two', space_id: 'ENG', updated: '2026-04-28T00:00:00Z', url: 'https://example.atlassian.net/wiki/200' },
+          ],
+        })
+      }
+      if (path.includes('/atlassian/confluence/page/100')) {
+        return new Promise((res) => {
+          resolveFirst = res
+        })
+      }
+      if (path.includes('/atlassian/confluence/page/200')) {
+        return Promise.resolve({
+          id: '200',
+          title: 'Page Two Detail',
+          space_id: 'ENG',
+          body_html: '<p>Page two body</p>',
+          created: '2026-01-01T00:00:00Z',
+          updated: '2026-04-28T00:00:00Z',
+          url: 'https://example.atlassian.net/wiki/200',
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderConfluence('/confluence/100')
+    await waitFor(() => expect(resolveFirst).toBeTypeOf('function'))
+
+    fireEvent.click(screen.getByRole('button', { name: /Back to pages/i }))
+    await waitFor(() => expect(screen.getByTestId('confluence-row-200')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('confluence-row-200'))
+
+    await waitFor(() => {
+      expect(screen.getByText('Page Two Detail')).toBeInTheDocument()
+    })
+
+    await act(async () => {
+      resolveFirst({
+        id: '100',
+        title: 'Stale Page One Detail',
+        space_id: 'ENG',
+        body_html: '<p>Page one body</p>',
+        created: '2026-01-01T00:00:00Z',
+        updated: '2026-04-28T00:00:00Z',
+        url: 'https://example.atlassian.net/wiki/100',
+      })
+    })
+
+    expect(screen.getByText('Page Two Detail')).toBeInTheDocument()
+    expect(screen.queryByText('Stale Page One Detail')).toBeNull()
+  })
 })

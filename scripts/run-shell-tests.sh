@@ -14,6 +14,7 @@
 cd "$(dirname "$0")" || exit 1
 
 SAFE_TESTS=(
+  test-youros-bail.sh
   test_adopt_youros_via_machined.sh
   test_agent_branch.sh
   test_auto_close_on_commit.sh
@@ -35,6 +36,13 @@ SAFE_TESTS=(
   test_worktree_reaper_squashed.sh
   test_worktree_status.sh
   test_youros_status.sh
+  tests/test_auto_merge_guard.sh
+  tests/test_e2e_browser_restore_guard.sh
+  tests/test_e2e_browser_wizard_guard.sh
+  tests/test_forbidden_path_guard.sh
+  tests/test_review_uses_git_show.sh
+  tests/test_uninstall_sh.sh
+  tests/test_youros_track_sh.sh
 )
 
 # LIVE group: needs the backend on :8000 (curl to it), or touches ~/.youros,
@@ -73,8 +81,6 @@ LIVE_TESTS=(
 #   throwaway state folder (YOUROS_WATCHDOG_STATE_DIR), which keeps the
 #   watchdog's startup cleanup from reaching the real launchd watchdog.
 #   test_entityfile_drift_guard.sh: needs .ostk/ENTITYFILE, which is not in the repo.
-#   test_safe_vitest_hook.sh: points at .claude/hooks/safe-vitest.sh, deleted in
-#     90d33124; the rule now lives in .claude/hooks/lib/rules/bash_guards.sh.
 #   test_release_conventions.sh: pre-push hook runs it; fails on release-note age.
 
 TESTS=("${SAFE_TESTS[@]}")

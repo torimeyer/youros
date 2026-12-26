@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import Timeline from './Timeline'
 import { useAppStore } from '../stores/app'
@@ -101,8 +101,8 @@ describe('Timeline page', () => {
     expect(screen.getByText('Agents')).toBeInTheDocument()
 
     // The gantt bar label shows "N tasks" or "N task"
-    expect(screen.getByText('2 needles')).toBeInTheDocument()
-    expect(screen.getByText('1 needle')).toBeInTheDocument()
+    expect(screen.getByText('2 tasks')).toBeInTheDocument()
+    expect(screen.getByText('1 task')).toBeInTheDocument()
   })
 
   it('shows empty message when no tasks match', async () => {
@@ -111,10 +111,45 @@ describe('Timeline page', () => {
     renderTimeline()
 
     await waitFor(() => {
-      expect(screen.getByText(/No needles to display/)).toBeInTheDocument()
+      expect(screen.getByText(/No tasks to display/)).toBeInTheDocument()
     })
     // EmptyState primitive renders with data-testid
     expect(screen.getByTestId('empty-state')).toBeInTheDocument()
+  })
+
+  it('navigates between months with Previous month and Next month buttons', async () => {
+    mockedApiGet.mockResolvedValue({ tasks: [] })
+    renderTimeline()
+
+    const now = new Date()
+    const currentMonthLabel = new Date(now.getFullYear(), now.getMonth(), 1).toLocaleDateString('en-US', {
+      month: 'long',
+      year: 'numeric',
+    })
+    const prevMonthLabel = new Date(now.getFullYear(), now.getMonth() - 1, 1).toLocaleDateString('en-US', {
+      month: 'long',
+      year: 'numeric',
+    })
+    const nextMonthLabel = new Date(now.getFullYear(), now.getMonth() + 1, 1).toLocaleDateString('en-US', {
+      month: 'long',
+      year: 'numeric',
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText(currentMonthLabel)).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Previous month' }))
+    expect(screen.getByText(prevMonthLabel)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next month' }))
+    expect(screen.getByText(currentMonthLabel)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next month' }))
+    expect(screen.getByText(nextMonthLabel)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Today' }))
+    expect(screen.getByText(currentMonthLabel)).toBeInTheDocument()
   })
 
   it('PageHeader renders the page title', async () => {

@@ -170,29 +170,6 @@ async def _github_get(path: str, params: Optional[dict] = None) -> dict | list:
         raise RuntimeError(f"Could not reach GitHub: {exc}") from exc
 
 
-async def _github_post(path: str, body: dict) -> dict:
-    """Make an authenticated POST request to the GitHub API."""
-    if _breaker_is_open():
-        raise RuntimeError("GitHub API is temporarily unavailable. Try again in a few minutes.")
-
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                f"{GITHUB_API_BASE}{path}",
-                headers=_headers(),
-                json=body,
-            )
-            if resp.status_code >= 400:
-                _breaker_record_failure()
-                detail = resp.json().get("message", resp.text) if resp.headers.get("content-type", "").startswith("application/json") else resp.text
-                raise RuntimeError(f"GitHub API error ({resp.status_code}): {detail}")
-            _breaker_record_success()
-            return resp.json()
-    except httpx.HTTPError as exc:
-        _breaker_record_failure()
-        raise RuntimeError(f"Could not reach GitHub: {exc}") from exc
-
-
 async def verify_token() -> dict:
     """Verify the token works and return user info."""
     data = await _github_get("/user")

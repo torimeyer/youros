@@ -290,7 +290,6 @@ async def test_get_settings_returns_new_user_state_fields_after_patch(client, se
             "onboarded": True,
             "accent_color": "purple",
             "default_model": "@gemini",
-            "use_ostk_terms": True,
         })
         resp = await client.get("/api/settings")
 
@@ -298,7 +297,6 @@ async def test_get_settings_returns_new_user_state_fields_after_patch(client, se
     assert data["onboarded"] is True
     assert data["accent_color"] == "purple"
     assert data["default_model"] == "@gemini"
-    assert data["use_ostk_terms"] is True
 
 
 @pytest.mark.asyncio
@@ -313,7 +311,6 @@ async def test_fresh_settings_file_includes_onboarded(tmp_path):
         data = json.loads(fresh_path.read_text())
 
     assert data["onboarded"] is False
-    assert data["use_ostk_terms"] is False
     assert data["accent_color"] == "blue"
     assert data["default_model"] == "@claude"
 
@@ -325,7 +322,6 @@ async def test_default_settings_include_onboarded_false():
     from models.schemas import Settings
     defaults = Settings()
     assert defaults.onboarded is False
-    assert defaults.use_ostk_terms is False
     assert defaults.accent_color == "blue"
     assert defaults.default_model == "@claude"
 
@@ -342,16 +338,6 @@ async def test_patch_onboarded_then_accent_preserves_both(client, settings_file)
     data = resp.json()
     assert data["onboarded"] is True
     assert data["accent_color"] == "purple"
-
-
-@pytest.mark.asyncio
-async def test_patch_use_ostk_terms_persists(client, settings_file):
-    """Toggling ostk terms should persist on the server."""
-    with patch("services.settings_store.SETTINGS_PATH", settings_file):
-        await client.patch("/api/settings", json={"use_ostk_terms": True})
-        resp = await client.get("/api/settings")
-
-    assert resp.json()["use_ostk_terms"] is True
 
 
 # --- Tour, What's New, and custom agent templates persistence ---
@@ -1120,3 +1106,41 @@ async def test_patch_mcp_servers_new_entry_with_real_token_saves(client, setting
 
     saved = json.loads(settings_file.read_text())
     assert saved["mcp_servers"][0]["auth_token"] == "tok-new-real-Qq55"
+
+
+@pytest.mark.asyncio
+async def test_chat_backend_status_runs_probes_concurrently_and_honors_antigravity_cache(client, monkeypatch):
+    """Steps 50 & 51: routine Settings polls run probes in parallel and avoid forcing a 15s agy subprocess."""
+    import asyncio
+    import time
+    from services import antigravity_provider, claude_code_provider, gemini_cli_provider
+
+    forced_calls: list[bool] = []
+
+    async def _slow_claude(*, force: bool = False):
+        await asyncio.sleep(0.15)
+        return True
+
+    async def _slow_gemini(*, force: bool = False):
+        await asyncio.sleep(0.15)
+        return False
+
+    async def _cached_agy(*, force: bool = False):
+        forced_calls.append(force)
+        await asyncio.sleep(0.15)
+        return "ready"
+
+    monkeypatch.setattr(claude_code_provider, "is_claude_code_available", _slow_claude)
+    monkeypatch.setattr(gemini_cli_provider, "is_gemini_cli_available", _slow_gemini)
+    monkeypatch.setattr(antigravity_provider, "status", _cached_agy)
+
+    t0 = time.monotonic()
+    resp = await client.get("/api/settings/chat-backend-status")
+    elapsed = time.monotonic() - t0
+
+    assert resp.status_code == 200
+    assert forced_calls == [False]
+    assert elapsed < 0.35
+    body = resp.json()
+    assert body["claude_code_available"] is True
+    assert body["antigravity"] == "ready"

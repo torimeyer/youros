@@ -109,7 +109,7 @@ describe('Specs page', () => {
       if (path === '/specs/templates') return Promise.resolve({ templates: [] })
       // Return empty tasks for linked tasks endpoint
       if (path.includes('/tasks')) return Promise.resolve({ tasks: [] })
-      // Preflight check inside buildSpec — return empty conflicts so the build POST fires
+      // Preflight check inside buildSpec: return empty conflicts so the build POST fires
       if (path.includes('spawn-preflight')) return Promise.resolve({ conflicts: [] })
       return Promise.resolve({})
     })
@@ -530,7 +530,7 @@ describe('Specs page', () => {
 
   // Regression(→1598): a draft with no AC must show a plain "No acceptance
   // criteria yet" message, NOT a spinning "Generating..." indicator.
-  // The old spinner was a static conditional with no backing fetch — it lied
+  // The old spinner was a static conditional with no backing fetch; it lied
   // to the user and never resolved.
   it('shows no-criteria message (not a spinner) for a draft with no acceptance criteria', async () => {
     mockedApiGet.mockImplementation((path: string) => {
@@ -1370,7 +1370,7 @@ describe('Specs page', () => {
         template_id: 'new-feature',
         title: 'New Feature',
         note: '',
-        kind: 'spec',
+        kind: 'draft',
       })
     })
 
@@ -1382,7 +1382,7 @@ describe('Specs page', () => {
       expect(matches.length).toBeGreaterThanOrEqual(2)
     })
 
-    // Also verify structured user_inputs are sent with kind: "spec".
+    // Also verify structured user_inputs are sent with the kind requested by the modal.
     fireEvent.click(screen.getByTestId('plan-template-bug-fix'))
     await waitFor(() => {
       expect(screen.getByPlaceholderText('Describe the failure')).toBeInTheDocument()
@@ -1396,8 +1396,8 @@ describe('Specs page', () => {
       expect(mockedApiPost).toHaveBeenCalledWith('/specs/from-template', {
         template_id: 'bug-fix',
         title: 'Bug Fix',
-        note: 'What is broken?: Template saves as draft instead of spec',
-        kind: 'spec',
+        note: '',
+        kind: 'draft',
         inputs: {
           symptom: 'Template saves as draft instead of spec',
         },
@@ -2171,6 +2171,34 @@ describe('inline spec body editing', () => {
       expect(screen.queryByTestId('spec-body-textarea')).not.toBeInTheDocument()
       expect(screen.getByTestId('edit-spec-body-button')).toBeInTheDocument()
     })
+  })
+
+  it('keeps the typed text and explains when the spec changed during editing', async () => {
+    const mockedApiPatch = vi.mocked(api.patch)
+    mockedApiPatch.mockRejectedValue(Object.assign(new Error('conflict'), { status: 409 }))
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs')
+        return Promise.resolve({ docs: [{ ...mockDocsResponse.docs[0], spec_revision: 6 }] })
+      if (path === '/specs/templates') return Promise.resolve({ templates: [] })
+      if (path.includes('/tasks')) return Promise.resolve({ tasks: [] })
+      return Promise.resolve({})
+    })
+    renderSpecs()
+    await waitFor(() => expect(screen.getByText('onboarding flow')).toBeInTheDocument())
+    const card = screen
+      .getAllByTestId('spec-card')
+      .find((c) => c.textContent?.includes('onboarding flow'))!
+    fireEvent.click(card)
+    fireEvent.click(await screen.findByTestId('edit-spec-body-button'))
+    fireEvent.change(screen.getByTestId('spec-body-textarea'), { target: { value: 'My edit' } })
+    fireEvent.click(screen.getByTestId('save-spec-body-button'))
+
+    expect(await screen.findByText(/this spec changed while you were editing/i)).toBeInTheDocument()
+    expect(mockedApiPatch).toHaveBeenCalledWith('/specs/docs/draft/onboarding-flow.md/body', {
+      body: 'My edit',
+      expected_revision: 6,
+    })
+    expect((screen.getByTestId('spec-body-textarea') as HTMLTextAreaElement).value).toBe('My edit')
   })
 
   it('Cancel returns to read mode without saving', async () => {
@@ -3338,5 +3366,317 @@ describe('→3107: Specs History shows all completed specs across statuses and d
 
     fireEvent.change(searchInput, { target: { value: '' } })
     expect(screen.getAllByTestId('spec-card')).toHaveLength(30)
+  })
+})
+
+describe('Specs cross-session delivery sync and receipt polish', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    })
+  })
+
+  it('does not render ReceiptPanel or Missing Proof while building with only open tasks, showing calm neutral note instead', async () => {
+    mockedApiGet.mockImplementation((reqPath: string) => {
+      if (reqPath === '/specs') {
+        return Promise.resolve({
+          docs: [
+            {
+              path: 'docs/spec/active-build.md',
+              filename: 'active-build.md',
+              title: 'Active Build Spec',
+              spec_id: 'S055',
+              status: 'in-progress',
+              created_at: '2026-12-25T10:00:00Z',
+              promoted_at: '2026-12-25T10:05:00Z',
+              body: '- [ ] Build step one',
+              task_ids: ['t-open-1'],
+              task_summary: { total: 2, open: 2, closed: 0 },
+            },
+          ],
+        })
+      }
+      if (reqPath === '/specs/templates') return Promise.resolve({ templates: [] })
+      if (reqPath.includes('/tasks') && !reqPath.includes('/receipt')) {
+        return Promise.resolve({
+          tasks: [
+            { id: 't-open-1', title: 'Task 1', status: 'open', assigned_agent: 'builder-1' },
+            { id: 't-open-2', title: 'Task 2', status: 'open', assigned_agent: 'builder-2' },
+          ],
+        })
+      }
+      if (reqPath.includes('/receipt')) {
+        return Promise.resolve({
+          verified: false,
+          commits: [],
+          diff_stat: '',
+          changed_files: [],
+          trace_linked: false,
+          test_runs: [],
+          missing_reasons: ['No commits found'],
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderSpecs()
+    const card = await screen.findByText('Active Build Spec')
+    fireEvent.click(card.closest('[data-testid="spec-card"]')!)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-waiting-note')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('receipt-waiting-note')).toHaveTextContent(
+      'Waiting for first commit and test run from builder agents.'
+    )
+    expect(screen.queryByText('Missing Proof')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('receipt-panel')).not.toBeInTheDocument()
+  })
+
+  it('renders ReceiptPanel once at least one linked task is closed', async () => {
+    mockedApiGet.mockImplementation((reqPath: string) => {
+      if (reqPath === '/specs') {
+        return Promise.resolve({
+          docs: [
+            {
+              path: 'docs/spec/partial-build.md',
+              filename: 'partial-build.md',
+              title: 'Partial Build Spec',
+              spec_id: 'S056',
+              status: 'in-progress',
+              created_at: '2026-12-25T10:00:00Z',
+              promoted_at: '2026-12-25T10:05:00Z',
+              body: '- [x] Step one\n- [ ] Step two',
+              task_ids: ['t-closed-1', 't-open-2'],
+              task_summary: { total: 2, open: 1, closed: 1 },
+            },
+          ],
+        })
+      }
+      if (reqPath === '/specs/templates') return Promise.resolve({ templates: [] })
+      if (reqPath.includes('/tasks') && !reqPath.includes('/receipt')) {
+        return Promise.resolve({
+          tasks: [
+            { id: 't-closed-1', title: 'Task 1', status: 'closed', assigned_agent: 'builder-1' },
+            { id: 't-open-2', title: 'Task 2', status: 'open', assigned_agent: 'builder-2' },
+          ],
+        })
+      }
+      if (reqPath.includes('/receipt') && !reqPath.includes('/by-id/')) {
+        return Promise.resolve({
+          verified: true,
+          commits: [{ sha: 'aaaa1111bbbb2222', short_sha: 'aaaa111', subject: 'Done', timestamp: '2026-12-25T11:00:00Z' }],
+          diff_stat: '1 file changed',
+          changed_files: ['a.ts'],
+          trace_linked: true,
+          test_runs: [{ command: 'vitest', exit_code: 0, timestamp: '2026-12-25T11:01:00Z' }],
+          missing_reasons: [],
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderSpecs()
+    const card = await screen.findByText('Partial Build Spec')
+    fireEvent.click(card.closest('[data-testid="spec-card"]')!)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-status-verified')).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('receipt-waiting-note')).not.toBeInTheDocument()
+  })
+
+  it('displays canonical repo basename pill and Ready for review badge on spec cards', async () => {
+    mockedApiGet.mockImplementation((reqPath: string) => {
+      if (reqPath === '/specs') {
+        return Promise.resolve({
+          docs: [
+            {
+              path: 'docs/spec/review-spec.md',
+              filename: 'review-spec.md',
+              title: 'Ready Review Spec',
+              spec_id: 'S060',
+              status: 'in-progress',
+              repo_path: '/Users/dev/code/storefront',
+              target_branch: 'main',
+              delivery_state: 'ready_for_review',
+              created_at: '2026-12-25T10:00:00Z',
+              promoted_at: '2026-12-25T10:05:00Z',
+              body: '- [ ] Verified',
+            },
+            {
+              path: 'docs/spec/done-spec.md',
+              filename: 'done-spec.md',
+              title: 'Completed Repo Spec',
+              spec_id: 'S061',
+              status: 'complete',
+              repo_path: '/Users/dev/code/web-app',
+              delivery_state: 'merged',
+              created_at: '2026-12-25T09:00:00Z',
+              promoted_at: '2026-12-25T09:05:00Z',
+              body: '- [x] Done',
+            },
+          ],
+        })
+      }
+      if (reqPath === '/specs/templates') return Promise.resolve({ templates: [] })
+      if (reqPath.includes('/tasks')) return Promise.resolve({ tasks: [] })
+      return Promise.resolve({})
+    })
+
+    renderSpecs()
+    await waitFor(() => expect(screen.getByText('Ready Review Spec')).toBeInTheDocument())
+
+    const repoPill = screen.getByTestId('spec-repo-pill')
+    expect(repoPill).toHaveTextContent('storefront')
+    const deliveryBadge = screen.getByTestId('spec-delivery-state-badge')
+    expect(deliveryBadge).toHaveTextContent('Ready for review')
+    expect(deliveryBadge.className).toContain('bg-amber-50')
+    expect(deliveryBadge.className).toContain('text-amber-800')
+
+    // Completed spec in history should NOT show Ready for review badge
+    fireEvent.click(screen.getByTestId('show-history-button'))
+    await waitFor(() => expect(screen.getByText('Completed Repo Spec')).toBeInTheDocument())
+    expect(screen.getByTestId('spec-repo-pill')).toHaveTextContent('web-app')
+    expect(screen.queryByTestId('spec-delivery-state-badge')).not.toBeInTheDocument()
+  })
+
+  it('opens Import from plan modal, lists plans with Already tracked badge, and imports a plan via POST /specs/from-plan', async () => {
+    mockedApiGet.mockImplementation((reqPath: string) => {
+      if (reqPath === '/specs') return Promise.resolve({ docs: [] })
+      if (reqPath === '/specs/templates') return Promise.resolve({ templates: [] })
+      if (reqPath === '/specs/plans') {
+        return Promise.resolve({
+          plans: [
+            {
+              filename: '2026-12-25-tracked-plan.md',
+              path: '/Users/dev/.youros/plans/2026-12-25-tracked-plan.md',
+              title: 'Tracked Plan',
+              already_tracked_spec_id: 'S019',
+            },
+            {
+              filename: '2026-12-25-new-plan.md',
+              path: '/Users/dev/.youros/plans/2026-12-25-new-plan.md',
+              title: 'Fresh Architecture Plan',
+            },
+          ],
+        })
+      }
+      return Promise.resolve({})
+    })
+    mockedApiPost.mockResolvedValue({
+      spec_id: 'S077',
+      path: '/Users/dev/.youros/specs/2026-12-25-fresh-architecture-plan.md',
+    })
+
+    renderSpecs()
+    await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+
+    fireEvent.click(screen.getByTestId('import-from-plan-button'))
+
+    await waitFor(() => {
+      expect(mockedApiGet).toHaveBeenCalledWith('/specs/plans')
+      expect(screen.getByTestId('import-from-plan-modal')).toBeInTheDocument()
+    })
+
+    expect(screen.getByText('Tracked Plan')).toBeInTheDocument()
+    expect(screen.getByText('Already tracked (S019)')).toBeInTheDocument()
+    expect(screen.getByText('Fresh Architecture Plan')).toBeInTheDocument()
+
+    const importButtons = screen.getAllByTestId('import-plan-submit')
+    expect(importButtons).toHaveLength(1)
+    fireEvent.click(importButtons[0])
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/specs/from-plan',
+        expect.objectContaining({
+          plan_path: '/Users/dev/.youros/plans/2026-12-25-new-plan.md',
+        })
+      )
+    })
+  })
+
+  it('SpecBody renders headings and bold text with light-mode readable contrast classes', () => {
+    const { container } = render(
+      <SpecBody body={'# Top Heading\n## Sub Heading\nParagraph with **bold text** here.'} />
+    )
+    const h2 = container.querySelector('h2')
+    const h3 = container.querySelector('h3')
+    const strong = container.querySelector('strong')
+    expect(h2?.className).toContain('text-slate-900')
+    expect(h2?.className).toContain('dark:text-white')
+    expect(h3?.className).toContain('text-slate-900')
+    expect(h3?.className).toContain('dark:text-white')
+    expect(strong?.className).toContain('text-slate-900')
+    expect(strong?.className).toContain('dark:text-white')
+  })
+
+  it('does not trigger a runaway HTTP flood when polling linked tasks during a build and stops once tasks close', async () => {
+    vi.useFakeTimers()
+    try {
+      let tasksCalls = 0
+      let taskStatus = 'open'
+      mockedApiGet.mockImplementation((reqPath: string) => {
+        if (reqPath === '/specs') {
+          return Promise.resolve({
+            docs: [
+              {
+                path: 'docs/spec/auth-system.md',
+                filename: 'auth-system.md',
+                title: 'auth system',
+                status: 'spec',
+                created_at: '2026-03-15T00:00:00Z',
+                promoted_at: '2026-03-20T00:00:00Z',
+                body: '## Overview\n- [ ] sign in flow',
+                acceptance_criteria: [{ text: 'sign in flow', checked: false }],
+                task_summary: { total: 1, open: 1, closed: 0 },
+              },
+            ],
+          })
+        }
+        if (reqPath === '/specs/templates') return Promise.resolve({ templates: [] })
+        if (reqPath.includes('spawn-preflight')) return Promise.resolve({ conflicts: [] })
+        if (reqPath.includes('/tasks')) {
+          tasksCalls += 1
+          return Promise.resolve({
+            tasks: [{ id: 't1', title: 'sign in flow', status: taskStatus }],
+            claims: [],
+          })
+        }
+        return Promise.resolve({})
+      })
+      mockedApiPost.mockResolvedValue({ agents: ['agent-1'], message: 'Build started' })
+
+      const { unmount } = renderSpecs()
+      await vi.advanceTimersByTimeAsync(50)
+
+      const cards = screen.getAllByTestId('spec-card')
+      const authCard = cards.find(c => c.textContent?.includes('auth system'))!
+      fireEvent.click(authCard)
+      await vi.advanceTimersByTimeAsync(50)
+
+      tasksCalls = 0
+      fireEvent.click(screen.getByText('Build it'))
+      await vi.advanceTimersByTimeAsync(100)
+
+      // Immediate kick + 500ms follow-up + 2000ms ticks over 4.5s -> strictly bounded (never 20+ runaway requests)
+      await vi.advanceTimersByTimeAsync(4500)
+      expect(tasksCalls).toBeGreaterThanOrEqual(2)
+      expect(tasksCalls).toBeLessThanOrEqual(6)
+
+      // Flip task to closed; next tick observes allClosed and stops the timer
+      taskStatus = 'closed'
+      await vi.advanceTimersByTimeAsync(2500)
+      const callsAfterClose = tasksCalls
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(tasksCalls).toBe(callsAfterClose)
+
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

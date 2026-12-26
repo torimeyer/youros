@@ -103,9 +103,64 @@ describe('ChatPanel tool approval card', () => {
       'mail1',
     )
     const card = screen.getByTestId('tool-approval-card')
+    expect(card.textContent).toContain('Send this email?')
     expect(card.textContent).toContain('sam@example.com')
     expect(card.textContent).toContain('Lunch')
     expect(card.textContent).toContain('Noon works for me.')
+  })
+
+  it('shows delete_emails query, count, and permanent warning when permanent is true', () => {
+    const { rerender } = render(<ChatPanel />)
+    runTurn(
+      rerender,
+      'delete_emails',
+      { query: 'from:spam@example.com', message_ids: ['m1', 'm2'], permanent: true },
+      'del1',
+    )
+    const card = screen.getByTestId('tool-approval-card')
+    expect(card.textContent).toContain('Delete these emails?')
+    expect(card.textContent).toContain('from:spam@example.com')
+    expect(card.textContent).toContain('2')
+    expect(card.textContent?.toLowerCase()).toContain('permanent')
+  })
+
+  it('shows file path for write_file and edit_file approvals', () => {
+    const { rerender } = render(<ChatPanel />)
+    runTurn(
+      rerender,
+      'write_file',
+      { path: 'src/config.ts', content: 'export const x = 1' },
+      'wf1',
+    )
+    const card = screen.getByTestId('tool-approval-card')
+    expect(card.textContent).toContain('Save changes to this file?')
+    expect(card.textContent).toContain('src/config.ts')
+  })
+
+  it('shows commit message for git_commit approvals', () => {
+    const { rerender } = render(<ChatPanel />)
+    runTurn(
+      rerender,
+      'git_commit',
+      { message: 'Fix build polling loop' },
+      'gc1',
+    )
+    const card = screen.getByTestId('tool-approval-card')
+    expect(card.textContent).toContain('Create this git commit?')
+    expect(card.textContent).toContain('Fix build polling loop')
+  })
+
+  it('shows command or fallback JSON for chat_monitor approvals', () => {
+    const { rerender } = render(<ChatPanel />)
+    runTurn(
+      rerender,
+      'chat_monitor',
+      { action: 'watch', channel: 'general' },
+      'cm1',
+    )
+    const card = screen.getByTestId('tool-approval-card')
+    expect(card.textContent).toContain('Run this command?')
+    expect(card.textContent).toContain('"channel":"general"')
   })
 
   it('Approve calls the approve endpoint, then auto-sends a follow-up carrying the approval id', async () => {

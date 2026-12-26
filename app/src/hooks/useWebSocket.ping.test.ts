@@ -1,13 +1,19 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { useWebSocket, RECONNECT_MAX_ATTEMPTS } from './useWebSocket'
-import { subscribeSharedSocket, _resetSharedSockets } from '../lib/sharedSocket'
-import { useSessionsFeed } from './useSessionsFeed'
+import { subscribeSharedSocket, _resetSharedSockets, _activeChannelCount } from '../lib/sharedSocket'
+import { useLiveFeed } from './useLiveFeed'
+import { useDashboardFeed } from './useDashboardFeed'
+import { useNotificationsFeed } from './useNotificationsFeed'
 import { useGrantsFeed } from './useGrantsFeed'
 import { useLocksFeed } from './useLocksFeed'
-import { useSessionsStore } from '../stores/sessionsStore'
+import { useRunningAgentsFeed, isLiveFeedAgent } from './useRunningAgentsFeed'
+import { useDashboardStore } from '../stores/dashboardStore'
+import { useNotificationsStore } from '../stores/notificationsStore'
 import { useGrantsStore } from '../stores/grantsStore'
 import { useLocksStore } from '../stores/locksStore'
+import { useRunningAgentsStore } from '../stores/runningAgents'
+import { useNotificationStore } from '../stores/notifications'
 import { api } from '../lib/api'
 
 class FakeWebSocket {
@@ -16,6 +22,7 @@ class FakeWebSocket {
   static CLOSING = 2
   static CLOSED = 3
   static instances: FakeWebSocket[] = []
+  static throwOnConstruct = false
 
   onopen: ((ev: unknown) => void) | null = null
   onclose: ((ev: unknown) => void) | null = null
@@ -26,6 +33,9 @@ class FakeWebSocket {
   url: string
 
   constructor(url: string) {
+    if (FakeWebSocket.throwOnConstruct) {
+      throw new Error('WebSocket constructor blocked')
+    }
     this.url = url
     FakeWebSocket.instances.push(this)
   }
@@ -57,9 +67,15 @@ class FakeWebSocket {
   }
 }
 
+function setTabHidden(hidden: boolean) {
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
 describe('useWebSocket ping keepalives and unexpected onclose reconnect', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
+    FakeWebSocket.throwOnConstruct = false
     vi.stubGlobal('WebSocket', FakeWebSocket)
     vi.useFakeTimers()
   })
@@ -166,20 +182,24 @@ describe('useWebSocket ping keepalives and unexpected onclose reconnect', () => 
   })
 })
 
-describe('sharedSocket late-subscriber onOpen', () => {
+describe('sharedSocket lifecycle, constructor recovery, and visibility pause', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
+    FakeWebSocket.throwOnConstruct = false
     vi.stubGlobal('WebSocket', FakeWebSocket)
+    vi.useFakeTimers()
   })
 
   afterEach(() => {
+    Reflect.deleteProperty(document, 'hidden')
     _resetSharedSockets()
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
   it('invokes onOpen immediately when subscribing to an already-open channel', () => {
     const firstOnOpen = vi.fn()
-    const off1 = subscribeSharedSocket('/api/ws/sessions/state', { onOpen: firstOnOpen })
+    const off1 = subscribeSharedSocket('/api/ws/locks/state', { onOpen: firstOnOpen })
     const ws = FakeWebSocket.instances[0]
     expect(firstOnOpen).not.toHaveBeenCalled()
 
@@ -187,7 +207,7 @@ describe('sharedSocket late-subscriber onOpen', () => {
     expect(firstOnOpen).toHaveBeenCalledTimes(1)
 
     const lateOnOpen = vi.fn()
-    const off2 = subscribeSharedSocket('/api/ws/sessions/state', { onOpen: lateOnOpen })
+    const off2 = subscribeSharedSocket('/api/ws/locks/state', { onOpen: lateOnOpen })
     expect(lateOnOpen).toHaveBeenCalledTimes(1)
     expect(firstOnOpen).toHaveBeenCalledTimes(1)
     expect(FakeWebSocket.instances).toHaveLength(1)
@@ -212,68 +232,219 @@ describe('sharedSocket late-subscriber onOpen', () => {
     off1()
     off2()
   })
+
+  it('clears pending reconnectTimer when a new subscriber joins a disconnected channel', () => {
+    const off1 = subscribeSharedSocket('/api/ws/grants/state', {})
+    const ws1 = FakeWebSocket.instances[0]
+    ws1.triggerOpen()
+    ws1.triggerClose()
+    expect(FakeWebSocket.instances).toHaveLength(1)
+
+    // Before the 5s timer fires, a second subscriber arrives and immediately opens one socket.
+    vi.advanceTimersByTime(2000)
+    const off2 = subscribeSharedSocket('/api/ws/grants/state', {})
+    expect(FakeWebSocket.instances).toHaveLength(2)
+
+    // Advancing past the original 5s window must NOT spawn a third duplicate socket.
+    vi.advanceTimersByTime(10_000)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    expect(_activeChannelCount()).toBe(1)
+
+    off1()
+    off2()
+  })
+
+  it('notifies onClose and schedules a reconnect when WebSocket constructor throws synchronously', () => {
+    FakeWebSocket.throwOnConstruct = true
+    const onClose = vi.fn()
+    const onOpen = vi.fn()
+
+    const off = subscribeSharedSocket('/api/ws/notifications', { onOpen, onClose })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(FakeWebSocket.instances).toHaveLength(0)
+
+    // Allow the next constructor attempt to succeed after the 5s reconnect delay.
+    FakeWebSocket.throwOnConstruct = false
+    vi.advanceTimersByTime(5000)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    FakeWebSocket.instances[0].triggerOpen()
+    expect(onOpen).toHaveBeenCalledTimes(1)
+
+    off()
+  })
+
+  it('pauses scheduled reconnects while document.hidden is true and resumes on visibilitychange', () => {
+    const off = subscribeSharedSocket('/api/ws/dashboard/data', {})
+    const ws1 = FakeWebSocket.instances[0]
+    ws1.triggerOpen()
+
+    setTabHidden(true)
+    ws1.triggerClose()
+
+    // While hidden, reconnect timers must not spin in the background.
+    vi.advanceTimersByTime(30_000)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+
+    // Becoming visible again reconnects promptly.
+    setTabHidden(false)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+
+    off()
+  })
 })
 
-describe('shared-socket feed hooks (sessions, grants, locks)', () => {
+describe('useLiveFeed and consolidated shared-socket feed hooks', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
+    FakeWebSocket.throwOnConstruct = false
     vi.stubGlobal('WebSocket', FakeWebSocket)
     vi.useFakeTimers()
-    useSessionsStore.setState({ sessions: [], locks: [], events: [], connected: false, lastUpdatedAt: null })
+    useDashboardStore.setState({ agentsCount: 0, tasksCount: 0, wsConnected: false, lastSyncAt: null })
+    useNotificationsStore.setState({ notifications: [], wsConnected: false, snapshotReceived: false })
     useGrantsStore.setState({ grants: [], connected: false })
     useLocksStore.setState({ locks: [], wsConnected: false })
   })
 
   afterEach(() => {
+    Reflect.deleteProperty(document, 'hidden')
     _resetSharedSockets()
     vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
-  it('useSessionsFeed shares one socket, ignores pings with zero re-renders, and notifies late subscribers', async () => {
+  it('discards stale in-flight HTTP fallback responses across connect -> WS snapshot -> disconnect', async () => {
+    let resolveStaleHttp!: (val: string) => void
+    let httpCallCount = 0
+    const appliedValues: string[] = []
+    const connectedStates: boolean[] = []
+
+    const { unmount } = renderHook(() =>
+      useLiveFeed<string>({
+        wsPath: '/api/ws/test/live',
+        pollMs: 5000,
+        fallbackDelayMs: 1000,
+        pollOnMount: true,
+        onConnectionChange: (c) => connectedStates.push(c),
+        onFrame: (frame) => {
+          const f = frame as { type?: string; value?: string }
+          if (f.type === 'snapshot' && typeof f.value === 'string') {
+            appliedValues.push(f.value)
+            return true
+          }
+          return false
+        },
+        fetchFallback: () => {
+          httpCallCount += 1
+          if (httpCallCount === 1) {
+            return new Promise<string>((resolve) => {
+              resolveStaleHttp = resolve
+            })
+          }
+          return Promise.resolve('fresh-http-after-second-drop')
+        },
+        onFallbackData: (val) => {
+          appliedValues.push(val)
+        },
+      }),
+    )
+
+    const ws1 = FakeWebSocket.instances[0]
+
+    // 1. Socket does not open within 1000ms, so HTTP fallback request #1 starts in flight.
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(httpCallCount).toBe(1)
+
+    // 2. While HTTP #1 is still in flight, WS opens, delivers a newer snapshot, and then drops!
+    act(() => {
+      ws1.triggerOpen()
+      ws1.emit({ type: 'snapshot', value: 'newer-ws-snapshot' })
+      ws1.triggerClose()
+    })
+    expect(appliedValues).toEqual(['newer-ws-snapshot'])
+    expect(connectedStates).toEqual([true, false])
+
+    // 3. Stale HTTP #1 resolves AFTER the socket closed (so wsUp is false).
+    // The generation guard MUST discard it so it never overwrites 'newer-ws-snapshot'.
+    await act(async () => {
+      resolveStaleHttp('stale-http-before-ws')
+      await Promise.resolve()
+    })
+    expect(appliedValues).toEqual(['newer-ws-snapshot'])
+
+    // 4. The fresh fallback scheduled after the disconnect still runs and applies cleanly.
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(httpCallCount).toBe(2)
+    expect(appliedValues).toEqual(['newer-ws-snapshot', 'fresh-http-after-second-drop'])
+
+    unmount()
+  })
+
+  it('useNotificationsFeed sets notifications and snapshotReceived on snapshot, delta, and HTTP fallback', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => [{ id: 'n-http', type: 'info', title: 'From HTTP' }],
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
     let renderCount = 0
     const { unmount } = renderHook(() => {
       renderCount += 1
-      useSessionsFeed()
+      useNotificationsFeed()
     })
 
-    const ws = FakeWebSocket.instances.find((w) => w.url.endsWith('/api/ws/sessions/state'))!
+    const ws = FakeWebSocket.instances.find((w) => w.url.endsWith('/api/ws/notifications'))!
     expect(ws).toBeDefined()
 
     act(() => ws.triggerOpen())
-    expect(useSessionsStore.getState().connected).toBe(true)
+    expect(useNotificationsStore.getState().wsConnected).toBe(true)
 
-    const rendersBeforeFrames = renderCount
+    const rendersBefore = renderCount
     act(() => {
       ws.emit({ type: 'ping' })
-      ws.emit({ type: 'ping' })
-      ws.emit({
-        type: 'snapshot',
-        sessions: [
-          {
-            id: 's1',
-            name: 's1',
-            type: 'claude',
-            started_at: null,
-            last_active_at: '2026-12-19T00:00:00Z',
-            status: 'active',
-          },
-        ],
-        locks: [],
-        events: [],
-      })
+      ws.emit({ type: 'snapshot', notifications: [{ id: 'n-snap', type: 'info', title: 'Snap' }] })
     })
+    expect(renderCount).toBe(rendersBefore)
+    expect(useNotificationsStore.getState().snapshotReceived).toBe(true)
+    expect(useNotificationsStore.getState().notifications.map((n) => n.id)).toEqual(['n-snap'])
 
-    expect(renderCount).toBe(rendersBeforeFrames)
-    expect(useSessionsStore.getState().sessions.map((s) => s.id)).toEqual(['s1'])
+    // Delta frame also updates notifications and keeps snapshotReceived true.
+    useNotificationsStore.setState({ snapshotReceived: false })
+    act(() => {
+      ws.emit({ type: 'delta', notifications: [{ id: 'n-delta', type: 'info', title: 'Delta' }] })
+    })
+    expect(useNotificationsStore.getState().snapshotReceived).toBe(true)
+    expect(useNotificationsStore.getState().notifications.map((n) => n.id)).toEqual(['n-delta'])
 
-    // Late subscriber sees open state immediately without opening a second socket.
-    const lateOnOpen = vi.fn()
-    const offLate = subscribeSharedSocket('/api/ws/sessions/state', { onOpen: lateOnOpen })
-    expect(lateOnOpen).toHaveBeenCalledTimes(1)
-    expect(FakeWebSocket.instances.filter((w) => w.url.endsWith('/api/ws/sessions/state'))).toHaveLength(1)
+    // HTTP fallback on close also sets snapshotReceived true.
+    useNotificationsStore.setState({ snapshotReceived: false })
+    act(() => ws.triggerClose())
+    await act(async () => {})
+    expect(useNotificationsStore.getState().snapshotReceived).toBe(true)
+    expect(useNotificationsStore.getState().notifications.map((n) => n.id)).toEqual(['n-http'])
 
-    offLate()
+    unmount()
+  })
+
+  it('useDashboardFeed updates counts from snapshot frames without re-rendering on ping', () => {
+    let renders = 0
+    const { unmount } = renderHook(() => {
+      renders += 1
+      useDashboardFeed()
+    })
+    const ws = FakeWebSocket.instances.find((w) => w.url.endsWith('/api/ws/dashboard/data'))!
+    act(() => ws.triggerOpen())
+    const before = renders
+    act(() => {
+      ws.emit({ type: 'ping' })
+      ws.emit({ type: 'snapshot', agents_count: 3, tasks_count: 8, last_sync_at: '2026-12-25T00:00:00Z' })
+    })
+    expect(renders).toBe(before)
+    expect(useDashboardStore.getState().agentsCount).toBe(3)
+    expect(useDashboardStore.getState().tasksCount).toBe(8)
     unmount()
   })
 
@@ -366,5 +537,77 @@ describe('shared-socket feed hooks (sessions, grants, locks)', () => {
 
     gHook.unmount()
     lHook.unmount()
+  })
+})
+
+describe('useRunningAgentsFeed stalled heartbeat parity, visibility pause, and rate_limited toast dedup', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    useRunningAgentsStore.setState({
+      count: 0,
+      agents: [],
+      connected: false,
+      lastUpdatedAt: null,
+      lastTerminatedAgent: null,
+    })
+    useNotificationStore.getState().clearAll()
+  })
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, 'hidden')
+    delete (globalThis as { EventSource?: unknown }).EventSource
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('isLiveFeedAgent requires a fresh heartbeat within 120s for stalled agents even when pid is non-null', () => {
+    const now = Date.now()
+    const fresh = new Date(now - 30_000).toISOString()
+    const stale = new Date(now - 180_000).toISOString()
+
+    expect(
+      isLiveFeedAgent({ name: 'stalled-no-hb', status: 'stalled', pid: 4242, last_heartbeat_at: null }, now),
+    ).toBe(false)
+    expect(
+      isLiveFeedAgent({ name: 'stalled-stale-hb', status: 'stalled', pid: 4242, last_heartbeat_at: stale }, now),
+    ).toBe(false)
+    expect(
+      isLiveFeedAgent({ name: 'stalled-fresh-hb', status: 'stalled', pid: 4242, last_heartbeat_at: fresh }, now),
+    ).toBe(true)
+  })
+
+  it('useRunningAgentsFeed skips 2s fallback and 30s reconciliation polls while document.hidden is true', async () => {
+    const getSpy = vi.spyOn(api, 'get').mockResolvedValue([])
+    delete (globalThis as { EventSource?: unknown }).EventSource
+
+    setTabHidden(true)
+    const { unmount } = renderHook(() => useRunningAgentsFeed())
+
+    await act(async () => {
+      vi.advanceTimersByTime(15_000)
+    })
+    expect(getSpy).not.toHaveBeenCalled()
+
+    // Becoming visible triggers reconciliation and resumes fallback polling.
+    act(() => setTabHidden(false))
+    await act(async () => {
+      vi.advanceTimersByTime(5500)
+    })
+    expect(getSpy).toHaveBeenCalledWith('/agents?user_spawned_only=true')
+
+    unmount()
+  })
+
+  it('useNotificationStore cross-path toast dedup includes rate_limited terminal status', () => {
+    const store = useNotificationStore.getState()
+    store.addNotification({ name: 'quota-worker', source: 'claude-code' }, 'running', 'rate_limited')
+    store.addPersistentToast({
+      id: 'persist-rl-1',
+      type: 'agent',
+      title: 'Agent done: quota-worker',
+      body: 'Rate limited',
+      action_url: '/agents',
+    })
+    expect(useNotificationStore.getState().notifications).toHaveLength(1)
   })
 })

@@ -283,13 +283,17 @@ export default function Sessions() {
 
   useEffect(() => {
     load();
-    const id = setInterval(load, 5000);
+    const id = setInterval(() => {
+      if (!document.hidden) load();
+    }, 5000);
     return () => clearInterval(id);
   }, [load]);
 
   useEffect(() => {
     loadDigest();
-    const id = setInterval(loadDigest, 30000);
+    const id = setInterval(() => {
+      if (!document.hidden) loadDigest();
+    }, 30000);
     return () => clearInterval(id);
   }, [loadDigest]);
 

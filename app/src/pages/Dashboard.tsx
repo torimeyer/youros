@@ -24,7 +24,6 @@ import {
   type DashboardWidgetSize,
 } from '../stores/app';
 import { useDashboardStore } from '../stores/dashboardStore';
-import { useDashboardFeed } from '../hooks/useDashboardFeed';
 import { ClampedDescription } from '../components/ClampedDescription';
 import CalendarGridWidget from '../components/CalendarGridWidget';
 import MissionControlFleetStrip from '../components/MissionControlFleetStrip';
@@ -82,6 +81,11 @@ interface WrapupTomorrowEvent {
   start?: string;
 }
 
+interface WrapupCommitItem {
+  sha: string;
+  message: string;
+}
+
 interface DailyWrapupData {
   show?: boolean;
   dismissed?: boolean;
@@ -91,9 +95,12 @@ interface DailyWrapupData {
   closed_today_count?: number;
   carry_over_tasks?: Array<string | WrapupTaskItem>;
   agent_runs_today?: Array<string | WrapupAgentItem> | number;
+  commits_today?: WrapupCommitItem[];
   tomorrow_first_event?: string | WrapupTomorrowEvent | null;
   unavailable?: boolean;
 }
+
+const WRAPUP_LIST_CAP = 5;
 
 function parseTimeToMinutes(hhmm: string | undefined, fallbackMinutes: number): number {
   if (!hhmm || typeof hhmm !== 'string') return fallbackMinutes;
@@ -138,6 +145,7 @@ function hasWrapupPayload(data: DailyWrapupData | null | undefined): boolean {
     Array.isArray(data.carry_over_tasks) ||
     Array.isArray(data.agent_runs_today) ||
     typeof data.agent_runs_today === 'number' ||
+    Array.isArray(data.commits_today) ||
     Boolean(data.tomorrow_first_event)
   );
 }
@@ -240,42 +248,44 @@ const focusColors = [
   'bg-orange-500/20 text-orange-600 dark:text-orange-400',
 ];
 
-// Calendar widget range. Drives the day/week/month selector on the
+// Calendar widget range. Drives the agenda/day/week selector on the
 // dashboard's calendar card. Stored as a string in localStorage so
 // the user's choice survives a reload.
-type CalendarRange = 'day' | 'week' | 'month';
+type CalendarRange = 'agenda' | 'day' | 'week' | 'month';
 
 const CALENDAR_RANGE_KEY = 'myos.calendar_widget_range';
 
 // How many days each range covers. Matches the values the backend
 // /calendar/events route accepts on the ?days= query param.
 const CALENDAR_RANGE_DAYS: Record<CalendarRange, number> = {
+  agenda: 14,
   day: 1,
   week: 7,
-  month: 30,
+  month: 31,
 };
 
 // Plain-language label shown in the widget's selector. No jargon, no
 // abbreviations, so the meaning is obvious at a glance.
 const CALENDAR_RANGE_LABEL: Record<CalendarRange, string> = {
+  agenda: 'Agenda',
   day: 'Day',
   week: 'Week',
   month: 'Month',
 };
 
 function readCalendarRange(): CalendarRange {
-  if (typeof window === 'undefined') return 'month';
+  if (typeof window === 'undefined') return 'agenda';
   try {
     const raw = localStorage.getItem(CALENDAR_RANGE_KEY);
-    if (raw === 'day' || raw === 'week' || raw === 'month') return raw;
+    if (raw === 'agenda' || raw === 'day' || raw === 'week') return raw;
+    if (raw === 'month') return 'agenda';
   } catch {
     // localStorage may throw in private windows. Fall back to default.
   }
-  return 'month';
+  return 'agenda';
 }
 
 export default function Dashboard() {
-  useDashboardFeed();
   const navigate = useNavigate();
   const chatOpen = useAppStore((s) => s.chatOpen);
   const toggleChat = useAppStore((s) => s.toggleChat);
@@ -289,11 +299,8 @@ export default function Dashboard() {
   const setDashboardWidgetSizes = useAppStore((s) => s.setDashboardWidgetSizes);
   const dashboardLayout = useAppStore((s) => s.dashboardLayout);
   const greetingStyle = useAppStore((s) => s.greetingStyle);
-  const useOstkTerms = useAppStore((s) => s.useOstkTerms);
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [summaryBullets, setSummaryBullets] = useState<string[]>([]);
-  const [summaryLoading, setSummaryLoading] = useState(false);
   const [compounds, setCompounds] = useState<CompoundsData | null>(null);
   const showBriefingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
@@ -315,32 +322,23 @@ export default function Dashboard() {
   const [wrapup, setWrapup] = useState<DailyWrapupData | null>(null);
   const [wrapupLoading, setWrapupLoading] = useState(false);
   const [wrapupDismissed, setWrapupDismissed] = useState(false);
+  const [wrapupExpanded, setWrapupExpanded] = useState<Record<string, boolean>>({});
   // Calendar widget range selector. Persisted to localStorage so a
-  // reload restores the user's choice. Default is Week to match the
-  // historical behavior from before the selector landed.
+  // reload restores the user's choice. Defaults to Agenda for a clean
+  // readable list of upcoming events.
   const [calendarRange, setCalendarRange] = useState<CalendarRange>(() => readCalendarRange());
   // Events filtered to the chosen range, capped so the widget stays
   // compact. Undefined while the first fetch is in flight, [] when
   // the fetch returns nothing in the window.
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[] | undefined>(undefined);
+  const calendarReqSeqRef = useRef(0);
   const [quickAddTaskOpen, setQuickAddTaskOpen] = useState(false);
   const [quickSpawnOpen, setQuickSpawnOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
 
-
-  const hasTodaysFocusWidget = dashboardWidgets.includes('todays_focus');
-
-  const fetchSummary = useCallback(async () => {
-    setSummaryLoading(true);
-    try {
-      const res = await api.get<{ bullets: string[] }>('/dashboard/summary');
-      setSummaryBullets(res.bullets);
-    } catch (e) {
-      reportError('Failed to fetch summary', e);
-    } finally {
-      setSummaryLoading(false);
-    }
-  }, []);
+  const toggleWrapupSection = (key: string) => {
+    setWrapupExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -356,10 +354,7 @@ export default function Dashboard() {
     } finally {
       setLoading(false);
     }
-    if (hasTodaysFocusWidget && !document.hidden) {
-      fetchSummary();
-    }
-  }, [fetchSummary, hasTodaysFocusWidget]);
+  }, []);
 
   useEffect(() => {
     fetchData();
@@ -378,9 +373,11 @@ export default function Dashboard() {
   // day/week/month through end of the window). No hard cap, the
   // grid views manage their own display limits.
   const fetchCalendarEvents = useCallback(async (range: CalendarRange) => {
+    const seq = ++calendarReqSeqRef.current;
     const authStatus = await api
       .get<{ authenticated?: boolean }>('/calendar/auth/status')
       .catch(() => ({ authenticated: true }));
+    if (seq !== calendarReqSeqRef.current) return;
     if (authStatus && authStatus.authenticated === false) {
       setCalendarEvents([]);
       return;
@@ -393,6 +390,7 @@ export default function Dashboard() {
     } catch {
       res = null;
     }
+    if (seq !== calendarReqSeqRef.current) return;
     if (!res) {
       // UAT item 3: a transient fetch error must NOT blank a calendar that was
       // already populated. The 60s refetch hitting one network blip used to
@@ -403,7 +401,7 @@ export default function Dashboard() {
     }
     const now = new Date();
     let periodStart: Date;
-    if (range === 'day') {
+    if (range === 'agenda' || range === 'day') {
       periodStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
     } else if (range === 'week') {
       const d = new Date(now);
@@ -439,7 +437,9 @@ export default function Dashboard() {
   useEffect(() => {
     if (!hasNextMeetingWidget) return;
     fetchCalendarEvents(calendarRange);
-    const interval = setInterval(() => fetchCalendarEvents(calendarRange), 60000);
+    const interval = setInterval(() => {
+      if (!document.hidden) fetchCalendarEvents(calendarRange);
+    }, 60000);
     return () => clearInterval(interval);
   }, [fetchCalendarEvents, calendarRange, hasNextMeetingWidget]);
 
@@ -498,8 +498,8 @@ export default function Dashboard() {
     };
 
     // If this load is a browser reload (Cmd+R or Cmd+Shift+R), clear
-    // any previous dismissal so the briefing shows fresh. Tori's
-    // mental model: a refresh means "start over with today's state".
+    // any previous dismissal so the briefing shows fresh: a refresh means
+    // "start over with today's state".
     // See needle: briefing-hard-refresh-reload.
     let isReload = false;
     try {
@@ -848,6 +848,7 @@ export default function Dashboard() {
       const agentRunsCount = typeof wrapup.agent_runs_today === 'number'
         ? wrapup.agent_runs_today
         : agentRunsList.length;
+      const commitsList = Array.isArray(wrapup.commits_today) ? wrapup.commits_today : [];
       const summaryLine =
         wrapup.summary ||
         wrapup.briefing ||
@@ -862,6 +863,22 @@ export default function Dashboard() {
         tomorrowEventTitle = tomorrowEvent.title || tomorrowEvent.summary || '';
         tomorrowEventTime = tomorrowEvent.time || tomorrowEvent.start_local || tomorrowEvent.start || '';
       }
+
+      const closedExpanded = Boolean(wrapupExpanded.closed);
+      const carryOverExpanded = Boolean(wrapupExpanded.carryover);
+      const agentsExpanded = Boolean(wrapupExpanded.agents);
+      const commitsExpanded = Boolean(wrapupExpanded.commits);
+
+      const visibleClosed = closedExpanded ? closedList : closedList.slice(0, WRAPUP_LIST_CAP);
+      const visibleCarryOver = carryOverExpanded ? carryOverList : carryOverList.slice(0, WRAPUP_LIST_CAP);
+      const visibleAgents = agentsExpanded ? agentRunsList : agentRunsList.slice(0, WRAPUP_LIST_CAP);
+      const visibleCommits = commitsExpanded ? commitsList : commitsList.slice(0, WRAPUP_LIST_CAP);
+
+      const hasDetailSections =
+        closedList.length > 0 ||
+        carryOverList.length > 0 ||
+        agentRunsList.length > 0 ||
+        commitsList.length > 0;
 
       return (
         <div
@@ -884,87 +901,206 @@ export default function Dashboard() {
                 <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed mb-4">
                   {summaryLine}
                 </p>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 p-3">
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300 uppercase tracking-wide">
-                        Closed today
-                      </span>
-                      <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded-full">
-                        {closedTotal}
-                      </span>
-                    </div>
-                    {closedList.length > 0 ? (
-                      <ul className="space-y-1.5">
-                        {closedList.map((item, idx) => (
-                          <li key={typeof item === 'string' ? `${item}-${idx}` : (item.id || idx)} className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300">
-                            <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                            <span className="min-w-0">{getWrapupItemLabel(item)}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="text-xs text-slate-500">No tasks closed yet today.</p>
-                    )}
-                  </div>
 
-                  <div className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 p-3">
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <span className="text-xs font-medium text-amber-700 dark:text-amber-300 uppercase tracking-wide">
-                        Carrying over
-                      </span>
-                      <span className="text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-full">
-                        {carryOverList.length}
-                      </span>
-                    </div>
-                    {carryOverList.length > 0 ? (
-                      <ul className="space-y-1.5">
-                        {carryOverList.map((item, idx) => {
-                          const priority = typeof item === 'object' ? item.priority : undefined;
-                          return (
-                            <li key={typeof item === 'string' ? `${item}-${idx}` : (item.id || idx)} className="flex items-start justify-between gap-2 text-xs text-slate-700 dark:text-slate-300">
-                              <span className="min-w-0">{getWrapupItemLabel(item)}</span>
-                              {priority && (
-                                <span className="shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                                  {priority}
-                                </span>
-                              )}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    ) : (
-                      <p className="text-xs text-slate-500">Nothing carrying over.</p>
-                    )}
+                <div data-testid="wrapup-stats-bar" className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
+                  <div
+                    data-testid="wrapup-stat-closed"
+                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-3 py-2"
+                  >
+                    <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300 uppercase tracking-wide">
+                      Closed today
+                    </p>
+                    <p className="text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
+                      {closedTotal}
+                    </p>
                   </div>
-
-                  <div className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 p-3">
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <span className="text-xs font-medium text-indigo-700 dark:text-indigo-300 uppercase tracking-wide">
-                        Agents completed today
-                      </span>
-                      <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-500/15 px-2 py-0.5 rounded-full">
-                        {agentRunsCount}
-                      </span>
-                    </div>
-                    {agentRunsList.length > 0 ? (
-                      <ul className="space-y-1.5">
-                        {agentRunsList.map((item, idx) => (
-                          <li key={typeof item === 'string' ? `${item}-${idx}` : (item.id || idx)} className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300">
-                            <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0" />
-                            <span className="min-w-0">{getWrapupItemLabel(item)}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="text-xs text-slate-500">
-                        {agentRunsCount > 0
-                          ? `${agentRunsCount} ${agentRunsCount === 1 ? 'agent finished' : 'agents finished'} today.`
-                          : 'No completed agent runs yet.'}
-                      </p>
-                    )}
+                  <div
+                    data-testid="wrapup-stat-carryover"
+                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-3 py-2"
+                  >
+                    <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300 uppercase tracking-wide">
+                      Carrying over
+                    </p>
+                    <p className="text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
+                      {carryOverList.length}
+                    </p>
+                  </div>
+                  <div
+                    data-testid="wrapup-stat-agents"
+                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-3 py-2"
+                  >
+                    <p className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300 uppercase tracking-wide">
+                      Agents finished
+                    </p>
+                    <p className="text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
+                      {agentRunsCount}
+                    </p>
+                  </div>
+                  <div
+                    data-testid="wrapup-stat-commits"
+                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-3 py-2"
+                  >
+                    <p className="text-[11px] font-medium text-cyan-700 dark:text-cyan-300 uppercase tracking-wide">
+                      Commits today
+                    </p>
+                    <p className="text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
+                      {commitsList.length}
+                    </p>
                   </div>
                 </div>
+
+                {hasDetailSections ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {closedList.length > 0 && (
+                      <div
+                        data-testid="wrapup-section-closed"
+                        className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 p-3"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300 uppercase tracking-wide">
+                            Closed today
+                          </span>
+                          <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded-full">
+                            {closedTotal}
+                          </span>
+                        </div>
+                        <ul className="space-y-1.5">
+                          {visibleClosed.map((item, idx) => (
+                            <li key={typeof item === 'string' ? `${item}-${idx}` : (item.id || idx)} className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300">
+                              <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                              <span className="min-w-0">{getWrapupItemLabel(item)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                        {closedList.length > WRAPUP_LIST_CAP && (
+                          <button
+                            type="button"
+                            onClick={() => toggleWrapupSection('closed')}
+                            data-testid="wrapup-expand-closed"
+                            className="mt-2 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                          >
+                            {closedExpanded ? 'Show fewer' : `View all (${closedList.length})`}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {carryOverList.length > 0 && (
+                      <div
+                        data-testid="wrapup-section-carryover"
+                        className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 p-3"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <span className="text-xs font-medium text-amber-700 dark:text-amber-300 uppercase tracking-wide">
+                            Carrying over
+                          </span>
+                          <span className="text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-full">
+                            {carryOverList.length}
+                          </span>
+                        </div>
+                        <ul className="space-y-1.5">
+                          {visibleCarryOver.map((item, idx) => {
+                            const priority = typeof item === 'object' ? item.priority : undefined;
+                            return (
+                              <li key={typeof item === 'string' ? `${item}-${idx}` : (item.id || idx)} className="flex items-start justify-between gap-2 text-xs text-slate-700 dark:text-slate-300">
+                                <span className="min-w-0">{getWrapupItemLabel(item)}</span>
+                                {priority && (
+                                  <span className="shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                    {priority}
+                                  </span>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                        {carryOverList.length > WRAPUP_LIST_CAP && (
+                          <button
+                            type="button"
+                            onClick={() => toggleWrapupSection('carryover')}
+                            data-testid="wrapup-expand-carryover"
+                            className="mt-2 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                          >
+                            {carryOverExpanded ? 'Show fewer' : `View all (${carryOverList.length})`}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {agentRunsList.length > 0 && (
+                      <div
+                        data-testid="wrapup-section-agents"
+                        className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 p-3"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <span className="text-xs font-medium text-indigo-700 dark:text-indigo-300 uppercase tracking-wide">
+                            Agents completed today
+                          </span>
+                          <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-500/15 px-2 py-0.5 rounded-full">
+                            {agentRunsCount}
+                          </span>
+                        </div>
+                        <ul className="space-y-1.5">
+                          {visibleAgents.map((item, idx) => (
+                            <li key={typeof item === 'string' ? `${item}-${idx}` : (item.id || idx)} className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300">
+                              <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0" />
+                              <span className="min-w-0">{getWrapupItemLabel(item)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                        {agentRunsList.length > WRAPUP_LIST_CAP && (
+                          <button
+                            type="button"
+                            onClick={() => toggleWrapupSection('agents')}
+                            data-testid="wrapup-expand-agents"
+                            className="mt-2 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                          >
+                            {agentsExpanded ? 'Show fewer' : `View all (${agentRunsList.length})`}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {commitsList.length > 0 && (
+                      <div
+                        data-testid="wrapup-section-commits"
+                        className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 p-3"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <span className="text-xs font-medium text-cyan-700 dark:text-cyan-300 uppercase tracking-wide">
+                            Commits today
+                          </span>
+                          <span className="text-xs font-semibold text-cyan-700 dark:text-cyan-300 bg-cyan-500/15 px-2 py-0.5 rounded-full">
+                            {commitsList.length}
+                          </span>
+                        </div>
+                        <ul className="space-y-1.5">
+                          {visibleCommits.map((commit, idx) => (
+                            <li key={`${commit.sha}-${idx}`} className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300">
+                              <span className="shrink-0 font-mono text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-700 dark:text-cyan-300">
+                                {commit.sha.slice(0, 7)}
+                              </span>
+                              <span className="min-w-0">{commit.message}</span>
+                            </li>
+                          ))}
+                        </ul>
+                        {commitsList.length > WRAPUP_LIST_CAP && (
+                          <button
+                            type="button"
+                            onClick={() => toggleWrapupSection('commits')}
+                            data-testid="wrapup-expand-commits"
+                            className="mt-2 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                          >
+                            {commitsExpanded ? 'Show fewer' : `View all (${commitsList.length})`}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Quiet day so far. Completed tasks, agent runs, and commits will show up here.
+                  </p>
+                )}
 
                 {tomorrowEventTitle && (
                   <div className="mt-3 flex items-center gap-2 rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-3 py-2 text-xs text-slate-700 dark:text-slate-300">
@@ -1156,7 +1292,7 @@ export default function Dashboard() {
     }
     // Empty state. Without this branch, toggling the Briefing card on
     // in the customize modal does nothing visible whenever there is no
-    // briefing yet, which is the exact bug Tori reported on April 8.
+    // briefing yet.
     // The card must always render when its toggle is on, even if there
     // is nothing to put in it. Same pattern as renderFocusFirst,
     // renderNextMeeting, renderDaySummary.
@@ -1164,8 +1300,8 @@ export default function Dashboard() {
     // Copy rule: only say "dismissed" when the user actually dismissed
     // it today. If the fetch failed (network, backend down, stuck
     // proxy) we mark it unavailable instead. Saying "dismissed" after
-    // a failed fetch confused Tori into thinking she had clicked X
-    // when she had not. See needle 281.
+    // a failed fetch looks like the user clicked X when they had not.
+    // See needle 281.
     const briefingUnavailable = briefing?.unavailable === true;
     const emptyCopy = briefingUnavailable
       ? "Briefing is temporarily unavailable. Check your connection and try again."
@@ -1203,28 +1339,7 @@ export default function Dashboard() {
 
   const renderFocusFirst = () => {
     if (!compounds?.top) {
-      return (
-        <div
-          key="focus_first"
-          data-testid="widget-focus-first"
-          className="mb-6 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 p-4 sm:p-6 rounded-xl"
-        >
-          <div className="flex items-center gap-3 mb-2">
-            <div className="w-10 h-10 rounded-full bg-pink-500/20 flex items-center justify-center">
-              <Icon name="priority_high" className="text-pink-600 dark:text-pink-400" size={22} />
-            </div>
-            <div>
-              <p className="text-xs font-medium text-pink-600 dark:text-pink-400 uppercase tracking-wide">Focus on this first</p>
-              <h3 className="text-lg font-semibold text-white">Nothing blocking others right now</h3>
-            </div>
-          </div>
-          <p className="text-sm text-slate-600 dark:text-slate-400 ml-[52px]">
-            {useOstkTerms
-              ? 'When a needle blocks several others, it will show up here so you know to finish it first.'
-              : 'When a task blocks several others, it will show up here so you know to finish it first.'}
-          </p>
-        </div>
-      );
+      return null;
     }
     return (
       <div
@@ -1240,7 +1355,7 @@ export default function Dashboard() {
           <div className="flex items-center gap-3">
             <div>
               <p className="text-xs font-medium text-pink-600 dark:text-pink-400 uppercase tracking-wide">Focus on this first</p>
-              <h3 className="text-lg font-semibold text-white">{compounds.top.title}</h3>
+              <h3 className="text-lg font-semibold text-slate-900 dark:text-white">{compounds.top.title}</h3>
             </div>
             <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-pink-500/20 text-pink-700 dark:text-pink-300 text-xs font-medium rounded-full whitespace-nowrap">
               <Icon name="lock_open" size={12} />
@@ -1250,9 +1365,7 @@ export default function Dashboard() {
         </div>
         <p className="text-sm text-slate-600 dark:text-slate-400 ml-[52px]">
           Finishing this unblocks {compounds.top.blocks_count} other{' '}
-          {useOstkTerms
-            ? (compounds.top.blocks_count === 1 ? 'needle' : 'needles')
-            : (compounds.top.blocks_count === 1 ? 'task' : 'tasks')}.
+          {compounds.top.blocks_count === 1 ? 'task' : 'tasks'}.
           Getting it done first lets everything else move forward.
         </p>
         {compounds.all.length > 1 && (
@@ -1282,7 +1395,7 @@ export default function Dashboard() {
   const renderTodaysFocus = () => (
     <div key="todays_focus" data-testid="widget-todays-focus">
     <Card hover padding="sm" className="sm:p-6">
-      <div className="flex items-center justify-between mb-4 pr-8">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pr-24">
         <div className="flex items-center gap-2">
           <Icon name="target" className="text-pink-600 dark:text-pink-400" size={20} />
           <h2 className="text-lg font-semibold">Today's Focus</h2>
@@ -1328,24 +1441,6 @@ export default function Dashboard() {
               <Icon name="open_in_new" className="text-slate-500" size={18} />
             </div>
           ))
-        )}
-      </div>
-      <hr className="border-slate-200 dark:border-slate-700 my-4" />
-      <p className="text-xs font-medium text-slate-500 uppercase tracking-wide mb-2">Day Summary</p>
-      <div className="space-y-2">
-        {summaryLoading && summaryBullets.length === 0 ? (
-          <p className="text-sm text-slate-500">Loading summary...</p>
-        ) : summaryBullets.length === 0 ? (
-          <p className="text-sm text-slate-500">Nothing to summarize yet. Once you start using yourOS, a daily recap will appear here.</p>
-        ) : (
-          <ul className="space-y-2">
-            {summaryBullets.map((bullet, i) => (
-              <li key={i} className="flex items-start gap-3 text-sm text-slate-700 dark:text-slate-300">
-                <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
-                <span className="min-w-0 line-clamp-2 leading-snug">{bullet}</span>
-              </li>
-            ))}
-          </ul>
         )}
       </div>
     </Card>
@@ -1396,7 +1491,7 @@ export default function Dashboard() {
         data-testid="calendar-range-selector"
         onClick={(e) => e.stopPropagation()}
       >
-        {(['day', 'week', 'month'] as CalendarRange[]).map((range) => {
+        {(['agenda', 'day', 'week'] as CalendarRange[]).map((range) => {
           const active = range === calendarRange;
           return (
             <button
@@ -1405,7 +1500,7 @@ export default function Dashboard() {
               onClick={handleRangeClick(range)}
               aria-pressed={active}
               data-testid={`calendar-range-${range}`}
-              className={`px-2.5 py-1 rounded-md transition-colors ${active ? 'bg-blue-500/30 text-blue-200' : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'}`}
+              className={`px-2.5 py-1 rounded-md transition-colors ${active ? 'bg-blue-100 text-blue-700 dark:bg-blue-500/30 dark:text-blue-200 font-medium' : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'}`}
             >
               {CALENDAR_RANGE_LABEL[range]}
             </button>
@@ -1415,7 +1510,7 @@ export default function Dashboard() {
     );
 
     const header = (
-      <div className="flex items-center justify-between mb-3 pr-8">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3 pr-24">
         <div className="flex items-center gap-2">
           <Icon name="calendar_month" className="text-blue-600 dark:text-blue-400" size={20} />
           <h2 className="text-lg font-semibold">Upcoming events</h2>
@@ -1557,10 +1652,6 @@ export default function Dashboard() {
       data-live-agents={String(liveAgentsCount)}
       data-live-tasks={String(liveTasksCount)}
     >
-        {visibleBanners.map((id) => widgetRenderers[id]?.())}
-
-        <SmartNudgesCard />
-
         {/* Greeting + Customize button */}
         <div className="mb-6 sm:mb-8 flex items-start justify-between gap-4">
           <div data-tour="dashboard">
@@ -1577,7 +1668,11 @@ export default function Dashboard() {
           </button>
         </div>
 
-        <MissionControlFleetStrip />
+        {visibleBanners.map((id) => widgetRenderers[id]?.())}
+
+        <SmartNudgesCard />
+
+        {dashboardWidgets.includes('mission_control') && <MissionControlFleetStrip />}
 
         {/* Widget Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1634,17 +1729,6 @@ export default function Dashboard() {
                 </button>
                 {widgetMenuOpen === id && (
                   <div className="absolute right-0 mt-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg py-1 z-10 min-w-[140px]">
-                    {id === 'todays_focus' && (
-                      <button
-                        onClick={() => { fetchSummary(); setWidgetMenuOpen(null); }}
-                        disabled={summaryLoading}
-                        data-testid="widget-menu-todays-focus-refresh"
-                        className="w-full text-left px-3 py-1.5 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors flex items-center gap-2"
-                      >
-                        <Icon name="refresh" size={14} className={summaryLoading ? 'animate-spin' : ''} />
-                        Refresh summary
-                      </button>
-                    )}
                     <button
                       onClick={() => removeWidget(id)}
                       className="w-full text-left px-3 py-1.5 text-sm text-red-500 dark:text-red-400 hover:bg-slate-100 dark:hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors flex items-center gap-2"

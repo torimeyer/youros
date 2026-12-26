@@ -21,6 +21,7 @@ import { SpecDriveSync } from "../components/SpecDriveSync";
 import SpecWizard from "../components/SpecWizard";
 import ReceiptPanel from "../components/ReceiptPanel";
 import { copyTextSafely, encodeDocUrlPath } from "../lib/platform";
+import SpecDeliveryPanel from "../components/SpecDeliveryPanel";
 
 // --- Data types ---
 
@@ -75,6 +76,38 @@ interface Spec {
   // plain-language sentence; ac_open_count is the number of open boxes.
   ac_open_count?: number;
   status_warning?: string;
+  project_id?: string;
+  repo_path?: string;
+  target_branch?: string;
+  spec_revision?: number;
+  delivery_state?: string;
+  receipt_count?: number;
+  active_handoff_tokens_count?: number;
+}
+
+interface PlanCandidate {
+  filename?: string;
+  name?: string;
+  path: string;
+  title?: string;
+  modified_at?: string;
+  updated_at?: string;
+  already_tracked_spec_id?: string | null;
+  spec_id?: string | null;
+  existing_spec_id?: string | null;
+  already_tracked?: boolean;
+}
+
+interface SpecPlansResponse {
+  plans?: PlanCandidate[];
+}
+
+function getRepoBasename(repoPath?: string): string {
+  if (!repoPath) return "";
+  const cleaned = repoPath.trim().replace(/\/+$/, "");
+  if (!cleaned) return "";
+  const parts = cleaned.split("/");
+  return parts[parts.length - 1] || cleaned;
 }
 
 interface SpecsResponse {
@@ -289,7 +322,7 @@ export function SpecBody({ body }: { body: string }) {
     }
 
     if (inCodeBlock) {
-      // Preserve exact line content — no trimming — so ASCII art stays aligned
+      // Preserve exact line content (no trimming) so ASCII art stays aligned
       codeLines.push(line);
       continue;
     }
@@ -312,13 +345,13 @@ export function SpecBody({ body }: { body: string }) {
       );
     } else if (trimmed.startsWith("## ")) {
       elements.push(
-        <h3 key={key++} className="text-sm font-semibold text-white mt-3 mb-1">
+        <h3 key={key++} className="text-sm font-semibold text-slate-900 dark:text-white mt-3 mb-1">
           {trimmed.slice(3)}
         </h3>
       );
     } else if (trimmed.startsWith("# ")) {
       elements.push(
-        <h2 key={key++} className="text-base font-bold text-white mt-3 mb-1">
+        <h2 key={key++} className="text-base font-bold text-slate-900 dark:text-white mt-3 mb-1">
           {trimmed.slice(2)}
         </h2>
       );
@@ -359,7 +392,7 @@ function renderInline(text: string): React.ReactNode {
   return parts.map((part, i) => {
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return (
-        <strong key={i} className="font-bold text-white">
+        <strong key={i} className="font-bold text-slate-900 dark:text-white">
           {part.slice(2, -2)}
         </strong>
       );
@@ -648,13 +681,19 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const [renameTitle, setRenameTitle] = useState("");
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [editBody, setEditBody] = useState("");
+  const [editRevision, setEditRevision] = useState<number | undefined>(undefined);
   const [editSaving, setEditSaving] = useState(false);
   const [historyQuery, setHistoryQuery] = useState("");
+  const [showPlanImport, setShowPlanImport] = useState(false);
+  const [planCandidates, setPlanCandidates] = useState<PlanCandidate[]>([]);
+  const [loadingPlans, setLoadingPlans] = useState(false);
+  const [importingPlanPath, setImportingPlanPath] = useState<string | null>(null);
+  const [planImportError, setPlanImportError] = useState("");
 
   // Release-notes modal moved to a global watcher in Layout
   // (ReleaseNotesWatcher). Keeping the detection in this page meant
-  // the modal only fired while /specs was mounted — Tori was missing
-  // the celebration because she was watching the agents or chat when
+  // the modal only fired while /specs was mounted, so the user missed
+  // the celebration when watching the agents or chat as
   // the transition fired. The Layout-level watcher runs everywhere.
 
   // FastAPI's {doc_path:path} converter expects literal slashes. Encoding
@@ -667,17 +706,33 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const handleSaveBody = async (doc: Spec) => {
     setEditSaving(true);
     try {
-      await api.patch(`/specs/${encodeDocPath(doc.path)}/body`, { body: editBody });
+      const saved = await api.patch<{ spec_revision?: number }>(
+        `/specs/${encodeDocPath(doc.path)}/body`,
+        {
+          body: editBody,
+          ...(editRevision !== undefined ? { expected_revision: editRevision } : {}),
+        }
+      );
       setDocs((prev) =>
-        prev.map((d) => (d.path === doc.path ? { ...d, body: editBody } : d))
+        prev.map((d) =>
+          d.path === doc.path
+            ? { ...d, body: editBody, spec_revision: saved?.spec_revision ?? d.spec_revision }
+            : d
+        )
       );
       setEditingPath(null);
       setMessage("Saved");
       setMessageType("success");
       setTimeout(() => setMessage(""), 2000);
-    } catch {
-      setMessage("Save failed");
+    } catch (err) {
+      const changedElsewhere = (err as { status?: number } | null)?.status === 409;
+      setMessage(
+        changedElsewhere
+          ? "Not saved: this spec changed while you were editing. Copy your text, press Cancel, then Edit again to get the latest version."
+          : "Save failed"
+      );
       setMessageType("error");
+      if (changedElsewhere) void fetchDocs();
     } finally {
       setEditSaving(false);
     }
@@ -791,7 +846,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     // Tell the Sidebar to subtract 1 from its cached spec count until
     // either the DELETE fires or the user hits Undo. Without this the
     // nav badge showed 1 while the Specs page already said 0 during
-    // the 5 s undo window — a confusing split between two surfaces
+    // the 5 s undo window, creating a confusing split between two surfaces
     // that read the same fact.
     window.dispatchEvent(
       new CustomEvent("myos:pending-spec-delta", { detail: { delta: -1 } })
@@ -926,17 +981,18 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     setTemplateLoading(template.id);
     setTemplateError("");
     try {
+      const requestedKind = values.kind ?? "spec";
       const payload: {
         template_id: string;
         title: string;
         note: string;
-        kind: "spec";
+        kind: "spec" | "draft";
         inputs?: Record<string, string>;
       } = {
         template_id: template.id,
         title: values.title,
         note: values.note,
-        kind: "spec",
+        kind: requestedKind,
       };
       if (values.inputs !== undefined) {
         payload.inputs = values.inputs;
@@ -953,7 +1009,11 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
       if (openPath) {
         setExpandedPath(openPath);
       }
-      showMessage(`Spec created from "${template.name}". Ready to build.`);
+      showMessage(
+        requestedKind === "draft"
+          ? `Draft created from "${template.name}".`
+          : `Spec created from "${template.name}". Ready to build.`
+      );
       setSelectedTemplate(null);
     } catch {
       setTemplateError(
@@ -961,6 +1021,52 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
       );
     } finally {
       setTemplateLoading(null);
+    }
+  };
+
+  const handleOpenPlanImport = async () => {
+    setShowPlanImport(true);
+    setPlanImportError("");
+    setLoadingPlans(true);
+    try {
+      const res = await api.get<SpecPlansResponse>("/specs/plans");
+      setPlanCandidates(Array.isArray(res?.plans) ? res.plans : []);
+    } catch {
+      setPlanCandidates([]);
+      setPlanImportError("Could not load recent plans.");
+    } finally {
+      setLoadingPlans(false);
+    }
+  };
+
+  const handleImportPlan = async (plan: PlanCandidate) => {
+    if (importingPlanPath) return;
+    setImportingPlanPath(plan.path);
+    setPlanImportError("");
+    try {
+      const res = await api.post<{
+        spec_id?: string;
+        path?: string;
+        result?: string;
+      }>("/specs/from-plan", {
+        plan_path: plan.path,
+        ...(plan.title ? { title: plan.title } : {}),
+      });
+      await fetchDocs();
+      const createdPath = res?.path || res?.result;
+      if (createdPath) {
+        setExpandedPath(createdPath);
+      }
+      setShowPlanImport(false);
+      showMessage(
+        res?.spec_id
+          ? `Imported plan as tracked spec ${res.spec_id}.`
+          : "Plan imported as a tracked spec."
+      );
+    } catch {
+      setPlanImportError("Could not import that plan. Try again.");
+    } finally {
+      setImportingPlanPath(null);
     }
   };
 
@@ -1089,10 +1195,10 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
         showMessage(`Started ${agents.length} agent${agents.length === 1 ? "" : "s"}. Watch the Agents tab.`);
         // The Agents page subscribes to the agents bus, so this bump
         // makes every brand-new builder row light up in the Active tab
-        // within a single frame, well inside Tori's 1-second target.
+        // within a single frame, well inside the 1-second target.
         // Without this, the Active list would not refresh until the
         // Agents page's own 2 s poll tick, which looks sluggish for a
-        // demo step Tori is trying to show live.
+        // live build step.
         bumpAgents();
         // Tasks bus: a brand-new task was just created per AC. Nudge
         // so any open Tasks page refreshes its list immediately.
@@ -1134,63 +1240,105 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     }
   };
 
-  const fetchLinkedTasks = async (path: string) => {
+  const linkedTasksRef = useRef<Record<string, LinkedTask[]>>({});
+  linkedTasksRef.current = linkedTasks;
+  const inFlightPathsRef = useRef<Set<string>>(new Set());
+  const emptyPollCountRef = useRef<Record<string, number>>({});
+  const pollTimersRef = useRef<Record<string, ReturnType<typeof setInterval>>>({});
+
+  const stopPollTimer = (targetPath: string) => {
+    if (pollTimersRef.current[targetPath]) {
+      clearInterval(pollTimersRef.current[targetPath]);
+      delete pollTimersRef.current[targetPath];
+    }
+    delete emptyPollCountRef.current[targetPath];
+  };
+
+  const fetchLinkedTasks = async (path: string): Promise<LinkedTask[] | null> => {
+    if (inFlightPathsRef.current.has(path)) return null;
+    inFlightPathsRef.current.add(path);
     try {
       const encodedPath = encodeURIComponent(path);
       const res = await api.get<SpecTasksResponse>(`/specs/${encodedPath}/tasks`);
-      setLinkedTasks((prev) => ({ ...prev, [path]: res.tasks || [] }));
+      const nextTasks = res.tasks || [];
+      linkedTasksRef.current = { ...linkedTasksRef.current, [path]: nextTasks };
+      setLinkedTasks((prev) => ({ ...prev, [path]: nextTasks }));
       setClaimsMap((prev) => ({ ...prev, [path]: res.claims || [] }));
+      return nextTasks;
     } catch {
       // Non-fatal: linked tasks are supplemental progress info.
+      return linkedTasksRef.current[path] ?? [];
+    } finally {
+      inFlightPathsRef.current.delete(path);
     }
   };
 
-  // Live progress polling. After a Build kicks off, poll the tasks
-  // endpoint every 2 seconds so the spinner per row can flip to a
-  // green checkmark as each agent closes its task. Stop polling once
-  // every task is closed (nothing left to watch) or the spec card is
-  // collapsed. One interval per building spec, keyed by doc.path.
-  const pollTimersRef = useRef<Record<string, ReturnType<typeof setInterval>>>({});
+  const runBuildPollTick = async (path: string) => {
+    if (typeof document !== "undefined" && document.hidden) return;
+    const tasks = await fetchLinkedTasks(path);
+    if (tasks === null) return;
+    fetchDocs();
+    bumpTasks();
+    bumpAgents();
+    if (tasks.length === 0) {
+      const count = (emptyPollCountRef.current[path] ?? 0) + 1;
+      emptyPollCountRef.current[path] = count;
+      if (count >= 15) {
+        stopPollTimer(path);
+      }
+      return;
+    }
+    emptyPollCountRef.current[path] = 0;
+    if (tasks.every((t) => t.status === "closed")) {
+      stopPollTimer(path);
+    }
+  };
+
+  // Live progress polling. One 2000ms timer per building spec path, driven via
+  // refs so linkedTasks state updates never recreate timers or trigger a loop.
   useEffect(() => {
     const activePaths = Object.keys(buildResult).filter(
       (p) => (buildResult[p]?.agents?.length ?? 0) > 0
     );
     for (const path of activePaths) {
       if (pollTimersRef.current[path]) continue;
-      // Kick once so the rows show up immediately.
-      fetchLinkedTasks(path);
+      const existing = linkedTasksRef.current[path] || [];
+      if (existing.length > 0 && existing.every((t) => t.status === "closed")) {
+        continue;
+      }
+      emptyPollCountRef.current[path] = 0;
+      void fetchLinkedTasks(path);
       pollTimersRef.current[path] = setInterval(() => {
-        fetchLinkedTasks(path);
-        fetchDocs();
-        // Cross-wake the Tasks page and the Agents page so any surface
-        // that happens to be open picks up the closure within a tick
-        // instead of waiting for its own independent poll cadence.
-        // Cheap: bumpTasks and bumpAgents just fan out a no-data event
-        // to local subscribers.
-        bumpTasks();
-        bumpAgents();
-      }, 1000);
+        void runBuildPollTick(path);
+      }, 2000);
     }
-    // Stop intervals for specs that are no longer building or whose
-    // tasks are all closed.
     for (const path of Object.keys(pollTimersRef.current)) {
-      const tasks = linkedTasks[path] || [];
-      const allClosed = tasks.length > 0 && tasks.every((t) => t.status === "closed");
-      const stillBuilding = activePaths.includes(path);
-      if (!stillBuilding || allClosed) {
-        clearInterval(pollTimersRef.current[path]);
-        delete pollTimersRef.current[path];
+      if (!activePaths.includes(path)) {
+        stopPollTimer(path);
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [buildResult]);
+
+  // Resume active build polls on tab visibility return and clean up all timers on unmount.
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        for (const path of Object.keys(pollTimersRef.current)) {
+          void runBuildPollTick(path);
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      // Cleanup on unmount.
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       for (const path of Object.keys(pollTimersRef.current)) {
         clearInterval(pollTimersRef.current[path]);
         delete pollTimersRef.current[path];
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [buildResult, linkedTasks]);
+  }, []);
 
   const handleToggleExpand = (path: string) => {
     if (expandedPath === path) {
@@ -1331,13 +1479,23 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
             </span>
           }
           secondaryActions={
-            <Button
-              variant="secondary"
-              size="md"
-              onClick={() => navigate("/specs/import")}
-            >
-              Import
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="md"
+                data-testid="import-from-plan-button"
+                onClick={handleOpenPlanImport}
+              >
+                Import from plan
+              </Button>
+              <Button
+                variant="secondary"
+                size="md"
+                onClick={() => navigate("/specs/import")}
+              >
+                Import
+              </Button>
+            </div>
           }
           primaryAction={
             <Button
@@ -1717,6 +1875,35 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                       </div>
                     </div>
 
+                    {/* Repository and review state sit on their own line so they
+                        never squeeze the title out of a narrow card. */}
+                    {(getRepoBasename(doc.repo_path) ||
+                      doc.delivery_state === "ready_for_review" ||
+                      doc.delivery_state === "merged") && (
+                      <div className="mt-2 ml-8 flex flex-wrap items-center gap-2">
+                        {doc.repo_path && getRepoBasename(doc.repo_path) && (
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 flex-shrink-0"
+                            data-testid="spec-repo-pill"
+                            title={doc.repo_path}
+                          >
+                            <Icon name="folder" size={12} className="text-slate-500 dark:text-slate-400" />
+                            {getRepoBasename(doc.repo_path)}
+                          </span>
+                        )}
+                        {(doc.delivery_state === "ready_for_review" ||
+                          doc.delivery_state === "merged") &&
+                          getDocStage(doc) !== "complete" && (
+                            <span
+                              className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30 flex-shrink-0"
+                              data-testid="spec-delivery-state-badge"
+                            >
+                              Ready for review
+                            </span>
+                          )}
+                      </div>
+                    )}
+
                     {/* →2959: the backend attaches a ready-to-show sentence when
                         a done spec's file still has unchecked boxes (→2955).
                         Shown verbatim. Informs, never blocks: nothing else on the
@@ -1745,7 +1932,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                   {/* Expanded detail view */}
                   {isExpanded && (
                     <div className="border-t border-slate-200 dark:border-slate-800 px-5 pb-5" data-testid="spec-detail">
-                      {/* Spec body — read mode or inline editor */}
+                      {/* Spec body: read mode or inline editor */}
                       <div className="mt-4">
                         {editingPath === doc.path ? (
                           <div className="space-y-2">
@@ -1797,6 +1984,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setEditBody(doc.body || "");
+                                  setEditRevision(doc.spec_revision);
                                   setEditingPath(doc.path);
                                 }}
                                 className="flex items-center gap-1 text-xs text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
@@ -1866,10 +2054,50 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                         />
                       )}
 
-                      {/* Cryptographic receipt verification for linked spec tasks */}
-                      <ReceiptPanel
-                        taskId={tasks[0]?.id ?? doc.task_ids?.[0]}
-                        agentName={tasks[0]?.assigned_agent ?? undefined}
+                      {/* Cryptographic receipt verification for linked spec tasks.
+                          Only shown once the spec is complete or at least one linked task
+                          has closed, avoiding premature Missing Proof alarms while agents
+                          are still actively starting or building. */}
+                      {(() => {
+                        const hasClosedTask =
+                          tasks.some((t) => t.status === "closed") ||
+                          (tasks.length === 0 && (doc.task_summary?.closed ?? 0) > 0);
+                        const hasOpenTasks =
+                          tasks.some((t) => t.status === "open") ||
+                          (doc.task_summary?.open ?? 0) > 0;
+                        const receiptTask =
+                          tasks.find((t) => t.status === "closed") ?? tasks[0];
+
+                        if (doc.status === "complete" || hasClosedTask) {
+                          return (
+                            <ReceiptPanel
+                              taskId={receiptTask?.id ?? doc.task_ids?.[0]}
+                              agentName={receiptTask?.assigned_agent ?? undefined}
+                            />
+                          );
+                        }
+
+                        if (doc.status === "in-progress" || hasOpenTasks) {
+                          return (
+                            <div
+                              className="mt-3 flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 px-3 py-2 text-xs text-slate-600 dark:text-slate-400"
+                              data-testid="receipt-waiting-note"
+                            >
+                              <Icon name="schedule" size={14} className="text-slate-500 dark:text-slate-400 flex-shrink-0" />
+                              <span>Waiting for first commit and test run from builder agents.</span>
+                            </div>
+                          );
+                        }
+
+                        return null;
+                      })()}
+
+                      {/* Cross-session delivery sync: repo link, handoff prompt, timeline */}
+                      <SpecDeliveryPanel
+                        doc={doc}
+                        criteria={criteria}
+                        onUpdated={fetchDocs}
+                        onMessage={showMessage}
                       />
 
                       {/* Path */}
@@ -2098,7 +2326,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                           >
                             {/* →2549: build confirmation card */}
                             <div className="mb-1 font-semibold text-blue-700 dark:text-blue-300">
-                              Build started — {doc.title}
+                              Build started: {doc.title}
                             </div>
                             <div className="text-slate-500 dark:text-slate-400 mb-2">
                               {buildResult[doc.path].built_at && (
@@ -2269,6 +2497,109 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
         onClose={handleCloseTemplateDetails}
         onSubmit={handleApplyTemplate}
       />
+
+      {/* Import from plan modal */}
+      {showPlanImport && (
+        <div
+          role="dialog"
+          aria-label="Import from plan"
+          data-testid="import-from-plan-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => setShowPlanImport(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl w-full max-w-lg max-h-[80vh] flex flex-col shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <Icon name="description" size={18} className="text-blue-600 dark:text-blue-400" />
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Import from plan
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setShowPlanImport(false)}
+                className="text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
+              >
+                <Icon name="close" size={20} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-2.5">
+              <p className="text-xs text-slate-600 dark:text-slate-400 mb-2">
+                Turn a recent plan file from your plans folder into a tracked spec with a Spec ID.
+              </p>
+
+              {planImportError && (
+                <p className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 rounded-lg px-3 py-2">
+                  {planImportError}
+                </p>
+              )}
+
+              {loadingPlans ? (
+                <p className="text-sm text-slate-500 dark:text-slate-400 py-6 text-center">
+                  Loading recent plans...
+                </p>
+              ) : planCandidates.length === 0 ? (
+                <p className="text-sm text-slate-500 dark:text-slate-400 py-6 text-center">
+                  No plan files found yet.
+                </p>
+              ) : (
+                planCandidates.map((plan) => {
+                  const trackedId =
+                    plan.already_tracked_spec_id ||
+                    plan.existing_spec_id ||
+                    plan.spec_id ||
+                    null;
+                  const isTracked = Boolean(trackedId || plan.already_tracked);
+                  const displayName =
+                    plan.title ||
+                    plan.filename ||
+                    plan.name ||
+                    getRepoBasename(plan.path);
+                  const isImporting = importingPlanPath === plan.path;
+
+                  return (
+                    <div
+                      key={plan.path}
+                      data-testid="import-plan-row"
+                      className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                          {displayName}
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                          {plan.filename || plan.name || plan.path}
+                        </p>
+                      </div>
+
+                      {isTracked ? (
+                        <span className="flex-shrink-0 inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30">
+                          {trackedId ? `Already tracked (${trackedId})` : "Already tracked"}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="import-plan-submit"
+                          disabled={importingPlanPath !== null}
+                          onClick={() => handleImportPlan(plan)}
+                          className="flex-shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white dark:bg-blue-500 dark:hover:bg-blue-400 dark:text-slate-950 transition-colors disabled:opacity-50"
+                        >
+                          {isImporting ? "Importing..." : "Import"}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* →2550: Journey Timeline modal */}
       {journeyModal && (

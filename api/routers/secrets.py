@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from services import ostk_secrets
 from services.ostk import ostk, OstkError
+from services import recent_deletes
 from services.settings_store import settings_store
 
 router = APIRouter(tags=["secrets"])
@@ -113,6 +114,7 @@ async def delete_secret(key: str):
         from services.chat_providers import _clear_api_key_cache
         _clear_api_key_cache()
         ostk_secrets._clear_cache()
+        recent_deletes.record_id(f"secret:{cleaned}")
         return {"result": "deleted", "key": cleaned, "storage": "local_file"}
 
     secrets = await ostk.secret_list()

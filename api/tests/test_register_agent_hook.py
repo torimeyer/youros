@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -172,9 +173,13 @@ def _run_hook_dry(payload: dict, backend_url: str | None) -> dict:
         sandbox_history = hist.read_text()
 
     if loop_contained:
-        # Give the loop a beat to consume the poll response and exit.
-        time.sleep(0.2)
-        shutil.rmtree(tmpdir, ignore_errors=True)
+        # Wait for this invocation's shell to exit before removing its fake curl.
+        for _ in range(50):
+            if not subprocess.run(["pgrep", "-g", str(os.getpgrp()), "-f", str(HOOK_PATH)],
+                                  capture_output=True).stdout.strip():
+                shutil.rmtree(tmpdir, ignore_errors=True)
+                break
+            time.sleep(0.1)
     # else: leave tmpdir in place on purpose. A straggler loop must keep
     # resolving the fake curl rather than fall back to the real one.
 
@@ -440,3 +445,30 @@ def test_hook_run_is_contained_no_live_backend_traffic():
         f"hook history write missing from sandbox HOME: "
         f"{out['sandbox_history']!r}"
     )
+
+
+def test_heartbeat_loop_exits_once_the_agent_is_finished():
+    """The background loop must stop when its agent reaches a final status.
+
+    The name lookup used to run without AGENT_NAME, so it never matched and
+    every finished agent left a loop running for 45 minutes.
+    """
+    name = f"loop-exit-{os.getpid()}-{time.time_ns()}"
+    _run_hook_dry(
+        {
+            "tool_name": "Agent",
+            "session_id": name,
+            "tool_input": {"name": name, "description": name, "prompt": "x"},
+        },
+        backend_url=None,
+    )
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        loops = subprocess.run(
+            ["pgrep", "-g", str(os.getpgrp()), "-f", str(HOOK_PATH)],
+            capture_output=True, text=True,
+        ).stdout.split()
+        if not loops:
+            return
+        time.sleep(0.1)
+    pytest.fail(f"heartbeat loop still running: {loops}")

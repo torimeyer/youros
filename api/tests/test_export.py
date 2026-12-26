@@ -11,6 +11,7 @@ Covers:
 """
 
 from datetime import datetime, timedelta, timezone
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -271,3 +272,251 @@ async def test_export_tasks_empty_dataset(client):
     # Just the header
     assert len(csv_lines) == 1
     assert csv_lines[0].startswith("id,title")
+
+
+# ---------------------------------------------------------------------------
+# Usage export & ledger revision reconciliation
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_export_usage_csv_and_markdown_reconcile_with_costs(client, tmp_path):
+    """Overview /api/costs totals and /api/export/usage CSV/Markdown reconcile 100% at the same ledger_revision."""
+    import csv as _csv
+    import io as _io
+    import json as _json
+
+    audit_file = tmp_path / "audit.jsonl"
+    events = [
+        {
+            "event": "agent.spawned",
+            "name": "ledger-builder",
+            "model": "claude-opus-4-7",
+            "auth_mode": "subscription",
+            "input_tokens": 10_000,
+            "cache_read_input_tokens": 40_000,
+            "cache_creation_input_tokens": 5_000,
+            "output_tokens": 3_000,
+            "cwd": "/Users/test/claude/torios",
+            "timestamp": _now_iso(0),
+        },
+        {
+            "event": "chat.completion",
+            "name": "Chat",
+            "model": "gpt-5.2",
+            "auth_mode": "api_key",
+            "input_tokens": 4_000,
+            "output_tokens": 1_000,
+            "session_id": "sess-api-1",
+            "cwd": "/Users/test/claude/demo-web-app",
+            "timestamp": _now_iso(0),
+        },
+    ]
+    audit_file.write_text("\n".join(_json.dumps(e) for e in events) + "\n", encoding="utf-8")
+
+    with patch("routers.costs.AUDIT_PATH", audit_file):
+        costs_resp = await client.get("/api/costs?period=all&scope=all")
+        assert costs_resp.status_code == 200
+        costs_data = costs_resp.json()
+        rev = costs_data["ledger_revision"]
+        expected_total_tokens = (
+            costs_data["total_input_tokens_with_cache"] + costs_data["total_output_tokens"]
+        )
+        assert expected_total_tokens == 63_000
+
+        csv_resp = await client.get(
+            f"/api/export/usage?format=csv&period=all&scope=all&as_of_revision={rev}"
+        )
+        md_resp = await client.get(
+            f"/api/export/usage?format=markdown&period=all&scope=all&as_of_revision={rev}"
+        )
+
+    assert csv_resp.status_code == 200
+    assert csv_resp.headers["content-type"].startswith("text/csv")
+    assert csv_resp.headers.get("x-ledger-revision") == str(rev)
+
+    reader = list(_csv.DictReader(_io.StringIO(csv_resp.text)))
+    assert len(reader) == 2
+    exported_total_tokens = sum(int(r["total_tokens"]) for r in reader)
+    assert exported_total_tokens == expected_total_tokens
+    assert all(r["ledger_revision"] == str(rev) for r in reader)
+    assert all(r["pricing_version"] == costs_data["pricing_version"] for r in reader)
+
+    assert md_resp.status_code == 200
+    assert md_resp.headers["content-type"].startswith("text/markdown")
+    md_text = md_resp.text
+    assert f"Ledger revision: `{rev}`" in md_text
+    assert costs_data["pricing_version"] in md_text
+    assert "Included in subscription" in md_text
+    assert "Metered API usage" in md_text
+
+
+@pytest.mark.asyncio
+async def test_export_usage_filters_and_invalid_format(client, tmp_path):
+    """Usage export applies provider, type, project, and search filters and rejects invalid formats."""
+    import csv as _csv
+    import io as _io
+    import json as _json
+
+    audit_file = tmp_path / "audit.jsonl"
+    events = [
+        {
+            "event": "agent.spawned",
+            "name": "claude-worker",
+            "model": "claude-sonnet-4-6",
+            "auth_mode": "subscription",
+            "input_tokens": 2_000,
+            "output_tokens": 500,
+            "cwd": "/Users/test/claude/torios",
+            "timestamp": _now_iso(0),
+        },
+        {
+            "event": "chat.completion",
+            "name": "Chat",
+            "model": "gpt-5.2",
+            "auth_mode": "api_key",
+            "input_tokens": 1_000,
+            "output_tokens": 200,
+            "session_id": "sess-codex-2",
+            "cwd": "/Users/test/claude/other-repo",
+            "timestamp": _now_iso(0),
+        },
+    ]
+    audit_file.write_text("\n".join(_json.dumps(e) for e in events) + "\n", encoding="utf-8")
+
+    with patch("routers.costs.AUDIT_PATH", audit_file):
+        resp = await client.get(
+            "/api/export/usage?format=csv&period=all&scope=all&provider=claude&type=agents&search=claude-worker"
+        )
+        bad = await client.get("/api/export/usage?format=pdf")
+
+    assert bad.status_code == 400
+    assert resp.status_code == 200
+    rows = list(_csv.DictReader(_io.StringIO(resp.text)))
+    assert len(rows) == 1
+    assert rows[0]["name"] == "claude-worker"
+    assert int(rows[0]["total_tokens"]) == 2_500
+
+
+@pytest.mark.asyncio
+async def test_export_usage_excludes_private_message_content(client, tmp_path, monkeypatch):
+    """Step 143: Usage CSV and Markdown exports never leak conversation prompts, responses, or secrets."""
+    from routers import costs as costs_router
+
+    fake_home = tmp_path / "home"
+    claude_proj = fake_home / ".claude" / "projects" / "priv-proj"
+    claude_proj.mkdir(parents=True)
+    secret_prompt = "PRIVATE_USER_MESSAGE_DO_NOT_EXPORT_98765"
+    secret_reply = "PRIVATE_ASSISTANT_RESPONSE_SECRET_54321"
+    secret_key = "sk-" + "ant-private-token-abcdef"
+
+    (claude_proj / "priv-sess.jsonl").write_text(
+        json.dumps(
+            {
+                "timestamp": _now_iso(0),
+                "sessionId": "priv-sess-1",
+                "cwd": "/Users/test/claude/torios",
+                "credential": "login",
+                "api_key": secret_key,
+                "prompt": secret_prompt,
+                "message": {
+                    "id": "msg_priv_1",
+                    "model": "claude-sonnet-4-6",
+                    "content": [{"type": "text", "text": secret_reply}],
+                    "usage": {"input_tokens": 120, "output_tokens": 30},
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    audit_file = tmp_path / "audit.jsonl"
+    audit_file.write_text(
+        json.dumps(
+            {
+                "event": "chat.completion",
+                "request_id": "req_priv_audit",
+                "model": "gpt-4o",
+                "auth_mode": "api_key",
+                "prompt": secret_prompt,
+                "messages": [{"role": "user", "content": secret_reply}],
+                "input_tokens": 50,
+                "output_tokens": 10,
+                "timestamp": _now_iso(0),
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("YOUROS_ENABLE_EXTERNAL_USAGE_IMPORT", "1")
+    monkeypatch.setattr(costs_router.Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setattr(costs_router, "CLAUDE_CODE_TRANSCRIPTS_DIR", fake_home / ".claude" / "projects")
+    monkeypatch.setattr(costs_router, "AUDIT_PATH", audit_file)
+    monkeypatch.setattr(costs_router, "youros_home", lambda: fake_home / ".youros")
+    monkeypatch.setattr(costs_router, "_last_external_sync_mono", -1e9)
+
+    await client.get("/api/costs?period=all&scope=all&refresh=true")
+    csv_resp = await client.get("/api/export/usage?format=csv&period=all&scope=all")
+    md_resp = await client.get("/api/export/usage?format=markdown&period=all&scope=all")
+
+    assert csv_resp.status_code == 200
+    assert md_resp.status_code == 200
+    for secret in (secret_prompt, secret_reply, secret_key):
+        assert secret not in csv_resp.text
+        assert secret not in md_resp.text
+
+
+@pytest.mark.asyncio
+async def test_export_usage_filtered_markdown_labels_and_csv_totals_reconcile(client, tmp_path):
+    """Step 281: filtered export row totals match displayed filtered sum and Markdown clearly labels filtered vs full-period."""
+    import csv as _csv
+    import io as _io
+    import json as _json
+
+    audit_file = tmp_path / "audit.jsonl"
+    events = [
+        {
+            "event": "agent.spawned",
+            "name": "claude-worker",
+            "model": "claude-sonnet-4-6",
+            "auth_mode": "subscription",
+            "input_tokens": 2_000,
+            "output_tokens": 500,
+            "cwd": "/Users/test/claude/torios",
+            "timestamp": _now_iso(0),
+        },
+        {
+            "event": "chat.completion",
+            "name": "Codex API Chat",
+            "model": "gpt-4o",
+            "auth_mode": "api_key",
+            "input_tokens": 8_000,
+            "output_tokens": 2_000,
+            "session_id": "sess-codex-281",
+            "cwd": "/Users/test/claude/other-repo",
+            "timestamp": _now_iso(0),
+        },
+    ]
+    audit_file.write_text("\n".join(_json.dumps(e) for e in events) + "\n", encoding="utf-8")
+
+    with patch("routers.costs.AUDIT_PATH", audit_file):
+        csv_resp = await client.get(
+            "/api/export/usage?format=csv&period=all&scope=all&provider=codex"
+        )
+        md_resp = await client.get(
+            "/api/export/usage?format=markdown&period=all&scope=all&provider=codex"
+        )
+
+    assert csv_resp.status_code == 200
+    assert md_resp.status_code == 200
+
+    rows = list(_csv.DictReader(_io.StringIO(csv_resp.text)))
+    assert len(rows) == 1
+    assert sum(int(r["total_tokens"]) for r in rows) == 10_000
+
+    md_text = md_resp.text
+    assert "Row filters: provider=codex" in md_text
+    assert "Exported entries (filtered rows): 1 (10,000 total tokens)" in md_text
+    assert "Billing definitions and full-period breakdown" in md_text
+    assert "cover the entire selected period and scope (unfiltered)" in md_text

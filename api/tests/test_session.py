@@ -108,6 +108,31 @@ def test_enterprise_no_cookie_raises_401(tmp_path):
     assert "Log in" in exc_info.value.detail
 
 
+def test_enterprise_non_loopback_no_cookie_raises_401_even_with_admin(tmp_path):
+    """Enterprise mode with an admin member still rejects non-loopback requests without a session."""
+    import json
+    from fastapi import HTTPException
+    from services.auth import get_current_user
+    from unittest.mock import MagicMock
+
+    ent_path = tmp_path / "enterprise.json"
+    ent_path.write_text(json.dumps({
+        "org": {"id": "o1", "name": "Acme"},
+        "members": [{"id": "m1", "email": "admin@acme.com", "role": "admin"}],
+    }))
+
+    with patch("services.enterprise_store.ENTERPRISE_PATH", ent_path):
+        mock_request = MagicMock()
+        mock_request.cookies = {}
+        mock_request.headers = {}
+        mock_request.client.host = "192.168.1.50"
+        with pytest.raises(HTTPException) as exc_info:
+            get_current_user(mock_request)
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == "Not authenticated. Log in required."
+
+
 def test_enterprise_valid_cookie_returns_user(tmp_path):
     """Enterprise mode with a valid session cookie returns user dict."""
     import json

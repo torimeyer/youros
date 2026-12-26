@@ -53,9 +53,9 @@ describe('Human-friendly Transcripts formatting helpers', () => {
 
   it('recovers clean title from first_message when name was cut off inside Locks path', () => {
     const result = formatFriendlyTranscript({
-      name: 'Locks: [/Users/torimeyer/.youros/roundtable/torios-2026-12-1',
+      name: 'Locks: [/Users/alex/.youros/roundtable/youros-2026-12-1',
       first_message:
-        'Locks: [/Users/torimeyer/.youros/roundtable/torios-2026-12-19/features.md] Review the transcripts list for launch polish.',
+        'Locks: [/Users/alex/.youros/roundtable/youros-2026-12-19/features.md] Review the transcripts list for launch polish.',
     })
 
     expect(result.title).toBe('Review the transcripts list for launch polish.')
@@ -105,8 +105,8 @@ describe('Transcripts page human-friendly cards', () => {
         {
           session_id: 'sess-locks-1',
           name: 'Locks: [/tmp/auto-fix-decorator-camera-framing-bug.log] Fix a camera bug',
-          project: 'pepper-runway',
-          cwd: '/tmp/pepper-runway',
+          project: 'demo-web-app',
+          cwd: '/tmp/demo-web-app',
           started_at: '2026-12-25 18:00',
           started_at_iso: '2026-12-25T18:00:00Z',
           kind: 'task',
@@ -121,8 +121,8 @@ describe('Transcripts page human-friendly cards', () => {
           name: 'Help me plan my week',
           friendly_title: 'Help me plan my week',
           friendly_preview: '',
-          project: 'torios',
-          cwd: '/tmp/torios',
+          project: 'youros',
+          cwd: '/tmp/youros',
           started_at: '2026-12-19 14:00',
           started_at_iso: '2026-12-19T14:00:00Z',
           kind: 'interactive',

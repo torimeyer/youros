@@ -1268,11 +1268,13 @@ def test_filter_by_period_binary_search_correctness():
             expected = sum(1 for e in events if (e.get("_epoch") or 0) >= cutoff.timestamp())
             assert len(filtered) == expected
         elif period == "week":
-            cutoff = now - timedelta(days=7)
+            start_date = datetime.now().date() - timedelta(days=6)
+            cutoff = datetime(start_date.year, start_date.month, start_date.day).astimezone()
             expected = sum(1 for e in events if (e.get("_epoch") or 0) >= cutoff.timestamp())
             assert len(filtered) == expected
         elif period == "month":
-            cutoff = now - timedelta(days=30)
+            start_date = datetime.now().date() - timedelta(days=29)
+            cutoff = datetime(start_date.year, start_date.month, start_date.day).astimezone()
             expected = sum(1 for e in events if (e.get("_epoch") or 0) >= cutoff.timestamp())
             assert len(filtered) == expected
 
@@ -1458,7 +1460,7 @@ async def test_explain_window_label_matches_period(client):
         with patch("routers.costs.AUDIT_PATH", audit_path):
             resp = await client.get("/api/costs/explain/agents_spawned?period=week")
     body = resp.json()
-    assert "Week" in body["window"]
+    assert body["window"] == "Last 7 days (today and the 6 days before it)"
 
 
 @pytest.mark.asyncio

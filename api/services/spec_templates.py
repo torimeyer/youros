@@ -1,11 +1,12 @@
 """Spec templates: curated starter specs with structured sections and checklists.
 
 Each template provides plain-English framing, scope boundaries, approach steps,
-edge cases, concrete milestones, verifiable acceptance criteria, and two
-tailored prompts. Applying a template renders one clean markdown spec ready
-for review and execution.
+edge cases, concrete milestones, verifiable acceptance criteria, and tailored
+prompts. Applying a template renders one clean markdown spec ready for review
+and execution.
 """
 
+import re
 from typing import Any, Optional
 
 
@@ -296,6 +297,13 @@ BUILTIN_SPEC_TEMPLATES: list[dict[str, Any]] = [
                 "key": "boundary",
                 "label": "What behavior or contract must stay unchanged?",
                 "placeholder": "e.g. keep all REST response shapes and existing tests green",
+                "type": "text",
+                "required": False,
+            },
+            {
+                "key": "scope",
+                "label": "Which specific folder, page, or files should this touch?",
+                "placeholder": "e.g. app/src/pages/Specs.tsx and api/routers/specs.py",
                 "type": "text",
                 "required": False,
             },
@@ -608,18 +616,137 @@ def get_spec_template(template_id: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def _note_is_captured_by_inputs(note_text: str, clean_inputs: dict[str, str]) -> bool:
-    """Return True if note_text only repeats text already present in clean_inputs."""
-    if not clean_inputs:
-        return False
-    values = list(clean_inputs.values())
-    if note_text in values:
-        return True
-    combined = "\n".join(values)
-    lines = [line.strip() for line in note_text.splitlines() if line.strip()]
-    if lines and all(line in combined for line in lines):
-        return True
-    return False
+def _normalize_dedupe_text(text: str) -> str:
+    """Collapse internal whitespace and lowercase for duplicate-note comparison."""
+    return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+def derive_spec_title(
+    template: dict[str, Any],
+    title: Optional[str] = None,
+    *,
+    inputs: Optional[dict[str, str]] = None,
+    max_length: int = 72,
+) -> str:
+    """Derive a specific spec title using the primary prompt answer when no custom title was given.
+
+    If the caller explicitly provided a title different from the template's default name,
+    that custom title is preserved as-is. Otherwise, when the first prompt has a non-empty
+    answer, combines ``"<Template Name>: <primary answer>"`` capped cleanly at ``max_length``.
+    """
+    template_name = " ".join((template.get("name") or "").split()).strip()
+    raw_title = " ".join((title or "").split()).strip()
+
+    if raw_title and template_name and raw_title.casefold() != template_name.casefold():
+        return raw_title
+
+    input_defs: list[dict[str, Any]] = list(template.get("user_inputs") or [])
+    primary_def = input_defs[0] if input_defs else None
+    primary_val = ""
+    if primary_def and inputs:
+        raw_primary = inputs.get(primary_def["key"])
+        if isinstance(raw_primary, str):
+            primary_val = " ".join(raw_primary.split()).strip().rstrip(".")
+
+    if not primary_val:
+        return raw_title or template_name
+
+    if template_name and primary_val.casefold().startswith(template_name.casefold()):
+        candidate = primary_val
+    elif template_name:
+        candidate = f"{template_name}: {primary_val}"
+    else:
+        candidate = primary_val
+
+    if len(candidate) <= max_length:
+        return candidate
+
+    cutoff = max_length - 3
+    if cutoff <= 0:
+        return candidate[:max_length]
+
+    truncated = candidate[:cutoff]
+    if candidate[cutoff : cutoff + 1] not in ("", " ", "\t"):
+        last_space = truncated.rfind(" ")
+        min_keep = (len(template_name) + 2) if template_name else 0
+        if last_space > min_keep:
+            truncated = truncated[:last_space]
+    truncated = truncated.rstrip(" ,;:-(")
+    return f"{truncated}..."
+
+
+def _filter_duplicate_note_lines(
+    note_text: str,
+    clean_inputs: dict[str, str],
+    input_defs: list[dict[str, Any]],
+) -> str:
+    """Return only freeform note lines not already captured by structured inputs."""
+    if not note_text or not clean_inputs:
+        return note_text
+
+    norm_values: set[str] = set()
+    norm_value_lines: set[str] = set()
+    for val in clean_inputs.values():
+        norm_val = _normalize_dedupe_text(val)
+        if norm_val:
+            norm_values.add(norm_val)
+            norm_value_lines.add(norm_val)
+        for line in val.splitlines():
+            norm_part = _normalize_dedupe_text(line)
+            if norm_part:
+                norm_value_lines.add(norm_part)
+
+    norm_note = _normalize_dedupe_text(note_text)
+    norm_combined = _normalize_dedupe_text("\n".join(clean_inputs.values()))
+    if norm_note in norm_values or norm_note == norm_combined:
+        return ""
+
+    known_prefixes: set[str] = set()
+    known_labels: set[str] = set()
+    for key in clean_inputs:
+        known_prefixes.add(_normalize_dedupe_text(key).rstrip("?"))
+    for inp in input_defs:
+        key = inp.get("key")
+        label = inp.get("label")
+        if isinstance(key, str) and key.strip():
+            known_prefixes.add(_normalize_dedupe_text(key).rstrip("?"))
+        if isinstance(label, str) and label.strip():
+            norm_lbl = _normalize_dedupe_text(label.replace("**", ""))
+            known_labels.add(norm_lbl)
+            known_prefixes.add(norm_lbl.rstrip("?"))
+
+    kept_lines: list[str] = []
+    for raw_line in note_text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        candidate = re.sub(r"^[-*]\s+", "", stripped).replace("**", "").strip()
+        norm_line = _normalize_dedupe_text(candidate)
+        if norm_line in norm_value_lines:
+            continue
+
+        is_dup = False
+        if ":" in candidate:
+            prefix, rest = candidate.split(":", 1)
+            norm_rest = _normalize_dedupe_text(rest)
+            norm_prefix = _normalize_dedupe_text(prefix).rstrip("?")
+            if norm_rest in norm_value_lines and (
+                norm_prefix in known_prefixes or prefix.rstrip().endswith("?")
+            ):
+                is_dup = True
+
+        if not is_dup:
+            for lbl in known_labels:
+                if norm_line.startswith(lbl + " "):
+                    remainder = norm_line[len(lbl) + 1 :].strip()
+                    if remainder in norm_value_lines:
+                        is_dup = True
+                        break
+
+        if not is_dup:
+            kept_lines.append(stripped)
+
+    return "\n".join(kept_lines)
 
 
 def render_spec_from_template(
@@ -645,6 +772,11 @@ def render_spec_from_template(
                     clean_inputs[key] = val
 
     input_defs: list[dict[str, Any]] = list(template.get("user_inputs") or [])
+    input_labels_by_key: dict[str, str] = {
+        inp["key"]: inp["label"]
+        for inp in input_defs
+        if isinstance(inp.get("key"), str) and isinstance(inp.get("label"), str)
+    }
     primary_def = input_defs[0] if len(input_defs) >= 1 else None
     secondary_def = input_defs[1] if len(input_defs) >= 2 else None
 
@@ -665,11 +797,12 @@ def render_spec_from_template(
 
     note_text = (note or "").strip()
     note_in_problem = bool(note_text and not clean_inputs)
-    note_in_solution = bool(
-        note_text
-        and clean_inputs
-        and not _note_is_captured_by_inputs(note_text, clean_inputs)
+    filtered_note = (
+        _filter_duplicate_note_lines(note_text, clean_inputs, input_defs)
+        if note_text and clean_inputs
+        else ""
     )
+    note_in_solution = bool(filtered_note)
 
     sections: list[str] = []
 
@@ -679,17 +812,22 @@ def render_spec_from_template(
         problem_parts.append(f"**{primary_def['label']}** {primary_val}")
     elif note_in_problem:
         problem_parts.append(note_text)
-    problem_starter = (
-        template.get("problem_starter") or template.get("goal_markdown") or ""
-    ).strip()
-    if problem_starter:
-        problem_parts.append(problem_starter)
+    if not problem_parts:
+        problem_starter = (
+            template.get("problem_starter") or template.get("goal_markdown") or ""
+        ).strip()
+        if problem_starter:
+            problem_parts.append(problem_starter)
     sections.append("## Problem\n\n" + "\n\n".join(problem_parts))
 
     # 2. Goals
     goals_parts: list[str] = []
     if secondary_val and secondary_def is not None:
         goals_parts.append(f"**{secondary_def['label']}** {secondary_val}")
+    if not goals_parts:
+        goals_starter = (template.get("goals_starter") or "").strip()
+        if goals_starter:
+            goals_parts.append(goals_starter)
     goals_list = [g.strip() for g in (template.get("goals") or []) if g and g.strip()]
     if goals_list:
         goals_parts.append("\n".join(f"- {item}" for item in goals_list))
@@ -704,17 +842,21 @@ def render_spec_from_template(
 
     # 4. Solution
     solution_parts: list[str] = []
+    labeled_extras = [(k, v) for k, v in extra_inputs if k in input_labels_by_key]
+    adhoc_extras = [(k, v) for k, v in extra_inputs if k not in input_labels_by_key]
+    for k, v in labeled_extras:
+        solution_parts.append(f"**{input_labels_by_key[k]}** {v}")
     approach_list = [
         step.strip() for step in (template.get("approach") or []) if step and step.strip()
     ]
     if approach_list:
         solution_parts.append("\n".join(f"- {step}" for step in approach_list))
-    if extra_inputs:
+    if adhoc_extras:
         solution_parts.append(
-            "\n".join(f"- **{k}:** {v}" for k, v in extra_inputs)
+            "\n".join(f"- **{k}:** {v}" for k, v in adhoc_extras)
         )
     if note_in_solution:
-        solution_parts.append(f"**Additional notes:** {note_text}")
+        solution_parts.append(f"**Additional notes:** {filtered_note}")
     sections.append("## Solution\n\n" + "\n\n".join(solution_parts))
 
     # 5. Edge cases & risks

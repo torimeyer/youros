@@ -163,6 +163,15 @@ describe('BreakRoom page', () => {
     expect(screen.getByText('How to play Beta')).toBeInTheDocument()
   })
 
+  it('renders category pills, play cues, and game count on the grid', () => {
+    renderBreakRoom()
+    expect(screen.getByText('2 games')).toBeInTheDocument()
+    expect(screen.getByTestId('game-tile-alpha')).toHaveTextContent('Logic')
+    expect(screen.getByTestId('game-tile-alpha')).toHaveTextContent('Play')
+    expect(screen.getByTestId('game-tile-beta')).toHaveTextContent('Arcade')
+    expect(screen.getByTestId('game-tile-beta')).toHaveTextContent('Play')
+  })
+
   it('the back control returns to the game grid', () => {
     renderBreakRoom()
     fireEvent.click(screen.getByTestId('game-tile-alpha'))

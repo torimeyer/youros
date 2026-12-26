@@ -69,6 +69,45 @@ class TestSearchNear:
         assert len(result["tasks"]) == 2
 
 
+class TestSearchByNumberAndClosed:
+    """Typing a task number, or words from a finished task, must find it."""
+
+    STORE = [
+        {"id": "→3236", "title": "Review the coin payouts", "priority": "P0", "status": "closed"},
+        {"id": "→3237", "title": "Monthly item drops", "priority": "P2", "status": "open"},
+        {"id": "→323", "title": "Old task", "priority": "P2", "status": "closed"},
+    ]
+
+    async def _search(self, query, near=""):
+        svc = OstkService(cwd=tempfile.mkdtemp())
+        with patch.object(svc, "_run", new=AsyncMock(return_value=near)), \
+             patch.object(svc, "list_tasks", new=AsyncMock(return_value=self.STORE)):
+            return (await svc.search_near(query))["tasks"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("query", ["3236", "→3236", "#3236", "#→3236", " 3236 "])
+    async def test_number_finds_the_task_even_when_closed(self, query):
+        tasks = await self._search(query)
+        assert [(t["id"], t["status"]) for t in tasks] == [("→3236", "closed")]
+
+    @pytest.mark.asyncio
+    async def test_partial_number_lists_exact_match_first(self):
+        assert [t["id"] for t in await self._search("323")] == ["→323", "→3237", "→3236"]
+
+    @pytest.mark.asyncio
+    async def test_words_find_closed_tasks_after_open_ones(self):
+        near = "    →3237 [P2] Monthly item..."
+        tasks = await self._search("item", near)
+        assert [(t["id"], t["title"]) for t in tasks] == [("→3237", "Monthly item drops")]
+        assert [t["id"] for t in await self._search("payouts coin")] == ["→3236"]
+
+    @pytest.mark.asyncio
+    async def test_hidden_rows_stay_hidden(self):
+        hidden = {"id": "→9001", "title": "e2e-crud-1", "priority": "P2", "status": "open"}
+        with patch.object(TestSearchByNumberAndClosed, "STORE", [hidden]):
+            assert await self._search("9001") == []
+
+
 class TestParseNearOutput:
     """Test the _parse_near_output parser directly."""
 

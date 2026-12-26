@@ -1300,6 +1300,62 @@ describe('ChatPanel', () => {
       expect(document.getElementById('msg-cancel-test-msg')).toBeTruthy()
     })
 
+    it('sends the assistant bubble ID so server and browser saves merge', () => {
+      render(<ChatPanel />)
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'What does hand off mean?' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      const saved = JSON.parse(localStorage.getItem('myos-chat-messages') || '[]')
+      expect(saved.at(-1).role).toBe('assistant')
+      expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({assistant_message_id: saved.at(-1).id}))
+    })
+
+    it('shows one legacy server and browser pair while preserving repeated answers across turns and providers', () => {
+      const reply = {role: 'assistant', model: 'claude', content: 'A repeated answer'}
+      localStorage.setItem('myos-chat-messages', JSON.stringify([
+        {role: 'user', id: 'u', content: 'Question'},
+        {...reply, id: 'browser'},
+        {...reply, id: 'srv-123', server_saved: true},
+        {role: 'user', id: 'u2', content: 'Repeat'},
+        {...reply, id: 'browser2'},
+        {...reply, id: 'srv-124', server_saved: true, model: 'gemini'},
+      ]))
+      render(<ChatPanel />)
+      expect(screen.getAllByText('A repeated answer')).toHaveLength(3)
+      expect(document.getElementById('msg-browser')).toBeTruthy()
+      expect(document.getElementById('msg-srv-123')).toBeNull()
+    })
+
+    it('restores the plan and one legacy reply from server history after hydration', async () => {
+      const { api } = await import('../lib/api')
+      const get = vi.mocked(api.get)
+      const original = get.getMockImplementation()!
+      const reply = {role: 'assistant', model: 'claude', content: 'One saved reply'}
+      get.mockImplementation(async path => {
+        if (path === '/chat/history') return {active_tab_id: 'saved', tabs: [
+          {id: 'saved', name: 'Saved', messages: [
+            {id: 'q', role: 'user', content: 'A question'}, {...reply, id: 'browser'},
+            {...reply, id: 'srv-legacy', server_saved: true},
+          ]},
+          {id: 'other', name: 'Separate', messages: []},
+        ]}
+        if (path === '/task-plan/chat?key=saved') return {title: 'Saved plan', todos: [
+          {subject: 'Check the result', status: 'in_progress', minutes: 3},
+        ]}
+        return {}
+      })
+      try {
+        render(<ChatPanel />)
+        expect(await screen.findByText('Saved plan')).toBeVisible()
+        expect(screen.getAllByText('One saved reply')).toHaveLength(1)
+        expect(get.mock.calls.filter(([url]) => url.startsWith('/task-plan/chat'))).toHaveLength(1)
+        fireEvent.click(screen.getByText('Separate'))
+        expect(screen.queryByText('Saved plan')).toBeNull()
+      } finally {
+        get.mockImplementation(original)
+      }
+    })
+
     it('calls api.get on mount to hydrate history from server', async () => {
       // Verify the component requests chat history from the server when it mounts.
       // The default mock returns empty tabs so we just confirm the call was made.
@@ -3748,6 +3804,148 @@ describe('ChatPanel', () => {
       mockLastMessage = { type: 'token', data: 'Only answer.' }
       rerender(<ChatPanel />)
       expect(screen.getByText('Only answer.')).toBeTruthy()
+    })
+  })
+
+  describe('GiphyPicker', () => {
+    const originalFetch = globalThis.fetch
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch
+      vi.useRealTimers()
+    })
+
+    it('aborts prior in-flight search and ignores stale responses when typing', async () => {
+      vi.useFakeTimers()
+      const signals: AbortSignal[] = []
+      const resolvers: Array<(value: Response) => void> = []
+
+      globalThis.fetch = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+        if (init?.signal) signals.push(init.signal)
+        return new Promise<Response>((resolve) => {
+          resolvers.push(resolve)
+        })
+      }) as unknown as typeof fetch
+
+      render(<ChatPanel />)
+      fireEvent.click(screen.getByLabelText('Search GIFs'))
+      const searchInput = screen.getByPlaceholderText('Search GIFs...')
+
+      // Type "r" and wait past debounce so request 1 starts
+      fireEvent.change(searchInput, { target: { value: 'r' } })
+      await act(async () => {
+        vi.advanceTimersByTime(300)
+      })
+      expect(signals.length).toBe(1)
+      expect(signals[0].aborted).toBe(false)
+
+      // Type "rocket" while request 1 is still in flight: request 1 must abort
+      fireEvent.change(searchInput, { target: { value: 'rocket' } })
+      expect(signals[0].aborted).toBe(true)
+
+      await act(async () => {
+        vi.advanceTimersByTime(300)
+      })
+      expect(signals.length).toBe(2)
+
+      // Resolve request 2 (newer) first
+      await act(async () => {
+        resolvers[1](new Response(
+          JSON.stringify([{ id: '2', url: 'https://gif/rocket.gif', preview: 'https://gif/rocket-p.gif', title: 'Rocket' }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ))
+      })
+
+      expect(screen.getByAltText('Rocket')).toBeTruthy()
+
+      // Late stale response from request 1 must not overwrite newer results
+      await act(async () => {
+        resolvers[0](new Response(
+          JSON.stringify([{ id: '1', url: 'https://gif/r.gif', preview: 'https://gif/r-p.gif', title: 'Letter R' }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ))
+      })
+
+      expect(screen.getByAltText('Rocket')).toBeTruthy()
+      expect(screen.queryByAltText('Letter R')).toBeNull()
+    })
+
+    it('stops spinning and shows a plain-English error on timeout', async () => {
+      vi.useFakeTimers()
+
+      globalThis.fetch = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('Aborted')
+            err.name = 'AbortError'
+            reject(err)
+          })
+        })
+      }) as unknown as typeof fetch
+
+      render(<ChatPanel />)
+      fireEvent.click(screen.getByLabelText('Search GIFs'))
+      const searchInput = screen.getByPlaceholderText('Search GIFs...')
+
+      fireEvent.change(searchInput, { target: { value: 'r' } })
+      await act(async () => {
+        vi.advanceTimersByTime(300)
+      })
+      expect(screen.getByRole('status')).toBeTruthy()
+
+      // Advance past client-side timeout (8s)
+      await act(async () => {
+        vi.advanceTimersByTime(8100)
+      })
+
+      expect(screen.queryByRole('status')).toBeNull()
+      expect(screen.getByRole('alert').textContent).toContain('timed out')
+    })
+
+    it('shows a clear message when GIPHY is not configured', async () => {
+      vi.useFakeTimers()
+
+      globalThis.fetch = vi.fn(async () => {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'X-Giphy-Status': 'unconfigured' },
+        })
+      }) as unknown as typeof fetch
+
+      render(<ChatPanel />)
+      fireEvent.click(screen.getByLabelText('Search GIFs'))
+      const searchInput = screen.getByPlaceholderText('Search GIFs...')
+
+      fireEvent.change(searchInput, { target: { value: 'cats' } })
+      await act(async () => {
+        vi.advanceTimersByTime(300)
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      expect(screen.queryByRole('status')).toBeNull()
+      expect(screen.getByRole('alert').textContent).toContain('GIPHY_API_KEY')
+    })
+
+    it('clears the spinner immediately if search input is emptied while loading', async () => {
+      vi.useFakeTimers()
+
+      globalThis.fetch = vi.fn(() => new Promise<Response>(() => {})) as unknown as typeof fetch
+
+      render(<ChatPanel />)
+      fireEvent.click(screen.getByLabelText('Search GIFs'))
+      const searchInput = screen.getByPlaceholderText('Search GIFs...')
+
+      fireEvent.change(searchInput, { target: { value: 'r' } })
+      await act(async () => {
+        vi.advanceTimersByTime(300)
+      })
+      expect(screen.getByRole('status')).toBeTruthy()
+
+      fireEvent.change(searchInput, { target: { value: '' } })
+      expect(screen.queryByRole('status')).toBeNull()
+      expect(screen.getByText('Type to search for GIFs')).toBeTruthy()
     })
   })
 

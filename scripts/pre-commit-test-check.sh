@@ -111,11 +111,8 @@ fi
 # plus generic "PRIVATE KEY" PEM blocks. A false positive blocks the
 # commit and can be bypassed with `git commit --no-verify` after the
 # user confirms the string is a test fixture, not a real secret.
-SECRETS_PATTERN='AIza[0-9A-Za-z_-]{35}|AQ\.Ab[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|sk-ant-[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z_-]{40,}|-----BEGIN [A-Z ]*PRIVATE KEY-----'
-SECRETS_HITS="$(git diff --cached -U0 | grep -E "^\+" | grep -E "${SECRETS_PATTERN}" || true)"
-if [ -n "${SECRETS_HITS}" ]; then
+if ! git diff --cached -U0 | bash "$REPO_DIR/scripts/scan-secrets.sh"; then
   fail "secret-looking string detected in staged diff."
-  echo "${SECRETS_HITS}" | head -5 | sed 's/^/    /'
   fail "Move the secret to .env or a gitignored config file, then re-stage."
   fail "If this is genuinely not a secret (e.g. a test fixture), bypass with:"
   fail "    git commit --no-verify"
@@ -209,7 +206,7 @@ if [ -n "${API_STAGED}" ]; then
       say "running pytest on:"
       echo "${UNIQ_TARGETS}" | sed 's/^/    /'
       # shellcheck disable=SC2086
-      ( cd "${REPO_DIR}" && run_with_timeout "${YOUROS_HOOK_STEP_TIMEOUT}" "${VENV_PY}" -m pytest -x -q --no-header ${UNIQ_TARGETS} )
+      ( cd "${REPO_DIR}" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL && run_with_timeout "${YOUROS_HOOK_STEP_TIMEOUT}" "${VENV_PY}" -m pytest -x -q --no-header ${UNIQ_TARGETS} )
       PYT_STATUS=$?
       if [ "${PYT_STATUS}" -eq 0 ]; then
         ok "pytest passed."

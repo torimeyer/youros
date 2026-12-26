@@ -26,6 +26,8 @@ from pathlib import Path
 
 import pytest
 
+from services.youros_paths import encode_claude_project_slug
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REAPER = REPO_ROOT / "scripts" / "worktree-reaper.sh"
 
@@ -158,12 +160,12 @@ def test_transcript_resolver_fragment_tracks_configured_root(monkeypatch, tmp_pa
     ws = tmp_path / "ws"
     monkeypatch.setenv(ENV_VAR, str(ws))
     frag = tr.expected_project_dir_fragment("foo")
-    root_slug = str(worktrees_root()).replace("/", "-").replace(".", "-")
+    root_slug = encode_claude_project_slug(worktrees_root())
     assert frag == f"{root_slug}-agent-foo"
 
     monkeypatch.delenv(ENV_VAR)
     default_frag = tr.expected_project_dir_fragment("foo")
-    default_slug = str(worktrees_root()).replace("/", "-").replace(".", "-")
+    default_slug = encode_claude_project_slug(worktrees_root())
     assert default_frag == f"{default_slug}-agent-foo"
     assert default_frag != frag
 
@@ -174,7 +176,7 @@ def test_transcript_resolver_finds_transcript_under_configured_root(monkeypatch,
     ws = tmp_path / "ws"
     monkeypatch.setenv(ENV_VAR, str(ws))
     projects = tmp_path / "projects"
-    slug = str(ws / "agent-foo").replace("/", "-").replace(".", "-")
+    slug = encode_claude_project_slug(ws / "agent-foo")
     proj_dir = projects / slug
     proj_dir.mkdir(parents=True)
     (proj_dir / "t.jsonl").write_text('{"type":"x"}\n')

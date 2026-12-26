@@ -390,6 +390,7 @@ export default function MissionControlFleetStrip() {
   const [lockedPaths, setLockedPaths] = useState<Record<string, boolean>>({})
   const [lockErrors, setLockErrors] = useState<Record<string, string>>({})
   const [nudgedSeats, setNudgedSeats] = useState<Record<string, boolean>>({})
+  const [nudgeErrors, setNudgeErrors] = useState<Record<string, string>>({})
 
   const loadFleet = useCallback(async () => {
     const [primarySessions, keyStatus, dogfood, roster] = await Promise.all([
@@ -429,7 +430,9 @@ export default function MissionControlFleetStrip() {
 
   useEffect(() => {
     loadFleet()
-    const timer = setInterval(loadFleet, 15000)
+    const timer = setInterval(() => {
+      if (!document.hidden) loadFleet()
+    }, 15000)
     return () => clearInterval(timer)
   }, [loadFleet])
 
@@ -560,14 +563,23 @@ export default function MissionControlFleetStrip() {
   const handleNudgeAgent = async (conflict: NormalizedConflict) => {
     const targetSeat = conflict.seats[0]
     if (!targetSeat) return
+    const key = `${conflict.path}:${targetSeat}`
+    setNudgeErrors((prev) => {
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
     const peers = conflict.seats.slice(1).join(', ')
     const message = peers
       ? `File conflict detected on ${conflict.path} with ${peers}. Coordinate or yield lock.`
       : `File conflict detected on ${conflict.path}. Coordinate or yield lock.`
-    await Promise.resolve(
-      api.post(`/agents/${encodeURIComponent(targetSeat)}/nudge`, { message }),
-    ).catch(() => null)
-    setNudgedSeats((prev) => ({ ...prev, [`${conflict.path}:${targetSeat}`]: true }))
+    try {
+      await api.post(`/agents/${encodeURIComponent(targetSeat)}/nudge`, { message })
+      setNudgedSeats((prev) => ({ ...prev, [key]: true }))
+    } catch (err) {
+      const reason = err instanceof Error && err.message ? err.message : 'unknown error'
+      setNudgeErrors((prev) => ({ ...prev, [key]: reason }))
+    }
   }
 
   const dogfoodWindowDays =
@@ -822,7 +834,9 @@ export default function MissionControlFleetStrip() {
               const targetSeat = conflict.seats[0] || ''
               const isLocked = Boolean(lockedPaths[conflict.path])
               const lockError = lockErrors[conflict.path]
-              const isNudged = Boolean(nudgedSeats[`${conflict.path}:${targetSeat}`])
+              const nudgeKey = `${conflict.path}:${targetSeat}`
+              const isNudged = Boolean(nudgedSeats[nudgeKey])
+              const nudgeError = nudgeErrors[nudgeKey]
               return (
                 <div key={conflict.path}>
                 <div
@@ -863,6 +877,15 @@ export default function MissionControlFleetStrip() {
                     className="mt-1 text-xs text-rose-600 dark:text-rose-400"
                   >
                     Could not lock {conflict.path}: {lockError}
+                  </p>
+                )}
+                {nudgeError && (
+                  <p
+                    role="alert"
+                    data-testid={`nudge-error-${nudgeKey}`}
+                    className="mt-1 text-xs text-rose-600 dark:text-rose-400"
+                  >
+                    Could not nudge {targetSeat}: {nudgeError}
                   </p>
                 )}
                 </div>

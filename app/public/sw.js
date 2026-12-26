@@ -1,5 +1,5 @@
 /**
- * myOS Service Worker
+ * yourOS Service Worker
  *
  * Handles two things:
  * 1. Push notifications: listens for push events and shows native OS notifications
@@ -29,7 +29,6 @@ var SHELL_FILES = [
 var CACHEABLE_API_PATHS = [
   '/api/tasks',
   '/api/dashboard',
-  '/api/settings',
   '/api/notifications',
   '/api/notifications/unread/count',
   '/api/agents',
@@ -148,7 +147,7 @@ function networkFirstThenCache(request) {
     return caches.match(request).then(function (cached) {
       if (cached) {
         var headers = new Headers(cached.headers);
-        headers.set('X-MyOS-Cached', 'true');
+        headers.set('X-YourOS-Cached', 'true');
         return new Response(cached.body, {
           status: cached.status,
           statusText: cached.statusText,
@@ -171,7 +170,7 @@ function networkFirstThenCache(request) {
 // Push: show native OS notification
 // ---------------------------------------------------------------
 self.addEventListener('push', function (event) {
-  var data = { title: 'myOS', body: 'New notification', url: '/', tag: 'myos' };
+  var data = { title: 'yourOS', body: 'New notification', url: '/', tag: 'youros' };
 
   if (event.data) {
     try {
@@ -185,7 +184,7 @@ self.addEventListener('push', function (event) {
     body: data.body,
     icon: '/favicon.svg',
     badge: '/favicon.svg',
-    tag: data.tag || 'myos',
+    tag: data.tag || 'youros',
     renotify: false,
     // Keep web push unobtrusive: no audible alert and no re-alert on repeat
     // pushes. The in-app toast already surfaces the event visually.

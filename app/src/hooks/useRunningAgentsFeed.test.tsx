@@ -103,6 +103,30 @@ describe('useRunningAgentsFeed (consolidated event stream)', () => {
     delete (globalThis as { EventSource?: unknown }).EventSource
   })
 
+  it('records the first empty snapshot and removes optimistic entries on the next empty response', async () => {
+    const { unmount } = renderHook(() => useRunningAgentsFeed())
+    const es = FakeEventSource.instances[0]
+    await act(async () => { es.serverOpen() })
+    expect(useRunningAgentsStore.getState().lastUpdatedAt).toBeTruthy()
+    await act(async () => {
+      useRunningAgentsStore.getState().setSnapshot(1, [{name: 'fast', status: 'running'}])
+      es.serverEvent({type: 'agent.delta'})
+      await vi.advanceTimersByTimeAsync(250)
+    })
+    expect(useRunningAgentsStore.getState().count).toBe(0)
+    unmount()
+  })
+
+  it('expires a silent heartbeat even on a connected stream', async () => {
+    mockedGet.mockResolvedValue([{name: 'quiet', status: 'running', last_heartbeat_at: new Date().toISOString()}])
+    const { unmount } = renderHook(() => useRunningAgentsFeed())
+    await act(async () => { FakeEventSource.instances[0].serverOpen() })
+    expect(useRunningAgentsStore.getState().count).toBe(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(151_000) })
+    expect(useRunningAgentsStore.getState().count).toBe(0)
+    unmount()
+  })
+
   it('opens the consolidated stream at /api/events', () => {
     const { unmount } = renderHook(() => useRunningAgentsFeed())
     expect(FakeEventSource.instances).toHaveLength(1)
@@ -458,6 +482,34 @@ describe('useRunningAgentsFeed (consolidated event stream)', () => {
     const state = useRunningAgentsStore.getState()
     expect(state.count).toBe(0)
     expect(state.agents).toEqual([])
+    unmount()
+  })
+
+  it('closes EventSource on pagehide so BFCache navigations free HTTP/1.1 sockets and reconnects on persisted pageshow', async () => {
+    mockedGet.mockResolvedValue({ agents: [] })
+    const { unmount } = renderHook(() => useRunningAgentsFeed())
+    const first = FakeEventSource.instances[0]
+
+    await act(async () => {
+      first.serverOpen()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(first.closeCallCount).toBe(0)
+
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'))
+    })
+    expect(first.closeCallCount).toBe(1)
+    expect(first.readyState).toBe(2)
+
+    await act(async () => {
+      const showEvt = new Event('pageshow') as PageTransitionEvent
+      Object.defineProperty(showEvt, 'persisted', { value: true })
+      window.dispatchEvent(showEvt)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(FakeEventSource.instances).toHaveLength(2)
+    expect(FakeEventSource.instances[1].closeCallCount).toBe(0)
     unmount()
   })
 })

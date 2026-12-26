@@ -76,7 +76,8 @@ fi
 # --- Handle any uncommitted changes on this computer ---
 
 STASHED=0
-if ! git diff-index --quiet HEAD -- 2>/dev/null; then
+STASH_SHA=""
+if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
     echo -e "${YELLOW}You have unsaved code changes on this computer.${NC}"
     echo ""
     echo "The updater will tuck them into a safe pocket so the update can"
@@ -88,17 +89,29 @@ if ! git diff-index --quiet HEAD -- 2>/dev/null; then
         echo "Update cancelled. Your files are unchanged."
         exit 0
     fi
+    PRE_STASH_SHA="$(git rev-parse -q --verify refs/stash 2>/dev/null || true)"
     STASH_MSG="youros safe-update auto stash $(date +%Y-%m-%d_%H:%M:%S)"
     if ! git stash push -u -m "$STASH_MSG" 2>&1; then
         echo -e "${RED}Could not tuck away your changes. Update cancelled.${NC}"
         exit 1
     fi
-    STASHED=1
-    echo -e "${GREEN}Your changes are safely tucked away.${NC}"
-    echo ""
+    STASH_SHA="$(git rev-parse -q --verify refs/stash 2>/dev/null || true)"
+    if [ -n "$STASH_SHA" ] && [ "$STASH_SHA" != "$PRE_STASH_SHA" ]; then
+        STASHED=1
+        echo -e "${GREEN}Your changes are safely tucked away.${NC}"
+        echo ""
+    fi
 fi
 
 restore_stash_safely() {
+    local CURRENT_STASH_SHA
+    CURRENT_STASH_SHA="$(git rev-parse -q --verify refs/stash 2>/dev/null || true)"
+    if [ -z "$STASH_SHA" ] || [ "$CURRENT_STASH_SHA" != "$STASH_SHA" ]; then
+        echo -e "${YELLOW}Top git stash changed during update (expected ${STASH_SHA:-none}, found ${CURRENT_STASH_SHA:-none}).${NC}"
+        echo "Leaving your git stash untouched. Inspect with: git stash list"
+        return 0
+    fi
+
     echo "Restoring your tucked-away changes..."
     if git stash pop 2>/dev/null; then
         echo -e "${GREEN}Your changes have been restored.${NC}"
@@ -110,7 +123,7 @@ restore_stash_safely() {
     # and check whether the stash holds untracked files in stash@{0}^3.
     local BACKUP UNTRACKED_IN_STASH
     BACKUP="$HOME/youros-stash-backup-$(date +%Y-%m-%d_%H:%M:%S).patch"
-    git stash show -p --include-untracked > "$BACKUP" 2>/dev/null || git stash show -p > "$BACKUP" 2>/dev/null || true
+    git stash show -p --include-untracked 'stash@{0}' > "$BACKUP" 2>/dev/null || git stash show -p 'stash@{0}' > "$BACKUP" 2>/dev/null || true
     UNTRACKED_IN_STASH=$(git ls-tree -r --name-only 'stash@{0}^3' 2>/dev/null || true)
     git checkout HEAD -- . 2>/dev/null || true
 
@@ -132,7 +145,10 @@ restore_stash_safely() {
         echo "  git checkout 'stash@{0}^3' -- <file>"
         echo "  git stash apply"
     else
-        git stash drop 2>/dev/null || true
+        CURRENT_STASH_SHA="$(git rev-parse -q --verify refs/stash 2>/dev/null || true)"
+        if [ "$CURRENT_STASH_SHA" = "$STASH_SHA" ]; then
+            git stash drop 'stash@{0}' 2>/dev/null || true
+        fi
         echo -e "${YELLOW}Your tucked-away changes could not be restored cleanly${NC}"
         echo "because some of them overlap with files the update changed or removed."
         echo ""
@@ -171,6 +187,34 @@ if [ "$NEED_PULL" -eq 1 ]; then
     echo ""
 fi
 
+# --- Shared ostk helpers and portable timeout runner ---
+
+if [ -f "$SCRIPT_DIR/scripts/lib/install-ostk.sh" ]; then
+    # shellcheck disable=SC1091
+    . "$SCRIPT_DIR/scripts/lib/install-ostk.sh"
+fi
+
+_run_with_timeout() {
+    local secs="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$secs" "$@"
+    elif command -v gtimeout >/dev/null 2>&1; then
+        gtimeout "$secs" "$@"
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c '
+import subprocess, sys
+secs = float(sys.argv[1])
+try:
+    sys.exit(subprocess.call(sys.argv[2:], timeout=secs))
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+' "$secs" "$@"
+    else
+        "$@"
+    fi
+}
+
 # --- Upgrade ostk binary if a newer version is available ---
 
 upgrade_ostk() {
@@ -187,8 +231,8 @@ upgrade_ostk() {
 
     echo "Checking for ostk upgrades (installed: $CURRENT_VERSION)..."
 
-    LATEST_TAG=$(curl --connect-timeout 3 -m 5 -fsSL "https://api.github.com/repos/os-tack/ostk.ai/releases/latest" \
-        2>/dev/null | grep '"tag_name"' | head -1 | cut -d'"' -f4)
+    LATEST_TAG=$(curl --connect-timeout 5 -m 30 -fsSL "https://api.github.com/repos/os-tack/ostk.ai/releases/latest" \
+        2>/dev/null | grep '"tag_name"' | head -1 | cut -d'"' -f4 || true)
 
     if [ -z "$LATEST_TAG" ]; then
         echo -e "${YELLOW}Could not reach GitHub to check for ostk updates. Skipping.${NC}"
@@ -202,21 +246,7 @@ upgrade_ostk() {
         return 0
     fi
 
-    # Simple semver comparison: split into major.minor.patch and compare numerically.
-    compare_versions() {
-        local v1="$1" v2="$2"
-        local IFS=.
-        local -a a1=($v1) a2=($v2)
-        for i in 0 1 2; do
-            local n1="${a1[$i]:-0}" n2="${a2[$i]:-0}"
-            if [ "$n1" -lt "$n2" ]; then echo "lt"; return; fi
-            if [ "$n1" -gt "$n2" ]; then echo "gt"; return; fi
-        done
-        echo "eq"
-    }
-
-    RESULT=$(compare_versions "$CURRENT_VERSION" "$LATEST_VERSION")
-    if [ "$RESULT" != "lt" ]; then
+    if ! ostk_version_lt "$CURRENT_VERSION" "$LATEST_VERSION"; then
         echo -e "${GREEN}ostk is up to date ($CURRENT_VERSION).${NC}"
         return 0
     fi
@@ -247,14 +277,18 @@ upgrade_ostk() {
     OSTK_URL="https://github.com/${OSTK_REPO}/releases/download/${LATEST_TAG}/${TARBALL}"
     OSTK_TMP=$(mktemp -d)
 
-    if curl --connect-timeout 5 -m 15 -fsSL "$OSTK_URL" -o "$OSTK_TMP/$TARBALL" 2>/dev/null; then
-        tar -xzf "$OSTK_TMP/$TARBALL" -C "$OSTK_TMP"
-        if [ -f "$OSTK_TMP/ostk" ]; then
-            OSTK_CURRENT_PATH=$(command -v ostk)
-            install -m 755 "$OSTK_TMP/ostk" "$OSTK_CURRENT_PATH"
-            echo -e "${GREEN}ostk upgraded to $LATEST_VERSION.${NC}"
+    if curl --connect-timeout 5 -m 30 -fsSL "$OSTK_URL" -o "$OSTK_TMP/$TARBALL" 2>/dev/null; then
+        if ! ostk_verify_gzip_tarball "$OSTK_TMP/$TARBALL"; then
+            echo -e "${YELLOW}Downloaded ostk archive is not a valid gzip tarball. Skipping upgrade.${NC}"
         else
-            echo -e "${YELLOW}Could not find ostk binary in the downloaded archive. Skipping upgrade.${NC}"
+            tar -xzf "$OSTK_TMP/$TARBALL" -C "$OSTK_TMP"
+            if [ -f "$OSTK_TMP/ostk" ]; then
+                OSTK_CURRENT_PATH=$(command -v ostk)
+                install -m 755 "$OSTK_TMP/ostk" "$OSTK_CURRENT_PATH"
+                echo -e "${GREEN}ostk upgraded to $LATEST_VERSION.${NC}"
+            else
+                echo -e "${YELLOW}Could not find ostk binary in the downloaded archive. Skipping upgrade.${NC}"
+            fi
         fi
     else
         echo -e "${YELLOW}Could not download the new ostk release. Skipping upgrade.${NC}"
@@ -275,7 +309,7 @@ upgrade_gemini() {
     fi
 
     echo "Checking for Gemini CLI upgrades..."
-    if npm update -g @google/gemini-cli --silent 2>/dev/null; then
+    if _run_with_timeout 60 npm update -g @google/gemini-cli --silent 2>/dev/null; then
         echo -e "${GREEN}Gemini CLI updated to latest version.${NC}"
     else
         echo -e "${YELLOW}Could not update Gemini CLI. Continuing.${NC}"

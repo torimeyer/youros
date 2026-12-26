@@ -29,6 +29,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import sys
 from typing import Any, Iterable
 from urllib.parse import urlsplit
 
@@ -51,7 +52,9 @@ _HOSTNAME_RE = re.compile(
 
 def _running_under_pytest() -> bool:
     """Return True while a pytest test is actively executing."""
-    return bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    return bool(os.environ.get("PYTEST_CURRENT_TEST")) or (
+        ("pytest" in sys.modules) and ("PATH" not in os.environ)
+    )
 
 
 def _host_headers(scope: dict[str, Any]) -> list[str]:

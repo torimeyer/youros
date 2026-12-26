@@ -585,7 +585,7 @@ async def find_duplicate_tasks(threshold: float = 0.8):
 
 @router.get("/tasks/audit")
 async def audit_tasks():
-    """Comprehensive task audit: duplicates, stale tasks, and potential redundancies.
+    """Comprehensive task audit: duplicates, old tasks, and potential redundancies.
 
     Returns categorized findings the user can act on.
     """
@@ -616,7 +616,7 @@ async def audit_tasks():
                     "task_ids": [a.get("id"), b.get("id")],
                 })
 
-    # 2. Stale tasks (open > 7 days, P2 only since P0/P1 are intentional)
+    # 2. Old tasks (open > 90 days, P2 only since P0/P1 are intentional)
     for t in tasks:
         created = t.get("created_at", "")
         if not created:
@@ -625,7 +625,7 @@ async def audit_tasks():
             age = (now - datetime.fromisoformat(created)).days
         except (ValueError, TypeError):
             continue
-        if age > 7 and t.get("priority") == "P2":
+        if age > 90 and t.get("priority") == "P2":
             findings.append({
                 "type": "stale",
                 "severity": "info",
@@ -1003,7 +1003,7 @@ async def get_task_by_needle(needle_id: str):
     if task is None:
         raise HTTPException(
             status_code=404,
-            detail=f"No task found for needle {needle_arrow}",
+            detail=f"No task found for {needle_arrow}",
         )
 
     raw_id = task.get("id", "")
@@ -3043,19 +3043,25 @@ async def list_labels():
     ]
     all_assignments = task_labels_store.get_all_assignments()
 
-    # Get task statuses
+    # Get task statuses. A labeled task missing from the live list is closed
+    # history or a hidden spec row, so it never counts as open work. Only when
+    # the list itself cannot be read do we fall back to "open".
     task_statuses: dict[str, str] = {}
+    missing_status = "open"
     try:
         tasks = await ostk.list_tasks()
         for t in tasks:
+            if is_session_task(t) or is_ac_child_task(t):
+                continue
             task_statuses[t.get("id", "")] = t.get("status", "open")
+        missing_status = "closed"
     except Exception:
         pass
 
     # Count tasks per label (total, open, closed)
     label_counts: dict[str, dict[str, int]] = {}
     for task_id, label_ids in all_assignments.items():
-        status = task_statuses.get(task_id, "open")
+        status = task_statuses.get(task_id, missing_status)
         for lid in label_ids:
             if lid not in label_counts:
                 label_counts[lid] = {"total": 0, "open": 0, "closed": 0}
@@ -3078,6 +3084,61 @@ async def list_labels():
 async def label_colors():
     """Return the predefined palette of label colors."""
     return {"colors": LABEL_COLORS}
+
+
+@router.post("/labels/merge")
+async def merge_labels(body: dict):
+    """Merge source_id into target_id and delete the source label."""
+    source_id = (body.get("source_id") or "").strip()
+    target_id = (body.get("target_id") or "").strip()
+    if not source_id or not target_id:
+        raise HTTPException(status_code=400, detail="Both source_id and target_id are required")
+    if source_id == target_id:
+        raise HTTPException(status_code=400, detail="Cannot merge a label into itself")
+    if not labels_store.get_label(source_id):
+        raise HTTPException(status_code=404, detail="Source label not found")
+    if not labels_store.get_label(target_id):
+        raise HTTPException(status_code=404, detail="Target label not found")
+    moved = task_labels_store.merge_label(source_id, target_id)
+    labels_store.delete_label(source_id)
+    return {
+        "result": "merged",
+        "source_id": source_id,
+        "target_id": target_id,
+        "tasks_updated": moved,
+    }
+
+
+@router.post("/labels/bulk-delete")
+async def bulk_delete_labels(body: dict):
+    """Delete multiple labels and strip them from all tasks in one batch."""
+    raw_ids = body.get("label_ids")
+    if not isinstance(raw_ids, list):
+        raise HTTPException(status_code=400, detail="label_ids must be a non-empty list")
+    label_ids = [lid.strip() for lid in raw_ids if isinstance(lid, str) and lid.strip()]
+    if not label_ids:
+        raise HTTPException(status_code=400, detail="label_ids must be a non-empty list")
+    task_labels_store.remove_labels_from_all_tasks(label_ids)
+    deleted = labels_store.bulk_delete(label_ids)
+    return {"result": "deleted", "deleted_count": deleted}
+
+
+@router.post("/labels/reset-defaults")
+async def reset_default_labels(body: Optional[dict] = None):
+    """Restore starter labels, optionally replacing all existing labels."""
+    replace = bool((body or {}).get("replace", False))
+    if replace:
+        existing_ids = [
+            label["id"]
+            for label in labels_store.list_labels()
+            if label.get("id")
+        ]
+        if existing_ids:
+            task_labels_store.remove_labels_from_all_tasks(existing_ids)
+        labels = labels_store.reset_to_starter_labels(replace=True)
+    else:
+        labels = labels_store.reset_to_starter_labels(replace=False)
+    return {"labels": labels}
 
 
 @router.post("/labels")

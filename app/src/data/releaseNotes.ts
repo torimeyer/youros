@@ -444,7 +444,7 @@ const releaseNotes: ReleaseGroup[] = [
     entries: [
       {
         title: 'Files page',
-        description: 'A new Files section shows your decisions, needles, and recent activity directly in the app. Three tabs, a search box, a card per entry.',
+        description: 'A new Files section shows your decisions, tasks, and recent activity directly in the app. Three tabs, a search box, a card per entry.',
       },
       {
         title: 'iMessage contacts',
@@ -677,7 +677,7 @@ const releaseNotes: ReleaseGroup[] = [
       },
       {
         title: 'Quality of life',
-        description: 'Task titles auto-fix grammar and capitalize brand names. Activity and session history are combined into one page. Naming is consistent across the app (no more "Needles" or "Hay").',
+        description: 'Task titles auto-fix grammar and capitalize brand names. Activity and session history are combined into one page. Naming is consistent across the app.',
       },
     ],
   },

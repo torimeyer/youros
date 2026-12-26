@@ -5,7 +5,7 @@ Static marketing site for `getyouros.com`, designed to (a) rank for "youros" on 
 ## Site structure
 
 - `index.html` (`/`): main landing page with the sunset wordmark, product overview, interactive showcase tabs, and quick install snippet.
-- `install.html` (`/install`): platform-specific installation instructions for macOS, Linux, and Windows.
+- `install.html` (`/install`): platform-specific installation instructions for macOS and Linux.
 - `privacy.html` (`/privacy`): local-first architecture and privacy commitments.
 - `roadmap.html` (`/roadmap`): multi-year product roadmap.
 - `about.html`, `youros-vs-claude-code.html`, and three guide pages: answer the questions people type into search engines and AI assistants.
@@ -15,7 +15,7 @@ Static marketing site for `getyouros.com`, designed to (a) rank for "youros" on 
 - `styles.css`: shared dark sunset stylesheet for all pages.
 - `site.js`: shared client behavior (mobile navigation toggle, accessible tab switching, copy-to-clipboard buttons).
 - `_headers`: Cloudflare Pages security headers (`X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy`, `Content-Security-Policy`) plus long-lived cache headers for `/assets/*` and `/favicon.svg`.
-- `_redirects`: Cloudflare Pages redirects, including `/install.sh` and `/install.ps1` to the hosted installer scripts.
+- `_redirects`: Cloudflare Pages redirects, including `/install.sh` to the hosted installer script.
 - `assets/`: social preview image (`share-card.png`), real app screenshots taken from a sample profile (`app/`), and the tour video (`demo/`). These are cached for a year, so give a changed file a new name.
 - `favicon.svg`: sunset disc icon.
 - `robots.txt`: allows all crawlers and points to `https://getyouros.com/sitemap.xml`.

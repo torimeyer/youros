@@ -376,7 +376,7 @@ class TestEnvStripping:
             "CLAUDE_CODE_ENTRYPOINT": "cli",
             "AI_AGENT": "claude-code_2-1",
             "PATH": "/usr/bin",
-            "HOME": "/Users/tori",
+            "HOME": "/Users/alex",
         }
         cleaned = _strip_blocked_env(source)
         for key in (
@@ -392,7 +392,7 @@ class TestEnvStripping:
             assert key not in cleaned, f"{key} must be stripped from subprocess env"
         # Safe env vars pass through untouched.
         assert cleaned["PATH"] == "/usr/bin"
-        assert cleaned["HOME"] == "/Users/tori"
+        assert cleaned["HOME"] == "/Users/alex"
 
     def test_blocked_env_keys_constant_matches_spec(self):
         # Pins the full set of vars stripped from the auth subprocess env.

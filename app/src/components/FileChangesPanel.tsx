@@ -29,7 +29,7 @@ export default function FileChangesPanel({ turnId, files }: Props) {
         body: JSON.stringify({ turn_id: turnId, path }),
       })
       if (res.status === 409) {
-        setErrors(prev => ({ ...prev, [path]: 'File was changed externally — undo not possible.' }))
+        setErrors(prev => ({ ...prev, [path]: 'File was changed externally, so undo is not possible.' }))
       } else if (!res.ok) {
         setErrors(prev => ({ ...prev, [path]: 'Undo failed.' }))
       } else {
@@ -92,7 +92,7 @@ export default function FileChangesPanel({ turnId, files }: Props) {
                     <button
                       onClick={() => undoFile(file.path)}
                       disabled={!!loading[file.path]}
-                      className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-slate-700 dark:text-slate-300 transition-colors"
+                      className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 disabled:opacity-50 text-slate-700 dark:text-slate-300 transition-colors"
                       data-testid={`undo-btn-${file.path}`}
                     >
                       {loading[file.path] ? '…' : 'Undo'}
@@ -109,7 +109,7 @@ export default function FileChangesPanel({ turnId, files }: Props) {
           {files.length > 1 && (
             <button
               onClick={undoAll}
-              className="text-xs px-3 py-1 rounded bg-slate-200 dark:bg-slate-700 hover:bg-slate-600 text-slate-700 dark:text-slate-300 transition-colors"
+              className="text-xs px-3 py-1 rounded bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 transition-colors"
               data-testid="undo-all-btn"
             >
               Undo all changes

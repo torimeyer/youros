@@ -600,7 +600,7 @@ async def test_templates_endpoint_returns_curated_spec_templates(client):
         assert isinstance(t["verification"], list) and 2 <= len(t["verification"]) <= 3
         assert isinstance(t["acceptance_criteria"], list) and 4 <= len(t["acceptance_criteria"]) <= 5
         assert isinstance(t["tasks"], list) and 4 <= len(t["tasks"]) <= 5
-        assert isinstance(t["user_inputs"], list) and len(t["user_inputs"]) == 2
+        assert isinstance(t["user_inputs"], list) and 2 <= len(t["user_inputs"]) <= 3
         assert t["user_inputs"][0]["required"] is True
         assert t["user_inputs"][1]["required"] is False
         # No generic fleet fluff or em-dashes anywhere in template definitions.

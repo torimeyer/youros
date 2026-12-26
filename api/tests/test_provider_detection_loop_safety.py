@@ -195,6 +195,7 @@ async def test_gemini_probe_runs_off_event_loop(monkeypatch):
     """
     import subprocess
 
+    monkeypatch.setattr(gemini_cli_provider, "_gemini_signed_in", lambda: True)
     _reset_gemini_cache()
     monkeypatch.setattr(gemini_cli_provider.shutil, "which", lambda _n: "/usr/bin/gemini")
 

@@ -33,6 +33,7 @@ except Exception:
 from config import PROJECT_ROOT
 from services import claude_code_provider
 from services import antigravity_provider, codex_provider, gemini_cli_provider
+from services.live_task_plan import CHAT_RULE
 from services.chat_repo_context import build_safe_repo_context
 from services.ostk import ostk
 from services.settings_store import settings_store
@@ -122,6 +123,10 @@ def _log_chat_completion(
     cache_creation_input_tokens: int = 0,
     cache_read_input_tokens: int = 0,
     topic: str = "Chat",
+    auth_mode: Optional[str] = None,
+    session_id: Optional[str] = None,
+    request_id: Optional[str] = None,
+    persisted_to_transcript: bool = False,
 ) -> None:
     """Write a chat.completion event to audit.jsonl for cost tracking.
 
@@ -130,7 +135,8 @@ def _log_chat_completion(
     is assembled and token counts are final.
     """
     from datetime import datetime, timezone
-    write_audit_entry({
+
+    entry: dict[str, Any] = {
         "event": "chat.completion",
         "name": "chat",
         "model": model,
@@ -142,11 +148,21 @@ def _log_chat_completion(
         "topic": topic,
         "budget": 0,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-    })
+    }
+    if auth_mode:
+        entry["auth_mode"] = auth_mode
+    if session_id:
+        entry["session_id"] = session_id
+    if request_id:
+        entry["request_id"] = request_id
+    if persisted_to_transcript:
+        entry["persisted_to_transcript"] = True
+    write_audit_entry(entry)
     trace_event(
         "llm_call_end",
         model=model,
         provider=provider,
+        auth_mode=auth_mode,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         cache_creation_input_tokens=cache_creation_input_tokens,
@@ -329,7 +345,7 @@ _GEMINI_SYSTEM_INSTRUCTION_TEMPLATE = (
     "directions. Keep replies conversational and concise. "
     "Never use em-dashes. "
     "IMPORTANT: You can see the project state and read-only active repository context "
-    "provided in your context (open tasks, needles, fleet status, recent activity, "
+    "provided in your context (open tasks, fleet status, recent activity, "
     "repository manifest, and matched file excerpts) and describe or plan against them. "
     "However, you cannot take actions: no creating calendar events, sending emails, "
     "editing files, or modifying tasks. "
@@ -342,7 +358,7 @@ _CODEX_SYSTEM_INSTRUCTION_TEMPLATE = (
     "You are Codex, chatting inside {instance_name}. "
     "Answer in plain text. Never use em-dashes. "
     "IMPORTANT: You can see the project state and read-only active repository context "
-    "provided in your context (open tasks, needles, fleet status, recent activity, "
+    "provided in your context (open tasks, fleet status, recent activity, "
     "repository manifest, and matched file excerpts) and describe or plan against them. "
     "However, you have no tools here: you cannot open files, run commands, browse, "
     "or change anything. "
@@ -391,7 +407,7 @@ def _gemini_model_name() -> str:
 # Module-level cache for the Gemini SDK client.
 #
 # ``genai.Client(api_key=...)`` re-initializes the underlying gRPC/HTTP
-# transport on every call. For inline replies this means Tori pays a 2-8s
+# transport on every call. For inline replies this means the user pays a 2-8s
 # cold-start penalty on the *second* and every subsequent Gemini message in
 # the same backend process, even though the SDK is already imported. Caching
 # keyed on ``(api_key, model_name)`` removes that cost. The tuple is
@@ -1523,7 +1539,7 @@ def _recent_activity_context(n: int = 20, max_chars: int = 1800) -> str:
 
     Result is cached in-process for ``_ACTIVITY_CONTEXT_TTL_S`` seconds so
     back-to-back chat turns do not re-read the entire audit log (which
-    measured around 190ms on Tori's machine). The cache key includes
+    measured around 190ms on the user's machine). The cache key includes
     ``(n, max_chars)`` so callers with different args do not clobber
     each other.
     """
@@ -1849,7 +1865,7 @@ def _system_prompt() -> str:
     owner = user_name if user_name else "the user"
     # Anchor relative dates AND the local timezone so the LLM stops
     # defaulting to Pacific for any datetime it constructs for calendar
-    # events. Tori had a "Thursday at 12" end up at 2pm Central because
+    # events. The user had a "Thursday at 12" end up at 2pm Central because
     # the create_event call went out without a timezone offset and
     # Google assumed Pacific server-side. Inject the server's local
     # timezone (the user's account timezone on this machine) and
@@ -1944,7 +1960,7 @@ def _system_prompt() -> str:
         "to connect Google in the yourOS Settings page: go to Settings, select Google Gemini "
         "as the chat provider, then click 'Sign in with Google'.\n\n"
         "TASK CREATION: When the user says 'create tasks for all of it', 'turn this into tasks', "
-        "'break this down into tasks', 'make needles for this', or anything that implies converting "
+        "'break this down into tasks', 'make tasks for this', or anything that implies converting "
         "a plan or list into trackable work items, you MUST actually create the tasks, not just "
         "describe them in text. Do NOT list tasks without creating them. "
         "If you have a create_task tool available, call it once per task and report the created IDs. "
@@ -1960,7 +1976,7 @@ def _system_prompt() -> str:
         "yourOS VOCABULARY: In yourOS, a 'spec' means a row on the Specs page (app/src/pages/Specs.tsx). "
         "Users track product specs and requirements there. When the user says 'spec' or 'specs', "
         "they mean a Specs page entry unless they say 'technical spec', 'openapi spec', or similar "
-        "that clearly refers to something else. A 'needle' is a task in the ostk task tracker. "
+        "that clearly refers to something else. Always call them tasks. If the user says 'needle', they mean a task. "
         "'saa' means spawn agent(s). "
         "'tack' means remember this forever. 'nvrfgt' means never forget.\n\n"
         "WHEN TO SUGGEST A SPEC: Only suggest creating a spec when the work is genuinely large — "
@@ -2194,7 +2210,7 @@ def _compose_system_prompt(matched_template: Optional[dict], messages: "list[dic
     Used by the Claude Code backend fallback where we cannot split into
     separate cached blocks. Includes boot context and recent activity inline.
     """
-    base = _system_prompt()
+    base = _system_prompt() + "\n\n" + CHAT_RULE
     component_index = _build_component_index()
     if component_index:
         base = component_index + "\n\n" + base
@@ -2291,7 +2307,7 @@ def _build_gemini_system_prompt(matched_template: Optional[dict], messages: "lis
     safe read-only active-repo context. Gemini can describe and plan against this
     context but cannot take tool actions.
     """
-    base = _gemini_system_instruction()
+    base = _gemini_system_instruction() + "\n\n" + CHAT_RULE
     standing = _standing_instructions_block()
     if standing:
         base = standing + "\n\n" + base
@@ -2322,7 +2338,7 @@ def _build_gemini_system_prompt(matched_template: Optional[dict], messages: "lis
 
 def _build_codex_system_prompt(messages: "list[dict] | None" = None) -> str:
     """Build Codex's system prompt: identity + planning rubric + read-only PM and active-repo context."""
-    base = _codex_system_instruction()
+    base = _codex_system_instruction() + "\n\n" + CHAT_RULE
     standing = _standing_instructions_block()
     if standing:
         base = standing + "\n\n" + base
@@ -2362,7 +2378,7 @@ def _build_cached_system_blocks(matched_template: Optional[dict], messages: "lis
     # Static instructions block. This text rarely changes, so it stays
     # cached across many turns and even across conversations within the
     # 5-minute TTL.
-    base = _system_prompt()
+    base = _system_prompt() + "\n\n" + CHAT_RULE
     component_index = _build_component_index()
     if component_index:
         base = component_index + "\n\n" + base
@@ -2785,7 +2801,7 @@ class ChatService:
         # even when volatile boot context changes between turns.
         # Broadcast path (disable_tools=True) uses a minimal no-tools
         # system prompt so Claude never generates XML tool calls as
-        # plain text. Sharing the regular prompt here caused Tori's
+        # plain text. Sharing the regular prompt here caused the user's
         # "Pepper - Magic Show Field Trip" bubble to stream literal
         # `<function_calls>` markup.
         if disable_tools:
@@ -3102,6 +3118,8 @@ class ChatService:
                 cache_creation_input_tokens=_cache_creation,
                 cache_read_input_tokens=_cache_read,
                 topic=_extract_chat_topic(messages),
+                auth_mode="api_key",
+                request_id=getattr(response, "id", None),
             )
         except anthropic.APIStatusError as e:
             http_status = getattr(e, "status_code", None)
@@ -3448,6 +3466,7 @@ class ChatService:
                         cache_creation_input_tokens=total_cache_creation_tokens,
                         cache_read_input_tokens=total_cache_read_tokens,
                         topic=_extract_chat_topic(messages),
+                        auth_mode="api_key",
                     )
                     return msg
 
@@ -3621,6 +3640,7 @@ class ChatService:
                         output_tokens=total_output_tokens,
                         provider="anthropic",
                         topic=_extract_chat_topic(messages),
+                        auth_mode="api_key",
                     )
                     return "\n".join(text_parts)
 
@@ -3720,7 +3740,7 @@ class ChatService:
                         # so the UI always gets a response at the cap boundary.
                         fallback = (
                             f"I've used {MAX_TOOL_ROUNDS} search rounds on this and I'm not yet done. "
-                            "Tell me the specific file, doc, or needle to look at and I'll go straight there."
+                            "Tell me the specific file, doc, or task to look at and I'll go straight there."
                         )
                         forced_text_parts = [fallback]
                     for t in forced_text_parts:
@@ -3753,6 +3773,7 @@ class ChatService:
                         cache_creation_input_tokens=total_cache_creation_tokens,
                         cache_read_input_tokens=total_cache_read_tokens,
                         topic=_extract_chat_topic(messages),
+                        auth_mode="api_key",
                     )
                     return "\n".join(forced_text_parts)
 
@@ -4467,6 +4488,7 @@ class ChatService:
                 output_tokens=_gem_output,
                 provider="gemini",
                 topic=_extract_chat_topic(messages),
+                auth_mode="api_key",
             )
             _gemini_log.info(
                 "gemini_phase=done total_ms=%.0f tokens=%d",
@@ -4691,7 +4713,10 @@ async def _run_multi_ai_turn(
     proxy = _MultiAiTurnWebSocket(websocket)
     messages = [{"role": "user", "content": prompt}]
     try:
-        if model == "gemini":
+        if os.environ.get("YOUROS_MOCK_LLM"):
+            # Same practice replies as single-model chat (see stream_mock).
+            await chat_service.stream_mock(messages, proxy)  # type: ignore[arg-type]
+        elif model == "gemini":
             if gemini_pathway is not None and _accepts_kwarg(chat_service.stream_gemini, "gemini_pathway"):
                 await chat_service.stream_gemini(messages, proxy, gemini_pathway=gemini_pathway)  # type: ignore[arg-type]
             else:
@@ -4904,7 +4929,9 @@ async def stream_group_broadcast(
         # turns become user-role context with a [ModelName]: prefix.
         provider_messages = _transform_messages_for_provider(messages, model)
         try:
-            if model == "gemini":
+            if os.environ.get("YOUROS_MOCK_LLM"):
+                await chat_service.stream_mock(provider_messages, proxy)  # type: ignore[arg-type]
+            elif model == "gemini":
                 if gemini_pathway is not None and _accepts_kwarg(chat_service.stream_gemini, "gemini_pathway"):
                     await chat_service.stream_gemini(provider_messages, proxy, gemini_pathway=gemini_pathway)  # type: ignore[arg-type]
                 else:

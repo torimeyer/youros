@@ -312,12 +312,13 @@ def _match_template_for_agent(name: str, meta: dict, templates: list[dict]) -> O
 
 
 def _cost_from_transcript(name: str) -> Optional[float]:
-    """Read token usage from the resolved transcript and turn it into a
-    rough dollar estimate. If the transcript cannot be found or parsed,
-    return ``None`` and let callers fall back.
+    """Read deduplicated token usage from the resolved transcript and calculate
+    its API-equivalent dollar estimate via ``usage_pricing``. If the transcript
+    cannot be found or parsed, return ``None`` and let callers fall back.
     """
     try:
         from routers.agents import _resolve_transcript_source  # local import to avoid cycles
+        from services.usage_adapters.claude import parse_claude_transcript_batch
     except Exception:
         return None
 
@@ -328,52 +329,25 @@ def _cost_from_transcript(name: str) -> Optional[float]:
     if path is None or not path.exists() or path.stat().st_size == 0:
         return None
 
-    # Prices (input / output) per 1M tokens. Rough numbers used across the app.
-    # Haiku is cheapest, Sonnet middle, Opus most expensive.
-    PRICES = {
-        "haiku": (1.0, 5.0),
-        "sonnet": (3.0, 15.0),
-        "opus": (15.0, 75.0),
-    }
-
-    total_in = 0
-    total_out = 0
-    model_key = "sonnet"
     try:
-        with path.open("r", errors="replace") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line or not line.startswith("{"):
-                    continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                msg = entry.get("message") or {}
-                usage = msg.get("usage") or {}
-                if not usage:
-                    continue
-                total_in += int(usage.get("input_tokens", 0) or 0)
-                total_in += int(usage.get("cache_creation_input_tokens", 0) or 0)
-                total_in += int(usage.get("cache_read_input_tokens", 0) or 0)
-                total_out += int(usage.get("output_tokens", 0) or 0)
-                model_name = (msg.get("model") or "").lower()
-                if "haiku" in model_name:
-                    model_key = "haiku"
-                elif "opus" in model_key:
-                    pass  # already opus
-                elif "opus" in model_name:
-                    model_key = "opus"
-                elif "sonnet" in model_name and model_key != "opus":
-                    model_key = "sonnet"
-    except OSError:
+        batch = parse_claude_transcript_batch(path, 0, {})
+    except Exception:
         return None
 
-    if total_in == 0 and total_out == 0:
+    if not batch.events:
         return None
-    price_in, price_out = PRICES.get(model_key, PRICES["sonnet"])
-    cost = (total_in / 1_000_000) * price_in + (total_out / 1_000_000) * price_out
-    return round(cost, 4)
+
+    total_cost = 0.0
+    has_priced = False
+    for ev in batch.events:
+        c = ev.estimated_cost_usd if ev.estimated_cost_usd is not None else ev.reported_cost_usd
+        if c is not None:
+            total_cost += float(c)
+            has_priced = True
+
+    if not has_priced:
+        return None
+    return round(total_cost, 4)
 
 
 def _model_short(model: Optional[str]) -> str:

@@ -260,8 +260,10 @@ class TestRestartStaleDaemon:
         (tmp_path / ".ostk" / "anchor.pid").write_text(json.dumps(anchor))
 
         with patch.object(mod, "PROJECT_ROOT", tmp_path), \
-             patch("os.kill", side_effect=ProcessLookupError):
+             patch("os.kill", side_effect=ProcessLookupError) as mock_kill:
             mod._restart_stale_daemon("6.0.5")  # must not raise
+
+        mock_kill.assert_called_once_with(99999, signal.SIGTERM)
 
 
 class TestRestartStaleDaemonIntegration:

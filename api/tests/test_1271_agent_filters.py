@@ -66,5 +66,5 @@ def test_inferred_name_main_session_description_excluded():
         "name": "claude-code-abcdef12",
         "source": "claude-code",
         "model": "sonnet",
-        "description": "Claude Code session (cwd: /Users/tori)",
+        "description": "Claude Code session (cwd: /Users/alex)",
     }) is False

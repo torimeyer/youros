@@ -1,6 +1,7 @@
 /**
- * myOS Gemini Capture — background service worker
- * Receives capture-turn messages from content.js and POSTs them to the local myOS backend.
+ * yourOS Gemini Capture: background service worker.
+ * Receives capture-turn messages from content.js and POSTs them to the local yourOS backend,
+ * falling back from HTTPS to HTTP on loopback when local TLS certificates are not active.
  */
 
 // HTTPS first. A backend without a local certificate (the usual case on
@@ -34,13 +35,13 @@ chrome.runtime.onMessage.addListener((message) => {
     const token = result.authToken || '';
 
     if (!token) {
-      console.warn('[myOS Capture] No auth token configured. Open Options to set one.');
+      console.warn('[yourOS Capture] No auth token configured. Open Options to set one.');
       return;
     }
 
     const backendUrl = await findBackendUrl(result.backendUrl);
     if (!backendUrl) {
-      console.warn('[myOS Capture] The local backend did not answer. Turn not sent.');
+      console.warn('[yourOS Capture] The local backend did not answer. Turn not sent.');
       return;
     }
 
@@ -52,7 +53,7 @@ chrome.runtime.onMessage.addListener((message) => {
       },
       body: JSON.stringify(message.payload),
     }).catch((err) => {
-      console.error('[myOS Capture] Failed to send turn:', err);
+      console.error('[yourOS Capture] Failed to send turn:', err);
     });
   });
 });

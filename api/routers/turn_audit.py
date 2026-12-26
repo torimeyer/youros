@@ -198,7 +198,10 @@ async def get_recent_turns(limit: int = Query(default=30)):
 async def get_file_changes(turn_id: str):
     """Return the list of files changed during *turn_id*."""
     store = _store()
-    record = store.get_record(turn_id)
+    try:
+        record = store.get_record(turn_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if record is None:
         raise HTTPException(status_code=404, detail="Turn not found")
     changes = record.get("file_changes", [])
@@ -224,7 +227,10 @@ async def get_file_changes(turn_id: str):
 async def undo_file(body: FileOpBody):
     """Revert *path* (or every file in *turn_id* when path is omitted) to its pre-turn state."""
     store = _store()
-    record = store.get_record(body.turn_id)
+    try:
+        record = store.get_record(body.turn_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if record is None:
         raise HTTPException(status_code=404, detail="Turn not found")
 
@@ -250,6 +256,8 @@ async def undo_file(body: FileOpBody):
                 store.undo_file(body.turn_id, fc["path"])
         except ConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
         return {
@@ -262,6 +270,8 @@ async def undo_file(body: FileOpBody):
         store.undo_file(body.turn_id, body.path)
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     return {"ok": True, "path": body.path, "turn_id": body.turn_id}
@@ -273,11 +283,18 @@ async def redo_file(body: FileOpBody):
     if not body.path:
         raise HTTPException(status_code=400, detail="path is required for redo")
     store = _store()
-    record = store.get_record(body.turn_id)
+    try:
+        record = store.get_record(body.turn_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if record is None:
         raise HTTPException(status_code=404, detail="Turn not found")
     try:
         store.redo_file(body.turn_id, body.path)
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     return {"ok": True, "path": body.path, "turn_id": body.turn_id}
@@ -287,8 +304,14 @@ async def redo_file(body: FileOpBody):
 async def undo_all(body: TurnOpBody):
     """Revert every file changed in *turn_id*."""
     store = _store()
-    record = store.get_record(body.turn_id)
+    try:
+        record = store.get_record(body.turn_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if record is None:
         raise HTTPException(status_code=404, detail="Turn not found")
-    store.undo_all(body.turn_id)
+    try:
+        store.undo_all(body.turn_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, "turn_id": body.turn_id}

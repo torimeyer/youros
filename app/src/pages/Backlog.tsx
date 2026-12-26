@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../lib/api'
 import { buildSpec } from '../lib/spawn'
 import type { ConflictItem } from '../lib/spawn'
+import { displaySpecStatus, type Task as BaseTask } from '../lib/tasks'
 import ConflictDialog from '../components/ConflictDialog'
 import { ClampedDescription } from '../components/ClampedDescription'
 import PageShell from '../components/PageShell'
@@ -10,62 +11,74 @@ import { PageHeader, PageExplainer } from '../components/ui'
 import { pathBasename } from '../lib/platform'
 
 interface Spec {
-  id: string
-  path?: string
+  path: string
+  filename?: string
+  spec_id?: string | null
   title: string
-  status: string
+  status?: string
   effective_status?: string
+  body?: string
+  id?: string
   needs_clarity?: boolean
-  task_ids: string[]
+  task_ids?: string[]
   description?: string
 }
 
-interface Task {
-  id: string
-  title: string
-  status: string
-  spec_id: string | null
-  description?: string
+type BacklogTask = Omit<BaseTask, 'priority'> & {
   priority?: string
-  tags?: string[]
+  spec_id?: string | null
 }
 
-function displayStatus(s: string): 'Draft' | 'Ready' | 'Building' | 'Done' {
-  if (s === 'complete') return 'Done'
-  if (s === 'in-progress') return 'Building'
-  if (s === 'ready' || s === 'spec') return 'Ready'
-  return 'Draft'
+function specKey(s: Spec): string {
+  return s.path || s.spec_id || s.id || s.title
 }
 
-function specStatusClass(ds: 'Draft' | 'Ready' | 'Building' | 'Done'): string {
-  if (ds === 'Ready') return 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
+function rawSpecStatus(s: Spec): string {
+  return (s.effective_status ?? s.status ?? 'draft').trim().toLowerCase()
+}
+
+function formatSpecPill(s: Spec): string {
+  const raw = rawSpecStatus(s)
+  return displaySpecStatus(raw === 'spec' ? 'ready' : raw)
+}
+
+function specStatusClass(ds: string): string {
+  if (ds === 'Ready') return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/30'
   if (ds === 'Building') return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 ring-1 ring-amber-500/30'
-  if (ds === 'Done') return 'bg-green-900/40 text-green-600 dark:text-green-400'
+  if (ds === 'Complete' || ds === 'Done') return 'bg-green-900/40 text-green-600 dark:text-green-400'
   return 'bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200'
 }
 
 function taskStatusClass(s: string): string {
   if (s === 'in_progress') return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 ring-1 ring-amber-500/30'
-  if (s === 'complete') return 'bg-green-900/40 text-green-600 dark:text-green-400'
+  if (s === 'closed' || s === 'complete') return 'bg-green-900/40 text-green-600 dark:text-green-400'
   return 'bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200'
 }
 
 function taskDisplayStatus(s: string): string {
   if (s === 'open') return 'Ready'
   if (s === 'in_progress') return 'In progress'
+  if (s === 'closed' || s === 'complete') return 'Done'
   return s
 }
 
 function SpecCard({ spec, onBuild }: { spec: Spec; onBuild: (s: Spec) => void }) {
-  const ds = displayStatus(spec.status)
-  const specSlug = spec.path ? pathBasename(spec.path).replace('.md', '') : spec.id
+  const ds = formatSpecPill(spec)
+  const specSlug =
+    (spec.filename || (spec.path && pathBasename(spec.path)))?.replace(/\.md$/, '') ||
+    spec.spec_id ||
+    spec.id ||
+    spec.title
+  const cardId = spec.id || spec.spec_id || specSlug
+  const focusTarget = specKey(spec)
+  const taskIds = spec.task_ids ?? []
   return (
     <div
-      data-testid={`kanban-card-${spec.id}`}
+      data-testid={`kanban-card-${cardId}`}
       className="rounded-xl bg-slate-100 dark:bg-slate-800/50 hover:-translate-y-px transition-transform min-w-0 overflow-hidden"
     >
       <Link
-        to={`/specs?focus=${encodeURIComponent(spec.path ?? spec.id)}`}
+        to={`/specs?focus=${encodeURIComponent(focusTarget)}`}
         data-testid="spec-card-link"
         className="p-4 flex flex-col gap-2 cursor-pointer block"
       >
@@ -76,7 +89,7 @@ function SpecCard({ spec, onBuild }: { spec: Spec; onBuild: (s: Spec) => void })
         <span className="text-sm font-medium text-slate-800 dark:text-slate-200 flex-1 line-clamp-2 break-words">{spec.title}</span>
         <span
           data-testid="card-type-chip"
-          className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30 shrink-0"
+          className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/30 shrink-0"
         >
           Spec
         </span>
@@ -88,7 +101,7 @@ function SpecCard({ spec, onBuild }: { spec: Spec; onBuild: (s: Spec) => void })
         >
           {ds}
         </span>
-        {spec.task_ids.map((tid) => (
+        {taskIds.map((tid) => (
           <span
             key={tid}
             data-testid={`card-task-chip-${tid}`}
@@ -113,7 +126,7 @@ function SpecCard({ spec, onBuild }: { spec: Spec; onBuild: (s: Spec) => void })
   )
 }
 
-function TaskCard({ task }: { task: Task }) {
+function TaskCard({ task }: { task: BacklogTask }) {
   return (
     <div
       data-testid={`kanban-card-${task.id}`}
@@ -221,7 +234,7 @@ function writeCache<T>(key: string, data: T[]): void {
 
 function AllView() {
   const [specs, setSpecs] = useState<Spec[]>(() => readCache<Spec>(KANBAN_SPECS_CACHE_KEY))
-  const [tasks, setTasks] = useState<Task[]>(() => readCache<Task>(KANBAN_TASKS_CACHE_KEY))
+  const [tasks, setTasks] = useState<BacklogTask[]>(() => readCache<BacklogTask>(KANBAN_TASKS_CACHE_KEY))
   const [conflicts, setConflicts] = useState<ConflictItem[]>([])
   const [search, setSearch] = useState('')
 
@@ -231,10 +244,10 @@ function AllView() {
       setSpecs(docs)
       writeCache(KANBAN_SPECS_CACHE_KEY, docs)
     }).catch(() => {})
-    api.get<{ tasks: Task[] }>('/tasks').then((r) => {
-      const tasks = r.tasks ?? []
-      setTasks(tasks)
-      writeCache(KANBAN_TASKS_CACHE_KEY, tasks)
+    api.get<{ tasks: BacklogTask[] }>('/tasks').then((r) => {
+      const nextTasks = r.tasks ?? []
+      setTasks(nextTasks)
+      writeCache(KANBAN_TASKS_CACHE_KEY, nextTasks)
     }).catch(() => {})
   }, [])
 
@@ -245,13 +258,33 @@ function AllView() {
   }
 
   const q = search.toLowerCase()
-  const matches = (title: string) => !q || title.toLowerCase().includes(q)
+  const matches = (title: string) => !q || (title || '').toLowerCase().includes(q)
 
-  const effectiveStatus = (s: Spec) => s.effective_status ?? s.status
-  const draftingSpecs = specs.filter((s) => effectiveStatus(s) === 'draft' && matches(s.title))
-  const readySpecs = specs.filter((s) => (effectiveStatus(s) === 'ready' || effectiveStatus(s) === 'spec') && matches(s.title))
-  const openTasks = tasks.filter((t) => t.status === 'open' && matches(t.title))
-  const inProgressTasks = tasks.filter((t) => t.status === 'in_progress' && matches(t.title))
+  const isSpecComplete = (s: Spec) => {
+    const st = rawSpecStatus(s)
+    return st === 'complete' || st === 'completed' || st === 'done'
+  }
+  const isSpecBuilding = (s: Spec) => {
+    const st = rawSpecStatus(s)
+    return st === 'in-progress' || st === 'in_progress' || st === 'building'
+  }
+  const isSpecReady = (s: Spec) => {
+    const st = rawSpecStatus(s)
+    return st === 'ready' || st === 'promoted' || st === 'spec'
+  }
+  const isTaskDone = (t: BacklogTask) => {
+    const st = (t.status || '').trim().toLowerCase()
+    return st === 'closed' || st === 'complete'
+  }
+
+  const draftingSpecs = specs.filter(
+    (s) => !isSpecComplete(s) && !isSpecBuilding(s) && !isSpecReady(s) && matches(s.title)
+  )
+  const readySpecs = specs.filter((s) => isSpecReady(s) && matches(s.title))
+  const buildingSpecs = specs.filter((s) => isSpecBuilding(s) && matches(s.title))
+  const openTasks = tasks.filter((t) => !isTaskDone(t) && t.status === 'open' && matches(t.title))
+  const inProgressTasks = tasks.filter((t) => !isTaskDone(t) && t.status === 'in_progress' && matches(t.title))
+  const inProgressTotal = buildingSpecs.length + inProgressTasks.length
 
   return (
     <div data-testid="backlog-allview" className="flex flex-col gap-4">
@@ -275,7 +308,7 @@ function AllView() {
           isEmpty={draftingSpecs.length === 0}
         >
           {draftingSpecs.map((s) => (
-            <SpecCard key={s.id} spec={s} onBuild={handleBuild} />
+            <SpecCard key={specKey(s)} spec={s} onBuild={handleBuild} />
           ))}
         </KanbanColumn>
 
@@ -287,7 +320,7 @@ function AllView() {
           isEmpty={readySpecs.length === 0}
         >
           {readySpecs.map((s) => (
-            <SpecCard key={s.id} spec={s} onBuild={handleBuild} />
+            <SpecCard key={specKey(s)} spec={s} onBuild={handleBuild} />
           ))}
         </KanbanColumn>
 
@@ -306,10 +339,13 @@ function AllView() {
         <KanbanColumn
           id="in-progress"
           label="In progress"
-          count={inProgressTasks.length}
+          count={inProgressTotal}
           emptyTestId="empty-state-in-progress"
-          isEmpty={inProgressTasks.length === 0}
+          isEmpty={inProgressTotal === 0}
         >
+          {buildingSpecs.map((s) => (
+            <SpecCard key={specKey(s)} spec={s} onBuild={handleBuild} />
+          ))}
           {inProgressTasks.map((t) => (
             <TaskCard key={t.id} task={t} />
           ))}

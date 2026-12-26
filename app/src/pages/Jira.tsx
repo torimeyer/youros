@@ -1,8 +1,9 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { formatDate } from '../lib/time'
 import { useParams, useNavigate } from 'react-router-dom'
 import Icon from '../components/Icon'
 import PageShell from '../components/PageShell'
+import AtlassianConnect from '../components/AtlassianConnect'
 import { ConnectCard, LoadingState, EmptyState, ErrorBanner } from '../components/ui'
 import { api } from '../lib/api'
 import JiraCommentComposer from '../components/JiraCommentComposer'
@@ -63,16 +64,9 @@ export default function Jira() {
   const [loading, setLoading] = useState(true)
   const [detailLoading, setDetailLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  const [connectEmail, setConnectEmail] = useState('')
-  const [connectToken, setConnectToken] = useState('')
-  const [connectSite, setConnectSite] = useState('')
-  const [connecting, setConnecting] = useState(false)
-  const [connectError, setConnectError] = useState<string | null>(null)
   const [needledKeys, setNeedledKeys] = useState<Set<string>>(new Set())
-  const [oauthAvailable, setOauthAvailable] = useState(false)
-  const [forceTokenForm, setForceTokenForm] = useState(false)
   const [showCommentComposer, setShowCommentComposer] = useState(false)
+  const detailSeqRef = useRef(0)
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -95,73 +89,59 @@ export default function Jira() {
   }, [])
 
   const fetchDetail = useCallback(async (issueKey: string) => {
+    const seq = ++detailSeqRef.current
+    setDetail(null)
     setDetailLoading(true)
     setError(null)
     try {
       const res = await api.get<JiraIssueDetail>(`/atlassian/jira/issue/${issueKey}`)
+      if (seq !== detailSeqRef.current) return
       setDetail(res)
     } catch (err: unknown) {
+      if (seq !== detailSeqRef.current) return
       setError(err instanceof Error ? err.message : 'Failed to load issue')
     } finally {
-      setDetailLoading(false)
+      if (seq === detailSeqRef.current) {
+        setDetailLoading(false)
+      }
     }
   }, [])
 
   useEffect(() => {
-    setForceTokenForm(false)
-    ;(async () => {
-      try {
-        const defaults = await api.get<{ site: string; oauth_available?: boolean }>('/atlassian/defaults')
-        if (defaults.site) setConnectSite(defaults.site)
-        if (defaults.oauth_available) setOauthAvailable(true)
-      } catch {
-        // ignore — pre-fill is best-effort
-      }
-    })()
-  }, [])
-
-  useEffect(() => {
     setShowCommentComposer(false)
+    if (!key) {
+      detailSeqRef.current += 1
+      setDetail(null)
+      setDetailLoading(false)
+      setError(null)
+    }
     ;(async () => {
-      setLoading(true)
+      if (!status) {
+        setLoading(true)
+      }
       const s = await fetchStatus()
       if (s?.connected) {
         if (key) {
+          setLoading(false)
           await fetchDetail(key)
-        } else {
-          await fetchIssues()
+          return
         }
+        await fetchIssues()
       }
       setLoading(false)
     })()
   }, [key, fetchStatus, fetchIssues, fetchDetail])
 
-  const handleConnect = async () => {
-    setConnectError(null)
-    if (!connectEmail.trim() || !connectToken.trim() || !connectSite.trim()) {
-      setConnectError('All fields are required.')
-      return
-    }
-    setConnecting(true)
-    try {
-      await api.post('/atlassian/connect', {
-        email: connectEmail,
-        api_token: connectToken,
-        site: connectSite,
-      })
-      const s = await fetchStatus()
-      if (s?.connected) {
+  const handleConnected = useCallback(async () => {
+    const s = await fetchStatus()
+    if (s?.connected) {
+      if (key) {
+        await fetchDetail(key)
+      } else {
         await fetchIssues()
       }
-      setConnectEmail('')
-      setConnectToken('')
-      setConnectSite('')
-    } catch (err: unknown) {
-      setConnectError(err instanceof Error ? err.message : 'Connection failed')
-    } finally {
-      setConnecting(false)
     }
-  }
+  }, [key, fetchStatus, fetchDetail, fetchIssues])
 
   const handleDisconnect = async () => {
     try {
@@ -202,77 +182,13 @@ export default function Jira() {
             title="Connect Jira"
             description="See your assigned Jira issues inside yourOS. You need an Atlassian API token."
             primaryAction={
-              oauthAvailable && !forceTokenForm ? (
-                <div className="w-full space-y-3 text-left">
-                  <button
-                    onClick={() => window.open('/api/atlassian/auth', '_self')}
-                    className="w-full py-3 bg-blue-600 hover:bg-blue-500 rounded-xl font-medium transition-colors text-white"
-                    data-testid="jira-oauth-connect"
-                  >
-                    Connect Jira
-                  </button>
-                  <button
-                    onClick={() => setForceTokenForm(true)}
-                    className="text-xs text-slate-600 dark:text-slate-400 underline hover:opacity-80"
-                    data-testid="jira-use-token"
-                  >
-                    Use a token instead
-                  </button>
-                </div>
-              ) : (
-                <div className="w-full space-y-3 text-left" data-testid="jira-connect-form">
-                  <div>
-                    <label className="block text-sm text-slate-600 dark:text-slate-400 mb-1">Site URL</label>
-                    <input
-                      type="text"
-                      value={connectSite}
-                      onChange={(e) => setConnectSite(e.target.value)}
-                      placeholder="yourco.atlassian.net"
-                      className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-500 outline-none focus:border-blue-500/50"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm text-slate-600 dark:text-slate-400 mb-1">Email</label>
-                    <input
-                      type="email"
-                      value={connectEmail}
-                      onChange={(e) => setConnectEmail(e.target.value)}
-                      placeholder="you@company.com"
-                      className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-500 outline-none focus:border-blue-500/50"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm text-slate-600 dark:text-slate-400 mb-1">API Token</label>
-                    <input
-                      type="password"
-                      value={connectToken}
-                      onChange={(e) => setConnectToken(e.target.value)}
-                      placeholder="ATATT3x..."
-                      className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-500 outline-none focus:border-blue-500/50"
-                    />
-                  </div>
-                  <button
-                    onClick={handleConnect}
-                    disabled={connecting}
-                    className="w-full py-3 bg-slate-200 dark:bg-slate-700 hover:bg-slate-600 rounded-xl font-medium transition-colors disabled:opacity-50"
-                  >
-                    {connecting ? 'Connecting...' : 'Connect'}
-                  </button>
-                  <p className="text-xs text-slate-500">
-                    Create a token at{' '}
-                    <a
-                      href="https://id.atlassian.com/manage-profile/security/api-tokens"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300"
-                    >
-                      id.atlassian.com
-                    </a>
-                  </p>
-                </div>
-              )
+              <AtlassianConnect
+                product="jira"
+                variant="card"
+                returnTo="/jira"
+                onConnected={handleConnected}
+              />
             }
-            error={connectError ?? undefined}
           />
       </PageShell>
     )
@@ -284,7 +200,7 @@ export default function Jira() {
       <PageShell title="Jira" data-testid="jira-page">
         <button
             onClick={() => navigate('/jira')}
-            className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400 hover:text-white text-sm mb-4 transition-colors"
+            className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-sm mb-4 transition-colors"
           >
             <Icon name="arrow_back" size={16} />
             Back to issues
@@ -314,6 +230,7 @@ export default function Jira() {
                     data-testid={`jira-needle-${detail.key}`}
                     onClick={() => handleTrackInMyOS(detail.key)}
                     title="track this in yourOS"
+                    aria-label="Track this in yourOS"
                     className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
                   >
                     <Icon
@@ -326,12 +243,13 @@ export default function Jira() {
                     data-testid={`jira-comment-button-${detail.key}`}
                     onClick={() => setShowCommentComposer((v) => !v)}
                     title="Leave a comment"
-                    className="p-1.5 rounded-lg hover:bg-slate-700 transition-colors"
+                    aria-label="Leave a comment"
+                    className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
                   >
                     <Icon
                       name="comment"
                       size={16}
-                      className={showCommentComposer ? 'text-blue-400' : 'text-slate-400'}
+                      className={showCommentComposer ? 'text-blue-600 dark:text-blue-400' : 'text-slate-600 dark:text-slate-400'}
                     />
                   </button>
                   <a
@@ -340,6 +258,7 @@ export default function Jira() {
                     rel="noreferrer"
                     className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
                     title="Open in Jira"
+                    aria-label="Open in Jira"
                   >
                     <Icon name="open_in_new" size={16} className="text-slate-600 dark:text-slate-400" />
                   </a>
@@ -483,7 +402,7 @@ export default function Jira() {
                     <span className="text-xs font-mono text-slate-500 shrink-0">{issue.key}</span>
                     <StatusPill status={issue.status} />
                     {issue.type && <TypePill type={issue.type} />}
-                    <span className="flex-1 text-sm font-medium text-white truncate">
+                    <span className="flex-1 text-sm font-medium text-slate-900 dark:text-white truncate">
                       {issue.summary}
                     </span>
                     <span className="text-xs text-slate-500 shrink-0">{formatDate(issue.updated)}</span>

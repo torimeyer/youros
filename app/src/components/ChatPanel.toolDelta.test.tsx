@@ -106,7 +106,7 @@ describe('ChatPanel tool_use_delta routing (→900)', () => {
     //    prose body.
     const fragments = [
       '{"path":',
-      ' "/Users/tori',
+      ' "/Users/alex',
       '/notes.md"',
       ', "limit": 50}',
     ]
@@ -155,7 +155,7 @@ describe('ChatPanel tool_use_delta routing (→900)', () => {
     // TOOL_LABELS maps read_file → "Read file".
     expect(pill.textContent).toContain('Read file')
     // The one-line summary shows the path the fragments assembled into.
-    expect(pill.textContent).toContain('/Users/tori/notes.md')
+    expect(pill.textContent).toContain('/Users/alex/notes.md')
 
     // Args are collapsed by default; body must not contain the raw
     // JSON until the user expands the pill.
@@ -169,7 +169,7 @@ describe('ChatPanel tool_use_delta routing (→900)', () => {
     // The expanded view shows the parsed, pretty-printed arguments the
     // backend streamed in as input_json_delta fragments.
     expect(argsText).toContain('"path"')
-    expect(argsText).toContain('/Users/tori/notes.md')
+    expect(argsText).toContain('/Users/alex/notes.md')
     expect(argsText).toContain('"limit"')
     expect(argsText).toContain('50')
   })

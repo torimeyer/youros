@@ -642,3 +642,90 @@ async def test_nudges_fails_open_when_subsystem_errors(isolated_env):
     assert len(nudges) == 1
     assert nudges[0]["source"] == "agent_patterns"
     assert "Reliable Helper" in nudges[0]["title"]
+
+
+@pytest.mark.asyncio
+async def test_nudges_resolves_distinct_task_titles_for_same_rule_type(isolated_env):
+    """Two stale_p0 suggestions for different tasks must produce distinct titles
+    containing each task's real title and include task_title in payload.
+    """
+    long_title = (
+        "Refactor the entire billing reconciliation pipeline and verify every "
+        "regional invoice export format"
+    )
+    tasks = [
+        _task(
+            "->501",
+            title="Fix mobile OAuth callback timeout",
+            priority="P0",
+            created_days_ago=20,
+            description="Investigate redirect timeout on mobile login.",
+        ),
+        _task(
+            "->502",
+            title=long_title,
+            priority="P0",
+            created_days_ago=18,
+            description="Reconcile invoice exports.",
+        ),
+    ]
+    isolated_env["audit"].write_text(
+        "\n".join([
+            json.dumps({"event": "task.added", "id": "->501", "timestamp": _ts(20)}),
+            json.dumps({"event": "task.added", "id": "->502", "timestamp": _ts(18)}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    nudges_app = _build_nudges_app()
+    transport = ASGITransport(app=nudges_app)
+    with patch(
+        "services.task_suggestions.ostk.list_tasks",
+        new=AsyncMock(return_value=tasks),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/api/nudges")
+
+    assert resp.status_code == 200
+    nudges = resp.json()["nudges"]
+    stale_nudges = [
+        n for n in nudges
+        if n["source"] == "task_suggestions" and n["payload"].get("type") == "stale_p0"
+    ]
+    assert len(stale_nudges) == 2
+
+    by_task_id = {n["payload"]["task_id"]: n for n in stale_nudges}
+    n501 = by_task_id["->501"]
+    n502 = by_task_id["->502"]
+
+    assert n501["title"] != n502["title"]
+    assert n501["title"] == "Quiet P0 task needs a check-in: Fix mobile OAuth callback timeout"
+    assert n501["payload"]["task_title"] == "Fix mobile OAuth callback timeout"
+
+    assert n502["title"] == f"Quiet P0 task needs a check-in: {long_title[:68]}..."
+    assert n502["payload"]["task_title"] == long_title
+
+
+@pytest.mark.asyncio
+async def test_nudges_orphaned_cluster_uses_tag_in_title(isolated_env):
+    """Orphaned cluster suggestions include the shared tag in the display title."""
+    tasks = [
+        _task("->601", title="Audit signup funnel", priority="P2", description="a", tags=["growth"]),
+        _task("->602", title="Add onboarding checklist", priority="P2", description="b", tags=["growth"]),
+        _task("->603", title="Track activation rate", priority="P2", description="c", tags=["growth"]),
+    ]
+
+    nudges_app = _build_nudges_app()
+    transport = ASGITransport(app=nudges_app)
+    with patch(
+        "services.task_suggestions.ostk.list_tasks",
+        new=AsyncMock(return_value=tasks),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/api/nudges")
+
+    assert resp.status_code == 200
+    nudges = resp.json()["nudges"]
+    cluster = next(n for n in nudges if n["payload"].get("type") == "orphaned_cluster")
+    assert cluster["title"] == 'Link related tasks ("growth")'
+    assert cluster["payload"]["task_title"] == "Audit signup funnel"

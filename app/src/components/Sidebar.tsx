@@ -34,10 +34,8 @@ interface NavItem {
   label: string
   featureLabel: string | null
   badge?: boolean
-  gmailBadge?: boolean
   tasksBadge?: boolean
   specsBadge?: boolean
-  backlogBadge?: boolean
   enterpriseOnly?: boolean
   iconColor?: string
 }
@@ -168,14 +166,11 @@ const LIVE_AGENTS_BADGE_CLASS =
   'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-semibold tabular-nums bg-emerald-100 text-emerald-800 border border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/30'
 const LIVE_AGENTS_DOT_CLASS =
   'w-1.5 h-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400 animate-pulse'
-const ALERT_COUNT_BADGE_CLASS =
-  'inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded-full text-[11px] font-semibold tabular-nums bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300'
 
-function SortableNavItem({ item, linkClass, activeAgents, gmailUnread, openTasksCount, unfinishedSpecs, onNavigate, iconFilled, onHide }: {
+function SortableNavItem({ item, linkClass, activeAgents, openTasksCount, unfinishedSpecs, onNavigate, iconFilled, onHide }: {
   item: NavItem
   linkClass: (isActive: boolean) => string
   activeAgents: number
-  gmailUnread: number
   openTasksCount: number
   unfinishedSpecs: number
   onNavigate?: () => void
@@ -192,6 +187,7 @@ function SortableNavItem({ item, linkClass, activeAgents, gmailUnread, openTasks
     <div ref={setNodeRef} style={style} className="flex items-center">
       <button
         type="button"
+        aria-label={`Drag ${item.label} to reorder`}
         {...attributes}
         {...listeners}
         className="text-slate-700 hover:text-slate-500 cursor-grab active:cursor-grabbing touch-none px-0.5 shrink-0"
@@ -216,11 +212,6 @@ function SortableNavItem({ item, linkClass, activeAgents, gmailUnread, openTasks
                   {activeAgents}
                 </span>
               )}
-              {item.gmailBadge && gmailUnread > 0 && (
-                <span className={ALERT_COUNT_BADGE_CLASS}>
-                  {gmailUnread}
-                </span>
-              )}
               {item.tasksBadge && openTasksCount > 0 && (
                 <span data-testid="sidebar-tasks-badge" className={STATIC_COUNT_BADGE_CLASS}>
                   {openTasksCount}
@@ -229,11 +220,6 @@ function SortableNavItem({ item, linkClass, activeAgents, gmailUnread, openTasks
               {item.specsBadge && unfinishedSpecs > 0 && (
                 <span data-testid="sidebar-specs-badge" className={STATIC_COUNT_BADGE_CLASS}>
                   {unfinishedSpecs}
-                </span>
-              )}
-              {item.backlogBadge && (openTasksCount + unfinishedSpecs) > 0 && (
-                <span className={STATIC_COUNT_BADGE_CLASS}>
-                  {openTasksCount + unfinishedSpecs}
                 </span>
               )}
               <HideItemButton item={item} onHide={onHide} />
@@ -254,7 +240,6 @@ interface SidebarGroupProps {
   onToggle: () => void
   linkClass: (isActive: boolean) => string
   activeAgents: number
-  gmailUnread: number
   openTasksCount: number
   unfinishedSpecs: number
   onNavigate?: () => void
@@ -270,7 +255,6 @@ function SidebarGroup({
   onToggle,
   linkClass,
   activeAgents,
-  gmailUnread,
   openTasksCount,
   unfinishedSpecs,
   onNavigate,
@@ -279,15 +263,6 @@ function SidebarGroup({
   onHide,
 }: SidebarGroupProps) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
-
-  // Rolled-up badge: sum of badges from sub-items when collapsed
-  const rolledBadge = collapsed ? (() => {
-    let total = 0
-    for (const item of visibleItems) {
-      if (item.gmailBadge && gmailUnread > 0) total += gmailUnread
-    }
-    return total
-  })() : 0
 
   const rolledAgents = collapsed && group.items.some((i) => i.badge) && activeAgents > 0 ? activeAgents : 0
 
@@ -316,11 +291,6 @@ function SidebarGroup({
       >
         <Icon name={group.icon} className="text-base" />
         <span className="text-xs font-semibold uppercase tracking-wider flex-1 text-left">{group.label}</span>
-        {(rolledBadge > 0) && (
-          <span className={ALERT_COUNT_BADGE_CLASS}>
-            {rolledBadge}
-          </span>
-        )}
         {(rolledAgents > 0) && (
           <span className={LIVE_AGENTS_BADGE_CLASS}>
             <span className={LIVE_AGENTS_DOT_CLASS} />
@@ -356,7 +326,6 @@ function SidebarGroup({
                   item={item}
                   linkClass={linkClass}
                   activeAgents={activeAgents}
-                  gmailUnread={gmailUnread}
                   openTasksCount={openTasksCount}
                   unfinishedSpecs={unfinishedSpecs}
                   onNavigate={onNavigate}
@@ -420,7 +389,6 @@ export function Sidebar() {
   const activeAgents = useRunningAgentsStore((s) => s.count)
   const [openTasksCount, setOpenTasksCount] = useState(0)
   const [unfinishedSpecs, setUnfinishedSpecs] = useState(0)
-  const gmailUnread = 0
   const [version, setVersion] = useState('')
   const [healthState, setHealthState] = useState<'healthy' | 'checking' | 'down' | 'starting' | null>(null)
   const [lastHealthyAt, setLastHealthyAt] = useState<number | null>(null)
@@ -841,7 +809,6 @@ export function Sidebar() {
               onToggle={() => toggleGroup(group.id)}
               linkClass={linkClass}
               activeAgents={activeAgents}
-              gmailUnread={gmailUnread}
               openTasksCount={openTasksCount}
               unfinishedSpecs={Math.max(0, unfinishedSpecs + pendingSpecDelta)}
               onNavigate={() => setMobileOpen(false)}

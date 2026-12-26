@@ -8723,7 +8723,7 @@ async def test_list_agents_user_spawned_only_excludes_main_session():
         "status": "running",
         "source": "claude-code",
         "model": "sonnet",
-        "description": "Claude Code session (cwd: /Users/tori/claude/torios)",
+        "description": "Claude Code session (cwd: /Users/alex/projects/youros)",
         "spawned_at": now_iso,
         "last_heartbeat_at": now_iso,
     }
@@ -8731,7 +8731,7 @@ async def test_list_agents_user_spawned_only_excludes_main_session():
         "status": "running",
         "source": "claude-code",
         "model": "sonnet",
-        "description": "Claude Code session (cwd: /Users/tori/claude/torios)",
+        "description": "Claude Code session (cwd: /Users/alex/projects/youros)",
         "spawned_at": now_iso,
         "last_heartbeat_at": now_iso,
     }
@@ -10488,6 +10488,8 @@ def test_complete_agent_hook_uses_tool_use_id_for_parallel_safety(tmp_path):
     fake_curl.write_text(
         "#!/bin/bash\n"
         f'printf "%s\\n" "$@" >> "{curl_log}"\n'
+        # Let both detached heartbeat loops finish inside this fixture.
+        'case "$*" in *"/api/agents") echo \'{"agents":[{"name":"first-task","status":"completed"},{"name":"second-task","status":"completed"}]}\' ;; esac\n'
         'exit 0\n'
     )
     fake_curl.chmod(0o755)

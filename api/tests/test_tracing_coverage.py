@@ -61,6 +61,7 @@ async def test_task_created_fires(monkeypatch):
     body.priority = "P2"
     body.labels = []
     body.session_id = None
+    body.repo_path = None
     body.parent_session_id = None
 
     await tasks_mod.create_task(body)
@@ -277,6 +278,7 @@ async def test_live_task_tracker_cleans_up_on_failure(client):
             body.priority = "P2"
             body.labels = []
             body.session_id = None
+            body.repo_path = None
             body.parent_session_id = None
             result = await tasks_mod.create_task(body)
             task_id = result.get("task_id") or result.get("id") or "leak-regression-test-task"

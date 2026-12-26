@@ -5,7 +5,7 @@ Every JSON store under ``api/services/*_store.py`` persists user state
 Before this helper they all called ``path.write_text(json.dumps(...))``
 which is a non-atomic write: the old file is truncated first, then new
 bytes are written. A SIGKILL, power loss, disk-full error, or OS crash
-between those two steps leaves an empty or partial file and Tori loses
+between those two steps leaves an empty or partial file and the user loses
 state. Replacing the direct writes with ``atomic_write_text`` writes to
 a sibling ``.tmp`` file and ``os.replace``'s it into place. On POSIX
 ``os.replace`` is an atomic rename so the final path either points at
@@ -14,14 +14,17 @@ the old content or the new content, never a half-written file.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+import contextlib
+import copy
 import json
+import logging
 import os
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator, Optional, Union
+from typing import Any, Callable, Iterator, Optional, Union
 
 try:
     import fcntl as _fcntl
@@ -32,6 +35,8 @@ try:
     import msvcrt as _msvcrt
 except ImportError:  # pragma: no cover - POSIX
     _msvcrt = None  # type: ignore[assignment]
+
+logger = logging.getLogger(__name__)
 
 # Owner read/write only. Pass as ``mode=`` for files that hold secrets
 # (OAuth tokens, personal access tokens, client credentials).
@@ -167,7 +172,7 @@ def atomic_write_json(
     )
 
 
-@contextmanager
+@contextlib.contextmanager
 def exclusive_file_lock(
     lock_path: Union[str, Path], *, timeout_seconds: float = 10.0
 ) -> Iterator[None]:
@@ -220,3 +225,75 @@ def exclusive_file_lock(
 
     # Fallback if neither fcntl nor msvcrt exists
     yield
+
+
+def quarantine_corrupt_file(path: Union[str, Path]) -> Optional[Path]:
+    """Move a corrupt JSON file aside to ``<name>.corrupt.<ts_ms>`` safely.
+
+    Returns the quarantine destination Path when moved, or None when the
+    source does not exist or could not be renamed.
+    """
+    p = Path(path)
+    if not p.exists():
+        return None
+    ts_ms = int(time.time() * 1000)
+    dest = p.with_name(f"{p.name}.corrupt.{ts_ms}")
+    seq = 1
+    while dest.exists():
+        dest = p.with_name(f"{p.name}.corrupt.{ts_ms}.{seq}")
+        seq += 1
+    try:
+        os.replace(p, dest)
+        logger.warning("Quarantined corrupt JSON store %s to %s", p, dest)
+        return dest
+    except OSError:
+        return None
+
+
+def _build_default(default_factory: Union[Callable[[], Any], Any]) -> Any:
+    if callable(default_factory):
+        return default_factory()
+    return copy.deepcopy(default_factory)
+
+
+def locked_json_load(
+    path: Union[str, Path],
+    default_factory: Union[Callable[[], Any], Any],
+    lock: Any = None,
+    quarantine_corrupt: bool = True,
+) -> Any:
+    """Load JSON from ``path`` under an optional lock with corrupt-file quarantine.
+
+    Quarantines ONLY on ``json.JSONDecodeError`` or when ``default_factory``
+    produces a ``dict`` / ``list`` and the decoded root JSON value has a
+    different type. Never quarantines on ``FileNotFoundError`` or transient
+    ``OSError`` / ``PermissionError``.
+    """
+    guard = lock if lock is not None else contextlib.nullcontext()
+    p = Path(path)
+    with guard:
+        try:
+            raw_text = p.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return _build_default(default_factory)
+        except OSError:
+            return _build_default(default_factory)
+
+        try:
+            data = json.loads(raw_text)
+        except json.JSONDecodeError:
+            if quarantine_corrupt:
+                quarantine_corrupt_file(p)
+            return _build_default(default_factory)
+
+        default_val = _build_default(default_factory)
+        if isinstance(default_val, dict) and not isinstance(data, dict):
+            if quarantine_corrupt:
+                quarantine_corrupt_file(p)
+            return default_val
+        if isinstance(default_val, list) and not isinstance(data, list):
+            if quarantine_corrupt:
+                quarantine_corrupt_file(p)
+            return default_val
+        return data
+

@@ -60,7 +60,7 @@ def isolated_reminders_file(tmp_path, monkeypatch):
 @pytest.fixture
 def fake_repos(tmp_path):
     repo_a = tmp_path / "torios"
-    repo_b = tmp_path / "pepper-runway"
+    repo_b = tmp_path / "demo-web-app"
     for r in (repo_a, repo_b):
         (r / ".git").mkdir(parents=True)
     return [
@@ -73,7 +73,7 @@ def fake_repos(tmp_path):
             "ostk_socket_live": False,
         },
         {
-            "name": "pepper-runway",
+            "name": "demo-web-app",
             "path": str(repo_b.resolve()),
             "is_active": False,
             "branch": "main",
@@ -263,22 +263,22 @@ def test_classify_capture_task_priority_and_repo_matching(fake_repos):
     from services.capture_classifier import classify_capture
 
     urgent = classify_capture(
-        "Urgent: fix checkout crash in pepper-runway",
+        "Urgent: fix checkout crash in demo-web-app",
         repos=fake_repos,
     )
     assert urgent["kind"] == "task"
     assert urgent["priority"] == "P1"
-    assert urgent["repo_name"] == "pepper-runway"
+    assert urgent["repo_name"] == "demo-web-app"
     assert urgent["repo_path"] == fake_repos[1]["path"]
 
     by_url = classify_capture(
         "Review broken card layout",
         repos=fake_repos,
-        url="https://github.com/acme/pepper-runway/pull/88",
+        url="https://github.com/acme/demo-web-app/pull/88",
     )
     assert by_url["kind"] == "task"
     assert by_url["priority"] == "P2"
-    assert by_url["repo_name"] == "pepper-runway"
+    assert by_url["repo_name"] == "demo-web-app"
     assert by_url["repo_path"] == fake_repos[1]["path"]
 
     by_path = classify_capture(
@@ -286,7 +286,7 @@ def test_classify_capture_task_priority_and_repo_matching(fake_repos):
         repos=fake_repos,
     )
     assert by_path["kind"] == "task"
-    assert by_path["repo_name"] == "pepper-runway"
+    assert by_path["repo_name"] == "demo-web-app"
 
     fallback_active = classify_capture(
         "Clean up sidebar spacing",
@@ -327,15 +327,15 @@ async def test_capture_classify_endpoint_has_zero_side_effects(
             "/api/capture/classify",
             json={
                 "text": "Review layout issue",
-                "url": "https://github.com/acme/pepper-runway/issues/12",
+                "url": "https://github.com/acme/demo-web-app/issues/12",
                 "app_name": "Safari",
-                "window_title": "pepper-runway PR",
+                "window_title": "demo-web-app PR",
             },
         )
     assert resp.status_code == 200
     data = resp.json()
     assert data["kind"] == "task"
-    assert data["repo_name"] == "pepper-runway"
+    assert data["repo_name"] == "demo-web-app"
     mock_add.assert_not_called()
     assert not isolated_memory_file.exists()
     assert not isolated_reminders_file.exists()
@@ -496,16 +496,16 @@ async def test_capture_context_preview_and_auto_commit_handoff(capture_client, f
             "/api/capture/context",
             json={
                 "text": f"Investigate flaky modal with {secret}",
-                "url": "https://github.com/acme/pepper-runway/issues/99",
+                "url": "https://github.com/acme/demo-web-app/issues/99",
                 "app_name": "Chrome",
-                "window_title": "Issue 99 - pepper-runway",
+                "window_title": "Issue 99 - demo-web-app",
                 "auto_commit": False,
             },
         )
     assert preview_resp.status_code == 200
     pdata = preview_resp.json()
     assert pdata["committed"] is False
-    assert pdata["preview"]["repo_name"] == "pepper-runway"
+    assert pdata["preview"]["repo_name"] == "demo-web-app"
     assert pdata["preview"]["redacted_secrets"] is True
     assert secret not in pdata["preview"]["title"]
     mock_add.assert_not_called()
@@ -517,9 +517,9 @@ async def test_capture_context_preview_and_auto_commit_handoff(capture_client, f
             "/api/capture/context",
             json={
                 "text": "Investigate flaky modal on iPhone",
-                "url": "https://github.com/acme/pepper-runway/issues/99",
+                "url": "https://github.com/acme/demo-web-app/issues/99",
                 "app_name": "Chrome",
-                "window_title": "Issue 99 - pepper-runway",
+                "window_title": "Issue 99 - demo-web-app",
                 "repo_path": fake_repos[1]["path"],
                 "auto_commit": True,
             },
@@ -533,7 +533,7 @@ async def test_capture_context_preview_and_auto_commit_handoff(capture_client, f
     mock_add_commit.assert_awaited_once()
     saved_source = capture_client.task_source_store.get_source("→777")
     assert saved_source["source"] == "handoff"
-    assert "pepper-runway/issues/99" in (saved_source["source_ref"] or "")
+    assert "demo-web-app/issues/99" in (saved_source["source_ref"] or "")
 
 
 @pytest.mark.asyncio

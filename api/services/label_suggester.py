@@ -4,9 +4,8 @@ Two-stage strategy:
 
 1. Keyword scan against the existing label set. Cheap, deterministic, and
    ensures we always reuse an existing label when the match is obvious.
-2. AI classifier (Claude) for the harder cases. The prompt is constrained
-   to prefer existing labels, and only allows a NEW: <name> suggestion as a
-   last resort.
+2. AI classifier (Claude) for the harder cases. The prompt strictly picks
+   from existing labels and never creates new ones behind the user's back.
 
 Results are cached in process by hash of (title, description, label set
 fingerprint) so re-running the suggester on an unchanged task does not call
@@ -18,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-from typing import Optional
 
 import anthropic
 
@@ -30,9 +28,6 @@ _CLASSIFIER_MODEL = "claude-sonnet-4-6"
 
 # Hard cap so a single task never gets more than this many auto-applied labels.
 _MAX_LABELS_PER_TASK = 3
-
-# Naming style for new labels: lowercase, may contain hyphens, no spaces, max 20 chars.
-_VALID_NAME_RE = re.compile(r"^[a-z][a-z0-9\-]{0,19}$")
 
 # Process-lifetime cache: key -> list[dict]
 _cache: dict[str, list[dict]] = {}
@@ -82,14 +77,12 @@ def _build_prompt(
     """Return (system, user) prompts for the Claude classifier."""
     system = (
         "You are a fast label classifier. You will receive a task and a list "
-        "of existing labels. Your job is to pick up to 3 labels from the list "
-        "that best fit the task. You MUST prefer existing labels. Only suggest "
-        "a new label when absolutely no existing label is appropriate.\n\n"
-        "Respond with ONLY label names, one per line. Do not explain. Do not "
-        "add punctuation. If none of the existing labels fit, add a final "
-        "line of the form 'NEW: <suggested-name>' where <suggested-name> is "
-        "short, lowercase, hyphen-separated, no spaces, no longer than 20 "
-        "characters, and matches the naming style of the existing labels."
+        "of existing labels. Your job is to pick up to 3 labels STRICTLY from "
+        "the provided existing labels list that best fit the task. Never invent "
+        "or suggest new labels.\n\n"
+        "Respond with ONLY matching label names from the list, one per line. "
+        "Do not explain. Do not add punctuation. If none of the existing labels "
+        "fit, respond with an empty line."
     )
 
     label_lines = []
@@ -109,50 +102,36 @@ def _build_prompt(
         f"Task title: {title.strip()}\n"
         f"Task description: {(description or '').strip() or '(none)'}\n\n"
         f"Existing labels:\n{label_block}\n\n"
-        "Pick up to 3 labels. Respond with just the names, one per line. "
-        "Only add a NEW: line if no existing label is a reasonable fit."
+        "Pick up to 3 labels strictly from the existing labels above. Respond "
+        "with just the names, one per line, or an empty line if none fit."
     )
     return system, user
 
 
-def _validate_new_name(name: str) -> bool:
-    """Return True if name matches the naming style."""
-    if not name:
-        return False
-    return bool(_VALID_NAME_RE.match(name.strip()))
-
-
 def _parse_response(
     raw: str, existing_labels: list[dict]
-) -> tuple[list[dict], Optional[str]]:
+) -> list[dict]:
     """Parse Claude's reply.
 
-    Returns a tuple of (matched existing labels, optional new-label name).
-    Anything Claude makes up that is neither in the list nor prefixed with
-    NEW: is dropped.
+    Returns matched existing labels only. Anything not in existing_labels
+    (including any NEW: line Claude might still emit) is dropped.
     """
     by_name = {(l.get("name") or "").strip().lower(): l for l in existing_labels}
     matched: list[dict] = []
     seen: set[str] = set()
-    new_name: Optional[str] = None
 
     for line in (raw or "").splitlines():
         line = line.strip().lstrip("-*0123456789. ").strip()
         if not line:
             continue
         if line.upper().startswith("NEW:"):
-            candidate = line.split(":", 1)[1].strip().strip("`'\"")
-            # Drop possible trailing punctuation.
-            candidate = candidate.rstrip(".,!?")
-            if _validate_new_name(candidate):
-                new_name = candidate.lower()
             continue
         key = line.lower().strip("`'\"")
         if key in by_name and key not in seen:
             matched.append({**by_name[key], "is_new": False})
             seen.add(key)
 
-    return matched, new_name
+    return matched
 
 
 async def _classify_with_claude(
@@ -189,39 +168,21 @@ def _stable_color_for_name(name: str) -> str:
     return LABEL_COLORS[h % len(LABEL_COLORS)]
 
 
-def _create_new_label(name: str) -> Optional[dict]:
-    """Create a new label in the store. Pick a color deterministically from the
-    name so the same name always gets the same color even if it gets created
-    twice in different sessions."""
-    try:
-        color = _stable_color_for_name(name)
-        label = labels_store.create_label(name, color)
-        return {**label, "is_new": True}
-    except ValueError:
-        # Label already exists (race). Look it up instead.
-        for existing in labels_store.list_labels():
-            if (existing.get("name") or "").lower() == name.lower():
-                return {**existing, "is_new": False}
-        return None
-
-
 async def suggest_labels(
     task_title: str,
     task_description: str,
     existing_labels: list[dict],
 ) -> list[dict]:
-    """Suggest labels for a task.
+    """Suggest existing labels for a task.
 
-    Returns a list of label dicts. Each has at minimum: name, color, id, and
-    is_new (True only when the label had to be created from scratch).
-
-    The function prefers existing labels. A brand new label is only returned
-    when neither the keyword scan nor the AI classifier can find a reasonable
-    existing match.
+    Returns a list of existing label dicts. Each has at minimum: name, color,
+    id, and is_new=False. Never creates new labels.
     """
     title = (task_title or "").strip()
     description = (task_description or "").strip()
     if not title and not description:
+        return []
+    if not existing_labels:
         return []
 
     cache_key = _fingerprint(title, description, existing_labels)
@@ -236,31 +197,24 @@ async def suggest_labels(
         return _cache[cache_key]
 
     # Stage 2: AI classifier. We always run it (unless we already have a full
-    # set from stage 1) so Claude can pick up on labels keyword scan misses.
+    # set from stage 1) so Claude can pick up on existing labels keyword scan misses.
     try:
         raw = await _classify_with_claude(title, description, existing_labels)
     except (asyncio.TimeoutError, Exception):
         raw = ""
 
-    ai_existing, new_name = _parse_response(raw, existing_labels)
+    ai_existing = _parse_response(raw, existing_labels)
 
-    # Existing labels always take priority over a NEW: suggestion.
     combined: list[dict] = []
     seen_ids: set[str] = set()
     for label in keyword_hits + ai_existing:
         lid = label.get("id") or label.get("name")
         if lid in seen_ids:
             continue
-        combined.append(label)
+        combined.append({**label, "is_new": False})
         seen_ids.add(lid)
         if len(combined) >= _MAX_LABELS_PER_TASK:
             break
-
-    # Only add a NEW label if we still have room AND nothing existing fit.
-    if not combined and new_name:
-        created = _create_new_label(new_name)
-        if created is not None:
-            combined.append(created)
 
     _cache[cache_key] = combined[:_MAX_LABELS_PER_TASK]
     return _cache[cache_key]

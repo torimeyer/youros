@@ -1,4 +1,4 @@
-"""Tool definitions and execution for ToriChat agent loop.
+"""Tool definitions and execution for yourOS chat agent loop.
 
 Defines the tools that Claude can call (read files, write files, run commands,
 etc.) and executes them safely within the workspace boundary.
@@ -27,8 +27,32 @@ COMMAND_TIMEOUT = 120  # seconds
 
 # Directories containing secrets or private user data that chat tools must never read.
 _SECRET_DIR_PARTS = frozenset({".ssh", ".aws", ".gnupg"})
-_SECRET_EXACT_FILENAMES = frozenset({"settings.json"})
+_SECRET_EXACT_FILENAMES = frozenset({
+    "settings.json",
+    "enterprise.json",
+    "session_secret",
+    "vapid_keys.json",
+    "push_subscriptions.json",
+    "signing.key",
+})
 _SECRET_SUFFIXES = (".key", ".pem")
+
+
+def _local_api_base_url() -> str:
+    """Return the local backend base URL honoring PORT/UVICORN_PORT and local TLS certs."""
+    raw_port = (
+        os.environ.get("PORT", "").strip()
+        or os.environ.get("UVICORN_PORT", "").strip()
+        or "8000"
+    )
+    try:
+        port = int(raw_port)
+    except ValueError:
+        port = 8000
+    home = youros_home()
+    has_tls = (home / "localhost.crt").is_file() and (home / "localhost.key").is_file()
+    scheme = "https" if has_tls else "http"
+    return f"{scheme}://127.0.0.1:{port}"
 
 # Shell metacharacters that can chain, redirect, or expand commands.
 _SHELL_META_TOKENS = (";", "&&", "||", "|", "`", "$(", "$", ">", "<", "\n", "\r", "&")
@@ -110,7 +134,6 @@ def _allowed_read_roots() -> list[Path]:
         (home_dir / "drafts").resolve(),
         (home_dir / "files").resolve(),
         (home_dir / "projects").resolve(),
-        (Path.home() / "myos").resolve(),
     ]
     # Same readable roots as the Files page (routers/projects.py
     # _resolve_readable_path): the active repo is readable too.
@@ -211,7 +234,7 @@ def _is_safe_readonly_command(command: str) -> bool:
 
     if exe == "ls":
         for arg in args:
-            if arg.startswith("~") or _is_secret_path(Path(arg)):
+            if not _is_safe_readonly_arg(arg):
                 return False
         return True
 
@@ -345,6 +368,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "The content to write.",
                 },
+                "approval_id": {
+                    "type": "string",
+                    "description": "The approval_id from the preview, usable once after the user approves it in the app.",
+                },
             },
             "required": ["path", "content"],
         },
@@ -366,6 +393,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "new_text": {
                     "type": "string",
                     "description": "The replacement text.",
+                },
+                "approval_id": {
+                    "type": "string",
+                    "description": "The approval_id from the preview, usable once after the user approves it in the app.",
                 },
             },
             "required": ["path", "old_text", "new_text"],
@@ -460,17 +491,17 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "description": (
                         "One sentence, imperative, max 80 chars. "
                         "Never put file paths, blocker IDs, or numbered steps in the title "
-                        "— those go in description."
+                        "(those go in description)."
                     ),
                 },
                 "description": {
                     "type": "string",
                     "description": (
                         "Structured body following this exact shape:\n"
-                        "**Why:** 1-3 sentences — the user problem or constraint this addresses.\n"
+                        "**Why:** 1-3 sentences: the user problem or constraint this addresses.\n"
                         "**Acceptance:**\n- [ ] checkbox 1\n- [ ] checkbox 2\n"
                         "**Blockers:** comma-separated needle IDs or 'none'\n"
-                        "**Notes:** optional free-form — file paths, references, background"
+                        "**Notes:** optional free-form: file paths, references, background"
                     ),
                 },
                 "priority": {
@@ -623,6 +654,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "The commit message.",
                 },
+                "approval_id": {
+                    "type": "string",
+                    "description": "The approval_id from the preview, usable once after the user approves it in the app.",
+                },
             },
             "required": ["message"],
         },
@@ -731,10 +766,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "'delete marketing emails', or similar. "
             "Default behavior is Trash, which matches Gmail's own Delete button: the messages "
             "leave the inbox and Gmail auto purges them after 30 days. "
-            "Two-step flow: first call with just a ``query`` to preview matching messages. "
-            "The tool returns a list plus the count. Show the user that list and ask for confirmation. "
-            "Only after the user confirms, call again with ``confirm: true`` and the matched ``ids`` "
-            "to actually move the messages. "
+            "First call with a ``query`` to preview matching messages. "
+            "Then call with the matched ``ids`` to issue an in-app approval button and ``approval_id``. "
+            "Only after the user approves in the app, call again with the same ``ids`` and ``approval_id``. "
             "Set ``permanent: true`` ONLY when the user explicitly asks for a permanent or "
             "forever delete. There is no undo for that path."
         ),
@@ -751,15 +785,15 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "ids": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "List of Gmail message ids to move to Trash. Use on the confirm call.",
-                },
-                "confirm": {
-                    "type": "boolean",
-                    "description": "Must be true to actually move messages. False or omitted returns a preview.",
+                    "description": "List of Gmail message ids to move to Trash or permanently delete.",
                 },
                 "permanent": {
                     "type": "boolean",
                     "description": "Set to true only if the user explicitly asked for a forever delete. No undo.",
+                },
+                "approval_id": {
+                    "type": "string",
+                    "description": "The approval_id from the preview, usable once after the user approves it in the app.",
                 },
             },
             "required": [],
@@ -839,7 +873,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "Park this chat session and resume it when a shell command's stdout "
             "contains a given pattern (or when the timeout is reached). Use for "
             "'wake me when the tests pass' or 'ping me when the server is ready'. "
-            "The user sees a pill in the chat header and can cancel early."
+            "Requires the user's in-app approval via approval_id before starting."
         ),
         "input_schema": {
             "type": "object",
@@ -859,6 +893,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "timeout_seconds": {
                     "type": "number",
                     "description": "Max seconds to wait (default 900 = 15 min). Resume fires on timeout too.",
+                },
+                "approval_id": {
+                    "type": "string",
+                    "description": "The approval_id from the preview, usable once after the user approves it in the app.",
                 },
             },
             "required": ["label", "command", "pattern"],
@@ -978,9 +1016,18 @@ async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
         if name == "read_file":
             return await _read_file(input_data["path"])
         elif name == "write_file":
-            return await _write_file(input_data["path"], input_data["content"])
+            return await _write_file(
+                input_data["path"],
+                input_data["content"],
+                approval_id=str(input_data.get("approval_id") or ""),
+            )
         elif name == "edit_file":
-            return await _edit_file(input_data["path"], input_data["old_text"], input_data["new_text"])
+            return await _edit_file(
+                input_data["path"],
+                input_data["old_text"],
+                input_data["new_text"],
+                approval_id=str(input_data.get("approval_id") or ""),
+            )
         elif name == "run_command":
             return await _run_command(
                 input_data["command"],
@@ -1021,7 +1068,10 @@ async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
         elif name == "git_diff":
             return await _git_diff(input_data.get("path", ""))
         elif name == "git_commit":
-            return await _git_commit(input_data["message"])
+            return await _git_commit(
+                input_data["message"],
+                approval_id=str(input_data.get("approval_id") or ""),
+            )
         elif name == "check_agents":
             return await _check_agents()
         elif name == "get_calendar_events":
@@ -1049,6 +1099,7 @@ async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
                 ids=input_data.get("ids"),
                 confirm=input_data.get("confirm", False),
                 permanent=input_data.get("permanent", False),
+                approval_id=str(input_data.get("approval_id") or ""),
             )
         elif name == "upload_to_drive":
             return await _upload_to_drive(
@@ -1135,26 +1186,59 @@ async def _read_file(path: str) -> str:
 
 
 def _safe_write_path(raw_path: str) -> Path:
-    """Resolve a write target inside the workspace, refusing any .git folder."""
+    """Resolve a write target inside the workspace, refusing .git and secret files."""
     candidate = Path(raw_path).expanduser()
     resolved = _safe_path(raw_path)
     for p in (candidate, resolved):
         if any(part.lower() == ".git" for part in p.parts):
             raise ValueError(f"Writing inside a .git folder is not allowed: {raw_path}")
+    if _is_secret_path(candidate) or _is_secret_path(resolved):
+        raise ValueError(f"Writing sensitive or secret files is not allowed: {raw_path}")
     return resolved
 
 
-async def _write_file(path: str, content: str) -> str:
+def _requires_edit_approval() -> bool:
+    """Return True when agent_permission_mode is set to ask_before_edits."""
+    from services import settings_store as _settings_store_mod
+
+    return _settings_store_mod.get_agent_permission_mode() == "ask_before_edits"
+
+
+async def _write_file(path: str, content: str, approval_id: str = "") -> str:
     try:
         safe = _safe_write_path(path)
     except ValueError as e:
         return f"Error: {e}"
+    if _requires_edit_approval():
+        from services import tool_approvals
+
+        write_args = {"path": path, "content": content}
+        if not approval_id:
+            return _approval_preview(
+                "write_file",
+                write_args,
+                f"writing {len(content)} characters to `{path}`",
+            )
+        if not tool_approvals.consume(approval_id, "write_file", write_args):
+            return (
+                "Error: writing this file was not approved in the app, or the approval expired, was already used, "
+                "or was for different file contents. Call write_file without approval_id to ask again."
+            )
+    before_text = safe.read_text(errors="replace") if safe.exists() else ""
     safe.parent.mkdir(parents=True, exist_ok=True)
     safe.write_text(content)
+    try:
+        from services.turn_audit_store import record_active_write
+
+        record_active_write(str(safe), before_text, content)
+    except Exception:
+        pass
     return f"Wrote {len(content)} characters to {safe}"
 
 
-async def _edit_file(path: str, old_text: str, new_text: str) -> str:
+async def _edit_file(
+    path: str, old_text: str, new_text: str, approval_id: str = ""
+) -> str:
     try:
         safe = _safe_write_path(path)
     except ValueError as e:
@@ -1167,8 +1251,31 @@ async def _edit_file(path: str, old_text: str, new_text: str) -> str:
         return f"old_text not found in {path}"
     if count > 1:
         return f"old_text appears {count} times in {path}. It must appear exactly once."
+    if _requires_edit_approval():
+        from services import tool_approvals
+
+        edit_args = {"path": path, "old_text": old_text, "new_text": new_text}
+        if not approval_id:
+            return _approval_preview("edit_file", edit_args, f"editing `{path}`")
+        if not tool_approvals.consume(approval_id, "edit_file", edit_args):
+            return (
+                "Error: editing this file was not approved in the app, or the approval expired, was already used, "
+                "or was for a different edit. Call edit_file without approval_id to ask again."
+            )
+        content = safe.read_text()
+        recheck_count = content.count(old_text)
+        if recheck_count == 0:
+            return f"old_text not found in {path}"
+        if recheck_count > 1:
+            return f"old_text appears {recheck_count} times in {path}. It must appear exactly once."
     new_content = content.replace(old_text, new_text, 1)
     safe.write_text(new_content)
+    try:
+        from services.turn_audit_store import record_active_write
+
+        record_active_write(str(safe), content, new_content)
+    except Exception:
+        pass
     return f"Edited {safe}"
 
 
@@ -1305,7 +1412,7 @@ async def _semantic_search(query: str, scope: str = "code", limit: int = 20) -> 
         )
         return raw or f"No semantic search results for: {query}"
     except Exception:
-        # ostk unavailable — fall back to literal grep so the tool still works.
+        # ostk unavailable, fall back to literal grep so the tool still works.
         # Re-read config.PROJECT_ROOT at call time so monkeypatching in tests
         # (and future runtime root changes) takes effect instead of using the
         # module-level WORKSPACE constant that was captured at import time.
@@ -1343,7 +1450,7 @@ async def _create_task(
         for task in existing:
             if _norm_title(task.get("title") or "") == key:
                 tid = task.get("id") or ""
-                return f"Task already exists: {tid} — {task.get('title', title)}"
+                return f"Task already exists: {tid}: {task.get('title', title)}"
     except Exception:
         pass  # dedup is best-effort; never block creation on a list failure
 
@@ -1365,13 +1472,20 @@ async def _create_tasks_from_spec(spec_path: str) -> str:
     # Validate that the path is under docs/draft/ or docs/spec/ before
     # hitting the network so the error message is more informative.
     from services.ostk import USER_SPECS_DIR
+    from services.youros_paths import specs_dir
     p = PurePosixPath(spec_path)
     if ".." in p.parts:
         return "Cannot decompose spec: path traversal not allowed."
 
-    # Expand ~ for absolute path check
+    # Expand ~ for absolute path check using Path.resolve().is_relative_to(...)
     abs_path = Path(os.path.expanduser(spec_path))
-    is_user_local = str(abs_path).startswith(str(USER_SPECS_DIR))
+    allowed_spec_roots = (
+        Path(USER_SPECS_DIR).expanduser().resolve(),
+        specs_dir().resolve(),
+    )
+    is_user_local = abs_path.is_absolute() and any(
+        abs_path.resolve().is_relative_to(root) for root in allowed_spec_roots
+    )
 
     if not (str(p).startswith("docs/draft/") or str(p).startswith("docs/spec/") or is_user_local):
         return (
@@ -1381,7 +1495,7 @@ async def _create_tasks_from_spec(spec_path: str) -> str:
     try:
         async with httpx.AsyncClient(verify=False, timeout=30) as client:
             resp = await client.post(
-                "https://127.0.0.1:8000/api/specs/decompose",
+                f"{_local_api_base_url()}/api/specs/decompose",
                 json={"path": spec_path},
             )
             if resp.status_code != 200:
@@ -1448,43 +1562,53 @@ def _load_last_task_batch() -> Optional[dict[str, Any]]:
 
 
 def _resolve_tasks_file(raw: str) -> Optional[Path]:
-    """Resolve a user-supplied file path to an absolute Path, or None.
+    """Resolve a user-supplied file path to a safe readable Path, or None.
 
-    Accepts three forms in priority order:
-      1. Absolute paths (``/tmp/x.md`` or ``~/.youros/files/roadmap.md``).
-      2. Bare filenames of files living in ``~/.youros/files/``, so the
-         demo phrasing "build tasks from the roadmap.md" works without
-         the user ever typing a path.
-      3. Workspace-relative paths resolved against the project root.
-    Returns None if nothing matches so the caller can surface a helpful
-    error instead of silently reading the wrong file.
+    Enforces _safe_read_path and _is_secret_path on every candidate so
+    build_tasks_from_file can never read outside allowed roots or touch secrets.
     """
     if not raw or not raw.strip():
         return None
     stripped = raw.strip()
     if stripped.startswith("file://"):
         stripped = stripped[len("file://"):]
-
-    # Absolute or tilde paths take precedence.
-    if stripped.startswith("/") or stripped.startswith("~"):
-        direct = Path(stripped).expanduser().resolve()
-        if direct.exists() and direct.is_file():
-            return direct
+    if not stripped:
         return None
 
-    # Bare filename in ~/.youros/files (e.g. "roadmap.md" or "the roadmap.md").
-    filename_only = stripped.split("/")[-1]
-    myos_candidate = (youros_home() / "files" / filename_only).resolve()
-    if myos_candidate.exists() and myos_candidate.is_file():
-        return myos_candidate
+    raw_expanded = Path(stripped).expanduser()
+    if _is_secret_path(raw_expanded):
+        return None
 
-    # Workspace-relative fallback.
+    # 1. Absolute or tilde paths must pass _safe_read_path.
+    if stripped.startswith("/") or stripped.startswith("~"):
+        try:
+            safe_direct = _safe_read_path(stripped)
+        except ValueError:
+            return None
+        if safe_direct.exists() and safe_direct.is_file() and not _is_secret_path(safe_direct):
+            return safe_direct
+        return None
+
+    # 2. Bare filename in ~/.youros/files (e.g. "roadmap.md"), rejecting "..".
+    if ".." not in Path(stripped).parts:
+        filename_only = stripped.split("/")[-1]
+        if filename_only:
+            files_candidate = youros_home() / "files" / filename_only
+            if not _is_secret_path(files_candidate):
+                try:
+                    safe_files = _safe_read_path(str(files_candidate))
+                    if safe_files.exists() and safe_files.is_file() and not _is_secret_path(safe_files):
+                        return safe_files
+                except ValueError:
+                    pass
+
+    # 3. Workspace-relative fallback through _safe_read_path.
     try:
-        workspace_candidate = (WORKSPACE / stripped).resolve()
-        if workspace_candidate.exists() and workspace_candidate.is_file():
-            return workspace_candidate
-    except Exception:
-        pass
+        safe_ws = _safe_read_path(stripped)
+        if safe_ws.exists() and safe_ws.is_file() and not _is_secret_path(safe_ws):
+            return safe_ws
+    except ValueError:
+        return None
     return None
 
 
@@ -1725,6 +1849,7 @@ async def _build_from_recent_tasks() -> str:
     failures: list[str] = []
 
     import httpx
+    base_url = _local_api_base_url()
     async with httpx.AsyncClient(verify=False, timeout=10) as client:
         for raw_id in task_ids:
             tid_stripped = str(raw_id).lstrip("\u2192")
@@ -1736,11 +1861,11 @@ async def _build_from_recent_tasks() -> str:
                 f"Build task {raw_id}: {title}. When the work is done, "
                 f"close the task via "
                 f"curl -sSk --connect-timeout 3 -m 5 -X POST "
-                f"https://127.0.0.1:8000/api/tasks/{tid_stripped}/close"
+                f"{base_url}/api/tasks/{tid_stripped}/close"
             )
             try:
                 resp = await client.post(
-                    "https://127.0.0.1:8000/api/agents/spawn",
+                    f"{base_url}/api/agents/spawn",
                     json={
                         "name": agent_name,
                         "prompt": prompt,
@@ -1897,7 +2022,22 @@ async def _git_diff(path: str) -> str:
         return f"Git diff failed: {e}"
 
 
-async def _git_commit(message: str) -> str:
+async def _git_commit(message: str, approval_id: str = "") -> str:
+    if _requires_edit_approval():
+        from services import tool_approvals
+
+        commit_args = {"message": message}
+        if not approval_id:
+            return _approval_preview(
+                "git_commit",
+                commit_args,
+                f"creating git commit: `{message}`",
+            )
+        if not tool_approvals.consume(approval_id, "git_commit", commit_args):
+            return (
+                "Error: this git commit was not approved in the app, or the approval expired, was already used, "
+                "or was for a different commit message. Call git_commit without approval_id to ask again."
+            )
     try:
         # Stage all changes
         add_proc = await asyncio.create_subprocess_exec(
@@ -1939,7 +2079,7 @@ async def _check_agents() -> str:
             import httpx
             async with httpx.AsyncClient(verify=False) as client:
                 resp = await client.get(
-                    "https://127.0.0.1:8000/api/agents",
+                    f"{_local_api_base_url()}/api/agents",
                     timeout=5,
                 )
                 data = resp.json()
@@ -2140,21 +2280,19 @@ async def _delete_emails(
     ids: Optional[list[str]] = None,
     confirm: bool = False,
     permanent: bool = False,
+    approval_id: str = "",
 ) -> str:
-    """Preview or execute a Gmail delete by query or id list.
+    """Preview or execute a Gmail delete by query or approved id list.
 
-    Two step by design:
-      - If ``confirm`` is False, treat this as a preview: run the search,
-        return the matching message summaries plus a count, and do NOT
-        touch Gmail state.
-      - If ``confirm`` is True, move each id to Trash (or permanent delete
-        when ``permanent`` is True). Requires ``ids`` to be provided. This
-        forces the caller to echo back the ids it just showed the user, so
-        we cannot accidentally delete something the user did not see.
+    First call with ``query`` returns matching message summaries without writes.
+    When ``ids`` are provided, deleting always requires a server-issued
+    ``approval_id`` approved by the user in the app (``confirm=True`` alone
+    never bypasses approval).
     """
     try:
         from services.google_auth import is_authenticated
         from services import gmail as gmail_service
+        from services import tool_approvals
 
         if not is_authenticated():
             return (
@@ -2162,13 +2300,17 @@ async def _delete_emails(
                 "Connect your Google account in Settings to delete emails."
             )
 
-        # Preview path: return the list of matches with count. No writes.
-        if not confirm:
+        clean_ids = [str(i).strip() for i in (ids or []) if str(i).strip()]
+        if not clean_ids:
+            if confirm or approval_id:
+                return (
+                    "Cannot delete: requires an explicit list of "
+                    "message ids. Run a preview first."
+                )
             if not query:
                 return (
                     "Cannot preview: provide a 'query' string (for example "
-                    "'from:amazon marketing') or pass confirm=true with an "
-                    "explicit list of ids."
+                    "'from:amazon marketing') or an explicit list of ids."
                 )
             try:
                 matches = await gmail_service.search_messages(query)
@@ -2179,7 +2321,7 @@ async def _delete_emails(
                 return f"No messages matched '{query}'."
 
             action = "permanently delete" if permanent else "move to Trash"
-            lines = [f"Found {len(matches)} messages matching '{query}'. Reply 'delete them' to {action}:"]
+            lines = [f"Found {len(matches)} messages matching '{query}'. Approve in the app to {action}:"]
             for msg in matches[:25]:
                 sender = msg.get("from_name") or msg.get("from_email") or "(unknown)"
                 subject = msg.get("subject") or "(no subject)"
@@ -2188,22 +2330,32 @@ async def _delete_emails(
                 lines.append(f"... and {len(matches) - 25} more")
             lines.append("")
             lines.append(
-                "To confirm, call delete_emails again with confirm=true and ids=" +
-                str([m.get("id") for m in matches])
+                "Next, call delete_emails with ids="
+                + str([m.get("id") for m in matches])
+                + " to request user approval in the app."
             )
             return "\n".join(lines)
 
-        # Confirm path: require explicit ids. No query fallback so we
-        # never expand a preview into a different set under the user.
-        if not ids:
+        approval_args = {"ids": clean_ids, "permanent": bool(permanent)}
+        if not approval_id:
+            action_desc = "permanently deleting" if permanent else "moving to Trash"
+            preview_ids = ", ".join(clean_ids[:10])
+            if len(clean_ids) > 10:
+                preview_ids += f", ... (+{len(clean_ids) - 10} more)"
+            return _approval_preview(
+                "delete_emails",
+                approval_args,
+                f"{action_desc} {len(clean_ids)} Gmail message(s): {preview_ids}",
+            )
+        if not tool_approvals.consume(approval_id, "delete_emails", approval_args):
             return (
-                "Cannot delete: confirm=true requires an explicit list of "
-                "message ids. Run a preview first."
+                "Error: deleting these emails was not approved in the app, or the approval expired, was already used, "
+                "or was for a different set of messages. Call delete_emails without approval_id to ask again."
             )
 
         succeeded: list[str] = []
         failed: list[tuple[str, str]] = []
-        for message_id in ids:
+        for message_id in clean_ids:
             try:
                 if permanent:
                     await gmail_service.permanent_delete_message(message_id)
@@ -2241,10 +2393,10 @@ async def _upload_to_drive(filename: str, content: str) -> str:
 
         # Use the existing upload endpoint via internal HTTP call.
         import io
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(verify=False) as client:
             files = {"file": (filename, io.BytesIO(content.encode("utf-8")), "text/plain")}
             resp = await client.post(
-                "http://127.0.0.1:8000/api/drive/files/upload",
+                f"{_local_api_base_url()}/api/drive/files/upload",
                 files=files,
                 timeout=15,
             )
@@ -2279,7 +2431,7 @@ def _chat_close_prelude(agent_name: str) -> str:
     this way the instruction survives prompt compaction and mid-turn
     reasoning resets.
     """
-    base = "https://127.0.0.1:8000/api/agents"
+    base = f"{_local_api_base_url()}/api/agents"
     return (
         "IMPORTANT: You were spawned from chat. Your VERY LAST action, "
         "after all code changes and tests pass, must be to formally close "
@@ -2340,7 +2492,7 @@ async def _spawn_agent(name: str, prompt: str, model: str = "sonnet") -> str:
         spawn_payload: dict = {"name": clean_name, "prompt": final_prompt, "model": model, "budget": 2.0}
         async with httpx.AsyncClient(verify=False) as client:
             resp = await client.post(
-                "https://127.0.0.1:8000/api/agents/spawn",
+                f"{_local_api_base_url()}/api/agents/spawn",
                 json=spawn_payload,
                 timeout=10,
             )
@@ -2411,15 +2563,36 @@ async def _chat_schedule_wakeup(input_data: dict[str, Any]) -> str:
 
 
 async def _chat_monitor(input_data: dict[str, Any]) -> str:
-    """Park the chat and resume when a command's stdout matches a pattern (→1399)."""
+    """Park the chat and resume when a command's stdout matches a pattern (->1399)."""
     import time
     import uuid as _uuid
+    from services import tool_approvals
     from services.parked_tasks_store import ParkedTask, parked_tasks_store
 
     label = str(input_data.get("label", "Monitor"))
     command = str(input_data.get("command", ""))
     pattern = str(input_data.get("pattern", ""))
     timeout_s = float(input_data.get("timeout_seconds", 900))
+    approval_id = str(input_data.get("approval_id") or "")
+
+    monitor_args = {
+        "label": label,
+        "command": command,
+        "pattern": pattern,
+        "timeout_seconds": timeout_s,
+    }
+    if not approval_id:
+        return _approval_preview(
+            "chat_monitor",
+            monitor_args,
+            f"running background monitor `{command}` (label: {label}, pattern: `{pattern}`)",
+        )
+    if not tool_approvals.consume(approval_id, "chat_monitor", monitor_args):
+        return (
+            "Error: this monitor command was not approved in the app, or the approval expired, was already used, "
+            "or was for a different monitor command. Call chat_monitor without approval_id to ask again."
+        )
+
     tab_id = parked_tasks_store.ctx_tab_id()
     ws_send = parked_tasks_store.ctx_ws_send()
 

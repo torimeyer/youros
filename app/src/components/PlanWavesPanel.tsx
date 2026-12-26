@@ -219,6 +219,7 @@ export default function PlanWavesPanel({ open, onClose }: Props) {
           <button
             data-testid="plan-waves-close"
             onClick={onClose}
+            aria-label="Close plan panel"
             className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
           >
             <Icon name="close" className="text-base" />
@@ -239,7 +240,7 @@ export default function PlanWavesPanel({ open, onClose }: Props) {
             onClick={() => setSubtab('tasks')}
             className={tabBtnClass(subtab === 'tasks')}
           >
-            Needles
+            Tasks
           </button>
           <button
             data-testid="plan-waves-subtab-waves"
@@ -406,7 +407,7 @@ export default function PlanWavesPanel({ open, onClose }: Props) {
           )}
         </div>
 
-        {/* Footer hint — only in waves subtab */}
+        {/* Footer hint: only in waves subtab */}
         {subtab === 'waves' && wavesData && wavesData.waves.length > 0 && (
           <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-600">
             Items in the same wave can run at the same time. Later waves wait for the previous one to finish.

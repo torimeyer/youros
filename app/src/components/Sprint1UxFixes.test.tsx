@@ -98,7 +98,7 @@ describe('Sprint 1 UX fixes - OnboardingWizard', () => {
       defaultChatModel: 'claude',
       instanceMode: 'personal',
       orgName: '',
-      useOstkTerms: false,
+     
     })
     vi.mocked(api.get).mockResolvedValue({})
     vi.mocked(api.post).mockResolvedValue({})
@@ -266,7 +266,7 @@ describe('Sprint 1 UX fixes - Mobile chat default, TopBar geometry, ChatPanel do
       chatWidth: 380,
       sidebarWidth: 280,
       sidebarPosition: 'left',
-      useOstkTerms: false,
+     
       osName: 'yourOS',
       darkMode: false,
     })
@@ -330,7 +330,7 @@ describe('Sprint 1 UX fixes - Mobile chat default, TopBar geometry, ChatPanel do
   })
 
   it('ChatPanel docks on the left when sidebarPosition is right, has aria-label on close button, and says tasks by default', () => {
-    useAppStore.setState({ chatOpen: true, sidebarPosition: 'right', useOstkTerms: false })
+    useAppStore.setState({ chatOpen: true, sidebarPosition: 'right' })
     render(
       <MemoryRouter>
         <ChatPanel />
@@ -346,16 +346,6 @@ describe('Sprint 1 UX fixes - Mobile chat default, TopBar geometry, ChatPanel do
     expect(screen.getByRole('button', { name: 'Close chat' })).toBeInTheDocument()
     expect(screen.getByText('Break this into tasks')).toBeInTheDocument()
     expect(screen.queryByText('Break this into needles')).not.toBeInTheDocument()
-  })
-
-  it('ChatPanel uses "Break this into needles" when useOstkTerms is true', () => {
-    useAppStore.setState({ chatOpen: true, sidebarPosition: 'left', useOstkTerms: true })
-    render(
-      <MemoryRouter>
-        <ChatPanel />
-      </MemoryRouter>
-    )
-    expect(screen.getByText('Break this into needles')).toBeInTheDocument()
   })
 })
 
@@ -391,7 +381,7 @@ describe('Sprint 1 UX fixes - Plain language copy (no hardcoded torios / needles
     expect(screen.queryByText(/How torios works/i)).not.toBeInTheDocument()
   })
 
-  it('Dashboard Focus on this first uses "task"/"tasks" by default and "needle"/"needles" when useOstkTerms is true', async () => {
+  it('Dashboard Focus on this first says "task", never "needle"', async () => {
     vi.mocked(api.get).mockImplementation((path: string) => {
       if (path === '/dashboard') {
         return Promise.resolve({
@@ -416,12 +406,12 @@ describe('Sprint 1 UX fixes - Plain language copy (no hardcoded torios / needles
 
     useAppStore.setState({
       chatOpen: false,
-      useOstkTerms: false,
+     
       dashboardWidgets: ['focus_first'],
       enterpriseEnabled: false,
     })
 
-    const { unmount } = render(
+    render(
       <MemoryRouter>
         <Dashboard />
       </MemoryRouter>
@@ -430,23 +420,10 @@ describe('Sprint 1 UX fixes - Plain language copy (no hardcoded torios / needles
     await waitFor(() => {
       expect(card.textContent).toContain('Finishing this unblocks 3 other tasks.')
     })
-    unmount()
-
-    useAppStore.setState({ useOstkTerms: true })
-    render(
-      <MemoryRouter>
-        <Dashboard />
-      </MemoryRouter>
-    )
-    const cardOstk = await screen.findByTestId('widget-focus-first')
-    await waitFor(() => {
-      expect(cardOstk.textContent).toContain('Finishing this unblocks 3 other needles.')
-    })
   })
 
-  it('GuidedTour uses "Tasks" / "tasks" by default and "Needles" / "needles" when useOstkTerms is true', () => {
-    useAppStore.setState({ useOstkTerms: false })
-    const { unmount } = render(
+  it('GuidedTour says "Tasks", never "Needles"', () => {
+    render(
       <MemoryRouter>
         <GuidedTour onComplete={vi.fn()} />
       </MemoryRouter>
@@ -465,17 +442,6 @@ describe('Sprint 1 UX fixes - Plain language copy (no hardcoded torios / needles
     // Step 5 -> 6 (Search)
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
     expect(screen.getByText(/across all your tasks/i)).toBeInTheDocument()
-    unmount()
-
-    useAppStore.setState({ useOstkTerms: true })
-    render(
-      <MemoryRouter>
-        <GuidedTour onComplete={vi.fn()} />
-      </MemoryRouter>
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
-    expect(screen.getByRole('heading', { name: 'Needles' })).toBeInTheDocument()
-    expect(screen.getByText(/Add needles, set priorities/i)).toBeInTheDocument()
   })
 })
 

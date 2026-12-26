@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, within, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import Agents, { friendlyAgentName, isMainSession, isUserSpawnedAgent } from './Agents'
 import Sessions from './Sessions'
@@ -2449,6 +2449,17 @@ describe('Agents page - first-load state', () => {
     // Genuinely dead agent must NOT appear in Active.
     expect(screen.queryByTitle(/^genuinely-dead(\s|$)/)).not.toBeInTheDocument()
     expect(screen.queryByText('No agents running right now')).not.toBeInTheDocument()
+  })
+
+  it('keeps the worker visible and explains a failed cancellation', async () => {
+    mockedApiGet.mockImplementation(async path => path === '/agents' ? mockAgentsResponse : {})
+    mockedApiPost.mockRejectedValue(new Error('offline'))
+    renderAgents()
+    await screen.findByTitle(/^test-agent(\s|$)/)
+    fireEvent.click(screen.getAllByRole('button', { name: /Cancel/i }).find(b => b.dataset.testid !== 'cancel-all-agents-btn')!)
+    expect(await screen.findByText(/Could not cancel test-agent/)).toBeVisible()
+    expect(screen.getByTitle(/^test-agent(\s|$)/)).toBeVisible()
+    expect(mockedApiPost).not.toHaveBeenCalledWith('/agents/test-agent/kill')
   })
 
   it('test_cancel_button_calls_cancel_endpoint', async () => {
@@ -7032,6 +7043,27 @@ describe('Agents page - Teams tab', () => {
     )
   }
 
+  it('groups active teammates under their parent once and keeps ungrouped workers visible', async () => {
+    const defaults = mockedApiGet.getMockImplementation()!
+    const names = ['agent-security', 'other-worker', 'agent-frontend']
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { agents: names.map(name => ({
+        name, status: 'running', source: 'claude-code', model: 'sonnet',
+        spawned_at: MOCK_HEARTBEAT, last_heartbeat_at: MOCK_HEARTBEAT,
+      })) }
+      return defaults(path)
+    })
+    renderTeams()
+    const section = await screen.findByRole('region', {name: /Build the auth module/})
+    expect(section).toHaveTextContent('task-42')
+    expect(section).toHaveTextContent('agent-security')
+    expect(section).toHaveTextContent('agent-frontend')
+    expect(section).not.toHaveTextContent('other-worker')
+    for (const name of names) expect(screen.getAllByTestId('handoff-agent-' + name)).toHaveLength(1)
+    fireEvent.click(within(section).getByRole('button', {name: 'View teams'}))
+    expect(await screen.findByTestId('teams-panel')).toBeInTheDocument()
+  })
+
   it('renders the Teams tab button', async () => {
     renderTeams()
     expect(await screen.findByText('Teams')).toBeInTheDocument()
@@ -7373,7 +7405,7 @@ describe('TodayDigestPanel', () => {
 // ---------------------------------------------------------------------------
 
 describe('Agents page - artifact links on completed cards (→2485)', () => {
-  const ARTIFACT_PATH = '/Users/tori/.youros/files/my-feature-agent-2026-07-06T14-30.md'
+  const ARTIFACT_PATH = '/Users/alex/.youros/files/my-feature-agent-2026-07-06T14-30.md'
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -7542,6 +7574,21 @@ describe('Agents page - Power user retirement, embedded Template Insights, & Ses
 
     fireEvent.click(sessionsBtn)
     expect(await screen.findByTestId('sessions-route-dest')).toBeInTheDocument()
+  })
+
+  it('distinguishes a filtered miss and prevents a global cancel from a filtered view', async () => {
+    mockedApiGet.mockImplementation(async path => path === '/agents'
+      ? {agents: [{name: 'elsewhere', status: 'running', pid: 12, source: 'api'}]} : {})
+    render(<MemoryRouter initialEntries={['/agents?q=absent']}><Agents /></MemoryRouter>)
+    expect(await screen.findByText('No active agents match this filter')).toBeVisible()
+    expect(screen.queryByTestId('cancel-all-agents-btn')).toBeNull()
+  })
+
+  it('searches recent runs before limiting results to twenty', async () => {
+    const agents = Array.from({length: 25}, (_, i) => ({name: 'worker-' + i, status: 'completed', source: 'api'}))
+    mockedApiGet.mockImplementation(async path => path === '/agents' ? {agents} : {})
+    render(<MemoryRouter initialEntries={['/agents?tab=recent&q=worker-24']}><Agents /></MemoryRouter>)
+    expect(await screen.findByTitle(/^worker-24/)).toBeVisible()
   })
 
   it('filters active agents when opened with ?q=<owner> query parameter from Sessions lock link', async () => {
@@ -7799,5 +7846,107 @@ describe('Agents page - Power user retirement, embedded Template Insights, & Ses
       const templatesTab = screen.getByTestId('tab-templates')
       expect(templatesTab.className).toMatch(/border-blue/)
     })
+  })
+
+  it('keeps the original run checklist readable in Recent after a failed respawn', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') {
+        return {
+          daemon_running: true,
+          status: 'ok',
+          active: [],
+          agents: [
+            {
+              name: 'respawn-worker',
+              status: 'failed',
+              source: 'claude-code',
+              model: 'sonnet',
+              budget: '0',
+              plan_key: 'respawn-worker:run-1',
+              terminated_reason: 'Recovery spawn failed',
+              spawned_at: new Date(Date.now() - 120_000).toISOString(),
+            },
+          ],
+        }
+      }
+      if (path === '/task-plan/agent?key=respawn-worker%3Arun-1') {
+        return {
+          title: 'Original Audit Checklist',
+          todos: [
+            { subject: 'Inspect snapshot enrichment', status: 'completed', minutes: 1 },
+            { subject: 'Verify Recent row displays plan', status: 'in_progress', minutes: 2 },
+          ],
+        }
+      }
+      if (path.startsWith('/agents/templates')) return { templates: [] }
+      if (path.startsWith('/agentfiles')) return { agentfiles: [] }
+      return {}
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/agents?tab=recent']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    const expandBtn = await screen.findByTestId('recent-agent-expand-respawn-worker')
+    fireEvent.click(expandBtn)
+
+    expect(await screen.findByText('Original Audit Checklist')).toBeVisible()
+    expect(screen.getByText(/1 of 2 steps done/)).toBeVisible()
+    expect(screen.getByText(/Verify Recent row displays plan/)).toBeVisible()
+  })
+
+  it('displays clean basenames for Windows backslash artifact paths in Recent', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') {
+        return {
+          daemon_running: true,
+          status: 'ok',
+          active: [],
+          agents: [
+            {
+              name: 'win-artifact-worker',
+              status: 'completed',
+              source: 'claude-code',
+              model: 'sonnet',
+              budget: '0',
+              artifacts: ['C:\\Users\\tori\\claude\\torios\\docs\\spec\\win-native.md'],
+              spawned_at: new Date(Date.now() - 60_000).toISOString(),
+            },
+          ],
+        }
+      }
+      if (path.startsWith('/agents/templates')) return { templates: [] }
+      if (path.startsWith('/agentfiles')) return { agentfiles: [] }
+      return {}
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/agents?tab=recent']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('win-native.md')).toBeVisible()
+  })
+
+  it('renders Active Sessions heading without the duplicate explainer subtitle', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return mockAgentsResponse
+      if (path === '/agents/templates') return mockTemplatesResponse
+      if (path.includes('/nudges')) return { agent: 'test-agent', nudges: [], session_nudges: [] }
+      return {}
+    })
+
+    renderAgents()
+
+    await waitFor(() => {
+      expect(screen.getByText('Active Sessions')).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('agents-explainer')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/Background workers that finish tasks on their own/i),
+    ).not.toBeInTheDocument()
   })
 })

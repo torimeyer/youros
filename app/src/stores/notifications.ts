@@ -1,5 +1,9 @@
 import { create } from 'zustand'
-import { isUserSpawnedAgent, isSystemMaintenanceAgent } from '../lib/agentUtils'
+import {
+  isUserSpawnedAgent,
+  isSystemMaintenanceAgent,
+  TERMINAL_AGENT_STATUSES,
+} from '../lib/agentUtils'
 
 export interface AppNotification {
   id: string
@@ -201,15 +205,12 @@ export const useNotificationStore = create<NotificationStore>((set, get) => ({
         ? notif.title.slice(agentDonePrefix.length)
         : null
       if (agentNameFromTitle) {
-        const terminalStatuses = [
-          'completed', 'completed_timeout', 'cancelled', 'failed',
-          'terminated_stale', 'stopped', 'abandoned', 'killed',
-        ]
+        const terminalStatuses = Array.from(TERMINAL_AGENT_STATUSES)
         const alreadyFired = terminalStatuses.some(
           (st) => get().firedKeys.has(`${agentNameFromTitle}:${st}`)
         )
         if (alreadyFired) {
-          // addNotification got here first — skip and record the id.
+          // addNotification got here first: skip and record the id.
           set((s) => {
             const persistentToastIds = new Set(s.persistentToastIds)
             persistentToastIds.add(notif.id)
@@ -218,7 +219,7 @@ export const useNotificationStore = create<NotificationStore>((set, get) => ({
           })
           return
         }
-        // We're firing first — pre-register so addNotification skips it.
+        // We're firing first: pre-register so addNotification skips it.
         set((s) => {
           const firedKeys = new Set(s.firedKeys)
           terminalStatuses.forEach((st) => firedKeys.add(`${agentNameFromTitle}:${st}`))
@@ -267,7 +268,7 @@ export const useNotificationStore = create<NotificationStore>((set, get) => ({
         // can use the same dedup key as the /api/specs polling path and
         // avoid double-firing the modal when both paths fire for the
         // same completion (spec polling fires at ~2s, notification at
-        // ~10s — different keys meant both opened the modal).
+        // ~10s; different keys meant both opened the modal).
         let specPath: string | undefined
         try {
           if (notif.action_url) {
@@ -276,7 +277,7 @@ export const useNotificationStore = create<NotificationStore>((set, get) => ({
             if (expand) specPath = expand
           }
         } catch {
-          // malformed url — specPath stays undefined, fallback dedup key is used
+          // malformed url: specPath stays undefined, fallback dedup key is used
         }
         nextState.lastFeatureLive = {
           id: notif.id,

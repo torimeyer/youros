@@ -1,9 +1,9 @@
-"""MCP stdio server — JSON-RPC 2.0 over stdin/stdout per the MCP spec.
+"""MCP stdio server: JSON-RPC 2.0 over stdin/stdout per the MCP spec.
 
 Supported MCP methods:
-  initialize          → server capabilities + tool list
-  tools/list          → list registered tools
-  tools/call          → dispatch a tool call
+  initialize          -> server capabilities + tool list
+  tools/list          -> list registered tools
+  tools/call          -> dispatch a tool call
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from typing import Any
 from .tools import TOOLS, dispatch
 
 MCP_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "myos", "version": "1.0.0"}
+SERVER_INFO = {"name": "youros", "version": "1.0.0"}
 
 
 def _ok(req_id: Any, result: Any) -> dict:
@@ -39,7 +39,7 @@ async def _handle(msg: dict) -> dict | None:
         })
 
     if method == "notifications/initialized":
-        return None  # notification — no response
+        return None  # notification; no response
 
     if method == "tools/list":
         return _ok(req_id, {"tools": TOOLS})
