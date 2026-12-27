@@ -2,7 +2,7 @@
 
 Verifies that README.md, PRIVACY.md, and marketing/getyouros/*.html stay 100%
 factual against the live codebase:
-- Multi-model support (Claude, Gemini via Antigravity or CLI, and Codex for guarded chat execution and parallel background agents)
+- Multi-model chat (Claude, Gemini via Antigravity or CLI, and Codex), with background agents on Claude Code and Gemini CLI
 - Subscription-first behavior, Agent & Chat Permissions, and licensing
 - Privacy & security accuracy (0700/0600 permissions, Host-header protection,
   separate git worktrees without false sandbox claims, zero Google Fonts,
@@ -377,7 +377,8 @@ def test_codex_background_agents_not_promised_before_the_app_offers_them(path: P
         r"codex background agents",
         r"\b(?:run|start|launch|assign|spawn|dispatch)\b[^.<\n]{0,60}\bbackground\b[^.<\n]{0,40}\b(?:with|on|to) codex",
         r"gemini,? (?:and|or) codex (?:background )?agents",
-        r"agents[^.<\n]{0,60}gemini,? (?:and|or) codex",
+        r"agents(?![^.<\n]{0,60}\bnot\b)[^.<\n]{0,60}gemini,? (?:and|or) codex",
+        r"\bcodex agents\b",
         r"worker</strong> \(on claude, gemini, or codex\)",
         r"codex:[^\n]*parallel background agents",
         r"all three support[^.\n]*background agents",
