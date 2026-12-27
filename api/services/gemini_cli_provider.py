@@ -787,12 +787,24 @@ async def stream_chat(
     messages: list[dict],
     websocket: WebSocket,
     system_prompt: Optional[str] = None,
+    use_tools: bool = True,
+    plan_mode: bool = False,
     **kwargs: Any,
 ) -> str:
     gemini_path = _find_gemini_binary()
     if not gemini_path:
         await websocket.send_json({"type": "error", "data": "Gemini CLI not found."})
         return ""
+
+    from services.policy_enforcement import get_isolation_level
+
+    isolation = get_isolation_level()
+    if not use_tools or plan_mode or isolation in ("sealed", "locked"):
+        approval_args = build_gemini_readonly_args()
+    elif isolation in ("supervised", "governed"):
+        approval_args = ["--approval-mode", "default"]
+    else:
+        approval_args = ["--approval-mode", "yolo"]
 
     tab_id: Optional[str] = kwargs.get("tab_id")
     resolved_model: Optional[str] = resolve_gemini_cli_model(kwargs.get("model"))
@@ -836,8 +848,7 @@ async def stream_chat(
             "--output-format",
             "stream-json",
             "--skip-trust",
-            "--approval-mode",
-            "yolo",
+            *approval_args,
         ]
         if resolved_model is not None:
             args.extend(["-m", resolved_model])
@@ -929,15 +940,22 @@ async def stream_chat(
                 elif etype == "tool_use":
                     await websocket.send_json({
                         "type": "tool_use",
-                        "tool": event.get("tool_name"),
-                        "tool_id": event.get("tool_id"),
-                        "input": event.get("parameters", {}),
+                        "data": {
+                            "id": event.get("tool_id") or "",
+                            "tool": event.get("tool_name") or "",
+                            "input": event.get("parameters") or {},
+                            "actor": "gemini",
+                        },
                     })
                 elif etype == "tool_result":
                     await websocket.send_json({
                         "type": "tool_result",
-                        "tool_id": event.get("tool_id"),
-                        "status": event.get("status"),
+                        "data": {
+                            "id": event.get("tool_id") or "",
+                            "tool": event.get("tool_name") or "",
+                            "result": str(event.get("output") or event.get("status") or ""),
+                            "actor": "gemini",
+                        },
                     })
                 elif etype == "result":
                     stats = event.get("stats")

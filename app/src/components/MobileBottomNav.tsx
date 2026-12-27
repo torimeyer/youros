@@ -19,9 +19,9 @@ export function MobileBottomNav() {
     navigate(path)
   }
 
-  const isHome = !chatOpen && location.pathname === '/'
   const isAgents = !chatOpen && location.pathname.startsWith('/agents')
   const isTasks = !chatOpen && location.pathname.startsWith('/tasks')
+  const isMore = !chatOpen && !isAgents && !isTasks
 
   const itemClass = (active: boolean) =>
     `relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
@@ -82,13 +82,13 @@ export function MobileBottomNav() {
 
         <button
           type="button"
-          onClick={() => goTo('/')}
-          aria-current={isHome ? 'page' : undefined}
-          data-testid="mobile-nav-home"
-          className={itemClass(isHome)}
+          onClick={() => goTo('/more')}
+          aria-current={isMore ? 'page' : undefined}
+          data-testid="mobile-nav-more"
+          className={itemClass(isMore)}
         >
-          <Icon name="home" size={22} />
-          <span>Home</span>
+          <Icon name="apps" size={22} />
+          <span>More</span>
         </button>
       </div>
     </nav>

@@ -317,6 +317,20 @@ describe('Quick Launch inline modals', () => {
     expect(mockNavigate).not.toHaveBeenCalledWith('/agents')
   })
 
+  it('hides the outer quick_launch grid wrapper on mobile while keeping desktop visible', async () => {
+    renderDashboard()
+    await waitFor(() => {
+      expect(screen.getByTestId('widget-grid-item-quick_launch')).toBeInTheDocument()
+    })
+
+    const quickLaunchWrapper = screen.getByTestId('widget-grid-item-quick_launch')
+    expect(quickLaunchWrapper.className).toContain('hidden')
+    expect(quickLaunchWrapper.className).toContain('lg:block')
+
+    const todaysFocusWrapper = screen.getByTestId('widget-grid-item-todays_focus')
+    expect(todaysFocusWrapper.className).not.toContain('hidden')
+  })
+
 })
 
 describe('Briefing startup retry (needle 315)', () => {

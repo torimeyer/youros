@@ -1,9 +1,13 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { flushSync } from 'react-dom'
 
-interface WSMessage {
+export interface WSMessage {
   type: string
   data?: string | Record<string, unknown>
+  provider?: string
+  model_id?: string
+  model_label?: string
+  execution_providers?: string[]
   usage?: {
     input_tokens: number
     output_tokens: number
@@ -223,7 +227,8 @@ export function useWebSocket(path: string, autoConnect = false) {
         parsed.type === 'tool_use_delta' ||
         parsed.type === 'mcp_tool_use' ||
         parsed.type === 'tool_result' ||
-        parsed.type === 'mcp_tool_result'
+        parsed.type === 'mcp_tool_result' ||
+        parsed.type === 'execution_provider'
       ) {
         streamEndedRef.current = false
       } else if (parsed.type === 'done' || parsed.type === 'error') {

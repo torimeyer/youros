@@ -2,7 +2,7 @@
 
 Verifies that README.md, PRIVACY.md, and marketing/getyouros/*.html stay 100%
 factual against the live codebase:
-- Multi-model support (Claude, Gemini via Antigravity or CLI, Codex chat-only)
+- Multi-model support (Claude, Gemini via Antigravity or CLI, and Codex for guarded chat execution and parallel background agents)
 - Subscription-first behavior, Agent & Chat Permissions, and licensing
 - Privacy & security accuracy (0700/0600 permissions, Host-header protection,
   separate git worktrees without false sandbox claims, zero Google Fonts,
@@ -114,15 +114,18 @@ def test_readme_aligns_providers_permissions_license_and_roadmap() -> None:
     text = README_PATH.read_text(encoding="utf-8")
     lower = text.lower()
 
-    # Multi-model chat: Claude, Gemini (Antigravity or CLI), Codex (chat-only;
-    # parallel background agents run on Claude Code).
+    # Multi-model chat & agents: Claude, Gemini (Antigravity or CLI), and Codex
+    # all support guarded chat execution and parallel background agents in
+    # isolated git worktrees (no stale chat-only caveat).
     assert "claude" in lower
     assert "gemini" in lower
     assert "antigravity" in lower
     assert "gemini cli" in lower
     assert "codex" in lower
-    assert "chat-only" in lower or "chat today" in lower or "chat only" in lower
-    assert "background agents run on claude code" in lower
+    assert "chat-only" not in lower
+    assert "chat today" not in lower
+    assert "guarded" in lower
+    assert "background agents" in lower and "git worktrees" in lower
 
     # Subscription-first, optional API keys, never silent fallback.
     assert "silent fallback" in lower or "never used as a silent fallback" in lower or "never used by surprise" in lower
@@ -224,7 +227,11 @@ def test_marketing_index_aligns_providers_and_honest_claims() -> None:
     assert "claude" in lower
     assert "gemini" in lower
     assert "codex" in lower
-    assert "background agents run on claude code" in lower or "parallel background agents run on claude code" in lower
+    assert "codex is chat today" not in lower
+    assert "parallel background agents" in lower
+    assert "separate git worktrees" in lower
+    assert 'href="https://ostk.ai/"' in lower
+    assert "30-second captioned preview (no sound)." not in lower
 
     # No exaggerated install time or misleading security claims.
     assert "1-minute install" not in lower

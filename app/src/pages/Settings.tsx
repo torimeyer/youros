@@ -2,7 +2,7 @@ import { ChatGptPlanCard } from "../components/ChatGptPlanCard";
 import { useChatModels } from "../lib/chatModels";
 import { GeminiPlanStatus, type AntigravityStatus } from "../components/GeminiPlanStatus";
 import { useState, useEffect, useRef } from 'react';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
 import GuardrailsPanel from '../components/GuardrailsPanel';
 import SpecSyncSettingsCard from '../components/SpecSyncSettingsCard';
 import { useAppStore, PROVIDER_TO_MODEL, type AccentColor } from '../stores/app';
@@ -119,6 +119,7 @@ export default function Settings() {
   const osLabel = useAppStore((s) => s.displayOsName()) || 'yourOS';
 
   const { confirm, confirmProps } = useConfirm();
+  const location = useLocation();
 
   const [selectedProvider, setSelectedProvider] = useState<'Anthropic' | 'Google Gemini' | 'Codex'>('Anthropic');
   // Chat backend preference: "auto" picks the subscription when ready,
@@ -173,6 +174,7 @@ export default function Settings() {
   const [briefingEveningTime, setBriefingEveningTime] = useState('17:30');
   const [chatMemoryEnabled, setChatMemoryEnabled] = useState(true);
   const [chatReceiptsGateEnabled, setChatReceiptsGateEnabled] = useState(true);
+  const [allowAutoCrossModelDelegation, setAllowAutoCrossModelDelegation] = useState(false);
   const [memoryContent, setMemoryContent] = useState('');
   const [savedMemoryContent, setSavedMemoryContent] = useState('');
   const [memorySaveStatus, setMemorySaveStatus] = useState<string | null>(null);
@@ -376,6 +378,7 @@ export default function Settings() {
         if ((data as any).chat_receipts_gate_enabled !== undefined) {
           setChatReceiptsGateEnabled((data as any).chat_receipts_gate_enabled);
         }
+        setAllowAutoCrossModelDelegation((data as any).allow_auto_cross_model_delegation === true);
         if (typeof (data as any).standing_instructions === 'string') {
           setStandingInstructions((data as any).standing_instructions);
           setSavedStandingInstructions((data as any).standing_instructions);
@@ -785,6 +788,12 @@ export default function Settings() {
     api.patch('/settings', { chat_receipts_gate_enabled: next }).catch(notifySettingsSaveError);
   };
 
+  const handleCrossModelDelegationToggle = () => {
+    const next = !allowAutoCrossModelDelegation;
+    setAllowAutoCrossModelDelegation(next);
+    api.patch('/settings', { allow_auto_cross_model_delegation: next }).catch(notifySettingsSaveError);
+  };
+
   const handleAdhdToggle = () => {
     const next = !adhdEnabled;
     setAdhdEnabled(next);
@@ -926,19 +935,47 @@ export default function Settings() {
   };
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const hash = window.location.hash;
+    const hash = location.hash || (typeof window !== 'undefined' ? window.location.hash : '');
+    if (!hash) return;
+
+    let targetId: string | null = null;
+    let suggestTimer: number | null = null;
+
     if (hash === '#standing-instructions' || hash === '#standing-instructions-suggest') {
       setActiveSection('section-preferences');
-      if (hash === '#standing-instructions-suggest') {
-        window.setTimeout(() => handleSuggestStandingInstructions(), 0);
+      targetId = 'standing-instructions';
+      if (hash === '#standing-instructions-suggest' && typeof window !== 'undefined') {
+        suggestTimer = window.setTimeout(() => handleSuggestStandingInstructions(), 0);
       }
-    }
-    if (hash === '#memory') {
+    } else if (hash === '#memory') {
       setActiveSection('section-preferences');
+      targetId = 'memory';
+    } else if (hash === '#section-phone-access') {
+      setActiveSection('section-preferences');
+      targetId = 'section-phone-access';
     }
+
+    let scrollTimer: number | null = null;
+    if (targetId && typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const idToScroll = targetId;
+      scrollTimer = window.setTimeout(() => {
+        const el = document.getElementById(idToScroll);
+        if (el && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }, 0);
+    }
+
+    return () => {
+      if (suggestTimer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(suggestTimer);
+      }
+      if (scrollTimer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(scrollTimer);
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [location.hash]);
 
   const handleSetupSync = async () => {
     const url = syncRepoInput.trim();
@@ -2675,6 +2712,14 @@ export default function Settings() {
                   <p className="text-xs text-slate-500">Shows a pill on messages that say "done" or "fixed" without a commit hash, test output, or file reference.</p>
                 </div>
                 <Toggle checked={chatReceiptsGateEnabled} onChange={handleReceiptsGateToggle} testId="receipts-gate-toggle" label="Warn when the model claims done without evidence" />
+              </div>
+
+              <div className="flex items-center justify-between pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                <div className="pr-3">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Allow automatic cross-model handoffs</p>
+                  <p className="text-xs text-slate-500">Let one AI model ask another connected AI provider for help without pausing for a one-time approval.</p>
+                </div>
+                <Toggle checked={allowAutoCrossModelDelegation} onChange={handleCrossModelDelegationToggle} testId="cross-model-delegation-toggle" label="Allow automatic cross-model handoffs" />
               </div>
             </div>
           </div>

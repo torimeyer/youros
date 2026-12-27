@@ -4142,4 +4142,160 @@ describe('ChatPanel', () => {
     })
   })
 
+  describe('Transparent execution badges, per-step actor chips, per-tab backend, and mobile ergonomics', () => {
+    it('renders execution-provider-badge and per-step actor + Delegated chips from tool_use and execution_provider events', () => {
+      const { rerender } = render(<ChatPanel />)
+
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'inspect repo and delegate check' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      // Server sends normalized model_label with mixed case provider
+      mockLastMessage = {
+        type: 'model_label',
+        data: 'Codex',
+        provider: 'Codex',
+        model_id: 'gpt-6.3-astra',
+        model_label: 'GPT-6.3-Astra',
+      } as unknown as { type: string; data?: unknown }
+      rerender(<ChatPanel />)
+
+      // Primary Codex tool step
+      mockLastMessage = {
+        type: 'tool_use',
+        data: {
+          id: 'step-1',
+          tool: 'read_file',
+          input: { path: 'README.md' },
+          actor: 'codex',
+        },
+      }
+      rerender(<ChatPanel />)
+
+      // Delegated step executed by Claude on behalf of Codex
+      mockLastMessage = {
+        type: 'tool_use',
+        data: {
+          id: 'step-2',
+          tool: 'delegate_to_model',
+          input: { target: 'claude', task: 'verify security boundary' },
+          actor: 'claude',
+          delegated_by: 'codex',
+        },
+      }
+      rerender(<ChatPanel />)
+
+      // Live execution_provider frame
+      mockLastMessage = {
+        type: 'execution_provider',
+        data: { actor: 'gemini', delegated_by: 'codex', label: 'Gemini' },
+      }
+      rerender(<ChatPanel />)
+
+      mockLastMessage = { type: 'token', data: 'All checks passed.' }
+      rerender(<ChatPanel />)
+
+      mockLastMessage = { type: 'done' }
+      rerender(<ChatPanel />)
+
+      // Execution provider badge lists unique providers in order
+      const badge = screen.getByTestId('execution-provider-badge')
+      expect(badge).toHaveTextContent('Actions: Codex, Claude, Gemini')
+
+      // Expand tool calls and verify actor chips + Delegated tag
+      fireEvent.click(document.querySelector('[data-testid^="tool-calls-toggle-"]')!)
+      const actors = screen.getAllByTestId('tool-call-actor')
+      expect(actors.map(a => a.textContent)).toEqual(['Codex', 'Claude'])
+      const delegated = screen.getAllByTestId('tool-call-delegated')
+      expect(delegated).toHaveLength(1)
+      expect(delegated[0]).toHaveTextContent('Delegated')
+
+      // Friendly label for delegate_to_model
+      const pills = screen.getAllByTestId('tool-call-pill')
+      expect(pills[1].textContent).toContain('Delegate to model')
+    })
+
+    it('tracks backend_active per tab and handles background-tab tool_use and backend_active frames', () => {
+      const { rerender } = render(<ChatPanel />)
+
+      // Send in Tab A to get its tab_id
+      const inputA = screen.getByTestId('chat-input')
+      fireEvent.change(inputA, { target: { value: 'tab A work' } })
+      fireEvent.keyDown(inputA, { key: 'Enter' })
+      const sentA = mockSend.mock.calls.find(c => c[0]?.messages)?.[0]
+      const tabAId = sentA.tab_id as string
+
+      // Receive backend_active on Tab A
+      mockLastMessage = {
+        type: 'backend_active',
+        tab_id: tabAId,
+        data: { name: 'codex', label: 'Powered by Codex' },
+      } as unknown as { type: string; data?: unknown }
+      rerender(<ChatPanel />)
+      expect(screen.getByTestId('chat-backend-indicator')).toHaveTextContent('Powered by Codex')
+
+      // Switch to new Tab B: indicator is hidden until Tab B gets its own backend_active
+      fireEvent.click(screen.getByTestId('new-tab-button'))
+      expect(screen.queryByTestId('chat-backend-indicator')).toBeNull()
+
+      // Background WS frames arrive for Tab A while Tab B is active
+      mockLastMessage = {
+        type: 'tool_use',
+        tab_id: tabAId,
+        data: { id: 'bg-1', tool: 'read_file', input: { path: 'app.ts' }, actor: 'codex' },
+      } as unknown as { type: string; data?: unknown }
+      rerender(<ChatPanel />)
+
+      mockLastMessage = {
+        type: 'backend_active',
+        tab_id: tabAId,
+        data: { name: 'claude_code', label: 'Powered by your Claude subscription' },
+      } as unknown as { type: string; data?: unknown }
+      rerender(<ChatPanel />)
+
+      // Tab B still has no backend indicator
+      expect(screen.queryByTestId('chat-backend-indicator')).toBeNull()
+
+      // Switch back to Tab A: both updated backend label and background tool_use are present
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      const sheet = screen.getByTestId('chat-sessions-sheet')
+      const rows = Array.from(sheet.querySelectorAll('[data-testid^="tab-"]'))
+      fireEvent.click(rows[0])
+
+      expect(screen.getByTestId('chat-backend-indicator')).toHaveTextContent('Powered by your Claude subscription')
+      expect(screen.getByTestId('execution-provider-badge')).toHaveTextContent('Actions: Codex')
+    })
+
+    it('uses WCAG AA contrast classes on model labels and timestamps and 16px mobile composer text', () => {
+      localStorage.setItem(
+        'myos-chat-messages',
+        JSON.stringify([
+          {
+            id: 'wcag-1',
+            role: 'assistant',
+            content: 'Hello!',
+            model: 'claude',
+            model_id: 'claude-sonnet-5-5',
+            model_label: 'Sonnet 5.5',
+            timestamp: '2026-12-26T18:00:00.000Z',
+          },
+        ]),
+      )
+
+      render(<ChatPanel />)
+
+      const labelEl = screen.getByTestId('msg-model-label-wcag-1')
+      expect(labelEl.className).toContain('text-slate-600')
+      expect(labelEl.className).toContain('dark:text-slate-300')
+
+      const tsEl = screen.getByTestId('msg-timestamp-wcag-1')
+      expect(tsEl.className).toContain('text-slate-500')
+      expect(tsEl.className).toContain('dark:text-slate-400')
+
+      const composer = screen.getByTestId('chat-input')
+      expect(composer.className).toContain('text-[16px]')
+      expect(composer.className).toContain('lg:text-sm')
+    })
+  })
+
 })

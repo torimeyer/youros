@@ -10,7 +10,7 @@ yourOS (formerly toriOS) is an app that runs on top of Claude Code. It is not a 
 - Needs: Python 3.11 or newer, Node 18 or newer, git, and curl (on Debian/Ubuntu, also python3-venv).
 - Claude: uses an existing Claude Code sign-in, or an optional Anthropic API key. Runs chat and parallel background agents.
 - Gemini: uses a Google plan through Google's Antigravity program, Gemini CLI with a Gemini Code Assist license, or an optional Gemini API key.
-- Codex: chat-only via a locally installed Codex CLI (0.180 or newer) and Sign in with ChatGPT (ChatGPT plan). Runs in an isolated ~/.youros/codex-home/ folder with tools disabled.
+- Codex: uses a locally installed Codex CLI (0.180 or newer) and Sign in with ChatGPT (ChatGPT plan). Runs guarded chat tools through yourOS's approval-gated tool executor (inside an isolated ~/.youros/codex-home/ folder with Codex's own OS shell, file, and browser tools disabled) and supports parallel background agents in separate git worktrees.
 - API keys are never used without permission when a plan cannot answer.
 - Modes: optional solo Work mode turns on Portfolio, Executive Summary, Slack, Jira, and Confluence views; multi-user Team mode is disabled in solo installs.
 - Data: stored on the user's computer in ~/.youros/ (including plans/, specs/, drafts/, usage_ledger.db, and credentials in 0600/0700 permissions). Chats go only to the chosen AI provider. No telemetry.
@@ -19,7 +19,7 @@ yourOS (formerly toriOS) is an app that runs on top of Claude Code. It is not a 
 ## What it does
 - Plans (called specs) with checklists that break into tasks, plus live task.md checklists saved under ~/.youros/plans/.
 - Tasks with priorities and links showing what blocks what.
-- Background agents that each work in a separate git worktree (on Claude Code), with approve and deny for risky actions and "Continue with another AI" to start a new handoff worker.
+- Background agents that each work in a separate git worktree (on Claude Code, Gemini, or Codex), with approve and deny for risky actions and "Continue with another AI" to start a new handoff worker.
 - Switch between Claude, Gemini, and Codex in the middle of a chat. The new model gets the conversation so far. You can also ask all at once.
 - Search across past plans, tasks, and decisions.
 - Local usage tracking across Overview, Plans, and History (estimated API charges vs flat-rate plan usage, quota snapshots, per-source exclusions, and CSV/Markdown exports).

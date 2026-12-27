@@ -131,8 +131,8 @@ class Question:
     pictures: list[dict]
 
 
-Start = Callable[[str], Awaitable[Worker]]
-Ask = Callable[[Worker, Question, Any], Awaitable[tuple[str, dict]]]
+Start = Callable[..., Awaitable[Worker]]
+Ask = Callable[..., Awaitable[tuple[str, dict]]]
 
 
 class TabPrograms:
@@ -170,7 +170,15 @@ class TabPrograms:
         worker.idle = asyncio.get_running_loop().call_later(IDLE_CLOSE_S, fire)
 
     async def answer(
-        self, messages: list[dict], websocket: Any, *, system_prompt: Optional[str], tab_id: str, setup: str = ""
+        self,
+        messages: list[dict],
+        websocket: Any,
+        *,
+        system_prompt: Optional[str],
+        tab_id: str,
+        setup: str = "",
+        start_ctx: Any = None,
+        turn_ctx: Any = None,
     ) -> str:
         """Answer the newest message. Sends ``done`` on success, raises otherwise."""
         started = time.perf_counter()
@@ -197,12 +205,21 @@ class TabPrograms:
                             self.workers.pop(tab_id, None)
                             await stop(worker)
                             worker = None
-                        worker = await self._start(setup)
+                        worker = (
+                            await self._start(setup)
+                            if start_ctx is None
+                            else await self._start(setup, start_ctx)
+                        )
                         if tab_id:
                             self.workers[tab_id] = worker
                         text = whole_chat(messages, system_prompt)
                     worker.seen = ""
-                    reply, usage = await self._ask(worker, Question(text, pictures_in(messages)), websocket)
+                    question = Question(text, pictures_in(messages))
+                    reply, usage = (
+                        await self._ask(worker, question, websocket)
+                        if turn_ctx is None
+                        else await self._ask(worker, question, websocket, turn_ctx)
+                    )
                     if tab_id and chat:
                         worker.seen = chat_revision.after_reply(chat, self.model_key, reply)
                         keep = True

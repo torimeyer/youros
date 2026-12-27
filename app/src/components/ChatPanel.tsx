@@ -8,17 +8,16 @@ import { SwitchNotice } from './SwitchNotice'
 import {
   ChatModelPicker,
   CLAUDE_PATHWAY_STORAGE_KEY,
-  FALLBACK_CHAT_OPTIONS,
   GEMINI_PATHWAY_STORAGE_KEY,
   claudeTierFromModelId,
   getModelStorageKey,
   isClaudePathway,
   isGeminiPathway,
   isPickerProvider,
+  resolveModelDisplayLabel,
   type ClaudePathway,
   type ClaudeTier,
   type GeminiPathway,
-  type PickerProvider,
 } from './ChatModelPicker'
 import { describeModel, isChatModel, modelsForAll, useChatModels, type ChatModel } from '../lib/chatModels'
 import { useAppStore } from '../stores/app'
@@ -48,7 +47,9 @@ import SlashCommandPopover from './SlashCommandPopover'
 import QuickAddTaskModal from './QuickAddTaskModal'
 import SpecWizard from './SpecWizard'
 import MemoryPill from './MemoryPill'
+import MemoryDrawer from './MemoryDrawer'
 import ReceiptsPill, { type ReceiptsStatus } from './ReceiptsPill'
+import { copyTextToClipboard } from '../lib/clipboard'
 import { createSlashCommands, filterCommands } from '../lib/slashCommands'
 import { ChatSessionsBar, type ChatSessionItem } from './ChatSessionsBar'
 import { useMobileKeyboardOpen } from '../hooks/useMobileKeyboardOpen'
@@ -87,15 +88,40 @@ const LEGACY_CLAUDE_TIER_MODELS: Record<ClaudeTier, string> = {
 const MODEL_BG: Record<string, string> = {
   claude: 'bg-blue-500/10 border-blue-500/30',
   gemini: 'bg-emerald-500/10 border-emerald-500/30',
+  codex: 'bg-amber-500/10 border-amber-500/30',
 }
 
-/** Returns the short model label for a specific model ID (e.g. "claude-sonnet-4-6" -> "Sonnet 4.6"). */
-function specificModelLabel(provider: string, modelId: string | undefined): string | null {
-  if (!modelId) return null
-  const providerOptions = FALLBACK_CHAT_OPTIONS[provider as PickerProvider]
-  if (!providerOptions) return null
-  const match = providerOptions.models.find((m) => m.id === modelId)
-  return match?.label ?? null
+function appendExecutionProvider(
+  existing: string[] | undefined,
+  actor: string | undefined,
+): string[] | undefined {
+  const normalized = typeof actor === 'string' ? actor.trim().toLowerCase() : ''
+  if (!normalized) return existing
+  if (existing?.includes(normalized)) return existing
+  return [...(existing ?? []), normalized]
+}
+
+function mergeExecutionProviders(
+  existing: string[] | undefined,
+  incoming: string[] | undefined,
+): string[] | undefined {
+  if (!incoming || incoming.length === 0) return existing
+  let next = existing
+  for (const item of incoming) {
+    next = appendExecutionProvider(next, item)
+  }
+  return next
+}
+
+function formatProviderName(provider: string): string {
+  const normalized = (provider || '').trim().toLowerCase()
+  if (normalized === 'claude') return 'Claude'
+  if (normalized === 'gemini') return 'Gemini'
+  if (normalized === 'codex') return 'Codex'
+  return (
+    describeModel(normalized)?.label ??
+    (normalized ? normalized.charAt(0).toUpperCase() + normalized.slice(1) : '')
+  )
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -115,6 +141,7 @@ const TOOL_LABELS: Record<string, string> = {
   git_status: 'Check for changes',
   git_diff: 'Compare changes',
   git_commit: 'Save changes',
+  delegate_to_model: 'Delegate to model',
 }
 
 const MCP_TOOL_LABELS: Record<string, string> = {
@@ -146,6 +173,10 @@ interface ToolCall {
   result?: string
   isMcp?: boolean
   mcpServer?: string
+  /** Provider key that ran this tool call (e.g. "claude", "gemini", "codex"). */
+  actor?: string
+  /** Originating provider key when this step ran via cross-model delegation. */
+  delegatedBy?: string
 }
 
 interface Message {
@@ -154,6 +185,13 @@ interface Message {
   role: 'user' | 'assistant' | 'system'
   content: string
   model?: string
+  /** Explicit model ID stamped at send / model_label time so switching the
+   *  picker later never retroactively rewrites older message labels. */
+  model_id?: string
+  /** Resolved human-readable model label stamped for this message. */
+  model_label?: string
+  /** Unique provider keys that executed tools during this turn. */
+  execution_providers?: string[]
   toolCalls?: ToolCall[]
   replyTo?: string
   /** thread_id is the id of the root message that started this thread.
@@ -222,27 +260,86 @@ export interface ChatTab {
   archived?: boolean
 }
 
+function normalizeMessageMetadata(msg: Message): Message {
+  const raw = msg as Message & {
+    modelId?: string
+    modelLabel?: string
+    executionProviders?: string[]
+  }
+  const normalizedModel =
+    typeof raw.model === 'string' && raw.model.trim()
+      ? raw.model.trim().toLowerCase()
+      : raw.model
+  const model_id = raw.model_id ?? raw.modelId
+  const model_label = raw.model_label ?? raw.modelLabel
+  const rawExec = raw.execution_providers ?? raw.executionProviders
+  const execution_providers = Array.isArray(rawExec)
+    ? Array.from(
+        new Set(
+          rawExec
+            .map((p) => (typeof p === 'string' ? p.trim().toLowerCase() : ''))
+            .filter(Boolean),
+        ),
+      )
+    : undefined
+  const hasLegacyKeys =
+    'modelId' in raw || 'modelLabel' in raw || 'executionProviders' in raw
+  if (
+    !hasLegacyKeys &&
+    normalizedModel === raw.model &&
+    execution_providers === raw.execution_providers
+  ) {
+    return msg
+  }
+  const cleaned: Message = {
+    ...msg,
+    ...(normalizedModel !== undefined ? { model: normalizedModel } : {}),
+    ...(model_id ? { model_id } : {}),
+    ...(model_label ? { model_label } : {}),
+    ...(execution_providers && execution_providers.length > 0
+      ? { execution_providers }
+      : {}),
+  }
+  delete (cleaned as unknown as Record<string, unknown>).modelId
+  delete (cleaned as unknown as Record<string, unknown>).modelLabel
+  delete (cleaned as unknown as Record<string, unknown>).executionProviders
+  return cleaned
+}
+
+function normalizeMessages(messages: Message[]): Message[] {
+  return reconcileLegacyReplies(messages.map(normalizeMessageMetadata))
+}
+
 function mergeTabMessages(localMessages: Message[], serverMessages: Message[]): Message[] {
-  const reconciledServer = reconcileLegacyReplies(serverMessages)
-  if (localMessages.length === 0) return reconciledServer
-  if (reconciledServer.length === 0) return reconcileLegacyReplies(localMessages)
+  const reconciledServer = normalizeMessages(serverMessages)
+  const reconciledLocal = normalizeMessages(localMessages)
+  if (reconciledLocal.length === 0) return reconciledServer
+  if (reconciledServer.length === 0) return reconciledLocal
 
   const seenIds = new Set<string>()
   const merged: Message[] = []
-  const localById = new Map(localMessages.map(m => [m.id, m]))
+  const localById = new Map(reconciledLocal.map(m => [m.id, m]))
 
   for (const srvMsg of reconciledServer) {
     seenIds.add(srvMsg.id)
     const localMatch = localById.get(srvMsg.id)
-    // Prefer server message when it has content, preserving any local-only fields like imageUrl.
-    if (localMatch && localMatch.imageUrl && !srvMsg.imageUrl) {
-      merged.push({ ...srvMsg, imageUrl: localMatch.imageUrl })
+    // Prefer server message when it has content, preserving any local-only fields.
+    if (localMatch) {
+      merged.push({
+        ...srvMsg,
+        ...(localMatch.imageUrl && !srvMsg.imageUrl ? { imageUrl: localMatch.imageUrl } : {}),
+        ...(localMatch.model_id && !srvMsg.model_id ? { model_id: localMatch.model_id } : {}),
+        ...(localMatch.model_label && !srvMsg.model_label ? { model_label: localMatch.model_label } : {}),
+        ...(localMatch.execution_providers?.length && !srvMsg.execution_providers?.length
+          ? { execution_providers: localMatch.execution_providers }
+          : {}),
+      })
     } else {
       merged.push(srvMsg)
     }
   }
 
-  for (const localMsg of localMessages) {
+  for (const localMsg of reconciledLocal) {
     if (!seenIds.has(localMsg.id)) {
       // Avoid duplicating an empty placeholder if server already saved a completed reply
       // after the same user message.
@@ -283,7 +380,7 @@ function mergeServerHistoryTabs(
     if (!localTab) {
       merged.push({
         ...srvTab,
-        messages: reconcileLegacyReplies(srvTab.messages ?? []),
+        messages: normalizeMessages(srvTab.messages ?? []),
       })
       continue
     }
@@ -407,8 +504,13 @@ function ToolCallBlock({ call }: { call: ToolCall }) {
   }
   else if (resolvedInput.title) summary = String(resolvedInput.title)
   else if (resolvedInput.task_id) summary = String(resolvedInput.task_id)
+  else if (resolvedInput.target) summary = String(resolvedInput.target)
+  else if (resolvedInput.task) summary = String(resolvedInput.task).slice(0, 80)
 
   const labelColor = call.isMcp ? 'text-purple-600 dark:text-purple-400' : 'text-amber-600 dark:text-amber-400'
+  const actorKey = call.actor?.trim().toLowerCase() || ''
+  const delegatedByKey = call.delegatedBy?.trim().toLowerCase() || ''
+  const showDelegatedTag = Boolean(delegatedByKey && actorKey && delegatedByKey !== actorKey)
 
   // Pretty-print the assembled arguments for the expanded view so power
   // users can inspect what the tool was called with. Prefer the parsed
@@ -435,6 +537,22 @@ function ToolCallBlock({ call }: { call: ToolCall }) {
       >
         <Icon name={expanded ? 'expand_more' : 'chevron_right'} className="text-sm" />
         <span className={`font-medium ${labelColor}`}>{label}</span>
+        {actorKey && (
+          <span
+            data-testid="tool-call-actor"
+            className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0 ${MODEL_COLORS[actorKey] ?? 'text-slate-600 dark:text-slate-300'}`}
+          >
+            {formatProviderName(actorKey)}
+          </span>
+        )}
+        {showDelegatedTag && (
+          <span
+            data-testid="tool-call-delegated"
+            className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-purple-500/10 border border-purple-500/30 text-purple-700 dark:text-purple-300 shrink-0"
+          >
+            Delegated
+          </span>
+        )}
         {summary && (
           <span className="text-slate-500 truncate max-w-[200px]">{summary}</span>
         )}
@@ -845,7 +963,7 @@ export function ChatPanel() {
   const [tabs, setTabs] = useState<ChatTab[]>(() => {
     try {
       const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(CHAT_CACHE_KEY) : null
-      const msgs: Message[] = saved ? reconcileLegacyReplies(JSON.parse(saved)) : []
+      const msgs: Message[] = saved ? normalizeMessages(JSON.parse(saved)) : []
       const firstTab: ChatTab = { id: genId(), name: deriveTabName(msgs), messages: msgs }
       return [firstTab]
     } catch {
@@ -1012,9 +1130,47 @@ export function ChatPanel() {
   }, [setTabAwaitingServer])
 
   const [activeTemplate, setActiveTemplate] = useState<{ name: string; description?: string } | null>(null)
-  // Which pathway is powering this response: the local Claude subscription
-  // program or the Anthropic API. Updated from the backend_active event.
-  const [activeBackend, setActiveBackend] = useState<{ name: string; label: string } | null>(null)
+  // Which pathway is powering this response per tab (Claude subscription,
+  // Anthropic API, Codex, Gemini, etc.). Updated from backend_active events.
+  const [backendByTab, setBackendByTab] = useState<Record<string, { name: string; label: string } | null>>({})
+  const activeBackend = backendByTab[activeTabId] ?? null
+  const setTabBackend = useCallback((tabId: string, value: { name: string; label: string } | null) => {
+    setBackendByTab(prev => {
+      if (value === null) {
+        if (!(tabId in prev)) return prev
+        const next = { ...prev }
+        delete next[tabId]
+        return next
+      }
+      return { ...prev, [tabId]: value }
+    })
+  }, [])
+  // In-chat Memory drawer state + live refresh counter bumped by WS memory events
+  // and drawer mutations so MemoryPill updates immediately.
+  const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false)
+  const [memoryRefreshKey, setMemoryRefreshKey] = useState(0)
+  // Copy button feedback state ("Copied" for 2 seconds).
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current)
+      }
+    }
+  }, [])
+  const handleCopyMessage = useCallback(async (msgId: string, content: string) => {
+    const ok = await copyTextToClipboard(content)
+    if (!ok) return
+    setCopiedMsgId(msgId)
+    if (copyResetTimerRef.current !== null) {
+      clearTimeout(copyResetTimerRef.current)
+    }
+    copyResetTimerRef.current = setTimeout(() => {
+      setCopiedMsgId(curr => (curr === msgId ? null : curr))
+      copyResetTimerRef.current = null
+    }, 2000)
+  }, [])
   // Multi-AI conversation status. When two models are talking to each
   // other, the backend emits multi_ai_status events bracketed by
   // multi_ai_turn_start and multi_ai_turn_end so we can render one bubble
@@ -1388,9 +1544,82 @@ export function ChatPanel() {
       return
     }
 
+    if (lastMessage.type === 'memory_added') {
+      useMemoryToastStore.getState().trigger(lastMessage.data as string)
+      setMemoryRefreshKey(k => k + 1)
+      return
+    }
+    if (lastMessage.type === 'memory_removed') {
+      useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
+      setMemoryRefreshKey(k => k + 1)
+      return
+    }
+    if (lastMessage.type === 'memory_remove_ambiguous') {
+      useMemoryToastStore.getState().triggerForgotAmbiguous(lastMessage.data as unknown as string[])
+      return
+    }
+    if (lastMessage.type === 'memory_remove_failed') {
+      useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
+      return
+    }
+
+    const applyModelLabelUpdate = (prev: Message[], routedBubbleId?: string): Message[] => {
+      const rawProvider =
+        lastMessage.provider ||
+        (typeof lastMessage.data === 'string' ? lastMessage.data : '')
+      const normalizedProvider = rawProvider.trim().toLowerCase()
+      const incomingModelId =
+        typeof lastMessage.model_id === 'string' && lastMessage.model_id.trim()
+          ? lastMessage.model_id.trim()
+          : undefined
+      const explicitLabel =
+        typeof lastMessage.model_label === 'string' && lastMessage.model_label.trim()
+          ? lastMessage.model_label.trim()
+          : undefined
+      const updated = [...prev]
+      let idx = updated.length - 1
+      if (routedBubbleId) {
+        const found = updated.findIndex(m => m.id === routedBubbleId)
+        if (found !== -1) idx = found
+      }
+      const target = updated[idx]
+      if (!target || target.role !== 'assistant') return prev
+      const sameProvider = !normalizedProvider || target.model === normalizedProvider
+      const nextProvider = normalizedProvider || target.model
+      const nextModelId = incomingModelId ?? (sameProvider ? target.model_id : undefined)
+      const nextModelLabel =
+        explicitLabel ??
+        (incomingModelId && nextProvider
+          ? (resolveModelDisplayLabel(nextProvider, incomingModelId) ?? undefined)
+          : sameProvider
+            ? (target.model_label ??
+              (nextProvider ? (resolveModelDisplayLabel(nextProvider, nextModelId) ?? undefined) : undefined))
+            : (nextProvider ? (resolveModelDisplayLabel(nextProvider, undefined) ?? undefined) : undefined))
+      updated[idx] = {
+        ...target,
+        ...(nextProvider ? { model: nextProvider } : {}),
+        model_id: nextModelId,
+        model_label: nextModelLabel,
+      }
+      return updated
+    }
+
     if (isForActiveTab) {
     if (lastMessage.type === 'model_label') {
-      setTabModel(targetTabId, (lastMessage.data as string) ?? null)
+      const normalizedProvider = (
+        lastMessage.provider ||
+        (typeof lastMessage.data === 'string' ? lastMessage.data : '')
+      )
+        .trim()
+        .toLowerCase()
+      setTabModel(targetTabId, normalizedProvider || null)
+      const frameModel = (lastMessage as unknown as { model?: string }).model?.toLowerCase()
+      const routedBubbleId =
+        (frameModel && bubbleIdByModelRef.current.get(frameModel)) ||
+        (normalizedProvider && bubbleIdByModelRef.current.get(normalizedProvider)) ||
+        currentBubbleIdRef.current ||
+        undefined
+      setMessages(prev => applyModelLabelUpdate(prev, routedBubbleId))
     } else if (lastMessage.type === 'template_matched') {
       const data = lastMessage.data as unknown as { name: string; description?: string }
       if (data?.name) {
@@ -1399,7 +1628,7 @@ export function ChatPanel() {
     } else if (lastMessage.type === 'backend_active') {
       const data = lastMessage.data as unknown as { name: string; label: string }
       if (data?.name) {
-        setActiveBackend({ name: data.name, label: data.label })
+        setTabBackend(targetTabId, { name: data.name, label: data.label })
       }
     } else if (lastMessage.type === 'thinking') {
       // Ensure streaming state is active so ThinkingDots shows
@@ -1551,6 +1780,12 @@ export function ChatPanel() {
         return
       }
       const newBubbleId = genId()
+      const normalizedTurnModel = data.model.trim().toLowerCase()
+      const turnModelId = isPickerProvider(normalizedTurnModel)
+        ? (selectedModels[normalizedTurnModel] || undefined)
+        : undefined
+      const turnModelLabel =
+        resolveModelDisplayLabel(normalizedTurnModel, turnModelId) ?? undefined
       const canReusePlaceholder = bubbleIdByModelRef.current.size === 0
       setMessages(prev => {
         const last = prev[prev.length - 1]
@@ -1561,7 +1796,13 @@ export function ChatPanel() {
           !last.content &&
           !last.toolCalls?.length
         ) {
-          const reused = { ...last, id: newBubbleId, model: data.model }
+          const reused: Message = {
+            ...last,
+            id: newBubbleId,
+            model: normalizedTurnModel,
+            ...(turnModelId ? { model_id: turnModelId } : {}),
+            ...(turnModelLabel ? { model_label: turnModelLabel } : {}),
+          }
           return [...prev.slice(0, -1), reused]
         }
         // Inherit thread_id from the last assistant message so parallel
@@ -1569,7 +1810,15 @@ export function ChatPanel() {
         const inheritedThreadId = last?.role === 'assistant' ? last?.thread_id : undefined
         return [
           ...prev,
-          { id: newBubbleId, role: 'assistant', content: '', model: data.model, thread_id: inheritedThreadId },
+          {
+            id: newBubbleId,
+            role: 'assistant',
+            content: '',
+            model: normalizedTurnModel,
+            ...(turnModelId ? { model_id: turnModelId } : {}),
+            ...(turnModelLabel ? { model_label: turnModelLabel } : {}),
+            thread_id: inheritedThreadId,
+          },
         ]
       })
       currentBubbleIdRef.current = newBubbleId
@@ -1665,7 +1914,21 @@ export function ChatPanel() {
         })
       }
     } else if (lastMessage.type === 'tool_use') {
-      const data = lastMessage.data as unknown as { tool: string; input: Record<string, unknown>; id: string }
+      const data = lastMessage.data as unknown as {
+        tool: string
+        input: Record<string, unknown>
+        id: string
+        actor?: string
+        delegated_by?: string
+      }
+      const actor =
+        typeof data?.actor === 'string' && data.actor.trim()
+          ? data.actor.trim().toLowerCase()
+          : undefined
+      const delegatedBy =
+        typeof data?.delegated_by === 'string' && data.delegated_by.trim()
+          ? data.delegated_by.trim().toLowerCase()
+          : undefined
       // Route tool_use frames by the top-level model field when the
       // backend stamps one (broadcast path). Without this the Claude
       // tool call lands in whichever bubble happens to be last in the
@@ -1684,8 +1947,18 @@ export function ChatPanel() {
         const target = updated[idx]
         if (target && target.role === 'assistant') {
           const calls = [...(target.toolCalls ?? [])]
-          calls.push({ id: data.id, tool: data.tool, input: data.input })
-          updated[idx] = { ...target, toolCalls: calls }
+          calls.push({
+            id: data.id,
+            tool: data.tool,
+            input: data.input,
+            ...(actor ? { actor } : {}),
+            ...(delegatedBy ? { delegatedBy } : {}),
+          })
+          updated[idx] = {
+            ...target,
+            toolCalls: calls,
+            execution_providers: appendExecutionProvider(target.execution_providers, actor),
+          }
         }
         return updated
       })
@@ -1773,7 +2046,20 @@ export function ChatPanel() {
         return updated
       })
     } else if (lastMessage.type === 'tool_result') {
-      const data = lastMessage.data as unknown as { id: string; result: string }
+      const data = lastMessage.data as unknown as {
+        id: string
+        result: string
+        actor?: string
+        delegated_by?: string
+      }
+      const actor =
+        typeof data?.actor === 'string' && data.actor.trim()
+          ? data.actor.trim().toLowerCase()
+          : undefined
+      const delegatedBy =
+        typeof data?.delegated_by === 'string' && data.delegated_by.trim()
+          ? data.delegated_by.trim().toLowerCase()
+          : undefined
       // Find the bubble that owns this tool call by id, regardless of
       // which bubble happens to be last. In broadcast mode the Claude
       // tool result could arrive while Gemini's bubble is still
@@ -1790,11 +2076,20 @@ export function ChatPanel() {
           const calls = target.toolCalls.map(tc => {
             if (tc.id === data.id) {
               matchedToolName = tc.tool
-              return { ...tc, result: data.result }
+              return {
+                ...tc,
+                result: data.result,
+                ...(actor && !tc.actor ? { actor } : {}),
+                ...(delegatedBy && !tc.delegatedBy ? { delegatedBy } : {}),
+              }
             }
             return tc
           })
-          updated[idx] = { ...target, toolCalls: calls }
+          updated[idx] = {
+            ...target,
+            toolCalls: calls,
+            execution_providers: appendExecutionProvider(target.execution_providers, actor),
+          }
         }
         return updated
       })
@@ -1813,6 +2108,36 @@ export function ChatPanel() {
         data.result.startsWith('Created calendar event')
       ) {
         bumpCalendar()
+      }
+    } else if (lastMessage.type === 'execution_provider') {
+      const data = lastMessage.data as unknown as {
+        actor?: string
+        delegated_by?: string
+        label?: string
+      }
+      const actor =
+        typeof data?.actor === 'string' && data.actor.trim()
+          ? data.actor.trim().toLowerCase()
+          : undefined
+      const frameModel = (lastMessage as unknown as { model?: string }).model
+      const routedBubbleId = frameModel ? bubbleIdByModelRef.current.get(frameModel) : undefined
+      if (actor) {
+        setMessages(prev => {
+          const updated = [...prev]
+          let idx = updated.length - 1
+          if (routedBubbleId) {
+            const found = updated.findIndex(m => m.id === routedBubbleId)
+            if (found !== -1) idx = found
+          }
+          const target = updated[idx]
+          if (target && target.role === 'assistant') {
+            updated[idx] = {
+              ...target,
+              execution_providers: appendExecutionProvider(target.execution_providers, actor),
+            }
+          }
+          return updated
+        })
       }
     } else if (lastMessage.type === 'mcp_tool_result') {
       const data = lastMessage.data as unknown as { id: string; result: string; is_error: boolean }
@@ -1853,17 +2178,6 @@ export function ChatPanel() {
         }
         return [...prev, { id: genId(), role: 'assistant', content: '', model: '' }]
       })
-    } else if (lastMessage.type === 'memory_added') {
-      // A preference was detected and written to ~/.youros/users/default/MEMORY.md.
-      // Fire the toast so the user sees confirmation immediately.
-      useMemoryToastStore.getState().trigger(lastMessage.data as string)
-    } else if (lastMessage.type === 'memory_removed') {
-      useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
-    } else if (lastMessage.type === 'memory_remove_ambiguous') {
-      useMemoryToastStore.getState().triggerForgotAmbiguous(lastMessage.data as unknown as string[])
-    } else if (lastMessage.type === 'memory_remove_failed') {
-      // No matching bullet: show a brief "I don't have a preference about that." toast.
-      useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
     } else if (lastMessage.type === 'plan_banner') {
       const data = lastMessage.data as unknown as { id: string; plan: string }
       if (data?.id && data?.plan) {
@@ -1941,8 +2255,9 @@ export function ChatPanel() {
           // flip the last bubble's label to currentModel (the dropdown
           // default) and cause the visible relabel bug where Gemini's
           // bubble suddenly renders with a Claude header.
-          const withModel = currentModel && !last.model
-            ? { ...last, model: currentModel }
+          const normalizedCurrentModel = currentModel ? currentModel.trim().toLowerCase() : null
+          const withModel = normalizedCurrentModel && !last.model
+            ? { ...last, model: normalizedCurrentModel }
             : last
           // Close any tool calls that never received a result event.
           // The claude-code provider handles tools internally and never
@@ -1953,7 +2268,15 @@ export function ChatPanel() {
           const resolvedCalls = withModel.toolCalls?.map(tc =>
             tc.result === undefined ? { ...tc, result: '' } : tc,
           )
-          updated[updated.length - 1] = { ...withModel, toolCalls: resolvedCalls }
+          const mergedExec = mergeExecutionProviders(
+            withModel.execution_providers,
+            Array.isArray(lastMessage.execution_providers) ? lastMessage.execution_providers : undefined,
+          )
+          updated[updated.length - 1] = {
+            ...withModel,
+            toolCalls: resolvedCalls,
+            ...(mergedExec ? { execution_providers: mergedExec } : {}),
+          }
         }
         return updated
       })
@@ -2105,7 +2428,19 @@ export function ChatPanel() {
       // Non-active tab: update that tab's messages and per-tab state maps
       // without disturbing the active tab's UI overlays.
       if (lastMessage.type === 'model_label') {
-        setTabModel(targetTabId, (lastMessage.data as string) ?? null)
+        const normalizedProvider = (
+          lastMessage.provider ||
+          (typeof lastMessage.data === 'string' ? lastMessage.data : '')
+        )
+          .trim()
+          .toLowerCase()
+        setTabModel(targetTabId, normalizedProvider || null)
+        setMessagesForTab(targetTabId, prev => applyModelLabelUpdate(prev))
+      } else if (lastMessage.type === 'backend_active') {
+        const data = lastMessage.data as unknown as { name: string; label: string }
+        if (data?.name) {
+          setTabBackend(targetTabId, { name: data.name, label: data.label })
+        }
       } else if (lastMessage.type === 'thinking') {
         setTabStreaming(targetTabId, true)
       } else if (lastMessage.type === 'step_progress') {
@@ -2128,6 +2463,222 @@ export function ChatPanel() {
           }
           return updated
         })
+      } else if (lastMessage.type === 'tool_use') {
+        const data = lastMessage.data as unknown as {
+          tool: string
+          input: Record<string, unknown>
+          id: string
+          actor?: string
+          delegated_by?: string
+        }
+        const actor =
+          typeof data?.actor === 'string' && data.actor.trim()
+            ? data.actor.trim().toLowerCase()
+            : undefined
+        const delegatedBy =
+          typeof data?.delegated_by === 'string' && data.delegated_by.trim()
+            ? data.delegated_by.trim().toLowerCase()
+            : undefined
+        setMessagesForTab(targetTabId, prev => {
+          const updated = [...prev]
+          const target = updated[updated.length - 1]
+          if (target && target.role === 'assistant') {
+            const calls = [...(target.toolCalls ?? [])]
+            calls.push({
+              id: data.id,
+              tool: data.tool,
+              input: data.input,
+              ...(actor ? { actor } : {}),
+              ...(delegatedBy ? { delegatedBy } : {}),
+            })
+            updated[updated.length - 1] = {
+              ...target,
+              toolCalls: calls,
+              execution_providers: appendExecutionProvider(target.execution_providers, actor),
+            }
+          }
+          return updated
+        })
+        if (data?.tool === 'spawn_agent') {
+          bumpAgents()
+          const spawnInput = data.input as { name?: unknown } | undefined
+          const agentName =
+            typeof spawnInput?.name === 'string' ? spawnInput.name.trim() : ''
+          if (agentName) {
+            setTrackedAgents(prev => {
+              if (prev.some(a => a.name === agentName)) return prev
+              return [...prev, { name: agentName }]
+            })
+          }
+        }
+      } else if (lastMessage.type === 'mcp_tool_use') {
+        const data = lastMessage.data as unknown as {
+          tool: string
+          server: string
+          input: Record<string, unknown>
+          id: string
+        }
+        setMessagesForTab(targetTabId, prev => {
+          const updated = [...prev]
+          const target = updated[updated.length - 1]
+          if (target && target.role === 'assistant') {
+            const calls = [...(target.toolCalls ?? [])]
+            calls.push({
+              id: data.id,
+              tool: data.tool,
+              input: data.input,
+              isMcp: true,
+              mcpServer: data.server,
+            })
+            updated[updated.length - 1] = { ...target, toolCalls: calls }
+          }
+          return updated
+        })
+      } else if (lastMessage.type === 'tool_use_delta') {
+        const data = lastMessage.data as unknown as {
+          id: string
+          partial_json?: string
+        }
+        const fragment = typeof data?.partial_json === 'string' ? data.partial_json : ''
+        if (data?.id && fragment) {
+          setMessagesForTab(targetTabId, prev => {
+            const ownerIdx = prev.findIndex(
+              m => m.role === 'assistant' && m.toolCalls?.some(tc => tc.id === data.id),
+            )
+            if (ownerIdx === -1) return prev
+            const target = prev[ownerIdx]
+            if (!target.toolCalls) return prev
+            const calls = target.toolCalls.map(tc => {
+              if (tc.id !== data.id) return tc
+              const nextRaw = (tc.inputJsonRaw ?? '') + fragment
+              let nextInput = tc.input
+              try {
+                const parsed = JSON.parse(nextRaw)
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                  nextInput = parsed as Record<string, unknown>
+                }
+              } catch {
+                // Still mid-stream; keep the prior structured input.
+              }
+              return { ...tc, inputJsonRaw: nextRaw, input: nextInput }
+            })
+            const updated = [...prev]
+            updated[ownerIdx] = { ...target, toolCalls: calls }
+            return updated
+          })
+        }
+      } else if (lastMessage.type === 'tool_result') {
+        const data = lastMessage.data as unknown as {
+          id: string
+          result: string
+          actor?: string
+          delegated_by?: string
+        }
+        const actor =
+          typeof data?.actor === 'string' && data.actor.trim()
+            ? data.actor.trim().toLowerCase()
+            : undefined
+        const delegatedBy =
+          typeof data?.delegated_by === 'string' && data.delegated_by.trim()
+            ? data.delegated_by.trim().toLowerCase()
+            : undefined
+        let matchedToolName: string | undefined
+        setMessagesForTab(targetTabId, prev => {
+          const updated = [...prev]
+          const ownerIdx = updated.findIndex(
+            m => m.role === 'assistant' && m.toolCalls?.some(tc => tc.id === data.id),
+          )
+          const idx = ownerIdx !== -1 ? ownerIdx : updated.length - 1
+          const target = updated[idx]
+          if (target && target.role === 'assistant' && target.toolCalls) {
+            const calls = target.toolCalls.map(tc => {
+              if (tc.id === data.id) {
+                matchedToolName = tc.tool
+                return {
+                  ...tc,
+                  result: data.result,
+                  ...(actor && !tc.actor ? { actor } : {}),
+                  ...(delegatedBy && !tc.delegatedBy ? { delegatedBy } : {}),
+                }
+              }
+              return tc
+            })
+            updated[idx] = {
+              ...target,
+              toolCalls: calls,
+              execution_providers: appendExecutionProvider(target.execution_providers, actor),
+            }
+          }
+          return updated
+        })
+        if (
+          matchedToolName === 'create_calendar_event' &&
+          typeof data.result === 'string' &&
+          data.result.startsWith('Created calendar event')
+        ) {
+          bumpCalendar()
+        }
+      } else if (lastMessage.type === 'mcp_tool_result') {
+        const data = lastMessage.data as unknown as {
+          id: string
+          result: string
+          is_error: boolean
+        }
+        setMessagesForTab(targetTabId, prev => {
+          const updated = [...prev]
+          const ownerIdx = updated.findIndex(
+            m => m.role === 'assistant' && m.toolCalls?.some(tc => tc.id === data.id),
+          )
+          const idx = ownerIdx !== -1 ? ownerIdx : updated.length - 1
+          const target = updated[idx]
+          if (target && target.role === 'assistant' && target.toolCalls) {
+            const calls = target.toolCalls.map(tc =>
+              tc.id === data.id ? { ...tc, result: data.is_error ? `Error: ${data.result}` : data.result } : tc,
+            )
+            updated[idx] = { ...target, toolCalls: calls }
+          }
+          return updated
+        })
+      } else if (lastMessage.type === 'execution_provider') {
+        const data = lastMessage.data as unknown as {
+          actor?: string
+          delegated_by?: string
+          label?: string
+        }
+        const actor =
+          typeof data?.actor === 'string' && data.actor.trim()
+            ? data.actor.trim().toLowerCase()
+            : undefined
+        if (actor) {
+          setMessagesForTab(targetTabId, prev => {
+            const updated = [...prev]
+            const target = updated[updated.length - 1]
+            if (target && target.role === 'assistant') {
+              updated[updated.length - 1] = {
+                ...target,
+                execution_providers: appendExecutionProvider(target.execution_providers, actor),
+              }
+            }
+            return updated
+          })
+        }
+      } else if (lastMessage.type === 'todo-list') {
+        const data = lastMessage as unknown as TaskPlan
+        if (Array.isArray(data.todos)) {
+          setPlans(prev => ({ ...prev, [targetTabId]: data }))
+        }
+      } else if (lastMessage.type === 'file_changes') {
+        const fc = lastMessage as unknown as { turn_id: string; files: FileChange[] }
+        if (fc.turn_id && Array.isArray(fc.files) && fc.files.length > 0) {
+          setMessagesForTab(targetTabId, prev => {
+            const updated = [...prev]
+            const last = updated[updated.length - 1]
+            if (last && last.role === 'assistant') {
+              updated[updated.length - 1] = { ...last, turn_id: fc.turn_id, fileChanges: fc.files }
+            }
+            return updated
+          })
+        }
       } else if (lastMessage.type === 'done') {
         const tabModel = modelByTabRef.current[targetTabId] ?? null
         setMessagesForTab(targetTabId, prev => {
@@ -2140,7 +2691,15 @@ export function ChatPanel() {
             const resolvedCalls = withModel.toolCalls?.map(tc =>
               tc.result === undefined ? { ...tc, result: '' } : tc,
             )
-            updated[updated.length - 1] = { ...withModel, toolCalls: resolvedCalls }
+            const mergedExec = mergeExecutionProviders(
+              withModel.execution_providers,
+              Array.isArray(lastMessage.execution_providers) ? lastMessage.execution_providers : undefined,
+            )
+            updated[updated.length - 1] = {
+              ...withModel,
+              toolCalls: resolvedCalls,
+              ...(mergedExec ? { execution_providers: mergedExec } : {}),
+            }
           }
           return updated
         })
@@ -2265,10 +2824,9 @@ export function ChatPanel() {
   }, [isStreaming, placeholderAwaitingServer])
 
   // Reset panel-local overlays when the active tab changes while preserving
-  // per-tab streaming, queued, progress, model, and draft state maps.
+  // per-tab streaming, queued, progress, model, backend, and draft state maps.
   useEffect(() => {
     setActiveTemplate(null)
-    setActiveBackend(null)
     setMultiAiStatus(null)
     setPeerChatPending(null)
     setInlinePrompt(null)
@@ -2299,7 +2857,7 @@ export function ChatPanel() {
         if (cancelled) return
         const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
         if (serverTabs.length > 0) {
-          setTabs(serverTabs.map(tab => ({ ...tab, messages: reconcileLegacyReplies(tab.messages ?? []) })))
+          setTabs(serverTabs.map(tab => ({ ...tab, messages: normalizeMessages(tab.messages ?? []) })))
           const activeId = data.active_tab_id && serverTabs.some((t) => t.id === data.active_tab_id)
             ? data.active_tab_id
             : serverTabs[0].id
@@ -2811,14 +3369,41 @@ export function ChatPanel() {
 
     const targetModel = options?.modelOverride ?? defaultChatModel
     const mentionMatch = options?.modelOverride ? null : text.match(/@(\w+)/i)
-    const detectedModel = mentionMatch ? mentionMatch[1].toLowerCase() : targetModel
+    const detectedModel = (mentionMatch ? mentionMatch[1] : targetModel).toLowerCase()
+
+    // When replying to a specific model's message, route to that provider
+    // only instead of broadcasting to every model (→1579).
+    const repliedToMsg = effectiveReplyingTo ? messages.find(m => m.id === effectiveReplyingTo) : undefined
+    const replyTargetModel = repliedToMsg && isChatModel(repliedToMsg.model)
+      ? repliedToMsg.model
+      : null
+    const effectiveSideBySide = options?.forceSingleModel
+      ? false
+      : (sideBySideEnabled && !replyTargetModel)
+    const targetProviderKey = (
+      options?.modelOverride
+        ? options.modelOverride
+        : (replyTargetModel ?? defaultChatModel)
+    ).toLowerCase()
+    const wsModel = `@${targetProviderKey}`
+    const activeModelId = !effectiveSideBySide && isPickerProvider(targetProviderKey)
+      ? (selectedModels[targetProviderKey] || undefined)
+      : undefined
+    const optimisticProvider = mentionMatch ? detectedModel : targetProviderKey
+    const optimisticModelId = !effectiveSideBySide && isPickerProvider(optimisticProvider)
+      ? (selectedModels[optimisticProvider] || undefined)
+      : undefined
+    const optimisticModelLabel =
+      resolveModelDisplayLabel(optimisticProvider, optimisticModelId) ?? undefined
 
     const updatedMessages = [...messages, userMessage]
     const assistantMessage: Message = {
       id: genId(),
       role: 'assistant',
       content: '',
-      model: detectedModel,
+      model: optimisticProvider,
+      ...(optimisticModelId ? { model_id: optimisticModelId } : {}),
+      ...(optimisticModelLabel ? { model_label: optimisticModelLabel } : {}),
       thread_id: replyThreadId,
       timestamp: nowIso,
     }
@@ -2838,7 +3423,7 @@ export function ChatPanel() {
     // →1733: reset live status for new turn
     setLiveElapsedSec(0)
     setLiveStreamedChars(0)
-    setTabModel(targetTabId, detectedModel)
+    setTabModel(targetTabId, optimisticProvider)
     setReplyingTo(null)
     setPendingImage(null)
     setPendingAttachment(null)
@@ -2878,23 +3463,6 @@ export function ChatPanel() {
         }
       }
     }
-
-    // When replying to a specific model's message, route to that provider
-    // only instead of broadcasting to every model (→1579).
-    const repliedToMsg = effectiveReplyingTo ? messages.find(m => m.id === effectiveReplyingTo) : undefined
-    const replyTargetModel = repliedToMsg && isChatModel(repliedToMsg.model)
-      ? repliedToMsg.model
-      : null
-    const effectiveSideBySide = options?.forceSingleModel
-      ? false
-      : (sideBySideEnabled && !replyTargetModel)
-    const targetProviderKey = options?.modelOverride
-      ? options.modelOverride
-      : (replyTargetModel ?? defaultChatModel)
-    const wsModel = `@${targetProviderKey}`
-    const activeModelId = !effectiveSideBySide && isPickerProvider(targetProviderKey)
-      ? (selectedModels[targetProviderKey] || undefined)
-      : undefined
 
     send({
       model: wsModel,
@@ -3073,7 +3641,20 @@ export function ChatPanel() {
       replyTo: replyingTo || undefined,
       timestamp: gifNowIso,
     }
-    const assistantMessage: Message = { id: genId(), role: 'assistant', content: '', model: defaultChatModel, timestamp: gifNowIso }
+    const gifProvider = defaultChatModel.toLowerCase()
+    const gifModelId = !sideBySideEnabled && isPickerProvider(gifProvider)
+      ? (selectedModels[gifProvider] || undefined)
+      : undefined
+    const gifModelLabel = resolveModelDisplayLabel(gifProvider, gifModelId) ?? undefined
+    const assistantMessage: Message = {
+      id: genId(),
+      role: 'assistant',
+      content: '',
+      model: gifProvider,
+      ...(gifModelId ? { model_id: gifModelId } : {}),
+      ...(gifModelLabel ? { model_label: gifModelLabel } : {}),
+      timestamp: gifNowIso,
+    }
     const updatedMessages = [...messages, userMessage]
     const targetTabId = activeTabId
     const anotherTabStreaming = Object.entries(streamingByTabRef.current).some(
@@ -3105,9 +3686,6 @@ export function ChatPanel() {
       content: m.gifUrl ? `[gif:${m.gifUrl}]` : (m.content || ''),
     }))
 
-    const gifModelId = !sideBySideEnabled && isPickerProvider(defaultChatModel)
-      ? (selectedModels[defaultChatModel] || undefined)
-      : undefined
     send({
       model: `@${defaultChatModel}`,
       messages: apiMessages,
@@ -3206,6 +3784,7 @@ export function ChatPanel() {
     setTabAwaitingServer(tabId, false)
     setTabProgress(tabId, null)
     setTabModel(tabId, null)
+    setTabBackend(tabId, null)
     if (tabId === activeTabIdRef.current) {
       setMultiAiStatus(null)
       setEtaMs(null)
@@ -3354,7 +3933,6 @@ export function ChatPanel() {
     setInput('')
     setMultiAiStatus(null)
     setActiveTemplate(null)
-    setActiveBackend(null)
     setPeerChatPending(null)
     setActiveStreamingBubbleIds(new Set())
     currentBubbleIdRef.current = null
@@ -3382,6 +3960,7 @@ export function ChatPanel() {
     setAwaitingServerByTab({})
     setProgressByTab({})
     setModelByTab({})
+    setBackendByTab({})
     setDraftByTab({})
     receivedAnyServerEventByTabRef.current = {}
     setInput('')
@@ -3427,6 +4006,7 @@ export function ChatPanel() {
     setTabAwaitingServer(tabId, false)
     setTabProgress(tabId, null)
     setTabModel(tabId, null)
+    setTabBackend(tabId, null)
     setDraftByTab(prev => {
       if (!(tabId in prev)) return prev
       const next = { ...prev }
@@ -3457,7 +4037,6 @@ export function ChatPanel() {
     setActiveTabId(tabId)
     setMultiAiStatus(null)
     setActiveTemplate(null)
-    setActiveBackend(null)
     setPeerChatPending(null)
     setActiveStreamingBubbleIds(new Set())
     currentBubbleIdRef.current = null
@@ -3795,6 +4374,16 @@ export function ChatPanel() {
             // where done fires before the timer sets "No response received." content.
             if (isEmpty && msg.role === 'assistant' && !isStreaming && !placeholderAwaitingServer && !confirmedDoneIds.has(msg.id)) return null
             if (isEmpty && msg.role === 'user') return null
+            const isLast = globalIdx === messages.length - 1
+            const isBubbleActivelyStreaming =
+              activeStreamingBubbleIds.has(msg.id) || (isStreaming && isLast)
+            const bubbleModelLabel = msg.model
+              ? (msg.model_label || resolveModelDisplayLabel(msg.model, msg.model_id))
+              : null
+            const showCopyButton =
+              msg.role === 'assistant' &&
+              Boolean(msg.content?.trim()) &&
+              !isBubbleActivelyStreaming
             return (
               <div
                 key={msg.id}
@@ -3818,21 +4407,32 @@ export function ChatPanel() {
                 )}
 
                 {msg.role === 'assistant' && (
-                  <div className="flex items-center gap-1.5 mb-1">
+                  <div className="flex flex-wrap items-center gap-1.5 mb-1">
                     {msg.model && (
                       <>
                         <span className={`text-[10px] font-bold uppercase ${MODEL_COLORS[msg.model] ?? 'text-slate-500'}`}>
                           {msg.model}
                         </span>
-                        {specificModelLabel(msg.model, selectedModels[msg.model]) && (
-                          <span className="text-[10px] text-slate-400 dark:text-slate-500">
-                            {specificModelLabel(msg.model, selectedModels[msg.model])}
+                        {bubbleModelLabel && (
+                          <span
+                            data-testid={`msg-model-label-${msg.id}`}
+                            className="text-[10px] text-slate-600 dark:text-slate-300"
+                          >
+                            {bubbleModelLabel}
                           </span>
                         )}
                       </>
                     )}
                     {!msg.model && (
                       <span className="text-[10px] text-slate-500 font-bold uppercase">Assistant</span>
+                    )}
+                    {msg.execution_providers && msg.execution_providers.length > 0 && (
+                      <span
+                        data-testid="execution-provider-badge"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-medium text-slate-600 dark:text-slate-300"
+                      >
+                        Actions: {msg.execution_providers.map(formatProviderName).join(', ')}
+                      </span>
                     )}
                     {/* Auto-matched template badge. Hidden while the assistant bubble
                         is still in the pure thinking state (streaming with no visible
@@ -3852,6 +4452,29 @@ export function ChatPanel() {
                           <Icon name="close" className="text-[10px]" />
                         </button>
                       </span>
+                    )}
+                    {showCopyButton && (
+                      <>
+                        <button
+                          type="button"
+                          data-testid={`copy-message-${msg.id}`}
+                          onClick={() => {
+                            void handleCopyMessage(msg.id, msg.content)
+                          }}
+                          aria-label="Copy full response"
+                          title="Copy full response"
+                          className="ml-auto inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-7 lg:min-w-0 px-2 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                        >
+                          <Icon
+                            name={copiedMsgId === msg.id ? 'check' : 'content_copy'}
+                            className="text-sm"
+                          />
+                          <span>{copiedMsgId === msg.id ? 'Copied' : 'Copy'}</span>
+                        </button>
+                        <span className="sr-only" aria-live="polite" role="status">
+                          {copiedMsgId === msg.id ? 'Copied full response' : ''}
+                        </span>
+                      </>
                     )}
                   </div>
                 )}
@@ -4020,7 +4643,7 @@ export function ChatPanel() {
                   {msg.timestamp && (
                     <div
                       data-testid={`msg-timestamp-${msg.id}`}
-                      className={`text-[10px] text-slate-400 dark:text-slate-600 mt-0.5 ${msg.role === 'user' ? 'text-right' : 'text-left'}`}
+                      className={`text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 ${msg.role === 'user' ? 'text-right' : 'text-left'}`}
                     >
                       {formatTime(msg.timestamp)}
                     </div>
@@ -4404,7 +5027,11 @@ export function ChatPanel() {
               </span>
             )}
             <div className="ml-auto shrink-0">
-              <MemoryPill />
+              <MemoryPill
+                onOpenDrawer={() => setMemoryDrawerOpen(true)}
+                refreshKey={memoryRefreshKey}
+                isOpen={memoryDrawerOpen}
+              />
             </div>
           </div>
           {/* UAT item 11: messages typed while a turn is streaming queue up and
@@ -4452,7 +5079,7 @@ export function ChatPanel() {
                 onChange={(e) => handleInputChange(e.target.value)}
                 onKeyDown={handleInputKeyDown}
                 onPaste={handlePaste}
-                className="w-full block bg-transparent px-3.5 pt-3 pb-1.5 min-h-[56px] max-h-[160px] overflow-y-auto resize-none leading-5 text-sm text-slate-700 dark:text-slate-300 placeholder:text-slate-400 outline-none"
+                className="w-full block bg-transparent px-3.5 pt-3 pb-1.5 min-h-[56px] max-h-[160px] overflow-y-auto resize-none leading-5 text-[16px] lg:text-sm text-slate-700 dark:text-slate-300 placeholder:text-slate-400 outline-none"
                 placeholder={
                   replyingTo
                     ? 'Type your reply...'
@@ -4642,6 +5269,13 @@ export function ChatPanel() {
         )}
       </div>
       <ConfirmModal {...confirmProps} />
+      {memoryDrawerOpen && (
+        <MemoryDrawer
+          open={memoryDrawerOpen}
+          onClose={() => setMemoryDrawerOpen(false)}
+          onMutated={() => setMemoryRefreshKey((k) => k + 1)}
+        />
+      )}
       {/* Needle (task) quick-add modal triggered by /needle slash command */}
       <QuickAddTaskModal open={showNeedleModal} onClose={() => setShowNeedleModal(false)} />
       {/* Spec wizard modal triggered by /spec slash command */}

@@ -1719,7 +1719,8 @@ export default function Dashboard() {
             // reproduce the old hardcoded next_meeting/adventure rule exactly.
             <div
               key={`wrap-${id}`}
-              className={`relative group/widget [&>*:first-child]:h-full [&>*:first-child>*:first-child]:h-full ${widgetSize(id) === 'full' ? 'lg:col-span-2' : ''}`}
+              data-testid={`widget-grid-item-${id}`}
+              className={`relative group/widget [&>*:first-child]:h-full [&>*:first-child>*:first-child]:h-full ${widgetSize(id) === 'full' ? 'lg:col-span-2' : ''} ${id === 'quick_launch' ? 'hidden lg:block' : ''}`}
             >
               {widgetRenderers[id]?.()}
               <div className="absolute top-3 right-3 flex items-center gap-0.5 rounded-lg bg-white/80 dark:bg-slate-900/80 opacity-0 group-hover/widget:opacity-100 focus-within:opacity-100 transition-opacity">

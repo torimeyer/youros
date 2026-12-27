@@ -1,9 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { MobileBottomNav } from './MobileBottomNav'
 import { useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
+
+function LocationDisplay() {
+  const location = useLocation()
+  return <div data-testid="current-path">{location.pathname}</div>
+}
 
 describe('MobileBottomNav', () => {
   const originalInnerWidth = window.innerWidth
@@ -33,9 +38,9 @@ describe('MobileBottomNav', () => {
     })
   })
 
-  it('renders Chat, Agents, Tasks, and Home tabs in phone-first order', () => {
+  it('renders Chat, Agents, Tasks, and More tabs in phone-first order', () => {
     render(
-      <MemoryRouter initialEntries={['/']}>
+      <MemoryRouter initialEntries={['/more']}>
         <MobileBottomNav />
       </MemoryRouter>,
     )
@@ -45,10 +50,22 @@ describe('MobileBottomNav', () => {
       'mobile-nav-chat',
       'mobile-nav-agents',
       'mobile-nav-tasks',
-      'mobile-nav-home',
+      'mobile-nav-more',
     ])
-    expect(screen.getByTestId('mobile-nav-home')).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('mobile-nav-more')).toHaveAttribute('aria-current', 'page')
     expect(screen.queryByTestId('mobile-nav-agents-badge')).not.toBeInTheDocument()
+  })
+
+  it('marks More active on secondary pages like Home and Settings when chat is closed', () => {
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <MobileBottomNav />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByTestId('mobile-nav-more')).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('mobile-nav-agents')).not.toHaveAttribute('aria-current')
+    expect(screen.getByTestId('mobile-nav-tasks')).not.toHaveAttribute('aria-current')
   })
 
   it('shows live running agent badge when agents are active', () => {
@@ -86,28 +103,32 @@ describe('MobileBottomNav', () => {
     expect(useAppStore.getState().chatOpen).toBe(true)
   })
 
-  it('closes chat when Agents, Tasks, or Home tab is tapped', () => {
+  it('closes chat and navigates when Agents, Tasks, or More tab is tapped', () => {
     useAppStore.setState({ chatOpen: true })
     render(
       <MemoryRouter initialEntries={['/']}>
+        <LocationDisplay />
         <MobileBottomNav />
       </MemoryRouter>,
     )
 
     fireEvent.click(screen.getByTestId('mobile-nav-tasks'))
     expect(useAppStore.getState().chatOpen).toBe(false)
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/tasks')
 
     act(() => {
       useAppStore.setState({ chatOpen: true })
     })
     fireEvent.click(screen.getByTestId('mobile-nav-agents'))
     expect(useAppStore.getState().chatOpen).toBe(false)
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/agents')
 
     act(() => {
       useAppStore.setState({ chatOpen: true })
     })
-    fireEvent.click(screen.getByTestId('mobile-nav-home'))
+    fireEvent.click(screen.getByTestId('mobile-nav-more'))
     expect(useAppStore.getState().chatOpen).toBe(false)
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/more')
   })
 
   it('hides the bottom nav while the mobile virtual keyboard is open', () => {

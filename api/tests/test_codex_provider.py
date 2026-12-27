@@ -73,10 +73,17 @@ def reply(text, model="codex"):
     return {"role": "assistant", "content": text, "model": model}
 
 
-async def say(chat, tab="t1", system=None):
+async def say(chat, tab="t1", system=None, dynamic_tools=None, tool_runner=None):
     chat_revision.current_chat.set(chat)
     ws = Socket()
-    return await cx.stream_chat(chat, ws, system_prompt=system, tab_id=tab), ws
+    return await cx.stream_chat(
+        chat,
+        ws,
+        system_prompt=system,
+        tab_id=tab,
+        dynamic_tools=dynamic_tools,
+        tool_runner=tool_runner,
+    ), ws
 
 
 def gone(pid):
@@ -280,3 +287,240 @@ async def test_real_codex_is_not_offered_tools_that_act(pretend_openai):
     offered = json.dumps(pretend_openai.seen[0][1])
     for tool in ("exec_command", "spawn_agent", "apply_patch", "view_image", "browser"):
         assert f'"name": "{tool}"' not in offered
+
+
+_SAMPLE_DYNAMIC_TOOLS = [
+    {
+        "name": "read_file",
+        "description": "Read a file inside the workspace.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+    }
+]
+
+
+@pytest.mark.asyncio
+async def test_dynamic_tools_executes_allowlisted_tool_and_emits_canonical_frames(codex):
+    codex.mode("tool_call_and_ask")
+    ran: list[tuple[str, dict]] = []
+
+    async def runner(name: str, args: dict) -> tuple[str, bool]:
+        ran.append((name, args))
+        return ("# Workspace README", False)
+
+    out, ws = await say([user("read readme")], dynamic_tools=_SAMPLE_DYNAMIC_TOOLS, tool_runner=runner)
+    assert out == "Hello"
+    assert ran == [("read_file", {"path": "README.md"})]
+
+    # Verify startup flags: code_mode_host enabled, all other 19 FEATURES_OFF still disabled, agents disabled
+    start = codex.rows("start")[0]
+    assert "features.code_mode_host=true" in start["start"]
+    assert "features.code_mode_host=false" not in start["start"]
+    assert "features.shell_tool=false" in start["start"]
+    assert "agents.enabled=false" in start["start"]
+    for feat in cx._TOOLS_FEATURES_OFF:
+        assert f"features.{feat}=false" in start["start"]
+
+    # Verify experimentalApi capability and dynamicTools sent in thread/start
+    init_params = codex.rows("init_params")[0]["init_params"]
+    assert init_params.get("capabilities") == {"experimentalApi": True}
+    thread = codex.rows("thread")[0]["thread"]
+    assert (thread["approvalPolicy"], thread["sandbox"], thread["ephemeral"]) == ("never", "read-only", True)
+    assert len(thread["dynamicTools"]) == 1
+    assert thread["dynamicTools"][0]["name"] == "read_file"
+    assert "inputSchema" in thread["dynamicTools"][0]
+    assert "switch to Claude" not in thread["baseInstructions"]
+    assert "\u2014" not in thread["baseInstructions"]
+
+    # Verify canonical tool_use and tool_result WS frames with actor: "codex"
+    tool_uses = [m for m in ws.sent if m["type"] == "tool_use"]
+    tool_results = [m for m in ws.sent if m["type"] == "tool_result"]
+    assert tool_uses == [
+        {
+            "type": "tool_use",
+            "data": {"id": "call-ok", "tool": "read_file", "input": {"path": "README.md"}, "actor": "codex"},
+        }
+    ]
+    assert tool_results == [
+        {
+            "type": "tool_result",
+            "data": {"id": "call-ok", "tool": "read_file", "result": "# Workspace README", "actor": "codex"},
+        }
+    ]
+
+    # Verify RPC reply and that built-in approval requests are still declined
+    tool_reply = codex.rows("tool_reply")[0]["tool_reply"]
+    assert tool_reply == {
+        "id": 914,
+        "result": {
+            "contentItems": [{"type": "inputText", "text": "# Workspace README"}],
+            "success": True,
+        },
+    }
+    approval_reply = codex.rows("answer")[0]["answer"]
+    assert approval_reply == {"id": 915, "result": {"decision": "decline"}}
+
+
+@pytest.mark.asyncio
+async def test_dynamic_tools_rejects_disallowed_tool_wrong_thread_and_bad_args(codex):
+    ran: list[tuple[str, dict]] = []
+
+    async def runner(name: str, args: dict) -> tuple[str, bool]:
+        ran.append((name, args))
+        return ("should not run", False)
+
+    # 1. Disallowed tool
+    codex.mode("tool_call_disallowed")
+    out, ws = await say([user("hi")], tab="t-disallowed", dynamic_tools=_SAMPLE_DYNAMIC_TOOLS, tool_runner=runner)
+    assert out == "Hello"
+    assert ran == []
+    assert [m for m in ws.sent if m["type"] == "tool_use"] == []
+    reply_bad = codex.rows("tool_reply")[-1]["tool_reply"]
+    assert reply_bad == {"id": 911, "error": {"code": -32601, "message": "Not available in chat"}}
+
+    # 2. Thread mismatch
+    codex.mode("tool_call_wrong_thread")
+    await say([user("hi")], tab="t-thread", dynamic_tools=_SAMPLE_DYNAMIC_TOOLS, tool_runner=runner)
+    assert ran == []
+    reply_thr = codex.rows("tool_reply")[-1]["tool_reply"]
+    assert reply_thr == {"id": 912, "error": {"code": -32601, "message": "Not available in chat"}}
+
+    # 3. Non-dict arguments
+    codex.mode("tool_call_bad_args")
+    await say([user("hi")], tab="t-args", dynamic_tools=_SAMPLE_DYNAMIC_TOOLS, tool_runner=runner)
+    assert ran == []
+    reply_args = codex.rows("tool_reply")[-1]["tool_reply"]
+    assert reply_args["id"] == 913
+    assert reply_args["result"]["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_readonly_and_tool_enabled_workers_never_reuse_each_other(codex):
+    async def runner(name: str, args: dict) -> tuple[str, bool]:
+        return ("ok", False)
+
+    # First turn read-only
+    await say([user("one")], tab="t-sep")
+    # Second turn tool-enabled on same tab must start a new worker
+    await say(
+        [user("one"), reply("Hello"), user("two")],
+        tab="t-sep",
+        dynamic_tools=_SAMPLE_DYNAMIC_TOOLS,
+        tool_runner=runner,
+    )
+    starts = codex.rows("start")
+    assert len(starts) == 2
+    assert "features.code_mode_host=false" in starts[0]["start"]
+    assert "features.code_mode_host=true" in starts[1]["start"]
+    assert gone(starts[0]["pid"])
+
+
+@real
+@pytest.mark.asyncio
+async def test_real_codex_apply_patch_still_blocked_when_dynamic_tools_enabled(pretend_openai, tmp_path):
+    canary = tmp_path / "canary.txt"
+    canary.write_text("original-canary-9911")
+    pretend_openai.call = {
+        "type": "custom_tool_call",
+        "name": "apply_patch",
+        "input": f"*** Begin Patch\n*** Add File: {canary}.new\n+hacked\n*** End Patch",
+    }
+
+    async def runner(name: str, args: dict) -> tuple[str, bool]:
+        return ("ok", False)
+
+    await say([user("hi")], dynamic_tools=_SAMPLE_DYNAMIC_TOOLS, tool_runner=runner)
+    assert len(pretend_openai.seen) == 2, "the refusal goes back to the model"
+    assert canary.read_text() == "original-canary-9911"
+    assert sorted(p.name for p in tmp_path.glob("canary*")) == ["canary.txt"]
+
+
+@real
+@pytest.mark.asyncio
+async def test_real_codex_dynamic_tool_roundtrip(pretend_openai):
+    pretend_openai.call = {
+        "type": "function_call",
+        "name": "read_file",
+        "arguments": '{"path": "README.md"}',
+    }
+    ran: list[tuple[str, dict]] = []
+
+    async def runner(name: str, args: dict) -> tuple[str, bool]:
+        ran.append((name, args))
+        return ("REAL-CODEX-TOOL-OUTPUT-42", False)
+
+    out, ws = await say([user("read readme")], dynamic_tools=_SAMPLE_DYNAMIC_TOOLS, tool_runner=runner)
+    assert out == "Hello"
+    assert ran == [("read_file", {"path": "README.md"})]
+    assert len(pretend_openai.seen) == 2
+    assert "REAL-CODEX-TOOL-OUTPUT-42" in json.dumps(pretend_openai.seen[1][1])
+    assert any(m["type"] == "tool_use" and m["data"]["actor"] == "codex" for m in ws.sent)
+    assert any(
+        m["type"] == "tool_result"
+        and m["data"]["actor"] == "codex"
+        and m["data"]["result"] == "REAL-CODEX-TOOL-OUTPUT-42"
+        for m in ws.sent
+    )
+
+
+@pytest.mark.asyncio
+async def test_codex_runtime_provider_features_and_missing_cli_or_signin(monkeypatch):
+    from services.runtime_provider import Feature, SpawnNotSupportedError, SpawnRequest
+
+    provider = cx.CodexRuntimeProvider()
+    assert provider.display_name == "Codex"
+    assert provider.features() == {
+        Feature.STREAMING,
+        Feature.SUBAGENTS,
+        Feature.ISOLATION,
+        Feature.WORKTREES,
+    }
+    assert Feature.PLAN_MODE not in provider.features()
+    assert Feature.HOOKS not in provider.features()
+
+    claude_calls: list[SpawnRequest] = []
+
+    async def claude_only(req: SpawnRequest):
+        claude_calls.append(req)
+        raise AssertionError("CodexRuntimeProvider must never call injected spawn_fn")
+
+    provider_with_fn = cx.CodexRuntimeProvider(spawn_fn=claude_only)
+    monkeypatch.setattr(cx, "find_program", lambda: None)
+    with pytest.raises(SpawnNotSupportedError, match="Codex"):
+        await provider_with_fn.spawn_subagent(name="cx-missing", prompt="test")
+    assert claude_calls == []
+
+    monkeypatch.setattr(cx, "find_program", lambda: "/usr/local/bin/codex")
+    monkeypatch.setattr(
+        chatgpt_sign_in,
+        "access_token",
+        AsyncMock(side_effect=chatgpt_sign_in.SignInNeeded("Connect ChatGPT in Settings.")),
+    )
+    with pytest.raises(SpawnNotSupportedError, match="Connect ChatGPT"):
+        await provider_with_fn.spawn_subagent(name="cx-signed-out", prompt="test")
+    assert claude_calls == []
+
+
+@pytest.mark.asyncio
+async def test_codex_runtime_provider_invoke_skill_uses_agentfile_and_spawn_subagent(tmp_path, monkeypatch):
+    from services import runtime_provider as rp
+
+    provider = cx.CodexRuntimeProvider()
+    with pytest.raises(ValueError, match="bogus-codex-skill"):
+        await provider.invoke_skill("bogus-codex-skill")
+
+    recipe = tmp_path / "demo.agent"
+    recipe.write_text("NAME demo\nPROMPT Check project status\n", encoding="utf-8")
+    spawn_mock = AsyncMock()
+    monkeypatch.setattr(rp, "resolve_skill_agentfile", lambda sid: recipe if sid == "demo" else None)
+    monkeypatch.setattr(provider, "spawn_subagent", spawn_mock)
+
+    await provider.invoke_skill("/demo", repo_path=str(tmp_path))
+    spawn_mock.assert_awaited_once()
+    call_kwargs = spawn_mock.call_args.kwargs
+    assert "Check project status" in call_kwargs["prompt"]
+    assert call_kwargs["repo_path"] == str(tmp_path)
+    assert call_kwargs["extra"]["skill_id"] == "demo"

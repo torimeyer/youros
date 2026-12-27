@@ -356,6 +356,10 @@ def default_provider(spawn_fn: Optional[SpawnFn] = None) -> RuntimeProvider:
         from services.gemini_cli_provider import GeminiCliRuntimeProvider
         return GeminiCliRuntimeProvider(spawn_fn=spawn_fn)
 
+    if runtime == "codex":
+        from services.codex_provider import CodexRuntimeProvider
+        return CodexRuntimeProvider(spawn_fn=spawn_fn)
+
     from services.claude_code_provider import ClaudeCodeRuntimeProvider
     return ClaudeCodeRuntimeProvider(spawn_fn=spawn_fn)
 

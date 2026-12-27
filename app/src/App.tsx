@@ -60,6 +60,7 @@ const AgentfileEditor = lazy(() => import('./pages/AgentfileEditor'))
 const MySetup = lazy(() => import('./pages/MySetup'))
 const BreakRoom = lazy(() => import('./pages/BreakRoom'))
 const Projects = lazy(() => import('./pages/Projects'))
+const MorePage = lazy(() => import('./pages/MorePage'))
 const QuickCaptureModal = lazy(() => import('./components/QuickCaptureModal'))
 
 function CaptureDeepLink() {
@@ -427,6 +428,7 @@ export default function App() {
           <Route path="privacy" element={<PrivacyPolicy />} />
           <Route path="about" element={<AboutYourOS />} />
           <Route path="my-setup" element={<MySetup />} />
+          <Route path="more" element={<MorePage />} />
           {enterpriseEnabled && (
             <>
               <Route path="executive-summary" element={<ExecutiveSummary />} />

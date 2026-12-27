@@ -419,7 +419,7 @@ select:not([multiple]):not([size]):disabled {
 }
 
 /* Mobile touch ergonomics & iOS safe-area insets */
-@media (max-width: 768px) {
+@media (max-width: 1023px) {
   input,
   textarea,
   select {

@@ -6,10 +6,10 @@ Website: [getyouros.com](https://getyouros.com) · [Install guide](https://getyo
 
 ## Why yourOS if you already use Claude Code?
 
-Terminal coding tools do great work inside a single window, then lose the broader picture the moment that session closes. yourOS gives **Claude**, **Gemini** (via Antigravity or Gemini CLI), and **Codex** (chat-only; parallel background agents run on Claude Code) a persistent local workspace powered by [ostk](https://ostk.ai):
+Terminal coding tools do great work inside a single window, then lose the broader picture the moment that session closes. yourOS gives **Claude**, **Gemini** (via Antigravity, Gemini CLI, or API), and **Codex** a persistent local workspace powered by [ostk](https://ostk.ai):
 
 - **Specs, tasks, and memory that carry across sessions:** Turn rough ideas into structured specs, break specs into dependency-linked tasks, and keep full context across restarts.
-- **Supervise background agents in one place:** Dispatch Claude Code background agents in separate git worktrees (to prevent branch collisions), watch live progress, review permissions, and inspect commit and test receipts before merging.
+- **Supervise background agents in one place:** Dispatch Claude Code, Gemini, and Codex background agents in separate git worktrees (to prevent branch collisions), watch live progress, review permissions, and inspect commit and test receipts before merging.
 - **Subscription-first with no surprise charges:** Runs your own installed CLIs and connected accounts (Claude Code, Gemini via [Antigravity](https://antigravity.google/download) or Gemini CLI, and optional Codex CLI via Sign in with ChatGPT). API keys are optional and never used as a silent fallback unless you turn that on in Settings.
 - **Switch models mid-conversation:** Start with Claude, ask Gemini or Codex for a second opinion, and switch back. Each model receives the conversation so far.
 
@@ -188,10 +188,10 @@ Opening yourOS for the first time launches a three-step setup wizard:
 ## What's Inside
 
 - **Dashboard:** Smart focus card, daily summary, session diff ("What Changed"), and quick launch actions.
-- **Chat:** Multi-tab chat across Claude, Gemini (Antigravity or CLI), and Codex (chat-only; parallel background agents run on Claude Code), streaming tool execution, file and image attachments, and quick task creation.
+- **Chat:** Multi-tab chat across Claude, Gemini (Antigravity, Gemini CLI, or API), and Codex with guarded tool execution, file and image attachments, and quick task creation.
 - **Specs:** Draft specs, promote approved designs, and decompose specs directly into dependency-ordered tasks.
 - **Tasks:** Priorities (`P0` to `P3`), labels, dependency graphs (`blocks` / `needs`), pre-flight context briefings, duplicate health checks, and attributed git commits.
-- **Agents:** Spawn Claude Code background agents in separate git worktrees to prevent branch collisions, monitor live progress, delegate tasks, and edit `Agentfile` recipes.
+- **Agents:** Spawn Claude Code, Gemini, and Codex background agents in separate git worktrees to prevent branch collisions, monitor live progress, delegate tasks, and edit `Agentfile` recipes.
 - **Agent & Chat Permissions:** Parallel background work runs with an autonomous default so agents can complete multi-step tasks without blocking, with an option in **Settings > Agent & Chat Permissions** to ask before commands or edits. Built-in shell and email tools in chat always ask for a one-time confirmation before running.
 - **Ideas:** Fast thought capture with automatic topic clustering and one-click promotion into tasks.
 - **Activity & Safe Undo:** Chronological history of agent runs, commits, specs, and task milestones, plus Safe Activity Undo to preview a secret-redacted diff and cleanly revert supported agent commits or chat file edits (refuses to run if you have uncommitted edits or merge commits, and aborts automatically on conflicts).
@@ -233,7 +233,7 @@ yourOS is built directly on [ostk](https://ostk.ai), a local coordination kernel
 
 ## Connecting AI Providers and Integrations
 
-- **Claude Code, Gemini, and Codex (subscription-first, no API key required):** yourOS runs your own installed CLIs and connected accounts: Claude Code (`@anthropic-ai/claude-code`), Gemini via [Antigravity](https://antigravity.google/download) or Gemini CLI (with a Gemini Code Assist license), and optional Codex CLI via Sign in with ChatGPT (chat-only; parallel background agents run on Claude Code). yourOS detects active CLI sessions automatically during setup and in **Settings**.
+- **Claude Code, Gemini, and Codex (subscription-first, no API key required):** yourOS runs your own installed CLIs and connected accounts: Claude Code (`@anthropic-ai/claude-code`), Gemini via [Antigravity](https://antigravity.google/download) or Gemini CLI (with a Gemini Code Assist license), and optional Codex CLI via Sign in with ChatGPT. All three support guarded chat execution (Antigravity remains read-only in chat) and parallel background agents in isolated git worktrees. yourOS detects active CLI sessions automatically during setup and in **Settings**.
 - **API Keys (optional, never a silent fallback):** You can paste an Anthropic API key or Gemini API key directly in **Settings** (or copy `api/.env.example` to `api/.env`). API keys are optional and are never used as a silent fallback if your subscription cannot answer unless you explicitly opt in under Settings.
 - **Google Cloud / Vertex AI:** If you have `gcloud auth application-default login` configured locally, Gemini calls can authenticate through Application Default Credentials without a separate API key.
 - **Google OAuth (optional):** To sign in with your own Google OAuth client, create a Web Application OAuth 2.0 Client ID in [Google Cloud Console](https://console.cloud.google.com/apis/credentials), add `http://localhost:8000/api/auth/google/callback` as an authorized redirect URI, and add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` to `api/.env` (see `api/.env.example`) or upload credentials in **Settings**.

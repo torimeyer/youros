@@ -11,8 +11,8 @@ All user data is stored in `~/.youros/` (owner-only `0700` directory; credential
 | File or folder | What it holds |
 |---|---|
 | `~/.youros/settings.json` | Theme, model preference, API keys, Gemini OAuth tokens |
-| `~/.youros/chatgpt_sign_in.json` | ChatGPT OAuth tokens for Codex chat (owner-only `0600`; yourOS keeps its own sign-in and never reads Codex CLI's credentials) |
-| `~/.youros/codex-home/` | Isolated `CODEX_HOME` folder (`0700`) used when running Codex chat with tools disabled |
+| `~/.youros/chatgpt_sign_in.json` | ChatGPT OAuth tokens for Codex (owner-only `0600`; yourOS keeps its own sign-in and never reads Codex CLI's credentials) |
+| `~/.youros/codex-home/` | Isolated `CODEX_HOME` folder (`0700`) used when running Codex chat (Codex's own OS shell, file, and browser tools remain disabled; guarded actions run through yourOS's approval-gated tool executor) |
 | `~/.youros/github_token.json` | Your GitHub personal access token |
 | `~/.youros/google_token.json` | Google Drive/Calendar/Gmail OAuth tokens |
 | `~/.youros/google_credentials.json` | Google OAuth app credentials |
@@ -41,13 +41,13 @@ Code references: `api/services/youros_paths.py`, `api/services/secret_files.py`,
 When you send a message, the text goes to whichever model provider you picked in Settings:
 
 - **Claude via Claude Code** (default): message is sent to the local Claude Code process, which uses your existing Claude subscription. No API key is stored by yourOS.
-- **Gemini via Antigravity**: message is sent to Google's own Antigravity program on your computer, which uses your existing Google plan. yourOS never reads its sign-in. In chat, Antigravity runs with every tool turned off, so it cannot open files, run commands, or browse.
-- **Gemini via Gemini CLI**: message is sent to the local Gemini CLI process using your existing Google login. No API key is stored by yourOS.
-- **Codex via Codex CLI / ChatGPT plan**: message is sent to your locally installed `codex` CLI (`codex app-server`) authenticated with your ChatGPT plan sign-in (`~/.youros/chatgpt_sign_in.json`, `0600`) and goes to OpenAI (`api.openai.com`) only when you pick Codex. In chat, Codex runs inside its own `0700` settings folder (`~/.youros/codex-home/`) with command, file, and browser tools turned off. Codex is chat-only; parallel background agents run on Claude Code.
+- **Gemini via Antigravity**: message is sent to Google's own Antigravity program on your computer, which uses your existing Google plan. yourOS never reads its sign-in. In chat, Antigravity remains read-only with every tool turned off, so it cannot open files, run commands, or browse.
+- **Gemini via Gemini CLI**: message is sent to the local Gemini CLI process using your existing Google login. No API key is stored by yourOS. Tool execution follows your workspace policy and stays read-only in Plan mode or sealed/locked workspaces.
+- **Codex via Codex CLI / ChatGPT plan**: message is sent to your locally installed `codex` CLI (`codex app-server`) authenticated with your ChatGPT plan sign-in (`~/.youros/chatgpt_sign_in.json`, `0600`) and goes to OpenAI (`api.openai.com`) only when you pick Codex (or approve cross-model delegation to Codex). In chat, Codex runs inside its own `0700` settings folder (`~/.youros/codex-home/`) in a read-only sandbox with Codex's own OS shell, file, plugin, and browser tools turned off. On tool-enabled chat turns (and never in Plan mode, sealed/locked workspaces, or read-only broadcasts), Codex can invoke allowlisted yourOS tools through yourOS's guarded tool executor with one-time in-app approval gates for risky actions. Parallel Codex background agents run in isolated git worktrees (to prevent branch collisions).
 - **Anthropic API key**: message is sent to `api.anthropic.com` using the key you pasted.
-- **Gemini API key or OAuth**: message is sent to Google's Gemini API.
+- **Gemini API key or OAuth**: message is sent to Google's Gemini API, with guarded tool execution routed through yourOS's tool executor and approval gates on tool-enabled turns (disabled in Plan mode and sealed/locked workspaces).
 
-When you switch models in a chat, the new model receives the conversation so far, including what the other model said. yourOS tells you this the first time.
+When you switch models in a chat, the new model receives the conversation so far, including what the other model said. yourOS tells you this the first time. Cross-model delegation (asking another AI provider to help via `delegate_to_model`) requires one-time in-app approval before sending context to a different provider, unless you explicitly turn on automatic cross-model delegation in Settings.
 
 yourOS stores your conversations only in the local chat history in `~/.youros/`. Claude Code, Antigravity, Gemini CLI, and Codex also keep their own history on your computer and with their companies. Deleting a chat in yourOS does not delete those copies.
 

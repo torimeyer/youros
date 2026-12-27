@@ -124,3 +124,56 @@ async def test_delete_memory():
     assert resp.status_code == 200
     assert resp.json()["ok"] is True
     mock_clear.assert_called_once_with("test-agent")
+
+
+@pytest.mark.asyncio
+async def test_post_remove_user_memory_bullet_and_zero_collision_with_agent_delete(
+    tmp_path, monkeypatch
+):
+    import services.user_memory_store as user_store
+
+    mem_file = tmp_path / "MEMORY.md"
+    mem_file.write_text(
+        "# Preferences\n"
+        "- No jargon <!-- added 2026-05-17T01:00Z -->\n"
+        "- No jargon <!-- added 2026-05-17T02:00Z -->\n"
+        "# Facts\n"
+        "- Ships daily\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(user_store, "_MEMORY_PATH", mem_file)
+    user_store._cached_mtime = -1.0
+    user_store._cached_content = ""
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # Remove only the second duplicate bullet by line_index
+        resp = await client.post(
+            "/api/memory/user/remove-bullet",
+            json={"bullet_text": "No jargon", "line_index": 2},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data == {
+            "ok": True,
+            "bullet_count": 2,
+            "removed": "No jargon",
+            "section": "Preferences",
+        }
+        text_after = mem_file.read_text(encoding="utf-8")
+        assert "2026-05-17T01:00Z" in text_after
+        assert "2026-05-17T02:00Z" not in text_after
+
+        # Missing bullet returns 404
+        missing_resp = await client.post(
+            "/api/memory/user/remove-bullet",
+            json={"bullet_text": "Nonexistent bullet"},
+        )
+        assert missing_resp.status_code == 404
+
+        # Full FastAPI routing still resolves DELETE /api/memory/{agent_name} without collision
+        with patch("routers.memory.mem.clear_memory") as mock_clear:
+            del_resp = await client.delete("/api/memory/user")
+        assert del_resp.status_code == 200
+        assert del_resp.json()["ok"] is True
+        mock_clear.assert_called_once_with("user")

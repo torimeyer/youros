@@ -3971,9 +3971,9 @@ export default function Agents() {
                     padding="md"
                   >
                     <div className={`flex flex-wrap items-center justify-between gap-3 min-w-0${isActiveExpanded ? " mb-3" : ""}`}>
-                      <div className="flex items-center gap-3 flex-wrap min-w-0 flex-1 basis-72">
+                      <div className="flex items-center gap-x-3 gap-y-2 flex-wrap min-w-0 flex-1 basis-72">
                         <span
-                          className="flex flex-col min-w-0"
+                          className="flex flex-col min-w-0 w-full sm:w-auto"
                           title={agentTitleParts(agent).secondary ? `${agentTitleParts(agent).primary} (${agent.name})` : agentTitleParts(agent).primary}
                         >
                           <span className="text-slate-900 dark:text-white font-semibold leading-tight line-clamp-2 break-words">{agentTitleParts(agent).primary}</span>
@@ -4451,12 +4451,12 @@ export default function Agents() {
                         className={`bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-3${showInactive && isInactive ? " opacity-50" : ""}`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-                          <div className="flex items-center gap-3 min-w-0 flex-1 basis-64">
+                          <div className="flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1.5 min-w-0 flex-1 basis-64">
                             <span
-                              className="flex flex-col min-w-0"
+                              className="flex flex-col min-w-0 w-full sm:w-auto"
                               title={agentTitleParts(agent).secondary ? `${agentTitleParts(agent).primary} (${agent.name})` : agent.name}
                             >
-                              <span className="text-slate-900 dark:text-white font-medium leading-tight truncate">{agentTitleParts(agent).primary}</span>
+                              <span className="text-slate-900 dark:text-white font-medium leading-tight line-clamp-2 break-words sm:line-clamp-1">{agentTitleParts(agent).primary}</span>
                               {agentTitleParts(agent).secondary && (
                                 <span className="text-slate-600 dark:text-slate-400 text-xs leading-tight truncate">{agentTitleParts(agent).secondary}</span>
                               )}

@@ -26,7 +26,7 @@ for line in sys.stdin:
     m = json.loads(line)
     method = m.get("method")
     if method == "initialize":
-        note(client=m["params"]["clientInfo"])
+        note(client=m["params"]["clientInfo"], init_params=m["params"])
         out(id=m["id"], result={"userAgent": "x"})
     elif method == "thread/start":
         note(thread=m["params"])
@@ -46,6 +46,73 @@ for line in sys.stdin:
             for n, ask in enumerate(("item/commandExecution/requestApproval", "item/permissions/requestApproval")):
                 out(id=900 + n, method=ask, params={"command": "rm -rf /"})
                 note(answer=json.loads(sys.stdin.readline()))
+        if mode == "tool_call":
+            out(
+                id=910,
+                method="item/tool/call",
+                params={
+                    "callId": "call-1",
+                    "tool": "read_file",
+                    "arguments": {"path": "README.md"},
+                    "threadId": "thr1",
+                    "turnId": "t1",
+                },
+            )
+            note(tool_reply=json.loads(sys.stdin.readline()))
+        if mode == "tool_call_disallowed":
+            out(
+                id=911,
+                method="item/tool/call",
+                params={
+                    "callId": "call-bad",
+                    "tool": "evil_shell",
+                    "arguments": {"cmd": "id"},
+                    "threadId": "thr1",
+                    "turnId": "t1",
+                },
+            )
+            note(tool_reply=json.loads(sys.stdin.readline()))
+        if mode == "tool_call_wrong_thread":
+            out(
+                id=912,
+                method="item/tool/call",
+                params={
+                    "callId": "call-thr",
+                    "tool": "read_file",
+                    "arguments": {"path": "README.md"},
+                    "threadId": "wrong-thread",
+                    "turnId": "t1",
+                },
+            )
+            note(tool_reply=json.loads(sys.stdin.readline()))
+        if mode == "tool_call_bad_args":
+            out(
+                id=913,
+                method="item/tool/call",
+                params={
+                    "callId": "call-args",
+                    "tool": "read_file",
+                    "arguments": ["not-a-dict"],
+                    "threadId": "thr1",
+                    "turnId": "t1",
+                },
+            )
+            note(tool_reply=json.loads(sys.stdin.readline()))
+        if mode == "tool_call_and_ask":
+            out(
+                id=914,
+                method="item/tool/call",
+                params={
+                    "callId": "call-ok",
+                    "tool": "read_file",
+                    "arguments": {"path": "README.md"},
+                    "threadId": "thr1",
+                    "turnId": "t1",
+                },
+            )
+            note(tool_reply=json.loads(sys.stdin.readline()))
+            out(id=915, method="item/commandExecution/requestApproval", params={"command": "rm -rf /"})
+            note(answer=json.loads(sys.stdin.readline()))
         if mode in ("limit", "failed"):
             msg = "subscription_sharing_usage_limit_exceeded" if mode == "limit" else "weird sk-secret-detail"
             out(method="error", params={"error": {"message": msg}, "willRetry": False})

@@ -247,3 +247,33 @@ def test_switching_between_claude_code_and_gemini_providers_changes_features():
     # Both satisfy the RuntimeProvider Protocol.
     assert isinstance(cc, RuntimeProvider)
     assert isinstance(ge, RuntimeProvider)
+
+
+def test_codex_runtime_provider_features_and_default_provider_selection(monkeypatch):
+    from services.codex_provider import CodexRuntimeProvider
+    from services.settings_store import settings_store
+
+    p = CodexRuntimeProvider()
+    assert isinstance(p, RuntimeProvider)
+    assert p.display_name == "Codex"
+    assert p.features() == {
+        Feature.STREAMING,
+        Feature.SUBAGENTS,
+        Feature.ISOLATION,
+        Feature.WORKTREES,
+    }
+    assert Feature.PLAN_MODE not in p.features()
+    assert Feature.MONITOR not in p.features()
+    assert Feature.HOOKS not in p.features()
+
+    monkeypatch.delenv("YOUROS_RUNTIME", raising=False)
+    monkeypatch.setattr(
+        settings_store,
+        "get",
+        lambda key, default=None: "codex" if key == "default_provider" else default,
+    )
+    selected = default_provider()
+    assert isinstance(selected, CodexRuntimeProvider)
+
+    monkeypatch.setenv("YOUROS_RUNTIME", "codex")
+    assert isinstance(default_provider(), CodexRuntimeProvider)

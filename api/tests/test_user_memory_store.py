@@ -171,6 +171,67 @@ class TestRemoveBullet:
         assert "plain language" not in content
 
 
+class TestRemoveBulletAt:
+    def test_removes_only_first_match_when_duplicates_exist(self, tmp_memory_path):
+        tmp_memory_path.write_text(
+            "# Preferences\n"
+            "- Keep answers short <!-- added 2026-05-17T01:00Z -->\n"
+            "- Keep answers short <!-- added 2026-05-17T02:00Z -->\n"
+            "# Facts\n"
+            "- Lives in Austin\n",
+            encoding="utf-8",
+        )
+        ok, removed, section = store.remove_bullet_at("Keep answers short")
+        assert ok is True
+        assert removed == "Keep answers short"
+        assert section == "Preferences"
+        remaining = tmp_memory_path.read_text(encoding="utf-8")
+        assert remaining.count("Keep answers short") == 1
+        assert "2026-05-17T01:00Z" not in remaining
+        assert "2026-05-17T02:00Z" in remaining
+        assert "Lives in Austin" in remaining
+
+    def test_removes_exact_line_index_when_provided_and_matching(self, tmp_memory_path):
+        tmp_memory_path.write_text(
+            "# Preferences\n"
+            "- Keep answers short <!-- added 2026-05-17T01:00Z -->\n"
+            "- Keep answers short <!-- added 2026-05-17T02:00Z -->\n",
+            encoding="utf-8",
+        )
+        ok, removed, section = store.remove_bullet_at("Keep answers short", line_index=2)
+        assert ok is True
+        assert removed == "Keep answers short"
+        assert section == "Preferences"
+        remaining = tmp_memory_path.read_text(encoding="utf-8")
+        assert "2026-05-17T01:00Z" in remaining
+        assert "2026-05-17T02:00Z" not in remaining
+
+    def test_falls_back_to_first_exact_match_if_line_index_stale(self, tmp_memory_path):
+        tmp_memory_path.write_text(
+            "# Facts\n"
+            "- Builds local tools\n"
+            "- Prefers plain English\n",
+            encoding="utf-8",
+        )
+        ok, removed, section = store.remove_bullet_at("- Prefers plain English", line_index=0)
+        assert ok is True
+        assert removed == "Prefers plain English"
+        assert section == "Facts"
+        assert "Builds local tools" in tmp_memory_path.read_text(encoding="utf-8")
+        assert "Prefers plain English" not in tmp_memory_path.read_text(encoding="utf-8")
+
+    def test_not_found_returns_false_and_preserves_file(self, tmp_memory_path):
+        original = "# Preferences\n- Use plain language\n"
+        tmp_memory_path.write_text(original, encoding="utf-8")
+        ok, removed, section = store.remove_bullet_at("Does not exist")
+        assert (ok, removed, section) == (False, "", "")
+        assert tmp_memory_path.read_text(encoding="utf-8") == original
+
+    def test_missing_file_returns_false(self, tmp_memory_path):
+        assert not tmp_memory_path.exists()
+        assert store.remove_bullet_at("Anything") == (False, "", "")
+
+
 class TestRestoreUndo:
     def test_restore_returns_true_after_remove(self, tmp_memory_path):
         store.append_bullet("Preferences", "use plain language")

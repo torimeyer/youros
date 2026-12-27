@@ -5,6 +5,8 @@ etc.) and executes them safely within the workspace boundary.
 """
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 import ipaddress
 import json
 import os
@@ -24,6 +26,68 @@ from services.youros_paths import youros_home
 
 WORKSPACE = PROJECT_ROOT
 COMMAND_TIMEOUT = 120  # seconds
+
+# Tools that mutate files, workspace state, external services, background tasks,
+# or delegate execution to another model. Stripped and blocked whenever the
+# active isolation policy is "sealed" or "locked".
+_MUTATING_TOOLS: frozenset[str] = frozenset({
+    "write_file",
+    "edit_file",
+    "run_command",
+    "create_task",
+    "create_tasks_from_spec",
+    "build_tasks_from_file",
+    "build_from_recent_tasks",
+    "close_task",
+    "git_commit",
+    "create_calendar_event",
+    "send_email",
+    "delete_emails",
+    "upload_to_drive",
+    "spawn_agent",
+    "chat_schedule_wakeup",
+    "chat_monitor",
+    "delegate_to_model",
+})
+
+# Per-turn ContextVars populated while a chat provider runs tools so
+# delegate_to_model knows the originating websocket, tab, provider, and depth.
+current_ws: ContextVar[Any] = ContextVar("tool_executor_current_ws", default=None)
+current_tab_id: ContextVar[str] = ContextVar("tool_executor_current_tab_id", default="")
+current_provider: ContextVar[str] = ContextVar("tool_executor_current_provider", default="")
+delegation_depth: ContextVar[int] = ContextVar("tool_executor_delegation_depth", default=0)
+
+
+@contextmanager
+def tool_turn_context(
+    websocket: Any = None,
+    tab_id: str = "",
+    provider: str = "",
+    depth: Optional[int] = None,
+):
+    """Bind per-turn tool execution metadata in ContextVars for the duration of a block."""
+    tok_ws = current_ws.set(websocket)
+    tok_tab = current_tab_id.set(tab_id or "")
+    tok_prov = current_provider.set((provider or "").strip().lower())
+    tok_depth = delegation_depth.set(depth) if depth is not None else None
+    try:
+        yield
+    finally:
+        current_ws.reset(tok_ws)
+        current_tab_id.reset(tok_tab)
+        current_provider.reset(tok_prov)
+        if tok_depth is not None:
+            delegation_depth.reset(tok_depth)
+
+
+def _is_sealed_or_locked() -> bool:
+    """Return True when enterprise or personal isolation policy is sealed or locked."""
+    try:
+        from services import policy_enforcement
+
+        return policy_enforcement.get_isolation_level() in ("sealed", "locked")
+    except Exception:
+        return False
 
 # Directories containing secrets or private user data that chat tools must never read.
 _SECRET_DIR_PARTS = frozenset({".ssh", ".aws", ".gnupg"})
@@ -1005,6 +1069,42 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": ["query"],
         },
     },
+    {
+        "name": "delegate_to_model",
+        "description": (
+            "Delegate a focused subtask to another AI model (claude, gemini, or codex) and return its output. "
+            "Use this when another model is better suited for a specific step. "
+            "Unless auto cross-model delegation is enabled in Settings, the first call returns a preview "
+            "and an approval_id so the user can approve sending this step to the target model in the app."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "target": {
+                    "type": "string",
+                    "description": "Target AI provider to delegate to: claude, gemini, or codex.",
+                    "enum": ["claude", "gemini", "codex"],
+                },
+                "task": {
+                    "type": "string",
+                    "description": "Clear, self-contained instructions for the subtask to perform.",
+                },
+                "context": {
+                    "type": "string",
+                    "description": "Optional background context, file snippets, or constraints for the subtask.",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Optional short explanation of why this model was chosen for the step.",
+                },
+                "approval_id": {
+                    "type": "string",
+                    "description": "The approval_id from the preview, usable once after the user approves it in the app.",
+                },
+            },
+            "required": ["target", "task"],
+        },
+    },
 ]
 
 
@@ -1016,6 +1116,8 @@ async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
 
     if not remote_tools_allowed():
         raise PermissionError("Mac tools are disabled for remote chat requests")
+    if name in _MUTATING_TOOLS and _is_sealed_or_locked():
+        return f"Error: Tool '{name}' is blocked under the current read-only isolation policy."
     try:
         if name == "read_file":
             return await _read_file(input_data["path"])
@@ -1167,6 +1269,14 @@ async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
             return json.dumps(contacts, default=str)
         elif name == "search_drive":
             return "Drive search not yet implemented."
+        elif name == "delegate_to_model":
+            return await _delegate_to_model(
+                target=str(input_data.get("target") or ""),
+                task=str(input_data.get("task") or ""),
+                context=str(input_data.get("context") or ""),
+                reason=str(input_data.get("reason") or ""),
+                approval_id=str(input_data.get("approval_id") or ""),
+            )
         else:
             return f"Unknown tool: {name}"
     except Exception as e:
@@ -2656,3 +2766,196 @@ async def _chat_monitor(input_data: dict[str, Any]) -> str:
         f"Monitor started for '{label}'. Watching '{command}' for '{pattern}'. "
         f"Chat will resume when the pattern is found or after {int(timeout_s)}s."
     )
+
+
+class _DelegationProxyWS:
+    """WebSocket proxy isolating a delegated child turn inside a parent turn.
+
+    Suppresses child terminal/header frames (done, model_label, backend_active,
+    error), captures child errors so the parent turn stays alive, buffers child
+    token text as the tool result, and forwards child tool_use/tool_result
+    frames tagged with actor and delegated_by.
+    """
+
+    def __init__(self, parent_ws: Any, target: str, delegated_by: str) -> None:
+        self._parent_ws = parent_ws
+        self._target = target
+        self._delegated_by = delegated_by
+        self.collected_tokens: list[str] = []
+        self.errors: list[str] = []
+
+    @property
+    def text(self) -> str:
+        return "".join(self.collected_tokens)
+
+    async def send_json(self, data: dict[str, Any]) -> None:
+        if not isinstance(data, dict):
+            return
+        msg_type = data.get("type")
+        if msg_type in ("done", "model_label", "backend_active"):
+            return
+        if msg_type == "error":
+            err = data.get("data")
+            self.errors.append(str(err) if err is not None else "Unknown delegated model error")
+            return
+        if msg_type in ("token", "text"):
+            chunk = data.get("data")
+            if isinstance(chunk, str):
+                self.collected_tokens.append(chunk)
+            return
+        if msg_type in ("tool_use", "tool_result"):
+            inner = data.get("data")
+            if isinstance(inner, dict):
+                tagged_data = {
+                    **inner,
+                    "actor": self._target,
+                    "delegated_by": self._delegated_by,
+                }
+                frame = {**data, "data": tagged_data}
+            else:
+                frame = {**data, "actor": self._target, "delegated_by": self._delegated_by}
+            if self._parent_ws is not None:
+                try:
+                    await self._parent_ws.send_json(frame)
+                except Exception:
+                    pass
+            return
+        if self._parent_ws is not None and msg_type in ("thinking", "heartbeat", "step_progress"):
+            try:
+                await self._parent_ws.send_json(data)
+            except Exception:
+                pass
+
+
+_VALID_DELEGATION_TARGETS: frozenset[str] = frozenset({"claude", "gemini", "codex"})
+
+
+async def _delegate_to_model(
+    target: str,
+    task: str,
+    context: str = "",
+    reason: str = "",
+    approval_id: str = "",
+) -> str:
+    """Delegate a focused subtask to another AI provider with privacy and isolation guards."""
+    from services.remote_access import remote_tools_allowed
+
+    if not remote_tools_allowed():
+        raise PermissionError("Mac tools are disabled for remote chat requests")
+    if _is_sealed_or_locked():
+        return "Error: Tool 'delegate_to_model' is blocked under the current read-only isolation policy."
+
+    normalized_target = (target or "").strip().lower()
+    if normalized_target not in _VALID_DELEGATION_TARGETS:
+        return (
+            f"Error: Unknown delegation target '{target}'. "
+            "Choose one of: claude, gemini, codex."
+        )
+
+    clean_task = (task or "").strip()
+    if not clean_task:
+        return "Error: 'task' cannot be empty when delegating to another model."
+
+    depth = delegation_depth.get()
+    if depth >= 1:
+        return "Delegation cannot be nested further. Complete this step directly."
+
+    caller = (current_provider.get() or "").strip().lower()
+    if caller and normalized_target == caller:
+        return "You are already running as that model. Use your own tools directly."
+
+    from services import settings_store as _settings_store_mod
+    from services import tool_approvals
+
+    allow_auto = (
+        _settings_store_mod.settings_store.get("allow_auto_cross_model_delegation", False)
+        is True
+    )
+    if not allow_auto:
+        approval_args = {"target": normalized_target, "task": clean_task[:200]}
+        if not approval_id:
+            return _approval_preview(
+                "delegate_to_model",
+                approval_args,
+                f"delegating this step to {normalized_target.capitalize()}",
+            )
+        if not tool_approvals.consume(approval_id, "delegate_to_model", approval_args):
+            return (
+                "Error: delegating this step was not approved in the app, or the approval expired, "
+                "was already used, or was for a different task. Call delegate_to_model without "
+                "approval_id to ask again."
+            )
+
+    parent_ws = current_ws.get()
+    if parent_ws is not None:
+        try:
+            await parent_ws.send_json({
+                "type": "execution_provider",
+                "data": {
+                    "actor": normalized_target,
+                    "delegated_by": caller,
+                    "label": f"Delegated to {normalized_target.capitalize()}",
+                },
+            })
+        except Exception:
+            pass
+
+    prompt_parts = [clean_task]
+    if context and context.strip():
+        prompt_parts.append(f"Context:\n{context.strip()}")
+    if reason and reason.strip():
+        prompt_parts.append(f"Delegation reason: {reason.strip()}")
+    child_messages = [{"role": "user", "content": "\n\n".join(prompt_parts)}]
+
+    proxy_ws = _DelegationProxyWS(parent_ws, target=normalized_target, delegated_by=caller)
+
+    from services import chat_revision
+    from services.chat_providers import _accepts_kwarg, chat_service
+
+    rev_tok = chat_revision.current_chat.set(None)
+    result_text = ""
+    try:
+        with tool_turn_context(
+            websocket=proxy_ws,
+            tab_id="",
+            provider=normalized_target,
+            depth=depth + 1,
+        ):
+            if normalized_target == "claude":
+                result_text = await chat_service.agent_anthropic(
+                    child_messages,
+                    proxy_ws,
+                    tab_id="",
+                    plan_mode=False,
+                )
+            elif normalized_target == "codex":
+                cx_kwargs: dict[str, Any] = {"tab_id": ""}
+                if _accepts_kwarg(chat_service.stream_codex, "use_tools"):
+                    cx_kwargs["use_tools"] = True
+                if _accepts_kwarg(chat_service.stream_codex, "plan_mode"):
+                    cx_kwargs["plan_mode"] = False
+                result_text = await chat_service.stream_codex(
+                    child_messages,
+                    proxy_ws,
+                    **cx_kwargs,
+                )
+            elif normalized_target == "gemini":
+                gem_kwargs: dict[str, Any] = {"tab_id": ""}
+                if _accepts_kwarg(chat_service.stream_gemini, "use_tools"):
+                    gem_kwargs["use_tools"] = True
+                if _accepts_kwarg(chat_service.stream_gemini, "plan_mode"):
+                    gem_kwargs["plan_mode"] = False
+                result_text = await chat_service.stream_gemini(
+                    child_messages,
+                    proxy_ws,
+                    **gem_kwargs,
+                )
+    except Exception as exc:
+        return f"Delegated model error: {exc}"
+    finally:
+        chat_revision.current_chat.reset(rev_tok)
+
+    if proxy_ws.errors:
+        return f"Delegated model error: {'; '.join(proxy_ws.errors)}"
+    final_output = (proxy_ws.text or result_text or "").strip()
+    return final_output or f"{normalized_target.capitalize()} returned an empty response."

@@ -2431,7 +2431,7 @@ export default function Tasks() {
                       (runningAgentTaskIds.has(task.id) && task.status !== "closed")
                         ? "ring-1 ring-blue-400/60 "
                         : ""
-                    }bg-white/60 dark:bg-slate-900/60 border rounded-lg px-4 py-3 flex items-center gap-3 cursor-pointer transition-colors ${
+                    }bg-white/60 dark:bg-slate-900/60 border rounded-lg px-4 py-3 flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-2 cursor-pointer transition-colors ${
                       selectedTaskId === task.id
                         ? "border-blue-500/60 bg-blue-500/5"
                         : "border-slate-200 dark:border-slate-800 hover:border-slate-200 dark:hover:border-slate-700"
@@ -2468,7 +2468,7 @@ export default function Tasks() {
                     >
                       #{task.id}
                     </span>
-                    <div className="flex-1 min-w-0">
+                    <div className="flex-1 min-w-[200px] sm:min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         {editingTaskId === task.id ? (
                           <textarea

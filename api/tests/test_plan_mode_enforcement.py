@@ -526,6 +526,7 @@ async def test_gemini_spawn_subagent_and_stream_chat_use_yolo_approval_mode(tmp_
         )
 
     with (
+        patch("services.policy_enforcement.get_isolation_level", return_value="open"),
         patch("services.gemini_cli_provider._find_gemini_binary", return_value="/opt/homebrew/bin/gemini"),
         patch("services.gemini_cli_provider.asyncio.create_subprocess_exec", side_effect=fake_exec),
     ):
@@ -550,6 +551,42 @@ async def test_gemini_spawn_subagent_and_stream_chat_use_yolo_approval_mode(tmp_
         assert "--approval-mode" in argv
         assert argv[argv.index("--approval-mode") + 1] == "yolo"
         assert "--admin-policy" not in argv
+
+
+@pytest.mark.asyncio
+async def test_gemini_stream_chat_enforces_readonly_policy_in_plan_notools_and_sealed_modes():
+    captured_argvs: list[list[str]] = []
+
+    async def fake_exec(*args, **kwargs):
+        captured_argvs.append(list(args))
+        return _FakeProcess(
+            stdout_lines=[
+                _jsonl({"type": "message", "role": "assistant", "content": "safe", "delta": True}),
+                _jsonl({"type": "result", "status": "success", "stats": {"input_tokens": 3, "output_tokens": 2}}),
+            ],
+            return_code=0,
+        )
+
+    ws = _FakeWebSocket()
+    with (
+        patch("services.gemini_cli_provider._find_gemini_binary", return_value="/opt/homebrew/bin/gemini"),
+        patch("services.gemini_cli_provider.asyncio.create_subprocess_exec", side_effect=fake_exec),
+    ):
+        with patch("services.policy_enforcement.get_isolation_level", return_value="open"):
+            await gcp.stream_chat([{"role": "user", "content": "draft plan"}], ws, plan_mode=True)
+            await gcp.stream_chat([{"role": "user", "content": "no tools"}], ws, use_tools=False)
+        with patch("services.policy_enforcement.get_isolation_level", return_value="sealed"):
+            await gcp.stream_chat([{"role": "user", "content": "sealed chat"}], ws)
+        with patch("services.policy_enforcement.get_isolation_level", return_value="supervised"):
+            await gcp.stream_chat([{"role": "user", "content": "supervised chat"}], ws)
+
+    assert len(captured_argvs) == 4
+    expected_policy = str(gcp.get_readonly_policy_path())
+    for argv in captured_argvs[:3]:
+        assert argv[argv.index("--approval-mode") + 1] == "plan"
+        assert argv[argv.index("--admin-policy") + 1] == expected_policy
+    assert captured_argvs[3][captured_argvs[3].index("--approval-mode") + 1] == "default"
+    assert "--admin-policy" not in captured_argvs[3]
 
 
 @pytest.mark.asyncio

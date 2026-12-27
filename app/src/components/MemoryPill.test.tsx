@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { BrowserRouter } from 'react-router-dom'
 import MemoryPill from './MemoryPill'
+import { useAppStore } from '../stores/app'
 
 vi.mock('../lib/api', () => ({
   api: { get: vi.fn() },
@@ -23,6 +24,7 @@ function Wrapper({ children }: { children: React.ReactNode }) {
 describe('MemoryPill', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useAppStore.setState({ chatOpen: true })
   })
 
   it('renders brain icon and "N remembered" label', async () => {
@@ -34,12 +36,44 @@ describe('MemoryPill', () => {
     expect(pill).toHaveTextContent('3 remembered')
   })
 
-  it('navigates to /settings#memory on click', async () => {
+  it('closes chat and navigates to /settings#memory on click when no drawer callback is provided', async () => {
     mockApi.get.mockResolvedValue({ bullet_count: 5, file_exists: true })
     render(<MemoryPill />, { wrapper: Wrapper })
     const pill = await screen.findByTestId('memory-pill')
     fireEvent.click(pill)
+    expect(useAppStore.getState().chatOpen).toBe(false)
     expect(mockNavigate).toHaveBeenCalledWith('/settings#memory')
+  })
+
+  it('calls onOpenDrawer instead of navigating when provided and reflects aria-expanded', async () => {
+    const onOpenDrawer = vi.fn()
+    mockApi.get.mockResolvedValue({ bullet_count: 4, file_exists: true })
+    const { rerender } = render(
+      <MemoryPill onOpenDrawer={onOpenDrawer} isOpen={false} />,
+      { wrapper: Wrapper },
+    )
+    const pill = await screen.findByTestId('memory-pill')
+    expect(pill).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(pill)
+    expect(onOpenDrawer).toHaveBeenCalledTimes(1)
+    expect(mockNavigate).not.toHaveBeenCalled()
+
+    rerender(<MemoryPill onOpenDrawer={onOpenDrawer} isOpen={true} />)
+    expect(screen.getByTestId('memory-pill')).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('refetches /memory/count when refreshKey changes', async () => {
+    mockApi.get
+      .mockResolvedValueOnce({ bullet_count: 2, file_exists: true })
+      .mockResolvedValueOnce({ bullet_count: 6, file_exists: true })
+    const { rerender } = render(<MemoryPill refreshKey={0} />, { wrapper: Wrapper })
+    expect(await screen.findByTestId('memory-pill')).toHaveTextContent('2 remembered')
+
+    rerender(<MemoryPill refreshKey={1} />)
+    await waitFor(() => {
+      expect(screen.getByTestId('memory-pill')).toHaveTextContent('6 remembered')
+    })
+    expect(mockApi.get).toHaveBeenCalledTimes(2)
   })
 
   it('does not render when bullet count is 0', async () => {

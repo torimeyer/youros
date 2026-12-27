@@ -23,6 +23,7 @@ import logging
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 from services.youros_paths import youros_home
 
 _log = logging.getLogger(__name__)
@@ -157,6 +158,87 @@ def remove_bullet(query: str) -> "str | list[str] | None":
         _reset_cache()
 
     return _strip_provenance(matches[0])
+
+
+def remove_bullet_at(
+    bullet_text: str,
+    line_index: Optional[int] = None,
+) -> tuple[bool, str, str]:
+    """Remove exactly one matching bullet line from the memory file.
+
+    Matches by ``line_index`` when provided and that line is a bullet with
+    matching text; otherwise removes the first exact bullet match. Never
+    deletes multiple identical bullets in one call.
+
+    Returns ``(removed_ok, removed_text, section_name)``.
+    """
+    global _undo_snapshot
+
+    needle_clean = _strip_provenance((bullet_text or "").strip())
+    needle = needle_clean[2:].strip() if needle_clean.startswith("- ") else needle_clean
+    if not needle:
+        return (False, "", "")
+
+    path = _memory_path()
+    if not path.exists():
+        return (False, "", "")
+
+    removed_text = ""
+    section_name = ""
+
+    with open(path, "r+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            content = fh.read()
+            lines = content.splitlines(keepends=True)
+
+            sections: list[str] = []
+            current_section = ""
+            for line in lines:
+                stripped = line.lstrip()
+                if stripped.startswith("#"):
+                    current_section = stripped.lstrip("#").strip()
+                sections.append(current_section)
+
+            def _bullet_bare_text(raw_line: str) -> Optional[str]:
+                s = raw_line.lstrip()
+                if not s.startswith("- "):
+                    return None
+                cleaned = _strip_provenance(s)
+                if not cleaned.startswith("- "):
+                    return None
+                return cleaned[2:].strip()
+
+            match_idx: Optional[int] = None
+            if line_index is not None and 0 <= line_index < len(lines):
+                cand = _bullet_bare_text(lines[line_index])
+                if cand is not None and cand == needle:
+                    match_idx = line_index
+
+            if match_idx is None:
+                for idx, line in enumerate(lines):
+                    cand = _bullet_bare_text(line)
+                    if cand is not None and cand == needle:
+                        match_idx = idx
+                        break
+
+            if match_idx is None:
+                return (False, "", "")
+
+            _undo_snapshot = content
+            removed_text = _bullet_bare_text(lines[match_idx]) or needle
+            section_name = sections[match_idx]
+            new_content = "".join(lines[:match_idx] + lines[match_idx + 1 :])
+            fh.seek(0)
+            fh.truncate()
+            fh.write(new_content)
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+    with _cache_lock:
+        _reset_cache()
+
+    return (True, removed_text, section_name)
 
 
 def restore_undo() -> bool:
