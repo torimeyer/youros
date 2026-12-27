@@ -38,7 +38,8 @@ describe('MobileBottomNav', () => {
     })
   })
 
-  it('renders Chat, Agents, Tasks, and More tabs in phone-first order', () => {
+  it('renders Chat, Agents, Tasks, Settings, and More tabs in default order', () => {
+    useAppStore.setState({ mobileNavPins: ['chat', 'agents', 'tasks', 'settings', 'more'] })
     render(
       <MemoryRouter initialEntries={['/more']}>
         <MobileBottomNav />
@@ -50,25 +51,29 @@ describe('MobileBottomNav', () => {
       'mobile-nav-chat',
       'mobile-nav-agents',
       'mobile-nav-tasks',
+      'mobile-nav-settings',
       'mobile-nav-more',
     ])
     expect(screen.getByTestId('mobile-nav-more')).toHaveAttribute('aria-current', 'page')
     expect(screen.queryByTestId('mobile-nav-agents-badge')).not.toBeInTheDocument()
   })
 
-  it('marks More active on secondary pages like Home and Settings when chat is closed', () => {
+  it('marks Settings active when on the settings page', () => {
+    useAppStore.setState({ mobileNavPins: ['chat', 'agents', 'tasks', 'settings', 'more'] })
     render(
       <MemoryRouter initialEntries={['/settings']}>
         <MobileBottomNav />
       </MemoryRouter>,
     )
 
-    expect(screen.getByTestId('mobile-nav-more')).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('mobile-nav-settings')).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('mobile-nav-more')).not.toHaveAttribute('aria-current')
     expect(screen.getByTestId('mobile-nav-agents')).not.toHaveAttribute('aria-current')
     expect(screen.getByTestId('mobile-nav-tasks')).not.toHaveAttribute('aria-current')
   })
 
   it('shows live running agent badge when agents are active', () => {
+    useAppStore.setState({ mobileNavPins: ['chat', 'agents', 'tasks', 'settings', 'more'] })
     useRunningAgentsStore.setState({
       count: 3,
       agents: [
@@ -90,6 +95,7 @@ describe('MobileBottomNav', () => {
   })
 
   it('activates chat on Chat tap and never toggles it off when already active', () => {
+    useAppStore.setState({ mobileNavPins: ['chat', 'agents', 'tasks', 'settings', 'more'] })
     render(
       <MemoryRouter initialEntries={['/']}>
         <MobileBottomNav />
@@ -104,7 +110,7 @@ describe('MobileBottomNav', () => {
   })
 
   it('closes chat and navigates when Agents, Tasks, or More tab is tapped', () => {
-    useAppStore.setState({ chatOpen: true })
+    useAppStore.setState({ chatOpen: true, mobileNavPins: ['chat', 'agents', 'tasks', 'settings', 'more'] })
     render(
       <MemoryRouter initialEntries={['/']}>
         <LocationDisplay />
@@ -132,6 +138,7 @@ describe('MobileBottomNav', () => {
   })
 
   it('hides the bottom nav while the mobile virtual keyboard is open', () => {
+    useAppStore.setState({ mobileNavPins: ['chat', 'agents', 'tasks', 'settings', 'more'] })
     Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 390 })
     Object.defineProperty(window, 'innerHeight', { writable: true, configurable: true, value: 844 })
     Object.defineProperty(window, 'visualViewport', {

@@ -209,6 +209,8 @@ interface AppState {
   isFeatureEnabled: (label: string) => boolean
   navOrder: string[]
   setNavOrder: (order: string[]) => void
+  mobileNavPins: string[]
+  setMobileNavPins: (pins: string[]) => void
   defaultChatModel: string
   setDefaultChatModel: (model: string) => void
   sideBySideEnabled: boolean
@@ -306,6 +308,7 @@ const LS_KEYS = {
   sidebarWidth: 'myos-sidebar-width',
   featureOrder: 'myos-feature-order',
   navOrder: 'myos-nav-order',
+  mobileNavPins: 'myos-mobile-nav-pins',
   sidebarPosition: 'myos-sidebar-position',
   compactMode: 'myos-compact-mode',
   fontSize: 'myos-font-size',
@@ -582,6 +585,23 @@ function applyFeatureOrder(features: FeatureToggle[]): FeatureToggle[] {
   }
 }
 
+export const DEFAULT_MOBILE_NAV_PINS = ['chat', 'agents', 'tasks', 'settings', 'more']
+
+function readInitialMobileNavPins(): string[] {
+  const raw = lsGet(LS_KEYS.mobileNavPins)
+  if (!raw) return DEFAULT_MOBILE_NAV_PINS
+  try {
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed) && parsed.every((x) => typeof x === 'string') && parsed.length >= 1) {
+      return parsed
+    }
+    return DEFAULT_MOBILE_NAV_PINS
+  } catch {
+    return DEFAULT_MOBILE_NAV_PINS
+  }
+}
+const initialMobileNavPins = readInitialMobileNavPins()
+
 function readInitialNavOrder(): string[] {
   const raw = lsGet(LS_KEYS.navOrder)
   if (!raw) return []
@@ -677,6 +697,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   setNavOrder: (navOrder) => {
     lsSet(LS_KEYS.navOrder, JSON.stringify(navOrder))
     set({ navOrder })
+  },
+  mobileNavPins: initialMobileNavPins,
+  setMobileNavPins: (mobileNavPins) => {
+    lsSet(LS_KEYS.mobileNavPins, JSON.stringify(mobileNavPins))
+    set({ mobileNavPins })
   },
   isFeatureEnabled: (label: string) => {
     const feature = get().features.find((f) => f.label === label)

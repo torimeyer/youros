@@ -5,7 +5,8 @@ import { useState, useEffect, useRef } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import GuardrailsPanel from '../components/GuardrailsPanel';
 import SpecSyncSettingsCard from '../components/SpecSyncSettingsCard';
-import { useAppStore, PROVIDER_TO_MODEL, type AccentColor } from '../stores/app';
+import { useAppStore, PROVIDER_TO_MODEL, DEFAULT_MOBILE_NAV_PINS, type AccentColor } from '../stores/app';
+import { ALL_MOBILE_NAV_ITEMS } from '../components/MobileBottomNav';
 import Icon from '../components/Icon';
 import PageShell from '../components/PageShell';
 import TopNavTabs from '../components/TopNavTabs';
@@ -115,6 +116,8 @@ export default function Settings() {
   const setEnterpriseEnabled = useAppStore((s) => s.setEnterpriseEnabled);
   const instanceMode = useAppStore((s) => s.instanceMode);
   const greetingStyle = useAppStore((s) => s.greetingStyle);
+  const mobileNavPins = useAppStore((s) => s.mobileNavPins);
+  const setMobileNavPins = useAppStore((s) => s.setMobileNavPins);
   const setGreetingStyle = useAppStore((s) => s.setGreetingStyle);
   const osLabel = useAppStore((s) => s.displayOsName()) || 'yourOS';
 
@@ -2370,6 +2373,67 @@ export default function Settings() {
                   ))}
                 </div>
               </div>
+            </div>
+          </div>
+
+          {/* Mobile Bottom Nav */}
+          <div id="section-mobile-nav" className={prefCardClass} data-testid="mobile-nav-customization-card">
+            <h2 className="text-base font-semibold mb-1">Bottom Navigation</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+              Choose up to 5 tabs. Tap to add or remove. Drag to reorder.
+            </p>
+            <div className="space-y-3">
+              <div>
+                <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">Current tabs (tap to remove)</p>
+                <div className="flex flex-wrap gap-2">
+                  {mobileNavPins.map((id, idx) => {
+                    const item = ALL_MOBILE_NAV_ITEMS.find((i) => i.id === id)
+                    if (!item) return null
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        data-testid={`mobile-nav-pin-${id}`}
+                        onClick={() => setMobileNavPins(mobileNavPins.filter((p) => p !== id))}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 text-blue-700 dark:text-blue-300 text-sm font-medium hover:bg-red-50 dark:hover:bg-red-950/40 hover:border-red-300 dark:hover:border-red-800 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                        title={`Remove ${item.label} (position ${idx + 1})`}
+                      >
+                        <Icon name={item.icon} size={16} />
+                        <span>{item.label}</span>
+                        <Icon name="close" size={14} className="opacity-60" />
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+              {mobileNavPins.length < 5 && (
+                <div>
+                  <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">Add a tab</p>
+                  <div className="flex flex-wrap gap-2">
+                    {ALL_MOBILE_NAV_ITEMS.filter((item) => !mobileNavPins.includes(item.id)).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-testid={`mobile-nav-add-${item.id}`}
+                        onClick={() => setMobileNavPins([...mobileNavPins, item.id])}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 text-sm font-medium hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:border-blue-300 dark:hover:border-blue-700 hover:text-blue-700 dark:hover:text-blue-300 transition-colors"
+                      >
+                        <Icon name={item.icon} size={16} />
+                        <span>{item.label}</span>
+                        <Icon name="add" size={14} className="opacity-60" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <button
+                type="button"
+                data-testid="mobile-nav-reset"
+                onClick={() => setMobileNavPins(DEFAULT_MOBILE_NAV_PINS)}
+                className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 underline underline-offset-2 transition-colors"
+              >
+                Reset to defaults
+              </button>
             </div>
           </div>
 

@@ -1384,6 +1384,7 @@ export function ChatPanel() {
   const lastUpRef = useRef(0)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const imageFileInputRef = useRef<HTMLInputElement>(null)
   // Grace-window state for the "Done." fallback.
   // When `done` arrives we do not immediately show "Done." because some
   // providers (notably Gemini) send a `done` event before the last text
@@ -3294,6 +3295,15 @@ export function ChatPanel() {
     }
   }
 
+  const handleImageFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => { setPendingImage(reader.result as string) }
+    reader.readAsDataURL(file)
+    e.target.value = ''
+  }
+
   const computeEta = () => {
     const hist = turnDurationHistoryRef.current
     if (hist.length === 0) return 15000
@@ -4875,6 +4885,15 @@ export function ChatPanel() {
         onSelect={(file) => { setPendingAttachment(file); setShowAttachmentPicker(false) }}
         onClose={() => setShowAttachmentPicker(false)}
       />
+      <input
+        ref={imageFileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+        onChange={handleImageFileSelected}
+      />
 
       {/* In-progress banner: shown while one or more agents spawned from
           chat are still running. Disappears automatically when the agent
@@ -5112,6 +5131,16 @@ export function ChatPanel() {
                   data-testid="attach-btn"
                 >
                   <Icon name="attach_file" className="text-lg" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => imageFileInputRef.current?.click()}
+                  className={`p-1.5 transition-colors rounded-lg ${pendingImage ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                  aria-label="Add an image"
+                  title="Add an image"
+                  data-testid="image-upload-btn"
+                >
+                  <Icon name="add_photo_alternate" className="text-lg" />
                 </button>
                 {speechSupported && (
                   <button
