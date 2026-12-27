@@ -9,7 +9,7 @@
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta property="og:site_name" content="yourOS">
 <meta property="og:title" content="How to use Claude and Gemini together | yourOS">
-<meta property="og:description" content="Ways to use Claude and Gemini together, what changed with Gemini CLI sign-in in June 2026, and how to have one model check the other.">
+<meta property="og:description" content="Ways to use Claude, Gemini, and Codex together, account requirements, and how chat model switching differs from handing off a background agent.">
 <meta property="og:url" content="https://getyouros.com/claude-and-gemini-together">
 <meta property="og:type" content="article">
 <meta property="og:image" content="https://getyouros.com/assets/share-card.png">
@@ -141,7 +141,7 @@
     <div class="container container-narrow">
       <h2>Check your Gemini and Codex access</h2>
       <p>Google changed Gemini CLI on June 18, 2026. Free access and Google AI Pro and Ultra plans moved to a different tool, Antigravity CLI. Gemini CLI now serves organizations with Gemini Code Assist Standard or Enterprise licenses, plus paid API keys. Google explains this on the <a href="https://github.com/google-gemini/gemini-cli" target="_blank" rel="noopener noreferrer">Gemini CLI page</a>. yourOS supports Antigravity, Gemini CLI, and optional Gemini API keys.</p>
-      <p><strong>Codex setup and account requirements:</strong> Codex in yourOS requires an eligible <strong>ChatGPT plan</strong> (such as Plus or Pro, with workspace support for third-party local apps) and the <strong>Codex CLI (version 0.180 or newer)</strong> installed on your computer. In <strong>Settings</strong>, click <strong>Sign in with ChatGPT</strong> to connect your account once. yourOS keeps its own owner-only sign-in file separate from your standalone Codex CLI login. In chat, Codex's own OS shell, file, and browser tools stay disabled while guarded actions run through yourOS's approval-gated tools, and parallel Codex background agents run in isolated git worktrees.</p>
+      <p><strong>Codex setup and account requirements:</strong> Codex in yourOS requires an eligible <strong>ChatGPT plan</strong> (such as Plus or Pro, with workspace support for third-party local apps) and the <strong>Codex CLI (version 0.180 or newer)</strong> installed on your computer. In <strong>Settings</strong>, click <strong>Sign in with ChatGPT</strong> to connect your account once. yourOS keeps its own owner-only sign-in file separate from your standalone Codex CLI login. In chat, Codex's own OS shell, file, and browser tools stay disabled while guarded actions run through yourOS's approval-gated tools. Codex works in chat today. You cannot pick it for background jobs in the app yet.</p>
     </div>
   </section>
 
@@ -162,10 +162,10 @@
       <h2>Chat switching vs. continuing an agent with another AI</h2>
       <p>Without a shared workspace, you copy text between windows. In yourOS, Claude, Gemini, and Codex sit in the same chat panel with your plans and tasks beside them, and there are two distinct ways to move work across models:</p>
       <ul>
-        <li><strong>Switching models inside a chat conversation:</strong> pick Claude, Gemini, Codex, or All below the chat box to stay in the same conversation tab. The new model receives the conversation so far. In chat, Claude, Gemini (via Gemini CLI or API), and Codex all support guarded tool execution with approval gates (Antigravity remains read-only with tools turned off).</li>
-        <li><strong>"Continue with another AI" on the Agents or Tasks page:</strong> this does not switch the model inside an already running worker. Instead, it starts a <strong>separate new background worker</strong> (on Claude, Gemini, or Codex) with a handoff package containing the original request, the earlier agent's working folder (if still present), optional saved context pages, and your transition note. If the original worker is still running, yourOS warns you so you can cancel it first before two workers touch the same files.</li>
+        <li><strong>Switching models inside a chat conversation:</strong> pick Claude, Gemini, Codex, or All below the chat box to stay in the same conversation tab. The new model receives your recent messages. In chat, Claude, Gemini (via Gemini CLI or API), and Codex all support guarded tool execution with approval gates (Antigravity remains read-only with tools turned off).</li>
+        <li><strong>"Continue with another AI" on the Agents or Tasks page:</strong> this does not switch the model inside an already running worker. Instead, it starts a <strong>separate new background worker</strong> (Claude or Gemini; Gemini needs Gemini CLI installed) with a handoff package containing the original request, the earlier agent's working folder (if still present), optional saved context pages, and your transition note. If the original worker is still running, yourOS warns you so you can cancel it first before two workers touch the same files.</li>
       </ul>
-      <div class="showcase-frame"><picture><source media="(max-width: 767px)" srcset="/assets/app/home-phone.webp" width="860" height="1120"><img src="/assets/app/home.webp" width="1920" height="1080" loading="lazy" alt="yourOS home screen with chat open and model switcher buttons"></picture></div>
+      <div class="showcase-frame"><picture><source media="(max-width: 767px)" srcset="/assets/app/home-phone-v3.webp" width="860" height="1120"><img src="/assets/app/home-v2.webp" width="1920" height="1080" loading="lazy" alt="yourOS home screen with chat open and model switcher buttons"></picture></div>
     </div>
   </section>
 
@@ -181,9 +181,9 @@
       <ul>
         <li><a href="/claude-code-memory">Keep context between Claude Code sessions</a></li>
         <li><a href="/parallel-claude-code-agents">Run several Claude Code agents at once</a></li>
-        <li><a href="/youros-vs-claude-code">yourOS compared with Claude Code alone</a></li>
+        <li><a href="/youros-vs-claude-code">yourOS compared with Claude Code, Codex, and Antigravity</a></li>
       </ul>
-      <p class="page-date">Last checked December 25, 2026.</p>
+      <p class="page-date">Last checked December 27, 2026.</p>
     </div>
   </section>
 </main>

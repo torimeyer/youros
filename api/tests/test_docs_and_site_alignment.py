@@ -329,3 +329,64 @@ def test_marketing_html_structure_and_local_links_are_valid(html_path: Path) -> 
             broken_links.append(target)
 
     assert broken_links == [], f"{html_path.name} has broken local links: {broken_links}"
+
+
+# ---------------------------------------------------------------------------
+# 6. What yourOS adds: main message and claims the app must be able to back up
+# ---------------------------------------------------------------------------
+
+LLMS_TXT_PATH = SITE_DIR / "llms.txt"
+COMPARE_HTML_PATH = SITE_DIR / "youros-vs-claude-code.html"
+HANDOFF_MODAL_PATH = REPO_ROOT / "app" / "src" / "components" / "HandoffRuntimeModal.tsx"
+
+# privacy.html and PRIVACY.md are left out: they describe where data would go,
+# not what a visitor can do in the app.
+_PRODUCT_CLAIM_FILES = (
+    README_PATH,
+    LLMS_TXT_PATH,
+    *sorted(p for p in SITE_DIR.glob("*.html") if p.name != "privacy.html"),
+)
+
+
+def _file_id(path: Path) -> str:
+    return str(path.relative_to(REPO_ROOT))
+
+
+def test_homepage_leads_with_what_youros_adds() -> None:
+    lower = _read_lower(INDEX_HTML_PATH)
+    hero = lower.split('class="hero-lead"', 1)[1].split("</p>", 1)[0]
+    assert "whichever ai you use" in hero
+    assert "on your own computer" in hero
+
+
+@pytest.mark.parametrize("path", _PRODUCT_CLAIM_FILES, ids=_file_id)
+def test_site_does_not_overpromise_shared_chat_or_exclusivity(path: Path) -> None:
+    """Chat sends a trimmed recent history, so never promise the whole conversation."""
+    lower = _read_lower(path)
+    for phrase in ("conversation so far", "without losing context", "only possible with youros"):
+        assert phrase not in lower, f"{path.name}: {phrase}"
+
+
+@pytest.mark.parametrize("path", _PRODUCT_CLAIM_FILES, ids=_file_id)
+def test_codex_background_agents_not_promised_before_the_app_offers_them(path: Path) -> None:
+    if '<option value="codex">' in HANDOFF_MODAL_PATH.read_text(encoding="utf-8"):
+        pytest.skip("The app now offers Codex for background work, so the site may say so.")
+    lower = _read_lower(path)
+    for pattern in (
+        r"codex background agents",
+        r"gemini,? (?:and|or) codex (?:background )?agents",
+        r"agents[^.<\n]{0,60}gemini,? (?:and|or) codex",
+        r"worker</strong> \(on claude, gemini, or codex\)",
+        r"codex:[^\n]*parallel background agents",
+        r"all three support[^.\n]*background agents",
+    ):
+        assert not re.search(pattern, lower), f"{path.name}: {pattern}"
+
+
+def test_comparison_page_covers_every_tool_with_official_sources() -> None:
+    lower = _read_lower(COMPARE_HTML_PATH)
+    for name in ("claude code", "codex", "antigravity", "youros"):
+        assert f'<th scope="col">{name}</th>' in lower, name
+    for source in ("https://code.claude.com/docs/", "https://learn.chatgpt.com/docs/",
+                   "https://antigravity.google/docs/"):
+        assert source in lower, source
