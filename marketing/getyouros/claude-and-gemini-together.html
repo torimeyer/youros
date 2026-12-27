@@ -47,7 +47,7 @@
   "url": "https://getyouros.com/claude-and-gemini-together",
   "image": "https://getyouros.com/assets/share-card.png",
   "datePublished": "2026-12-25",
-  "dateModified": "2026-12-25",
+  "dateModified": "2026-12-27",
   "author": {
     "@type": "Organization",
     "name": "yourOS",
@@ -163,7 +163,7 @@
       <p>Without a shared workspace, you copy text between windows. In yourOS, Claude, Gemini, and Codex sit in the same chat panel with your plans and tasks beside them, and there are two distinct ways to move work across models:</p>
       <ul>
         <li><strong>Switching models inside a chat conversation:</strong> pick Claude, Gemini, Codex, or All below the chat box to stay in the same conversation tab. The new model receives your recent messages. In chat, Claude, Gemini (via Gemini CLI or API), and Codex all support guarded tool execution with approval gates (Antigravity remains read-only with tools turned off).</li>
-        <li><strong>"Continue with another AI" on the Agents or Tasks page:</strong> this does not switch the model inside an already running worker. Instead, it starts a <strong>separate new background worker</strong> (Claude or Gemini; Gemini needs Gemini CLI installed) with a handoff package containing the original request, the earlier agent's working folder (if still present), optional saved context pages, and your transition note. If the original worker is still running, yourOS warns you so you can cancel it first before two workers touch the same files.</li>
+        <li><strong>"Continue with another AI" on the Agents or Tasks page:</strong> this does not switch the model inside an already running worker. Instead, it starts a <strong>separate new background worker</strong> (Claude or Gemini; Gemini needs Gemini CLI installed). It receives the start of the original request, your note, and any saved context you select. It reuses the earlier working folder if that folder still exists. Check whether the original worker is still running, and cancel it first so two workers do not change the same files.</li>
       </ul>
       <div class="showcase-frame"><picture><source media="(max-width: 767px)" srcset="/assets/app/home-phone-v3.webp" width="860" height="1120"><img src="/assets/app/home-v2.webp" width="1920" height="1080" loading="lazy" alt="yourOS home screen with chat open and model switcher buttons"></picture></div>
     </div>

@@ -141,7 +141,7 @@
             </tr>
             <tr>
               <td><code>~/.youros/chatgpt_sign_in.json</code></td>
-              <td>ChatGPT OAuth tokens for Codex (owner-only <code>0600</code>; yourOS keeps its own sign-in and never reads Codex CLI's credentials)</td>
+              <td>ChatGPT OAuth tokens for Codex (owner-only <code>0600</code>; yourOS keeps its own sign-in. Setup checks whether a Codex CLI sign-in file exists, but does not use its credentials)</td>
             </tr>
             <tr>
               <td><code>~/.youros/codex-home/</code></td>
@@ -207,7 +207,7 @@
       <h3>Local security boundaries</h3>
       <ul>
         <li><strong>Host-header protection:</strong> the local backend validates the HTTP <code>Host</code> header on every HTTP request and WebSocket handshake to block cross-origin DNS rebinding requests against <code>localhost</code>.</li>
-        <li><strong>Separate git worktrees:</strong> parallel background agents run in separate git worktrees to prevent branch collisions. Git worktrees keep branches and working directories separate; they are a git isolation mechanism, not OS-level containment.</li>
+        <li><strong>Separate git worktrees:</strong> parallel background agents that edit files run in separate git worktrees to prevent branch collisions. Git worktrees keep branches and working directories separate; they are a git isolation mechanism, not OS-level containment.</li>
       </ul>
     </div>
   </section>
@@ -222,11 +222,11 @@
         <li><strong>Claude via Claude Code (default):</strong> message goes to the local Claude Code process, which uses your existing Claude subscription. No API key is stored by yourOS.</li>
         <li><strong>Gemini via Antigravity:</strong> message goes to Google's own Antigravity program on your computer, which uses your existing Google plan. yourOS never reads its sign-in. In chat, Antigravity remains read-only with every tool turned off, so it cannot open files, run commands, or browse.</li>
         <li><strong>Gemini via Gemini CLI:</strong> message goes to the local Gemini CLI process using your existing Google login. No API key is stored by yourOS. Tool execution follows your workspace policy and stays read-only in Plan mode or sealed/locked workspaces.</li>
-        <li><strong>Codex via Codex CLI / ChatGPT plan:</strong> sent only when you choose Codex (or approve cross-model delegation to Codex). yourOS passes your chat messages (and the active repository context attached to chat) to your locally installed <code>codex</code> CLI (<code>codex app-server</code>) talking to OpenAI (<code>https://api.openai.com/v1</code>, Responses API), authenticated with your ChatGPT plan OAuth token (<code>~/.youros/chatgpt_sign_in.json</code>, <code>0600</code>, <code>chatgpt.tokens.use.direct</code> scope) via OpenAI's documented OAuth flow (<code>auth.openai.com</code>) using a random installation ID. In chat, Codex runs in an isolated <code>0700</code> settings folder (<code>~/.youros/codex-home/</code>) in <code>read-only</code> sandbox mode with <code>approvalPolicy: "never"</code>, ephemeral threads, and Codex's own OS shell, file, plugin, and browser tools disabled; on tool-enabled turns (and never in Plan mode, sealed/locked workspaces, or read-only broadcasts), allowlisted actions route through yourOS's guarded tool executor with one-time in-app approval gates. Parallel Codex background agents run in separate git worktrees.</li>
+        <li><strong>Codex via Codex CLI / ChatGPT plan:</strong> sent only when you choose Codex (or approve cross-model delegation to Codex). yourOS passes your chat messages (and the active repository context attached to chat) to your locally installed <code>codex</code> CLI (<code>codex app-server</code>) talking to OpenAI (<code>https://api.openai.com/v1</code>, Responses API), authenticated with your ChatGPT plan OAuth token (<code>~/.youros/chatgpt_sign_in.json</code>, <code>0600</code>, <code>chatgpt.tokens.use.direct</code> scope) via OpenAI's documented OAuth flow (<code>auth.openai.com</code>) using a random installation ID. In chat, Codex runs in an isolated <code>0700</code> settings folder (<code>~/.youros/codex-home/</code>) in <code>read-only</code> sandbox mode with <code>approvalPolicy: "never"</code>, ephemeral threads, and Codex's own OS shell, file, plugin, and browser tools disabled; on tool-enabled turns (and never in Plan mode, sealed/locked workspaces, or read-only broadcasts), allowlisted actions route through yourOS's guarded tool executor with one-time in-app approval gates. If a background agent runs on Codex, it works in a separate git worktree.</li>
         <li><strong>Anthropic API key:</strong> message goes to <code>api.anthropic.com</code> using the key you pasted.</li>
         <li><strong>Gemini API key or OAuth:</strong> message goes to Google's Gemini API, with guarded tool execution routed through yourOS's tool executor and approval gates on tool-enabled turns (disabled in Plan mode and sealed/locked workspaces).</li>
       </ul>
-      <p>When you switch models in a chat, the new model receives the conversation so far, including what the other model said. yourOS tells you this the first time. Cross-model delegation (asking another AI provider to help via <code>delegate_to_model</code>) requires one-time in-app approval before sending context to a different provider, unless you explicitly turn on automatic cross-model delegation in Settings.</p>
+      <p>When you switch models in a chat, the new model receives your recent messages (up to 20, within a size limit), including what the other model said. yourOS tells you this the first time. Cross-model delegation (asking another AI provider to help via <code>delegate_to_model</code>) requires one-time in-app approval before sending context to a different provider, unless you explicitly turn on automatic cross-model delegation in Settings.</p>
       <p>yourOS stores your conversations only in the local chat history in <code>~/.youros/</code>. Claude Code, Antigravity, Gemini CLI, and Codex also keep their own history on your computer and with their companies. Deleting a chat in yourOS does not delete those copies.</p>
       <p>If your plan cannot answer, yourOS says so and stops. It uses an API key instead only if you turn that on in Settings.</p>
 

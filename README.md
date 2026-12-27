@@ -9,10 +9,10 @@ Website: [getyouros.com](https://getyouros.com) · [Install guide](https://getyo
 Claude Code, Codex, and Antigravity can each remember things and run agents, but each keeps its own history. yourOS gives **Claude**, **Gemini** (via Antigravity, Gemini CLI, or API), and **Codex** a persistent local workspace powered by [ostk](https://ostk.ai):
 
 - **Specs, tasks, and memory that carry across sessions:** Turn rough ideas into structured specs, break specs into dependency-linked tasks, and pick up at the next task after a restart.
-- **Supervise background agents in one place:** Run Claude Code background agents in separate git worktrees (to reduce branch collisions), continue a job with Gemini through Gemini CLI, watch live progress, review permissions, and inspect commit and test receipts before merging.
+- **Supervise background agents in one place:** Run parallel Claude Code background agents, with separate git worktrees for jobs that edit files (to reduce branch collisions), continue a job with Gemini through Gemini CLI, watch live progress, review permissions, and inspect commit and test receipts before merging.
 - **Subscription-first with no surprise charges:** Runs your own installed CLIs and connected accounts (Claude Code, Gemini via [Antigravity](https://antigravity.google/download) or Gemini CLI, and optional Codex CLI via Sign in with ChatGPT). API keys are optional and never used as a silent fallback unless you turn that on in Settings.
 - **Switch models mid-conversation:** Start with Claude, ask Gemini or Codex for a second opinion, and switch back. Each model receives your recent messages.
-- **Bring in plans from other tools:** Copy one short rule from **Settings** into Claude Code, Codex, or Antigravity, and it can save approved plans to yourOS and report back on what it checked.
+- **Bring in plans from other tools:** Copy a short rule from **Settings** into Claude Code, Codex, or Antigravity, and it can save approved plans to yourOS. To let an outside tool report finished checks, use **Copy agent handoff** on the saved plan.
 
 ## How it works
 
@@ -192,7 +192,7 @@ Opening yourOS for the first time launches a three-step setup wizard:
 - **Chat:** Multi-tab chat across Claude, Gemini (Antigravity, Gemini CLI, or API), and Codex with guarded tool execution, file and image attachments, and quick task creation.
 - **Specs:** Draft specs, promote approved designs, and decompose specs directly into dependency-ordered tasks.
 - **Tasks:** Priorities (`P0` to `P3`), labels, dependency graphs (`blocks` / `needs`), pre-flight context briefings, duplicate health checks, and attributed git commits.
-- **Agents:** Run Claude Code background agents in separate git worktrees to reduce branch collisions, continue a job with Gemini, monitor live progress, delegate tasks, and edit `Agentfile` recipes.
+- **Agents:** Run parallel Claude Code background agents, with separate git worktrees for jobs that edit files, continue a job with Gemini, monitor live progress, delegate tasks, and edit `Agentfile` recipes.
 - **Agent & Chat Permissions:** Parallel background work runs with an autonomous default so agents can complete multi-step tasks without blocking, with an option in **Settings > Agent & Chat Permissions** to ask before commands or edits. Built-in shell and email tools in chat always ask for a one-time confirmation before running.
 - **Ideas:** Fast thought capture with automatic topic clustering and one-click promotion into tasks.
 - **Activity & Safe Undo:** Chronological history of agent runs, commits, specs, and task milestones, plus Safe Activity Undo to preview a secret-redacted diff and cleanly revert supported agent commits or chat file edits (refuses to run if you have uncommitted edits or merge commits, and aborts automatically on conflicts).

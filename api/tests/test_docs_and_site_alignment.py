@@ -114,9 +114,9 @@ def test_readme_aligns_providers_permissions_license_and_roadmap() -> None:
     text = README_PATH.read_text(encoding="utf-8")
     lower = text.lower()
 
-    # Multi-model chat & agents: Claude, Gemini (Antigravity or CLI), and Codex
-    # all support guarded chat execution and parallel background agents in
-    # isolated git worktrees (no stale chat-only caveat).
+    # Multi-model chat: Claude, Gemini (Antigravity or CLI), and Codex all
+    # support guarded chat execution. Background agents run on Claude Code,
+    # and Gemini CLI can continue a job (see section 6).
     assert "claude" in lower
     assert "gemini" in lower
     assert "antigravity" in lower
@@ -339,12 +339,11 @@ LLMS_TXT_PATH = SITE_DIR / "llms.txt"
 COMPARE_HTML_PATH = SITE_DIR / "youros-vs-claude-code.html"
 HANDOFF_MODAL_PATH = REPO_ROOT / "app" / "src" / "components" / "HandoffRuntimeModal.tsx"
 
-# privacy.html and PRIVACY.md are left out: they describe where data would go,
-# not what a visitor can do in the app.
 _PRODUCT_CLAIM_FILES = (
     README_PATH,
+    PRIVACY_MD_PATH,
     LLMS_TXT_PATH,
-    *sorted(p for p in SITE_DIR.glob("*.html") if p.name != "privacy.html"),
+    *sorted(SITE_DIR.glob("*.html")),
 )
 
 
@@ -372,8 +371,11 @@ def test_codex_background_agents_not_promised_before_the_app_offers_them(path: P
     if '<option value="codex">' in HANDOFF_MODAL_PATH.read_text(encoding="utf-8"):
         pytest.skip("The app now offers Codex for background work, so the site may say so.")
     lower = _read_lower(path)
+    if path == ROADMAP_HTML_PATH:
+        lower = lower.split("later</span>", 1)[0]  # Later is where future plans belong.
     for pattern in (
         r"codex background agents",
+        r"\b(?:run|start|launch|assign|spawn|dispatch)\b[^.<\n]{0,60}\bbackground\b[^.<\n]{0,40}\b(?:with|on|to) codex",
         r"gemini,? (?:and|or) codex (?:background )?agents",
         r"agents[^.<\n]{0,60}gemini,? (?:and|or) codex",
         r"worker</strong> \(on claude, gemini, or codex\)",
@@ -387,6 +389,9 @@ def test_comparison_page_covers_every_tool_with_official_sources() -> None:
     lower = _read_lower(COMPARE_HTML_PATH)
     for name in ("claude code", "codex", "antigravity", "youros"):
         assert f'<th scope="col">{name}</th>' in lower, name
+    validator = _StrictHtmlValidator()  # Reads real links, not comments.
+    validator.feed(COMPARE_HTML_PATH.read_text(encoding="utf-8"))
+    links = [target for attr, target in validator.links if attr == "href"]
     for source in ("https://code.claude.com/docs/", "https://learn.chatgpt.com/docs/",
                    "https://antigravity.google/docs/"):
-        assert source in lower, source
+        assert any(link.startswith(source) for link in links), source
