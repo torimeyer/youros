@@ -25,7 +25,7 @@ const CORE_TILES: MoreNavTile[] = [
   { id: 'memory', to: '/settings#memory', icon: 'psychology', label: 'Memory', iconColor: 'text-pink-600 dark:text-pink-400' },
   { id: 'settings', to: '/settings', icon: 'settings', label: 'Settings', iconColor: 'text-slate-600 dark:text-slate-300' },
   { id: 'releases', to: '/releases', icon: 'new_releases', label: "What's New", iconColor: 'text-indigo-600 dark:text-indigo-400' },
-  { id: 'home', to: '/', icon: 'home', label: 'Home Dashboard', iconColor: 'text-cyan-600 dark:text-cyan-400' },
+  { id: 'home', to: '/', icon: 'dashboard', label: 'Dashboard', iconColor: 'text-cyan-600 dark:text-cyan-400' },
 ]
 
 const PHONE_ACCESS_TILE: MoreNavTile = {
@@ -167,7 +167,7 @@ export default function MorePage() {
                   Today&apos;s Briefing and Wrap-Up
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                  Open Home dashboard
+                  Open Dashboard
                 </p>
               </div>
             </div>

@@ -102,7 +102,7 @@ describe('MorePage', () => {
     const todayLink = screen.getByTestId('more-today-link')
     expect(todayLink).toHaveAttribute('href', '/')
     expect(todayLink).toHaveTextContent("Today's Briefing and Wrap-Up")
-    expect(todayLink).toHaveTextContent('Open Home dashboard')
+    expect(todayLink).toHaveTextContent('Open Dashboard')
 
     await waitFor(() => {
       expect(screen.getByTestId('more-pending-approvals-badge')).toHaveTextContent(
@@ -123,7 +123,7 @@ describe('MorePage', () => {
       ['more-tile-memory', '/settings#memory', 'Memory'],
       ['more-tile-settings', '/settings', 'Settings'],
       ['more-tile-releases', '/releases', "What's New"],
-      ['more-tile-home', '/', 'Home Dashboard'],
+      ['more-tile-home', '/', 'Dashboard'],
       ['more-tile-phone-access', '/settings#section-phone-access', 'Phone Access'],
     ]
 
