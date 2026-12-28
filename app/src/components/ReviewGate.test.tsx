@@ -577,9 +577,11 @@ describe('ReviewGate', () => {
       })
 
       mockedApiGet.mockResolvedValueOnce(recordWithPreviews)
-      mockedApiFetch.mockResolvedValueOnce(
-        new Response(new Blob(['fake-png'], { type: 'image/png' }), { status: 200 }),
-      )
+      mockedApiFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        blob: async () => new Blob(['fake-png'], { type: 'image/png' }),
+      } as unknown as Response)
 
       const { unmount } = render(<ReviewGate agentName="builder-42" />)
 
