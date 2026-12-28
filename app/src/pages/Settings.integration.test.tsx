@@ -195,19 +195,19 @@ describe('Settings integration: Feature toggles in Sidebar', () => {
     expect(within(primaryNav).queryByText('Activity')).not.toBeInTheDocument()
   })
 
-  it('always shows Home and Settings regardless of feature toggles', () => {
+  it('always shows Dashboard and Settings regardless of feature toggles', () => {
     useAppStore.setState({
       features: useAppStore.getState().features.map((f) => ({ ...f, enabled: false })),
     })
     renderSidebar()
-    expect(screen.getByText('Home')).toBeInTheDocument()
+    expect(screen.getByText('Dashboard')).toBeInTheDocument()
     expect(screen.getByText('Settings')).toBeInTheDocument()
   })
 
   it('shows Core items when all features are enabled', () => {
     renderSidebar()
     expect(screen.getByText('Projects')).toBeInTheDocument()
-    expect(screen.getByText('Recall')).toBeInTheDocument()
+    expect(screen.getByText('Chat')).toBeInTheDocument()
     expect(screen.getByText('Agents')).toBeInTheDocument()
   })
 

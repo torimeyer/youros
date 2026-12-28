@@ -134,8 +134,9 @@ describe('App routing', () => {
     expect(getCalls.some((u) => String(u).includes('/calendar/events'))).toBe(false)
   })
 
-  it('renders Core routes (/specs, /tasks, /agents, /transcripts, /break, /projects)', async () => {
+  it('renders Core routes (/chat, /specs, /tasks, /agents, /transcripts, /break, /projects)', async () => {
     for (const [path, testId] of [
+      ['/chat', 'chat-page-host'],
       ['/specs', 'page-specs'],
       ['/tasks', 'page-tasks'],
       ['/agents', 'page-agents'],
@@ -148,6 +149,13 @@ describe('App routing', () => {
       expect(await screen.findByTestId(testId)).toBeInTheDocument()
       unmount()
     }
+  })
+
+  it('redirects retired /sessions route cleanly to /agents', async () => {
+    window.history.pushState({}, '', '/sessions')
+    render(<App />)
+    expect(await screen.findByTestId('page-agents')).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/agents')
   })
 
   it('redirects retired /ostk route cleanly to /activity', async () => {

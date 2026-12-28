@@ -756,6 +756,30 @@ function createInitialState(): DemoWorkspaceState {
           },
         ],
       },
+      {
+        id: 'demo-tab-2',
+        name: 'Launch notes draft',
+        updatedAt: isoAgo(42, nowMs),
+        messages: [
+          {
+            id: 'demo-msg-3',
+            role: 'user',
+            content: 'Draft three short bullet points for this week’s release notes.',
+            timestamp: isoAgo(43, nowMs),
+          },
+          {
+            id: 'demo-msg-4',
+            role: 'assistant',
+            model: 'claude',
+            model_id: 'claude-sonnet',
+            model_label: 'Claude Sonnet',
+            execution_providers: ['claude'],
+            content:
+              'Here are three short release highlights: unified chat list across connected AI apps, inline Steps checklist beside long replies, and faster mobile navigation.',
+            timestamp: isoAgo(42, nowMs),
+          },
+        ],
+      },
     ],
     activeTabId: 'demo-tab-1',
   }

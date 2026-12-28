@@ -2,10 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import Icon from './Icon'
 import LiveChatPanel from './LiveChatPanel'
 import ProviderTag from './ProviderTag'
-import { api, ApiError } from '../lib/api'
+import { useLiveChats } from '../hooks/useLiveChats'
 import { PROVIDER_NAMES, quietLabel, type LiveChat, type Provider } from '../lib/liveChats'
 
-const POLL_MS = 5000
 const PROVIDERS: Provider[] = ['claude', 'codex', 'gemini']
 
 function countByProvider(chats: LiveChat[]): string {
@@ -51,47 +50,13 @@ function ChatRow({ chat, onOpen }: { chat: LiveChat; onOpen: (chat: LiveChat) =>
  * switching tabs underneath it.
  */
 export default function LiveChats({ onOpenChange }: { onOpenChange?: (open: boolean) => void }) {
-  const [chats, setChats] = useState<LiveChat[] | null>(null)
-  const [unavailable, setUnavailable] = useState<string[]>([])
-  const [failed, setFailed] = useState(false)
-  const [hidden, setHidden] = useState(false)
+  const { chats, unavailable, loading, forbidden, error } = useLiveChats()
   const [showEarlier, setShowEarlier] = useState(false)
   const [selected, setSelected] = useState<LiveChat | null>(null)
 
-  useEffect(() => {
-    let stopped = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const load = async () => {
-      if (!document.hidden) {
-        try {
-          const data = await api.get<{ chats?: LiveChat[]; unavailable?: string[] }>('/sessions/chats')
-          if (stopped) return
-          setChats(Array.isArray(data?.chats) ? data.chats : [])
-          setUnavailable(Array.isArray(data?.unavailable) ? data.unavailable : [])
-          setFailed(false)
-        } catch (err) {
-          if (stopped) return
-          // A phone without full control may not read chats. Leave the section out.
-          if (err instanceof ApiError && err.status === 403) {
-            setHidden(true)
-            return
-          }
-          setFailed(true)
-        }
-      }
-      if (!stopped) timer = setTimeout(() => void load(), POLL_MS)
-    }
-    void load()
-    return () => {
-      stopped = true
-      clearTimeout(timer)
-    }
-  }, [])
-
-  // Pairing with another Mac, or leaving Demo Mode: never keep the old chats on screen.
+  // Pairing with another Mac, or leaving Demo Mode: close any open chat drawer immediately.
   useEffect(() => {
     const forget = () => {
-      setChats(null)
       setSelected(null)
       onOpenChange?.(false)
     }
@@ -109,12 +74,12 @@ export default function LiveChats({ onOpenChange }: { onOpenChange?: (open: bool
     onOpenChange?.(false)
   }, [onOpenChange])
 
-  const now = useMemo(() => (chats ?? []).filter((c) => c.state !== 'earlier'), [chats])
-  const earlier = useMemo(() => (chats ?? []).filter((c) => c.state === 'earlier'), [chats])
+  const now = useMemo(() => chats.filter((c) => c.state !== 'earlier'), [chats])
+  const earlier = useMemo(() => chats.filter((c) => c.state === 'earlier'), [chats])
   // Keep the open chat's title and status fresh as the list updates.
-  const current = selected && (chats?.find((c) => c.key === selected.key) ?? selected)
+  const current = selected && (chats.find((c) => c.key === selected.key) ?? selected)
 
-  if (hidden) return null
+  if (forbidden) return null
 
   return (
     <section data-testid="live-chats" aria-label="Chats in your AI apps" className="mb-8">
@@ -125,10 +90,10 @@ export default function LiveChats({ onOpenChange }: { onOpenChange?: (open: bool
         )}
       </div>
 
-      {chats === null && !failed && <p className="text-sm text-slate-600 dark:text-slate-400">Looking for your chats...</p>}
-      {failed && (
+      {loading && !error && <p className="text-sm text-slate-600 dark:text-slate-400">Looking for your chats...</p>}
+      {error && (
         <p role="status" className="mb-2 text-sm text-amber-700 dark:text-amber-300">
-          Could not refresh your chats. Trying again in a few seconds.
+          {error}
         </p>
       )}
       {unavailable.length > 0 && (
@@ -136,7 +101,7 @@ export default function LiveChats({ onOpenChange }: { onOpenChange?: (open: bool
           Could not read chats from {unavailable.join(' and ')}. The others still show.
         </p>
       )}
-      {chats !== null && now.length === 0 && (
+      {!loading && !error && now.length === 0 && (
         <p className="text-sm text-slate-600 dark:text-slate-400">
           No Claude, Codex, or Gemini chats in the last 30 minutes.
         </p>

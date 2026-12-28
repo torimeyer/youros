@@ -486,8 +486,8 @@
         body: "Read project specs and acceptance checklists synced live from your computer's ~/.youros/specs folder."
       },
       recall: {
-        title: "Recall",
-        body: "Search past conversations, decisions, and commit notes across Claude, Gemini, and Codex."
+        title: "Older chats",
+        body: "Search older chats, decisions, and commit notes across Claude, Gemini, and Codex."
       },
       usage: {
         title: "Usage",
@@ -495,7 +495,7 @@
       },
       memory: {
         title: "Memory",
-        body: "Inspect saved workspace rules and preferences carried into every chat session."
+        body: "Inspect saved workspace rules and preferences carried into every chat."
       },
       disconnect: {
         title: "Disconnect this device",

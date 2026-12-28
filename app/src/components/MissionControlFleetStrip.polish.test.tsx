@@ -104,7 +104,7 @@ describe('MissionControlFleetStrip visual polish (Track L-F)', () => {
 
     // Header owns the title, primary active count, trust status, resign button, and right-aligned digest toggle.
     expect(header.className).toContain('border-b')
-    expect(within(header).getByText('Mission Control')).toBeInTheDocument()
+    expect(within(header).getByText('Dashboard')).toBeInTheDocument()
     expect(within(header).getByText(/1 active seat/i)).toBeInTheDocument()
     expect(within(header).getByTestId('mission-control-trust-pill')).toBeInTheDocument()
     expect(within(header).getByTestId('mission-control-resign-btn')).toBeInTheDocument()

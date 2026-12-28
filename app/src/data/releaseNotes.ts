@@ -10,6 +10,25 @@ export interface ReleaseGroup {
 }
 
 const releaseNotes: ReleaseGroup[] = [
+  // v5.20.0
+  {
+    date: '2026-12-28',
+    label: 'December 28, 2026 (latest)',
+    entries: [
+      {
+        title: 'One chat list for every AI, with Continue here and Steps',
+        description: 'Open chats from yourOS, Claude Code, Codex, Antigravity, and Gemini CLI in one list on the Chat page or in the side panel. Outside chats stay read-only until you press Continue here to carry recent messages into a local yourOS chat, and live checklists now appear as Steps beside the conversation when there is room.',
+      },
+      {
+        title: 'Per-model 5-hour and weekly usage limits',
+        description: 'See each connected AI model\'s 5-hour and weekly usage windows directly in the model picker and Usage view, with clear notices when a model is cooling down so you can pick another AI right away.',
+      },
+      {
+        title: 'Cleaner Settings side menu',
+        description: 'Settings now uses a clear side menu so you can jump straight to AI models, tools, permissions, appearance, and backups without scrolling through one long page.',
+      },
+    ],
+  },
   // v5.19.1
   {
     date: '2026-12-28',

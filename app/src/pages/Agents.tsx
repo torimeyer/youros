@@ -6,7 +6,6 @@ import Icon from "../components/Icon";
 import TemplateCard from "../components/TemplateCard";
 import { AgentChatThread } from "../components/AgentChatThread";
 import ConfirmModal from "../components/ConfirmModal";
-import LiveChats from "../components/LiveChats";
 import { useConfirm } from "../hooks/useConfirm";
 import { useNowTick } from "../hooks/useNowTick";
 import { api, ApiError, ApiTimeoutError } from "../lib/api";
@@ -2062,6 +2061,55 @@ function ConflictsStrip({ conflicts }: { conflicts: ConflictEntry[] }) {
   );
 }
 
+interface CoordinationEventEntry {
+  from_session: string;
+  to_session: string;
+  message: string;
+  timestamp: string;
+  kind: string;
+}
+
+function formatCoordinationRelativeTime(iso: string | null): string {
+  if (!iso) return "-";
+  try {
+    const diff = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+    if (diff < 60) return `${diff}s ago`;
+    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+    return `${Math.floor(diff / 3600)}h ago`;
+  } catch {
+    return iso;
+  }
+}
+
+function EventsColumn({ events }: { events: CoordinationEventEntry[] }) {
+  return (
+    <div
+      data-testid="events-column"
+      className="mt-6 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col gap-2"
+    >
+      <h2 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-1">
+        Recent coordination
+      </h2>
+      {events.length === 0 ? (
+        <p className="text-sm text-slate-500">No recent messages between agents.</p>
+      ) : (
+        events.map((ev, i) => (
+          <div
+            key={`${ev.timestamp}-${i}`}
+            data-testid="event-row"
+            className="bg-white dark:bg-slate-900 rounded-lg px-3 py-2"
+          >
+            <p className="text-xs text-slate-500 mb-0.5">
+              {ev.from_session} → {ev.to_session} · {formatCoordinationRelativeTime(ev.timestamp)}
+            </p>
+            <p className="text-sm text-slate-700 dark:text-slate-300 line-clamp-2">{ev.message}</p>
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+
 function resolveAgentsTabFromParam(
   rawParam: string | null,
   availableTabs: readonly string[] = BASE_TABS,
@@ -2092,10 +2140,6 @@ export default function Agents() {
   const navigate = useNavigate();
   // Ref so fetchAgents can read the current tab without a stale closure.
   const activeTabRef = useRef(initialResolvedTab);
-  const liveChatOpenRef = useRef(false);
-  const handleLiveChatOpen = useCallback((open: boolean) => {
-    liveChatOpenRef.current = open;
-  }, []);
   const setActiveTabWithRef = (tab: string) => {
     activeTabRef.current = tab;
     setActiveTab(tab);
@@ -2382,6 +2426,7 @@ export default function Agents() {
 
   // Session enrichment: label, activity, recent_files, stuck from /sessions/coordination
   const [coordinationConflicts, setCoordinationConflicts] = useState<ConflictEntry[]>([]);
+  const [coordinationEvents, setCoordinationEvents] = useState<CoordinationEventEntry[]>([]);
   const [todayDigest, setTodayDigest] = useState<DigestData | null>(null);
   const [sessionEnrichmentMap, setSessionEnrichmentMap] = useState<Record<string, {
     label?: string;
@@ -2724,8 +2769,7 @@ export default function Agents() {
             tryBrowserNotification(agent.name, newStatus);
             // Auto-switch from Active to Recent so the row moves without
             // requiring a manual tab click or page reload.
-            // Not while a chat is open: switching tabs would close it.
-            if (activeTabRef.current === "Active" && !liveChatOpenRef.current &&
+            if (activeTabRef.current === "Active" &&
                 !newAgents.some(a => isUserSpawnedAgent(a) && isAgentActive(a) && resolveAgentGhostState(a, Date.now()) !== "ghost")) {
               setActiveTabWithRef("Recent");
             }
@@ -3160,6 +3204,7 @@ export default function Agents() {
       const data = await api.get<{
         sessions: Array<{ name: string; label?: string; activity?: string; recent_files?: string[]; stuck?: boolean }>;
         conflicts?: ConflictEntry[];
+        events?: CoordinationEventEntry[];
       }>("/sessions/coordination");
       const map: Record<string, { label?: string; activity?: string; recent_files?: string[]; stuck?: boolean }> = {};
       for (const s of data.sessions || []) {
@@ -3167,6 +3212,7 @@ export default function Agents() {
       }
       setSessionEnrichmentMap(map);
       setCoordinationConflicts(data.conflicts || []);
+      setCoordinationEvents(data.events || []);
     } catch {
       // Optional enrichment; ignore errors
     }
@@ -3810,25 +3856,6 @@ export default function Agents() {
                 </span>
               ) : undefined
             }
-            secondaryActions={
-              <button
-                type="button"
-                onClick={() => navigate("/sessions")}
-                data-testid="agents-sessions-locks-link"
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
-              >
-                <Icon name="lock" size={14} />
-                <span>Sessions &amp; locks</span>
-                {locks.length > 0 && (
-                  <span
-                    data-testid="agents-locks-count-badge"
-                    className="inline-flex items-center justify-center rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 text-[11px] font-semibold"
-                  >
-                    {locks.length}
-                  </span>
-                )}
-              </button>
-            }
             primaryAction={
               <Button
                 variant="primary"
@@ -3955,44 +3982,64 @@ export default function Agents() {
         {activeTab === "Active" && (
           <>
             {/* Coordination Locks (needle 338) */}
-            {locks.length > 0 && (
-              <div className="mb-4 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-                <div className="flex items-center gap-2 mb-3">
-                  <Icon name="lock" className="text-amber-600 dark:text-amber-400" size={18} />
-                  <span className="text-sm font-semibold text-slate-900 dark:text-white">Agents working on shared items</span>
-                  <span className="text-xs text-slate-500">({locks.length})</span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {locks.map((lock) => (
-                    <div
-                      key={lock.name}
-                      className="flex items-center gap-2 bg-slate-50/60 dark:bg-slate-800/60 border border-amber-500/30 rounded-lg px-3 py-1.5"
-                    >
-                      <Icon name="lock" className="text-amber-600 dark:text-amber-400" size={14} />
-                      <span className="text-sm text-slate-900 dark:text-white font-mono">{lock.name}</span>
-                      {lock.holder && (
-                        <span className="text-xs text-slate-600 dark:text-slate-400">{lock.holder}</span>
-                      )}
-                      <button
-                        onClick={() => handleReleaseLock(lock.name)}
-                        disabled={releasingLock[lock.name]}
-                        className="ml-1 text-xs text-slate-600 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors disabled:opacity-50"
-                        title="Unstick this"
-                      >
-                        {releasingLock[lock.name] ? "..." : "Release"}
-                      </button>
-                    </div>
-                  ))}
-                </div>
+            <div data-testid="locks-column" className="mb-4 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <div className="flex items-center gap-2 mb-1">
+                <Icon name="lock" className="text-amber-600 dark:text-amber-400" size={18} />
+                <span className="text-sm font-semibold text-slate-900 dark:text-white">Agents working on shared items</span>
+                {locks.length > 0 && <span className="text-xs text-slate-500">({locks.length})</span>}
               </div>
-            )}
+              <p
+                data-testid="locks-coordination-note"
+                className="text-xs text-slate-500 dark:text-slate-400 mb-3"
+              >
+                File locks are coordination claims between agents, not OS filesystem sandboxing.
+              </p>
+              {locks.length === 0 ? (
+                <p className="text-sm text-slate-500">No locks held.</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {locks.map((lock) => {
+                    const owner = (lock.holder || "").trim();
+                    const hasClickableOwner = Boolean(owner && owner !== "unknown");
+                    return (
+                      <div
+                        key={lock.name}
+                        className="flex items-center gap-2 bg-slate-50/60 dark:bg-slate-800/60 border border-amber-500/30 rounded-lg px-3 py-1.5"
+                      >
+                        <Icon name="lock" className="text-amber-600 dark:text-amber-400" size={14} />
+                        <span className="text-sm text-slate-900 dark:text-white font-mono">{lock.name}</span>
+                        {hasClickableOwner ? (
+                          <button
+                            type="button"
+                            data-testid={`lock-owner-link-${owner}`}
+                            onClick={() => navigate(`/agents?q=${encodeURIComponent(owner)}`)}
+                            className="text-xs text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                          >
+                            {owner}
+                          </button>
+                        ) : owner ? (
+                          <span className="text-xs text-slate-600 dark:text-slate-400">{owner}</span>
+                        ) : null}
+                        <button
+                          onClick={() => handleReleaseLock(lock.name)}
+                          disabled={releasingLock[lock.name]}
+                          className="ml-1 text-xs text-slate-600 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors disabled:opacity-50"
+                          title="Unstick this"
+                        >
+                          {releasingLock[lock.name] ? "..." : "Release"}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
             {/* Active Sessions */}
             <h2 className="mb-4 text-lg font-semibold text-slate-900 dark:text-white">
               Active Sessions
             </h2>
             <ConflictsStrip conflicts={coordinationConflicts} />
-            {!agentFilterParam && <LiveChats onOpenChange={handleLiveChatOpen} />}
             <TodayDigestPanel digest={todayDigest} />
             <div className="mb-3 flex items-center justify-between gap-4">
               <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Background agents</h3>
@@ -4466,6 +4513,7 @@ export default function Agents() {
                 </>
               );
             })()}
+            <EventsColumn events={coordinationEvents} />
           </>
         )}
 

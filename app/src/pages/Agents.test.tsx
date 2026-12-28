@@ -7545,7 +7545,7 @@ describe('Agents page - Power user retirement, embedded Template Insights, & Ses
     expect(screen.queryByTestId('tab-insights')).not.toBeInTheDocument()
   })
 
-  it('renders Sessions & locks button with live lock count badge and navigates to /sessions', async () => {
+  it('renders file locks, coordination note, clickable lock owner link, and omits Sessions & locks button and LiveChats', async () => {
     useLocksStore.setState({
       locks: [
         { name: 'src/app.ts', holder: 'builder-1' },
@@ -7554,8 +7554,48 @@ describe('Agents page - Power user retirement, embedded Template Insights, & Ses
       wsConnected: true,
     })
     mockedApiGet.mockImplementation(async (path: string) => {
-      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/agents') {
+        return {
+          daemon_running: true,
+          status: 'ok',
+          active: ['builder-1', 'builder-2'],
+          agents: [
+            {
+              name: 'builder-1',
+              status: 'running',
+              source: 'claude-code',
+              model: 'sonnet',
+              spawned_at: new Date().toISOString(),
+              last_heartbeat_at: MOCK_HEARTBEAT,
+            },
+            {
+              name: 'builder-2',
+              status: 'running',
+              source: 'claude-code',
+              model: 'sonnet',
+              spawned_at: new Date().toISOString(),
+              last_heartbeat_at: MOCK_HEARTBEAT,
+            },
+          ],
+        }
+      }
       if (path === '/agents/templates') return { templates: [] }
+      if (path === '/sessions/coordination') {
+        return {
+          sessions: [],
+          locks: [],
+          events: [
+            {
+              from_session: 'builder-1',
+              to_session: 'builder-2',
+              message: 'Finished API schema update',
+              timestamp: new Date(Date.now() - 120_000).toISOString(),
+              kind: 'nudge',
+            },
+          ],
+          conflicts: [],
+        }
+      }
       return {}
     })
 
@@ -7563,17 +7603,44 @@ describe('Agents page - Power user retirement, embedded Template Insights, & Ses
       <MemoryRouter initialEntries={['/agents']}>
         <Routes>
           <Route path="/agents" element={<Agents />} />
-          <Route path="/sessions" element={<div data-testid="sessions-route-dest">Sessions view</div>} />
         </Routes>
       </MemoryRouter>,
     )
 
-    const sessionsBtn = await screen.findByTestId('agents-sessions-locks-link')
-    expect(sessionsBtn).toHaveTextContent('Sessions & locks')
-    expect(sessionsBtn).toHaveTextContent('2')
+    expect(await screen.findByTestId('locks-coordination-note')).toHaveTextContent(
+      'File locks are coordination claims between agents, not OS filesystem sandboxing.',
+    )
+    expect(screen.queryByTestId('agents-sessions-locks-link')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('live-chats')).not.toBeInTheDocument()
 
-    fireEvent.click(sessionsBtn)
-    expect(await screen.findByTestId('sessions-route-dest')).toBeInTheDocument()
+    const eventsCol = await screen.findByTestId('events-column')
+    expect(eventsCol).toHaveTextContent('Recent coordination')
+    expect(eventsCol).toHaveTextContent('Finished API schema update')
+
+    const ownerLink = screen.getByTestId('lock-owner-link-builder-1')
+    fireEvent.click(ownerLink)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('agents-query-filter-banner')).toHaveTextContent('builder-1')
+      expect(screen.getByTitle(/^builder-1(\s|$)/)).toBeInTheDocument()
+    })
+    expect(screen.queryByTitle(/^builder-2(\s|$)/)).not.toBeInTheDocument()
+  })
+
+  it('shows empty-locks message and empty coordination events message when none exist', async () => {
+    useLocksStore.setState({ locks: [], wsConnected: true })
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/agents/templates') return { templates: [] }
+      if (path === '/sessions/coordination') return { sessions: [], locks: [], events: [], conflicts: [] }
+      return {}
+    })
+
+    render(<MemoryRouter initialEntries={['/agents']}><Agents /></MemoryRouter>)
+
+    expect(await screen.findByTestId('locks-coordination-note')).toBeInTheDocument()
+    expect(screen.getByText('No locks held.')).toBeInTheDocument()
+    expect(screen.getByTestId('events-column')).toHaveTextContent('No recent messages between agents.')
   })
 
   it('distinguishes a filtered miss and prevents a global cancel from a filtered view', async () => {

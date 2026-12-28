@@ -319,10 +319,10 @@ describe('Sprint 2 Track 2A: Layout lazy ChatPanel, skip link, and synced Cmd+1.
 
     const expectedRoutes = [
       '/',
+      '/chat',
       '/specs',
       '/tasks',
       '/agents',
-      '/transcripts',
       '/activity',
       '/costs',
       '/settings',

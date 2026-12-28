@@ -3247,7 +3247,7 @@ export default function Settings() {
                 { featureLabel: 'Specs', displayLabel: 'Specs' },
                 { featureLabel: 'Tasks', displayLabel: 'Tasks' },
                 { featureLabel: 'Agents', displayLabel: 'Agents' },
-                { featureLabel: 'Recall', displayLabel: 'Recall' },
+                { featureLabel: 'ChatHistory', displayLabel: 'Chat' },
                 { featureLabel: 'Projects', displayLabel: 'Projects' },
                 { featureLabel: 'Activity', displayLabel: 'Activity' },
                 ...(!nativeIos

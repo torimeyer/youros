@@ -12,7 +12,9 @@ vi.mock('./Sidebar', () => ({
 }))
 
 vi.mock('./ChatPanel', () => ({
-  ChatPanel: () => <div data-testid="chat-panel" />,
+  ChatPanel: ({ fullPage }: { fullPage?: boolean }) => (
+    <div data-testid="chat-panel" data-full-page={String(Boolean(fullPage))} />
+  ),
 }))
 
 vi.mock('react-router-dom', async () => {
@@ -37,9 +39,9 @@ beforeEach(() => {
   })
 })
 
-function renderLayout() {
+function renderLayout(initialEntry = '/') {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <Layout />
     </MemoryRouter>
   )
@@ -51,6 +53,7 @@ describe('Layout', () => {
     useAppStore.setState({
       chatOpen: true,
       chatWidth: 380,
+      chatStepsWideOverride: null,
       isResizing: false,
       darkMode: true,
       accentColor: 'blue',
@@ -274,21 +277,27 @@ describe('Layout', () => {
       expect(mockNavigate).toHaveBeenCalledWith('/')
     })
 
-    it('Cmd+2 navigates to Specs', () => {
+    it('Cmd+2 navigates to Chat', () => {
       renderLayout()
       pressKey('2')
+      expect(mockNavigate).toHaveBeenCalledWith('/chat')
+    })
+
+    it('Cmd+3 navigates to Specs', () => {
+      renderLayout()
+      pressKey('3')
       expect(mockNavigate).toHaveBeenCalledWith('/specs')
     })
 
-    it('Cmd+3 navigates to Tasks', () => {
+    it('Cmd+4 navigates to Tasks', () => {
       renderLayout()
-      pressKey('3')
+      pressKey('4')
       expect(mockNavigate).toHaveBeenCalledWith('/tasks')
     })
 
-    it('Cmd+4 navigates to Agents', () => {
+    it('Cmd+5 navigates to Agents', () => {
       renderLayout()
-      pressKey('4')
+      pressKey('5')
       expect(mockNavigate).toHaveBeenCalledWith('/agents')
     })
 
@@ -357,6 +366,33 @@ describe('Layout', () => {
       expect(main?.className).toContain('lg:pb-0')
       expect(main?.className).toContain('pl-[env(safe-area-inset-left,0px)]')
       expect(main?.className).toContain('pr-[env(safe-area-inset-right,0px)]')
+    })
+  })
+
+  describe('unified /chat route and transient Steps width override', () => {
+    it('uses chatStepsWideOverride for main marginRight without changing persisted chatWidth', () => {
+      useAppStore.setState({
+        chatOpen: true,
+        chatWidth: 420,
+        chatStepsWideOverride: 768,
+      })
+      renderLayout('/')
+      const main = document.querySelector('main') as HTMLElement
+      expect(main.style.marginRight).toBe('768px')
+      expect(useAppStore.getState().chatWidth).toBe(420)
+    })
+
+    it('mounts ChatPanel in fullPage mode on /chat even when chatOpen is false and omits side-panel marginRight', async () => {
+      useAppStore.setState({
+        chatOpen: false,
+        chatWidth: 420,
+        chatStepsWideOverride: null,
+      })
+      const { findByTestId } = renderLayout('/chat')
+      const panel = await findByTestId('chat-panel')
+      expect(panel.getAttribute('data-full-page')).toBe('true')
+      const main = document.querySelector('main') as HTMLElement
+      expect(main.style.marginRight).toBe('')
     })
   })
 })

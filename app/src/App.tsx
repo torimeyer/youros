@@ -48,7 +48,6 @@ const Slack = lazy(() => import('./pages/Slack'))
 const Jira = lazy(() => import('./pages/Jira'))
 const Confluence = lazy(() => import('./pages/Confluence'))
 const Releases = lazy(() => import('./pages/Releases'))
-const Sessions = lazy(() => import('./pages/Sessions'))
 const ShareView = lazy(() => import('./pages/ShareView'))
 const AdminLayout = lazy(() => import('./components/AdminLayout'))
 const AdminOverview = lazy(() => import('./pages/admin/Overview'))
@@ -101,7 +100,7 @@ function RouteNotFound() {
         to="/"
         className="mt-5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium transition-colors"
       >
-        Back to Mission Control
+        Back to Dashboard
       </Link>
     </div>
   )
@@ -867,6 +866,7 @@ export default function App() {
           <Route element={<Layout />}>
             <Route index element={<Dashboard />} />
             <Route path="dashboard" element={<Navigate to="/" replace />} />
+            <Route path="chat" element={<div data-testid="chat-page-host" className="h-full" />} />
             <Route path="capture" element={<CaptureDeepLink />} />
           <Route path="tasks" element={<Tasks />} />
           <Route path="timeline" element={<Timeline />} />
@@ -882,7 +882,7 @@ export default function App() {
           <Route path="specs/faq" element={<SpecFaq />} />
           <Route path="projects" element={<Projects />} />
           <Route path="ostk" element={<Navigate to="/activity" replace />} />
-          <Route path="sessions" element={<Sessions />} />
+          <Route path="sessions" element={<Navigate to="/agents" replace />} />
           {/* Backward compat: /docs redirects to /specs after the rename. */}
           <Route path="docs" element={<DocsRedirect />} />
           {/* /onboarding is not a real route: the wizard renders conditionally

@@ -618,7 +618,7 @@ export default function MissionControlFleetStrip() {
           <div className="flex items-center gap-1.5 mr-0.5">
             <Icon name="radar" className="text-blue-600 dark:text-blue-400" size={18} />
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-800 dark:text-slate-100">
-              Mission Control
+              Dashboard
             </span>
           </div>
           <span

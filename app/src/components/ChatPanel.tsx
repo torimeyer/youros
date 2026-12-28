@@ -20,7 +20,14 @@ import {
   type ClaudeTier,
   type GeminiPathway,
 } from './ChatModelPicker'
-import { describeModel, isChatModel, modelsForAll, useChatModels, type ChatModel } from '../lib/chatModels'
+import {
+  DEFAULT_CHAT_MODELS,
+  describeModel,
+  isChatModel,
+  modelsForAll,
+  useChatModels,
+  type ChatModel,
+} from '../lib/chatModels'
 import { useAppStore } from '../stores/app'
 import { useNotificationStore } from '../stores/notifications'
 import { useRunningAgentsStore } from '../stores/runningAgents'
@@ -57,6 +64,12 @@ import ReceiptsPill, { type ReceiptsStatus } from './ReceiptsPill'
 import { copyTextToClipboard } from '../lib/clipboard'
 import { createSlashCommands, filterCommands } from '../lib/slashCommands'
 import { ChatSessionsBar, type ChatSessionItem } from './ChatSessionsBar'
+import { ChatList } from './ChatList'
+import LiveChatView from './LiveChatView'
+import { useLiveChats } from '../hooks/useLiveChats'
+import type { LiveChat, LiveChatMessage, Provider } from '../lib/liveChats'
+import { buildContinuedChatDraft, type ContinuedFromMeta } from '../lib/continueChat'
+import type { ModelLimitsResponse } from '../pages/usage/types'
 import { useMobileKeyboardOpen } from '../hooks/useMobileKeyboardOpen'
 
 // Local cache key. The server is the source of truth for chat history.
@@ -437,6 +450,8 @@ export interface ChatTab {
   updatedAt?: string
   /** When true, the conversation is hidden from the main list but preserved in history. */
   archived?: boolean
+  /** Metadata set when this chat was continued from an outside AI app. */
+  continued_from?: ContinuedFromMeta | null
 }
 
 function normalizeMessageMetadata(msg: Message): Message {
@@ -1100,7 +1115,21 @@ const PILL_COLORS: Record<string, string> = {
   codex: 'bg-amber-500/15 border-amber-500/40 text-amber-800 dark:text-amber-300',
 }
 
-export function ChatPanel() {
+const CHAT_STEPS_WIDE_PX = 768
+const CHAT_WIDTH_RESERVED_FOR_REST = 320
+const MODEL_LIMITS_CACHE_TTL_MS = 60_000
+
+const PROVIDER_COMPANY_LABEL: Record<Provider, string> = {
+  claude: 'Claude (Anthropic)',
+  codex: 'Codex (OpenAI)',
+  gemini: 'Gemini (Google)',
+}
+
+export interface ChatPanelProps {
+  fullPage?: boolean
+}
+
+export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // →2982: ChatPanel is always mounted inside Layout, so it must subscribe
   // with narrow selectors. A bare useAppStore() re-rendered this whole panel
   // on every app-store write from any page or polling feed.
@@ -1108,6 +1137,10 @@ export function ChatPanel() {
   const toggleChat = useAppStore((s) => s.toggleChat)
   const chatWidth = useAppStore((s) => s.chatWidth)
   const setChatWidth = useAppStore((s) => s.setChatWidth)
+  const chatStepsWideOverride = useAppStore((s) => s.chatStepsWideOverride)
+  const setChatStepsWideOverride = useAppStore((s) => s.setChatStepsWideOverride)
+  const sidebarWidth = useAppStore((s) => s.sidebarWidth)
+  const effectiveChatWidth = chatStepsWideOverride ?? chatWidth
   const isResizing = useAppStore((s) => s.isResizing)
   const setIsResizing = useAppStore((s) => s.setIsResizing)
   const defaultChatModel = useAppStore((s) => s.defaultChatModel)
@@ -1665,6 +1698,123 @@ export function ChatPanel() {
   const { confirm, confirmProps } = useConfirm()
   const chatModels = useChatModels()
 
+  const panelVisible = fullPage || chatOpen
+  const { chats: externalChats, unavailable: externalUnavailable } = useLiveChats({
+    enabled: panelVisible,
+  })
+  const [selectedExternalChatKey, setSelectedExternalChatKey] = useState<string | null>(null)
+  const [externalMessages, setExternalMessages] = useState<LiveChatMessage[]>([])
+  const [modelLimits, setModelLimits] = useState<ModelLimitsResponse | null>(null)
+  const modelLimitsFetchedAtRef = useRef<number>(0)
+  const [continueConfirmEvict, setContinueConfirmEvict] = useState<{ provider: Provider } | null>(null)
+  const chatWorkInnerRef = useRef<HTMLDivElement | null>(null)
+
+  const selectedExternalChat = useMemo<LiveChat | null>(() => {
+    if (!selectedExternalChatKey) return null
+    return externalChats.find((c) => c.key === selectedExternalChatKey) ?? null
+  }, [externalChats, selectedExternalChatKey])
+
+  useEffect(() => {
+    setExternalMessages([])
+    setContinueConfirmEvict(null)
+  }, [selectedExternalChatKey])
+
+  useEffect(() => {
+    if (!selectedExternalChat) return
+    const now = Date.now()
+    if (modelLimits && now - modelLimitsFetchedAtRef.current < MODEL_LIMITS_CACHE_TTL_MS) return
+    let cancelled = false
+    Promise.resolve(api.get<ModelLimitsResponse>('/usage/model-limits'))
+      .then((data) => {
+        if (cancelled || !data || typeof data !== 'object') return
+        modelLimitsFetchedAtRef.current = Date.now()
+        setModelLimits(data)
+      })
+      .catch(() => {
+        // Gracefully ignore missing/404 limits; Continue here still works without them.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedExternalChat, modelLimits])
+
+  const availableProviders = useMemo<Provider[] | null>(() => {
+    if (chatModels === DEFAULT_CHAT_MODELS) return null
+    return chatModels
+      .filter(
+        (m): m is ChatModel & { key: Provider } =>
+          m.state === 'ready' && (m.key === 'claude' || m.key === 'codex' || m.key === 'gemini'),
+      )
+      .map((m) => m.key)
+  }, [chatModels])
+
+  const continueDraft = useMemo(() => {
+    if (!selectedExternalChat) return null
+    return buildContinuedChatDraft({
+      chat: selectedExternalChat,
+      messages: externalMessages,
+      existingTabs: tabs,
+      modelLimits,
+      availableProviders,
+    })
+  }, [selectedExternalChat, externalMessages, tabs, modelLimits, availableProviders])
+
+  const activeTabPlan = plans[activeTabId]
+  const recomputeStepsWidthOverride = useCallback(() => {
+    if (fullPage || !chatOpen || selectedExternalChatKey) {
+      setChatStepsWideOverride?.(null)
+      return
+    }
+    if (typeof window === 'undefined' || window.innerWidth < 1024) {
+      setChatStepsWideOverride?.(null)
+      return
+    }
+    const hasRoom =
+      window.innerWidth - sidebarWidth - CHAT_STEPS_WIDE_PX >= CHAT_WIDTH_RESERVED_FOR_REST
+    if (!hasRoom) {
+      setChatStepsWideOverride?.(null)
+      return
+    }
+    const container = chatWorkInnerRef.current
+    const panel = container?.querySelector('[data-testid="todo-list-panel"]')
+    const toggleBtn = panel?.querySelector('button[aria-expanded]')
+    const hasExpandedSteps = Boolean(panel && toggleBtn?.getAttribute('aria-expanded') === 'true')
+    if (hasExpandedSteps) {
+      setChatStepsWideOverride?.(Math.max(chatWidth, CHAT_STEPS_WIDE_PX))
+    } else {
+      setChatStepsWideOverride?.(null)
+    }
+  }, [fullPage, chatOpen, selectedExternalChatKey, sidebarWidth, chatWidth, setChatStepsWideOverride])
+
+  useEffect(() => {
+    recomputeStepsWidthOverride()
+    const container = chatWorkInnerRef.current
+    let observer: MutationObserver | null = null
+    if (container && typeof MutationObserver !== 'undefined') {
+      observer = new MutationObserver(() => {
+        recomputeStepsWidthOverride()
+      })
+      observer.observe(container, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['aria-expanded'],
+      })
+    }
+    const handleResize = () => recomputeStepsWidthOverride()
+    window.addEventListener('resize', handleResize)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', handleResize)
+    }
+  }, [recomputeStepsWidthOverride, activeTabId, activeTabPlan])
+
+  useEffect(() => {
+    return () => {
+      setChatStepsWideOverride?.(null)
+    }
+  }, [setChatStepsWideOverride])
+
   // Clear all pending Done. grace timers and reset confirmed state.
   // Called when switching tabs, clearing history, or closing a tab so
   // timers from a previous conversation do not fire in the new context.
@@ -1696,11 +1846,11 @@ export function ChatPanel() {
       disconnect()
       return
     }
-    if (chatOpen) {
+    if (chatOpen || fullPage) {
       connect()
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatOpen, demoMode])
+  }, [chatOpen, fullPage, demoMode])
 
   useEffect(() => {
     if (!lastMessage) return
@@ -3102,7 +3252,7 @@ export function ChatPanel() {
   // reconnects (false -> true after mount) or when chatOpen returns (false -> true)
   // so any server-saved replies while disconnected appear immediately.
   const prevConnectedRef = useRef(isConnected)
-  const prevChatOpenRef = useRef(chatOpen)
+  const prevChatOpenRef = useRef(panelVisible)
   const syncHistoryFromServer = useCallback(() => {
     api
       .get<ChatHistoryPayload>('/chat/history')
@@ -3135,11 +3285,11 @@ export function ChatPanel() {
 
   useEffect(() => {
     const wasOpen = prevChatOpenRef.current
-    prevChatOpenRef.current = chatOpen
-    if (!wasOpen && chatOpen) {
+    prevChatOpenRef.current = panelVisible
+    if (!wasOpen && panelVisible) {
       syncHistoryFromServer()
     }
-  }, [chatOpen, syncHistoryFromServer])
+  }, [panelVisible, syncHistoryFromServer])
 
   // Sync chat model and pathway settings from backend on mount if not already changed locally.
   useEffect(() => {
@@ -3572,7 +3722,7 @@ export function ChatPanel() {
     [allSlashCommands, slashQuery],
   )
 
-  if (!chatOpen) return null
+  if (!fullPage && !chatOpen) return null
 
   const handlePaste = (e: React.ClipboardEvent) => {
     const items = e.clipboardData.items
@@ -4348,6 +4498,8 @@ export function ChatPanel() {
   }
 
   const handleNewConversation = () => {
+    setSelectedExternalChatKey(null)
+    setContinueConfirmEvict(null)
     const prevTabId = activeTabId
     setDraftByTab(prev => {
       if (!input) {
@@ -4449,6 +4601,8 @@ export function ChatPanel() {
   }
 
   const handleSwitchTab = (tabId: string) => {
+    setSelectedExternalChatKey(null)
+    setContinueConfirmEvict(null)
     if (tabId === activeTabId) return
     const prevTabId = activeTabId
     setDraftByTab(prev => {
@@ -4613,35 +4767,125 @@ export function ChatPanel() {
     }
   })
 
+  const handleContinueExternalChat = (chosenProvider?: Provider, confirmedEvict = false) => {
+    if (!selectedExternalChat || !continueDraft) return
+    if (continueDraft.kind === 'reopen') {
+      handleSwitchTab(continueDraft.tabId)
+      return
+    }
+    const targetProvider = chosenProvider ?? continueDraft.provider
+    if (continueDraft.willEvictOldest && !confirmedEvict) {
+      setContinueConfirmEvict({ provider: targetProvider })
+      return
+    }
+    const nowIso = new Date().toISOString()
+    const newTabId = genId()
+    const prevTabId = activeTabId
+    setDraftByTab((prev) => {
+      if (!input) {
+        if (!(prevTabId in prev)) return prev
+        const next = { ...prev }
+        delete next[prevTabId]
+        return next
+      }
+      return { ...prev, [prevTabId]: input }
+    })
+
+    const newTab: ChatTab =
+      continueDraft.kind === 'prefill_draft'
+        ? {
+            id: newTabId,
+            name: selectedExternalChat.title.trim() || `${selectedExternalChat.app} chat`,
+            messages: [],
+            updatedAt: nowIso,
+            continued_from: continueDraft.continued_from,
+          }
+        : {
+            id: newTabId,
+            name: continueDraft.title,
+            messages: continueDraft.messages,
+            updatedAt: nowIso,
+            continued_from: continueDraft.continued_from,
+          }
+
+    setTabs((prev) => [...prev, newTab])
+    setActiveTabId(newTabId)
+    setDefaultChatModel(targetProvider)
+    setTabModel(newTabId, targetProvider)
+    setInput(continueDraft.kind === 'prefill_draft' ? continueDraft.draftText : '')
+    setSelectedExternalChatKey(null)
+    setContinueConfirmEvict(null)
+    setMultiAiStatus(null)
+    setActiveTemplate(null)
+    setPeerChatPending(null)
+    setActiveStreamingBubbleIds(new Set())
+    currentBubbleIdRef.current = null
+    bubbleIdByModelRef.current.clear()
+    setReplyingTo(null)
+    setShowGiphy(false)
+    clearAllDoneGraceTimers()
+    setPendingImage(null)
+  }
+
   return (
     <div
       data-tour="chat"
-      className={`fixed ${
-        demoMode ? 'top-[calc(2rem+env(safe-area-inset-top,0px))]' : 'top-0'
-      } left-0 right-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] lg:pl-0 lg:pr-0 ${
-        mobileKeyboardOpen
-          ? 'bottom-[var(--keyboard-height,0px)] lg:bottom-[var(--keyboard-height,0px)]'
-          : demoMode
-            ? 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-0'
-            : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-0 lg:h-dvh'
-      } lg:inset-auto ${
-        demoMode ? 'lg:top-[calc(2rem+env(safe-area-inset-top,0px))]' : 'lg:top-0'
-      } bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 z-50 flex flex-col ${
-        sidebarPosition === 'right'
-          ? 'lg:left-0 lg:right-auto lg:border-r lg:border-l-0'
-          : 'lg:right-0 lg:border-l'
-      }`}
-      style={{
-        ['--chat-w' as string]: `${chatWidth}px`,
-        ...(mobileKeyboardOpen ? { bottom: 'var(--keyboard-height, 0px)' } : {}),
-      }}
+      data-chat-mode={fullPage ? 'full-page' : 'panel'}
+      className={
+        fullPage
+          ? `fixed ${
+              demoMode ? 'top-[calc(2rem+env(safe-area-inset-top,0px))]' : 'top-0'
+            } left-0 right-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] lg:pl-0 lg:pr-0 ${
+              mobileKeyboardOpen
+                ? 'bottom-[var(--keyboard-height,0px)] lg:bottom-[var(--keyboard-height,0px)]'
+                : demoMode
+                  ? 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-0'
+                  : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-0 lg:h-dvh'
+            } bg-white dark:bg-slate-950 z-30 flex flex-col`
+          : `fixed ${
+              demoMode ? 'top-[calc(2rem+env(safe-area-inset-top,0px))]' : 'top-0'
+            } left-0 right-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] lg:pl-0 lg:pr-0 ${
+              mobileKeyboardOpen
+                ? 'bottom-[var(--keyboard-height,0px)] lg:bottom-[var(--keyboard-height,0px)]'
+                : demoMode
+                  ? 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-0'
+                  : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-0 lg:h-dvh'
+            } lg:inset-auto ${
+              demoMode ? 'lg:top-[calc(2rem+env(safe-area-inset-top,0px))]' : 'lg:top-0'
+            } bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 z-50 flex flex-col ${
+              sidebarPosition === 'right'
+                ? 'lg:left-0 lg:right-auto lg:border-r lg:border-l-0'
+                : 'lg:right-0 lg:border-l'
+            }`
+      }
+      style={
+        fullPage
+          ? {
+              ['--sidebar-w' as string]: `${sidebarWidth}px`,
+              ...(mobileKeyboardOpen ? { bottom: 'var(--keyboard-height, 0px)' } : {}),
+            }
+          : {
+              ['--chat-w' as string]: `${effectiveChatWidth}px`,
+              ...(mobileKeyboardOpen ? { bottom: 'var(--keyboard-height, 0px)' } : {}),
+            }
+      }
     >
-      <style>{`@media (min-width: 1024px) { [data-tour="chat"] { width: var(--chat-w) !important; } }`}</style>
-      {/* Resize handle (hidden on mobile where chat is full-screen) */}
-      <div
-        onMouseDown={handleMouseDown}
-        className={`hidden lg:block absolute ${sidebarPosition === 'right' ? 'right-0' : 'left-0'} top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/30 transition-colors z-10`}
-      />
+      {fullPage ? (
+        <style>{`@media (min-width: 1024px) { [data-tour="chat"][data-chat-mode="full-page"] { ${
+          sidebarPosition === 'right'
+            ? 'left: 0; right: var(--sidebar-w);'
+            : 'left: var(--sidebar-w); right: 0;'
+        } } }`}</style>
+      ) : (
+        <style>{`@media (min-width: 1024px) { [data-tour="chat"][data-chat-mode="panel"] { width: var(--chat-w) !important; } }`}</style>
+      )}
+      {/* Resize handle (hidden on mobile and in full-page /chat mode) */}
+      {!fullPage && (
+        <div
+          onMouseDown={handleMouseDown}
+          className={`hidden lg:block absolute ${sidebarPosition === 'right' ? 'right-0' : 'left-0'} top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/30 transition-colors z-10`}
+        />
+      )}
 
       <div
         data-testid="chat-header-bar"
@@ -4653,7 +4897,7 @@ export function ChatPanel() {
               : 'pt-[env(safe-area-inset-top,0px)] lg:pt-0'
         } border-b border-slate-200 dark:border-slate-800`}
       >
-        <div className="flex items-center justify-between px-4 py-2 sm:py-3 [@media(max-height:500px)]:py-1.5">
+        <div className={`flex items-center justify-between ${fullPage ? 'pl-14 pr-4 lg:px-4' : 'px-4'} py-2 sm:py-3 [@media(max-height:500px)]:py-1.5`}>
           <div className="flex items-center gap-2">
             <Icon name="chat" className="text-blue-600 dark:text-blue-400" />
             <span className="font-bold text-slate-900 dark:text-white">{displayOsName} Chat</span>
@@ -4672,34 +4916,150 @@ export function ChatPanel() {
             >
               <Icon name="delete_sweep" />
             </button>
-            <button
-              type="button"
-              onClick={toggleChat}
-              aria-label="Close chat"
-              className="hidden lg:inline-flex p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
-            >
-              <Icon name="close" />
-            </button>
+            {!fullPage && (
+              <button
+                type="button"
+                onClick={toggleChat}
+                aria-label="Close chat"
+                className="hidden lg:inline-flex p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
+              >
+                <Icon name="close" />
+              </button>
+            )}
           </div>
         </div>
       </div>
 
-      <ParkedTaskPill
-        tasks={parkedTasks.filter(t => t.tab_id === activeTabId)}
-        onCancelled={id => setParkedTasks(prev => prev.filter(t => t.id !== id))}
-      />
+      <div className="flex min-h-0 flex-1">
+        {fullPage && (
+          <aside
+            data-testid="chat-page-sidebar"
+            className="hidden xl:flex w-60 shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/60 min-h-0"
+          >
+            <ChatList
+              tabs={sessionItems}
+              activeTabId={activeTabId}
+              externalChats={externalChats}
+              activeExternalChatKey={selectedExternalChat?.key ?? null}
+              externalUnavailable={externalUnavailable}
+              onSelectTab={handleSwitchTab}
+              onSelectExternalChat={(chat) => setSelectedExternalChatKey(chat.key)}
+              onNewChat={handleNewConversation}
+              onRenameTab={handleRenameTab}
+              onStopTab={handleStopTab}
+              onArchiveTab={handleArchiveTab}
+              onDeleteTab={handleCloseTab}
+            />
+          </aside>
+        )}
 
-      <ChatSessionsBar
-        sessions={sessionItems}
-        activeSessionId={activeTabId}
-        onSelectSession={handleSwitchTab}
-        onNewSession={handleNewConversation}
-        onRenameSession={handleRenameTab}
-        onStopSession={handleStopTab}
-        onArchiveSession={handleArchiveTab}
-        onDeleteSession={handleCloseTab}
-      />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <ParkedTaskPill
+            tasks={parkedTasks.filter(t => t.tab_id === activeTabId)}
+            onCancelled={id => setParkedTasks(prev => prev.filter(t => t.id !== id))}
+          />
 
+          <ChatSessionsBar
+            sessions={sessionItems}
+            activeSessionId={activeTabId}
+            externalChats={externalChats}
+            selectedExternalChatId={selectedExternalChat?.key ?? null}
+            externalUnavailable={externalUnavailable}
+            onSelectSession={handleSwitchTab}
+            onSelectExternalChat={(chat) => setSelectedExternalChatKey(chat.key)}
+            onNewSession={handleNewConversation}
+            onRenameSession={handleRenameTab}
+            onStopSession={handleStopTab}
+            onArchiveSession={handleArchiveTab}
+            onDeleteSession={handleCloseTab}
+            className={fullPage ? 'xl:hidden' : ''}
+          />
+
+          {selectedExternalChat && continueDraft ? (
+            <LiveChatView
+              chat={selectedExternalChat}
+              onMessagesChange={setExternalMessages}
+              footer={
+                <footer
+                  data-testid="continue-here-footer"
+                  className="shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 space-y-2"
+                >
+                  {continueDraft.kind !== 'reopen' && continueDraft.limitWarning && (
+                    <div
+                      role="status"
+                      data-testid="continue-limit-warning"
+                      className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 space-y-2"
+                    >
+                      <p>{continueDraft.limitWarning}</p>
+                      {continueDraft.alternativeProviders.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {continueDraft.alternativeProviders.map((alt) => (
+                            <button
+                              key={alt}
+                              type="button"
+                              data-testid={`continue-alt-${alt}`}
+                              onClick={() => handleContinueExternalChat(alt)}
+                              className="rounded-lg border border-amber-600/30 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-slate-100 hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                            >
+                              Continue with {PROVIDER_COMPANY_LABEL[alt]}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {continueConfirmEvict && (
+                    <div
+                      role="alert"
+                      data-testid="continue-evict-confirm"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
+                    >
+                      <span>
+                        You already have 25 chats. Continuing will push out your oldest chat.
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="continue-evict-confirm-btn"
+                          onClick={() => handleContinueExternalChat(continueConfirmEvict.provider, true)}
+                          className="rounded-lg bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500 transition-colors cursor-pointer"
+                        >
+                          Continue anyway
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setContinueConfirmEvict(null)}
+                          className="rounded-lg px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      {continueDraft.kind === 'reopen'
+                        ? 'You already continued this chat in yourOS.'
+                        : 'Original chat stays untouched. Carries over recent text messages (not files, images, or command output).'}
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="continue-here-button"
+                      onClick={() => handleContinueExternalChat()}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition-colors cursor-pointer"
+                    >
+                      {continueDraft.kind === 'reopen'
+                        ? 'Open continued chat in yourOS'
+                        : `Continue in yourOS with ${PROVIDER_COMPANY_LABEL[continueDraft.provider]}`}
+                    </button>
+                  </div>
+                </footer>
+              }
+            />
+          ) : (
+            <>
       {activeHistoryTrimNotice && (
         <div
           role="status"
@@ -4740,7 +5100,7 @@ export function ChatPanel() {
         }
       `}</style>
       <div className="chat-work flex flex-1 min-h-0 flex-col">
-      <div className="chat-work-inner flex flex-1 min-h-0 flex-col">
+      <div ref={chatWorkInnerRef} className="chat-work-inner flex flex-1 min-h-0 flex-col">
       <div className="chat-transcript min-h-0 min-w-0 flex-1 overflow-y-auto px-4 lg:px-10 py-4 space-y-4">
         {messages.length === 0 && (
           <div className="flex flex-col items-center justify-center py-12 px-6">
@@ -5768,6 +6128,10 @@ export function ChatPanel() {
             Reused {lastCacheRatio}% from memory
           </div>
         )}
+      </div>
+            </>
+          )}
+        </div>
       </div>
       <ConfirmModal {...confirmProps} />
       {memoryDrawerOpen && (

@@ -1665,7 +1665,7 @@ export default function Dashboard() {
   };
 
   return (
-    <PageShell title="Home"
+    <PageShell title="Dashboard"
       data-live-agents={String(liveAgentsCount)}
       data-live-tasks={String(liveTasksCount)}
     >

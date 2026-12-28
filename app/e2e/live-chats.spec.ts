@@ -23,9 +23,10 @@ const messages = (name: string, from: number, count: number) =>
     timestamp: new Date(Date.UTC(2026, 11, 27, 18, from + i)).toISOString(),
   }))
 
-async function seed(page: Page) {
+async function seed(page: Page, dark = true) {
+  await page.addInitScript((on) => localStorage.setItem('myos-dark-mode', String(on)), dark)
   await page.route('**/api/settings', (route) => route.fulfill({
-    json: { onboarded: true, os_name: 'yourOS', dark_mode: true, accent_color: 'blue' },
+    json: { onboarded: true, os_name: 'yourOS', dark_mode: dark, accent_color: 'blue' },
   }))
   await page.route('**/api/sessions/chats', (route) => route.fulfill({ json: { chats: CHATS, unavailable: [] } }))
   await page.route('**/api/sessions/chats/*/*', (route) => {
@@ -39,51 +40,66 @@ async function seed(page: Page) {
   })
 }
 
+async function openChatList(page: Page, width: number) {
+  if (width >= 1280) {
+    const sidebarList = page.getByTestId('chat-list').first()
+    await expect(sidebarList).toBeVisible({ timeout: 15_000 })
+    return sidebarList
+  }
+  const switcher = page.getByTestId('session-switcher-trigger')
+  await expect(switcher).toBeVisible({ timeout: 15_000 })
+  await switcher.click()
+  const sheet = page.getByTestId('chat-sessions-sheet')
+  await expect(sheet).toBeVisible({ timeout: 10_000 })
+  return sheet
+}
+
 for (const [size, viewport] of Object.entries({
-  desktop: { width: 1440, height: 900 },
-  phone: { width: 390, height: 844 },
-  sideways: { width: 844, height: 390 },
+  wide1512: { width: 1512, height: 900 },
+  desktop1440: { width: 1440, height: 900 },
+  laptop1280: { width: 1280, height: 800 },
+  compact1024: { width: 1024, height: 768 },
+  phone390: { width: 390, height: 844 },
+  sideways844: { width: 844, height: 390 },
 })) {
-  test(`all three AIs show in Active Sessions and each chat opens (${size})`, async ({ page }) => {
+  test(`unified /chat list opens outside chats with Continue here (${size})`, async ({ page }) => {
     await page.setViewportSize(viewport)
-    await seed(page)
-    await page.goto('/agents')
-    const section = page.getByTestId('live-chats')
-    await expect(section.getByTestId('live-chat-claude')).toContainText('Working')
-    await expect(section.getByTestId('live-chat-codex')).toContainText('Quiet for 4m')
-    await expect(section.getByTestId('live-chat-antigravity')).toContainText('Gemini')
-    await section.scrollIntoViewIfNeeded()
+    await seed(page, size !== 'desktop1440')
+    await page.goto('/chat')
+
+    const list = await openChatList(page, viewport.width)
+    await expect(list).toContainText('Fix the discount code on the checkout page')
+    await expect(list).toContainText('Review the checkout plan')
+    await expect(list).toContainText('Design the order confirmation screen for phones')
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    )
+    expect(overflow, 'page does not scroll sideways').toBeLessThanOrEqual(1)
+
     if (SHOTS_DIR) {
       fs.mkdirSync(SHOTS_DIR, { recursive: true })
       await page.screenshot({ path: path.join(SHOTS_DIR, `${size}-list.png`) })
     }
 
-    for (const [source, name] of [['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Gemini']]) {
-      await section.getByTestId(`live-chat-${source}`).click()
-      const panel = page.getByTestId('live-chat-panel')
-      await expect(panel.getByText(`${source} message 21.`)).toBeInViewport()
-      await expect(panel.getByText(name, { exact: true }).first()).toBeVisible()
+    await list.getByText('Review the checkout plan').first().click()
+    const scroll = page.getByTestId('live-chat-scroll')
+    await expect(scroll.getByText('codex message 21.')).toBeVisible({ timeout: 15_000 })
+    expect(await scroll.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await expect(page.getByRole('button', { name: /Continue/i }).first()).toBeVisible()
 
-      const box = (await panel.boundingBox())!
-      expect(box.x).toBeGreaterThanOrEqual(0)
-      expect(Math.round(box.x + box.width)).toBeLessThanOrEqual(viewport.width)
-      expect(Math.round(box.y + box.height)).toBeLessThanOrEqual(viewport.height)
-      const scroll = panel.getByTestId('live-chat-scroll')
-      expect(await scroll.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
-      const close = panel.getByRole('button', { name: 'Close chat' })
-      const closeBox = (await close.boundingBox())!
-      expect(Math.min(closeBox.width, closeBox.height)).toBeGreaterThanOrEqual(44)
-      if (SHOTS_DIR) await page.screenshot({ path: path.join(SHOTS_DIR, `${size}-${source}.png`) })
-      await close.click()
-      await expect(panel).toBeHidden()
+    if (SHOTS_DIR) {
+      await page.screenshot({ path: path.join(SHOTS_DIR, `${size}-codex.png`) })
     }
   })
 }
 
-test('earlier messages load above without moving what you were reading', async ({ page }) => {
-  await seed(page)
-  await page.goto('/sessions')
-  await page.getByTestId('live-chat-codex').click()
+test('earlier messages load above without moving what you were reading on /chat', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await seed(page, true)
+  await page.goto('/chat')
+  const list = await openChatList(page, 1440)
+  await list.getByText('Review the checkout plan').first().click()
   const scroll = page.getByTestId('live-chat-scroll')
   await expect(scroll.getByText('codex message 21.')).toBeInViewport()
   await scroll.evaluate((el) => { el.scrollTop = 0 })
@@ -91,6 +107,11 @@ test('earlier messages load above without moving what you were reading', async (
   const before = (await first.boundingBox())!.y
   await scroll.getByRole('button', { name: 'Show earlier messages' }).click()
   await expect(scroll.getByText('codex message 0.')).toBeAttached()
-  // The button above it goes away, so allow for its height.
   expect(Math.abs((await first.boundingBox())!.y - before)).toBeLessThan(70)
+})
+
+test('/sessions redirects to /agents', async ({ page }) => {
+  await seed(page, true)
+  await page.goto('/sessions')
+  await expect(page).toHaveURL(/\/agents$/)
 })

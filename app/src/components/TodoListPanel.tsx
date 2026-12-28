@@ -30,13 +30,12 @@ export function TodoListPanel({ title, todos }: TaskPlan) {
   const done = todos.length - left.length
   const minutes = left.reduce((sum, t) => sum + (t.minutes ?? 2), 0)
   return (
-    <aside data-testid="todo-list-panel" aria-label="Task plan"
+    <aside data-testid="todo-list-panel" aria-label="Steps"
       className="task-plan flex min-h-0 min-w-0 flex-col overflow-hidden border-slate-200 bg-slate-50 text-slate-800 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100">
       <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
         className="shrink-0 w-full text-left px-4 py-3 hover:bg-slate-500/5">
         <span className="flex items-center gap-2 text-sm font-semibold">
-          <span className="truncate flex-1">{title || 'Task plan'}</span>
-          <span className="text-xs text-slate-500 dark:text-slate-400">task.md</span>
+          <span className="truncate flex-1">{title || 'Steps'}</span>
           <span aria-hidden>{open ? '▾' : '▸'}</span>
         </span>
         <span role="status" className="block text-xs mt-1 text-slate-600 dark:text-slate-300">

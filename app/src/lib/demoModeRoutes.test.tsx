@@ -14,6 +14,7 @@ import Transcripts from '../pages/Transcripts'
 import MySetup from '../pages/MySetup'
 import CostTracking from '../pages/CostTracking'
 import TopBar from '../components/TopBar'
+import { ChatPanel } from '../components/ChatPanel'
 import { enterDemoMode, exitDemoMode, isDemoMode } from './demoMode'
 import { handleDemoApiFetch } from './demoFixtures'
 import { useAppStore } from '../stores/app'
@@ -175,7 +176,8 @@ describe('Demo Mode route smoke test', () => {
       { name: 'Agents', path: '/agents', element: <Agents /> },
       { name: 'Specs', path: '/specs', element: <Specs /> },
       { name: 'Backlog', path: '/backlog', element: <Backlog /> },
-      { name: 'Recall', path: '/transcripts', element: <Transcripts /> },
+      { name: 'Chat', path: '/chat', element: <ChatPanel fullPage /> },
+      { name: 'Older chats', path: '/transcripts', element: <Transcripts /> },
       { name: 'MySetup', path: '/my-setup', element: <MySetup /> },
       { name: 'Usage', path: '/costs?tab=plans', element: <CostTracking /> },
       { name: 'Settings', path: '/settings', element: <Settings /> },

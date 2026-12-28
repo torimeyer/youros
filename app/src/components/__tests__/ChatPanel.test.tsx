@@ -33,6 +33,8 @@ vi.mock('../../stores/app', () => {
     toggleChat: vi.fn(),
     chatWidth: 500,
     setChatWidth: vi.fn(),
+    chatStepsWideOverride: null,
+    setChatStepsWideOverride: vi.fn(),
     isResizing: false,
     setIsResizing: vi.fn(),
     defaultChatModel: 'claude',
@@ -54,15 +56,15 @@ describe('ChatPanel tabs', () => {
   it('renders one session by default', () => {
     render(<ChatPanel />)
     const tabBar = screen.getByTestId('tab-bar')
-    // Active session trigger shows "New chat" and "+" button is visible
-    expect(within(tabBar).getByTestId('session-switcher-trigger')).toHaveTextContent('New chat')
+    // Active untitled chat trigger shows "Chats" (no doubled "New chat") and "+" button is visible
+    expect(within(tabBar).getByTestId('session-switcher-trigger')).toHaveTextContent('Chats')
     expect(within(tabBar).getByTestId('new-tab-button')).toBeInTheDocument()
     expect(within(tabBar).queryByTestId('session-count-badge')).toBeNull()
   })
 
-  it('default session displays as "New chat"', () => {
+  it('default session displays as "Chats" in the trigger', () => {
     render(<ChatPanel />)
-    expect(screen.getByTestId('session-switcher-trigger')).toHaveTextContent('New chat')
+    expect(screen.getByTestId('session-switcher-trigger')).toHaveTextContent('Chats')
   })
 
   it('creates a new session when the "+" button is clicked', async () => {

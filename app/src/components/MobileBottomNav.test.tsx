@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
-import { MobileBottomNav } from './MobileBottomNav'
+import { ALL_MOBILE_NAV_ITEMS, MobileBottomNav } from './MobileBottomNav'
 import { useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 
@@ -266,5 +266,44 @@ describe('MobileBottomNav', () => {
 
     const inactiveAgents = screen.getByTestId('mobile-nav-agents')
     expect(inactiveAgents.className).toContain('dark:text-slate-300')
+  })
+
+  it('has a single Chat item with no separate Recall item and deduplicates legacy recall pins', () => {
+    expect(ALL_MOBILE_NAV_ITEMS.filter((item) => item.label === 'Chat')).toHaveLength(1)
+    expect(ALL_MOBILE_NAV_ITEMS.some((item) => item.id === 'recall')).toBe(false)
+
+    useAppStore.setState({ mobileNavPins: ['chat', 'recall', 'agents', 'tasks', 'more'] })
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <MobileBottomNav />
+      </MemoryRouter>,
+    )
+
+    const buttons = screen.getAllByRole('button')
+    expect(buttons.map((b) => b.getAttribute('data-testid'))).toEqual([
+      'mobile-nav-chat',
+      'mobile-nav-agents',
+      'mobile-nav-tasks',
+      'mobile-nav-more',
+    ])
+  })
+
+  it('marks Chat active on /chat even when chatOpen is false', () => {
+    useAppStore.setState({ chatOpen: false, mobileNavPins: ['chat', 'agents', 'tasks', 'settings', 'more'] })
+    render(
+      <MemoryRouter initialEntries={['/chat']}>
+        <MobileBottomNav />
+      </MemoryRouter>,
+    )
+
+    const chatBtn = screen.getByTestId('mobile-nav-chat')
+    expect(chatBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(chatBtn.className).toContain('text-blue-600')
+  })
+
+  it('labels the root / item as Dashboard', () => {
+    const homeItem = ALL_MOBILE_NAV_ITEMS.find((item) => item.id === 'home')
+    expect(homeItem?.label).toBe('Dashboard')
+    expect(homeItem?.path).toBe('/')
   })
 })

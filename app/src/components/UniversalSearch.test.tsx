@@ -94,11 +94,14 @@ describe('UniversalSearch', () => {
   it('renders Core nav items and omits purged Bucket 4 and disabled Enterprise items', () => {
     renderSearch()
     expect(screen.getByTestId('nav-item-home')).toBeInTheDocument()
+    expect(screen.getByTestId('nav-item-home')).toHaveTextContent('Dashboard')
     expect(screen.getByTestId('nav-item-tasks')).toBeInTheDocument()
     expect(screen.getByTestId('nav-item-specs')).toBeInTheDocument()
     expect(screen.getByTestId('nav-item-agents')).toBeInTheDocument()
     expect(screen.getByTestId('nav-item-projects')).toBeInTheDocument()
-    expect(screen.getByTestId('nav-item-transcripts')).toBeInTheDocument()
+    expect(screen.getByTestId('nav-item-chat')).toBeInTheDocument()
+    expect(screen.queryByTestId('nav-item-transcripts')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('nav-item-sessions')).not.toBeInTheDocument()
     expect(screen.getByTestId('nav-item-break')).toBeInTheDocument()
     expect(screen.getByTestId('nav-item-settings')).toBeInTheDocument()
     for (const dead of ['gmail', 'calendar', 'drive', 'imessage', 'files', 'github', 'workflows', 'slack', 'jira', 'confluence']) {
@@ -144,7 +147,7 @@ describe('UniversalSearch', () => {
     const onClose = vi.fn()
     renderSearch(true, onClose)
     const input = screen.getByTestId('universal-search-input')
-    // selectedIndex starts at 0 (Home). ArrowDown → index 1 (Tasks).
+    // selectedIndex starts at 0 (Dashboard). ArrowDown → index 1 (Tasks).
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(mockNavigate).toHaveBeenCalledWith('/tasks')

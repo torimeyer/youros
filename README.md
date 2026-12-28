@@ -317,7 +317,7 @@ Run `scripts/youros-doctor.sh` (on Windows, `youros-doctor`) for an automated he
 
 ## What you can do today
 
-Run natively on macOS, Linux, and Windows 10 and 11, chat with Claude, Gemini, or Codex, reuse chat rules and connect tools, find past conversations with Recall, turn specs into tasks, run Claude Code agents in parallel, review changes line by line before merging with an independent second opinion from another AI and optional local preview screenshots, trigger tasks from signed webhooks, keep tokens out of agent prompts with a scoped secret proxy, and track usage and costs.
+Run natively on macOS, Linux, and Windows 10 and 11, chat with Claude, Gemini, or Codex, reuse chat rules and connect tools, open every AI chat in one chat list with Continue here, follow live Steps checklists, and search older chats with Recall, turn specs into tasks, run Claude Code agents in parallel, review changes line by line before merging with an independent second opinion from another AI and optional local preview screenshots, trigger tasks from signed webhooks, keep tokens out of agent prompts with a scoped secret proxy, and track usage and costs.
 
 ## License
 

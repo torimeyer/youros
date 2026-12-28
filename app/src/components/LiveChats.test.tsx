@@ -113,10 +113,11 @@ describe('LiveChats', () => {
 
   it('has a readable sample chat for each AI in Demo Mode', async () => {
     const { chats } = await (await handleDemoApiFetch('/sessions/chats')).json()
-    expect(chats.map((c: LiveChat) => c.provider)).toEqual(['claude', 'codex', 'gemini'])
+    expect(chats).toHaveLength(6)
+    expect(Array.from(new Set(chats.map((c: LiveChat) => c.provider)))).toEqual(['claude', 'codex', 'gemini'])
     for (const c of chats as LiveChat[]) {
       const page = await (await handleDemoApiFetch(`/sessions/chats/${c.source}/${c.id}`)).json()
-      expect(page.messages).toHaveLength(2)
+      expect(page.messages.length).toBeGreaterThanOrEqual(2)
     }
   })
 

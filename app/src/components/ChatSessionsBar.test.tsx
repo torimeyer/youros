@@ -45,7 +45,7 @@ function makeSessions(): ChatSessionItem[] {
 }
 
 describe('ChatSessionsBar', () => {
-  it('maps "New Chat" to "New chat" on the trigger, shows active count badge, and triggers new session', () => {
+  it('maps untitled "New Chat" to "Chats" on the trigger to avoid doubled "New chat", shows active count badge, and triggers new chat', () => {
     const onNewSession = vi.fn()
     render(
       <ChatSessionsBar
@@ -60,8 +60,9 @@ describe('ChatSessionsBar', () => {
     )
 
     const trigger = screen.getByTestId('session-switcher-trigger')
-    expect(trigger).toHaveTextContent('New chat')
+    expect(trigger).toHaveTextContent('Chats')
     expect(trigger).not.toHaveTextContent('New Chat')
+    expect(trigger).not.toHaveTextContent('New chat')
     expect(screen.getByTestId('session-count-badge')).toHaveTextContent('4')
     expect(screen.queryByTestId('chat-sessions-sheet')).toBeNull()
 
@@ -112,15 +113,15 @@ describe('ChatSessionsBar', () => {
     fireEvent.click(screen.getByTestId('session-switcher-trigger'))
     const sheet = screen.getByTestId('chat-sessions-sheet')
     expect(sheet).toBeInTheDocument()
-    expect(sheet).toHaveTextContent('Chat sessions')
+    expect(sheet).toHaveTextContent('Chats')
 
-    const search = screen.getByTestId('chat-sessions-search')
+    const search = screen.getByTestId('chat-list-search')
     fireEvent.change(search, { target: { value: 'budget' } })
     expect(screen.getByTestId('tab-tab-3')).toBeInTheDocument()
     expect(screen.queryByTestId('tab-tab-2')).toBeNull()
 
     fireEvent.change(search, { target: { value: 'no-such-thread' } })
-    expect(sheet).toHaveTextContent('No matching conversations')
+    expect(sheet).toHaveTextContent('No matching chats')
 
     fireEvent.change(search, { target: { value: '' } })
     fireEvent.click(screen.getByTestId('tab-tab-2'))
@@ -246,7 +247,7 @@ describe('ChatSessionsBar', () => {
 
     expect(screen.queryByTestId('tab-tab-archived')).toBeNull()
     const toggleArchived = screen.getByTestId('toggle-archived-sessions')
-    expect(toggleArchived).toHaveTextContent('View archived conversations (1)')
+    expect(toggleArchived).toHaveTextContent('View archived chats (1)')
 
     fireEvent.click(toggleArchived)
     const archivedRow = screen.getByTestId('tab-tab-archived')

@@ -730,19 +730,27 @@ describe('Demo Mode (strictly in-memory)', () => {
     const taskCounts = await (await handleDemoApiFetch('/api/tasks/counts')).json()
     expect(taskCounts).toEqual({ open: 3, closed: 1, total: 4 })
 
-    // 6. Chat approval message omits stale "below" wording
+    // 6. Chat approval message omits stale "below" wording and includes a second sample tab
     const historyBody = await (await handleDemoApiFetch('/api/chat/history')).json()
+    expect(historyBody.tabs.length).toBeGreaterThanOrEqual(2)
+    expect(historyBody.tabs.map((t: { id: string }) => t.id)).toContain('demo-tab-2')
     const assistantMsg = historyBody.tabs[0].messages.find((m: { role: string }) => m.role === 'assistant')
     expect(assistantMsg.content).toContain('I prepared the test run and paused for your approval.')
     expect(assistantMsg.content).not.toContain('below')
 
-    // 7. Short crisp titles for live chats and Recall transcripts
+    // 7. Short crisp titles for live chats (including gemini-cli, older, and background) and Recall transcripts
     const liveChats = await (await handleDemoApiFetch('/api/sessions/chats')).json()
     expect(liveChats.chats.map((c: { title: string }) => c.title)).toEqual([
       'Fix checkout discounts',
       'Review checkout plan',
       'Design order confirmation',
+      'Audit shipping rates',
+      'Clean up cart icons',
+      'Nightly link checker',
     ])
+    expect(liveChats.chats.some((c: { source: string }) => c.source === 'gemini-cli')).toBe(true)
+    expect(liveChats.chats.some((c: { state: string }) => c.state === 'earlier')).toBe(true)
+    expect(liveChats.chats.some((c: { background: boolean }) => c.background === true)).toBe(true)
 
     const transcripts = await (await handleDemoApiFetch('/api/transcripts')).json()
     expect(transcripts.transcripts.map((t: { friendly_title: string }) => t.friendly_title)).toEqual([

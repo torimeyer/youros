@@ -4640,4 +4640,239 @@ describe('ChatPanel', () => {
     })
   })
 
+  describe('Wave 2: full-page /chat mode, Continue here, and transient Steps widening', () => {
+    it('renders full-page mode with left ChatList sidebar even when chatOpen is false', async () => {
+      useAppStore.setState({ chatOpen: false })
+      render(<ChatPanel fullPage />)
+
+      const panel = document.querySelector('[data-tour="chat"]')
+      expect(panel).toBeTruthy()
+      expect(panel?.getAttribute('data-chat-mode')).toBe('full-page')
+      expect(screen.getByTestId('chat-page-sidebar')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Close chat' })).toBeNull()
+    })
+
+    it('opens an outside chat read-only, continues it in yourOS with company name, and reopens on second press', async () => {
+      const { api } = await import('../lib/api')
+      const getMock = vi.mocked(api.get)
+      const originalGetImpl = getMock.getMockImplementation()
+      const sampleExternalChat = {
+        key: 'claude:ext-101',
+        source: 'claude',
+        id: 'ext-101',
+        provider: 'claude',
+        app: 'Claude Code',
+        title: 'Refactor auth flow',
+        project: 'torios',
+        last_active_at: new Date().toISOString(),
+        age_seconds: 12,
+        state: 'open',
+        background: false,
+      }
+      getMock.mockImplementation((path: string) => {
+        if (path === '/sessions/chats') {
+          return Promise.resolve({ chats: [sampleExternalChat], unavailable: [] }) as never
+        }
+        if (path === '/sessions/chats/claude/ext-101') {
+          return Promise.resolve({
+            messages: [
+              { key: 'm1', role: 'user', text: 'Help refactor login', steps: [], timestamp: '2026-12-28T10:00:00Z' },
+              { key: 'm2', role: 'assistant', text: 'Sure, let us split the token helper.', steps: [], timestamp: '2026-12-28T10:01:00Z' },
+            ],
+            earlier: null,
+          }) as never
+        }
+        if (path === '/usage/model-limits') {
+          return Promise.reject(new Error('404')) as never
+        }
+        if (originalGetImpl) return originalGetImpl(path)
+        return Promise.resolve({}) as never
+      })
+
+      try {
+        render(<ChatPanel fullPage />)
+
+        const extRow = await screen.findByTestId('external-chat-claude:ext-101')
+        fireEvent.click(extRow)
+
+        expect(await screen.findByTestId('live-chat-view')).toBeInTheDocument()
+        expect(await screen.findByText('Sure, let us split the token helper.')).toBeInTheDocument()
+
+        const continueBtn = screen.getByTestId('continue-here-button')
+        expect(continueBtn).toHaveTextContent('Continue in yourOS with Claude (Anthropic)')
+
+        fireEvent.click(continueBtn)
+
+        await waitFor(() => {
+          expect(screen.queryByTestId('live-chat-view')).toBeNull()
+        })
+        expect(screen.getByText('Sure, let us split the token helper.')).toBeInTheDocument()
+        expect(useAppStore.getState().defaultChatModel).toBe('claude')
+
+        // Clicking the same external chat again offers to reopen the continued tab
+        fireEvent.click(screen.getByTestId('external-chat-claude:ext-101'))
+        expect(await screen.findByTestId('continue-here-button')).toHaveTextContent(
+          'Open continued chat in yourOS',
+        )
+        fireEvent.click(screen.getByTestId('continue-here-button'))
+        await waitFor(() => {
+          expect(screen.queryByTestId('live-chat-view')).toBeNull()
+        })
+      } finally {
+        if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
+      }
+    })
+
+    it('surfaces provider limit warning and alternative provider buttons when continuing an at-limit chat', async () => {
+      const { api } = await import('../lib/api')
+      const getMock = vi.mocked(api.get)
+      const originalGetImpl = getMock.getMockImplementation()
+      const sampleExternalChat = {
+        key: 'claude:ext-limit',
+        source: 'claude',
+        id: 'ext-limit',
+        provider: 'claude',
+        app: 'Claude Code',
+        title: 'Heavy refactor',
+        project: 'torios',
+        last_active_at: new Date().toISOString(),
+        age_seconds: 15,
+        state: 'open',
+        background: false,
+      }
+      getMock.mockImplementation((path: string) => {
+        if (path === '/sessions/chats') {
+          return Promise.resolve({ chats: [sampleExternalChat], unavailable: [] }) as never
+        }
+        if (path === '/sessions/chats/claude/ext-limit') {
+          return Promise.resolve({
+            messages: [
+              { key: 'm1', role: 'user', text: 'Continue work', steps: [], timestamp: '2026-12-28T10:00:00Z' },
+              { key: 'm2', role: 'assistant', text: 'Ready to go', steps: [], timestamp: '2026-12-28T10:01:00Z' },
+            ],
+            earlier: null,
+          }) as never
+        }
+        if (path === '/usage/model-limits') {
+          return Promise.resolve({
+            claude: {
+              quota_windows: [{ window_key: 'five_hour', status: 'ok', used_percent: 100 }],
+            },
+          }) as never
+        }
+        if (originalGetImpl) return originalGetImpl(path)
+        return Promise.resolve({}) as never
+      })
+
+      try {
+        render(<ChatPanel fullPage />)
+        fireEvent.click(await screen.findByTestId('external-chat-claude:ext-limit'))
+        const warning = await screen.findByTestId('continue-limit-warning')
+        expect(warning).toHaveTextContent('Claude is at its 5-hour limit.')
+        const altGemini = screen.getByTestId('continue-alt-gemini')
+        expect(altGemini).toHaveTextContent('Continue with Gemini (Google)')
+        fireEvent.click(altGemini)
+        await waitFor(() => {
+          expect(screen.queryByTestId('live-chat-view')).toBeNull()
+        })
+        expect(useAppStore.getState().defaultChatModel).toBe('gemini')
+      } finally {
+        if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
+      }
+    })
+
+    it('transiently widens side-panel chat for expanded Steps on wide desktop without touching saved chatWidth, and restores on collapse', async () => {
+      const { api } = await import('../lib/api')
+      const prevWidth = window.innerWidth
+      const getMock = vi.mocked(api.get)
+      const originalGetImpl = getMock.getMockImplementation()
+      localStorage.setItem('myos-chat-width', '420')
+      useAppStore.setState({
+        chatOpen: true,
+        chatWidth: 420,
+        chatStepsWideOverride: null,
+        sidebarWidth: 224,
+      })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 })
+
+      getMock.mockImplementation((path: string) => {
+        if (path.startsWith('/task-plan/chat')) {
+          return Promise.resolve({
+            title: 'Steps',
+            todos: [{ subject: 'Run checks', status: 'in_progress', minutes: 2 }],
+          }) as never
+        }
+        if (path === '/chat/history') {
+          return Promise.resolve({ tabs: [], active_tab_id: null }) as never
+        }
+        if (originalGetImpl) return originalGetImpl(path)
+        return Promise.resolve({}) as never
+      })
+
+      try {
+        render(<ChatPanel />)
+
+        const stepsPanel = await screen.findByTestId('todo-list-panel')
+        expect(stepsPanel).toBeInTheDocument()
+
+        await waitFor(() => {
+          expect(useAppStore.getState().chatStepsWideOverride).toBe(768)
+        })
+        expect(useAppStore.getState().chatWidth).toBe(420)
+        expect(localStorage.getItem('myos-chat-width')).toBe('420')
+
+        // Collapse Steps -> override clears back to null
+        const toggleBtn = stepsPanel.querySelector('button[aria-expanded]') as HTMLButtonElement
+        fireEvent.click(toggleBtn)
+
+        await waitFor(() => {
+          expect(useAppStore.getState().chatStepsWideOverride).toBeNull()
+        })
+        expect(useAppStore.getState().chatWidth).toBe(420)
+      } finally {
+        Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: prevWidth })
+        if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
+        useAppStore.setState({ chatStepsWideOverride: null })
+      }
+    })
+
+    it('keeps chatStepsWideOverride null when desktop viewport lacks room for 768px + sidebar + 320px', async () => {
+      const { api } = await import('../lib/api')
+      const prevWidth = window.innerWidth
+      const getMock = vi.mocked(api.get)
+      const originalGetImpl = getMock.getMockImplementation()
+      useAppStore.setState({
+        chatOpen: true,
+        chatWidth: 420,
+        chatStepsWideOverride: null,
+        sidebarWidth: 265,
+      })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1024 })
+
+      getMock.mockImplementation((path: string) => {
+        if (path.startsWith('/task-plan/chat')) {
+          return Promise.resolve({
+            title: 'Steps',
+            todos: [{ subject: 'Run checks', status: 'in_progress', minutes: 2 }],
+          }) as never
+        }
+        if (path === '/chat/history') {
+          return Promise.resolve({ tabs: [], active_tab_id: null }) as never
+        }
+        if (originalGetImpl) return originalGetImpl(path)
+        return Promise.resolve({}) as never
+      })
+
+      try {
+        render(<ChatPanel />)
+        await screen.findByTestId('todo-list-panel')
+        expect(useAppStore.getState().chatStepsWideOverride).toBeNull()
+      } finally {
+        Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: prevWidth })
+        if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
+        useAppStore.setState({ chatStepsWideOverride: null })
+      }
+    })
+  })
+
 })

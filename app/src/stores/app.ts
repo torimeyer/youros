@@ -54,7 +54,7 @@ export const DASHBOARD_WIDGET_LABELS: Record<string, string> = {
   quick_launch: 'Quick Launch',
   next_meeting: 'Next Event',
   recent_specs: 'Recent Specs',
-  mission_control: 'Mission Control',
+  mission_control: 'Dashboard',
   jira: 'Jira Issues',
   confluence: 'Confluence Pages',
   competitive_intel: 'Competitor Signals',
@@ -105,7 +105,7 @@ export const DEFAULT_FEATURE_TOGGLES: FeatureToggle[] = [
   { label: 'Tasks', enabled: true },
   { label: 'Specs', enabled: true },
   { label: 'Agents', enabled: true },
-  { label: 'Recall', enabled: true },
+  { label: 'ChatHistory', enabled: true },
   { label: 'Activity', enabled: true },
   { label: 'Projects', enabled: true },
   { label: 'Executive Summary', enabled: true },
@@ -186,6 +186,10 @@ interface AppState {
   setChatOpen: (open: boolean) => void
   chatWidth: number
   setChatWidth: (w: number) => void
+  // Transient width override used when the chat Steps pane is open on the right.
+  // Never persisted to localStorage so the user's saved chatWidth stays intact.
+  chatStepsWideOverride: number | null
+  setChatStepsWideOverride: (w: number | null) => void
   isResizing: boolean
   setIsResizing: (v: boolean) => void
   sidebarWidth: number
@@ -567,15 +571,54 @@ export function readInitialDashboardWidgetSizes(): Record<string, DashboardWidge
 }
 const initialDashboardWidgetSizes = readInitialDashboardWidgetSizes()
 
-function applyFeatureOrder(features: FeatureToggle[]): FeatureToggle[] {
+// One-time migration: rename legacy 'Recall' feature toggle/order entries to 'ChatHistory'.
+function migrateFeatureOrderList(order: string[]): { next: string[]; changed: boolean } {
+  let changed = false
+  const next: string[] = []
+  for (const label of order) {
+    if (typeof label !== 'string') continue
+    const mapped = label === 'Recall' ? 'ChatHistory' : label
+    if (mapped !== label) changed = true
+    if (!next.includes(mapped)) {
+      next.push(mapped)
+    } else {
+      changed = true
+    }
+  }
+  return { next, changed }
+}
+
+function migrateFeatureToggleList(features: FeatureToggle[]): FeatureToggle[] {
+  const recallEntry = features.find((f) => f.label === 'Recall')
+  if (!recallEntry) return features
+  const hasChatHistory = features.some((f) => f.label === 'ChatHistory')
+  const out: FeatureToggle[] = []
+  for (const f of features) {
+    if (f.label === 'Recall') {
+      if (!hasChatHistory) {
+        out.push({ label: 'ChatHistory', enabled: f.enabled })
+      }
+      continue
+    }
+    out.push(f)
+  }
+  return out
+}
+
+export function applyFeatureOrder(features: FeatureToggle[]): FeatureToggle[] {
+  const normalized = migrateFeatureToggleList(features)
   const raw = lsGet(LS_KEYS.featureOrder)
-  if (!raw) return features
+  if (!raw) return normalized
   try {
     const order: string[] = JSON.parse(raw)
-    if (!Array.isArray(order)) return features
-    const byLabel = new Map(features.map((f) => [f.label, f]))
+    if (!Array.isArray(order)) return normalized
+    const { next: migratedOrder, changed } = migrateFeatureOrderList(order)
+    if (changed) {
+      lsSet(LS_KEYS.featureOrder, JSON.stringify(migratedOrder))
+    }
+    const byLabel = new Map(normalized.map((f) => [f.label, f]))
     const result: FeatureToggle[] = []
-    for (const label of order) {
+    for (const label of migratedOrder) {
       const f = byLabel.get(label)
       if (f) {
         result.push(f)
@@ -586,19 +629,40 @@ function applyFeatureOrder(features: FeatureToggle[]): FeatureToggle[] {
     for (const f of byLabel.values()) result.push(f)
     return result
   } catch {
-    return features
+    return normalized
   }
 }
 
 export const DEFAULT_MOBILE_NAV_PINS = ['chat', 'agents', 'tasks', 'settings', 'more']
 
-function readInitialMobileNavPins(): string[] {
+function migrateMobileNavPins(pins: string[]): { next: string[]; changed: boolean } {
+  let changed = false
+  const next: string[] = []
+  for (const id of pins) {
+    const mapped = id === 'recall' ? 'chat' : id
+    if (mapped !== id) changed = true
+    if (!next.includes(mapped)) {
+      next.push(mapped)
+    } else {
+      changed = true
+    }
+    if (next.length >= 5) break
+  }
+  if (next.length !== pins.length) changed = true
+  return { next, changed }
+}
+
+export function readInitialMobileNavPins(): string[] {
   const raw = lsGet(LS_KEYS.mobileNavPins)
   if (!raw) return DEFAULT_MOBILE_NAV_PINS
   try {
     const parsed = JSON.parse(raw)
     if (Array.isArray(parsed) && parsed.every((x) => typeof x === 'string') && parsed.length >= 1) {
-      return parsed
+      const { next, changed } = migrateMobileNavPins(parsed)
+      if (changed) {
+        lsSet(LS_KEYS.mobileNavPins, JSON.stringify(next))
+      }
+      return next.length >= 1 ? next : DEFAULT_MOBILE_NAV_PINS
     }
     return DEFAULT_MOBILE_NAV_PINS
   } catch {
@@ -638,6 +702,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     lsSet(LS_KEYS.chatWidth, String(clamped))
     set({ chatWidth: clamped })
   },
+  chatStepsWideOverride: null,
+  setChatStepsWideOverride: (chatStepsWideOverride) => set({ chatStepsWideOverride }),
   isResizing: false,
   setIsResizing: (isResizing) => set({ isResizing }),
   sidebarWidth: readInitialSidebarWidth(),
@@ -1281,8 +1347,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     // dropped: dropping them silently un-hid a saved hide on reload (→2885).
     if (hasValue(server.features) && typeof server.features === 'object') {
       if (!fetchedSettingsValueIsStale('features', fetchStartedAt)) {
-        const serverFeatures = server.features as Record<string, boolean>
-        const merged = state.features.map((f) => {
+        const rawServerFeatures = server.features as Record<string, boolean>
+        // Migrate legacy 'Recall' toggle onto 'ChatHistory' and drop 'Recall'.
+        const serverFeatures: Record<string, boolean> = { ...rawServerFeatures }
+        if ('Recall' in serverFeatures) {
+          if (!('ChatHistory' in serverFeatures)) {
+            serverFeatures.ChatHistory = Boolean(serverFeatures.Recall)
+          }
+          delete serverFeatures.Recall
+        }
+        const merged = migrateFeatureToggleList(state.features).map((f) => {
           const serverVal = serverFeatures[f.label]
           return serverVal !== undefined ? { ...f, enabled: serverVal } : f
         })
@@ -1378,6 +1452,7 @@ function buildDemoWorkspaceStoreState(): Partial<AppState> {
     instanceMode: 'personal',
     orgName: '',
     chatPrefill: null,
+    chatStepsWideOverride: null,
     pendingSpecs: {},
   }
 }
@@ -1422,6 +1497,7 @@ function buildRestoredStoreStateFromStorage(): Partial<AppState> {
     orgName: lsGet(LS_KEYS.orgName) || '',
     teamAccentColor: lsGet(LS_KEYS.teamAccentColor) || '#6366f1',
     chatPrefill: null,
+    chatStepsWideOverride: null,
     pendingSpecs: {},
   }
 }

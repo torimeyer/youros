@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, lazy, Suspense } from 'react'
-import { Outlet, useNavigate } from 'react-router-dom'
+import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Sidebar } from './Sidebar'
 import { UniversalSearch } from './UniversalSearch'
 import GuidedTour from './GuidedTour'
@@ -30,14 +30,14 @@ const ChatPanel = lazy(() =>
 
 // Sidebar page order for Cmd+1 through Cmd+8
 const NAV_ROUTES = [
-  '/',            // Cmd+1: Home
-  '/specs',       // Cmd+2: Specs
-  '/tasks',       // Cmd+3: Tasks
-  '/agents',      // Cmd+4: Agents
-  '/transcripts', // Cmd+5: Recall
-  '/activity',    // Cmd+6: Activity
-  '/costs',       // Cmd+7: Usage
-  '/settings',    // Cmd+8: Settings
+  '/',         // Cmd+1: Home
+  '/chat',     // Cmd+2: Chat
+  '/specs',    // Cmd+3: Specs
+  '/tasks',    // Cmd+4: Tasks
+  '/agents',   // Cmd+5: Agents
+  '/activity', // Cmd+6: Activity
+  '/costs',    // Cmd+7: Usage
+  '/settings', // Cmd+8: Settings
 ]
 
 const ACCENT_CSS_MAP: Record<string, string> = {
@@ -54,6 +54,7 @@ const LG_BREAKPOINT = 1024
 export function Layout() {
   const chatOpen = useAppStore((s) => s.chatOpen)
   const chatWidth = useAppStore((s) => s.chatWidth)
+  const chatStepsWideOverride = useAppStore((s) => s.chatStepsWideOverride)
   const isResizing = useAppStore((s) => s.isResizing)
   const sidebarWidth = useAppStore((s) => s.sidebarWidth)
   const isSidebarResizing = useAppStore((s) => s.isSidebarResizing)
@@ -74,16 +75,20 @@ export function Layout() {
   const setShowTour = useAppStore((s) => s.setShowTour)
   const demoMode = useDemoMode()
   const navigate = useNavigate()
+  const location = useLocation()
+  const isChatRoute = location.pathname === '/chat'
+  const effectiveChatWidth = chatStepsWideOverride ?? chatWidth
 
   useUserActivity()
   const { config: adhdConfig, checkIn } = useAdhdMode()
 
-  // Lazy-mount ChatPanel on first open so initial closed/mobile boot stays
-  // lightweight while preserving tabs across subsequent close/open toggles.
-  const [chatEverOpened, setChatEverOpened] = useState(() => chatOpen)
+  // Lazy-mount ChatPanel on first open (or when visiting /chat) so initial
+  // closed/mobile boot stays lightweight while preserving tabs and the
+  // WebSocket across subsequent close/open and route toggles.
+  const [chatEverOpened, setChatEverOpened] = useState(() => chatOpen || isChatRoute)
   useEffect(() => {
-    if (chatOpen) setChatEverOpened(true)
-  }, [chatOpen])
+    if (chatOpen || isChatRoute) setChatEverOpened(true)
+  }, [chatOpen, isChatRoute])
 
   // Track whether the viewport is at desktop width so we can decide
   // whether the chat panel should push main content or overlay it.
@@ -322,9 +327,9 @@ export function Layout() {
         Skip to main content
       </a>
       <Sidebar />
-      {chatEverOpened && (
+      {(chatEverOpened || isChatRoute) && (
         <Suspense fallback={null}>
-          <ChatPanel />
+          <ChatPanel fullPage={isChatRoute} />
         </Suspense>
       )}
       <UniversalSearch open={commandPaletteOpen} onClose={closeCommandPalette} />
@@ -347,14 +352,18 @@ export function Layout() {
         }pb-[calc(4rem+env(safe-area-inset-bottom,0px))] lg:pb-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] lg:pl-0 lg:pr-0 ${isResizing || isSidebarResizing ? '' : 'transition-[margin] duration-200'}`}
         style={{
           ...(isDesktop ? (sidebarPosition === 'right' ? { marginRight: sidebarWidth } : { marginLeft: sidebarWidth }) : {}),
-          ...(chatOpen && isDesktop ? (sidebarPosition === 'right' ? { marginLeft: chatWidth } : { marginRight: chatWidth }) : {}),
+          ...(!isChatRoute && chatOpen && isDesktop
+            ? sidebarPosition === 'right'
+              ? { marginLeft: effectiveChatWidth }
+              : { marginRight: effectiveChatWidth }
+            : {}),
         }}
       >
         <div className="flex-1">
           <div
             data-testid="layout-banners"
             className={
-              !isDesktop && chatOpen
+              !isDesktop && (chatOpen || isChatRoute)
                 ? `fixed ${
                     demoMode
                       ? 'top-[calc(2rem+env(safe-area-inset-top,0px)+3.25rem)]'

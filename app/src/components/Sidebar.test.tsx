@@ -36,7 +36,7 @@ const DEFAULT_FEATURES = [
   { label: 'Tasks', enabled: true },
   { label: 'Specs', enabled: true },
   { label: 'Agents', enabled: true },
-  { label: 'Recall', enabled: true },
+  { label: 'ChatHistory', enabled: true },
   { label: 'Activity', enabled: true },
   { label: 'Projects', enabled: true },
   { label: 'Slack', enabled: true },
@@ -87,7 +87,7 @@ describe('Sidebar', () => {
     renderSidebar()
     expandAllGroups()
 
-    const navLabels = ['Home', 'Specs', 'Tasks', 'Agents', 'Recall', 'Projects', 'The Arcade', 'Activity', 'Usage', 'Settings']
+    const navLabels = ['Dashboard', 'Chat', 'Specs', 'Tasks', 'Agents', 'Projects', 'The Arcade', 'Activity', 'Usage', 'Settings']
     for (const label of navLabels) {
       expect(screen.getByText(label)).toBeInTheDocument()
     }
@@ -181,11 +181,11 @@ describe('Sidebar', () => {
     expandAllGroups()
 
     const expectedPaths: Record<string, string> = {
-      Home: '/',
+      Dashboard: '/',
+      Chat: '/chat',
       Specs: '/specs',
       Tasks: '/tasks',
       Agents: '/agents',
-      Recall: '/transcripts',
       Projects: '/projects',
       'The Arcade': '/break',
       Settings: '/settings',
@@ -199,7 +199,7 @@ describe('Sidebar', () => {
 
   it('active link gets highlighted class', () => {
     renderSidebar('/')
-    const homeLink = screen.getByText('Home').closest('a')
+    const homeLink = screen.getByText('Dashboard').closest('a')
     expect(homeLink?.className).toContain('accent-highlight')
     expect(homeLink?.className).toContain('accent-border')
   })
@@ -884,11 +884,11 @@ describe('Sidebar grouped nav', () => {
     expandAllGroups()
 
     const expectedLinks = [
-      { label: 'Home', href: '/' },
+      { label: 'Dashboard', href: '/' },
+      { label: 'Chat', href: '/chat' },
       { label: 'Specs', href: '/specs' },
       { label: 'Tasks', href: '/tasks' },
       { label: 'Agents', href: '/agents' },
-      { label: 'Recall', href: '/transcripts' },
       { label: 'Projects', href: '/projects' },
       { label: 'The Arcade', href: '/break' },
       { label: 'Activity', href: '/activity' },
@@ -1592,21 +1592,26 @@ describe('nav rename and reorder', () => {
     expect(directLinks[0]?.getAttribute('href')).toBe('/')
   })
 
-  it('Tasks and Specs appear before Agents in the nav, followed by Recall', () => {
+  it('renders top-level nav in order: Home, Chat, Specs, Tasks, Agents (no Recall or Sessions)', () => {
     renderSidebar()
     const primaryNav = screen.getByTestId('primary-nav')
     const allLinks = Array.from(primaryNav.querySelectorAll('a'))
-    const tasksIdx = allLinks.findIndex((l) => l.getAttribute('href') === '/tasks')
+    const homeIdx = allLinks.findIndex((l) => l.getAttribute('href') === '/')
+    const chatIdx = allLinks.findIndex((l) => l.getAttribute('href') === '/chat')
     const specsIdx = allLinks.findIndex((l) => l.getAttribute('href') === '/specs')
+    const tasksIdx = allLinks.findIndex((l) => l.getAttribute('href') === '/tasks')
     const agentsIdx = allLinks.findIndex((l) => l.getAttribute('href') === '/agents')
-    const recallIdx = allLinks.findIndex((l) => l.getAttribute('href') === '/transcripts')
-    expect(tasksIdx).toBeGreaterThan(-1)
+    expect(homeIdx).toBeGreaterThan(-1)
+    expect(chatIdx).toBeGreaterThan(-1)
     expect(specsIdx).toBeGreaterThan(-1)
+    expect(tasksIdx).toBeGreaterThan(-1)
     expect(agentsIdx).toBeGreaterThan(-1)
-    expect(recallIdx).toBeGreaterThan(-1)
+    expect(homeIdx).toBeLessThan(chatIdx)
+    expect(chatIdx).toBeLessThan(specsIdx)
     expect(specsIdx).toBeLessThan(tasksIdx)
     expect(tasksIdx).toBeLessThan(agentsIdx)
-    expect(agentsIdx).toBeLessThan(recallIdx)
+    expect(allLinks.some((l) => l.getAttribute('href') === '/transcripts')).toBe(false)
+    expect(allLinks.some((l) => l.getAttribute('href') === '/sessions')).toBe(false)
   })
 
   describe('hide nav items from the sidebar (→2883)', () => {
@@ -1655,7 +1660,7 @@ describe('nav rename and reorder', () => {
     it('clicking the hide button hides the item instead of navigating to its page', () => {
       renderSidebar('/')
       fireEvent.click(screen.getByLabelText('Hide Tasks from the sidebar'))
-      const homeLink = screen.getByRole('link', { name: /Home/ })
+      const homeLink = screen.getByRole('link', { name: /Dashboard/ })
       expect(homeLink.className).toContain('accent-highlight')
     })
 

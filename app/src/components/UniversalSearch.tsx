@@ -78,11 +78,11 @@ interface SearchNavItem {
 }
 
 const NAV_ITEMS: SearchNavItem[] = [
-  { id: 'home', label: 'Home', icon: 'home', path: '/' },
+  { id: 'home', label: 'Dashboard', icon: 'dashboard', path: '/' },
   { id: 'tasks', label: 'Tasks', icon: 'checklist', path: '/tasks' },
   { id: 'specs', label: 'Specs', icon: 'description', path: '/specs' },
   { id: 'agents', label: 'Agents', icon: 'smart_toy', path: '/agents' },
-  { id: 'transcripts', label: 'Recall', icon: 'record_voice_over', path: '/transcripts' },
+  { id: 'chat', label: 'Chat', icon: 'chat', path: '/chat' },
   { id: 'projects', label: 'Projects', icon: 'folder', path: '/projects' },
   { id: 'portfolio', label: 'Portfolio', icon: 'account_tree', path: '/portfolio', enterpriseOnly: true },
   { id: 'executive-summary', label: 'Executive Summary', icon: 'summarize', path: '/executive-summary', enterpriseOnly: true },
@@ -91,7 +91,6 @@ const NAV_ITEMS: SearchNavItem[] = [
   { id: 'confluence', label: 'Confluence', icon: 'menu_book', path: '/confluence', enterpriseOnly: true },
   { id: 'timeline', label: 'Timeline', icon: 'timeline', path: '/timeline' },
   { id: 'activity', label: 'Activity', icon: 'local_activity', path: '/activity' },
-  { id: 'sessions', label: 'Sessions', icon: 'history', path: '/sessions' },
   { id: 'costs', label: 'Usage', icon: 'attach_money', path: '/costs' },
   { id: 'releases', label: 'Releases', icon: 'new_releases', path: '/releases' },
   { id: 'break', label: 'The Arcade', icon: 'sports_esports', path: '/break' },

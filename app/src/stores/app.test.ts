@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { useAppStore, TEAM_MODE_VISIBLE, DEFAULT_FEATURE_TOGGLES, DEFAULT_DASHBOARD_WIDGETS, ENTERPRISE_DASHBOARD_WIDGETS, FIRST_RUN_DASHBOARD_WIDGETS, readInitialDashboardWidgets, readInitialDashboardWidgetSizes, widgetDefaultSize, DASHBOARD_WIDGET_LABELS, HYDRATION_SETTINGS_TIMEOUT_MS, HYDRATION_RETRY_DELAYS_MS, cancelHydrationRetry, notifySettingsSaveError } from './app'
+import { useAppStore, TEAM_MODE_VISIBLE, DEFAULT_FEATURE_TOGGLES, DEFAULT_DASHBOARD_WIDGETS, ENTERPRISE_DASHBOARD_WIDGETS, FIRST_RUN_DASHBOARD_WIDGETS, readInitialDashboardWidgets, readInitialDashboardWidgetSizes, readInitialMobileNavPins, applyFeatureOrder, widgetDefaultSize, DASHBOARD_WIDGET_LABELS, HYDRATION_SETTINGS_TIMEOUT_MS, HYDRATION_RETRY_DELAYS_MS, cancelHydrationRetry, notifySettingsSaveError } from './app'
 import { api } from '../lib/api'
 import {
   recordSettingsWriteStart,
@@ -1078,7 +1078,7 @@ describe('widget list invariants', () => {
 
   it('registers mission_control as opt-in and keeps FIRST_RUN_DASHBOARD_WIDGETS calm', () => {
     expect(DEFAULT_DASHBOARD_WIDGETS).toContain('mission_control')
-    expect(DASHBOARD_WIDGET_LABELS['mission_control']).toBe('Mission Control')
+    expect(DASHBOARD_WIDGET_LABELS['mission_control']).toBe('Dashboard')
     expect(FIRST_RUN_DASHBOARD_WIDGETS).toEqual(['briefing', 'todays_focus', 'recent_specs'])
     expect(FIRST_RUN_DASHBOARD_WIDGETS).not.toContain('mission_control')
     expect(FIRST_RUN_DASHBOARD_WIDGETS).not.toContain('quick_launch')
@@ -1223,7 +1223,7 @@ describe('feature toggle defaults cover the whole sidebar (→2885)', () => {
   it('every nav item that can be hidden has a default entry, switched on', () => {
     const labels = DEFAULT_FEATURE_TOGGLES.map((f) => f.label)
     const navFeatureLabels = [
-      'Tasks', 'Specs', 'Agents', 'Recall',
+      'Chat', 'Tasks', 'Specs', 'Agents', 'ChatHistory',
       'Executive Summary', 'Portfolio',
       'Projects', 'Slack', 'Jira', 'Confluence',
       'Cost Tracking', 'The Arcade', 'Activity',
@@ -1231,12 +1231,70 @@ describe('feature toggle defaults cover the whole sidebar (→2885)', () => {
     for (const label of navFeatureLabels) {
       expect(labels, `missing default feature entry for ${label}`).toContain(label)
     }
+    expect(labels).not.toContain('Recall')
     expect(DEFAULT_FEATURE_TOGGLES.every((f) => f.enabled)).toBe(true)
   })
 
   it('has no duplicate labels', () => {
     const labels = DEFAULT_FEATURE_TOGGLES.map((f) => f.label)
     expect(new Set(labels).size).toBe(labels.length)
+  })
+
+  it('migrates persisted Recall feature order slot onto ChatHistory and drops Recall', () => {
+    localStorage.setItem('myos-feature-order', JSON.stringify(['Tasks', 'Recall', 'Specs']))
+    const ordered = applyFeatureOrder(DEFAULT_FEATURE_TOGGLES.map((f) => ({ ...f })))
+    expect(ordered.slice(0, 3).map((f) => f.label)).toEqual(['Tasks', 'ChatHistory', 'Specs'])
+    expect(ordered.some((f) => f.label === 'Recall')).toBe(false)
+    expect(JSON.parse(localStorage.getItem('myos-feature-order') ?? '[]')).toEqual(['Tasks', 'ChatHistory', 'Specs'])
+  })
+
+  it('deduplicates Recall and ChatHistory in persisted feature order', () => {
+    localStorage.setItem('myos-feature-order', JSON.stringify(['ChatHistory', 'Tasks', 'Recall', 'Specs']))
+    const ordered = applyFeatureOrder(DEFAULT_FEATURE_TOGGLES.map((f) => ({ ...f })))
+    expect(ordered.slice(0, 3).map((f) => f.label)).toEqual(['ChatHistory', 'Tasks', 'Specs'])
+    expect(ordered.filter((f) => f.label === 'ChatHistory')).toHaveLength(1)
+  })
+
+  it('migrates server Recall feature enabled state onto ChatHistory and drops Recall', async () => {
+    localStorage.clear()
+    vi.clearAllMocks()
+    resetSettingsWriteBarrier()
+    useAppStore.setState({ features: DEFAULT_FEATURE_TOGGLES.map((f) => ({ ...f })) })
+    vi.mocked(api.get).mockResolvedValueOnce({
+      onboarded: true,
+      features: { Chat: true, Recall: false, Tasks: true },
+    })
+    await useAppStore.getState().hydrateFromServer()
+    const features = useAppStore.getState().features
+    expect(features.find((f) => f.label === 'ChatHistory')?.enabled).toBe(false)
+    expect(features.find((f) => f.label === 'Chat')?.enabled).toBe(true)
+    expect(features.some((f) => f.label === 'Recall')).toBe(false)
+  })
+
+  it('migrates persisted recall mobile nav pin to chat and deduplicates cleanly', () => {
+    localStorage.setItem('myos-mobile-nav-pins', JSON.stringify(['recall', 'agents', 'tasks', 'settings', 'more']))
+    expect(readInitialMobileNavPins()).toEqual(['chat', 'agents', 'tasks', 'settings', 'more'])
+    expect(JSON.parse(localStorage.getItem('myos-mobile-nav-pins') ?? '[]')).toEqual([
+      'chat', 'agents', 'tasks', 'settings', 'more',
+    ])
+
+    localStorage.setItem('myos-mobile-nav-pins', JSON.stringify(['chat', 'agents', 'recall', 'tasks', 'more']))
+    expect(readInitialMobileNavPins()).toEqual(['chat', 'agents', 'tasks', 'more'])
+  })
+
+  it('keeps chatStepsWideOverride transient without overwriting persisted myos-chat-width', () => {
+    localStorage.setItem('myos-chat-width', '420')
+    useAppStore.setState({ chatWidth: 420, chatStepsWideOverride: null })
+
+    expect(useAppStore.getState().chatStepsWideOverride).toBeNull()
+    useAppStore.getState().setChatStepsWideOverride(680)
+    expect(useAppStore.getState().chatStepsWideOverride).toBe(680)
+    expect(useAppStore.getState().chatWidth).toBe(420)
+    expect(localStorage.getItem('myos-chat-width')).toBe('420')
+
+    useAppStore.getState().setChatStepsWideOverride(null)
+    expect(useAppStore.getState().chatStepsWideOverride).toBeNull()
+    expect(localStorage.getItem('myos-chat-width')).toBe('420')
   })
 })
 

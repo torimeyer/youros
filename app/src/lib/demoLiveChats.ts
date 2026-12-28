@@ -2,7 +2,7 @@ import type { LiveChat, LiveChatPage } from './liveChats'
 
 // Made-up chats for Demo Mode. Nothing here comes from a real computer.
 const CHATS: Array<{
-  chat: Omit<LiveChat, 'key' | 'last_active_at' | 'background'>
+  chat: Omit<LiveChat, 'key' | 'last_active_at' | 'background'> & { background?: boolean }
   ask: string
   answer: string
   step: string
@@ -34,6 +34,33 @@ const CHATS: Array<{
     answer: 'Here is a first version: the order number at the top, a clear delivery date, and one button to track the order.',
     step: 'Wrote a file',
   },
+  {
+    chat: {
+      source: 'gemini-cli', id: 'demo-gemini-cli', provider: 'gemini', app: 'Gemini CLI', project: 'demo-shop',
+      title: 'Audit shipping rates', state: 'open', age_seconds: 1500,
+    },
+    ask: 'Check the flat shipping rates against our carrier sheet.',
+    answer: 'Standard shipping matches. Express shipping is $2 lower than the new carrier table, so I listed the rows to update.',
+    step: 'Read a file',
+  },
+  {
+    chat: {
+      source: 'claude', id: 'demo-claude-older', provider: 'claude', app: 'Claude Code', project: 'demo-shop',
+      title: 'Clean up cart icons', state: 'earlier', age_seconds: 21600,
+    },
+    ask: 'Replace the old cart icons with the updated set.',
+    answer: 'Updated all three cart icons and checked them in light and dark mode.',
+    step: 'Edited a file',
+  },
+  {
+    chat: {
+      source: 'codex', id: 'demo-codex-bg', provider: 'codex', app: 'Codex', project: 'demo-shop',
+      title: 'Nightly link checker', state: 'open', age_seconds: 540, background: true,
+    },
+    ask: 'Check every help link in the storefront docs.',
+    answer: 'Checked 42 links. All 42 returned 200 OK.',
+    step: 'Ran a check',
+  },
 ]
 
 export function demoLiveChats(): { chats: LiveChat[]; unavailable: string[] } {
@@ -42,7 +69,7 @@ export function demoLiveChats(): { chats: LiveChat[]; unavailable: string[] } {
       ...chat,
       key: `${chat.source}:${chat.id}`,
       last_active_at: new Date(Date.now() - chat.age_seconds * 1000).toISOString(),
-      background: false,
+      background: Boolean(chat.background),
     })),
     unavailable: [],
   }

@@ -150,7 +150,7 @@ describe('MorePage', () => {
 
     const expected: Array<[string, string, string]> = [
       ['more-tile-specs', '/specs', 'Specs'],
-      ['more-tile-recall', '/transcripts', 'Recall'],
+      ['more-tile-chat', '/chat', 'Chat'],
       ['more-tile-activity', '/activity', 'Activity'],
       ['more-tile-projects', '/projects', 'Projects'],
       ['more-tile-usage', '/costs', 'Usage'],

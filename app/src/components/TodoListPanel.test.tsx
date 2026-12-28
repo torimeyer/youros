@@ -9,10 +9,14 @@ describe('TodoListPanel', () => {
     expect(container.firstChild).toBeNull()
   })
 
-  it('renders panel with testid when todos exist', () => {
+  it('renders panel with testid, Steps label, and no task.md badge when todos exist', () => {
     const todos: Todo[] = [{ subject: 'Do something', status: 'pending' }]
     render(<TodoListPanel todos={todos} />)
-    expect(screen.getByTestId('todo-list-panel')).toBeTruthy()
+    const panel = screen.getByTestId('todo-list-panel')
+    expect(panel).toBeTruthy()
+    expect(panel).toHaveAttribute('aria-label', 'Steps')
+    expect(screen.getByText('Steps')).toBeTruthy()
+    expect(screen.queryByText('task.md')).toBeNull()
   })
 
   it('renders pending status with ▸ icon', () => {

@@ -20,11 +20,10 @@ export const ALL_MOBILE_NAV_ITEMS: MobileNavItem[] = [
   { id: 'more', label: 'More', icon: 'apps', path: '/more' },
   { id: 'specs', label: 'Specs', icon: 'article', path: '/specs' },
   { id: 'activity', label: 'Activity', icon: 'monitoring', path: '/activity' },
-  { id: 'recall', label: 'Recall', icon: 'history', path: '/transcripts' },
   { id: 'projects', label: 'Projects', icon: 'folder', path: '/projects' },
   { id: 'usage', label: 'Usage', icon: 'payments', path: '/costs' },
   { id: 'memory', label: 'Memory', icon: 'psychology', path: '/settings#memory' },
-  { id: 'home', label: 'Home', icon: 'dashboard', path: '/' },
+  { id: 'home', label: 'Dashboard', icon: 'dashboard', path: '/' },
 ]
 
 const MAX_MOBILE_NAV_PINS = 5
@@ -43,8 +42,10 @@ function resolveValidPins(rawPins: unknown): MobileNavItem[] {
   const result: MobileNavItem[] = []
   const seen = new Set<string>()
   if (Array.isArray(rawPins)) {
-    for (const id of rawPins) {
-      if (typeof id !== 'string' || seen.has(id)) continue
+    for (const rawId of rawPins) {
+      if (typeof rawId !== 'string') continue
+      const id = rawId === 'recall' ? 'chat' : rawId
+      if (seen.has(id)) continue
       const item = MOBILE_NAV_BY_ID.get(id)
       if (!item) continue
       seen.add(id)
@@ -87,7 +88,7 @@ export function MobileBottomNav() {
   }
 
   const isActive = (item: MobileNavItem): boolean => {
-    if (item.action === 'chat') return chatOpen
+    if (item.action === 'chat') return chatOpen || location.pathname === '/chat'
     if (!item.path) return false
     const p = item.path.split('#')[0]
     if (p === '/') return !chatOpen && location.pathname === '/'
@@ -124,7 +125,7 @@ export function MobileBottomNav() {
                   goTo(item.path)
                 }
               }}
-              aria-pressed={item.action === 'chat' ? chatOpen : undefined}
+              aria-pressed={item.action === 'chat' ? active : undefined}
               aria-current={item.action !== 'chat' && active ? 'page' : undefined}
               data-testid={`mobile-nav-${item.id}`}
               className={itemClass(active)}

@@ -597,14 +597,14 @@ elif ensure_no_onboarding_wizard "Journey 5"; then
     # Assert the Preferences tab is actually on screen before clicking (→2685).
     # If it is missing this is not a usable Settings page; fail with what IS
     # on screen instead of silently doing nothing and blaming persistence.
-    prefs_tab=$(ab eval "!!Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Preferences')" 2>&1)
+    prefs_tab=$(ab eval "Boolean(document.querySelector('button[data-section=\"general\"]') || Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Preferences'))" 2>&1)
     if ! echo "$prefs_tab" | grep -q "true"; then
         body_excerpt=$(ab eval "document.body.innerText.slice(0, 100)" 2>&1)
         phase_fail "Settings page shows no Preferences tab; on screen: ${body_excerpt}"
     else
-        # Step 1: Click the Preferences tab to make the OS Identifier input visible.
+        # Step 1: Click the General / Preferences section to make the OS Identifier input visible.
         ab eval "(() => {
-          const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Preferences');
+          const btn = document.querySelector('button[data-section=\"general\"]') || Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Preferences');
           if (btn) btn.click();
         })()" > /dev/null 2>&1
         ab wait 1000 > /dev/null 2>&1
