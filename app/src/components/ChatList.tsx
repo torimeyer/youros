@@ -686,10 +686,11 @@ function renderExternalRow(chat: LiveChat) {
             type="button"
             onClick={onNewChat}
             data-testid="chat-list-new-button"
-            className="inline-flex min-h-[44px] lg:min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            aria-label="New chat"
+            title="New chat"
+            className="inline-flex min-h-[44px] min-w-[44px] lg:min-h-[32px] lg:min-w-[32px] items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <Icon name="add" className="text-base" />
-            <span>New chat</span>
           </button>
         </div>
       )}
