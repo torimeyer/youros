@@ -1466,7 +1466,7 @@ export default function Dashboard() {
     <div key="quick_launch" data-testid="widget-quick-launch">
     <Card hover padding="sm" className="sm:p-6">
       <h2 className="text-lg font-semibold mb-4 pr-8">Quick Launch</h2>
-      <div className="grid grid-cols-2 gap-2 sm:gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3">
         {quickLaunch.map((item) => (
           <button
             key={item.label}

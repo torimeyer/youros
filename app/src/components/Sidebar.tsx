@@ -353,6 +353,7 @@ export function Sidebar() {
   const reorderCoreNav = useAppStore((s) => s.reorderCoreNav)
   const [draggingCoreRoute, setDraggingCoreRoute] = useState<string | null>(null)
   const [dragOverCoreRoute, setDragOverCoreRoute] = useState<string | null>(null)
+  const [dragOverHideZone, setDragOverHideZone] = useState(false)
   const hideFeature = useAppStore((s) => s.hideFeature)
   const showFeature = useAppStore((s) => s.showFeature)
   const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled)
@@ -376,7 +377,7 @@ export function Sidebar() {
     setIsSidebarResizing(true)
   }, [setIsSidebarResizing])
 
-  // Hide a nav item from its hover x and leave a note about where to turn
+  // Hide a nav item (from drag-to-trash or its hover x) and leave a note about where to turn
   // it back on (→2883).
   const handleHide = useCallback((item: NavItem) => {
     if (!item.featureLabel) return
@@ -682,6 +683,12 @@ export function Sidebar() {
     return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi)
   })
 
+  const draggedHideableCoreItem = draggingCoreRoute
+    ? ALL_NAV_ITEMS.find(
+        (i) => i.to === draggingCoreRoute && CORE_NAV_ROUTE_SET.has(i.to) && i.featureLabel !== null,
+      ) ?? null
+    : null
+
   const usageEnabled = isEnabled(USAGE_NAV_ITEM)
 
   // Nav items the user has hidden, for the "Hidden items" restore row
@@ -773,10 +780,9 @@ export function Sidebar() {
       </div>
 
       <nav className="flex flex-col gap-0.5 px-3 flex-1 overflow-y-auto" data-testid="primary-nav">
-        {/* Top-level items: Dashboard, Chat, Plans, Tasks, Agents (draggable to set default landing screen) */}
+        {/* Top-level items: Dashboard, Chat, Plans, Tasks, Agents (draggable to reorder or hide) */}
         {topLevelItems.map((item) => {
           const isCoreItem = CORE_NAV_ROUTE_SET.has(item.to)
-          const isDefaultLanding = isCoreItem && coreNavOrder[0] === item.to
           const targetTo = item.to === '/' && coreNavOrder[0] !== '/' ? '/dashboard' : item.to
           const isDraggingThis = isCoreItem && draggingCoreRoute === item.to
           const isDragOverThis = isCoreItem && dragOverCoreRoute === item.to && draggingCoreRoute !== item.to
@@ -787,13 +793,6 @@ export function Sidebar() {
               end={targetTo === '/' || targetTo === '/dashboard'}
               data-core-route={isCoreItem ? item.to : undefined}
               draggable={isCoreItem}
-              title={
-                isCoreItem
-                  ? isDefaultLanding
-                    ? `${item.label} (Default home screen, drag any item to the top to change)`
-                    : `Drag to reorder ${item.label}`
-                  : undefined
-              }
               onDragStart={
                 isCoreItem
                   ? (e) => {
@@ -844,6 +843,7 @@ export function Sidebar() {
                       }
                       setDraggingCoreRoute(null)
                       setDragOverCoreRoute(null)
+                      setDragOverHideZone(false)
                     }
                   : undefined
               }
@@ -852,6 +852,7 @@ export function Sidebar() {
                   ? () => {
                       setDraggingCoreRoute(null)
                       setDragOverCoreRoute(null)
+                      setDragOverHideZone(false)
                     }
                   : undefined
               }
@@ -890,7 +891,7 @@ export function Sidebar() {
                         {Math.max(0, unfinishedSpecs + pendingSpecDelta)}
                       </span>
                     )}
-                    <HideItemButton item={item} onHide={handleHide} />
+                    {!isCoreItem && <HideItemButton item={item} onHide={handleHide} />}
                   </span>
                 </>
               )}
@@ -960,6 +961,38 @@ export function Sidebar() {
                 ))}
               </div>
             )}
+          </div>
+        )}
+        {draggedHideableCoreItem && (
+          <div
+            data-testid="sidebar-hide-dropzone"
+            onDragOver={(e) => {
+              e.preventDefault()
+              try {
+                e.dataTransfer.dropEffect = 'move'
+              } catch {
+                // ignore
+              }
+              if (!dragOverHideZone) setDragOverHideZone(true)
+            }}
+            onDragLeave={() => {
+              if (dragOverHideZone) setDragOverHideZone(false)
+            }}
+            onDrop={(e) => {
+              e.preventDefault()
+              handleHide(draggedHideableCoreItem)
+              setDraggingCoreRoute(null)
+              setDragOverCoreRoute(null)
+              setDragOverHideZone(false)
+            }}
+            className={`mt-auto mb-1 flex items-center justify-center gap-2 rounded-lg border border-dashed px-3 py-2.5 text-xs font-medium transition-all duration-150 ${
+              dragOverHideZone
+                ? 'border-red-500 bg-red-500/20 text-red-600 dark:text-red-300 shadow-sm'
+                : 'border-red-400/50 bg-red-500/10 text-red-600/80 dark:border-red-500/40 dark:text-red-400/90'
+            }`}
+          >
+            <Icon name="delete" className="text-base" />
+            <span>Drop here to hide</span>
           </div>
         )}
       </nav>

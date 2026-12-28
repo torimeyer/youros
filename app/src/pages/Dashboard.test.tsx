@@ -1618,6 +1618,34 @@ describe('Unified Mission Control Fleet Strip on Dashboard (→3094)', () => {
       })
     })
   })
+
+  it('renders Recent Plans heading and 3-column desktop Quick Launch grid', async () => {
+    useAppStore.setState({
+      dashboardWidgets: ['quick_launch', 'recent_specs'],
+    })
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/dashboard') return Promise.resolve(mockDashboardData)
+      if (path === '/dashboard/compounds') return Promise.resolve(mockCompoundsData)
+      if (path === '/briefing') return Promise.resolve({ show: false, briefing: null })
+      if (path === '/specs/recent') return Promise.resolve({ docs: [] })
+      return Promise.resolve({})
+    })
+
+    renderDashboard()
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Recent Plans' })).toBeInTheDocument()
+    })
+
+    const quickLaunchWidget = screen.getByTestId('widget-quick-launch')
+    const grid = quickLaunchWidget.querySelector('.grid')
+    expect(grid).not.toBeNull()
+    expect(grid!.className).toContain('grid-cols-1')
+    expect(grid!.className).toContain('sm:grid-cols-3')
+    expect(within(quickLaunchWidget).getByText('New Task')).toBeInTheDocument()
+    expect(within(quickLaunchWidget).getByText('Spawn Agent')).toBeInTheDocument()
+    expect(within(quickLaunchWidget).getByText('Open Chat')).toBeInTheDocument()
+  })
 })
 
 

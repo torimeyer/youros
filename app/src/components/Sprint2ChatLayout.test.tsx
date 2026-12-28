@@ -41,9 +41,13 @@ vi.mock('../lib/api', () => ({
   },
 }))
 
-vi.mock('./Sidebar', () => ({
-  Sidebar: () => <div data-testid="sidebar" />,
-}))
+vi.mock('./Sidebar', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./Sidebar')>()
+  return {
+    ...actual,
+    Sidebar: () => <div data-testid="sidebar" />,
+  }
+})
 
 vi.mock('./MemoryPill', () => ({
   default: () => <div data-testid="memory-pill" />,

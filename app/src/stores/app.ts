@@ -53,7 +53,7 @@ export const DASHBOARD_WIDGET_LABELS: Record<string, string> = {
   todays_focus: "Today's Focus",
   quick_launch: 'Quick Launch',
   next_meeting: 'Next Event',
-  recent_specs: 'Recent Specs',
+  recent_specs: 'Recent Plans',
   mission_control: 'Dashboard',
   jira: 'Jira Issues',
   confluence: 'Confluence Pages',
@@ -69,7 +69,7 @@ export const DASHBOARD_WIDGET_LABELS: Record<string, string> = {
 
 // Calm starter set shown to a brand-new user who has no saved dashboard yet
 // (G4). Chat is always available via the Open Chat button, so the home screen
-// starts with Briefing, Today's Focus, and Recent Specs rather than all cards
+// starts with Briefing, Today's Focus, and Recent Plans rather than all cards
 // at once. Every id must also exist in DEFAULT_DASHBOARD_WIDGETS; the rest
 // stay one tap away in Customize. The invariant test in app.test.ts enforces
 // the subset.
@@ -312,6 +312,7 @@ const LS_KEYS = {
   customAgentTemplates: 'myos-custom-templates',
   dashboardWidgets: 'myos-dashboard-widgets',
   dashboardWidgetSizes: 'myos-dashboard-widget-sizes',
+  chatOpen: 'myos-chat-open',
   chatWidth: 'myos-chat-width',
   sidebarWidth: 'myos-sidebar-width',
   featureOrder: 'myos-feature-order',
@@ -450,6 +451,12 @@ function modelKeyToServer(key: string): string {
 }
 function serverModelToKey(server: string): string {
   return server.startsWith('@') ? server.slice(1) : server
+}
+
+// Side chat panel starts closed by default so first login opens the Dashboard
+// full-width and uncluttered. Users who open it keep their saved preference.
+export function readInitialChatOpen(): boolean {
+  return lsGet(LS_KEYS.chatOpen) === 'true'
 }
 
 // Read the persisted chat width. If nothing is stored, default to about
@@ -732,9 +739,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ onboarded })
     patchServer({ onboarded })
   },
-  chatOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
-  toggleChat: () => set((s) => ({ chatOpen: !s.chatOpen })),
-  setChatOpen: (chatOpen) => set({ chatOpen }),
+  chatOpen: readInitialChatOpen(),
+  toggleChat: () => {
+    const next = !get().chatOpen
+    lsSet(LS_KEYS.chatOpen, String(next))
+    set({ chatOpen: next })
+  },
+  setChatOpen: (chatOpen) => {
+    lsSet(LS_KEYS.chatOpen, String(chatOpen))
+    set({ chatOpen })
+  },
   chatWidth: readInitialChatWidth(),
   setChatWidth: (chatWidth) => {
     const viewport = typeof window !== 'undefined' ? window.innerWidth : 1200
@@ -1488,6 +1502,7 @@ function buildDemoWorkspaceStoreState(): Partial<AppState> {
   return {
     hydrated: true,
     onboarded: true,
+    chatOpen: false,
     osName: 'yourOS',
     instanceName: 'Demo Workspace',
     defaultChatModel: 'claude',
@@ -1521,6 +1536,7 @@ function buildRestoredStoreStateFromStorage(): Partial<AppState> {
   return {
     hydrated: false,
     onboarded: lsGet(LS_KEYS.onboarded) === 'true',
+    chatOpen: readInitialChatOpen(),
     darkMode: lsGet(LS_KEYS.darkMode) !== 'false',
     accentColor: (lsGet(LS_KEYS.accentColor) as AccentColor) || 'blue',
     osName: lsGet(LS_KEYS.osName) || 'yourOS',

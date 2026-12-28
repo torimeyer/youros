@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { useAppStore, TEAM_MODE_VISIBLE, DEFAULT_FEATURE_TOGGLES, DEFAULT_DASHBOARD_WIDGETS, ENTERPRISE_DASHBOARD_WIDGETS, FIRST_RUN_DASHBOARD_WIDGETS, DEFAULT_CORE_NAV_ORDER, sanitizeCoreNavOrder, readInitialCoreNavOrder, getDefaultLandingRoute, readInitialDashboardWidgets, readInitialDashboardWidgetSizes, readInitialMobileNavPins, applyFeatureOrder, widgetDefaultSize, DASHBOARD_WIDGET_LABELS, HYDRATION_SETTINGS_TIMEOUT_MS, HYDRATION_RETRY_DELAYS_MS, cancelHydrationRetry, notifySettingsSaveError } from './app'
+import { useAppStore, TEAM_MODE_VISIBLE, DEFAULT_FEATURE_TOGGLES, DEFAULT_DASHBOARD_WIDGETS, ENTERPRISE_DASHBOARD_WIDGETS, FIRST_RUN_DASHBOARD_WIDGETS, DEFAULT_CORE_NAV_ORDER, sanitizeCoreNavOrder, readInitialChatOpen, readInitialCoreNavOrder, getDefaultLandingRoute, readInitialDashboardWidgets, readInitialDashboardWidgetSizes, readInitialMobileNavPins, applyFeatureOrder, widgetDefaultSize, DASHBOARD_WIDGET_LABELS, HYDRATION_SETTINGS_TIMEOUT_MS, HYDRATION_RETRY_DELAYS_MS, cancelHydrationRetry, notifySettingsSaveError } from './app'
 import { api } from '../lib/api'
 import {
   recordSettingsWriteStart,
@@ -40,7 +40,7 @@ describe('useAppStore', () => {
     // Reset store to initial state before each test
     useAppStore.setState({
       onboarded: false,
-      chatOpen: true,
+      chatOpen: false,
       chatWidth: 380,
       isResizing: false,
       osName: 'yourOS',
@@ -74,23 +74,47 @@ describe('useAppStore', () => {
 
   it('has correct initial state', () => {
     const state = useAppStore.getState()
-    expect(state.chatOpen).toBe(true)
+    expect(state.chatOpen).toBe(false)
     expect(state.osName).toBe('yourOS')
     expect(state.darkMode).toBe(true)
     expect(state.accentColor).toBe('blue')
     expect(state.features).toHaveLength(14)
   })
 
-  it('toggleChat flips chatOpen from true to false', () => {
+  it('readInitialChatOpen defaults to false when localStorage has no saved preference', () => {
+    localStorage.removeItem('myos-chat-open')
+    expect(readInitialChatOpen()).toBe(false)
+  })
+
+  it('readInitialChatOpen respects saved myos-chat-open preference', () => {
+    localStorage.setItem('myos-chat-open', 'true')
+    expect(readInitialChatOpen()).toBe(true)
+    localStorage.setItem('myos-chat-open', 'false')
+    expect(readInitialChatOpen()).toBe(false)
+  })
+
+  it('toggleChat flips chatOpen from true to false and persists to localStorage', () => {
+    useAppStore.setState({ chatOpen: true })
     expect(useAppStore.getState().chatOpen).toBe(true)
     useAppStore.getState().toggleChat()
     expect(useAppStore.getState().chatOpen).toBe(false)
+    expect(localStorage.getItem('myos-chat-open')).toBe('false')
   })
 
-  it('toggleChat flips chatOpen from false to true', () => {
+  it('toggleChat flips chatOpen from false to true and persists to localStorage', () => {
     useAppStore.setState({ chatOpen: false })
     useAppStore.getState().toggleChat()
     expect(useAppStore.getState().chatOpen).toBe(true)
+    expect(localStorage.getItem('myos-chat-open')).toBe('true')
+  })
+
+  it('setChatOpen updates state and persists to localStorage', () => {
+    useAppStore.getState().setChatOpen(true)
+    expect(useAppStore.getState().chatOpen).toBe(true)
+    expect(localStorage.getItem('myos-chat-open')).toBe('true')
+    useAppStore.getState().setChatOpen(false)
+    expect(useAppStore.getState().chatOpen).toBe(false)
+    expect(localStorage.getItem('myos-chat-open')).toBe('false')
   })
 
   it('toggleChat called twice returns to original state', () => {
@@ -165,7 +189,7 @@ describe('useAppStore', () => {
     useAppStore.getState().toggleDarkMode()
 
     const state = useAppStore.getState()
-    expect(state.chatOpen).toBe(false)
+    expect(state.chatOpen).toBe(true)
     expect(state.osName).toBe('NewOS')
     expect(state.darkMode).toBe(false)
   })
@@ -284,7 +308,7 @@ describe('useAppStore', () => {
       expect(state.defaultChatModel).toBe('gemini')
       expect(state.osName).toBe('yourOS')
       expect(state.darkMode).toBe(true)
-      expect(state.chatOpen).toBe(true)
+      expect(state.chatOpen).toBe(false)
     })
   })
 
@@ -1079,6 +1103,7 @@ describe('widget list invariants', () => {
   it('registers mission_control as opt-in and keeps FIRST_RUN_DASHBOARD_WIDGETS calm', () => {
     expect(DEFAULT_DASHBOARD_WIDGETS).toContain('mission_control')
     expect(DASHBOARD_WIDGET_LABELS['mission_control']).toBe('Dashboard')
+    expect(DASHBOARD_WIDGET_LABELS['recent_specs']).toBe('Recent Plans')
     expect(FIRST_RUN_DASHBOARD_WIDGETS).toEqual(['briefing', 'todays_focus', 'recent_specs'])
     expect(FIRST_RUN_DASHBOARD_WIDGETS).not.toContain('mission_control')
     expect(FIRST_RUN_DASHBOARD_WIDGETS).not.toContain('quick_launch')

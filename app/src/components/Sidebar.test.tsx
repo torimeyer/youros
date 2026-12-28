@@ -1637,24 +1637,39 @@ describe('nav rename and reorder', () => {
       })
     })
 
-    it('every nav item backed by a feature switch has a hide button; Home does not', () => {
+    it('core nav items do NOT render a hover hide button; Usage still has one', () => {
       renderSidebar()
       expandAllGroups()
-      expect(screen.getByLabelText('Hide Plans from the sidebar')).toBeTruthy()
-      expect(screen.getByLabelText('Hide Tasks from the sidebar')).toBeTruthy()
-      expect(screen.getByLabelText('Hide Agents from the sidebar')).toBeTruthy()
-      expect(screen.getByLabelText('Hide Usage from the sidebar')).toBeTruthy()
       expect(screen.queryByLabelText('Hide Dashboard from the sidebar')).toBeNull()
       expect(screen.queryByLabelText('Hide Home from the sidebar')).toBeNull()
+      expect(screen.queryByLabelText('Hide Chat from the sidebar')).toBeNull()
+      expect(screen.queryByLabelText('Hide Plans from the sidebar')).toBeNull()
+      expect(screen.queryByLabelText('Hide Tasks from the sidebar')).toBeNull()
+      expect(screen.queryByLabelText('Hide Agents from the sidebar')).toBeNull()
+      expect(screen.getByLabelText('Hide Usage from the sidebar')).toBeTruthy()
     })
 
-    it('clicking the hide button removes the item and saves the change to the server', async () => {
+    it('dragging a hideable core nav item reveals the drop zone and dropping hides it and saves to the server', async () => {
       renderSidebar()
       expandAllGroups()
-      fireEvent.click(screen.getByLabelText('Hide Plans from the sidebar'))
+      expect(screen.queryByTestId('sidebar-hide-dropzone')).toBeNull()
+
+      const plansLink = screen.getByText('Plans').closest('a')!
+      fireEvent.dragStart(plansLink)
+
+      const dropzone = screen.getByTestId('sidebar-hide-dropzone')
+      expect(dropzone.textContent).toContain('Drop here to hide')
+
+      fireEvent.dragOver(dropzone)
+      expect(dropzone.className).toContain('border-red-500')
+      expect(dropzone.className).toContain('bg-red-500/20')
+
+      fireEvent.drop(dropzone)
+
       await waitFor(() => {
         expect(screen.queryByText('Plans')).toBeNull()
       })
+      expect(screen.queryByTestId('sidebar-hide-dropzone')).toBeNull()
       expect(api.patch).toHaveBeenCalledWith(
         '/settings',
         expect.objectContaining({
@@ -1663,17 +1678,27 @@ describe('nav rename and reorder', () => {
       )
     })
 
-    it('hiding an item leaves a note telling the user where to turn it back on', () => {
+    it('dragging Dashboard (not hideable) does NOT show sidebar-hide-dropzone', () => {
       renderSidebar()
-      fireEvent.click(screen.getByLabelText('Hide Tasks from the sidebar'))
+      const dashboardLink = screen.getByText('Dashboard').closest('a')!
+      fireEvent.dragStart(dashboardLink)
+      expect(screen.queryByTestId('sidebar-hide-dropzone')).toBeNull()
+      fireEvent.dragEnd(dashboardLink)
+    })
+
+    it('hiding a core nav item via drag-to-trash leaves a note telling the user where to turn it back on', () => {
+      renderSidebar()
+      const tasksLink = screen.getByText('Tasks').closest('a')!
+      fireEvent.dragStart(tasksLink)
+      fireEvent.drop(screen.getByTestId('sidebar-hide-dropzone'))
       const notes = useNotificationStore.getState().notifications
       expect(notes.length).toBeGreaterThan(0)
       expect(`${notes[0].agentName} ${notes[0].body}`).toMatch(/Settings/)
     })
 
-    it('clicking the hide button hides the item instead of navigating to its page', () => {
+    it('clicking the hide button on Usage hides it instead of navigating to its page', () => {
       renderSidebar('/')
-      fireEvent.click(screen.getByLabelText('Hide Tasks from the sidebar'))
+      fireEvent.click(screen.getByLabelText('Hide Usage from the sidebar'))
       const homeLink = screen.getByRole('link', { name: /Dashboard/ })
       expect(homeLink.className).toContain('accent-highlight')
     })
@@ -1960,8 +1985,9 @@ describe('Sidebar core nav drag-and-drop reordering', () => {
     const chatLink = screen.getByText('Chat').closest('a')!
     expect(dashboardLink).toHaveAttribute('href', '/')
     expect(dashboardLink).toHaveAttribute('draggable', 'true')
-    expect(dashboardLink.getAttribute('title')).toContain('Default')
+    expect(dashboardLink.getAttribute('title')).toBeNull()
     expect(chatLink).toHaveAttribute('draggable', 'true')
+    expect(chatLink.getAttribute('title')).toBeNull()
 
     fireEvent.dragStart(chatLink)
     fireEvent.dragOver(dashboardLink)
@@ -1990,7 +2016,7 @@ describe('Sidebar core nav drag-and-drop reordering', () => {
     const updatedChatLink = screen.getByText('Chat').closest('a')!
     expect(updatedDashboardLink).toHaveAttribute('href', '/dashboard')
     expect(updatedChatLink).toHaveAttribute('href', '/chat')
-    expect(updatedChatLink.getAttribute('title')).toContain('Default')
+    expect(updatedChatLink.getAttribute('title')).toBeNull()
     expect(updatedDashboardLink.className).not.toContain('ring-2')
   })
 })
