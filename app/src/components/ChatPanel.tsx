@@ -43,6 +43,10 @@ import { formatTime, formatElapsed, formatTokenCount } from '../lib/time'
 import { api } from '../lib/api'
 import { ToolApprovalCard, parseApprovalRequest, type ApprovalRequest } from './ToolApprovalCard'
 import ChatUsagePill from './ChatUsagePill'
+import ChatWorkspacePane, {
+  parsePreviewableFilePath,
+  type WorkspaceFileTab,
+} from './ChatWorkspacePane'
 import { bumpAgents, bumpCalendar } from '../lib/sidebarBus'
 import {
   isRoadmapToTasksRequest,
@@ -1188,6 +1192,74 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     document.addEventListener('mousemove', onMove)
     document.addEventListener('mouseup', onUp)
   }, [chatListWidth])
+
+  const WORKSPACE_DEFAULT_WIDTH = 420
+  const WORKSPACE_MIN_WIDTH = 320
+  const WORKSPACE_MAX_WIDTH = 640
+  const [workspaceOpen, setWorkspaceOpen] = useState<boolean>(() => {
+    const saved = safeChatLsGet('myos-chat-workspace-open')
+    return saved === 'true'
+  })
+  const [workspaceWidth, setWorkspaceWidth] = useState<number>(() => {
+    const saved = Number(safeChatLsGet('myos-chat-workspace-width'))
+    if (Number.isFinite(saved) && saved >= WORKSPACE_MIN_WIDTH && saved <= WORKSPACE_MAX_WIDTH) {
+      return saved
+    }
+    return WORKSPACE_DEFAULT_WIDTH
+  })
+  const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceFileTab[]>([])
+  const [workspaceActiveTabId, setWorkspaceActiveTabId] = useState<string>('steps')
+
+  const toggleWorkspacePane = useCallback(() => {
+    setWorkspaceOpen((prev) => {
+      const next = !prev
+      safeChatLsSet('myos-chat-workspace-open', String(next))
+      return next
+    })
+  }, [])
+
+  const handleWorkspaceWidthChange = useCallback((next: number) => {
+    const clamped = Math.min(WORKSPACE_MAX_WIDTH, Math.max(WORKSPACE_MIN_WIDTH, Math.round(next)))
+    setWorkspaceWidth(clamped)
+    safeChatLsSet('myos-chat-workspace-width', String(clamped))
+  }, [])
+
+  const openFileInWorkspace = useCallback((href: string): boolean => {
+    const parsed = parsePreviewableFilePath(href)
+    if (!parsed) return false
+    const tabId = `file:${parsed.path}`
+    setWorkspaceTabs((prev) => {
+      if (prev.some((t) => t.id === tabId)) return prev
+      return [...prev, { id: tabId, path: parsed.path, name: parsed.name, kind: parsed.kind }]
+    })
+    setWorkspaceActiveTabId(tabId)
+    setWorkspaceOpen(true)
+    safeChatLsSet('myos-chat-workspace-open', 'true')
+    return true
+  }, [])
+
+  const handleCloseWorkspaceTab = useCallback((tabId: string) => {
+    setWorkspaceTabs((prev) => {
+      const next = prev.filter((t) => t.id !== tabId)
+      setWorkspaceActiveTabId((cur) => {
+        if (cur !== tabId) return cur
+        return next.length > 0 ? next[next.length - 1].id : 'steps'
+      })
+      return next
+    })
+  }, [])
+
+  const handleWorkspaceLinkClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (!fullPage) return
+    const target = e.target as HTMLElement | null
+    const anchor = target?.closest('a[href]') as HTMLAnchorElement | null
+    if (!anchor) return
+    const href = anchor.getAttribute('href') || ''
+    if (openFileInWorkspace(href)) {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+  }, [fullPage, openFileInWorkspace])
 
   // One-time "New" pulse on the All pill after a Build-it feature lands.
   // Reads lastFeatureLive from the notifications store (set when the
@@ -4951,6 +5023,24 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                   className="hidden sm:inline-flex"
                 />
               )}
+            {fullPage && (
+              <button
+                type="button"
+                onClick={toggleWorkspacePane}
+                aria-pressed={workspaceOpen}
+                aria-label="Toggle workspace pane"
+                title={workspaceOpen ? 'Hide Steps and files pane' : 'Show Steps and files pane'}
+                data-testid="chat-workspace-toggle"
+                className={`hidden lg:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  workspaceOpen
+                    ? 'border-blue-300 dark:border-blue-500/40 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Icon name="view_sidebar" size={16} />
+                <span>Workspace</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleClearHistory}
@@ -5030,7 +5120,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           </>
         )}
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div
+          className="flex min-h-0 min-w-0 flex-1 flex-col"
+          onClick={handleWorkspaceLinkClick}
+        >
           <ParkedTaskPill
             tasks={parkedTasks.filter(t => t.tab_id === activeTabId)}
             onCancelled={id => setParkedTasks(prev => prev.filter(t => t.id !== id))}
@@ -5743,7 +5836,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         <div ref={messagesEndRef} />
       </div>
 
-      {(historyHydrated || plans[activeTabId]) && (
+      {(historyHydrated || plans[activeTabId]) && !(fullPage && workspaceOpen) && (
         <LiveTaskPlan key={activeTabId} kind="chat" owner={activeTabId} live={isStreaming} frame={plans[activeTabId]} />
       )}
       </div>
@@ -6216,6 +6309,38 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             </>
           )}
         </div>
+        {fullPage && workspaceOpen && (
+          <div className="hidden lg:flex min-h-0 shrink-0">
+            <ChatWorkspacePane
+              open={workspaceOpen}
+              onClose={() => {
+                setWorkspaceOpen(false)
+                safeChatLsSet('myos-chat-workspace-open', 'false')
+              }}
+              width={workspaceWidth}
+              minWidth={WORKSPACE_MIN_WIDTH}
+              maxWidth={WORKSPACE_MAX_WIDTH}
+              onResizeWidth={handleWorkspaceWidthChange}
+              onResetWidth={() => handleWorkspaceWidthChange(WORKSPACE_DEFAULT_WIDTH)}
+              hasSteps={Boolean(plans[activeTabId])}
+              stepsNode={
+                (historyHydrated || plans[activeTabId]) ? (
+                  <LiveTaskPlan
+                    key={activeTabId}
+                    kind="chat"
+                    owner={activeTabId}
+                    live={isStreaming}
+                    frame={plans[activeTabId]}
+                  />
+                ) : null
+              }
+              tabs={workspaceTabs}
+              activeTabId={workspaceActiveTabId}
+              onSelectTab={setWorkspaceActiveTabId}
+              onCloseTab={handleCloseWorkspaceTab}
+            />
+          </div>
+        )}
       </div>
       <ConfirmModal {...confirmProps} />
       {memoryDrawerOpen && (

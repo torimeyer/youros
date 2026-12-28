@@ -88,6 +88,7 @@ from routers import coordination as coordination_router
 from routers import reminders as reminders_router
 from routers import rules as rules_router
 from routers import chat_models as chat_models_router
+from routers import chat_preview as chat_preview_router
 from routers import intel as intel_router
 from routers import usage as usage_router
 from routers import contacts as contacts_router
@@ -800,6 +801,7 @@ app.include_router(search.router, prefix="/api")
 app.include_router(threads.router, prefix="/api")
 app.include_router(secrets.router, prefix="/api")
 app.include_router(chat_models_router.router, prefix="/api")
+app.include_router(chat_preview_router.router, prefix="/api")
 app.include_router(activity.router, prefix="/api")
 app.include_router(trace.router, prefix="/api")
 app.include_router(specs.router, prefix="/api")
