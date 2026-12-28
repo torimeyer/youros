@@ -249,4 +249,22 @@ describe('MobileBottomNav', () => {
     expect(nav.className).toContain('pl-[env(safe-area-inset-left,0px)]')
     expect(nav.className).toContain('pr-[env(safe-area-inset-right,0px)]')
   })
+
+  it('uses high-contrast dark-mode border and inactive tab text classes', () => {
+    useAppStore.setState({ chatOpen: true, mobileNavPins: ['chat', 'agents', 'tasks', 'settings', 'more'] })
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <MobileBottomNav />
+      </MemoryRouter>,
+    )
+
+    const nav = screen.getByTestId('mobile-bottom-nav')
+    expect(nav.className).toContain('dark:border-slate-700')
+
+    const activeChat = screen.getByTestId('mobile-nav-chat')
+    expect(activeChat.className).toContain('dark:text-blue-400')
+
+    const inactiveAgents = screen.getByTestId('mobile-nav-agents')
+    expect(inactiveAgents.className).toContain('dark:text-slate-300')
+  })
 })

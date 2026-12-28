@@ -289,22 +289,57 @@ def test_marketing_install_lists_requirements_and_optional_codex() -> None:
 
 def test_homepage_interactive_iphone_demo_windows_and_honest_privacy_banner() -> None:
     lower = _read_lower(INDEX_HTML_PATH)
+    features_path = SITE_DIR / "features.html"
+    demo_path = SITE_DIR / "demo.html"
+    assert features_path.exists(), "marketing/getyouros/features.html must exist"
+    assert demo_path.exists(), "marketing/getyouros/demo.html must exist"
 
-    # Interactive 5-tab iPhone Companion demo uses data-phone-demo (not data-tabs)
-    assert "data-phone-demo" in lower
-    for tab_key in ("chat", "agents", "tasks", "settings", "more"):
-        assert f'data-phone-tab="{tab_key}"' in lower, tab_key
-    assert "data-phone-approve" in lower
-    assert "data-phone-diff-toggle" in lower
-    assert "data-phone-task-item" in lower
-    assert "data-phone-push-toggle" in lower
+    demo_lower = _read_lower(demo_path)
+    features_lower = _read_lower(features_path)
 
-    # Native Windows quick-start and honest privacy banner
+    # Interactive 5-tab iPhone Companion demo lives on both mobile / and dedicated /demo
+    for page_name, text in (("index.html", lower), ("demo.html", demo_lower)):
+        assert "data-phone-demo" in text, page_name
+        for tab_key in ("chat", "agents", "tasks", "settings", "more"):
+            assert f'data-phone-tab="{tab_key}"' in text, f"{page_name}: {tab_key}"
+        assert "data-phone-approve" in text, page_name
+        assert "data-phone-diff-toggle" in text, page_name
+        assert "data-phone-task-item" in text, page_name
+        assert "data-phone-push-toggle" in text, page_name
+        assert "see push alert privacy" not in text, f"{page_name} should leave push privacy on /privacy"
+
+    # Mobile homepage replaces static phone screenshots with the interactive iPhone demo
+    assert "home-phone-v3.webp" not in lower
+    assert "preview-desktop-only" in lower and "preview-mobile-only" in lower
+
+    # Native Windows quick-start, theme toggle, and clean multi-page links
     assert "windows via wsl2" not in lower
     assert "install.ps1" in lower
     assert "there is no hosted youros server" not in lower
-    assert "minimal stateless relay" in lower or "minimal stateless push relay" in lower
+    assert "data-theme-toggle" in lower
+    assert 'href="/features"' in lower
+    assert 'href="/demo"' in lower
+    assert 'href="/privacy"' in lower
     assert 'href="/support"' in lower
+
+    # Dedicated /features and /demo canonicals, sitemap, and llms.txt entries
+    assert 'rel="canonical" href="https://getyouros.com/features"' in features_lower
+    assert 'rel="canonical" href="https://getyouros.com/demo"' in demo_lower
+    assert "independent" in features_lower and "secret proxy" in features_lower and "webhook" in features_lower
+
+    sitemap_text = SITEMAP_XML_PATH.read_text(encoding="utf-8")
+    assert "<loc>https://getyouros.com/features</loc>" in sitemap_text
+    assert "<loc>https://getyouros.com/demo</loc>" in sitemap_text
+    llms_text = LLMS_TXT_PATH.read_text(encoding="utf-8")
+    assert "https://getyouros.com/features\n" in llms_text
+    assert "https://getyouros.com/demo\n" in llms_text
+
+    # Push privacy details live on /privacy and PRIVACY.md with accurate in-memory rate-limiting wording
+    privacy_lower = _read_lower(PRIVACY_HTML_PATH)
+    privacy_md_lower = _read_lower(PRIVACY_MD_PATH)
+    assert "in-memory rate limiting" in privacy_lower
+    assert "in-memory rate limiting" in privacy_md_lower
+    assert 'id="push-privacy"' in privacy_lower
 
 
 def test_support_page_exists_and_covers_app_store_and_desktop_help() -> None:

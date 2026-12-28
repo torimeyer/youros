@@ -85,13 +85,28 @@ html {
 }
 
 [data-theme="dark"] {
-  --theme-bg: #13151c;
-  --theme-text: #e2e8f0;
-  --theme-surface: rgba(26, 32, 50, 0.65);
-  --theme-surface-hover: #252b3d;
-  --theme-border: #2d3648;
-  --theme-text-muted: #94a3b8;
-  --theme-sidebar-bg: #0f111a;
+  --theme-bg: #0c101a;
+  --theme-text: #f8fafc;
+  --theme-surface: rgba(30, 41, 64, 0.85);
+  --theme-surface-hover: #283550;
+  --theme-border: #3d4d6b;
+  --theme-text-muted: #b6c4d8;
+  --theme-sidebar-bg: #090c14;
+
+  /* Lift muted Tailwind v4 neutral tokens in dark mode so secondary text,
+     icons, and opacity-mixed surfaces/borders stay WCAG AA+ across the app
+     without changing light mode. */
+  --color-slate-300: #dce4f0;
+  --color-slate-400: #b6c4d8;
+  --color-slate-500: #9aaac2;
+  --color-slate-700: #2d3c59;
+  --color-slate-800: #212e47;
+  --color-slate-900: #182134;
+  --color-slate-950: #0c101a;
+  --color-gray-400: #b6c4d8;
+  --color-gray-500: #9aaac2;
+  --color-zinc-400: #b6c4d8;
+  --color-zinc-500: #9aaac2;
 }
 
 html, body {
@@ -124,6 +139,12 @@ body {
 [data-theme="light"] input::placeholder,
 [data-theme="light"] textarea::placeholder {
   color: #64748b !important;
+}
+
+/* Improve placeholder contrast in dark mode */
+[data-theme="dark"] input::placeholder,
+[data-theme="dark"] textarea::placeholder {
+  color: #a3b3c9;
 }
 
 @keyframes toast-in {
@@ -188,7 +209,7 @@ body {
   animation: jet-stream-drift 7s ease-in-out infinite;
 }
 
-/* AI Provider Claude card dot — softer in light mode */
+/* AI Provider Claude card dot (softer in light mode) */
 [data-theme="light"] .claude-provider-dot { background-color: #6ee7b7; }
 
 /* Light mode overrides for Tailwind slate-* classes used in the app */
@@ -339,6 +360,8 @@ body {
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 10px; }
 ::-webkit-scrollbar-thumb:hover { background: #334155; }
+[data-theme="dark"] ::-webkit-scrollbar-thumb { background: #384969; }
+[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4f6488; }
 
 /* Font size setting: scale the root html element so Tailwind rem text scales */
 html[data-font-size="small"] { font-size: 14px; }
@@ -359,29 +382,41 @@ html[data-font-size="large"] { font-size: 17px; }
 [data-compact="true"] .text-lg { font-size: 1rem; }
 
 /* Card style: solid removes the glass/blur effect and uses an opaque background */
-[data-card-style="solid"] .bg-slate-900\/40 { background-color: #1a2030; }
+[data-card-style="solid"] .bg-slate-900\/40 { background-color: #182134; }
+[data-card-style="solid"][data-theme="dark"] .dark\:bg-slate-900\/40 { background-color: #182134; }
 [data-card-style="solid"][data-theme="light"] .bg-slate-900\/40 { background-color: #f1f5f9; }
 
 /* Light mode: make cards stand out with higher opacity over the blue-gray bg */
 [data-theme="light"] .bg-white\/40 { background-color: rgba(255, 255, 255, 0.9); }
 
-/* Dark mode: warmer charcoal surfaces — all dark: prefixed slate classes */
-[data-theme="dark"] .dark\:bg-slate-950 { background-color: #0f111a; }
-[data-theme="dark"] .dark\:bg-slate-950\/80 { background-color: rgba(15, 17, 26, 0.8); }
-[data-theme="dark"] .dark\:bg-slate-950\/60 { background-color: rgba(15, 17, 26, 0.6); }
-[data-theme="dark"] .dark\:bg-slate-900 { background-color: #1a2030; }
-[data-theme="dark"] .dark\:bg-slate-900\/40 { background-color: rgba(26, 32, 48, 0.65); }
-[data-theme="dark"] .dark\:bg-slate-900\/50 { background-color: rgba(26, 32, 48, 0.75); }
-[data-theme="dark"] .dark\:bg-slate-900\/60 { background-color: rgba(26, 32, 48, 0.8); }
-[data-theme="dark"] .dark\:bg-slate-800 { background-color: #1e2535; }
-[data-theme="dark"] .dark\:bg-slate-800\/50 { background-color: rgba(30, 37, 53, 0.5); }
-[data-theme="dark"] .dark\:bg-slate-800\/60 { background-color: rgba(30, 37, 53, 0.6); }
-/* non-prefixed bg-slate-950 (Sidebar uses this without dark: prefix) */
-[data-theme="dark"] .bg-slate-950 { background-color: #0f111a; }
-[data-theme="dark"] .bg-slate-950\/95 { background-color: rgba(15, 17, 26, 0.95); }
-/* Dark mode border softening */
-[data-theme="dark"] .dark\:border-slate-800 { border-color: #2d3648; }
-[data-theme="dark"] .dark\:border-slate-700 { border-color: #3d4a60; }
+/* Dark mode: crisp elevated slate surfaces and borders for clear hierarchy */
+[data-theme="dark"] .bg-slate-950 { background-color: #0c101a; }
+[data-theme="dark"] .bg-slate-950\/95 { background-color: rgba(12, 16, 26, 0.96); }
+[data-theme="dark"] .bg-slate-500.text-white { background-color: #475569; }
+[data-theme="dark"] .dark\:bg-slate-950 { background-color: #0c101a; }
+[data-theme="dark"] .dark\:bg-slate-950\/95 { background-color: rgba(12, 16, 26, 0.96); }
+[data-theme="dark"] .dark\:bg-slate-950\/80 { background-color: rgba(12, 16, 26, 0.88); }
+[data-theme="dark"] .dark\:bg-slate-950\/60 { background-color: rgba(16, 22, 36, 0.82); }
+[data-theme="dark"] .dark\:bg-slate-900 { background-color: #182134; }
+[data-theme="dark"] .dark\:bg-slate-900\/40 { background-color: rgba(24, 33, 52, 0.78); }
+[data-theme="dark"] .dark\:bg-slate-900\/50 { background-color: rgba(24, 33, 52, 0.84); }
+[data-theme="dark"] .dark\:bg-slate-900\/60 { background-color: rgba(24, 33, 52, 0.88); }
+[data-theme="dark"] .dark\:bg-slate-800 { background-color: #212e47; }
+[data-theme="dark"] .dark\:bg-slate-800\/50 { background-color: rgba(33, 46, 71, 0.72); }
+[data-theme="dark"] .dark\:bg-slate-800\/60 { background-color: rgba(33, 46, 71, 0.82); }
+[data-theme="dark"] .dark\:bg-slate-800\/70 { background-color: rgba(33, 46, 71, 0.88); }
+[data-theme="dark"] .dark\:bg-slate-800\/80 { background-color: rgba(33, 46, 71, 0.92); }
+[data-theme="dark"] .dark\:bg-slate-700 { background-color: #2d3c59; }
+/* Dark mode borders: unprefixed first so dark: variants always take precedence */
+[data-theme="dark"] .border-slate-800 { border-color: #384969; }
+[data-theme="dark"] .border-slate-700 { border-color: #4f6488; }
+[data-theme="dark"] .border-slate-600 { border-color: #647aa3; }
+[data-theme="dark"] .dark\:border-slate-800 { border-color: #384969; }
+[data-theme="dark"] .dark\:border-slate-700 { border-color: #4f6488; }
+[data-theme="dark"] .dark\:border-slate-700\/80 { border-color: rgba(79, 100, 136, 0.85); }
+[data-theme="dark"] .dark\:border-slate-700\/60 { border-color: rgba(79, 100, 136, 0.72); }
+[data-theme="dark"] .dark\:border-slate-700\/50 { border-color: rgba(79, 100, 136, 0.65); }
+[data-theme="dark"] .dark\:border-slate-600 { border-color: #647aa3; }
 
 /* Consistent dropdown chevron on every native <select> across light and dark modes */
 select:not([multiple]):not([size]) {

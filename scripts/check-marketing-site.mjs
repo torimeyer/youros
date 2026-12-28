@@ -82,7 +82,7 @@ const { port } = server.address();
 const baseUrl = `http://127.0.0.1:${port}`;
 
 const ROUTES = [
-  '/', '/install', '/about', '/claude-code-memory', '/parallel-claude-code-agents',
+  '/', '/features', '/demo', '/install', '/about', '/claude-code-memory', '/parallel-claude-code-agents',
   '/claude-and-gemini-together', '/youros-vs-claude-code', '/privacy', '/roadmap', '/support',
 ];
 const VIEWPORTS = [
@@ -327,7 +327,45 @@ try {
   }
   await page.locator('[data-os-switch] [data-os-btn="unix"]').click();
 
-  // Test interactive 5-tab iPhone Companion demo on /
+  // Verify responsive preview split on desktop /: desktop showcase visible, mobile phone demo hidden
+  const desktopPreviewVisible = await page.locator('.preview-desktop-only').isVisible();
+  const mobilePreviewHidden = !(await page.locator('.preview-mobile-only').isVisible());
+  if (desktopPreviewVisible && mobilePreviewHidden) {
+    pass('Desktop / shows wide desktop preview and hides mobile-only phone preview');
+  } else {
+    fail(`Desktop / preview split mismatch (desktop=${desktopPreviewVisible}, mobileHidden=${mobilePreviewHidden})`);
+  }
+
+  // Test Light/Dark theme toggle & reload persistence on desktop /
+  const desktopThemeBtn = page.locator('.nav-desktop [data-theme-toggle]');
+  const themeBefore = await page.evaluate(() => document.documentElement.getAttribute('data-theme') || 'dark');
+  await desktopThemeBtn.click();
+  const themeAfter = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  if (themeAfter && themeAfter !== themeBefore) {
+    pass(`Desktop theme toggle switched ${themeBefore} -> ${themeAfter}`);
+  } else {
+    fail(`Desktop theme toggle failed (${themeBefore} -> ${themeAfter})`);
+  }
+  await page.reload({ waitUntil: 'networkidle' });
+  const themePersisted = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  if (themePersisted === themeAfter) {
+    pass(`Theme preference (${themePersisted}) persists across reload`);
+  } else {
+    fail(`Theme preference did not persist (${themeAfter} -> ${themePersisted})`);
+  }
+  if (screenshotsDir) {
+    await page.screenshot({ path: path.join(screenshotsDir, 'home-desktop-light.png'), fullPage: true });
+    await page.goto(`${baseUrl}/features`, { waitUntil: 'networkidle' });
+    await page.screenshot({ path: path.join(screenshotsDir, 'features-desktop-light.png'), fullPage: true });
+    await page.goto(`${baseUrl}/demo`, { waitUntil: 'networkidle' });
+    await page.screenshot({ path: path.join(screenshotsDir, 'demo-desktop-light.png'), fullPage: true });
+    await page.goto(`${baseUrl}/privacy`, { waitUntil: 'networkidle' });
+    await page.screenshot({ path: path.join(screenshotsDir, 'privacy-desktop-light.png'), fullPage: false });
+  }
+  await page.goto(`${baseUrl}/demo`, { waitUntil: 'networkidle' });
+  await page.locator('.nav-desktop [data-theme-toggle]').click();
+
+  // Test interactive 5-tab iPhone Companion demo on /demo
   const demoErrors = [];
   const onDemoConsole = (msg) => {
     if (msg.type() === 'error') demoErrors.push(msg.text());
@@ -414,7 +452,7 @@ try {
     // Switch back to Chat tab
     await phoneDemo.locator('[data-phone-tab="chat"]').click();
   } else {
-    fail('Interactive iPhone Companion demo [data-phone-demo] is missing on /');
+    fail('Interactive iPhone Companion demo [data-phone-demo] is missing on /demo');
   }
 
   if (demoErrors.length === 0) pass('iPhone demo interaction produced zero console errors');
@@ -455,10 +493,32 @@ try {
 
   await ctx.close();
 
-  // 3. Mobile menu toggle check on 390x844
+  // 3. Mobile menu toggle, mobile interactive iPhone demo swap, and mobile Light Mode on 390x844
   const mCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const mPage = await mCtx.newPage();
   await mPage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+  const mobileDesktopHidden = !(await mPage.locator('.preview-desktop-only').isVisible());
+  const mobilePhoneVisible = await mPage.locator('.preview-mobile-only [data-phone-demo]').isVisible();
+  if (mobileDesktopHidden && mobilePhoneVisible) {
+    pass('Mobile 390x844 / replaces static showcase with live interactive iPhone demo');
+  } else {
+    fail(`Mobile / preview swap failed (desktopHidden=${mobileDesktopHidden}, mobilePhone=${mobilePhoneVisible})`);
+  }
+  const mThemeToggle = mPage.locator('.theme-toggle-mobile[data-theme-toggle]');
+  const mThemeBefore = await mPage.evaluate(() => document.documentElement.getAttribute('data-theme') || 'dark');
+  await mThemeToggle.click();
+  const mThemeAfter = await mPage.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  if (mThemeAfter && mThemeAfter !== mThemeBefore) {
+    pass(`Mobile 390x844 theme toggle switched ${mThemeBefore} -> ${mThemeAfter}`);
+  } else {
+    fail(`Mobile theme toggle failed (${mThemeBefore} -> ${mThemeAfter})`);
+  }
+  if (screenshotsDir) {
+    await mPage.screenshot({ path: path.join(screenshotsDir, `home-mobile-${mThemeAfter}.png`), fullPage: true });
+    await mPage.goto(`${baseUrl}/demo`, { waitUntil: 'networkidle' });
+    await mPage.screenshot({ path: path.join(screenshotsDir, `demo-mobile-${mThemeAfter}.png`), fullPage: true });
+    await mPage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+  }
   const toggle = mPage.locator('[data-menu-toggle]');
   await toggle.click();
   const expanded = await toggle.getAttribute('aria-expanded');

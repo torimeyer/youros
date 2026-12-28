@@ -1,6 +1,6 @@
 # Privacy: what stays on your laptop and what leaves
 
-yourOS is a local-first workspace that runs on your own computer with no yourOS account, no cloud data storage, and zero telemetry. AI requests go only to the providers you connect. Optional iOS push notifications use a minimal stateless push relay (`push.getyouros.com`) that forwards only fixed generic event codes (never chat text, task titles, or private content).
+yourOS is a local-first workspace that runs on your own computer with no yourOS account, no cloud data storage, and zero telemetry. AI requests go only to the providers you connect. Optional iOS push notifications use a minimal push relay with short-lived in-memory rate limiting (`push.getyouros.com`) that forwards only fixed generic event codes (never chat text, task titles, or private content).
 
 ---
 
@@ -118,7 +118,7 @@ On backend startup (and when you open the Settings upgrade panel), yourOS runs a
 
 When you pair the optional iOS Companion app (`com.getyouros.companion`) with your Mac, the iPhone talks directly to your Mac's private HTTPS remote address over your own private network (such as Tailscale Serve), and stores its pairing session credential in the iOS Keychain (`WhenUnlockedThisDeviceOnly`). Your Mac never sends chat messages, tasks, specs, or repo data to any yourOS server.
 
-If you opt in to iOS push notifications, the iPhone registers its Apple Push Notification service (APNs) token with a minimal stateless push relay (`push.getyouros.com`, verified with Apple DeviceCheck) to receive a device-bound relay credential. When your Mac triggers a notification, it strips all private details locally and sends only a fixed generic event code (`approval_needed`, `agent_done`, `agent_error`, `agent_attention`, or `test`) to the relay, which forwards a generic alert to Apple APNs without storing messages or logging tokens. Revoking or disconnecting a phone removes its session and push registrations immediately.
+If you opt in to iOS push notifications, the iPhone registers its Apple Push Notification service (APNs) token with a minimal push relay with short-lived in-memory rate limiting (`push.getyouros.com`, verified with Apple DeviceCheck) to receive a device-bound relay credential. The relay keeps only hashed device identifiers and hashed client IPs in memory for up to one hour for rate limiting, and stores no message text or logs of tokens. When your Mac triggers a notification, it strips all private details locally and sends only a fixed generic event code (`approval_needed`, `agent_done`, `agent_error`, `agent_attention`, or `test`) to the relay, which forwards a generic alert to Apple APNs. Revoking or disconnecting a phone removes its session and push registrations immediately.
 
 ### UI fonts and icons
 

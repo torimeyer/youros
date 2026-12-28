@@ -1,6 +1,59 @@
 (function () {
   "use strict";
 
+  // Light / dark theme toggle
+  var THEME_STORAGE_KEY = "youros-site-theme";
+  var themeButtons = Array.prototype.slice.call(document.querySelectorAll("[data-theme-toggle]"));
+
+  function getInitialTheme() {
+    var attr = document.documentElement.getAttribute("data-theme");
+    if (attr === "light" || attr === "dark") return attr;
+    try {
+      var saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "light" || saved === "dark") return saved;
+    } catch (_) {
+      // Ignore storage access failures in private browsing
+    }
+    if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+      return "light";
+    }
+    return "dark";
+  }
+
+  function applyTheme(theme, persist) {
+    var normalized = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", normalized);
+    if (persist) {
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, normalized);
+      } catch (_) {
+        // Ignore storage write failures
+      }
+    }
+    var metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute("content", normalized === "light" ? "#f8fafc" : "#020617");
+    }
+    var isLight = normalized === "light";
+    var label = isLight ? "Switch to dark mode" : "Switch to light mode";
+    themeButtons.forEach(function (btn) {
+      btn.setAttribute("aria-label", label);
+      btn.setAttribute("aria-pressed", String(isLight));
+    });
+  }
+
+  applyTheme(getInitialTheme(), false);
+
+  themeButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var current = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+      document.documentElement.classList.add("is-theme-switching");
+      applyTheme(current === "light" ? "dark" : "light", true);
+      void document.documentElement.offsetHeight;
+      document.documentElement.classList.remove("is-theme-switching");
+    });
+  });
+
   // Mobile navigation toggle
   var menuBtn = document.querySelector("[data-menu-toggle]");
   var mobileNav = document.querySelector("[data-mobile-nav]");

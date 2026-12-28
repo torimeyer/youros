@@ -16,8 +16,9 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <meta name="theme-color" content="#020617">
-<link rel="stylesheet" href="/styles.css?v=5">
-<script src="/site.js?v=5" defer></script>
+<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
+<link rel="stylesheet" href="/styles.css?v=6">
+<script src="/site.js?v=6" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -192,35 +193,42 @@
     </a>
 
     <nav class="nav-desktop" aria-label="Primary">
-      <a class="nav-link" href="/#features">Features</a>
-      <a class="nav-link" href="/about">About</a>
+      <a class="nav-link" href="/features">Features</a>
+      <a class="nav-link" href="/demo">Demo</a>
       <a class="nav-link" href="/privacy">Privacy</a>
       <a class="nav-link" href="/roadmap">Roadmap</a>
-      <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="nav-link" href="/support">Support</a>
+      <a class="nav-link" href="/about" aria-current="page">About</a>
+      <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode"><svg class="theme-icon theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg><svg class="theme-icon theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
       <a class="btn btn-primary nav-cta" href="/install">Install</a>
     </nav>
 
-    <button
-      type="button"
-      class="menu-toggle"
-      data-menu-toggle
-      aria-expanded="false"
-      aria-controls="mobile-nav"
-      aria-label="Toggle navigation menu"
-    >
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
-        <line x1="4" y1="7" x2="20" y2="7"/>
-        <line x1="4" y1="12" x2="20" y2="12"/>
-        <line x1="4" y1="17" x2="20" y2="17"/>
-      </svg>
-    </button>
+    <div class="header-mobile-actions">
+      <button type="button" class="theme-toggle theme-toggle-mobile" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode"><svg class="theme-icon theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg><svg class="theme-icon theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
+      <button
+        type="button"
+        class="menu-toggle"
+        data-menu-toggle
+        aria-expanded="false"
+        aria-controls="mobile-nav"
+        aria-label="Toggle navigation menu"
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <line x1="4" y1="7" x2="20" y2="7"/>
+          <line x1="4" y1="12" x2="20" y2="12"/>
+          <line x1="4" y1="17" x2="20" y2="17"/>
+        </svg>
+      </button>
+    </div>
   </div>
 
   <nav id="mobile-nav" class="nav-mobile" data-mobile-nav aria-label="Mobile">
-    <a class="nav-link" href="/#features">Features</a>
-    <a class="nav-link" href="/about">About</a>
-      <a class="nav-link" href="/privacy">Privacy</a>
+    <a class="nav-link" href="/features">Features</a>
+    <a class="nav-link" href="/demo">Demo</a>
+    <a class="nav-link" href="/privacy">Privacy</a>
     <a class="nav-link" href="/roadmap">Roadmap</a>
+    <a class="nav-link" href="/support">Support</a>
+    <a class="nav-link" href="/about" aria-current="page">About</a>
     <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
     <a class="btn btn-primary" href="/install">Install</a>
   </nav>
@@ -311,13 +319,15 @@
       <p class="footer-note">Built on <a href="https://ostk.ai/" target="_blank" rel="noopener noreferrer">ostk</a>. Local-first and open source.</p>
     </div>
     <nav class="footer-links" aria-label="Footer">
+      <a href="/features">Features</a>
+      <a href="/demo">Demo</a>
       <a href="/install">Install</a>
-      <a href="/about">About</a>
-      <a href="/youros-vs-claude-code">Compare</a>
-      <a href="/claude-code-memory">Guides</a>
       <a href="/privacy">Privacy</a>
       <a href="/roadmap">Roadmap</a>
       <a href="/support">Support</a>
+      <a href="/about">About</a>
+      <a href="/youros-vs-claude-code">Compare</a>
+      <a href="/claude-code-memory">Guides</a>
       <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
       <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
       <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>

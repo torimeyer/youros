@@ -4665,7 +4665,7 @@ export function ChatPanel() {
             <button
               type="button"
               onClick={handleClearHistory}
-              className="p-1 text-slate-500 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+              className="p-1 text-slate-500 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 transition-colors"
               aria-label="Clear chat history"
               title="Clear all chat history"
               data-testid="clear-history-button"
@@ -4744,11 +4744,11 @@ export function ChatPanel() {
       <div className="chat-transcript min-h-0 min-w-0 flex-1 overflow-y-auto px-4 lg:px-10 py-4 space-y-4">
         {messages.length === 0 && (
           <div className="flex flex-col items-center justify-center py-12 px-6">
-            <Icon name="chat" className="text-5xl text-slate-700 mb-3" />
-            <p className="text-slate-600 dark:text-slate-400 text-sm mb-1">
+            <Icon name="chat" className="text-5xl text-slate-700 dark:text-slate-400 mb-3" />
+            <p className="text-slate-600 dark:text-slate-300 text-sm mb-1">
               Talking to <span className={MODEL_COLORS[defaultChatModel] ?? 'text-blue-600 dark:text-blue-400'}>{defaultChatModel}</span>.
             </p>
-            <p className="text-slate-600 text-xs mb-6">Type / for commands, or just start chatting.</p>
+            <p className="text-slate-600 dark:text-slate-400 text-xs mb-6">Type / for commands, or just start chatting.</p>
             <div className="flex flex-wrap justify-center gap-2 max-w-sm">
               {[
                 { icon: 'calendar_month', text: "What's on my calendar today?", send: true },
@@ -4772,7 +4772,7 @@ export function ChatPanel() {
                       setInlinePrompt({ label: s.label!, placeholder: s.placeholder!, prefix: s.prefix! })
                     }
                   }}
-                  className="flex items-center gap-2 px-3 py-2 bg-slate-50/60 dark:bg-slate-800/60 hover:bg-slate-100/80 dark:hover:bg-slate-700/80 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-700 dark:text-slate-300 hover:text-white transition-colors"
+                  className="flex items-center gap-2 px-3 py-2 bg-slate-50/60 dark:bg-slate-800/90 hover:bg-slate-100/80 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-700 dark:text-slate-200 hover:text-white transition-colors"
                 >
                   <Icon name={s.icon} className="text-sm text-blue-600 dark:text-blue-400" />
                   {s.text}
@@ -5428,7 +5428,7 @@ export function ChatPanel() {
           <div className="flex flex-wrap items-center gap-1.5">
             {chatModels.filter((m) => m.key !== 'codex' || m.state !== 'not_installed').map((m) => {
               const pill = 'shrink-0 px-3 py-1.5 rounded-full border text-xs font-medium transition-all cursor-pointer hover:scale-105'
-              const idle = 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              const idle = 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-white'
               if (m.key === 'codex' && m.state !== 'ready') {
                 return (
                   <a key={m.key} href="/settings" className={`${pill} ${idle}`} data-testid={`chat-pill-${m.key}`} title={`Connect ${m.label} in Settings`}>
@@ -5456,7 +5456,7 @@ export function ChatPanel() {
               className={`shrink-0 relative px-3 py-1.5 rounded-full border text-xs font-medium transition-all cursor-pointer hover:scale-105 ${
                 sideBySideEnabled
                   ? 'bg-purple-500/15 border-purple-500/40 text-purple-700 dark:text-purple-300'
-                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-white'
               } ${allPillPulse ? 'ring-2 ring-purple-400/70 animate-pulse' : ''}`}
               title={`Send to ${modelsForAll(chatModels).map((k) => describeModel(k)?.label ?? k).join(' and ')} side by side`}
               data-testid="chat-pill-all"
@@ -5568,7 +5568,7 @@ export function ChatPanel() {
                 onChange={(e) => handleInputChange(e.target.value)}
                 onKeyDown={handleInputKeyDown}
                 onPaste={handlePaste}
-                className="w-full block bg-transparent px-3.5 pt-3 pb-1.5 min-h-[56px] max-h-[160px] overflow-y-auto resize-none leading-5 text-[16px] lg:text-sm text-slate-700 dark:text-slate-300 placeholder:text-slate-400 outline-none"
+                className="w-full block bg-transparent px-3.5 pt-3 pb-1.5 min-h-[56px] max-h-[160px] overflow-y-auto resize-none leading-5 text-[16px] lg:text-sm text-slate-700 dark:text-slate-100 placeholder:text-slate-400 outline-none"
                 placeholder={
                   replyingTo
                     ? 'Type your reply...'
@@ -5587,7 +5587,7 @@ export function ChatPanel() {
                   <button
                     type="button"
                     onClick={() => { setShowGiphy(!showGiphy); setGiphyInitialSearch('') }}
-                    className={`p-1.5 transition-colors rounded-lg ${showGiphy ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                    className={`p-1.5 transition-colors rounded-lg ${showGiphy ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10' : 'text-slate-500 dark:text-slate-300 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'}`}
                     aria-label="Search GIFs"
                     title="Search GIFs"
                   >
@@ -5597,7 +5597,7 @@ export function ChatPanel() {
                 <button
                   type="button"
                   onClick={() => setShowAttachmentPicker(true)}
-                  className={`p-1.5 transition-colors rounded-lg ${pendingAttachment ? 'text-pink-600 dark:text-pink-400 bg-pink-500/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                  className={`p-1.5 transition-colors rounded-lg ${pendingAttachment ? 'text-pink-600 dark:text-pink-400 bg-pink-500/10' : 'text-slate-500 dark:text-slate-300 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'}`}
                   aria-label="Attach a file"
                   title="Attach a file"
                   data-testid="attach-btn"
@@ -5607,7 +5607,7 @@ export function ChatPanel() {
                 <button
                   type="button"
                   onClick={() => imageFileInputRef.current?.click()}
-                  className={`p-1.5 transition-colors rounded-lg ${pendingImage ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                  className={`p-1.5 transition-colors rounded-lg ${pendingImage ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10' : 'text-slate-500 dark:text-slate-300 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'}`}
                   aria-label="Add an image"
                   title="Add an image"
                   data-testid="image-upload-btn"
@@ -5618,7 +5618,7 @@ export function ChatPanel() {
                   <button
                     type="button"
                     onClick={toggleSpeech}
-                    className={`p-1.5 transition-colors rounded-lg ${isListening ? 'text-red-600 dark:text-red-400 bg-red-500/10 animate-pulse' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                    className={`p-1.5 transition-colors rounded-lg ${isListening ? 'text-red-600 dark:text-red-400 bg-red-500/10 animate-pulse' : 'text-slate-500 dark:text-slate-300 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'}`}
                     aria-label={isListening ? 'Stop voice input' : 'Voice input'}
                     title={isListening ? 'Stop listening' : 'Voice input'}
                   >
@@ -5631,7 +5631,7 @@ export function ChatPanel() {
                     type="button"
                     data-testid="status-check-btn"
                     onClick={handleStatusCheck}
-                    className="p-1.5 transition-colors rounded-lg text-slate-500 hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-emerald-500/10"
+                    className="p-1.5 transition-colors rounded-lg text-slate-500 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-emerald-500/10"
                     aria-label="Ask running agent for status update"
                     title="Ask running agent for status update"
                   >
@@ -5752,7 +5752,7 @@ export function ChatPanel() {
         {activeBackend && (
           <div
             data-testid="chat-backend-indicator"
-            className="mt-1.5 text-[11px] text-slate-500"
+            className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400"
           >
             {activeBackend.label}
           </div>

@@ -98,14 +98,14 @@ export function MobileBottomNav() {
     `relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
       active
         ? 'text-blue-600 dark:text-blue-400'
-        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+        : 'text-slate-500 dark:text-slate-300 hover:text-slate-800 dark:hover:text-white'
     }`
 
   return (
     <nav
       aria-label="Mobile navigation"
       data-testid="mobile-bottom-nav"
-      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]"
+      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]"
     >
       <div
         data-testid="mobile-bottom-nav-grid"

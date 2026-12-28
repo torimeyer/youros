@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>yourOS features: multi-AI chat, specs, parallel agents, and usage</title>
+<meta name="description" content="Explore yourOS features: switch between Claude, Gemini, and Codex, build structured specs, run parallel agents in separate git worktrees, and track local usage.">
+<link rel="canonical" href="https://getyouros.com/features">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<meta name="theme-color" content="#020617">
+<meta property="og:title" content="yourOS features: from first idea to final review">
+<meta property="og:description" content="Explore yourOS features: switch between Claude, Gemini, and Codex, build structured specs, run parallel agents in separate git worktrees, and track local usage.">
+<meta property="og:url" content="https://getyouros.com/features">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://getyouros.com/assets/share-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:site_name" content="yourOS">
+<meta property="og:image:alt" content="yourOS features: from first idea to final review">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
+<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
+<link rel="stylesheet" href="/styles.css?v=6">
+<script src="/site.js?v=6" defer></script>
+</head>
+<body>
+
+<a class="skip-link" href="#main">Skip to main content</a>
+
+<header class="site-header">
+  <div class="container header-inner">
+    <a class="brand-link" href="/" aria-label="yourOS home">
+      <svg class="brand-icon" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs>
+          <linearGradient id="brand-sky" x1="50%" y1="0%" x2="50%" y2="100%">
+            <stop offset="0%" stop-color="#5b21b6"/>
+            <stop offset="38%" stop-color="#be185d"/>
+            <stop offset="70%" stop-color="#f97316"/>
+            <stop offset="100%" stop-color="#fed7aa"/>
+          </linearGradient>
+          <radialGradient id="brand-sun" cx="50%" cy="50%" r="60%">
+            <stop offset="0%" stop-color="#fff3c4"/>
+            <stop offset="55%" stop-color="#fbbf24"/>
+            <stop offset="100%" stop-color="#ef6b4f"/>
+          </radialGradient>
+          <clipPath id="brand-clip"><circle cx="50" cy="50" r="44"/></clipPath>
+        </defs>
+        <circle cx="50" cy="50" r="44" fill="url(#brand-sky)" stroke="#3b0764" stroke-width="4"/>
+        <g clip-path="url(#brand-clip)">
+          <line x1="6" y1="62" x2="94" y2="62" stroke="#3b0764" stroke-width="2"/>
+          <line x1="6" y1="63.5" x2="94" y2="63.5" stroke="#fed7aa" stroke-width="1"/>
+          <circle cx="50" cy="58" r="16" fill="url(#brand-sun)"/>
+          <ellipse cx="50" cy="62" rx="28" ry="3" fill="#fcd34d" opacity="0.6"/>
+        </g>
+      </svg>
+      <span class="brand-wordmark">your<span class="brand-wordmark-accent">OS</span></span>
+    </a>
+
+    <nav class="nav-desktop" aria-label="Primary">
+      <a class="nav-link" href="/features" aria-current="page">Features</a>
+      <a class="nav-link" href="/demo">Demo</a>
+      <a class="nav-link" href="/privacy">Privacy</a>
+      <a class="nav-link" href="/roadmap">Roadmap</a>
+      <a class="nav-link" href="/support">Support</a>
+      <a class="nav-link" href="/about">About</a>
+      <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode">
+        <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <line x1="12" y1="2" x2="12" y2="4"/>
+          <line x1="12" y1="20" x2="12" y2="22"/>
+          <line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/>
+          <line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/>
+          <line x1="2" y1="12" x2="4" y2="12"/>
+          <line x1="20" y1="12" x2="22" y2="12"/>
+          <line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/>
+          <line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/>
+        </svg>
+        <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+        </svg>
+      </button>
+      <a class="btn btn-primary nav-cta" href="/install">Install</a>
+    </nav>
+
+    <div class="header-mobile-actions">
+      <button type="button" class="theme-toggle theme-toggle-mobile" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode">
+        <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <line x1="12" y1="2" x2="12" y2="4"/>
+          <line x1="12" y1="20" x2="12" y2="22"/>
+          <line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/>
+          <line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/>
+          <line x1="2" y1="12" x2="4" y2="12"/>
+          <line x1="20" y1="12" x2="22" y2="12"/>
+          <line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/>
+          <line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/>
+        </svg>
+        <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="menu-toggle"
+        data-menu-toggle
+        aria-expanded="false"
+        aria-controls="mobile-nav"
+        aria-label="Toggle navigation menu"
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <line x1="4" y1="7" x2="20" y2="7"/>
+          <line x1="4" y1="12" x2="20" y2="12"/>
+          <line x1="4" y1="17" x2="20" y2="17"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <nav id="mobile-nav" class="nav-mobile" data-mobile-nav aria-label="Mobile">
+    <a class="nav-link" href="/features" aria-current="page">Features</a>
+    <a class="nav-link" href="/demo">Demo</a>
+    <a class="nav-link" href="/privacy">Privacy</a>
+    <a class="nav-link" href="/roadmap">Roadmap</a>
+    <a class="nav-link" href="/support">Support</a>
+    <a class="nav-link" href="/about">About</a>
+    <a class="nav-link" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+    <a class="btn btn-primary" href="/install">Install</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="page-hero">
+    <div class="container">
+      <span class="section-eyebrow">Features</span>
+      <h1>From first idea to final review</h1>
+      <p>Keep your conversations, plans, parallel agents, and usage estimates together in one local workspace on your own computer.</p>
+    </div>
+  </section>
+
+  <section class="section" id="workspace" aria-labelledby="workspace-title">
+    <div class="container">
+      <div class="section-header">
+        <span class="section-eyebrow">Inside yourOS</span>
+        <h2 class="section-title" id="workspace-title">Everything stays connected</h2>
+        <p class="section-subtitle">Built for multi-AI workflows where your plans, approvals, and history stay in one place.</p>
+      </div>
+
+      <div class="grid-features">
+        <article class="feature-card feature-chat">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path class="bubble" d="M44 15h63a9 9 0 0 1 9 9v21a9 9 0 0 1-9 9H62L48 64V54h-4a9 9 0 0 1-9-9V24a9 9 0 0 1 9-9Z"/>
+              <path d="M51 29h45M51 38h23"/>
+              <path class="focus" d="M94 36h61a9 9 0 0 1 9 9v18a9 9 0 0 1-9 9h-4v10l-14-10H94a9 9 0 0 1-9-9V45a9 9 0 0 1 9-9Z"/>
+              <path class="dots" d="M110 54h.1m14 0h.1m14 0h.1"/>
+            </svg>
+          </div>
+          <h3>One chat, three AIs</h3>
+          <p>Switch between Claude, Gemini, and Codex mid-conversation, or ask all your connected AIs the same question and compare their answers.</p>
+        </article>
+        <article class="feature-card feature-plan">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="41" y="17" width="47" height="60" rx="7"/>
+              <path d="M53 32h22M53 42h16M53 52h10M88 47h17m-5-5 5 5-5 5"/>
+              <rect class="focus" x="118" y="10" width="51" height="22" rx="6"/>
+              <path d="m125 21 3 3 6-7m6 4h20"/>
+              <rect x="118" y="37" width="51" height="22" rx="6"/>
+              <rect x="118" y="64" width="51" height="22" rx="6"/>
+              <path d="M128 48h3m9 0h20m-32 27h3m9 0h14"/>
+            </svg>
+          </div>
+          <h3>Turn an idea into a plan</h3>
+          <p>Choose from eight spec templates, define what success looks like, and see which tasks need to happen first.</p>
+        </article>
+        <article class="feature-card feature-parallel">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M49 48h19q8 0 8-8V25q0-8 8-8h16M68 48h32M68 48q8 0 8 8v15q0 8 8 8h16"/>
+              <circle class="focus" cx="36" cy="48" r="14"/>
+              <path d="m31 43 5 5-5 5m8 0h4"/>
+              <rect x="100" y="7" width="77" height="20" rx="7"/>
+              <path d="M111 17h43" stroke-width="5"/>
+              <path d="M111 17h54" opacity=".2" stroke-width="5"/>
+              <rect x="100" y="38" width="77" height="20" rx="7"/>
+              <path d="M111 48h24" stroke-width="5"/>
+              <path d="M111 48h54" opacity=".2" stroke-width="5"/>
+              <rect x="100" y="69" width="77" height="20" rx="7"/>
+              <path d="M111 79h34" stroke-width="5"/>
+              <path d="M111 79h54" opacity=".2" stroke-width="5"/>
+            </svg>
+          </div>
+          <h3>Run agents in parallel</h3>
+          <p>Give Claude Code agents separate tasks in separate git worktrees and follow their live checklists while you work on something else. Want a different approach? Start a follow-up with Gemini CLI.</p>
+        </article>
+        <article class="feature-card feature-control">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M24 48h152" stroke-dasharray="3 6"/>
+              <circle cx="32" cy="48" r="7"/>
+              <circle cx="168" cy="48" r="7"/>
+              <path class="focus" d="M100 10q14 11 32 12v22q0 26-32 40-32-14-32-40V22q18-1 32-12Z"/>
+              <path d="m86 46 10 10 19-21" stroke-width="4"/>
+            </svg>
+          </div>
+          <h3>Choose what to approve</h3>
+          <p>Set agent permissions, run an independent AI review before merge, inspect inline line-by-line diffs with per-requirement visual confirmation and optional local preview screenshots, and preview supported edits before you undo them.</p>
+        </article>
+        <article class="feature-card feature-recall">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="58" y="12" width="98" height="48" rx="8"/>
+              <rect x="48" y="22" width="98" height="48" rx="8"/>
+              <rect x="38" y="32" width="98" height="48" rx="8"/>
+              <path d="M52 47h42M52 56h30M52 65h38"/>
+              <circle class="focus" cx="130" cy="55" r="21"/>
+              <path d="m145 70 16 15" stroke-width="5"/>
+            </svg>
+          </div>
+          <h3>Pick up where you left off</h3>
+          <p>Find a past conversation with Recall or start your day with a Morning Briefing on work in progress.</p>
+        </article>
+        <article class="feature-card feature-tools">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M57 48h86" stroke-dasharray="3 5"/>
+              <rect x="16" y="30" width="38" height="36" rx="10"/>
+              <rect x="146" y="30" width="38" height="36" rx="10"/>
+              <path d="m31 42-6 6 6 6m8-12 6 6-6 6m118 1v-5m8 5V40m8 15V45"/>
+              <rect class="focus" x="75" y="23" width="50" height="50" rx="14"/>
+              <path d="M93 40v-7m14 7v-7m-19 8h24m-22 0v7a10 10 0 0 0 20 0v-7m-10 17v6"/>
+            </svg>
+          </div>
+          <h3>Bring your own tools</h3>
+          <p>Reuse chat rules across providers, trigger tasks from signed webhooks, keep API tokens out of agent prompts with a scoped secret proxy, and connect tools like Vercel and PostHog.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="usage" aria-labelledby="usage-title">
+    <div class="container">
+      <div class="section-header">
+        <span class="section-eyebrow">Usage &amp; Billing</span>
+        <h2 class="section-title" id="usage-title">Clear estimates, never surprise charges</h2>
+        <p class="section-subtitle">yourOS separates flat-rate subscriptions (Claude, Google plans, and ChatGPT plans) from metered API-key requests. Dollar figures are local estimates from token counts and published rates; your provider invoice stays the source of truth for actual billed amounts, and subscription API equivalents are never billed to you.</p>
+      </div>
+
+      <div class="showcase" data-tabs>
+        <div class="tab-list" role="tablist" aria-label="yourOS usage screens">
+          <button type="button" class="tab-btn" role="tab" id="tab-usage-overview" aria-selected="true" aria-controls="panel-usage-overview" tabindex="0">Overview</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-usage-plans" aria-selected="false" aria-controls="panel-usage-plans" tabindex="-1">Plans</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-usage-history" aria-selected="false" aria-controls="panel-usage-history" tabindex="-1">History</button>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-usage-overview" aria-labelledby="tab-usage-overview">
+          <div class="showcase-frame">
+            <picture>
+              <source media="(max-width: 767px)" srcset="/assets/app/usage-overview-phone.webp" width="860" height="1120">
+              <img src="/assets/app/usage-overview.webp" width="1920" height="1080" loading="eager" alt="yourOS Usage Overview tab showing Estimated API charges, Tokens processed, Model requests, Agent runs, and billing breakdown.">
+            </picture>
+          </div>
+          <p class="showcase-caption">Overview separates subscription tokens from metered API-key spend and shows estimated API charges alongside non-billed subscription equivalents.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-usage-plans" aria-labelledby="tab-usage-plans" hidden>
+          <div class="showcase-frame">
+            <picture>
+              <source media="(max-width: 767px)" srcset="/assets/app/usage-plans-phone.webp" width="860" height="1120">
+              <img src="/assets/app/usage-plans.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Plans and Quotas tab showing Claude Max, Gemini Antigravity, and Codex Plus connection status and local quota windows.">
+            </picture>
+          </div>
+          <p class="showcase-caption">Plans and Quotas shows local plan readiness, daily activity, and last-reported local quota windows, with paid API fallback off by default.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-usage-history" aria-labelledby="tab-usage-history" hidden>
+          <div class="showcase-frame">
+            <picture>
+              <source media="(max-width: 767px)" srcset="/assets/app/usage-history-phone.webp" width="860" height="1120">
+              <img src="/assets/app/usage-history.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Usage History tab showing usage by project, usage by spec build, local source toggles, and CSV or Markdown download.">
+            </picture>
+          </div>
+          <p class="showcase-caption">History groups usage by project and spec build, lets you exclude local provider sources or clear imported rows, and exports filtered CSV or Markdown reports.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-tight" id="companion" aria-labelledby="companion-title">
+    <div class="container">
+      <div class="banner">
+        <div class="banner-copy">
+          <span class="section-eyebrow">iPhone &amp; iPad Companion</span>
+          <h2 id="companion-title">Review diffs and approve agents away from your desk</h2>
+          <p>Pair your iPhone or iPad to your computer with a quick QR code over your private network, or explore the entire mobile app first in built-in Demo Mode with local sample data. Switch models in chat, approve guarded tool runs, inspect inline diffs, and check off tasks from anywhere.</p>
+        </div>
+        <div class="banner-actions">
+          <a class="btn btn-primary btn-lg" href="/demo">Try the interactive demo</a>
+          <a class="btn btn-secondary btn-lg" href="/support#pairing">Pairing &amp; Demo Mode guide</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="guides" aria-labelledby="guides-title">
+    <div class="container">
+      <div class="section-header">
+        <span class="section-eyebrow">Guides &amp; Comparisons</span>
+        <h2 class="section-title" id="guides-title">Useful even if you never install it</h2>
+      </div>
+      <div class="grid-4">
+        <a class="feature-card guide-card" href="/claude-code-memory"><h3>Keep context between Claude Code sessions</h3></a>
+        <a class="feature-card guide-card" href="/parallel-claude-code-agents"><h3>Run several Claude Code agents at once</h3></a>
+        <a class="feature-card guide-card" href="/claude-and-gemini-together"><h3>Use Claude and Gemini in one workspace</h3></a>
+        <a class="feature-card guide-card" href="/youros-vs-claude-code"><h3>yourOS compared with Claude Code, Codex, and Antigravity</h3></a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="container footer-inner">
+    <div class="footer-brand">
+      <span class="footer-domain">getyouros.com</span>
+      <p class="footer-note">Built on <a href="https://ostk.ai/" target="_blank" rel="noopener noreferrer">ostk</a>. Local-first and open source.</p>
+    </div>
+    <nav class="footer-links" aria-label="Footer">
+      <a href="/features">Features</a>
+      <a href="/demo">Demo</a>
+      <a href="/install">Install</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/roadmap">Roadmap</a>
+      <a href="/support">Support</a>
+      <a href="/about">About</a>
+      <a href="/youros-vs-claude-code">Compare</a>
+      <a href="/claude-code-memory">Guides</a>
+      <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
+      <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>
+    </nav>
+  </div>
+</footer>
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebPage",
+  "name": "yourOS features",
+  "url": "https://getyouros.com/features",
+  "description": "Explore yourOS features: switch between Claude, Gemini, and Codex, build structured specs, run parallel agents in separate git worktrees, and track local usage.",
+  "isPartOf": {
+    "@type": "WebSite",
+    "name": "yourOS",
+    "url": "https://getyouros.com/"
+  }
+}
+</script>
+
+</body>
+</html>
