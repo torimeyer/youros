@@ -81,8 +81,8 @@ describe('ChatUsagePill', () => {
     expect(pill?.text).toContain('7d 14%')
   })
 
-  it('falls back to rolling 5h and 7d request counts for activity-only providers and links to /costs?tab=plans', () => {
-    const limits: ProviderModelLimits = {
+  it('hides the pill when only raw request counts exist and links to /costs?tab=plans when percentages exist', () => {
+    const activityOnly: ProviderModelLimits = {
       quota_windows: [],
       model_limits: [
         {
@@ -118,13 +118,36 @@ describe('ChatUsagePill', () => {
       ],
     }
 
-    render(
+    const { rerender } = render(
       <MemoryRouter>
-        <ChatUsagePill provider="gemini" limits={limits} nowMs={NOW} />
+        <ChatUsagePill provider="gemini" limits={activityOnly} nowMs={NOW} />
       </MemoryRouter>
     )
-    const link = screen.getByTestId('chat-usage-pill-gemini')
-    expect(link).toHaveTextContent('5h 4 req · 7d 19 req')
+    expect(screen.queryByTestId('chat-usage-pill-gemini')).not.toBeInTheDocument()
+
+    const withQuota: ProviderModelLimits = {
+      quota_windows: [
+        {
+          window_key: 'five_hour',
+          label: '5-hour window',
+          status: 'ok',
+          used_percent: 42,
+          resets_at_epoch: Math.floor(NOW / 1000) + 3600,
+          resets_at_iso: null,
+          observed_at_epoch: null,
+          observed_at_iso: null,
+          is_expired: false,
+        },
+      ],
+      model_limits: [],
+    }
+    rerender(
+      <MemoryRouter>
+        <ChatUsagePill provider="codex" limits={withQuota} nowMs={NOW} />
+      </MemoryRouter>
+    )
+    const link = screen.getByTestId('chat-usage-pill-codex')
+    expect(link).toHaveTextContent('5h 42%')
     expect(link).toHaveAttribute('href', '/costs?tab=plans')
   })
 })

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { api } from '../lib/api'
 
-export type RuntimeKind = 'claude' | 'gemini'
+export type RuntimeKind = 'claude' | 'codex' | 'gemini'
 
 export interface OstkContextPage {
   name: string
@@ -43,6 +43,14 @@ const GEMINI_MODELS = [
   { value: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite' },
 ] as const
 
+const CODEX_MODELS = [
+  { value: 'gpt-6.3-astra', label: 'GPT-6.3-Astra' },
+  { value: 'gpt-6.2-astra', label: 'GPT-6.2-Astra' },
+  { value: 'gpt-6.2-sol', label: 'GPT-6.2-Sol' },
+  { value: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' },
+  { value: 'gpt-6.1-sol', label: 'GPT-6.1-Sol' },
+] as const
+
 export function inferOppositeTarget(currentModel?: string): {
   runtime: RuntimeKind
   model: string
@@ -51,6 +59,11 @@ export function inferOppositeTarget(currentModel?: string): {
   if (
     lower.includes('gemini') ||
     lower.includes('flash') ||
+    lower.includes('codex') ||
+    lower.includes('gpt-') ||
+    lower.includes('astra') ||
+    lower.includes('sol') ||
+    lower.includes('terra') ||
     (!lower.includes('claude') && lower.includes('pro'))
   ) {
     return { runtime: 'claude', model: 'claude-sonnet-5-5' }
@@ -62,9 +75,9 @@ export function inferOppositeTarget(currentModel?: string): {
     lower.includes('haiku') ||
     lower.includes('fable')
   ) {
-    return { runtime: 'gemini', model: 'gemini-3.1-pro' }
+    return { runtime: 'codex', model: 'gpt-6.3-astra' }
   }
-  return { runtime: 'gemini', model: 'gemini-3.1-pro' }
+  return { runtime: 'codex', model: 'gpt-6.3-astra' }
 }
 
 function getTierBadgeClasses(tier: string): string {
@@ -145,11 +158,22 @@ export function HandoffRuntimeModal({
 
   if (!isOpen) return null
 
-  const modelOptions = targetRuntime === 'claude' ? CLAUDE_MODELS : GEMINI_MODELS
+  const modelOptions =
+    targetRuntime === 'claude'
+      ? CLAUDE_MODELS
+      : targetRuntime === 'codex'
+        ? CODEX_MODELS
+        : GEMINI_MODELS
 
   const handleRuntimeChange = (nextRuntime: RuntimeKind) => {
     setTargetRuntime(nextRuntime)
-    setTargetModel(nextRuntime === 'claude' ? 'claude-sonnet-5-5' : 'gemini-3.1-pro')
+    setTargetModel(
+      nextRuntime === 'claude'
+        ? 'claude-sonnet-5-5'
+        : nextRuntime === 'codex'
+          ? 'gpt-6.3-astra'
+          : 'gemini-3.1-pro'
+    )
   }
 
   const handleBackdropClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -302,7 +326,7 @@ export function HandoffRuntimeModal({
                 ? `Starts a new agent that picks up where ${agentName} left off.`
                 : taskId
                   ? `Starts a new agent on task ${taskId}.`
-                  : 'Starts a new agent on Claude or Gemini.'}{' '}
+                  : 'Starts a new agent on Claude, Codex, or Gemini.'}{' '}
               It gets the original request, the earlier agent&apos;s working folder if there still is one, and your note.
             </p>
           </div>
@@ -344,6 +368,7 @@ export function HandoffRuntimeModal({
               className="w-full rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[var(--color-accent)]"
             >
               <option value="claude">Claude</option>
+              <option value="codex">Codex</option>
               <option value="gemini">Gemini</option>
             </select>
           </div>

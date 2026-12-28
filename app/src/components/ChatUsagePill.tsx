@@ -76,17 +76,6 @@ export function formatHeaderUsagePill(
     }
   }
 
-  const models = limits.model_limits ?? []
-  const fiveReq = models.reduce((sum, m) => sum + (m.five_hour?.requests ?? 0), 0)
-  const sevenReq = models.reduce((sum, m) => sum + (m.seven_day?.requests ?? 0), 0)
-  if (fiveReq > 0 || sevenReq > 0) {
-    return {
-      text: `5h ${fiveReq.toLocaleString('en-US')} req · 7d ${sevenReq.toLocaleString('en-US')} req`,
-      tone: 'neutral',
-      title: 'Recent local requests. Open Usage to see details.',
-    }
-  }
-
   return null
 }
 

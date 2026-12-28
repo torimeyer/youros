@@ -200,7 +200,7 @@ describe('HandoffRuntimeModal ostk tiered context pages integration (→3114)', 
       total_tokens: 2300,
       hot_tokens: 1500,
     })
-    mockedPost.mockResolvedValueOnce({ ok: true, to_agent: 'builder-claude-to-gemini' })
+    mockedPost.mockResolvedValueOnce({ ok: true, to_agent: 'builder-claude-to-codex' })
 
     render(
       <HandoffRuntimeModal
@@ -220,7 +220,7 @@ describe('HandoffRuntimeModal ostk tiered context pages integration (→3114)', 
     // Select warm-design in addition to default-selected hot-research
     fireEvent.click(screen.getByTestId('context-page-checkbox-warm-design'))
     fireEvent.change(screen.getByTestId('handoff-transition-note'), {
-      target: { value: 'Switch to Gemini for final tests' },
+      target: { value: 'Switch to Codex for final tests' },
     })
     fireEvent.click(screen.getByTestId('confirm-handoff-btn'))
 
@@ -239,13 +239,13 @@ describe('HandoffRuntimeModal ostk tiered context pages integration (→3114)', 
       },
     ]
     expect(calledUrl).toBe('/agents/builder-claude/handoff-runtime')
-    expect(calledBody.target_runtime).toBe('gemini')
-    expect(calledBody.target_model).toBe('gemini-3.1-pro')
+    expect(calledBody.target_runtime).toBe('codex')
+    expect(calledBody.target_model).toBe('gpt-6.3-astra')
     expect(calledBody.task_id).toBe('3114')
     expect(calledBody.context_pages).toEqual(['hot-research', 'warm-design'])
-    expect(calledBody.transition_note).toBe('Switch to Gemini for final tests')
+    expect(calledBody.transition_note).toBe('Switch to Codex for final tests')
     expect(calledBody.transition_note).not.toContain('ostk context-load')
-    expect(onHandedOff).toHaveBeenCalledWith({ ok: true, to_agent: 'builder-claude-to-gemini' })
+    expect(onHandedOff).toHaveBeenCalledWith({ ok: true, to_agent: 'builder-claude-to-codex' })
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
@@ -266,7 +266,7 @@ describe('HandoffRuntimeModal ostk tiered context pages integration (→3114)', 
       total_tokens: 640,
       hot_tokens: 640,
     })
-    mockedPost.mockResolvedValueOnce({ ok: true, to_agent: 'task-3114-gemini' })
+    mockedPost.mockResolvedValueOnce({ ok: true, to_agent: 'task-3114-codex' })
 
     render(
       <HandoffRuntimeModal
@@ -282,15 +282,15 @@ describe('HandoffRuntimeModal ostk tiered context pages integration (→3114)', 
     })
 
     fireEvent.change(screen.getByTestId('handoff-transition-note'), {
-      target: { value: 'Continue task on Gemini' },
+      target: { value: 'Continue task on Codex' },
     })
     fireEvent.click(screen.getByTestId('confirm-handoff-btn'))
 
     await waitFor(() => {
       expect(mockedPost).toHaveBeenCalledWith('/tasks/3114/handoff-runtime', {
-        target_runtime: 'gemini',
-        target_model: 'gemini-3.1-pro',
-        transition_note: 'Continue task on Gemini',
+        target_runtime: 'codex',
+        target_model: 'gpt-6.3-astra',
+        transition_note: 'Continue task on Codex',
         context_pages: ['task-brief-page'],
       })
     })
@@ -320,8 +320,8 @@ describe('HandoffRuntimeModal ostk tiered context pages integration (→3114)', 
     fireEvent.click(screen.getByTestId('confirm-handoff-btn'))
     await waitFor(() => {
       expect(mockedPost).toHaveBeenCalledWith('/agents/builder-claude/handoff-runtime', {
-        target_runtime: 'gemini',
-        target_model: 'gemini-3.1-pro',
+        target_runtime: 'codex',
+        target_model: 'gpt-6.3-astra',
         task_id: '3114',
         transition_note: '',
       })
@@ -377,5 +377,36 @@ describe('HandoffRuntimeModal explains what will happen in plain words', () => {
     render(<HandoffRuntimeModal isOpen={true} onClose={vi.fn()} taskId="3096" />)
 
     expect(screen.getByRole('dialog')).toHaveTextContent('Starts a new agent on task 3096.')
+  })
+
+  it('offers Claude, Codex, and Gemini and switches defaults cleanly when continuing from Codex', async () => {
+    const onClose = vi.fn()
+    mockedPost.mockResolvedValueOnce({ ok: true })
+    render(
+      <HandoffRuntimeModal
+        isOpen={true}
+        onClose={onClose}
+        agentName="builder-codex"
+        currentModel="gpt-6.3-astra"
+      />
+    )
+
+    const aiSelect = screen.getByTestId('handoff-runtime-select') as HTMLSelectElement
+    const options = Array.from(aiSelect.options).map((o) => o.value)
+    expect(options).toEqual(['claude', 'codex', 'gemini'])
+    expect(aiSelect.value).toBe('claude')
+
+    fireEvent.change(aiSelect, { target: { value: 'codex' } })
+    expect((screen.getByTestId('handoff-model-select') as HTMLSelectElement).value).toBe('gpt-6.3-astra')
+
+    fireEvent.click(screen.getByTestId('confirm-handoff-btn'))
+    await waitFor(() => {
+      expect(mockedPost).toHaveBeenCalledWith('/agents/builder-codex/handoff-runtime', {
+        target_runtime: 'codex',
+        target_model: 'gpt-6.3-astra',
+        task_id: undefined,
+        transition_note: '',
+      })
+    })
   })
 })

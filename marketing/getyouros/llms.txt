@@ -22,7 +22,7 @@ yourOS (formerly toriOS) is an app that works with Claude Code, Gemini, and Code
 - Generic webhook senders must sign the timestamp and body. Duplicate GitHub deliveries are suppressed for 24 hours.
 - Plans (called specs) with checklists that break into tasks, plus live Steps checklists saved under ~/.youros/plans/.
 - Tasks with priorities and links showing what blocks what.
-- Parallel background agents on Claude Code, Codex and Gemini. Jobs that edit files get separate git worktrees. Includes approve and deny for risky actions. "Continue with another AI" starts a new worker on Claude or Gemini (Gemini needs Gemini CLI).
+- Parallel background agents on Claude Code, Codex and Gemini. Jobs that edit files get separate git worktrees. Includes approve and deny for risky actions. "Continue with another AI" starts a new worker on Claude, Codex, or Gemini (Gemini needs Gemini CLI).
 - Optional independent pre-merge code review from another AI (Claude, Gemini, or Codex), with inline line-by-line diff hunks, per-requirement visual sign-off, local secret scanning before review, and optional local-only UI preview screenshots captured from a configured loopback dev server.
 - HMAC-SHA256 signed webhook triggers (~/.youros/webhooks.json, 0600) that work for local tools or configured tunnels and default to creating tasks rather than running agents automatically.
 - Scoped secret proxy (~/.youros/secret_proxy_rules.json, 0600; audited in ~/.youros/logs/secret-proxy.jsonl) that keeps raw API tokens out of agent prompts, transcripts, environment variables, and HTTP responses by injecting keychain headers only to explicitly allowlisted HTTPS hosts on port 443 with redirects disabled.
