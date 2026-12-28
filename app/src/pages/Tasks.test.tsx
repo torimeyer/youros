@@ -3164,18 +3164,21 @@ describe('Tasks page - live updates (bus + 3s poll)', () => {
     const deleteBtn = Array.from(row.querySelectorAll('button')).find(
       (b) => b.getAttribute('title') === 'Delete task permanently'
     ) ?? screen.getAllByTitle('Delete task permanently')[0]
+    // Stop the test clock from following real time. On a slow machine the extra
+    // seconds ran out the 5s undo window, so the DELETE fired mid-test.
+    vi.setTimerTickMode('manual')
     fireEvent.click(deleteBtn)
 
     // Task is optimistically removed right away.
-    await waitFor(() => {
-      expect(screen.queryByText('Delete me please')).not.toBeInTheDocument()
-    })
+    expect(screen.queryByText('Delete me please')).not.toBeInTheDocument()
 
     // Poll fires at 3s. Server still returns the task because DELETE
     // has not yet fired (undo window is 5s). Without the fix, the row
     // would flash back. With the fix, pendingDeleteIdsRef filters it
     // out and the row stays hidden.
-    await vi.advanceTimersByTimeAsync(3500)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3500)
+    })
 
     expect(screen.queryByText('Delete me please')).not.toBeInTheDocument()
     // Sibling task is unaffected.
