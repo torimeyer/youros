@@ -10,6 +10,29 @@ export interface ReleaseGroup {
 }
 
 const releaseNotes: ReleaseGroup[] = [
+  // v5.19.0
+  {
+    date: '2026-12-27',
+    label: 'December 27, 2026',
+    entries: [
+      {
+        title: 'Full multi-model execution across Claude, Codex, and Gemini',
+        description: 'Run guarded tool calls in chat, dispatch parallel background agents in separate git worktrees, and open active sessions across Claude, Codex, and Gemini from one screen.',
+      },
+      {
+        title: 'Independent AI review gate before merge',
+        description: 'Have a second AI review finished agent work against your requirements before merging, with inline diff views, per-requirement human sign-off, and optional local visual screenshot previews.',
+      },
+      {
+        title: 'Webhook triggers and scoped blind secret proxy',
+        description: 'Trigger workspace automation from incoming webhooks and let agents call approved external endpoints through a scoped proxy without ever seeing raw credentials.',
+      },
+      {
+        title: 'Native iOS Companion protocol and customizable mobile nav',
+        description: 'Pair the iOS Companion app over Tailscale HTTPS with a scannable QR code, Keychain sessions, fixed-event push notifications, interactive Demo Mode, and a customizable 5-tab mobile bottom bar.',
+      },
+    ],
+  },
   // v5.18.1
   {
     date: '2026-11-13',
