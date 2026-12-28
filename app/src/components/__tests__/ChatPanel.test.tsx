@@ -181,7 +181,7 @@ describe('ChatPanel tabs', () => {
     const rows = Array.from(sheet.querySelectorAll('[data-testid^="tab-"]'))
     expect(rows.length).toBe(2)
     // The second session (newly created) is active and highlighted
-    expect(rows[1].className).toContain('border-blue-500/40')
-    expect(rows[0].className).toContain('border-transparent')
+    expect(rows[1].className).toContain('border-blue-500')
+    expect(rows[0].className).not.toContain('border-blue-500')
   })
 })

@@ -5286,10 +5286,16 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               Talking to <span className={MODEL_COLORS[defaultChatModel] ?? 'text-blue-600 dark:text-blue-400'}>{defaultChatModel}</span>.
             </p>
             <p className="text-slate-600 dark:text-slate-400 text-xs mb-6">Type / for commands, or just start chatting.</p>
-            <div className="flex flex-wrap justify-center gap-2 max-w-sm">
+            <div className={`flex flex-wrap justify-center gap-2 ${fullPage ? 'max-w-5xl' : 'max-w-md'}`}>
               {[
-                { icon: 'calendar_month', text: "What's on my calendar today?", send: true },
-                { icon: 'checklist', text: 'Help me plan my week', send: true },
+                {
+                  icon: 'description',
+                  text: 'Plan a new feature',
+                  send: false,
+                  label: 'What do you want to build?',
+                  placeholder: 'e.g. A quick weekly summary email',
+                  prefix: 'Help me plan a new feature: ',
+                },
                 {
                   icon: 'bolt',
                   text: 'Break this into tasks',
@@ -5298,7 +5304,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                   placeholder: 'e.g. Launch the new onboarding flow',
                   prefix: 'Break this into tasks: ',
                 },
-                { icon: 'summarize', text: 'Write a status update', send: false, label: 'About what?', placeholder: 'e.g. last week\'s sprint', prefix: 'Write a status update about ' },
+                { icon: 'checklist', text: 'What should I work on next?', send: true },
+                { icon: 'summarize', text: 'Catch me up', send: true },
               ].map((s) => (
                 <button
                   key={s.text}
@@ -5309,7 +5316,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                       setInlinePrompt({ label: s.label!, placeholder: s.placeholder!, prefix: s.prefix! })
                     }
                   }}
-                  className="flex items-center gap-2 px-3 py-2 bg-slate-50/60 dark:bg-slate-800/90 hover:bg-slate-100/80 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-700 dark:text-slate-200 hover:text-white transition-colors"
+                  className="flex items-center gap-2 px-3 py-2 bg-white dark:bg-slate-800/90 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white shadow-xs transition-colors whitespace-nowrap"
                 >
                   <Icon name={s.icon} className="text-sm text-blue-600 dark:text-blue-400" />
                   {s.text}

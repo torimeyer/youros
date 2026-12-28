@@ -382,8 +382,8 @@ export function ChatList({
         }}
         className={`rounded-xl border px-3 py-2.5 transition-colors ${
           isActive
-            ? 'border-blue-500/40 bg-blue-50/70 dark:bg-blue-950/30'
-            : 'border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/70'
+            ? 'border-blue-500/50 bg-blue-50/90 shadow-xs dark:border-blue-500/40 dark:bg-blue-950/35'
+            : 'border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800/80 dark:bg-slate-900/40 dark:hover:border-slate-700 dark:hover:bg-slate-800/70'
         } ${isArchivedRow ? 'opacity-85' : 'cursor-pointer'}`}
       >
         <div className="flex items-start justify-between gap-2">
@@ -465,7 +465,7 @@ export function ChatList({
               )}
 
               <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                <span className="rounded-md bg-blue-500/10 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300">
+                <span className="rounded-md border border-blue-200/90 bg-blue-100/90 px-1.5 py-0.5 text-[11px] font-medium text-blue-800 dark:border-blue-500/30 dark:bg-blue-500/15 dark:text-blue-300">
                   yourOS
                 </span>
                 {providerLabel && (
@@ -588,7 +588,20 @@ export function ChatList({
     )
   }
 
-  function renderExternalRow(chat: LiveChat) {
+function externalAppBadgeClass(chat: LiveChat): string {
+  if (chat.provider === 'claude') {
+    return 'border border-purple-200/90 bg-purple-100/90 text-purple-800 dark:border-purple-500/30 dark:bg-purple-500/15 dark:text-purple-300'
+  }
+  if (chat.provider === 'codex') {
+    return 'border border-amber-200/90 bg-amber-100/90 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300'
+  }
+  if (chat.provider === 'gemini') {
+    return 'border border-sky-200/90 bg-sky-100/90 text-sky-800 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300'
+  }
+  return 'border border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+}
+
+function renderExternalRow(chat: LiveChat) {
     const isActive = activeExternalChatKey === chat.key
     const working = chat.state === 'working'
     const appLabel = formatExternalAppLabel(chat)
@@ -602,8 +615,8 @@ export function ChatList({
         onClick={() => onSelectExternalChat?.(chat)}
         className={`w-full rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer ${
           isActive
-            ? 'border-blue-500/40 bg-blue-50/70 dark:bg-blue-950/30'
-            : 'border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/70'
+            ? 'border-blue-500/50 bg-blue-50/90 shadow-xs dark:border-blue-500/40 dark:bg-blue-950/35'
+            : 'border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800/80 dark:bg-slate-900/40 dark:hover:border-slate-700 dark:hover:bg-slate-800/70'
         }`}
       >
         <div className="flex items-start gap-2.5">
@@ -626,7 +639,7 @@ export function ChatList({
               )}
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-              <span className="rounded-md bg-slate-200/80 dark:bg-slate-800 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-300">
+              <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${externalAppBadgeClass(chat)}`}>
                 {appLabel}
               </span>
               {chat.project && <span className="truncate max-w-[120px]">{chat.project}</span>}
