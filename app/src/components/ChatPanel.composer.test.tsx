@@ -95,6 +95,7 @@ describe('ChatPanel composer layout', () => {
     }
 
     enterDemoMode()
+    useAppStore.setState({ chatOpen: true })
     try {
       const demoView = render(<ChatPanel />)
       const demoToolbar = screen.getByTestId('chat-composer-toolbar')

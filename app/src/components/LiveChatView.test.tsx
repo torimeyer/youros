@@ -25,12 +25,13 @@ const msg = (
   text: string,
   steps: string[] = [],
   truncated = false,
+  timestamp = '2026-12-28T12:00:00Z',
 ): LiveChatMessage => ({
   key,
   role,
   text,
   steps,
-  timestamp: '2026-12-28T12:00:00Z',
+  timestamp,
   ...(truncated ? { truncated: true } : {}),
 })
 
@@ -44,7 +45,7 @@ describe('LiveChatView', () => {
     vi.restoreAllMocks()
   })
 
-  it('loads messages, renders read-only banner, steps, and optional footer', async () => {
+  it('loads messages, renders compact read-only header badge, conversation layout, collapsed steps, and optional footer', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({
       messages: [
         msg('m1', 'user', 'How is the build?'),
@@ -62,16 +63,74 @@ describe('LiveChatView', () => {
       />,
     )
 
-    expect(screen.getByTestId('live-chat-readonly-banner')).toHaveTextContent('Read-only live view')
+    expect(screen.queryByTestId('live-chat-readonly-banner')).toBeNull()
+    const badge = screen.getByTestId('live-chat-readonly-badge')
+    expect(badge).toHaveTextContent('Read-only')
+    expect(badge).toHaveAttribute('title', expect.stringContaining('Live read-only view from Claude Code'))
+    expect(screen.getByTestId('live-chat-scroll').className).toContain('bg-white')
+    expect(screen.getByTestId('live-chat-scroll').className).toContain('dark:bg-[#0B0F18]')
+
     expect(await screen.findByText('How is the build?')).toBeInTheDocument()
     expect(screen.getByText('Looking good.')).toBeInTheDocument()
-    expect(screen.getByTestId('live-chat-steps')).toHaveTextContent('Read a file · Ran a command')
+
+    const userMsg = screen.getByTestId('live-chat-user-message')
+    expect(userMsg.className).toContain('ml-auto')
+    expect(userMsg.className).toContain('bg-blue-500/10')
+
+    const assistantMsg = screen.getByTestId('live-chat-assistant-message')
+    expect(assistantMsg.className).not.toContain('border ')
+    expect(assistantMsg.className).not.toContain('bg-slate-50')
+
+    const stepsContainer = screen.getByTestId('live-chat-steps')
+    const toggleBtn = screen.getByRole('button', { name: /2 actions/ })
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false')
+    const details = screen.getByTestId('live-chat-steps-details')
+    expect(details).not.toBeVisible()
+
+    fireEvent.click(toggleBtn)
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
+    expect(details).toBeVisible()
+    expect(stepsContainer).toHaveTextContent('Read a file')
+    expect(stepsContainer).toHaveTextContent('Ran a command')
+
+    fireEvent.click(toggleBtn)
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false')
+    expect(details).not.toBeVisible()
+
     expect(screen.getByTestId('custom-footer')).toHaveTextContent('Continue here')
     expect(onMessagesChange).toHaveBeenLastCalledWith(
       expect.arrayContaining([
         expect.objectContaining({ key: 'm1' }),
         expect.objectContaining({ key: 'm2' }),
       ]),
+    )
+  })
+
+  it('hides read-only badge when showReadOnlyBanner is false', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ messages: [], earlier: null } as never)
+    render(<LiveChatView chat={makeChat()} showReadOnlyBanner={false} />)
+    expect(await screen.findByText('No messages to show yet.')).toBeInTheDocument()
+    expect(screen.queryByTestId('live-chat-readonly-badge')).toBeNull()
+  })
+
+  it('formats singular action count and elapsed duration on consecutive step runs', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      messages: [
+        msg('m1', 'assistant', 'Starting up.', ['Read a file'], false, '2026-12-28T12:00:00Z'),
+        msg('m2', 'user', 'Next step', [], false, '2026-12-28T12:01:00Z'),
+        msg('m3', 'assistant', '', ['Read a file', 'Ran a command'], false, '2026-12-28T12:02:00Z'),
+        msg('m4', 'assistant', '', ['Edited a file'], false, '2026-12-28T12:04:14Z'),
+      ],
+      earlier: null,
+    } as never)
+
+    render(<LiveChatView chat={makeChat()} />)
+    expect(await screen.findByText('Starting up.')).toBeInTheDocument()
+
+    expect(screen.getByRole('button', { name: /1 action$/ })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('button', { name: /3 actions · 2m 14s/ })).toHaveAttribute(
+      'aria-expanded',
+      'false',
     )
   })
 

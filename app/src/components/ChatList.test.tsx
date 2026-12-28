@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
-import ChatList from './ChatList'
+import ChatList, { formatDisplayTitle } from './ChatList'
 import type { ChatSessionItem } from './ChatSessionsBar'
 import type { LiveChat } from '../lib/liveChats'
 
@@ -37,7 +37,8 @@ function renderList(overrides: Partial<React.ComponentProps<typeof ChatList>> = 
     tabs: [
       makeTab({ id: 'tab-working', name: 'Live build', status: 'working', lastUpdatedAt: '2026-12-28T14:59:00Z' }),
       makeTab({ id: 'tab-today', name: 'Today notes', status: 'idle', lastUpdatedAt: '2026-12-28T10:00:00Z' }),
-      makeTab({ id: 'tab-older', name: 'Last week chat', status: 'idle', lastUpdatedAt: '2026-12-20T10:00:00Z' }),
+      makeTab({ id: 'tab-yesterday', name: 'Yesterday retro', status: 'idle', lastUpdatedAt: '2026-12-27T15:00:00Z' }),
+      makeTab({ id: 'tab-earlier', name: 'Last week chat', status: 'idle', lastUpdatedAt: '2026-12-20T10:00:00Z' }),
     ],
     activeTabId: 'tab-working',
     externalChats: [
@@ -66,22 +67,114 @@ function renderList(overrides: Partial<React.ComponentProps<typeof ChatList>> = 
 }
 
 describe('ChatList', () => {
-  it('groups yourOS and external chats into Working now, Today, and Older with app labels', () => {
+  it('groups yourOS and external chats into Working now, Today, Yesterday, and Earlier with counts and app labels', () => {
     renderList()
 
     const workingGroup = screen.getByTestId('chat-group-working')
+    expect(workingGroup).toHaveTextContent('Working now · 2')
     expect(within(workingGroup).getByText('Live build')).toBeInTheDocument()
     expect(within(workingGroup).getByText('yourOS')).toBeInTheDocument()
     expect(within(workingGroup).getByText('Review PR')).toBeInTheDocument()
     expect(within(workingGroup).getByText('Codex')).toBeInTheDocument()
+
+    // Needs you is omitted when no chat needs user approval
+    expect(screen.queryByTestId('chat-group-needs-you')).not.toBeInTheDocument()
 
     const todayGroup = screen.getByTestId('chat-group-today')
     expect(within(todayGroup).getByText('Today notes')).toBeInTheDocument()
     expect(within(todayGroup).getByText('Design icon')).toBeInTheDocument()
     expect(within(todayGroup).getByText('Antigravity')).toBeInTheDocument()
 
-    const olderGroup = screen.getByTestId('chat-group-older')
-    expect(within(olderGroup).getByText('Last week chat')).toBeInTheDocument()
+    const yesterdayGroup = screen.getByTestId('chat-group-yesterday')
+    expect(within(yesterdayGroup).getByText('Yesterday retro')).toBeInTheDocument()
+
+    const earlierGroup = screen.getByTestId('chat-group-earlier')
+    expect(within(earlierGroup).getByText('Last week chat')).toBeInTheDocument()
+  })
+
+  it('places needs_approval chats in Needs you and keeps queued waiting chats out of Needs you', () => {
+    renderList({
+      tabs: [
+        makeTab({ id: 'tab-approval', name: 'Approve deploy', status: 'needs_approval', lastUpdatedAt: '2026-12-28T14:55:00Z' }),
+        makeTab({ id: 'tab-queued', name: 'Queued follow-up', status: 'waiting', waitingForName: 'Live build', lastUpdatedAt: '2026-12-28T14:54:00Z' }),
+      ],
+      externalChats: [],
+      activeTabId: 'tab-approval',
+    })
+
+    const needsYouGroup = screen.getByTestId('chat-group-needs-you')
+    expect(needsYouGroup).toHaveTextContent('Needs you · 1')
+    expect(within(needsYouGroup).getByText('Approve deploy')).toBeInTheDocument()
+    expect(within(needsYouGroup).queryByText('Queued follow-up')).not.toBeInTheDocument()
+
+    const workingGroup = screen.getByTestId('chat-group-working')
+    expect(within(workingGroup).getByText('Queued follow-up')).toBeInTheDocument()
+  })
+
+  it('uses subtle column surface, borderless unselected rows, crisp blue selected state without checkmark, and mobile-safe hover actions', () => {
+    renderList()
+
+    const root = screen.getByTestId('chat-list')
+    expect(root.className).toContain('bg-slate-50/90')
+    expect(root.className).toContain('dark:bg-[#101522]')
+
+    const selectedRow = screen.getByTestId('tab-tab-working')
+    expect(selectedRow.className).toContain('border-l-2')
+    expect(selectedRow.className).toContain('border-l-blue-600')
+    expect(selectedRow.className).toContain('dark:border-l-[#60A5FA]')
+    expect(selectedRow.className).toContain('bg-blue-500/10')
+    expect(selectedRow.className).toContain('dark:bg-blue-500/15')
+    expect(within(selectedRow).queryByText('check')).not.toBeInTheDocument()
+
+    const unselectedRow = screen.getByTestId('tab-tab-today')
+    expect(unselectedRow.className).toContain('border-l-transparent')
+    expect(unselectedRow.className).toContain('bg-transparent')
+    expect(unselectedRow.className).toContain('hover:bg-slate-200/50')
+    expect(unselectedRow.className).toContain('dark:hover:bg-white/[0.04]')
+
+    // Actions stay visible on mobile and reveal on hover/focus on desktop
+    const renameBtn = within(unselectedRow).getByTestId('rename-session-tab-today')
+    expect(renameBtn.parentElement?.className).toContain('opacity-100')
+    expect(renameBtn.parentElement?.className).toContain('md:opacity-0')
+    expect(renameBtn.parentElement?.className).toContain('md:group-hover:opacity-100')
+    expect(renameBtn.parentElement?.className).toContain('md:group-focus-within:opacity-100')
+  })
+
+  it('strips raw XML/system tags, Claude Code pasted/command tags, markdown prefixes, and excess whitespace from chat titles', () => {
+    expect(
+      formatDisplayTitle('<USER_REQUEST>\n### Fix   sidebar\n</USER_REQUEST>'),
+    ).toBe('Fix sidebar')
+    expect(
+      formatDisplayTitle('<CONTEXT_SUMMARY>Notes</CONTEXT_SUMMARY> <ADDITIONAL_METADATA>v1</ADDITIONAL_METADATA>'),
+    ).toBe('Notes v1')
+    expect(
+      formatDisplayTitle('[Pasted text #1 +42 lines] > - Clean up chat list'),
+    ).toBe('Clean up chat list')
+    expect(
+      formatDisplayTitle(
+        '<ide_opened_file>Opened foo.ts</ide_opened_file><system-reminder>Secret</system-reminder><command-message>cmd</command-message><command-name>/run</command-name><local-command-stdout>ok</local-command-stdout> ** Ship polish',
+      ),
+    ).toBe('Ship polish')
+
+    renderList({
+      tabs: [
+        makeTab({
+          id: 'tab-raw',
+          name: '<USER_REQUEST>\n> ## Clean title\n</USER_REQUEST>',
+          lastUpdatedAt: '2026-12-28T12:00:00Z',
+        }),
+      ],
+      externalChats: [
+        makeExternal({
+          id: 'ext-raw',
+          title: '<ide_opened_file>foo.ts</ide_opened_file> [Pasted text #2 +8 lines] External clean title',
+          last_active_at: '2026-12-28T12:30:00Z',
+        }),
+      ],
+    })
+
+    expect(screen.getByText('Clean title')).toBeInTheDocument()
+    expect(screen.getByText('External clean title')).toBeInTheDocument()
   })
 
   it('folds background chats under a single collapsible row', () => {

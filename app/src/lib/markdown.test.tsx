@@ -20,7 +20,7 @@ vi.mock('@capacitor/browser', () => ({
 
 import { render, fireEvent } from '@testing-library/react'
 import React from 'react'
-import { renderMarkdown, renderTextWithMarkdown } from './markdown'
+import { countMarkdownChecklist, renderMarkdown, renderTextWithMarkdown } from './markdown'
 
 function renderNodes(nodes: React.ReactNode[]) {
   return render(<div>{nodes}</div>)
@@ -451,12 +451,15 @@ describe('→1354: code blocks and screenshots must preserve internal newlines',
 })
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('light mode contrast: code elements use amber classes overridden in index.css', () => {
-  it('inline code element has text-amber-300 class (overridden to dark in light mode)', () => {
+describe('light and dark mode contrast: inline code and fenced code blocks', () => {
+  it('inline code element uses soft violet in light mode and soft lavender in dark mode', () => {
     const { container } = renderNodes(renderMarkdown('`snippet`'))
     const code = container.querySelector('code')
     expect(code).not.toBeNull()
-    expect(code!.className).toContain('text-amber-300')
+    expect(code!.className).toContain('text-violet-700')
+    expect(code!.className).toContain('dark:text-[#C4B5FD]')
+    expect(code!.className).toContain('bg-slate-200/80')
+    expect(code!.className).toContain('dark:bg-slate-800/90')
   })
 
   it('fenced code block pre has text-amber-200 class (overridden to dark in light mode)', () => {
@@ -465,6 +468,78 @@ describe('light mode contrast: code elements use amber classes overridden in ind
     const pre = container.querySelector('pre')
     expect(pre).not.toBeNull()
     expect(pre!.className).toContain('text-amber-200')
+  })
+
+  it('headings and bold text use dual light and dark mode classes', () => {
+    const { container } = renderNodes(renderMarkdown('# Title\n\n**Strong**'))
+    const h1 = container.querySelector('h1')
+    const strong = container.querySelector('strong')
+    expect(h1?.className).toContain('text-slate-900')
+    expect(h1?.className).toContain('dark:text-white')
+    expect(strong?.className).toContain('text-slate-900')
+    expect(strong?.className).toContain('dark:text-white')
+  })
+})
+
+describe('visual markdown checklists and countMarkdownChecklist', () => {
+  it('renders done, in-progress, and todo checklist items without raw bracket tokens', () => {
+    const md = [
+      '- [x] Completed task',
+      '- [X] Uppercase done',
+      '- [/] Active work',
+      '- [ ] Pending task',
+    ].join('\n')
+    const { container } = renderNodes(renderMarkdown(md))
+
+    const items = container.querySelectorAll('li')
+    expect(items).toHaveLength(4)
+
+    expect(items[0].getAttribute('data-checklist-item')).toBe('done')
+    expect(items[0].querySelector('[data-checklist-state="done"] svg')).not.toBeNull()
+    expect(items[0].textContent).toBe('Completed task')
+
+    expect(items[1].getAttribute('data-checklist-item')).toBe('done')
+    expect(items[1].textContent).toBe('Uppercase done')
+
+    expect(items[2].getAttribute('data-checklist-item')).toBe('in_progress')
+    expect(items[2].className).toContain('bg-blue-500/10')
+    expect(items[2].querySelector('[data-checklist-state="in_progress"]')).not.toBeNull()
+    expect(items[2].textContent).toBe('Active work')
+
+    expect(items[3].getAttribute('data-checklist-item')).toBe('todo')
+    expect(items[3].querySelector('[data-checklist-state="todo"]')).not.toBeNull()
+    expect(items[3].textContent).toBe('Pending task')
+
+    expect(container.textContent).not.toContain('[x]')
+    expect(container.textContent).not.toContain('[X]')
+    expect(container.textContent).not.toContain('[/]')
+    expect(container.textContent).not.toContain('[ ]')
+  })
+
+  it('counts checklist items accurately and ignores fenced code blocks', () => {
+    const md = [
+      '# Tasks',
+      '- [x] Done one',
+      '- [X] Done two',
+      '- [/] Working now',
+      '- [ ] Later',
+      '```md',
+      '- [x] Not a real task',
+      '- [ ] Also ignored',
+      '```',
+      '- Plain bullet',
+    ].join('\n')
+
+    expect(countMarkdownChecklist(md)).toEqual({
+      total: 4,
+      completed: 2,
+      inProgress: 1,
+    })
+    expect(countMarkdownChecklist('No checklist items here.')).toEqual({
+      total: 0,
+      completed: 0,
+      inProgress: 0,
+    })
   })
 })
 

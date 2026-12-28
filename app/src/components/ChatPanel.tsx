@@ -283,10 +283,10 @@ const LEGACY_CLAUDE_TIER_MODELS: Record<ClaudeTier, string> = {
   opus: 'claude-opus-5-5',
 }
 
-const MODEL_BG: Record<string, string> = {
-  claude: 'bg-blue-500/10 border-blue-500/30',
-  gemini: 'bg-emerald-500/10 border-emerald-500/30',
-  codex: 'bg-amber-500/10 border-amber-500/30',
+const PROVIDER_ICON: Record<string, string> = {
+  claude: 'auto_awesome',
+  codex: 'terminal',
+  gemini: 'auto_awesome',
 }
 
 function appendExecutionProvider(
@@ -1131,6 +1131,12 @@ const PROVIDER_COMPANY_LABEL: Record<Provider, string> = {
   gemini: 'Gemini (Google)',
 }
 
+const PROVIDER_SHORT_LABEL: Record<Provider, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  gemini: 'Gemini',
+}
+
 export interface ChatPanelProps {
   fullPage?: boolean
 }
@@ -1742,6 +1748,32 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
   }, [handoffMenuOpen])
 
+  const [continueMenuOpen, setContinueMenuOpen] = useState(false)
+  const continueMenuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!continueMenuOpen) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setContinueMenuOpen(false)
+      }
+    }
+    const handleMouseDown = (event: MouseEvent) => {
+      if (
+        continueMenuRef.current &&
+        !continueMenuRef.current.contains(event.target as Node)
+      ) {
+        setContinueMenuOpen(false)
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    document.addEventListener('mousedown', handleMouseDown)
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown)
+      document.removeEventListener('mousedown', handleMouseDown)
+    }
+  }, [continueMenuOpen])
+
   // Id of the assistant bubble currently receiving streaming tokens.
   // During a single-model reply this stays null so the token handler
   // falls back to the append-to-last-assistant path. During a multi-AI
@@ -1942,6 +1974,21 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       artifacts: externalAntigravityArtifacts,
     })
   }, [selectedExternalChat, externalMessages, tabs, modelLimits, availableProviders, externalAntigravityArtifacts])
+
+  const continueMenuProviders = useMemo<Provider[]>(() => {
+    const base: Provider[] =
+      availableProviders && availableProviders.length > 0
+        ? [...availableProviders]
+        : ['claude', 'codex', 'gemini']
+    if (continueDraft && continueDraft.kind !== 'reopen' && !base.includes(continueDraft.provider)) {
+      base.unshift(continueDraft.provider)
+    }
+    return base
+  }, [availableProviders, continueDraft])
+
+  useEffect(() => {
+    setContinueMenuOpen(false)
+  }, [selectedExternalChatKey])
 
   const activeTabPlan = plans[activeTabId]
   const recomputeStepsWidthOverride = useCallback(() => {
@@ -3696,6 +3743,21 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     return () => document.removeEventListener('keydown', handleKeyDown)
   }, [showSpecWizard])
 
+  // Toggle Steps & Files pane on Cmd+\ (Mac) or Ctrl+\ (Windows/Linux) in full-page mode
+  useEffect(() => {
+    if (!fullPage) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '\\' || e.altKey) return
+      const isMod = (e.metaKey && !e.ctrlKey) || (e.ctrlKey && !e.metaKey)
+      if (!isMod) return
+      if (showSpecWizard || showNeedleModal || memoryDrawerOpen || confirmProps.open) return
+      e.preventDefault()
+      toggleWorkspacePane()
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [fullPage, showSpecWizard, showNeedleModal, memoryDrawerOpen, confirmProps.open, toggleWorkspacePane])
+
   // Push-driven banner cleanup: when a tracked agent disappears from the
   // global running set (delivered by the WebSocket feed via
   // useRunningAgentsStore), drop it from trackedAgents so the
@@ -4684,6 +4746,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const handleNewConversation = () => {
     setSelectedExternalChatKey(null)
     setContinueConfirmEvict(null)
+    setContinueMenuOpen(false)
     const prevTabId = activeTabId
     setDraftByTab(prev => {
       if (!input) {
@@ -4787,6 +4850,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const handleSwitchTab = (tabId: string) => {
     setSelectedExternalChatKey(null)
     setContinueConfirmEvict(null)
+    setContinueMenuOpen(false)
     if (tabId === activeTabId) return
     const prevTabId = activeTabId
     setDraftByTab(prev => {
@@ -5003,6 +5067,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setInput(continueDraft.kind === 'prefill_draft' ? continueDraft.draftText : '')
     setSelectedExternalChatKey(null)
     setContinueConfirmEvict(null)
+    setContinueMenuOpen(false)
     setMultiAiStatus(null)
     setActiveTemplate(null)
     setPeerChatPending(null)
@@ -5112,7 +5177,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 onClick={toggleWorkspacePane}
                 aria-pressed={workspaceOpen}
                 aria-label="Toggle Steps & Files"
-                title={workspaceOpen ? 'Hide Steps & Files' : 'Show Steps & Files'}
+                title="Toggle Steps & Files (⌘\)"
                 data-testid="chat-workspace-toggle"
                 className={`hidden lg:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                   workspaceOpen
@@ -5204,7 +5269,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         )}
 
         <div
-          className="flex min-h-0 min-w-0 flex-1 flex-col"
+          data-testid="chat-conversation-column"
+          className={`flex min-h-0 min-w-0 flex-1 flex-col ${fullPage ? 'bg-white dark:bg-[#0B0F18]' : ''}`}
           onClick={handleWorkspaceLinkClick}
         >
           <ParkedTaskPill
@@ -5244,7 +5310,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               footer={
                 <footer
                   data-testid="continue-here-footer"
-                  className="shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 space-y-2"
+                  className={`shrink-0 border-t border-slate-200 dark:border-slate-800 ${fullPage ? 'bg-white dark:bg-[#0B0F18]' : 'bg-white dark:bg-slate-950'} px-4 py-3 space-y-2`}
                 >
                   {continueDraft.kind !== 'reopen' && continueDraft.limitWarning && (
                     <div
@@ -5300,23 +5366,85 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs text-slate-600 dark:text-slate-400">
-                      {continueDraft.kind === 'reopen'
-                        ? 'You already continued this chat in yourOS.'
-                        : 'Original chat stays untouched. Carries over recent text messages (not files, images, or command output).'}
-                    </p>
-                    <button
-                      type="button"
-                      data-testid="continue-here-button"
-                      onClick={() => handleContinueExternalChat()}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition-colors cursor-pointer"
-                    >
-                      {continueDraft.kind === 'reopen'
-                        ? 'Open continued chat in yourOS'
-                        : `Continue in yourOS with ${PROVIDER_COMPANY_LABEL[continueDraft.provider]}`}
-                    </button>
-                  </div>
+                  {continueDraft.kind === 'reopen' ? (
+                    <div className="flex flex-col items-start gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="continue-here-button"
+                        onClick={() => handleContinueExternalChat()}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition-colors cursor-pointer"
+                      >
+                        Open continued chat in yourOS
+                      </button>
+                      <p
+                        data-testid="continue-here-helper"
+                        className="text-xs text-slate-600 dark:text-slate-400"
+                      >
+                        You already continued this chat in yourOS.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-start gap-1.5">
+                      <div className="relative inline-flex items-stretch" ref={continueMenuRef}>
+                        <button
+                          type="button"
+                          data-testid="continue-here-button"
+                          onClick={() => handleContinueExternalChat()}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-l-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition-colors cursor-pointer"
+                        >
+                          <span>Continue with {PROVIDER_SHORT_LABEL[continueDraft.provider]}</span>{' '}
+                          <span aria-hidden="true">↗</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="continue-provider-menu-toggle"
+                          aria-label="Choose AI to continue with"
+                          aria-haspopup="menu"
+                          aria-expanded={continueMenuOpen}
+                          onClick={() => setContinueMenuOpen((open) => !open)}
+                          className="inline-flex min-h-[38px] items-center justify-center rounded-r-lg border-l border-blue-500/60 bg-blue-600 px-2 text-white hover:bg-blue-500 transition-colors cursor-pointer"
+                        >
+                          <Icon name="expand_more" size={16} />
+                        </button>
+                        {continueMenuOpen && (
+                          <div
+                            role="menu"
+                            data-testid="continue-provider-menu"
+                            aria-label="Choose AI to continue with"
+                            className="absolute bottom-full left-0 mb-1.5 min-w-[176px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 py-1 shadow-lg z-30"
+                          >
+                            {continueMenuProviders.map((provider) => {
+                              const isDefault = provider === continueDraft.provider
+                              return (
+                                <button
+                                  key={provider}
+                                  type="button"
+                                  role="menuitem"
+                                  data-testid={`continue-menu-option-${provider}`}
+                                  onClick={() => {
+                                    setContinueMenuOpen(false)
+                                    handleContinueExternalChat(provider)
+                                  }}
+                                  className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                >
+                                  <span className="font-medium">Continue with {PROVIDER_SHORT_LABEL[provider]}</span>
+                                  {isDefault && (
+                                    <span className="text-[10px] text-slate-500 dark:text-slate-400">Default</span>
+                                  )}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                      <p
+                        data-testid="continue-here-helper"
+                        className="text-xs text-slate-600 dark:text-slate-400"
+                      >
+                        Starts a new yourOS chat with recent messages. Files, images, and command output stay in the original chat.
+                      </p>
+                    </div>
+                  )}
                 </footer>
               }
             />
@@ -5363,7 +5491,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       `}</style>
       <div className="chat-work flex flex-1 min-h-0 flex-col">
       <div ref={chatWorkInnerRef} className="chat-work-inner flex flex-1 min-h-0 flex-col">
-      <div className="chat-transcript min-h-0 min-w-0 flex-1 overflow-y-auto px-4 lg:px-10 py-4 space-y-4">
+      <div className="chat-transcript min-h-0 min-w-0 flex-1 overflow-y-auto px-4 lg:px-10 py-5 space-y-5">
         {messages.length === 0 && (
           <div className="flex flex-col items-center justify-center py-12 px-6">
             <Icon name="chat" className="text-5xl text-slate-700 dark:text-slate-400 mb-3" />
@@ -5484,7 +5612,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                   <div className="flex flex-wrap items-center gap-1.5 mb-1">
                     {msg.model && (
                       <>
-                        <span className={`text-[10px] font-bold uppercase ${MODEL_COLORS[msg.model] ?? 'text-slate-500'}`}>
+                        <span
+                          data-testid={`msg-provider-icon-${msg.id}`}
+                          aria-hidden="true"
+                          className="inline-flex items-center justify-center text-slate-400 dark:text-slate-500"
+                        >
+                          <Icon name={PROVIDER_ICON[msg.model] ?? 'smart_toy'} size={14} />
+                        </span>
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-700 dark:text-slate-300">
                           {msg.model}
                         </span>
                         {bubbleModelLabel && (
@@ -5498,7 +5633,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                       </>
                     )}
                     {!msg.model && (
-                      <span className="text-[10px] text-slate-500 font-bold uppercase">Assistant</span>
+                      <>
+                        <span
+                          data-testid={`msg-provider-icon-${msg.id}`}
+                          aria-hidden="true"
+                          className="inline-flex items-center justify-center text-slate-400 dark:text-slate-500"
+                        >
+                          <Icon name="smart_toy" size={14} />
+                        </span>
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                          Assistant
+                        </span>
+                      </>
                     )}
                     {msg.execution_providers && msg.execution_providers.length > 0 && (
                       <span
@@ -5555,12 +5701,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
                 <div className={msg.role === 'user' ? 'relative flex flex-col items-end' : `relative ${inBroadcastColumn ? 'w-full min-w-0' : 'max-w-[85%]'}`}>
                   <div
+                    data-testid={`bubble-body-${msg.id}`}
                     className={
                       msg.role === 'user'
-                        ? 'max-w-[75%] bg-blue-500/20 text-blue-100 px-4 py-2.5 rounded-2xl rounded-br-sm text-sm break-words overflow-hidden'
-                        : `${inBroadcastColumn ? 'block w-full' : 'block w-fit max-w-full'} border px-4 py-3 rounded-xl text-sm text-slate-700 dark:text-slate-300 overflow-hidden break-words ${
-                            msg.model ? MODEL_BG[msg.model] ?? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
-                          }`
+                        ? 'max-w-[75%] bg-blue-500/10 dark:bg-blue-500/15 border border-blue-500/20 text-slate-900 dark:text-slate-100 px-4 py-2.5 rounded-2xl rounded-br-sm text-sm break-words overflow-hidden'
+                        : `${inBroadcastColumn ? 'block w-full' : 'block w-full max-w-full'} py-0.5 text-sm text-slate-800 dark:text-slate-200 overflow-hidden break-words`
                     }
                   >
                     {/* GIF display */}
@@ -5625,7 +5770,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                             type="button"
                             data-testid="retry-last-turn"
                             onClick={retryLastTurn}
-                            className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/40 text-blue-200 text-xs font-medium transition-colors"
+                            className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/40 text-blue-700 dark:text-blue-200 text-xs font-medium transition-colors"
                           >
                             <Icon name="refresh" className="text-sm" />
                             Retry

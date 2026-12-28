@@ -4455,6 +4455,7 @@ describe('ChatPanel', () => {
       vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
       vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
       enterDemoMode()
+      useAppStore.setState({ chatOpen: true })
       const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
 
       render(<ChatPanel />)
@@ -4471,7 +4472,7 @@ describe('ChatPanel', () => {
     it('streams realistic tool calls and interactive approval card in Demo Mode with zero WebSocket traffic', async () => {
       vi.useFakeTimers()
       enterDemoMode()
-      useAppStore.setState({ defaultChatModel: 'codex' })
+      useAppStore.setState({ chatOpen: true, defaultChatModel: 'codex' })
 
       render(<ChatPanel />)
       expect(mockConnect).not.toHaveBeenCalled()
@@ -4605,6 +4606,7 @@ describe('ChatPanel', () => {
 
     it('offsets ChatPanel container and header cleanly below DemoModeBanner in Demo Mode', () => {
       enterDemoMode()
+      useAppStore.setState({ chatOpen: true })
       try {
         render(<ChatPanel />)
         const container = document.querySelector('[data-tour="chat"]')
@@ -4700,7 +4702,10 @@ describe('ChatPanel', () => {
         expect(await screen.findByText('Sure, let us split the token helper.')).toBeInTheDocument()
 
         const continueBtn = screen.getByTestId('continue-here-button')
-        expect(continueBtn).toHaveTextContent('Continue in yourOS with Claude (Anthropic)')
+        expect(continueBtn).toHaveTextContent('Continue with Claude ↗')
+        expect(screen.getByTestId('continue-here-helper')).toHaveTextContent(
+          'Starts a new yourOS chat with recent messages. Files, images, and command output stay in the original chat.',
+        )
 
         fireEvent.click(continueBtn)
 
@@ -5026,6 +5031,120 @@ describe('ChatPanel', () => {
         Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: prevWidth })
         if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
       }
+    })
+
+    it('applies high-contrast conversation background, borderless AI replies with neutral icon, and tinted user bubbles', async () => {
+      localStorage.setItem(
+        'myos-chat-messages',
+        JSON.stringify([
+          {
+            id: 'polish-u1',
+            role: 'user',
+            content: 'How does the new layout look?',
+            timestamp: '2026-12-28T10:00:00.000Z',
+          },
+          {
+            id: 'polish-a1',
+            role: 'assistant',
+            content: 'Clean and readable in both light and dark modes.',
+            model: 'claude',
+            model_label: 'Sonnet 5.5',
+            timestamp: '2026-12-28T10:00:05.000Z',
+          },
+        ]),
+      )
+
+      render(<ChatPanel fullPage />)
+
+      const col = screen.getByTestId('chat-conversation-column')
+      expect(col.className).toContain('bg-white')
+      expect(col.className).toContain('dark:bg-[#0B0F18]')
+
+      const userBody = screen.getByTestId('bubble-body-polish-u1')
+      expect(userBody.className).toContain('bg-blue-500/10')
+      expect(userBody.className).toContain('dark:bg-blue-500/15')
+      expect(userBody.className).toContain('border-blue-500/20')
+      expect(userBody.className).toContain('text-slate-900')
+      expect(userBody.className).toContain('dark:text-slate-100')
+
+      const assistantBody = screen.getByTestId('bubble-body-polish-a1')
+      expect(assistantBody.className).not.toContain('border ')
+      expect(assistantBody.className).not.toContain('bg-blue-500/10')
+
+      const providerIcon = screen.getByTestId('msg-provider-icon-polish-a1')
+      expect(providerIcon.className).toContain('text-slate-400')
+      expect(providerIcon.className).toContain('dark:text-slate-500')
+    })
+
+    it('lets the user pick an alternate provider from the split Continue dropdown and immediately continues', async () => {
+      const { api } = await import('../lib/api')
+      const getMock = vi.mocked(api.get)
+      const originalGetImpl = getMock.getMockImplementation()
+      const sampleExternalChat = {
+        key: 'claude:ext-split',
+        source: 'claude',
+        id: 'ext-split',
+        provider: 'claude',
+        app: 'Claude Code',
+        title: 'Split button check',
+        project: 'torios',
+        last_active_at: new Date().toISOString(),
+        age_seconds: 10,
+        state: 'open',
+        background: false,
+      }
+      getMock.mockImplementation((path: string) => {
+        if (path === '/sessions/chats') {
+          return Promise.resolve({ chats: [sampleExternalChat], unavailable: [] }) as never
+        }
+        if (path === '/sessions/chats/claude/ext-split') {
+          return Promise.resolve({
+            messages: [
+              { key: 'm1', role: 'user', text: 'Switch to Codex', steps: [], timestamp: '2026-12-28T10:00:00Z' },
+            ],
+            earlier: null,
+          }) as never
+        }
+        if (path === '/usage/model-limits') {
+          return Promise.reject(new Error('404')) as never
+        }
+        if (originalGetImpl) return originalGetImpl(path)
+        return Promise.resolve({}) as never
+      })
+
+      try {
+        render(<ChatPanel fullPage />)
+        fireEvent.click(await screen.findByTestId('external-chat-claude:ext-split'))
+        expect(await screen.findByTestId('continue-here-button')).toHaveTextContent('Continue with Claude ↗')
+
+        fireEvent.click(screen.getByTestId('continue-provider-menu-toggle'))
+        expect(screen.getByTestId('continue-provider-menu')).toBeInTheDocument()
+        fireEvent.click(screen.getByTestId('continue-menu-option-codex'))
+
+        await waitFor(() => {
+          expect(screen.queryByTestId('live-chat-view')).toBeNull()
+        })
+        expect(useAppStore.getState().defaultChatModel).toBe('codex')
+      } finally {
+        if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
+      }
+    })
+
+    it('toggles Steps & Files with Cmd+\\ and Ctrl+\\ in full-page mode and shows shortcut in tooltip', async () => {
+      localStorage.removeItem('myos-chat-workspace-open')
+      render(<ChatPanel fullPage />)
+
+      const toggle = screen.getByTestId('chat-workspace-toggle')
+      expect(toggle).toHaveAttribute('title', 'Toggle Steps & Files (⌘\\)')
+      expect(screen.queryByTestId('chat-workspace-pane')).not.toBeInTheDocument()
+
+      fireEvent.keyDown(document, { key: '\\', metaKey: true })
+      expect(await screen.findByTestId('chat-workspace-pane')).toBeInTheDocument()
+
+      fireEvent.keyDown(document, { key: '\\', ctrlKey: true })
+      await waitFor(() => {
+        expect(screen.queryByTestId('chat-workspace-pane')).not.toBeInTheDocument()
+      })
     })
   })
 

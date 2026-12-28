@@ -47,7 +47,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
                     }
                   : undefined
               }
-              className="text-blue-400 hover:text-blue-300 underline"
+              className="text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 underline"
             >
               {label}
             </a>
@@ -58,7 +58,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       }
       if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
         return (
-          <strong key={`${keyPrefix}-b${i}`} className="font-bold text-white">
+          <strong key={`${keyPrefix}-b${i}`} className="font-bold text-slate-900 dark:text-white">
             {part.slice(2, -2)}
           </strong>
         )
@@ -72,7 +72,10 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       }
       if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
         return (
-          <code key={`${keyPrefix}-c${i}`} className="bg-slate-800 px-1 py-0.5 rounded text-[11px] font-mono text-amber-300">
+          <code
+            key={`${keyPrefix}-c${i}`}
+            className="bg-slate-200/80 dark:bg-slate-800/90 px-1.5 py-0.5 rounded text-[11px] font-mono text-violet-700 dark:text-[#C4B5FD]"
+          >
             {part.slice(1, -1)}
           </code>
         )
@@ -80,6 +83,48 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       return part || null
     })
     .filter((p) => p !== null && p !== '') as React.ReactNode[]
+}
+
+type ChecklistState = 'done' | 'in_progress' | 'todo'
+
+function parseChecklistItem(item: string): { state: ChecklistState; content: string } | null {
+  const match = item.match(/^\[([ xX/])\]\s+(.*)$/)
+  if (!match) return null
+  const marker = match[1]
+  const content = match[2]
+  if (marker === 'x' || marker === 'X') return { state: 'done', content }
+  if (marker === '/') return { state: 'in_progress', content }
+  return { state: 'todo', content }
+}
+
+export function countMarkdownChecklist(text: string): {
+  total: number
+  completed: number
+  inProgress: number
+} {
+  let total = 0
+  let completed = 0
+  let inProgress = 0
+  if (!text) return { total, completed, inProgress }
+
+  const lines = text.split('\n')
+  let inFence = false
+  for (const line of lines) {
+    if (line.trimStart().startsWith('```')) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+    if (!/^(\s*[-*+])\s/.test(line)) continue
+    const body = line.replace(/^\s*[-*+]\s/, '')
+    const parsed = parseChecklistItem(body)
+    if (!parsed) continue
+    total += 1
+    if (parsed.state === 'done') completed += 1
+    else if (parsed.state === 'in_progress') inProgress += 1
+  }
+
+  return { total, completed, inProgress }
 }
 
 // Render full markdown: headings, fenced code blocks, bullet lists, inline styles
@@ -128,11 +173,88 @@ export function renderMarkdown(text: string): React.ReactNode[] {
         items.push(lines[i].replace(/^\s*[-*+]\s/, ''))
         i++
       }
+      const parsedItems = items.map((item) => ({
+        raw: item,
+        checklist: parseChecklistItem(item),
+      }))
+      const allChecklist = parsedItems.every((entry) => entry.checklist !== null)
+      const listClassName = allChecklist
+        ? 'list-none pl-0 my-1.5 space-y-1 text-slate-700 dark:text-slate-300'
+        : 'list-disc list-inside my-1 space-y-0.5 text-slate-700 dark:text-slate-300'
       nodes.push(
-        <ul key={`ul-${i}`} className="list-disc list-inside my-1 space-y-0.5 text-slate-300">
-          {items.map((item, idx) => (
-            <li key={idx}>{renderInline(item, `li-${i}-${idx}`)}</li>
-          ))}
+        <ul key={`ul-${i}`} className={listClassName}>
+          {parsedItems.map((entry, idx) => {
+            if (!entry.checklist) {
+              return <li key={idx}>{renderInline(entry.raw, `li-${i}-${idx}`)}</li>
+            }
+            const { state, content } = entry.checklist
+            if (state === 'done') {
+              return (
+                <li
+                  key={idx}
+                  data-checklist-item="done"
+                  className="flex items-start gap-2 list-none py-0.5"
+                >
+                  <span
+                    aria-hidden="true"
+                    data-checklist-state="done"
+                    className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-emerald-500/15 text-emerald-500 dark:bg-emerald-400/15 dark:text-emerald-400"
+                  >
+                    <svg
+                      viewBox="0 0 12 12"
+                      className="h-3 w-3"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M2.5 6.2 5 8.7 9.5 3.5" />
+                    </svg>
+                  </span>
+                  <span className="min-w-0 flex-1 text-slate-500 dark:text-slate-400 opacity-75">
+                    {renderInline(content, `li-${i}-${idx}`)}
+                  </span>
+                </li>
+              )
+            }
+            if (state === 'in_progress') {
+              return (
+                <li
+                  key={idx}
+                  data-checklist-item="in_progress"
+                  className="flex items-start gap-2 list-none rounded bg-blue-500/10 px-1.5 py-0.5 text-blue-700 dark:text-blue-200"
+                >
+                  <span
+                    aria-hidden="true"
+                    data-checklist-state="in_progress"
+                    className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-blue-500/60 bg-blue-500/10 dark:border-[#60A5FA]/70 dark:bg-[#60A5FA]/15"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-blue-600 dark:bg-[#60A5FA]" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    {renderInline(content, `li-${i}-${idx}`)}
+                  </span>
+                </li>
+              )
+            }
+            return (
+              <li
+                key={idx}
+                data-checklist-item="todo"
+                className="flex items-start gap-2 list-none py-0.5"
+              >
+                <span
+                  aria-hidden="true"
+                  data-checklist-state="todo"
+                  className="mt-0.5 inline-flex h-4 w-4 shrink-0 rounded border border-slate-400 dark:border-slate-500"
+                />
+                <span className="min-w-0 flex-1 text-slate-700 dark:text-slate-200">
+                  {renderInline(content, `li-${i}-${idx}`)}
+                </span>
+              </li>
+            )
+          })}
         </ul>
       )
       continue
@@ -146,7 +268,7 @@ export function renderMarkdown(text: string): React.ReactNode[] {
         i++
       }
       nodes.push(
-        <ol key={`ol-${i}`} className="list-decimal list-inside my-1 space-y-0.5 text-slate-300">
+        <ol key={`ol-${i}`} className="list-decimal list-inside my-1 space-y-0.5 text-slate-700 dark:text-slate-300">
           {items.map((item, idx) => (
             <li key={idx}>{renderInline(item, `oli-${i}-${idx}`)}</li>
           ))}
@@ -159,7 +281,7 @@ export function renderMarkdown(text: string): React.ReactNode[] {
     const h3 = line.match(/^###\s+(.+)/)
     if (h3) {
       nodes.push(
-        <h3 key={`h3-${i}`} className="text-base font-bold text-white mt-3 mb-1">
+        <h3 key={`h3-${i}`} className="text-base font-bold text-slate-900 dark:text-white mt-3 mb-1">
           {renderInline(h3[1], `h3-${i}`)}
         </h3>
       )
@@ -170,7 +292,7 @@ export function renderMarkdown(text: string): React.ReactNode[] {
     const h2 = line.match(/^##\s+(.+)/)
     if (h2) {
       nodes.push(
-        <h2 key={`h2-${i}`} className="text-lg font-bold text-white mt-3 mb-1">
+        <h2 key={`h2-${i}`} className="text-lg font-bold text-slate-900 dark:text-white mt-3 mb-1">
           {renderInline(h2[1], `h2-${i}`)}
         </h2>
       )
@@ -181,7 +303,7 @@ export function renderMarkdown(text: string): React.ReactNode[] {
     const h1 = line.match(/^#\s+(.+)/)
     if (h1) {
       nodes.push(
-        <h1 key={`h1-${i}`} className="text-xl font-bold text-white mt-3 mb-1">
+        <h1 key={`h1-${i}`} className="text-xl font-bold text-slate-900 dark:text-white mt-3 mb-1">
           {renderInline(h1[1], `h1-${i}`)}
         </h1>
       )
@@ -191,7 +313,7 @@ export function renderMarkdown(text: string): React.ReactNode[] {
 
     // Horizontal rule
     if (/^---+$/.test(line.trim()) || /^\*\*\*+$/.test(line.trim())) {
-      nodes.push(<hr key={`hr-${i}`} className="border-slate-700 my-2" />)
+      nodes.push(<hr key={`hr-${i}`} className="border-slate-200 dark:border-slate-700 my-2" />)
       i++
       continue
     }

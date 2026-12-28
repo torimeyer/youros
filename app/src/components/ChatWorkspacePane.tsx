@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type R
 import Icon from './Icon'
 import { api } from '../lib/api'
 import { copyTextToClipboard } from '../lib/clipboard'
-import { renderMarkdown } from '../lib/markdown'
+import { countMarkdownChecklist, renderMarkdown } from '../lib/markdown'
 import { getServerOrigin } from '../lib/serverOrigin'
 
 export type WorkspaceFileKind = 'markdown' | 'text' | 'image' | 'video' | 'pdf'
@@ -138,6 +138,38 @@ function clampWidth(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
 
+function getParentFolderName(filePath: string): string | null {
+  const segments = filePath.split(/[\\/]/).filter(Boolean)
+  if (segments.length < 2) return null
+  return segments[segments.length - 2] ?? null
+}
+
+function formatPathBreadcrumbs(filePath: string): {
+  prefix: string | null
+  parents: string[]
+  fileName: string
+} {
+  const segments = filePath.split(/[\\/]/).filter(Boolean)
+  if (segments.length === 0) {
+    return { prefix: null, parents: [], fileName: filePath }
+  }
+  if (segments.length === 1) {
+    return { prefix: null, parents: [], fileName: segments[0] }
+  }
+  if (segments.length <= 3) {
+    return {
+      prefix: null,
+      parents: segments.slice(0, -1),
+      fileName: segments[segments.length - 1],
+    }
+  }
+  return {
+    prefix: '...',
+    parents: [segments[segments.length - 2]],
+    fileName: segments[segments.length - 1],
+  }
+}
+
 export function ChatWorkspacePane({
   open,
   onClose,
@@ -159,9 +191,11 @@ export function ChatWorkspacePane({
 
   const [retryNonce, setRetryNonce] = useState(0)
   const [copiedPath, setCopiedPath] = useState<string | null>(null)
+  const [tabMenuOpen, setTabMenuOpen] = useState(false)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mountedRef = useRef(true)
   const dragCleanupRef = useRef<(() => void) | null>(null)
+  const tabMenuRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -174,6 +208,32 @@ export function ChatWorkspacePane({
       }
     }
   }, [])
+
+  useEffect(() => {
+    if (!tabMenuOpen) return
+    const handlePointerDown = (event: MouseEvent) => {
+      if (tabMenuRef.current && !tabMenuRef.current.contains(event.target as Node)) {
+        setTabMenuOpen(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setTabMenuOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', handlePointerDown)
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [tabMenuOpen])
+
+  useEffect(() => {
+    if (!open || tabs.length === 0) {
+      setTabMenuOpen(false)
+    }
+  }, [open, tabs.length])
 
   const activeFileTab =
     activeTabId !== 'steps' ? tabs.find((tab) => tab.id === activeTabId) ?? null : null
@@ -266,6 +326,22 @@ export function ChatWorkspacePane({
   const activeKind: WorkspaceFileKind | null =
     activeFileTab ? activeEntry?.status === 'ready' && activeEntry.data.kind ? activeEntry.data.kind : activeFileTab.kind : null
 
+  const tabNameCounts = new Map<string, number>()
+  for (const tab of tabs) {
+    tabNameCounts.set(tab.name, (tabNameCounts.get(tab.name) ?? 0) + 1)
+  }
+
+  const isStepsActive = activeTabId === 'steps' || !activeFileTab
+  const markdownFullPath =
+    activeFileTab && activeEntry?.status === 'ready'
+      ? activeEntry.data.path || activeFileTab.path
+      : activeFileTab?.path ?? ''
+  const markdownBreadcrumbs = markdownFullPath ? formatPathBreadcrumbs(markdownFullPath) : null
+  const checklistCounts =
+    activeEntry?.status === 'ready' && activeKind === 'markdown'
+      ? countMarkdownChecklist(activeEntry.data.content ?? '')
+      : null
+
   return (
     <div className="flex min-h-0 shrink-0" data-testid="chat-workspace-pane-shell">
       <div
@@ -293,24 +369,24 @@ export function ChatWorkspacePane({
         data-testid="chat-workspace-pane"
         aria-label="Steps & Files"
         style={{ width: `${width}px` }}
-        className="flex min-h-0 min-w-0 flex-col overflow-hidden border-l border-slate-200 bg-slate-50 text-slate-800 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+        className="flex min-h-0 min-w-0 flex-col overflow-hidden border-l border-slate-200 bg-slate-100/75 text-slate-800 dark:border-slate-800 dark:bg-[#131A27] dark:text-slate-100"
       >
-        <div className="flex shrink-0 items-center gap-1 border-b border-slate-200 bg-white/80 px-2 py-1.5 dark:border-slate-800 dark:bg-slate-950/70">
+        <div className="relative flex shrink-0 items-end gap-1 border-b border-slate-200 bg-white/80 px-2 pt-1.5 dark:border-slate-800 dark:bg-slate-950/60">
           <div
             role="tablist"
             aria-label="Steps & Files tabs"
-            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+            className="flex min-w-0 flex-1 items-end gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             <button
               type="button"
               role="tab"
-              aria-selected={activeTabId === 'steps' || !activeFileTab}
+              aria-selected={isStepsActive}
               data-testid="workspace-tab-steps"
               onClick={() => onSelectTab('steps')}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                activeTabId === 'steps' || !activeFileTab
-                  ? 'bg-slate-200/80 text-slate-900 dark:bg-slate-800 dark:text-slate-50'
-                  : 'text-slate-600 hover:bg-slate-200/50 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-slate-100'
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-t-md border-b-2 px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                isStepsActive
+                  ? 'border-blue-600 bg-slate-200/60 text-slate-900 dark:border-[#60A5FA] dark:bg-slate-800/80 dark:text-slate-50'
+                  : 'border-transparent text-slate-600 hover:bg-slate-200/40 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/50 dark:hover:text-slate-100'
               }`}
             >
               <span>Steps</span>
@@ -325,6 +401,8 @@ export function ChatWorkspacePane({
 
             {tabs.map((tab) => {
               const isSelected = activeFileTab?.id === tab.id
+              const isDuplicateName = (tabNameCounts.get(tab.name) ?? 0) > 1
+              const parentHint = isDuplicateName ? getParentFolderName(tab.path) : null
               return (
                 <div
                   key={tab.id}
@@ -340,10 +418,10 @@ export function ChatWorkspacePane({
                     }
                   }}
                   title={tab.path}
-                  className={`group inline-flex max-w-[180px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                  className={`group inline-flex max-w-[210px] shrink-0 cursor-pointer items-center gap-1.5 rounded-t-md border-b-2 px-2 py-1.5 text-xs font-medium transition-colors ${
                     isSelected
-                      ? 'bg-slate-200/80 text-slate-900 dark:bg-slate-800 dark:text-slate-50'
-                      : 'text-slate-600 hover:bg-slate-200/50 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-slate-100'
+                      ? 'border-blue-600 bg-slate-200/60 text-slate-900 dark:border-[#60A5FA] dark:bg-slate-800/80 dark:text-slate-50'
+                      : 'border-transparent text-slate-600 hover:bg-slate-200/40 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/50 dark:hover:text-slate-100'
                   }`}
                 >
                   <Icon
@@ -352,6 +430,14 @@ export function ChatWorkspacePane({
                     className="shrink-0 text-slate-500 dark:text-slate-400"
                   />
                   <span className="truncate">{tab.name}</span>
+                  {parentHint && (
+                    <span
+                      data-testid={`workspace-tab-parent-${tab.id}`}
+                      className="max-w-[72px] shrink-0 truncate rounded bg-slate-200/80 px-1 text-[10px] font-normal text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                    >
+                      {parentHint}
+                    </span>
+                  )}
                   <button
                     type="button"
                     aria-label={`Close ${tab.name}`}
@@ -368,16 +454,128 @@ export function ChatWorkspacePane({
             })}
           </div>
 
-          <button
-            type="button"
-            aria-label="Close Steps & Files pane"
-            data-testid="chat-workspace-close"
-            onClick={onClose}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-            title="Close Steps & Files pane"
-          >
-            <Icon name="close" size={16} />
-          </button>
+          <div className="mb-1 flex shrink-0 items-center gap-0.5">
+            {tabs.length > 0 && (
+              <div ref={tabMenuRef} className="relative">
+                <button
+                  type="button"
+                  aria-label="Open tabs menu"
+                  aria-haspopup="menu"
+                  aria-expanded={tabMenuOpen}
+                  data-testid="workspace-tabs-menu-button"
+                  onClick={() => setTabMenuOpen((prev) => !prev)}
+                  title="Switch open tabs"
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                >
+                  <span className="tabular-nums">{tabs.length + 1}</span>
+                  <svg
+                    viewBox="0 0 12 12"
+                    aria-hidden="true"
+                    className="h-3 w-3"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M3 4.5 6 7.5 9 4.5" />
+                  </svg>
+                </button>
+
+                {tabMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="All open tabs"
+                    data-testid="workspace-tabs-menu"
+                    className="absolute right-0 top-full z-30 mt-1 w-64 max-h-72 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-[#182134]"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="workspace-tabs-menu-item-steps"
+                      onClick={() => {
+                        onSelectTab('steps')
+                        setTabMenuOpen(false)
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
+                        isStepsActive
+                          ? 'bg-blue-500/10 font-medium text-blue-700 dark:text-blue-200'
+                          : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800/80'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 truncate">
+                        <span>Steps</span>
+                        {hasSteps && (
+                          <span
+                            aria-hidden="true"
+                            className="h-1.5 w-1.5 rounded-full bg-pink-600 dark:bg-pink-400"
+                          />
+                        )}
+                      </span>
+                      {isStepsActive && (
+                        <span className="text-[10px] font-semibold text-blue-600 dark:text-[#60A5FA]">
+                          Active
+                        </span>
+                      )}
+                    </button>
+
+                    {tabs.map((tab) => {
+                      const isSelected = activeFileTab?.id === tab.id
+                      const parentFolder = getParentFolderName(tab.path)
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="menuitem"
+                          data-testid={`workspace-tabs-menu-item-${tab.id}`}
+                          title={tab.path}
+                          onClick={() => {
+                            onSelectTab(tab.id)
+                            setTabMenuOpen(false)
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
+                            isSelected
+                              ? 'bg-blue-500/10 font-medium text-blue-700 dark:text-blue-200'
+                              : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800/80'
+                          }`}
+                        >
+                          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                            <Icon
+                              name={iconNameForKind(tab.kind)}
+                              size={14}
+                              className="shrink-0 text-slate-500 dark:text-slate-400"
+                            />
+                            <span className="truncate">{tab.name}</span>
+                            {parentFolder && (
+                              <span className="max-w-[90px] shrink-0 truncate text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                                {parentFolder}
+                              </span>
+                            )}
+                          </span>
+                          {isSelected && (
+                            <span className="shrink-0 text-[10px] font-semibold text-blue-600 dark:text-[#60A5FA]">
+                              Active
+                            </span>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              aria-label="Close Steps & Files pane"
+              data-testid="chat-workspace-close"
+              onClick={onClose}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              title="Close Steps & Files pane"
+            >
+              <Icon name="close" size={16} />
+            </button>
+          </div>
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -418,23 +616,77 @@ export function ChatWorkspacePane({
               {activeEntry?.status === 'ready' && activeKind === 'markdown' && (
                 <>
                   <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-slate-100/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/40">
-                    <span
-                      className="min-w-0 flex-1 truncate font-mono text-xs text-slate-700 dark:text-slate-300"
-                      title={activeEntry.data.path || activeFileTab.path}
+                    <div
+                      data-testid="workspace-path-breadcrumbs"
+                      title={markdownFullPath}
+                      className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden font-mono text-xs"
                     >
-                      {activeEntry.data.path || activeFileTab.path}
-                    </span>
+                      {markdownBreadcrumbs?.prefix && (
+                        <>
+                          <span className="shrink-0 text-slate-500 dark:text-slate-400">
+                            {markdownBreadcrumbs.prefix}
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className="shrink-0 select-none text-slate-400 dark:text-slate-500"
+                          >
+                            /
+                          </span>
+                        </>
+                      )}
+                      {markdownBreadcrumbs?.parents.map((segment, idx) => (
+                        <span key={`${segment}-${idx}`} className="flex min-w-0 items-center gap-1">
+                          <span className="max-w-[120px] truncate text-slate-500 dark:text-slate-400">
+                            {segment}
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className="shrink-0 select-none text-slate-400 dark:text-slate-500"
+                          >
+                            /
+                          </span>
+                        </span>
+                      ))}
+                      <span className="truncate font-medium text-slate-800 dark:text-slate-100">
+                        {markdownBreadcrumbs?.fileName ?? activeFileTab.name}
+                      </span>
+                    </div>
                     <button
                       type="button"
                       aria-label="Copy file path"
-                      onClick={() => void handleCopyPath(activeEntry.data.path || activeFileTab.path)}
+                      onClick={() => void handleCopyPath(markdownFullPath)}
                       className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                     >
-                      {copiedPath === (activeEntry.data.path || activeFileTab.path)
-                        ? 'Copied'
-                        : 'Copy path'}
+                      {copiedPath === markdownFullPath ? 'Copied' : 'Copy path'}
                     </button>
                   </div>
+                  {checklistCounts && checklistCounts.total > 0 && (
+                    <div
+                      data-testid="workspace-checklist-progress"
+                      className="flex shrink-0 items-center gap-3 border-b border-slate-200/80 bg-white/60 px-3 py-1.5 dark:border-slate-800/80 dark:bg-slate-950/30"
+                    >
+                      <div
+                        role="progressbar"
+                        aria-label="Checklist progress"
+                        aria-valuenow={checklistCounts.completed}
+                        aria-valuemin={0}
+                        aria-valuemax={checklistCounts.total}
+                        className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
+                      >
+                        <div
+                          className="h-full rounded-full bg-emerald-500 transition-all duration-200 dark:bg-emerald-400"
+                          style={{
+                            width: `${Math.round(
+                              (checklistCounts.completed / checklistCounts.total) * 100
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                      <span className="shrink-0 text-[11px] font-medium tabular-nums text-slate-600 dark:text-slate-300">
+                        {checklistCounts.completed} of {checklistCounts.total} complete
+                      </span>
+                    </div>
+                  )}
                   <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-sm leading-relaxed text-slate-800 dark:text-slate-100">
                     {renderMarkdown(activeEntry.data.content ?? '')}
                   </div>

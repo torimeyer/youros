@@ -106,9 +106,10 @@ describe('ChatPanel with three models', () => {
     // Legacy camelCase executionProviders normalized and rendered.
     const codexBubble = screen.getByTestId('bubble-m-codex')
     expect(within(codexBubble).getByTestId('execution-provider-badge')).toHaveTextContent('Actions: Codex')
-    // Codex bubble receives amber surface styling from MODEL_BG.
-    expect(codexBubble.innerHTML).toContain('bg-amber-500/10')
-    expect(codexBubble.innerHTML).toContain('border-amber-500/30')
+    // AI replies sit directly on the canvas with a neutral provider icon instead of an amber card box.
+    expect(within(codexBubble).getByTestId('msg-provider-icon-m-codex')).toBeInTheDocument()
+    expect(codexBubble.innerHTML).not.toContain('bg-amber-500/10')
+    expect(codexBubble.innerHTML).not.toContain('border-amber-500/30')
 
     // Switching the live model picker to Haiku 5.5 must NOT rewrite the older Opus 5.5 bubble.
     fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))

@@ -262,7 +262,10 @@ describe('ChatWorkspacePane', () => {
       expect(screen.getByRole('heading', { name: 'Launch Plan' })).toBeTruthy()
     })
     expect(screen.getByText('Ship workspace pane')).toBeTruthy()
-    expect(screen.getByText('/Users/alice/plans/launch.md')).toBeTruthy()
+    const breadcrumbs = screen.getByTestId('workspace-path-breadcrumbs')
+    expect(breadcrumbs).toHaveAttribute('title', '/Users/alice/plans/launch.md')
+    expect(breadcrumbs.textContent).toBe('.../plans/launch.md')
+    expect(screen.queryByTestId('workspace-checklist-progress')).toBeNull()
     expect(getSpy).toHaveBeenCalledTimes(1)
     expect(getSpy).toHaveBeenCalledWith(
       '/chat/preview?path=%2FUsers%2Falice%2Fplans%2Flaunch.md'
@@ -351,5 +354,85 @@ describe('ChatWorkspacePane', () => {
     await waitFor(() => {
       expect(screen.getByText('Could not open this file.')).toBeTruthy()
     })
+  })
+
+  it('uses an elevated pane surface and active blue bottom underline on the selected tab', () => {
+    vi.spyOn(api, 'get').mockReturnValue(new Promise(() => {}))
+    const tabs: WorkspaceFileTab[] = [
+      { id: 't1', path: '/docs/plan.md', name: 'plan.md', kind: 'markdown' },
+    ]
+    render(<ChatWorkspacePane {...makeProps({ tabs, activeTabId: 't1' })} />)
+
+    const pane = screen.getByTestId('chat-workspace-pane')
+    expect(pane.className).toContain('bg-slate-100/75')
+    expect(pane.className).toContain('dark:bg-[#131A27]')
+
+    const activeTab = screen.getByTestId('workspace-tab-t1')
+    expect(activeTab.className).toContain('border-b-2')
+    expect(activeTab.className).toContain('border-blue-600')
+    expect(activeTab.className).toContain('dark:border-[#60A5FA]')
+
+    const stepsTab = screen.getByTestId('workspace-tab-steps')
+    expect(stepsTab.className).toContain('border-transparent')
+  })
+
+  it('disambiguates duplicate tab names with parent folder hints and supports switching via overflow menu', () => {
+    vi.spyOn(api, 'get').mockReturnValue(new Promise(() => {}))
+    const onSelectTab = vi.fn()
+    const tabs: WorkspaceFileTab[] = [
+      { id: 'a', path: '/Users/alice/work/feat-a/task.md', name: 'task.md', kind: 'markdown' },
+      { id: 'b', path: '/Users/alice/work/feat-b/task.md', name: 'task.md', kind: 'markdown' },
+      { id: 'c', path: '/Users/alice/work/plans/roadmap.md', name: 'roadmap.md', kind: 'markdown' },
+    ]
+
+    render(<ChatWorkspacePane {...makeProps({ tabs, activeTabId: 'a', onSelectTab })} />)
+
+    expect(screen.getByTestId('workspace-tab-parent-a').textContent).toBe('feat-a')
+    expect(screen.getByTestId('workspace-tab-parent-b').textContent).toBe('feat-b')
+    expect(screen.queryByTestId('workspace-tab-parent-c')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('workspace-tabs-menu-button'))
+    const menu = screen.getByTestId('workspace-tabs-menu')
+    expect(menu.textContent).toContain('Steps')
+    expect(menu.textContent).toContain('feat-a')
+    expect(menu.textContent).toContain('feat-b')
+    expect(menu.textContent).toContain('roadmap.md')
+
+    fireEvent.click(screen.getByTestId('workspace-tabs-menu-item-b'))
+    expect(onSelectTab).toHaveBeenCalledWith('b')
+    expect(screen.queryByTestId('workspace-tabs-menu')).toBeNull()
+  })
+
+  it('shows a checklist progress bar above markdown previews containing checklist items', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      path: '/Users/alice/work/feat-a/task.md',
+      name: 'task.md',
+      kind: 'markdown',
+      content: [
+        '# Checklist',
+        '- [x] Design layout',
+        '- [X] Build tabs',
+        '- [/] Add breadcrumbs',
+        '- [ ] Run tests',
+      ].join('\n'),
+    })
+
+    const tab: WorkspaceFileTab = {
+      id: 'task-1',
+      path: '/Users/alice/work/feat-a/task.md',
+      name: 'task.md',
+      kind: 'markdown',
+    }
+
+    render(<ChatWorkspacePane {...makeProps({ tabs: [tab], activeTabId: 'task-1' })} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('workspace-checklist-progress')).toBeTruthy()
+    })
+
+    expect(screen.getByText('2 of 4 complete')).toBeTruthy()
+    const progressBar = screen.getByRole('progressbar', { name: 'Checklist progress' })
+    expect(progressBar).toHaveAttribute('aria-valuenow', '2')
+    expect(progressBar).toHaveAttribute('aria-valuemax', '4')
   })
 })

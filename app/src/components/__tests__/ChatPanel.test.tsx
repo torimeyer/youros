@@ -180,8 +180,8 @@ describe('ChatPanel tabs', () => {
     const sheet = screen.getByTestId('chat-sessions-sheet')
     const rows = Array.from(sheet.querySelectorAll('[data-testid^="tab-"]'))
     expect(rows.length).toBe(2)
-    // The second session (newly created) is active and highlighted
-    expect(rows[1].className).toContain('border-blue-500')
-    expect(rows[0].className).not.toContain('border-blue-500')
+    // The second session (newly created) is active and highlighted with the blue left accent
+    expect(rows[1].className).toContain('border-l-blue-600')
+    expect(rows[0].className).not.toContain('border-l-blue-600')
   })
 })

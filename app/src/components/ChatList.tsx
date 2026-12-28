@@ -27,13 +27,16 @@ export interface ChatListProps {
   className?: string
 }
 
+type DayBucket = 'today' | 'yesterday' | 'earlier'
+
 type UnifiedChatEntry =
   | {
       kind: 'youros'
       id: string
       sortMs: number
       isWorking: boolean
-      isToday: boolean
+      needsYou: boolean
+      dayBucket: DayBucket
       tab: ChatSessionItem
     }
   | {
@@ -41,14 +44,42 @@ type UnifiedChatEntry =
       id: string
       sortMs: number
       isWorking: boolean
-      isToday: boolean
+      needsYou: boolean
+      dayBucket: DayBucket
       chat: LiveChat
     }
 
-function formatDisplayTitle(name: string | null | undefined): string {
-  const trimmed = (name ?? '').trim()
-  if (!trimmed || trimmed === 'New Chat') return 'New chat'
-  return trimmed
+export function formatDisplayTitle(name: string | null | undefined): string {
+  const cleaned = (name ?? '')
+    .replace(
+      /<(command-message|command-name|local-command-stdout|ide_opened_file|system-reminder)(?:\s+[^>]*)?>[\s\S]*?<\/\1>/gi,
+      ' ',
+    )
+    .replace(/\[Pasted text #\d+[^\]]*\]/gi, ' ')
+    .replace(/<\/?[A-Za-z][A-Za-z0-9_:-]*(?:\s+[^>]*)?>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^(?:(?:#+|>)\s*|[-*]+\s+)+/, '')
+    .trim()
+  if (!cleaned || cleaned === 'New Chat' || cleaned === 'New chat') return 'New chat'
+  return cleaned
+}
+
+function tabNeedsUser(tab: ChatSessionItem): boolean {
+  const extended = tab as ChatSessionItem & {
+    needsApproval?: boolean
+    pendingApproval?: boolean
+    needsInput?: boolean
+  }
+  const status = tab.status as string
+  return (
+    status === 'needs_approval' ||
+    status === 'needs_input' ||
+    status === 'pending_approval' ||
+    Boolean(extended.needsApproval) ||
+    Boolean(extended.pendingApproval) ||
+    Boolean(extended.needsInput)
+  )
 }
 
 function formatProviderLabel(provider: string | null | undefined): string | null {
@@ -82,46 +113,55 @@ function isBackgroundExternalChat(chat: LiveChat): boolean {
   return Boolean(raw.background || raw.isBackground || raw.kind === 'background')
 }
 
-function isSameCalendarDay(ms: number, now: Date): boolean {
+function isSameCalendarDay(ms: number, target: Date): boolean {
   const d = new Date(ms)
   if (Number.isNaN(d.getTime())) return false
   return (
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate()
+    d.getFullYear() === target.getFullYear() &&
+    d.getMonth() === target.getMonth() &&
+    d.getDate() === target.getDate()
   )
 }
 
-function parseTabSortMs(tab: ChatSessionItem, nowMs: number): { ms: number; isToday: boolean } {
+function getDayBucket(ms: number, now: Date): DayBucket {
+  if (isSameCalendarDay(ms, now)) return 'today'
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+  if (isSameCalendarDay(ms, yesterday)) return 'yesterday'
+  return 'earlier'
+}
+
+function parseTabSortMs(tab: ChatSessionItem, nowMs: number): { ms: number; dayBucket: DayBucket } {
+  const nowDate = new Date(nowMs)
   if (!tab.lastUpdatedAt) {
-    return { ms: nowMs, isToday: true }
+    return { ms: nowMs, dayBucket: 'today' }
   }
   const parsed = Date.parse(tab.lastUpdatedAt)
   if (Number.isNaN(parsed)) {
-    return { ms: nowMs, isToday: true }
+    return { ms: nowMs, dayBucket: 'today' }
   }
-  return { ms: parsed, isToday: isSameCalendarDay(parsed, new Date(nowMs)) }
+  return { ms: parsed, dayBucket: getDayBucket(parsed, nowDate) }
 }
 
-function parseExternalSortMs(chat: LiveChat, nowMs: number): { ms: number; isToday: boolean } {
+function parseExternalSortMs(chat: LiveChat, nowMs: number): { ms: number; dayBucket: DayBucket } {
+  const nowDate = new Date(nowMs)
   if (chat.last_active_at) {
     const parsed = Date.parse(chat.last_active_at)
     if (!Number.isNaN(parsed)) {
-      return { ms: parsed, isToday: isSameCalendarDay(parsed, new Date(nowMs)) }
+      return { ms: parsed, dayBucket: getDayBucket(parsed, nowDate) }
     }
   }
   const fallbackMs = nowMs - Math.max(0, chat.age_seconds) * 1000
-  return { ms: fallbackMs, isToday: isSameCalendarDay(fallbackMs, new Date(nowMs)) }
+  return { ms: fallbackMs, dayBucket: getDayBucket(fallbackMs, nowDate) }
 }
 
-function getStatusDotClass(status: ChatSessionItem['status']): string {
-  if (status === 'working') {
-    return 'bg-emerald-500 animate-pulse'
+function getStatusDotClass(tab: ChatSessionItem): string | null {
+  if (tab.status === 'working') {
+    return 'bg-emerald-500 dark:bg-emerald-400 motion-safe:animate-pulse'
   }
-  if (status === 'waiting' || status === 'needs_approval') {
-    return 'bg-amber-500'
+  if (tabNeedsUser(tab)) {
+    return 'bg-amber-500 dark:bg-amber-400'
   }
-  return 'bg-slate-400 dark:bg-slate-500'
+  return null
 }
 
 function getTabStatusText(session: ChatSessionItem): string {
@@ -190,7 +230,8 @@ function OlderChatsLink({ onSearchOlderChats }: { onSearchOlderChats?: () => voi
 
 /**
  * Unified list of yourOS chats and outside AI app chats (Claude Code, Codex,
- * Antigravity, Gemini CLI), grouped into Working now, Today, and Older.
+ * Antigravity, Gemini CLI), grouped into Working now, Needs you, Today,
+ * Yesterday, and Earlier.
  */
 export function ChatList({
   tabs,
@@ -258,7 +299,9 @@ export function ChatList({
   const matchesExternalQuery = (chat: LiveChat) => {
     if (!normalizedQuery) return true
     const appLabel = formatExternalAppLabel(chat).toLowerCase()
+    const display = formatDisplayTitle(chat.title).toLowerCase()
     return (
+      display.includes(normalizedQuery) ||
       chat.title.toLowerCase().includes(normalizedQuery) ||
       appLabel.includes(normalizedQuery) ||
       chat.project.toLowerCase().includes(normalizedQuery) ||
@@ -271,28 +314,30 @@ export function ChatList({
 
     for (const tab of activeTabs) {
       if (!matchesTabQuery(tab)) continue
-      const { ms, isToday } = parseTabSortMs(tab, nowMs)
-      const isWorking =
-        tab.status === 'working' || tab.status === 'waiting' || tab.status === 'needs_approval'
+      const { ms, dayBucket } = parseTabSortMs(tab, nowMs)
+      const needsYou = tabNeedsUser(tab)
+      const isWorking = !needsYou && (tab.status === 'working' || tab.status === 'waiting')
       items.push({
         kind: 'youros',
         id: `youros:${tab.id}`,
         sortMs: ms,
         isWorking,
-        isToday,
+        needsYou,
+        dayBucket,
         tab,
       })
     }
 
     for (const chat of foregroundExternal) {
       if (!matchesExternalQuery(chat)) continue
-      const { ms, isToday } = parseExternalSortMs(chat, nowMs)
+      const { ms, dayBucket } = parseExternalSortMs(chat, nowMs)
       items.push({
         kind: 'external',
         id: `ext:${chat.key}`,
         sortMs: ms,
         isWorking: chat.state === 'working',
-        isToday,
+        needsYou: false,
+        dayBucket,
         chat,
       })
     }
@@ -303,18 +348,24 @@ export function ChatList({
 
   const grouped = useMemo(() => {
     const workingNow: UnifiedChatEntry[] = []
+    const needsYou: UnifiedChatEntry[] = []
     const today: UnifiedChatEntry[] = []
-    const older: UnifiedChatEntry[] = []
+    const yesterday: UnifiedChatEntry[] = []
+    const earlier: UnifiedChatEntry[] = []
     for (const entry of unifiedEntries) {
       if (entry.isWorking) {
         workingNow.push(entry)
-      } else if (entry.isToday) {
+      } else if (entry.needsYou) {
+        needsYou.push(entry)
+      } else if (entry.dayBucket === 'today') {
         today.push(entry)
+      } else if (entry.dayBucket === 'yesterday') {
+        yesterday.push(entry)
       } else {
-        older.push(entry)
+        earlier.push(entry)
       }
     }
-    return { workingNow, today, older }
+    return { workingNow, needsYou, today, yesterday, earlier }
   }, [unifiedEntries])
 
   const filteredBackground = useMemo(() => {
@@ -368,6 +419,8 @@ export function ChatList({
     const displayTitle = formatDisplayTitle(session.name)
     const providerLabel = formatProviderLabel(session.provider)
     const statusText = getTabStatusText(session)
+    const statusDotClass = getStatusDotClass(session)
+    const needsUser = tabNeedsUser(session)
     const isRenaming = renamingId === session.id
     const isConfirmingDelete = confirmDeleteId === session.id
 
@@ -380,18 +433,20 @@ export function ChatList({
             onSelectTab(session.id)
           }
         }}
-        className={`rounded-xl border px-3 py-2.5 transition-colors ${
+        className={`group rounded-lg border-l-2 px-2.5 py-2 transition-colors ${
           isActive
-            ? 'border-blue-500/50 bg-blue-50/90 shadow-xs dark:border-blue-500/40 dark:bg-blue-950/35'
-            : 'border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800/80 dark:bg-slate-900/40 dark:hover:border-slate-700 dark:hover:bg-slate-800/70'
+            ? 'border-l-blue-600 bg-blue-500/10 dark:border-l-[#60A5FA] dark:bg-blue-500/15'
+            : 'border-l-transparent bg-transparent hover:bg-slate-200/50 dark:hover:bg-white/[0.04]'
         } ${isArchivedRow ? 'opacity-85' : 'cursor-pointer'}`}
       >
-        <div className="flex flex-col gap-1.5">
-          <div className="flex min-w-0 items-start gap-2.5">
-            <span
-              className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${getStatusDotClass(session.status)}`}
-              aria-hidden="true"
-            />
+        <div className="flex flex-col gap-1">
+          <div className="flex min-w-0 items-start gap-2">
+            {statusDotClass && (
+              <span
+                className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${statusDotClass}`}
+                aria-hidden="true"
+              />
+            )}
             <div className="min-w-0 flex-1">
               {isRenaming ? (
                 <div
@@ -455,29 +510,31 @@ export function ChatList({
                   <span className="min-w-0 flex-1 break-words text-sm font-medium leading-snug text-slate-900 dark:text-white">
                     {displayTitle}
                   </span>
-                  {isActive && !isArchivedRow && (
-                    <Icon
-                      name="check"
-                      className="mt-0.5 shrink-0 text-base text-blue-600 dark:text-blue-400"
-                    />
-                  )}
                 </button>
               )}
 
-              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                <span className="rounded-md border border-blue-200/90 bg-blue-100/90 px-1.5 py-0.5 text-[11px] font-medium text-blue-800 dark:border-blue-500/30 dark:bg-blue-500/15 dark:text-blue-300">
-                  yourOS
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400/70 dark:bg-slate-500/70"
+                    aria-hidden="true"
+                  />
+                  <span>yourOS</span>
                 </span>
                 {providerLabel && (
-                  <span className="rounded-md bg-slate-200/80 dark:bg-slate-800 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                    {providerLabel}
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400/60 dark:bg-slate-500/60"
+                      aria-hidden="true"
+                    />
+                    <span>{providerLabel}</span>
                   </span>
                 )}
                 <span
                   className={
                     session.status === 'working'
                       ? 'font-medium text-emerald-600 dark:text-emerald-400'
-                      : session.status === 'waiting' || session.status === 'needs_approval'
+                      : needsUser
                         ? 'font-medium text-amber-600 dark:text-amber-400'
                         : ''
                   }
@@ -490,7 +547,7 @@ export function ChatList({
 
           {!isRenaming && (
             <div
-              className="flex flex-wrap items-center justify-end gap-0.5 pl-4"
+              className="flex flex-wrap items-center justify-end gap-0.5"
               onClick={(event) => event.stopPropagation()}
             >
               {isConfirmingDelete ? (
@@ -531,54 +588,56 @@ export function ChatList({
                     </button>
                   )}
 
-                  {!isArchivedRow && (
-                    <button
-                      type="button"
-                      onClick={() => handleStartRename(session)}
-                      data-testid={`rename-session-${session.id}`}
-                      aria-label={`Rename ${displayTitle}`}
-                      title="Rename chat"
-                      className="rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-200/80 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white transition-colors"
-                    >
-                      <Icon name="edit" className="text-base" />
-                    </button>
-                  )}
+                  <div className="flex items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
+                    {!isArchivedRow && (
+                      <button
+                        type="button"
+                        onClick={() => handleStartRename(session)}
+                        data-testid={`rename-session-${session.id}`}
+                        aria-label={`Rename ${displayTitle}`}
+                        title="Rename chat"
+                        className="rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-200/80 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white transition-colors"
+                      >
+                        <Icon name="edit" className="text-base" />
+                      </button>
+                    )}
 
-                  {isArchivedRow ? (
-                    <button
-                      type="button"
-                      onClick={() => onArchiveTab(session.id, false)}
-                      data-testid={`restore-session-${session.id}`}
-                      aria-label={`Restore ${displayTitle}`}
-                      title="Restore chat"
-                      className="inline-flex items-center gap-1 rounded-lg bg-slate-200/80 dark:bg-slate-800 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-300/80 dark:hover:bg-slate-700 transition-colors"
-                    >
-                      <Icon name="unarchive" className="text-sm" />
-                      <span>Restore</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => onArchiveTab(session.id, true)}
-                      data-testid={`archive-session-${session.id}`}
-                      aria-label={`Archive ${displayTitle}`}
-                      title="Archive chat"
-                      className="rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-200/80 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white transition-colors"
-                    >
-                      <Icon name="archive" className="text-base" />
-                    </button>
-                  )}
+                    {isArchivedRow ? (
+                      <button
+                        type="button"
+                        onClick={() => onArchiveTab(session.id, false)}
+                        data-testid={`restore-session-${session.id}`}
+                        aria-label={`Restore ${displayTitle}`}
+                        title="Restore chat"
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-200/80 dark:bg-slate-800 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-300/80 dark:hover:bg-slate-700 transition-colors"
+                      >
+                        <Icon name="unarchive" className="text-sm" />
+                        <span>Restore</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onArchiveTab(session.id, true)}
+                        data-testid={`archive-session-${session.id}`}
+                        aria-label={`Archive ${displayTitle}`}
+                        title="Archive chat"
+                        className="rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-200/80 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white transition-colors"
+                      >
+                        <Icon name="archive" className="text-base" />
+                      </button>
+                    )}
 
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteClick(session)}
-                    data-testid={`close-tab-${session.id}`}
-                    aria-label={`Delete ${displayTitle}`}
-                    title="Delete chat"
-                    className="rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-                  >
-                    <Icon name="delete" className="text-base" />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteClick(session)}
+                      data-testid={`close-tab-${session.id}`}
+                      aria-label={`Delete ${displayTitle}`}
+                      title="Delete chat"
+                      className="rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                    >
+                      <Icon name="delete" className="text-base" />
+                    </button>
+                  </div>
                 </>
               )}
             </div>
@@ -588,23 +647,11 @@ export function ChatList({
     )
   }
 
-function externalAppBadgeClass(chat: LiveChat): string {
-  if (chat.provider === 'claude') {
-    return 'border border-purple-200/90 bg-purple-100/90 text-purple-800 dark:border-purple-500/30 dark:bg-purple-500/15 dark:text-purple-300'
-  }
-  if (chat.provider === 'codex') {
-    return 'border border-amber-200/90 bg-amber-100/90 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300'
-  }
-  if (chat.provider === 'gemini') {
-    return 'border border-sky-200/90 bg-sky-100/90 text-sky-800 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300'
-  }
-  return 'border border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-}
-
-function renderExternalRow(chat: LiveChat) {
+  function renderExternalRow(chat: LiveChat) {
     const isActive = activeExternalChatKey === chat.key
     const working = chat.state === 'working'
     const appLabel = formatExternalAppLabel(chat)
+    const displayTitle = formatDisplayTitle(chat.title)
     const statusLabel = working ? 'Working' : quietLabel(chat.age_seconds)
 
     return (
@@ -613,34 +660,32 @@ function renderExternalRow(chat: LiveChat) {
         type="button"
         data-testid={`external-chat-${chat.key}`}
         onClick={() => onSelectExternalChat?.(chat)}
-        className={`w-full rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+        className={`w-full rounded-lg border-l-2 px-2.5 py-2 text-left transition-colors cursor-pointer ${
           isActive
-            ? 'border-blue-500/50 bg-blue-50/90 shadow-xs dark:border-blue-500/40 dark:bg-blue-950/35'
-            : 'border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800/80 dark:bg-slate-900/40 dark:hover:border-slate-700 dark:hover:bg-slate-800/70'
+            ? 'border-l-blue-600 bg-blue-500/10 dark:border-l-[#60A5FA] dark:bg-blue-500/15'
+            : 'border-l-transparent bg-transparent hover:bg-slate-200/50 dark:hover:bg-white/[0.04]'
         }`}
       >
-        <div className="flex items-start gap-2.5">
-          <span
-            className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
-              working ? 'bg-emerald-500 motion-safe:animate-pulse' : 'bg-slate-400 dark:bg-slate-500'
-            }`}
-            aria-hidden="true"
-          />
+        <div className="flex items-start gap-2">
+          {working && (
+            <span
+              className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400 motion-safe:animate-pulse"
+              aria-hidden="true"
+            />
+          )}
           <div className="min-w-0 flex-1">
             <div className="flex items-start gap-1.5 min-w-0">
               <span className="min-w-0 break-words [overflow-wrap:anywhere] text-sm font-medium leading-snug text-slate-900 dark:text-white">
-                {chat.title}
+                {displayTitle}
               </span>
-              {isActive && (
-                <Icon
-                  name="check"
-                  className="mt-0.5 shrink-0 text-base text-blue-600 dark:text-blue-400"
-                />
-              )}
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-              <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${externalAppBadgeClass(chat)}`}>
-                {appLabel}
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400/70 dark:bg-slate-500/70"
+                  aria-hidden="true"
+                />
+                <span>{appLabel}</span>
               </span>
               {chat.project && <span className="truncate max-w-[120px]">{chat.project}</span>}
               <span
@@ -657,12 +702,24 @@ function renderExternalRow(chat: LiveChat) {
     )
   }
 
-  function renderGroup(label: string, testId: string, entries: UnifiedChatEntry[]) {
+  function renderGroup(
+    label: string,
+    testId: string,
+    entries: UnifiedChatEntry[],
+    options?: { dotClass?: string; showCount?: boolean },
+  ) {
     if (entries.length === 0) return null
+    const headingText = options?.showCount ? `${label} · ${entries.length}` : label
     return (
-      <section data-testid={testId} aria-label={label} className="space-y-1">
-        <h3 className="px-2 pt-2 pb-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-          {label}
+      <section data-testid={testId} aria-label={label} className="space-y-0.5">
+        <h3 className="flex items-center gap-1.5 px-2.5 pt-2 pb-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          {options?.dotClass && (
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${options.dotClass}`}
+              aria-hidden="true"
+            />
+          )}
+          <span>{headingText}</span>
         </h3>
         {entries.map((entry) =>
           entry.kind === 'youros'
@@ -674,11 +731,18 @@ function renderExternalRow(chat: LiveChat) {
   }
 
   const hasAnyVisibleMain =
-    grouped.workingNow.length > 0 || grouped.today.length > 0 || grouped.older.length > 0
+    grouped.workingNow.length > 0 ||
+    grouped.needsYou.length > 0 ||
+    grouped.today.length > 0 ||
+    grouped.yesterday.length > 0 ||
+    grouped.earlier.length > 0
   const backgroundExpanded = showBackground || (Boolean(normalizedQuery) && filteredBackground.length > 0)
 
   return (
-    <div data-testid="chat-list" className={`flex min-h-0 flex-1 flex-col ${className}`}>
+    <div
+      data-testid="chat-list"
+      className={`flex min-h-0 flex-1 flex-col bg-slate-50/90 dark:bg-[#101522] ${className}`}
+    >
       {showHeader && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 px-3 py-2">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Chats</h2>
@@ -722,9 +786,17 @@ function renderExternalRow(chat: LiveChat) {
 
         {hasAnyVisibleMain ? (
           <>
-            {renderGroup('Working now', 'chat-group-working', grouped.workingNow)}
+            {renderGroup('Working now', 'chat-group-working', grouped.workingNow, {
+              dotClass: 'bg-emerald-500 dark:bg-emerald-400',
+              showCount: true,
+            })}
+            {renderGroup('Needs you', 'chat-group-needs-you', grouped.needsYou, {
+              dotClass: 'bg-amber-500 dark:bg-amber-400',
+              showCount: true,
+            })}
             {renderGroup('Today', 'chat-group-today', grouped.today)}
-            {renderGroup('Older', 'chat-group-older', grouped.older)}
+            {renderGroup('Yesterday', 'chat-group-yesterday', grouped.yesterday)}
+            {renderGroup('Earlier', 'chat-group-earlier', grouped.earlier)}
           </>
         ) : (
           <p className="px-3 py-6 text-center text-xs text-slate-500 dark:text-slate-400">

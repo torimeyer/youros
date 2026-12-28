@@ -12,6 +12,7 @@ import {
   type LiveChat,
   type LiveChatMessage,
   type LiveChatPage,
+  type Provider,
 } from '../lib/liveChats'
 
 const POLL_MS = 5000
@@ -60,6 +61,92 @@ function clock(iso: string): string {
     : ''
 }
 
+interface StepBlockMeta {
+  count: number
+  items: string[]
+  durationLabel: string
+}
+
+function formatDuration(ms: number): string {
+  const totalSeconds = Math.floor(ms / 1000)
+  if (totalSeconds < 1) return ''
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+  if (minutes > 0) return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
+  return `${seconds}s`
+}
+
+function summarizeStepItems(steps: string[]): string[] {
+  const counts = new Map<string, number>()
+  for (const step of steps) counts.set(step, (counts.get(step) ?? 0) + 1)
+  return [...counts].map(([step, n]) => (n > 1 ? `${step} (${n} times)` : step))
+}
+
+function buildStepMeta(messages: LiveChatMessage[]): Map<string, StepBlockMeta> {
+  const meta = new Map<string, StepBlockMeta>()
+  let steps: string[] = []
+  let stepsKey = ''
+  let minMs: number | null = null
+  let maxMs: number | null = null
+
+  const flush = () => {
+    if (steps.length) {
+      const durationMs = minMs !== null && maxMs !== null ? maxMs - minMs : 0
+      meta.set(`steps-${stepsKey}`, {
+        count: steps.length,
+        items: summarizeStepItems(steps),
+        durationLabel: formatDuration(durationMs),
+      })
+    }
+    steps = []
+    stepsKey = ''
+    minMs = null
+    maxMs = null
+  }
+
+  for (const message of messages) {
+    if (message.text) {
+      flush()
+    }
+    if (message.steps.length) {
+      if (!steps.length) stepsKey = message.key
+      steps.push(...message.steps)
+      const ts = message.timestamp ? Date.parse(message.timestamp) : Number.NaN
+      if (!Number.isNaN(ts)) {
+        minMs = minMs === null ? ts : Math.min(minMs, ts)
+        maxMs = maxMs === null ? ts : Math.max(maxMs, ts)
+      }
+    }
+  }
+  flush()
+  return meta
+}
+
+function ProviderGlyph({ provider }: { provider: Provider }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-slate-200/80 bg-slate-100 text-slate-600 dark:border-slate-700/70 dark:bg-slate-800/90 dark:text-slate-400"
+    >
+      {provider === 'claude' ? (
+        <svg viewBox="0 0 16 16" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+          <path d="M8 2.5v11M2.5 8h11M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" />
+        </svg>
+      ) : provider === 'codex' ? (
+        <svg viewBox="0 0 16 16" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3.5 5l3 3-3 3M8.5 11h4" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 16 16" className="h-3 w-3" fill="currentColor">
+          <path d="M8 1.5l1.7 4.8L14.5 8l-4.8 1.7L8 14.5l-1.7-4.8L1.5 8l4.8-1.7L8 1.5z" />
+        </svg>
+      )}
+    </span>
+  )
+}
+
 export interface LiveChatViewProps {
   chat: LiveChat
   /** Optional custom header (e.g. modal drawer header with close button). */
@@ -100,6 +187,7 @@ export default function LiveChatView({
   const [error, setError] = useState('')
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [artifacts, setArtifacts] = useState<AntigravityArtifact[]>([])
+  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({})
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickToBottom = useRef(true)
   const heightBeforeEarlier = useRef<number | null>(null)
@@ -120,6 +208,7 @@ export default function LiveChatView({
     setLoaded(false)
     setError('')
     setLoadingEarlier(false)
+    setExpandedSteps({})
     stickToBottom.current = true
     heightBeforeEarlier.current = null
   }, [chat.source, chat.id])
@@ -216,24 +305,51 @@ export default function LiveChatView({
   }
 
   const blocks = useMemo(() => toBlocks(page.messages), [page.messages])
+  const stepMeta = useMemo(() => buildStepMeta(page.messages), [page.messages])
   const name = PROVIDER_NAMES[chat.provider]
   const working = chat.state === 'working'
 
+  const toggleSteps = (key: string) => {
+    setExpandedSteps((prev) => ({ ...prev, [key]: !prev[key] }))
+  }
+
   return (
-    <div data-testid="live-chat-view" className="flex min-h-0 flex-1 flex-col">
+    <div
+      data-testid="live-chat-view"
+      className="flex min-h-0 flex-1 flex-col bg-white dark:bg-[#0B0F18]"
+    >
       {header !== undefined ? (
         header
       ) : showHeader ? (
-        <header className="flex shrink-0 items-center gap-3 border-b border-slate-200 dark:border-slate-800 px-4 py-2.5">
+        <header className="flex shrink-0 items-center gap-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B0F18] px-4 py-2.5">
           <ProviderTag provider={chat.provider} />
           <div className="min-w-0 flex-1">
-            <h2 className="truncate text-base font-semibold text-slate-900 dark:text-slate-100">
-              {chat.title}
-            </h2>
-            <p className="truncate text-xs text-slate-600 dark:text-slate-400">
-              {[chat.app, chat.project, working ? 'Working' : quietLabel(chat.age_seconds)]
-                .filter(Boolean)
-                .join(' · ')}
+            <div className="flex min-w-0 items-center gap-2">
+              <h2 className="truncate text-base font-semibold text-slate-900 dark:text-slate-100">
+                {chat.title}
+              </h2>
+              {showReadOnlyBanner && (
+                <span
+                  data-testid="live-chat-readonly-badge"
+                  title={`Live read-only view from ${chat.app}. To reply, open ${chat.app} or continue below.`}
+                  className="inline-flex shrink-0 items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-400"
+                >
+                  Read-only
+                </span>
+              )}
+            </div>
+            <p className="flex items-center gap-1.5 truncate text-xs text-slate-600 dark:text-slate-400">
+              {working && (
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 motion-safe:animate-pulse"
+                  aria-hidden="true"
+                />
+              )}
+              <span className="truncate">
+                {[chat.app, chat.project, working ? 'Working' : quietLabel(chat.age_seconds)]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
             </p>
           </div>
           {artifacts.length > 0 && onOpenFileInWorkspace && (
@@ -259,21 +375,6 @@ export default function LiveChatView({
         </header>
       ) : null}
 
-      {showReadOnlyBanner && (
-        <div
-          data-testid="live-chat-readonly-banner"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/70 px-4 py-1.5 text-xs text-slate-600 dark:text-slate-400"
-        >
-          <span>Read-only live view</span>
-          {working && (
-            <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400">
-              <span className="h-2 w-2 rounded-full bg-emerald-500 motion-safe:animate-pulse" aria-hidden="true" />
-              Updating live
-            </span>
-          )}
-        </div>
-      )}
-
       <div
         ref={scrollRef}
         data-testid="live-chat-scroll"
@@ -283,13 +384,13 @@ export default function LiveChatView({
           const el = event.currentTarget
           stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX
         }}
-        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-4"
+        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-white dark:bg-[#0B0F18] px-5 py-5"
       >
         {!loaded && !error && (
           <p className="text-sm text-slate-600 dark:text-slate-400">Opening chat...</p>
         )}
         {page.earlier !== null && (
-          <div className="mb-4 text-center">
+          <div className="mb-5 text-center">
             <button
               type="button"
               onClick={() => void showEarlier()}
@@ -303,32 +404,91 @@ export default function LiveChatView({
         {loaded && blocks.length === 0 && (
           <p className="text-sm text-slate-600 dark:text-slate-400">No messages to show yet.</p>
         )}
-        <div className="flex flex-col gap-3">
-          {blocks.map((block) =>
-            block.kind === 'steps' ? (
-              <p
-                key={block.key}
-                data-testid="live-chat-steps"
-                className="px-1 text-xs text-slate-600 dark:text-slate-400 [overflow-wrap:anywhere]"
-              >
-                {block.text}
-              </p>
-            ) : (
+        <div className="space-y-6">
+          {blocks.map((block) => {
+            if (block.kind === 'steps') {
+              const meta = stepMeta.get(block.key)
+              const count = meta?.count ?? 1
+              const items = meta?.items ?? [block.text]
+              const durationLabel = meta?.durationLabel ?? ''
+              const isExpanded = Boolean(expandedSteps[block.key])
+              const summaryLabel = `${count === 1 ? '1 action' : `${count} actions`}${
+                durationLabel ? ` · ${durationLabel}` : ''
+              }`
+
+              return (
+                <div key={block.key} data-testid="live-chat-steps" className="py-0.5">
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    onClick={() => toggleSteps(block.key)}
+                    className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`inline-block text-slate-400 dark:text-slate-500 transition-transform ${
+                        isExpanded ? 'rotate-90' : ''
+                      }`}
+                    >
+                      ›
+                    </span>
+                    <span>{summaryLabel}</span>
+                  </button>
+                  <div
+                    data-testid="live-chat-steps-details"
+                    hidden={!isExpanded}
+                    className="mt-1.5 ml-3 border-l-2 border-slate-200 dark:border-slate-800 pl-3 py-0.5 text-xs text-slate-600 dark:text-slate-400 [overflow-wrap:anywhere]"
+                  >
+                    {items.length > 1 ? (
+                      <ul className="space-y-1">
+                        {items.map((item, idx) => (
+                          <li key={`${item}-${idx}`}>{item}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p>{block.text}</p>
+                    )}
+                  </div>
+                </div>
+              )
+            }
+
+            const ts = clock(block.message.timestamp)
+            if (block.message.role === 'user') {
+              return (
+                <article
+                  key={block.key}
+                  data-testid="live-chat-user-message"
+                  className="ml-auto max-w-[82%] rounded-2xl border border-blue-500/20 bg-blue-500/10 dark:bg-blue-500/15 px-4 py-2.5"
+                >
+                  <p className="mb-1 flex items-center justify-between gap-3 text-xs">
+                    <span className="font-semibold text-blue-900 dark:text-blue-200">You</span>
+                    {ts && <span className="font-normal text-slate-500 dark:text-slate-400">{ts}</span>}
+                  </p>
+                  <div className="chat-bubble-content text-sm leading-relaxed text-slate-900 dark:text-slate-100 [overflow-wrap:anywhere]">
+                    {renderMarkdown(block.message.text)}
+                  </div>
+                  {block.message.truncated && (
+                    <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
+                      This message is very long. Open {chat.app} to read the rest.
+                    </p>
+                  )}
+                </article>
+              )
+            }
+
+            return (
               <article
                 key={block.key}
-                className={`max-w-full rounded-xl border px-4 py-3 ${
-                  block.message.role === 'user'
-                    ? 'border-blue-500/30 bg-blue-500/10'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900'
-                }`}
+                data-testid="live-chat-assistant-message"
+                className="max-w-full py-0.5"
               >
-                <p className="mb-1 flex items-center justify-between gap-3 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  <span>{block.message.role === 'user' ? 'You' : name}</span>
-                  <span className="font-normal text-slate-600 dark:text-slate-400">
-                    {clock(block.message.timestamp)}
-                  </span>
+                <p className="mb-1.5 flex items-center gap-2 text-xs">
+                  <ProviderGlyph provider={chat.provider} />
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">{name}</span>
+                  {ts && <span className="font-normal text-slate-500 dark:text-slate-400">{ts}</span>}
                 </p>
-                <div className="chat-bubble-content text-sm leading-relaxed [overflow-wrap:anywhere]">
+                <div className="chat-bubble-content text-sm leading-relaxed text-slate-900 dark:text-slate-100 [overflow-wrap:anywhere]">
                   {renderMarkdown(block.message.text)}
                 </div>
                 {block.message.truncated && (
@@ -337,8 +497,8 @@ export default function LiveChatView({
                   </p>
                 )}
               </article>
-            ),
-          )}
+            )
+          })}
         </div>
         {error && (
           <p role="alert" className="mt-4 text-sm text-amber-700 dark:text-amber-300">
@@ -350,7 +510,7 @@ export default function LiveChatView({
       {footer !== undefined ? (
         footer
       ) : (
-        <footer className="shrink-0 border-t border-slate-200 dark:border-slate-800 px-4 py-2 text-xs text-slate-600 dark:text-slate-400">
+        <footer className="shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B0F18] px-4 py-2 text-xs text-slate-600 dark:text-slate-400">
           You can read this chat here. To reply, open {chat.app}.
         </footer>
       )}
