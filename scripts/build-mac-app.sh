@@ -818,13 +818,20 @@ fi
 DMG_PATH="$OUT_DIR/yourOS.dmg"
 if [ "$SKIP_DMG" -eq 0 ]; then
   echo "[8/8] Packaging $DMG_PATH..."
-  DMG_STAGE="$STAGE_WORK/dmg-root"
-  mkdir -p "$DMG_STAGE"
-  ditto "$APP_BUNDLE" "$DMG_STAGE/yourOS.app"
-  ln -s /Applications "$DMG_STAGE/Applications"
 
-  rm -f "$DMG_PATH"
-  hdiutil create -volname "yourOS" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
+  # Approve the app itself first and attach Apple's ticket to it, so the copy a
+  # person drags to Applications still opens on a Mac that is offline.
+  if [ -n "$NOTARY_PROFILE" ]; then
+    APP_ZIP="$STAGE_WORK/yourOS-notarize.zip"
+    ditto -c -k --keepParent "$APP_BUNDLE" "$APP_ZIP"
+    echo "  Submitting yourOS.app for Apple notarization (profile: $NOTARY_PROFILE)..."
+    xcrun notarytool submit "$APP_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$APP_BUNDLE"
+    xcrun stapler validate "$APP_BUNDLE"
+    rm -f "$APP_ZIP"
+  fi
+
+  bash "$REPO_ROOT/scripts/make-mac-dmg.sh" "$APP_BUNDLE" "$DMG_PATH"
 
   if [ "$SIGN_IDENTITY" != "-" ]; then
     codesign --force "$TS_FLAG" --sign "$SIGN_IDENTITY" "$DMG_PATH"
