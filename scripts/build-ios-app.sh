@@ -47,6 +47,7 @@ if [ "$MODE" = "archive" ]; then
     -destination "generic/platform=iOS" \
     -derivedDataPath "$DERIVED_DATA" \
     -archivePath "$ARCHIVE_PATH" \
+    -allowProvisioningUpdates \
     archive
   echo "[ios] Archive complete: $ARCHIVE_PATH"
 else
