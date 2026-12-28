@@ -253,7 +253,21 @@ def _load_quota_windows(
         "seven_day": "7-day window",
     }
 
-    for win_key in ("five_hour", "seven_day"):
+    def _window_label(wk: str) -> str:
+        if wk in labels:
+            return labels[wk]
+        if wk.endswith("h") and wk[:-1].isdigit():
+            return f"{wk[:-1]}-hour window"
+        if wk.endswith("m") and wk[:-1].isdigit():
+            return f"{wk[:-1]}-minute window"
+        return wk
+
+    ordered_keys = [
+        "five_hour",
+        "seven_day",
+        *(k for k in sorted(snapshots.keys()) if k not in ("five_hour", "seven_day")),
+    ]
+    for win_key in ordered_keys:
         snap = snapshots.get(win_key)
         if not snap:
             continue
@@ -284,7 +298,7 @@ def _load_quota_windows(
         windows.append(
             {
                 "window_key": win_key,
-                "label": labels.get(win_key, win_key),
+                "label": _window_label(win_key),
                 "status": final_status,
                 "used_percent": float(used_pct) if used_pct is not None else None,
                 "resets_at_epoch": resets_int,

@@ -52,12 +52,35 @@ def _safe_opt_float(val: Any) -> Optional[float]:
 
 
 def _safe_opt_int(val: Any) -> Optional[int]:
-    if val is None:
+    if isinstance(val, bool) or val is None:
         return None
     try:
         return int(val)
     except (TypeError, ValueError):
         return None
+
+
+def classify_codex_rate_limit_window(field_name: str, win: dict[str, Any]) -> str:
+    """Classify a Codex rate-limit window by its actual reported duration when present.
+
+    Falls back to ``primary -> five_hour``, ``secondary -> seven_day`` only when
+    no positive window duration is reported.
+    """
+    raw_mins = None
+    for key in ("windowDurationMins", "window_minutes", "windowMinutes", "window_duration_mins"):
+        if win.get(key) is not None:
+            raw_mins = win.get(key)
+            break
+    duration_mins = _safe_opt_int(raw_mins)
+    if duration_mins is not None and duration_mins > 0:
+        if duration_mins <= 360:
+            return "five_hour"
+        if duration_mins >= 1440:
+            return "seven_day"
+        if duration_mins % 60 == 0:
+            return f"{duration_mins // 60}h"
+        return f"{duration_mins}m"
+    return "five_hour" if field_name == "primary" else "seven_day"
 
 
 def discover_codex_session_files(codex_dir: Optional[Path] = None) -> list[Path]:
@@ -182,9 +205,10 @@ def parse_codex_session_batch(
                 cur_state["plan_type"] = plan_tier
             effective_plan = plan_tier or cur_state.get("plan_type")
 
-            for field_name, win_key in (("primary", "five_hour"), ("secondary", "seven_day")):
+            for field_name in ("primary", "secondary"):
                 win = rate_limits.get(field_name)
                 if isinstance(win, dict):
+                    win_key = classify_codex_rate_limit_window(field_name, win)
                     quotas.append(
                         QuotaSnapshotRecord(
                             provider="codex",

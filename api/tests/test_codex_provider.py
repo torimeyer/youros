@@ -580,3 +580,49 @@ async def test_codex_multi_step_tool_turn_sums_tokens_and_logs_unique_event(code
     assert ev["total_input_tokens"] == 320
     assert ev["output_tokens"] == 75
     assert ev["total_tokens"] == 395
+
+
+@pytest.mark.asyncio
+async def test_codex_live_turn_splits_cached_input_and_reasoning_tokens(codex, monkeypatch):
+    from services.usage_ledger import get_usage_ledger
+
+    monkeypatch.setenv("FAKE_CODEX_MODEL", "gpt-5.4-codex")
+    codex.mode("cached_tokens")
+
+    out, ws = await say([user("summarize")], tab="t-cached")
+    assert out == "Cached reply"
+    assert ws.sent[-1] == {"type": "done", "usage": {"input_tokens": 16460, "output_tokens": 115}}
+
+    ledger = get_usage_ledger()
+    rows = ledger.query_events(provider="codex")
+    live_rows = [r for r in rows if r["event_id"] == "codex_live:thr1:t1"]
+    assert len(live_rows) == 1
+    ev = live_rows[0]
+    assert ev["breakdown_available"] == 1
+    assert ev["cache_read_tokens"] == 11136
+    assert ev["new_input_tokens"] == 5324
+    assert ev["total_input_tokens"] == 16460
+    assert ev["output_tokens"] == 115
+    assert ev["reasoning_tokens"] == 40
+    assert ev["total_tokens"] == 16575
+
+
+@pytest.mark.asyncio
+async def test_codex_rate_limits_classifies_window_by_actual_duration(codex, monkeypatch):
+    from services.usage_ledger import get_usage_ledger
+
+    monkeypatch.setattr(
+        chatgpt_sign_in,
+        "status",
+        lambda: {"state": "ready", "email": "weekly@example.com", "waiting": False, "problem": ""},
+    )
+    codex.mode("rate_limits_weekly_only")
+    out, _ws = await say([user("check weekly limit")], tab="t-weekly-only")
+    assert out == "Hello"
+
+    ledger = get_usage_ledger()
+    snapshots = ledger.get_quota_snapshots("codex", account_key="weekly@example.com")
+    assert set(snapshots.keys()) == {"seven_day"}
+    assert snapshots["seven_day"]["used_percent"] == pytest.approx(44.0)
+    assert snapshots["seven_day"]["resets_at_epoch"] == 1799042400
+    assert snapshots["seven_day"]["plan_tier"] == "pro"

@@ -692,5 +692,106 @@ describe('ChatModelPicker', () => {
       await screen.findByTestId('chat-model-option-gpt-5.3-codex')
       expect(screen.queryByRole('link', { name: 'Manage usage' })).not.toBeInTheDocument()
     })
+
+    it('surfaces 5h or 7d cooldown prominently even when the other window is ok', async () => {
+      mockFetchOk()
+      const nowSec = Math.floor(Date.now() / 1000)
+      vi.mocked(api.get).mockResolvedValueOnce({
+        generated_at: '2026-12-28T20:00:00Z',
+        claude: {
+          quota_windows: [],
+          model_limits: [
+            {
+              model_id: 'claude-sonnet-5-5',
+              display_name: 'Sonnet 5.5',
+              provider: 'claude',
+              last_used_epoch: nowSec - 60,
+              five_hour: {
+                requests: 12,
+                tokens: 90_000,
+                status: 'cooldown_rejected',
+                used_percent: null,
+                resets_at_epoch: nowSec + 2700,
+                resets_at_iso: null,
+                observed_at_epoch: nowSec - 30,
+                observed_at_iso: null,
+                is_expired: false,
+                scope: 'provider_shared',
+              },
+              seven_day: {
+                requests: 18,
+                tokens: 140_000,
+                status: 'ok',
+                used_percent: 11,
+                resets_at_epoch: nowSec + 400_000,
+                resets_at_iso: null,
+                observed_at_epoch: nowSec - 30,
+                observed_at_iso: null,
+                is_expired: false,
+                scope: 'provider_shared',
+              },
+            },
+            {
+              model_id: 'claude-opus-5-5',
+              display_name: 'Opus 5.5',
+              provider: 'claude',
+              last_used_epoch: nowSec - 120,
+              five_hour: {
+                requests: 3,
+                tokens: 20_000,
+                status: 'ok',
+                used_percent: 25,
+                resets_at_epoch: nowSec + 3600,
+                resets_at_iso: null,
+                observed_at_epoch: nowSec - 30,
+                observed_at_iso: null,
+                is_expired: false,
+                scope: 'provider_shared',
+              },
+              seven_day: {
+                requests: 40,
+                tokens: 500_000,
+                status: 'cooldown_rejected',
+                used_percent: null,
+                resets_at_epoch: nowSec + 7200,
+                resets_at_iso: null,
+                observed_at_epoch: nowSec - 30,
+                observed_at_iso: null,
+                is_expired: false,
+                scope: 'provider_shared',
+              },
+            },
+          ],
+        },
+        gemini: { quota_windows: [], model_limits: [] },
+        codex: { quota_windows: [], model_limits: [] },
+      })
+
+      render(
+        <ChatModelPicker
+          provider="claude"
+          selectedModelId="claude-sonnet-5-5"
+          onSelectModel={vi.fn()}
+          claudePathway="auto"
+          onSelectClaudePathway={vi.fn()}
+          geminiPathway="auto"
+          onSelectGeminiPathway={vi.fn()}
+        />,
+      )
+
+      fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+      await waitFor(() => expect(api.get).toHaveBeenCalledWith('/usage/model-limits'))
+
+      const sonnetBtn = screen.getByTestId('chat-model-option-claude-sonnet-5-5')
+      expect(sonnetBtn).toHaveTextContent(/5h cooldown/i)
+      expect(sonnetBtn).toHaveTextContent(/Resets in/i)
+      expect(sonnetBtn).toHaveTextContent('7d 11%')
+      expect(sonnetBtn.innerHTML).toMatch(/text-(red|amber)-/)
+
+      const opusBtn = screen.getByTestId('chat-model-option-claude-opus-5-5')
+      expect(opusBtn).toHaveTextContent(/7d cooldown/i)
+      expect(opusBtn).toHaveTextContent('5h 25%')
+      expect(opusBtn.innerHTML).toMatch(/text-(red|amber)-/)
+    })
   })
 })

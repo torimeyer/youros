@@ -274,6 +274,34 @@ function formatModelLimitHint(
   if (!limit) return null
   const fiveOk = limit.five_hour.status === 'ok' && limit.five_hour.used_percent != null
   const sevenOk = limit.seven_day.status === 'ok' && limit.seven_day.used_percent != null
+  const fiveCooldown = limit.five_hour.status === 'cooldown_rejected'
+  const sevenCooldown = limit.seven_day.status === 'cooldown_rejected'
+
+  if (fiveCooldown || sevenCooldown) {
+    const parts: string[] = []
+    if (fiveCooldown && sevenCooldown) {
+      const resetEpoch = limit.five_hour.resets_at_epoch ?? limit.seven_day.resets_at_epoch
+      parts.push('Cooldown')
+      if (resetEpoch) parts.push(formatCountdownUntil(resetEpoch))
+    } else if (fiveCooldown) {
+      parts.push('5h cooldown')
+      if (limit.five_hour.resets_at_epoch) {
+        parts.push(formatCountdownUntil(limit.five_hour.resets_at_epoch))
+      }
+      if (sevenOk) {
+        parts.push(`7d ${Math.round(limit.seven_day.used_percent!)}%`)
+      }
+    } else {
+      parts.push('7d cooldown')
+      if (limit.seven_day.resets_at_epoch) {
+        parts.push(formatCountdownUntil(limit.seven_day.resets_at_epoch))
+      }
+      if (fiveOk) {
+        parts.push(`5h ${Math.round(limit.five_hour.used_percent!)}%`)
+      }
+    }
+    return { text: parts.join(' · '), toneClass: 'text-red-600 dark:text-red-400' }
+  }
 
   if (fiveOk || sevenOk) {
     const parts: string[] = []
@@ -291,18 +319,6 @@ function formatModelLimitHint(
           ? 'text-amber-600 dark:text-amber-400'
           : 'text-slate-500 dark:text-slate-400'
     return { text: parts.join(' · '), toneClass }
-  }
-
-  if (
-    limit.five_hour.status === 'cooldown_rejected' ||
-    limit.seven_day.status === 'cooldown_rejected'
-  ) {
-    const resetEpoch =
-      limit.five_hour.status === 'cooldown_rejected'
-        ? limit.five_hour.resets_at_epoch
-        : limit.seven_day.resets_at_epoch
-    const text = resetEpoch ? `Cooldown · ${formatCountdownUntil(resetEpoch)}` : 'Cooldown'
-    return { text, toneClass: 'text-amber-700 dark:text-amber-400' }
   }
 
   if (limit.five_hour.requests > 0 || limit.seven_day.requests > 0) {

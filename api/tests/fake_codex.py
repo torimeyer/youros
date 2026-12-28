@@ -129,6 +129,47 @@ for line in sys.stdin:
                     }
                 },
             )
+        if mode == "rate_limits_weekly_only":
+            out(
+                method="account/rateLimits/updated",
+                params={
+                    "rateLimits": {
+                        "planType": "pro",
+                        "primary": {
+                            "usedPercent": 44.0,
+                            "resetsAt": 1799042400,
+                            "windowDurationMins": 10080,
+                        },
+                        "secondary": None,
+                    }
+                },
+            )
+        if mode == "cached_tokens":
+            out(
+                method="item/agentMessage/delta",
+                params={"delta": "Cached reply"},
+            )
+            out(
+                method="thread/tokenUsage/updated",
+                params={
+                    "tokenUsage": {
+                        "last": {
+                            "inputTokens": 16460,
+                            "cachedInputTokens": 11136,
+                            "outputTokens": 115,
+                            "reasoningOutputTokens": 40,
+                        },
+                        "total": {
+                            "inputTokens": 16460,
+                            "cachedInputTokens": 11136,
+                            "outputTokens": 115,
+                            "reasoningOutputTokens": 40,
+                        },
+                    }
+                },
+            )
+            out(method="turn/completed", params={"turn": {"status": "completed"}})
+            continue
         if mode == "multi_step_tool":
             out(
                 method="thread/tokenUsage/updated",

@@ -331,6 +331,59 @@ def test_codex_partial_trailing_line_and_rate_limits_snapshot(tmp_path: Path):
     assert ev2.total_tokens == 2000
 
 
+def test_codex_rate_limits_classify_by_window_minutes(tmp_path: Path):
+    log_path = tmp_path / "rollout-window-mins.jsonl"
+    log_path.write_text(
+        "\n".join(
+            [
+                _codex_session_meta(session_id="sess-win-mins"),
+                _codex_turn_context(model="gpt-5-codex"),
+                # Single weekly-only primary window (window_minutes = 10080, secondary = null)
+                _codex_token_count(
+                    ts="2026-12-25T17:00:00Z",
+                    rate_limits={
+                        "plan_type": "pro",
+                        "primary": {
+                            "used_percent": 55.0,
+                            "resets_at": 1798800000,
+                            "window_minutes": 10080,
+                        },
+                        "secondary": None,
+                    },
+                ),
+                # Swapped primary (weekly) + secondary (5h) with explicit window_minutes
+                _codex_token_count(
+                    ts="2026-12-25T17:05:00Z",
+                    rate_limits={
+                        "plan_type": "pro",
+                        "primary": {
+                            "used_percent": 60.0,
+                            "resets_at": 1798800000,
+                            "window_minutes": 10080,
+                        },
+                        "secondary": {
+                            "used_percent": 15.0,
+                            "resets_at": 1798230000,
+                            "window_minutes": 300,
+                        },
+                    },
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    batch = parse_codex_session_batch(log_path, account_key="codex-win-test")
+    assert len(batch.quotas) == 3
+    assert batch.quotas[0].window_key == "seven_day"
+    assert batch.quotas[0].used_percent == pytest.approx(55.0)
+    assert batch.quotas[1].window_key == "seven_day"
+    assert batch.quotas[1].used_percent == pytest.approx(60.0)
+    assert batch.quotas[2].window_key == "five_hour"
+    assert batch.quotas[2].used_percent == pytest.approx(15.0)
+
+
 def test_codex_archived_sqlite_skips_existing_rollouts_and_handles_missing_columns(tmp_path: Path):
     live_rollout = tmp_path / "live-rollout.jsonl"
     live_rollout.write_text("{}\n", encoding="utf-8")

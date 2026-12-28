@@ -276,12 +276,24 @@ def _safe_opt_float(val: Any) -> Optional[float]:
         return None
 
 
+def _pick_int(obj: dict[str, Any], *keys: str) -> int:
+    for key in keys:
+        if obj.get(key) is not None:
+            return _safe_int(obj.get(key))
+    return 0
+
+
+def _has_any_key(obj: dict[str, Any], *keys: str) -> bool:
+    return any(obj.get(key) is not None for key in keys)
+
+
 def _extract_codex_rate_limit_snapshots(
     params: dict[str, Any],
     *,
     account_key: str,
     observed_at: float,
 ) -> list[Any]:
+    from services.usage_adapters.codex import classify_codex_rate_limit_window
     from services.usage_adapters.models import QuotaSnapshotRecord
 
     rate_limits = params.get("rateLimits") if isinstance(params.get("rateLimits"), dict) else params.get("rate_limits")
@@ -291,7 +303,7 @@ def _extract_codex_rate_limit_snapshots(
     plan_tier = str(raw_plan).strip() if raw_plan is not None and str(raw_plan).strip() else None
 
     snapshots: list[QuotaSnapshotRecord] = []
-    for field_name, win_key in (("primary", "five_hour"), ("secondary", "seven_day")):
+    for field_name in ("primary", "secondary"):
         win = rate_limits.get(field_name)
         if not isinstance(win, dict):
             continue
@@ -301,6 +313,7 @@ def _extract_codex_rate_limit_snapshots(
         resets_at = _safe_opt_int(raw_resets)
         if used_pct is None and resets_at is None:
             continue
+        win_key = classify_codex_rate_limit_window(field_name, win)
         snapshots.append(
             QuotaSnapshotRecord(
                 provider="codex",
@@ -435,7 +448,9 @@ async def _ask(
 
     reply, usage, wait, problem = "", {}, FIRST_REPLY_TIMEOUT_S, ""
     turn_input_tokens = 0
+    turn_cached_input_tokens = 0
     turn_output_tokens = 0
+    turn_reasoning_tokens = 0
     saw_usage = False
     active_turn_id: Optional[str] = None
     while True:
@@ -532,40 +547,48 @@ async def _ask(
             if isinstance(token_usage, dict):
                 last = token_usage.get("last")
                 total = token_usage.get("total")
-                if isinstance(last, dict) and any(
-                    last.get(k) is not None for k in ("inputTokens", "outputTokens", "input_tokens", "output_tokens")
-                ):
-                    step_in = _safe_int(
-                        last.get("inputTokens") if last.get("inputTokens") is not None else last.get("input_tokens")
-                    )
-                    step_out = _safe_int(
-                        last.get("outputTokens") if last.get("outputTokens") is not None else last.get("output_tokens")
-                    )
-                    turn_input_tokens += step_in
-                    turn_output_tokens += step_out
+                _usage_keys = (
+                    "inputTokens",
+                    "outputTokens",
+                    "cachedInputTokens",
+                    "reasoningOutputTokens",
+                    "input_tokens",
+                    "output_tokens",
+                    "cached_input_tokens",
+                    "reasoning_output_tokens",
+                )
+                if isinstance(last, dict) and _has_any_key(last, *_usage_keys):
+                    turn_input_tokens += _pick_int(last, "inputTokens", "input_tokens")
+                    turn_cached_input_tokens += _pick_int(last, "cachedInputTokens", "cached_input_tokens")
+                    turn_output_tokens += _pick_int(last, "outputTokens", "output_tokens")
+                    turn_reasoning_tokens += _pick_int(last, "reasoningOutputTokens", "reasoning_output_tokens")
                     saw_usage = True
-                elif isinstance(total, dict) and any(
-                    total.get(k) is not None for k in ("inputTokens", "outputTokens", "input_tokens", "output_tokens")
-                ):
-                    cur_in = _safe_int(
-                        total.get("inputTokens") if total.get("inputTokens") is not None else total.get("input_tokens")
-                    )
-                    cur_out = _safe_int(
-                        total.get("outputTokens") if total.get("outputTokens") is not None else total.get("output_tokens")
-                    )
+                elif isinstance(total, dict) and _has_any_key(total, *_usage_keys):
+                    cur_in = _pick_int(total, "inputTokens", "input_tokens")
+                    cur_cached = _pick_int(total, "cachedInputTokens", "cached_input_tokens")
+                    cur_out = _pick_int(total, "outputTokens", "output_tokens")
+                    cur_reason = _pick_int(total, "reasoningOutputTokens", "reasoning_output_tokens")
                     prev_in = _safe_int(worker.state.get("prev_total_input_tokens"))
+                    prev_cached = _safe_int(worker.state.get("prev_total_cached_input_tokens"))
                     prev_out = _safe_int(worker.state.get("prev_total_output_tokens"))
+                    prev_reason = _safe_int(worker.state.get("prev_total_reasoning_output_tokens"))
                     turn_input_tokens += max(0, cur_in - prev_in)
+                    turn_cached_input_tokens += max(0, cur_cached - prev_cached)
                     turn_output_tokens += max(0, cur_out - prev_out)
+                    turn_reasoning_tokens += max(0, cur_reason - prev_reason)
                     saw_usage = True
                 if isinstance(total, dict):
-                    if total.get("inputTokens") is not None or total.get("input_tokens") is not None:
-                        worker.state["prev_total_input_tokens"] = _safe_int(
-                            total.get("inputTokens") if total.get("inputTokens") is not None else total.get("input_tokens")
+                    if _has_any_key(total, "inputTokens", "input_tokens"):
+                        worker.state["prev_total_input_tokens"] = _pick_int(total, "inputTokens", "input_tokens")
+                    if _has_any_key(total, "cachedInputTokens", "cached_input_tokens"):
+                        worker.state["prev_total_cached_input_tokens"] = _pick_int(
+                            total, "cachedInputTokens", "cached_input_tokens"
                         )
-                    if total.get("outputTokens") is not None or total.get("output_tokens") is not None:
-                        worker.state["prev_total_output_tokens"] = _safe_int(
-                            total.get("outputTokens") if total.get("outputTokens") is not None else total.get("output_tokens")
+                    if _has_any_key(total, "outputTokens", "output_tokens"):
+                        worker.state["prev_total_output_tokens"] = _pick_int(total, "outputTokens", "output_tokens")
+                    if _has_any_key(total, "reasoningOutputTokens", "reasoning_output_tokens"):
+                        worker.state["prev_total_reasoning_output_tokens"] = _pick_int(
+                            total, "reasoningOutputTokens", "reasoning_output_tokens"
                         )
                 if saw_usage:
                     usage = {"input_tokens": turn_input_tokens, "output_tokens": turn_output_tokens}
@@ -599,6 +622,14 @@ async def _ask(
                 from services.usage_ledger import get_usage_ledger
 
                 ts_iso, ts_epoch, local_date = parse_epoch_timestamp(time.time())
+                # Codex inputTokens already includes cachedInputTokens (same rule as usage_adapters/codex.py).
+                new_input_tokens = max(0, turn_input_tokens - turn_cached_input_tokens)
+                has_breakdown = saw_usage and (
+                    turn_input_tokens > 0
+                    or turn_output_tokens > 0
+                    or turn_cached_input_tokens > 0
+                    or turn_reasoning_tokens > 0
+                )
                 event = NormalizedUsageEvent(
                     event_id=f"codex_live:{thread}:{active_turn_id or uuid.uuid4().hex}",
                     provider="codex",
@@ -611,10 +642,15 @@ async def _ask(
                     local_date=local_date,
                     billing_method="subscription",
                     auth_evidence="codex_app_server",
-                    breakdown_available=False,
-                    new_input_tokens=turn_input_tokens,
+                    breakdown_available=has_breakdown,
+                    new_input_tokens=new_input_tokens,
+                    cache_read_tokens=turn_cached_input_tokens,
+                    cache_write_5m_tokens=0,
+                    cache_write_1h_tokens=0,
+                    tool_input_tokens=0,
                     total_input_tokens=turn_input_tokens,
                     output_tokens=turn_output_tokens,
+                    reasoning_tokens=turn_reasoning_tokens,
                     total_tokens=turn_input_tokens + turn_output_tokens,
                     session_id=str(thread),
                     turn_id=active_turn_id,
