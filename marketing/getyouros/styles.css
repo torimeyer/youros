@@ -673,6 +673,7 @@ main {
 
 .showcase-caption {
   margin: 14px 4px 2px;
+  text-align: center;
   color: var(--text-secondary);
   font-size: 0.95rem;
 }
@@ -889,6 +890,7 @@ main {
 /* Subpage hero and doc styles */
 .page-hero {
   padding: 56px 0 32px;
+  text-align: center;
   border-bottom: 1px solid var(--border);
 }
 
@@ -901,19 +903,10 @@ main {
 }
 
 .page-hero p {
-  margin: 0;
+  margin: 0 auto;
   max-width: 65ch;
   color: var(--text-secondary);
   font-size: 1.08rem;
-}
-
-/* Pages whose sections below are centered */
-.page-hero-center {
-  text-align: center;
-}
-
-.page-hero-center p {
-  margin-inline: auto;
 }
 
 .doc-section {

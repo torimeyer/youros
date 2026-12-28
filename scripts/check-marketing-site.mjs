@@ -461,6 +461,16 @@ try {
   page.off('pageerror', onDemoPageError);
 
   // macOS and Linux share an installer, with distro-specific package help.
+  // Every page title is centered, so the pages match each other
+  const notCentered = [];
+  for (const route of ROUTES) {
+    await page.goto(`${baseUrl}${route}`, { waitUntil: 'domcontentloaded' });
+    const align = await page.locator('main h1').evaluate((el) => getComputedStyle(el).textAlign);
+    if (align !== 'center') notCentered.push(`${route} (${align})`);
+  }
+  if (notCentered.length === 0) pass('Page titles are centered on every page');
+  else fail(`Page titles not centered: ${notCentered.join(', ')}`);
+
   // Common questions start closed, and one button opens and closes them all
   for (const route of ['/support', '/about']) {
     await page.goto(`${baseUrl}${route}`, { waitUntil: 'networkidle' });
