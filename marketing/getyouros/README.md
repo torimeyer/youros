@@ -1,13 +1,12 @@
 # getyouros.com site
 
-Static marketing site for `getyouros.com`, designed to (a) rank for "youros" on search engines, (b) give visitors a fast install path and clear product/privacy/roadmap documentation, and (c) provide analytics to measure whether `youros.com` traffic leak to HugeDomains is a real problem.
+Static marketing site for `getyouros.com`, designed to (a) rank for "youros" on search engines, (b) give visitors a fast install path and clear product and privacy documentation, and (c) provide analytics to measure whether `youros.com` traffic leak to HugeDomains is a real problem.
 
 ## Site structure
 
 - `index.html` (`/`): main landing page with the sunset wordmark, product overview, interactive showcase tabs, and quick install snippet.
 - `install.html` (`/install`): platform-specific installation instructions for macOS and Linux.
 - `privacy.html` (`/privacy`): local-first architecture and privacy commitments.
-- `roadmap.html` (`/roadmap`): multi-year product roadmap.
 - `about.html`, `youros-vs-claude-code.html`, and three guide pages: answer the questions people type into search engines and AI assistants.
 - `llms.txt`: plain fact sheet for AI assistants. Keep it in step with the pages.
 - `<32 characters>.txt`: public key file for IndexNow. After publishing, run `node scripts/indexnow-ping-site.mjs` to tell Bing and others what changed.
@@ -132,7 +131,7 @@ After DNS, Pages, and Redirect Rules are live, verify all 5 domains (`getyouros.
 
 ```bash
 # Canonical pages load with valid cert and security headers
-for path in / /install /privacy /roadmap; do
+for path in / /install /privacy /features; do
   curl -sI "https://getyouros.com${path}"
 done
 # expect: HTTP/2 200, content-type: text/html, and CSP / X-Frame-Options headers

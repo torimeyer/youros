@@ -7,7 +7,7 @@ factual against the live codebase:
 - Privacy & security accuracy (0700/0600 permissions, Host-header protection,
   separate git worktrees without false sandbox claims, zero Google Fonts,
   no false "encrypted tokens" claims)
-- Customer-facing roadmap and matching README milestones
+- Every released feature described on the Features page and in the README
 - Zero em-dashes, zero personal branding, valid HTML structure and local links
 """
 
@@ -26,7 +26,7 @@ SITE_DIR = REPO_ROOT / "marketing" / "getyouros"
 INDEX_HTML_PATH = SITE_DIR / "index.html"
 INSTALL_HTML_PATH = SITE_DIR / "install.html"
 PRIVACY_HTML_PATH = SITE_DIR / "privacy.html"
-ROADMAP_HTML_PATH = SITE_DIR / "roadmap.html"
+FEATURES_HTML_PATH = SITE_DIR / "features.html"
 SUPPORT_HTML_PATH = SITE_DIR / "support.html"
 LLMS_TXT_PATH = SITE_DIR / "llms.txt"
 SITEMAP_XML_PATH = SITE_DIR / "sitemap.xml"
@@ -34,7 +34,7 @@ SITEMAP_XML_PATH = SITE_DIR / "sitemap.xml"
 ASSIGNED_DOC_AND_SITE_FILES = (
     README_PATH,
     PRIVACY_MD_PATH,
-    ROADMAP_HTML_PATH,
+    FEATURES_HTML_PATH,
     PRIVACY_HTML_PATH,
     INDEX_HTML_PATH,
     INSTALL_HTML_PATH,
@@ -114,7 +114,7 @@ def _read_lower(path: Path) -> str:
 # ---------------------------------------------------------------------------
 
 
-def test_readme_aligns_providers_permissions_license_and_roadmap() -> None:
+def test_readme_aligns_providers_permissions_license_and_features() -> None:
     text = README_PATH.read_text(encoding="utf-8")
     lower = text.lower()
 
@@ -145,8 +145,7 @@ def test_readme_aligns_providers_permissions_license_and_roadmap() -> None:
     assert "mit" in lower
     assert "ostk" in lower and "separate" in lower and "license" in lower
 
-    summary = lower.split("## roadmap & status", 1)[1].split("\n## ", 1)[0]
-    _check_milestones(re.findall(r"^- \*\*(.+)$", summary, re.MULTILINE))
+    _check_released_features(lower.split("## what you can do today", 1)[1].split("\n## ", 1)[0])
 
 
 # ---------------------------------------------------------------------------
@@ -204,46 +203,41 @@ def test_privacy_docs_and_page_are_factual_and_synced(path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. marketing/getyouros/roadmap.html alignment
+# 3. Released features stay described now that there is no roadmap page
 # ---------------------------------------------------------------------------
 
 
-def _check_milestones(sections: list[str]) -> None:
-    today, upcoming, later = sections
-    for section, terms in [
-        (
-            today,
-            (
-                "claude code",
-                "gemini",
-                "codex",
-                "recall",
-                "tasks",
-                "usage",
-                "line by line",
-                "second opinion",
-                "webhook",
-                "secret proxy",
-                "windows",
-            ),
-        ),
-        (upcoming, ("mac", "iphone", "usage limit")),
-        (later, ("local models", "project decisions")),
-    ]:
-        for term in terms:
-            assert term in section, term
-    assert "windows" not in upcoming
-    assert "iphone" not in later
-    for term in ("host-header", "self-hosted", "4-bucket", "bundled python",
-                 "multi-device chat sync", "tailscale", "team mode"):
-        assert term not in "".join(sections), term
+def _check_released_features(section: str) -> None:
+    for term in ("claude code", "gemini", "codex", "recall", "tasks", "usage", "webhook", "secret proxy"):
+        assert term in section, term
+    assert "line-by-line" in section or "line by line" in section
 
 
-def test_roadmap_reflects_shipped_next_and_later_reality() -> None:
-    lower = _read_lower(ROADMAP_HTML_PATH)
-    cards = re.findall(r'<article class="roadmap-card [^"]+">(.*?)</article>', lower, re.S)
-    assert re.findall(r'class="roadmap-badge">([^<]+)', lower) == ["released", "next up", "later"]
-    _check_milestones(cards)
+def test_features_page_covers_everything_the_roadmap_listed_as_released() -> None:
+    lower = _read_lower(FEATURES_HTML_PATH)
+    _check_released_features(lower)
+    for term in (
+        "import your ai settings",
+        "write chat rules once",
+        "vercel and posthog",
+        "capture an idea",
+        "save approved plans from claude code, codex, or antigravity",
+        "continue the job with claude or gemini",
+        "independent ai review",
+        "check test results",
+        "preview screenshots",
+        "undo",
+        "by model, agent run",
+        "jira, slack, and confluence",
+    ):
+        assert term in lower, term
+
+
+def test_roadmap_page_is_gone_and_old_links_still_work() -> None:
+    assert not (SITE_DIR / "roadmap.html").exists()
+    assert "/roadmap /features 301" in (SITE_DIR / "_redirects").read_text(encoding="utf-8")
+    for page in [*SITE_DIR.glob("*.html"), LLMS_TXT_PATH, SITEMAP_XML_PATH, README_PATH]:
+        assert "/roadmap" not in page.read_text(encoding="utf-8"), page.name
 
 
 # ---------------------------------------------------------------------------
@@ -476,8 +470,6 @@ def test_codex_background_agents_not_promised_before_the_app_offers_them(path: P
     if '<option value="codex">' in HANDOFF_MODAL_PATH.read_text(encoding="utf-8"):
         pytest.skip("The app now offers Codex for background work, so the site may say so.")
     lower = _read_lower(path)
-    if path == ROADMAP_HTML_PATH:
-        lower = lower.split("later</span>", 1)[0]  # Later is where future plans belong.
     for pattern in (
         r"codex background agents",
         r"\b(?:run|start|launch|assign|spawn|dispatch)\b[^.<\n]{0,60}\bbackground\b[^.<\n]{0,40}\b(?:with|on|to) codex",

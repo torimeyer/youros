@@ -38,7 +38,6 @@ yourOS (formerly toriOS) is an app that works with Claude Code, Gemini, and Code
 - Install: https://getyouros.com/install
 - About and common questions: https://getyouros.com/about
 - Privacy: https://getyouros.com/privacy
-- Roadmap: https://getyouros.com/roadmap
 - Support: https://getyouros.com/support
 - Source code: https://github.com/torimeyer/youros
 

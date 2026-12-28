@@ -83,7 +83,7 @@ const baseUrl = `http://127.0.0.1:${port}`;
 
 const ROUTES = [
   '/', '/features', '/demo', '/install', '/about', '/claude-code-memory', '/parallel-claude-code-agents',
-  '/claude-and-gemini-together', '/youros-vs-claude-code', '/privacy', '/roadmap', '/support',
+  '/claude-and-gemini-together', '/youros-vs-claude-code', '/privacy', '/support',
 ];
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900 },
