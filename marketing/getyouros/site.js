@@ -517,4 +517,26 @@
       });
     });
   });
+
+  // Common questions: one button opens or closes every answer
+  Array.prototype.slice.call(document.querySelectorAll("[data-faq]")).forEach(function (faq) {
+    var button = faq.querySelector("[data-faq-toggle]");
+    var answers = Array.prototype.slice.call(faq.querySelectorAll("details"));
+    if (!button || !answers.length) return;
+
+    function allOpen() {
+      return answers.every(function (item) { return item.open; });
+    }
+    function updateLabel() {
+      button.textContent = allOpen() ? "Collapse all" : "Expand all";
+    }
+
+    button.addEventListener("click", function () {
+      var open = !allOpen();
+      answers.forEach(function (item) { item.open = open; });
+      updateLabel();
+    });
+    answers.forEach(function (item) { item.addEventListener("toggle", updateLabel); });
+    button.hidden = false;
+  });
 })();

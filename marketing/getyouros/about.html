@@ -17,8 +17,8 @@
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <meta name="theme-color" content="#020617">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=8">
-<script src="/site.js?v=6" defer></script>
+<link rel="stylesheet" href="/styles.css?v=9">
+<script src="/site.js?v=7" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -49,7 +49,7 @@
       "name": "Is yourOS a real operating system?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "No. It is an app that runs on macOS, Linux, or Windows and gives your AI tools one shared home."
+        "text": "It is one for your AI agents, not for your computer. yourOS is built on ostk, which does for agents some of what an operating system does for apps: it keeps track of their work, lets them share it, and helps stop them from overwriting each other. It runs on top of macOS, Linux, or Windows and does not replace them."
       }
     },
     {
@@ -179,7 +179,6 @@
 <main id="main-content">
   <section class="page-hero">
     <div class="container container-narrow">
-      <span class="section-eyebrow">About</span>
       <h1>What yourOS is and who it is for</h1>
       <p>yourOS is a free workspace that keeps your plans, tasks, memory, and AI agents together on your own computer.</p>
     </div>
@@ -202,27 +201,40 @@
 
   <section class="doc-section">
     <div class="container container-narrow">
-      <h2>Common questions</h2>
-      <h3>Is yourOS a real operating system?</h3>
-      <p>No. It is an app that runs on macOS, Linux, or Windows and gives your AI tools one shared home.</p>
-
-      <h3>How much does it cost?</h3>
-      <p>yourOS is free and open source. You pay only for the AI you use, such as a Claude subscription.</p>
-
-      <h3>Do I need an API key?</h3>
-      <p>No. yourOS works with the Claude, Google, and ChatGPT plans you already have. Google AI Pro and Ultra work through Antigravity, Google's own app. You can add an Anthropic or Gemini API key if you prefer.</p>
-
-      <h3>Do I need to know how to code?</h3>
-      <p>No, but you need to be comfortable pasting a few commands to install it. After that, you work in plain language in your browser.</p>
-
-      <h3>What is Work mode?</h3>
-      <p>An optional setting that adds Slack, Jira, and Confluence, plus summary pages for your projects. It is off until you turn it on. Team mode, for several people sharing a workspace, is separate and stays off when you use yourOS on your own.</p>
-
-      <h3>What is ostk?</h3>
-      <p>The open source software underneath yourOS. It keeps track of your tasks, what blocks what, saved context, and what changed. yourOS is the part you see and use. The installer sets up both.</p>
-
-      <h3>Is yourOS the same as toriOS?</h3>
-      <p>Yes. It started as toriOS. During setup you name your own copy, so yours could be alexOS or anything you like.</p>
+      <div class="faq" data-faq>
+        <div class="faq-header">
+          <h2>Common questions</h2>
+          <button type="button" class="faq-toggle" data-faq-toggle hidden>Expand all</button>
+        </div>
+        <details>
+          <summary><h3>Is yourOS a real operating system?</h3></summary>
+          <p>It is one for your AI agents, not for your computer. yourOS is built on <a href="https://ostk.ai/" target="_blank" rel="noopener noreferrer">ostk</a>, which does for agents some of what an operating system does for apps: it keeps track of their work, lets them share it, and helps stop them from overwriting each other. It runs on top of macOS, Linux, or Windows and does not replace them.</p>
+        </details>
+        <details>
+          <summary><h3>How much does it cost?</h3></summary>
+          <p>yourOS is free and open source. You pay only for the AI you use, such as a Claude subscription.</p>
+        </details>
+        <details>
+          <summary><h3>Do I need an API key?</h3></summary>
+          <p>No. yourOS works with the Claude, Google, and ChatGPT plans you already have. Google AI Pro and Ultra work through Antigravity, Google's own app. You can add an Anthropic or Gemini API key if you prefer.</p>
+        </details>
+        <details>
+          <summary><h3>Do I need to know how to code?</h3></summary>
+          <p>No, but you need to be comfortable pasting a few commands to install it. After that, you work in plain language in your browser.</p>
+        </details>
+        <details>
+          <summary><h3>What is Work mode?</h3></summary>
+          <p>An optional setting that adds Slack, Jira, and Confluence, plus summary pages for your projects. It is off until you turn it on. Team mode, for several people sharing a workspace, is separate and stays off when you use yourOS on your own.</p>
+        </details>
+        <details>
+          <summary><h3>What is ostk?</h3></summary>
+          <p>The open source software underneath yourOS. It keeps track of your tasks, what blocks what, saved context, and what changed. yourOS is the part you see and use. The installer sets up both.</p>
+        </details>
+        <details>
+          <summary><h3>Is yourOS the same as toriOS?</h3></summary>
+          <p>Yes. It started as toriOS. During setup you name your own copy, so yours could be alexOS or anything you like.</p>
+        </details>
+      </div>
     </div>
   </section>
 

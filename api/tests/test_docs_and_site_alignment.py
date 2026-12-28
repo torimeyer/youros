@@ -566,3 +566,9 @@ def test_no_page_says_windows_is_unsupported(path: Path) -> None:
     lower = _read_lower(path)
     for stale in ("runs on macos and linux.", "only through wsl2", "natively on windows, or in the cloud"):
         assert stale not in lower, f"{path.name}: {stale}"
+
+
+@pytest.mark.parametrize("path", sorted(SITE_DIR.glob("*.html")), ids=lambda p: p.name)
+def test_no_small_label_above_the_main_heading(path: Path) -> None:
+    before_heading = path.read_text(encoding="utf-8").split("<main", 1)[1].split("<h1", 1)[0]
+    assert "section-eyebrow" not in before_heading

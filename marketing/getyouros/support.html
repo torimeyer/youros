@@ -21,8 +21,8 @@
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <meta name="theme-color" content="#020617">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=8">
-<script src="/site.js?v=6" defer></script>
+<link rel="stylesheet" href="/styles.css?v=9">
+<script src="/site.js?v=7" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -189,7 +189,6 @@
 <main id="main-content">
   <section class="page-hero">
     <div class="container container-narrow">
-      <span class="section-eyebrow">Help &amp; Support</span>
       <h1>yourOS Support</h1>
       <p>Connect your phone, fix a common problem, or get in touch. New here? Start with the <a href="/install">install page</a>.</p>
     </div>
@@ -212,24 +211,36 @@
 
   <section class="doc-section" id="troubleshooting">
     <div class="container container-narrow">
-      <h2>Common questions</h2>
-      <h3>What can my phone do once it is paired?</h3>
-      <p>New phones can chat and manage tasks. You can give a phone more or less access in <strong>Settings → Preferences → Phone &amp; iPad Access</strong> on your computer. Saved keys, trust signing, and final review decisions always stay on your computer.</p>
-
-      <h3>Are phone alerts private?</h3>
-      <p>Yes. Alerts are optional and only say something general, like "an agent needs your approval". They never include your messages, task names, or code. The <a href="/privacy#push-privacy">Privacy page</a> has the details.</p>
-
-      <h3>Why won't my phone connect?</h3>
-      <p>Check that your computer is awake, yourOS is running, and Tailscale is on for both devices. If it still won't connect, tap <strong>Disconnect this device</strong> in the phone app and scan a new code.</p>
-
-      <h3>How do I disconnect a phone?</h3>
-      <p>In the phone app, open <strong>More</strong> and tap <strong>Disconnect this device</strong>. You can also remove it in <strong>Settings → Preferences → Phone &amp; iPad Access</strong> on your computer. Its access, saved messages, and alerts are removed right away.</p>
-
-      <h3>What if Windows says running scripts is disabled?</h3>
-      <p>Run the installer with <code>powershell -ExecutionPolicy Bypass -File .\install.ps1</code>. This allows that one command and does not change your Windows security settings.</p>
-
-      <h3>How do I update, back up, or uninstall yourOS?</h3>
-      <p>The <a href="/install">install page</a> covers setup, updates, health checks, backups, and uninstalling for Mac, Linux, and Windows.</p>
+      <div class="faq" data-faq>
+        <div class="faq-header">
+          <h2>Common questions</h2>
+          <button type="button" class="faq-toggle" data-faq-toggle hidden>Expand all</button>
+        </div>
+        <details>
+          <summary><h3>What can my phone do once it is paired?</h3></summary>
+          <p>New phones can chat and manage tasks. You can give a phone more or less access in <strong>Settings → Preferences → Phone &amp; iPad Access</strong> on your computer. Saved keys, trust signing, and final review decisions always stay on your computer.</p>
+        </details>
+        <details>
+          <summary><h3>Are phone alerts private?</h3></summary>
+          <p>Yes. Alerts are optional and only say something general, like "an agent needs your approval". They never include your messages, task names, or code. The <a href="/privacy#push-privacy">Privacy page</a> has the details.</p>
+        </details>
+        <details>
+          <summary><h3>Why won't my phone connect?</h3></summary>
+          <p>Check that your computer is awake, yourOS is running, and Tailscale is on for both devices. If it still won't connect, tap <strong>Disconnect this device</strong> in the phone app and scan a new code.</p>
+        </details>
+        <details>
+          <summary><h3>How do I disconnect a phone?</h3></summary>
+          <p>In the phone app, open <strong>More</strong> and tap <strong>Disconnect this device</strong>. You can also remove it in <strong>Settings → Preferences → Phone &amp; iPad Access</strong> on your computer. Its access, saved messages, and alerts are removed right away.</p>
+        </details>
+        <details>
+          <summary><h3>What if Windows says running scripts is disabled?</h3></summary>
+          <p>Run the installer with <code>powershell -ExecutionPolicy Bypass -File .\install.ps1</code>. This allows that one command and does not change your Windows security settings.</p>
+        </details>
+        <details>
+          <summary><h3>How do I update, back up, or uninstall yourOS?</h3></summary>
+          <p>The <a href="/install">install page</a> covers setup, updates, health checks, backups, and uninstalling for Mac, Linux, and Windows.</p>
+        </details>
+      </div>
     </div>
   </section>
 

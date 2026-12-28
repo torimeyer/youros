@@ -461,6 +461,27 @@ try {
   page.off('pageerror', onDemoPageError);
 
   // macOS and Linux share an installer, with distro-specific package help.
+  // Common questions start closed, and one button opens and closes them all
+  for (const route of ['/support', '/about']) {
+    await page.goto(`${baseUrl}${route}`, { waitUntil: 'networkidle' });
+    const total = await page.locator('[data-faq] details').count();
+    const openCount = () => page.locator('[data-faq] details[open]').count();
+    const toggle = page.locator('[data-faq-toggle]');
+    const start = await openCount();
+    await page.locator('[data-faq] summary').first().click();
+    const one = await openCount();
+    await toggle.click();
+    const all = await openCount();
+    const label = await toggle.textContent();
+    await toggle.click();
+    const end = await openCount();
+    if (total > 0 && start === 0 && one === 1 && all === total && label === 'Collapse all' && end === 0) {
+      pass(`Common questions open and close on ${route}`);
+    } else {
+      fail(`Common questions on ${route}: total ${total}, start ${start}, one ${one}, all ${all}, label ${label}, end ${end}`);
+    }
+  }
+
   await page.goto(`${baseUrl}/install`, { waitUntil: 'networkidle' });
   const install = page.locator('#install-cmd');
   if (await install.isVisible() && (await install.textContent()).includes('./install.sh')) {
