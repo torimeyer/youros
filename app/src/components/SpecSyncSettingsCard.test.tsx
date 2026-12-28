@@ -294,20 +294,9 @@ describe('SpecSyncSettingsCard', () => {
     expect(source).not.toContain('\u2014');
   });
 
-  it('is mounted inside Settings section-instructions right below GuardrailsPanel', () => {
-    const settingsPath = path.resolve(__dirname, '../pages/Settings.tsx');
-    const settingsSource = fs.readFileSync(settingsPath, 'utf8');
-
-    const sectionStart = settingsSource.indexOf('id="section-instructions"');
-    const nextSectionStart = settingsSource.indexOf('id="section-agent-permissions"');
-    expect(sectionStart).toBeGreaterThan(-1);
-    expect(nextSectionStart).toBeGreaterThan(sectionStart);
-
-    const instructionsSlice = settingsSource.slice(sectionStart, nextSectionStart);
-    const guardrailsIdx = instructionsSlice.indexOf('<GuardrailsPanel embedded />');
-    const specSyncIdx = instructionsSlice.indexOf('<SpecSyncSettingsCard');
-
-    expect(guardrailsIdx).toBeGreaterThan(-1);
-    expect(specSyncIdx).toBeGreaterThan(guardrailsIdx);
+  it('is mounted in the Files & projects section of Settings', () => {
+    const settingsSource = fs.readFileSync(path.resolve(__dirname, '../pages/Settings.tsx'), 'utf8');
+    const section = settingsSource.split('<SettingsGroup id="general"')[1].split('</SettingsGroup>')[0];
+    expect(section).toContain('<SpecSyncSettingsCard');
   });
 });

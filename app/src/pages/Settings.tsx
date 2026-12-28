@@ -2,7 +2,7 @@ import { ChatGptPlanCard } from "../components/ChatGptPlanCard";
 import { useChatModels } from "../lib/chatModels";
 import { GeminiPlanStatus, type AntigravityStatus } from "../components/GeminiPlanStatus";
 import { useState, useEffect, useRef } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import GuardrailsPanel from '../components/GuardrailsPanel';
 import SpecSyncSettingsCard from '../components/SpecSyncSettingsCard';
 import WebhookTriggersPanel from '../components/WebhookTriggersPanel';
@@ -11,7 +11,7 @@ import { useAppStore, PROVIDER_TO_MODEL, DEFAULT_MOBILE_NAV_PINS, type AccentCol
 import { ALL_MOBILE_NAV_ITEMS } from '../components/MobileBottomNav';
 import Icon from '../components/Icon';
 import PageShell from '../components/PageShell';
-import TopNavTabs from '../components/TopNavTabs';
+import SettingsMenu, { SettingsGroup, type SettingsMenuSection } from '../components/SettingsMenu';
 import { PageHeader } from '../components/ui';
 import ConfirmModal from '../components/ConfirmModal';
 import { useConfirm } from '../hooks/useConfirm';
@@ -190,6 +190,11 @@ function Toggle({ checked, onChange, testId, disabled, label }: { checked: boole
 }
 
 // --- Enterprise Setup Wizard ---
+const SETTINGS_SECTION_IDS = new Set([
+  'ai-accounts', 'import', 'tools', 'apps', 'commands', 'sync', 'team',
+  'instructions', 'safety', 'assistant', 'general', 'appearance', 'notifications', 'phone', 'advanced',
+]);
+
 export default function Settings() {
   const osName = useAppStore((s) => s.osName);
   const setOsName = useAppStore((s) => s.setOsName);
@@ -213,6 +218,7 @@ export default function Settings() {
 
   const { confirm, confirmProps } = useConfirm();
   const location = useLocation();
+  const navigate = useNavigate();
 
   const [selectedProvider, setSelectedProvider] = useState<'Anthropic' | 'Google Gemini' | 'Codex'>('Anthropic');
   // Chat backend preference: "auto" picks the subscription when ready,
@@ -366,7 +372,7 @@ export default function Settings() {
   const [adhdCheckInSeconds, setAdhdCheckInSeconds] = useState(30);
   const [adhdFocusMode, setAdhdFocusMode] = useState(false);
 
-  const [activeSection, setActiveSection] = useState('section-connections');
+  const [activeSection, setActiveSection] = useState('ai-accounts');
   const [expandedConnection, setExpandedConnection] = useState<string | null>(null);
   const [filesDir, setFilesDir] = useState<string>('');
   const [projectsDir, setProjectsDir] = useState<string>('');
@@ -1263,18 +1269,22 @@ export default function Settings() {
     let targetId: string | null = null;
     let suggestTimer: number | null = null;
 
-    if (hash === '#standing-instructions' || hash === '#standing-instructions-suggest') {
-      setActiveSection('section-preferences');
-      targetId = 'standing-instructions';
-      if (hash === '#standing-instructions-suggest' && typeof window !== 'undefined') {
+    // Links from elsewhere point at one card; the menu's own links name a section.
+    const cardSections: Record<string, string> = {
+      'standing-instructions': 'instructions',
+      'standing-instructions-suggest': 'instructions',
+      memory: 'instructions',
+      'section-phone-access': 'phone',
+    };
+    const name = hash.replace(/^#/, '');
+    if (cardSections[name]) {
+      setActiveSection(cardSections[name]);
+      targetId = name === 'standing-instructions-suggest' ? 'standing-instructions' : name;
+      if (name === 'standing-instructions-suggest' && typeof window !== 'undefined') {
         suggestTimer = window.setTimeout(() => handleSuggestStandingInstructions(), 0);
       }
-    } else if (hash === '#memory') {
-      setActiveSection('section-preferences');
-      targetId = 'memory';
-    } else if (hash === '#section-phone-access') {
-      setActiveSection('section-preferences');
-      targetId = 'section-phone-access';
+    } else if (SETTINGS_SECTION_IDS.has(name)) {
+      setActiveSection(name);
     }
 
     let scrollTimer: number | null = null;
@@ -1371,46 +1381,55 @@ export default function Settings() {
   const cardClass =
     'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-4 sm:p-6 rounded-2xl transition-colors';
 
-  const connectionSectionClass =
-    'rounded-2xl bg-slate-50/90 dark:bg-slate-900/40 border border-slate-200/80 dark:border-slate-800/80 p-5 sm:p-6 space-y-4';
 
-  const connectionSectionHeaderClass =
-    'text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3';
 
   const prefCardClass =
     'bg-white dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 rounded-xl hover:border-slate-200 dark:hover:border-slate-700 transition-colors';
 
-  const navItems = [
-    { id: 'section-connections', label: 'Connections', icon: 'hub' },
-    { id: 'section-preferences', label: 'Preferences', icon: 'palette' },
+  // Phones never see Mac-wide controls, so a phone would find Advanced empty.
+  const showAdvanced = !isRemotePhone || demoModeActive;
+  const menuSections: SettingsMenuSection[] = [
+    {
+      heading: 'Connections',
+      items: [
+        { id: 'ai-accounts', label: 'AI accounts', icon: 'smart_toy' },
+        { id: 'import', label: 'Import', icon: 'download' },
+        { id: 'tools', label: 'Tools', icon: 'extension' },
+        { id: 'apps', label: 'Connected apps', icon: 'hub' },
+        { id: 'commands', label: 'Commands', icon: 'terminal' },
+        { id: 'sync', label: 'Sync', icon: 'sync' },
+        ...(instanceMode === 'team' ? [{ id: 'team', label: 'Team', icon: 'admin_panel_settings' }] : []),
+      ],
+    },
+    {
+      heading: 'Preferences',
+      items: [
+        { id: 'instructions', label: 'AI instructions', icon: 'edit_note' },
+        { id: 'safety', label: 'Safety', icon: 'shield' },
+        { id: 'assistant', label: 'Assistant', icon: 'auto_awesome' },
+        { id: 'general', label: 'Files & projects', icon: 'folder' },
+        { id: 'appearance', label: 'Appearance', icon: 'palette' },
+        { id: 'notifications', label: 'Notifications', icon: 'notifications' },
+        { id: 'phone', label: 'Phone & iPad Access', icon: 'smartphone' },
+        ...(showAdvanced ? [{ id: 'advanced', label: 'Advanced', icon: 'tune' }] : []),
+      ],
+    },
   ];
 
-  // No IntersectionObserver needed: tabs show one section at a time.
+  // The address remembers the open section, so refresh and Back keep your place.
+  const openSection = (id: string) => {
+    setActiveSection(id);
+    navigate(`#${id}`, { replace: true });
+  };
 
   return (
     <PageShell title="Settings">
       <PageHeader title="Settings" />
 
-      <TopNavTabs
-        tabs={navItems.map((n) => ({ key: n.id, label: n.label }))}
-        active={activeSection}
-        onChange={setActiveSection}
-      />
-
-      {/* Connections & Team Admin content */}
-      <div
-        className={
-          activeSection === 'section-preferences'
-            ? 'hidden'
-            : 'grid grid-cols-1 lg:grid-cols-2 gap-6 items-start'
-        }
-      >
-          {/* Connections Tab */}
-          <div id="section-connections" className={`lg:col-span-2 space-y-8${activeSection !== 'section-connections' ? ' hidden' : ''}`}>
-
+      <SettingsMenu sections={menuSections} active={activeSection} onChange={openSection}>
+        <SettingsGroup id="ai-accounts" active={activeSection}>
           {/* 1. AI Accounts */}
-          <section data-testid="settings-section-ai-accounts" className={connectionSectionClass}>
-            <p className={connectionSectionHeaderClass}>AI Accounts</p>
+          <section data-testid="settings-section-ai-accounts">
             <div className={cardClass} data-testid="ai-accounts-card">
               <div className="mb-5">
                 <h2 className="text-lg font-semibold text-slate-900 dark:text-white mb-1">AI Accounts</h2>
@@ -1973,16 +1992,18 @@ export default function Settings() {
               </div>
             </div>
           </section>
+        </SettingsGroup>
 
-          {/* 2. Import & Tools */}
-          <section data-testid="settings-section-import-tools" className={connectionSectionClass}>
-            <p className={connectionSectionHeaderClass}>Import & Tools</p>
-
+        <SettingsGroup id="import" active={activeSection}>
+          <section data-testid="settings-section-import-tools">
             {/* Import plans, project instructions, and memories from other AI tools */}
             <div className={cardClass} data-testid="ai-tool-importer-section">
               <AiToolImporter />
             </div>
+          </section>
+        </SettingsGroup>
 
+        <SettingsGroup id="tools" active={activeSection}>
             {/* Tool servers (S021, →2925): add MCP tools and choose which ones
                 chat is allowed to use. The component brings its own "Add tools"
                 heading, search box, and per-server Allow in chat checkbox, so
@@ -1990,16 +2011,10 @@ export default function Settings() {
             <div className={cardClass} data-testid="mcp-installer-section">
               <McpInstaller />
             </div>
+        </SettingsGroup>
 
-            {/* Custom tack commands */}
-            <div className={cardClass} data-testid="custom-verbs-section">
-              <CustomVerbs />
-            </div>
-          </section>
-
-          {/* 3. Connected Apps */}
-          <section data-testid="settings-section-connected-apps" className={connectionSectionClass}>
-            <p className={connectionSectionHeaderClass}>Connected Apps</p>
+        <SettingsGroup id="apps" active={activeSection}>
+          <section data-testid="settings-section-connected-apps">
           <div className="space-y-3">
             {/* Google pill */}
             <button
@@ -2258,7 +2273,17 @@ export default function Settings() {
             )}
 
           </div>
+          </section>
+        </SettingsGroup>
 
+        <SettingsGroup id="commands" active={activeSection}>
+            {/* Custom tack commands */}
+            <div className={cardClass} data-testid="custom-verbs-section">
+              <CustomVerbs />
+            </div>
+        </SettingsGroup>
+
+        <SettingsGroup id="sync" active={activeSection}>
         <div className={cardClass}>
           <div className="flex items-center gap-2 mb-5">
             <h2 className="text-lg font-semibold">Sync</h2>
@@ -2354,12 +2379,12 @@ export default function Settings() {
             </div>
           )}
           </div>
-          </section>
-          </div>
+        </SettingsGroup>
 
+        <SettingsGroup id="team" active={activeSection}>
           {/* ── Team Admin (gated) ──────────────────── */}
           {instanceMode === 'team' && (
-          <div id="section-team-admin" className={`lg:col-span-2${activeSection !== 'section-team-admin' ? ' hidden' : ''}`}>
+          <div id="section-team-admin">
           <div className={cardClass}>
             <div className="flex items-center gap-2 mb-3">
               <Icon name="admin_panel_settings" size={22} className="text-indigo-600 dark:text-indigo-400" />
@@ -2378,20 +2403,9 @@ export default function Settings() {
           </div>
           </div>
           )}
+        </SettingsGroup>
 
-      </div>
-
-      {/* Preferences Tab: 2-column balanced vertical stacks (zero row-height voids) */}
-      <div
-        data-testid="preferences-masonry-grid"
-        className={
-          activeSection !== 'section-preferences'
-            ? 'hidden'
-            : 'grid grid-cols-1 lg:grid-cols-2 gap-4 items-start'
-        }
-      >
-        {/* Left Column */}
-        <div className="space-y-4">
+        <SettingsGroup id="instructions" active={activeSection}>
           {/* 1. AI Instructions (unified Standing Instructions + Saved Memory) */}
           <div id="section-instructions">
           <div
@@ -2659,387 +2673,11 @@ export default function Settings() {
                 )}
               </div>
             </div>
-
-            {/* Agent Guardrails */}
-            <div className="pt-3.5 mt-3.5 border-t border-slate-200 dark:border-slate-800">
-              <GuardrailsPanel embedded />
-            </div>
-
-            {/* External Spec Sync */}
-            <div className="pt-3.5 mt-3.5 border-t border-slate-200 dark:border-slate-800">
-              <SpecSyncSettingsCard />
-            </div>
           </div>
           </div>
+        </SettingsGroup>
 
-          {/* 2. Appearance */}
-          <div id="section-appearance" className={prefCardClass}>
-            <h2 className="text-base font-semibold mb-2.5">Appearance</h2>
-            <div className="space-y-3.5">
-              {/* Accent Color */}
-              <div>
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 block">Accent Color</label>
-                <div className="flex gap-2.5">
-                  {accentColors.map((c) => (
-                    <button
-                      key={c.name}
-                      type="button"
-                      aria-label={`Accent color ${c.name}`}
-                      aria-pressed={accentColor === c.name}
-                      onClick={() => handleAccentColor(c.name)}
-                      className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full ${c.color} flex items-center justify-center transition-transform hover:scale-110`}
-                    >
-                      {accentColor === c.name && (
-                        <Icon name="check" className="text-white" size={16} />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* OS Identifier */}
-              <div>
-                <label htmlFor="os-identifier-input" className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 block">OS Identifier</label>
-                <input
-                  id="os-identifier-input"
-                  type="text"
-                  value={osName}
-                  onChange={(e) => { setOsName(e.target.value); lastQueuedOsName = e.target.value; }}
-                  onBlur={handleOsNameBlur}
-                  onKeyDown={(e) => { if (e.key === 'Enter') handleOsNameBlur(); }}
-                  className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors"
-                />
-              </div>
-
-              {/* Home Greeting */}
-              <div>
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 block">Home Greeting</label>
-                <div className="flex flex-wrap gap-2">
-                  {(['time', 'quote', 'none'] as const).map((style) => (
-                    <button
-                      key={style}
-                      type="button"
-                      onClick={() => setGreetingStyle(style)}
-                      className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
-                        greetingStyle === style
-                          ? 'accent-bg !text-white'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {style === 'time' ? 'Time of day' : style === 'quote' ? 'Quote' : 'None'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Mobile Bottom Nav */}
-          <div id="section-mobile-nav" className={prefCardClass} data-testid="mobile-nav-customization-card">
-            <h2 className="text-base font-semibold mb-1">Bottom Navigation</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
-              Choose up to 5 tabs. Tap to add or remove. Drag to reorder.
-            </p>
-            <div className="space-y-3">
-              <div>
-                <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">Current tabs (tap to remove)</p>
-                <div className="flex flex-wrap gap-2">
-                  {mobileNavPins.map((id, idx) => {
-                    const item = ALL_MOBILE_NAV_ITEMS.find((i) => i.id === id)
-                    if (!item) return null
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        data-testid={`mobile-nav-pin-${id}`}
-                        onClick={() => setMobileNavPins(mobileNavPins.filter((p) => p !== id))}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 text-blue-700 dark:text-blue-300 text-sm font-medium hover:bg-red-50 dark:hover:bg-red-950/40 hover:border-red-300 dark:hover:border-red-800 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-                        title={`Remove ${item.label} (position ${idx + 1})`}
-                      >
-                        <Icon name={item.icon} size={16} />
-                        <span>{item.label}</span>
-                        <Icon name="close" size={14} className="opacity-60" />
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-              {mobileNavPins.length < 5 && (
-                <div>
-                  <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">Add a tab</p>
-                  <div className="flex flex-wrap gap-2">
-                    {ALL_MOBILE_NAV_ITEMS.filter((item) => !mobileNavPins.includes(item.id)).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        data-testid={`mobile-nav-add-${item.id}`}
-                        onClick={() => setMobileNavPins([...mobileNavPins, item.id])}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 text-sm font-medium hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:border-blue-300 dark:hover:border-blue-700 hover:text-blue-700 dark:hover:text-blue-300 transition-colors"
-                      >
-                        <Icon name={item.icon} size={16} />
-                        <span>{item.label}</span>
-                        <Icon name="add" size={14} className="opacity-60" />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              <button
-                type="button"
-                data-testid="mobile-nav-reset"
-                onClick={() => setMobileNavPins(DEFAULT_MOBILE_NAV_PINS)}
-                className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 underline underline-offset-2 transition-colors"
-              >
-                Reset to defaults
-              </button>
-            </div>
-          </div>
-
-          {/* 3. Notifications */}
-          <div id="section-notifications" className={prefCardClass}>
-            <h2 className="text-base font-semibold mb-2.5">Notifications</h2>
-            {showIosPushToggle && (
-              <div data-testid="ios-push-notifications-row" className="py-1 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <div className="pr-3">
-                    <p className="text-sm text-slate-700 dark:text-slate-300">iOS Push Notifications</p>
-                    <p className="text-xs text-slate-500">Get alerts for approvals and finished agents on this device</p>
-                  </div>
-                  <Toggle
-                    checked={iosPushEnabled}
-                    onChange={() => void handleIosPushToggle()}
-                    testId="ios-push-toggle"
-                    disabled={iosPushToggling}
-                    label="iOS Push Notifications"
-                  />
-                </div>
-                {iosPushMessage && (
-                  <p data-testid="ios-push-help-message" role="alert" className="text-xs text-amber-700 dark:text-amber-400">
-                    {iosPushMessage}
-                  </p>
-                )}
-                <p data-testid="ios-push-pwa-note" className="text-xs text-slate-500 dark:text-slate-400">
-                  If you also use the Home Screen web app on this device, turn off browser notifications there to avoid duplicate alerts.
-                </p>
-              </div>
-            )}
-            {pushSupported && (
-              <div className="flex items-center justify-between py-1">
-                <div className="pr-3">
-                  <p className="text-sm text-slate-700 dark:text-slate-300">Desktop notifications</p>
-                  <p className="text-xs text-slate-500">Get alerts even when the browser tab is closed</p>
-                </div>
-                <Toggle checked={settingsPushEnabled} onChange={handlePushToggle} testId="push-toggle" disabled={pushToggling} label="Desktop notifications" />
-              </div>
-            )}
-            {pushMessage && (
-              <p data-testid="push-help-message" role="alert" className="text-xs text-amber-700 dark:text-amber-400 mt-1">
-                {pushMessage}
-              </p>
-            )}
-            <div className={pushSupported || showIosPushToggle ? 'mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800' : ''}>
-              <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">What triggers notifications</p>
-              <div className="space-y-2">
-                {notifications.map((n, index) => (
-                  <div key={n.label} className="flex items-center justify-between py-0.5">
-                    <span className="text-sm text-slate-700 dark:text-slate-300">{n.label}</span>
-                    <Toggle checked={n.enabled} onChange={() => handleNotificationToggle(index)} label={n.label} />
-                  </div>
-                ))}
-              </div>
-            </div>
-            <div className="mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <div className="pr-3">
-                <p className="text-sm text-slate-700 dark:text-slate-300">Quiet Hours</p>
-                <p className="text-xs text-slate-500">10pm - 7am. Pauses non-urgent push alerts (approvals and failures still come through).</p>
-              </div>
-              <Toggle checked={quietHours} onChange={handleQuietHoursToggle} testId="quiet-hours-toggle" label="Quiet Hours" />
-            </div>
-          </div>
-
-          {/* 4. ADHD mode */}
-          <div className={prefCardClass}>
-            <div className="flex items-center justify-between gap-3 mb-1.5">
-              <h2 className="text-base font-semibold">ADHD mode</h2>
-              <Toggle checked={adhdEnabled} onChange={handleAdhdToggle} testId="adhd-toggle" label="ADHD mode" />
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
-              Get regular check-ins while agents work. Turn on Reduce choices to see one recommendation at a time.
-            </p>
-            <div className={`space-y-2.5 ${adhdEnabled ? '' : 'opacity-40 pointer-events-none'}`}>
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label htmlFor="adhd-interval-slider" className="text-sm text-slate-700 dark:text-slate-300">Check-in interval</label>
-                  <span className="text-xs text-slate-600 dark:text-slate-300 font-mono">{adhdCheckInSeconds}s</span>
-                </div>
-                <input
-                  id="adhd-interval-slider"
-                  aria-label="Check-in interval in seconds"
-                  type="range"
-                  min={10}
-                  max={120}
-                  step={5}
-                  value={adhdCheckInSeconds}
-                  onChange={(e) => handleAdhdIntervalChange(Number(e.target.value))}
-                  className="w-full accent-blue-500"
-                  data-testid="adhd-interval-slider"
-                />
-              </div>
-              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                <div className="pr-3">
-                  <p className="text-sm text-slate-700 dark:text-slate-300">Reduce choices</p>
-                  <p className="text-xs text-slate-500">Show one recommendation instead of a list. Less deciding, more doing.</p>
-                </div>
-                <Toggle checked={adhdFocusMode} onChange={handleAdhdFocusModeToggle} testId="adhd-focus-toggle" label="Reduce choices" />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Right Column */}
-        <div className="space-y-4">
-          {/* 1. How {osLabel} works (including Work mode) */}
-          <div className={prefCardClass}>
-            <h2 className="text-base font-semibold mb-2.5">How {osLabel} works</h2>
-            <div className="space-y-2.5">
-              {/* Plans -> specs toggle */}
-              <div className="flex items-center justify-between">
-                <div className="pr-3">
-                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Turn plans into specs automatically</p>
-                  <p className="text-xs text-slate-500">When on, approved plans become tracked spec documents instead of one-off files.</p>
-                </div>
-                <Toggle
-                  checked={plansBecomesSpecs}
-                  onChange={() => {
-                    const next = !plansBecomesSpecs;
-                    setPlansBecomesSpecs(next);
-                    api.patch('/settings', { plans_become_specs: next }).catch(notifySettingsSaveError);
-                  }}
-                  testId="plans-become-specs-toggle"
-                  label="Turn plans into specs automatically"
-                />
-              </div>
-
-              {/* Files location */}
-              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800">
-                <label htmlFor="files-dir-input" className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-0.5 block">Where files are saved</label>
-                <p className="text-xs text-slate-500 mb-1.5">{osLabel} saves documents, exports, and attachments here.</p>
-                <div className="flex gap-2">
-                  <input
-                    id="files-dir-input"
-                    type="text"
-                    value={filesDir}
-                    onChange={(e) => setFilesDir(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') api.patch('/settings', { files_dir: filesDir }).catch(notifySettingsSaveError); }}
-                    placeholder="~/.youros/files"
-                    data-testid="files-dir-input"
-                    className="flex-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-900 dark:text-white font-mono focus:outline-none focus:border-blue-500 transition-colors"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => api.patch('/settings', { files_dir: filesDir }).catch(notifySettingsSaveError)}
-                    data-testid="files-dir-save"
-                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors"
-                  >
-                    Save
-                  </button>
-                </div>
-              </div>
-
-              {/* Projects location */}
-              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800">
-                <label htmlFor="projects-dir-input" className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-0.5 block">Where projects are saved</label>
-                <p className="text-xs text-slate-500 mb-1.5">{osLabel} looks here for your project docs and recent files.</p>
-                <div className="flex gap-2">
-                  <input
-                    id="projects-dir-input"
-                    type="text"
-                    value={projectsDir}
-                    onChange={(e) => setProjectsDir(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') api.patch('/settings', { projects_dir: projectsDir }).catch(notifySettingsSaveError); }}
-                    placeholder="~/.youros/projects"
-                    data-testid="projects-dir-input"
-                    className="flex-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-900 dark:text-white font-mono focus:outline-none focus:border-blue-500 transition-colors"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => api.patch('/settings', { projects_dir: projectsDir }).catch(notifySettingsSaveError)}
-                    data-testid="projects-dir-save"
-                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors"
-                  >
-                    Save
-                  </button>
-                </div>
-              </div>
-
-              {/* Work mode */}
-              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800" data-testid="enterprise-extension-card">
-                <div className="flex items-center justify-between mb-1.5">
-                  <h3 className="text-sm font-medium text-slate-800 dark:text-slate-200">Work mode</h3>
-                  <Toggle
-                    checked={enterpriseEnabled}
-                    disabled={enterpriseSaving}
-                    onChange={() => { void setEnterpriseEnabled(!enterpriseEnabled); }}
-                    testId="enterprise-extension-toggle"
-                    label="Work mode"
-                  />
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Turns on optional Portfolio, Executive Summary, Slack, Jira, and Confluence pages, dashboard widgets, and background sync. Turning Work mode off pauses sync and hides work views while preserving your saved connections and setup.
-                </p>
-                {enterpriseEnabled && (
-                  <div className="mt-3 space-y-2.5">
-                    <div data-testid="work-mode-status-pills" className="flex flex-wrap gap-2">
-                      <span
-                        data-testid="work-mode-pill-slack"
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
-                          connectionStatus.Slack.connected
-                            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full ${
-                            connectionStatus.Slack.connected ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
-                          }`}
-                        />
-                        {`Slack: ${connectionStatus.Slack.connected ? 'Connected' : 'Not connected'}`}
-                      </span>
-                      <span
-                        data-testid="work-mode-pill-atlassian"
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
-                          connectionStatus.Atlassian.connected
-                            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full ${
-                            connectionStatus.Atlassian.connected ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
-                          }`}
-                        />
-                        {`Jira & Confluence: ${connectionStatus.Atlassian.connected ? 'Connected' : 'Not connected'}`}
-                      </span>
-                      <span
-                        data-testid="work-mode-pill-portfolio"
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300"
-                      >
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        Portfolio &amp; Executive Summary: Enabled
-                      </span>
-                    </div>
-                    <div
-                      data-testid="work-mode-ai-disclosure"
-                      className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
-                    >
-                      Work data stays on your computer until you ask AI to summarize, chat about, or draft a reply to an item. Selected content is then sent to the AI provider you choose under that account's terms. Make sure your workplace policies allow using your connected AI accounts with work content.
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-
+        <SettingsGroup id="safety" active={activeSection}>
           {/* 2. Agent & Chat Permissions */}
           <div id="section-agent-permissions" className={prefCardClass} data-testid="agent-permissions-card">
             <div className="flex items-center justify-between gap-3 mb-1.5">
@@ -3102,7 +2740,9 @@ export default function Settings() {
               Built-in yourOS shell and email tools always ask for a one-time confirmation in chat.
             </p>
           </div>
-
+          <div className={prefCardClass}>
+            <GuardrailsPanel embedded />
+          </div>
           {/* Independent review before merge */}
           <div id="section-review-gate" className={prefCardClass} data-testid="review-gate-settings-card">
             <div className="flex items-center justify-between gap-3 mb-1.5">
@@ -3278,7 +2918,9 @@ export default function Settings() {
               </p>
             </div>
           </div>
+        </SettingsGroup>
 
+        <SettingsGroup id="assistant" active={activeSection}>
           {/* 3. Assistant features */}
           <div className={prefCardClass}>
             <h2 className="text-base font-semibold mb-2.5">Assistant features</h2>
@@ -3346,57 +2988,254 @@ export default function Settings() {
               </div>
             </div>
           </div>
-
-          {/* Phone & iPad Access (Mac-only) */}
-          {!isRemotePhone && (
-            <div id="section-phone-access">
-              <PhoneAccessSettings />
+          {/* 4. ADHD mode */}
+          <div className={prefCardClass}>
+            <div className="flex items-center justify-between gap-3 mb-1.5">
+              <h2 className="text-base font-semibold">ADHD mode</h2>
+              <Toggle checked={adhdEnabled} onChange={handleAdhdToggle} testId="adhd-toggle" label="ADHD mode" />
             </div>
-          )}
-
-          {/* Webhook triggers & scoped secret proxy (Mac and Demo Mode only) */}
-          {(!isRemotePhone || demoModeActive) && (
-            <>
-              <WebhookTriggersPanel />
-              <SecretProxyPanel />
-            </>
-          )}
-
-          {/* This device / Disconnect this device (remote phone & native iOS) */}
-          {isRemotePhone && !demoModeActive && (
-            <div id="section-this-device" className={prefCardClass} data-testid="remote-disconnect-card">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                    This device
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Disconnect this device from your Mac and return to pairing. Your Mac data stays untouched.
-                  </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+              Get regular check-ins while agents work. Turn on Reduce choices to see one recommendation at a time.
+            </p>
+            <div className={`space-y-2.5 ${adhdEnabled ? '' : 'opacity-40 pointer-events-none'}`}>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="adhd-interval-slider" className="text-sm text-slate-700 dark:text-slate-300">Check-in interval</label>
+                  <span className="text-xs text-slate-600 dark:text-slate-300 font-mono">{adhdCheckInSeconds}s</span>
                 </div>
-                <button
-                  type="button"
-                  disabled={disconnectingDevice}
-                  onClick={() => void handleDisconnectDevice()}
-                  data-testid="disconnect-device-button"
-                  className="shrink-0 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70 text-sm font-medium text-red-700 dark:text-red-300 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  <Icon name="logout" size={16} />
-                  {disconnectingDevice ? 'Disconnecting...' : 'Disconnect this device'}
-                </button>
+                <input
+                  id="adhd-interval-slider"
+                  aria-label="Check-in interval in seconds"
+                  type="range"
+                  min={10}
+                  max={120}
+                  step={5}
+                  value={adhdCheckInSeconds}
+                  onChange={(e) => handleAdhdIntervalChange(Number(e.target.value))}
+                  className="w-full accent-blue-500"
+                  data-testid="adhd-interval-slider"
+                />
               </div>
-              {disconnectWarning && (
-                <p
-                  role="alert"
-                  data-testid="disconnect-device-warning"
-                  className="mt-2.5 text-xs text-amber-700 dark:text-amber-400"
-                >
-                  {disconnectWarning}
-                </p>
-              )}
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div className="pr-3">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Reduce choices</p>
+                  <p className="text-xs text-slate-500">Show one recommendation instead of a list. Less deciding, more doing.</p>
+                </div>
+                <Toggle checked={adhdFocusMode} onChange={handleAdhdFocusModeToggle} testId="adhd-focus-toggle" label="Reduce choices" />
+              </div>
             </div>
-          )}
+          </div>
+        </SettingsGroup>
 
+        <SettingsGroup id="general" active={activeSection}>
+          {/* 1. How {osLabel} works (including Work mode) */}
+          <div className={prefCardClass}>
+            <h2 className="text-base font-semibold mb-2.5">How {osLabel} works</h2>
+            <div className="space-y-2.5">
+              {/* Plans -> specs toggle */}
+              <div className="flex items-center justify-between">
+                <div className="pr-3">
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Turn plans into specs automatically</p>
+                  <p className="text-xs text-slate-500">When on, approved plans become tracked spec documents instead of one-off files.</p>
+                </div>
+                <Toggle
+                  checked={plansBecomesSpecs}
+                  onChange={() => {
+                    const next = !plansBecomesSpecs;
+                    setPlansBecomesSpecs(next);
+                    api.patch('/settings', { plans_become_specs: next }).catch(notifySettingsSaveError);
+                  }}
+                  testId="plans-become-specs-toggle"
+                  label="Turn plans into specs automatically"
+                />
+              </div>
+
+              {/* Files location */}
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                <label htmlFor="files-dir-input" className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-0.5 block">Where files are saved</label>
+                <p className="text-xs text-slate-500 mb-1.5">{osLabel} saves documents, exports, and attachments here.</p>
+                <div className="flex gap-2">
+                  <input
+                    id="files-dir-input"
+                    type="text"
+                    value={filesDir}
+                    onChange={(e) => setFilesDir(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') api.patch('/settings', { files_dir: filesDir }).catch(notifySettingsSaveError); }}
+                    placeholder="~/.youros/files"
+                    data-testid="files-dir-input"
+                    className="flex-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-900 dark:text-white font-mono focus:outline-none focus:border-blue-500 transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => api.patch('/settings', { files_dir: filesDir }).catch(notifySettingsSaveError)}
+                    data-testid="files-dir-save"
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+
+              {/* Projects location */}
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                <label htmlFor="projects-dir-input" className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-0.5 block">Where projects are saved</label>
+                <p className="text-xs text-slate-500 mb-1.5">{osLabel} looks here for your project docs and recent files.</p>
+                <div className="flex gap-2">
+                  <input
+                    id="projects-dir-input"
+                    type="text"
+                    value={projectsDir}
+                    onChange={(e) => setProjectsDir(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') api.patch('/settings', { projects_dir: projectsDir }).catch(notifySettingsSaveError); }}
+                    placeholder="~/.youros/projects"
+                    data-testid="projects-dir-input"
+                    className="flex-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-900 dark:text-white font-mono focus:outline-none focus:border-blue-500 transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => api.patch('/settings', { projects_dir: projectsDir }).catch(notifySettingsSaveError)}
+                    data-testid="projects-dir-save"
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+
+              {/* Work mode */}
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800" data-testid="enterprise-extension-card">
+                <div className="flex items-center justify-between mb-1.5">
+                  <h3 className="text-sm font-medium text-slate-800 dark:text-slate-200">Work mode</h3>
+                  <Toggle
+                    checked={enterpriseEnabled}
+                    disabled={enterpriseSaving}
+                    onChange={() => { void setEnterpriseEnabled(!enterpriseEnabled); }}
+                    testId="enterprise-extension-toggle"
+                    label="Work mode"
+                  />
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Turns on optional Portfolio, Executive Summary, Slack, Jira, and Confluence pages, dashboard widgets, and background sync. Turning Work mode off pauses sync and hides work views while preserving your saved connections and setup.
+                </p>
+                {enterpriseEnabled && (
+                  <div className="mt-3 space-y-2.5">
+                    <div data-testid="work-mode-status-pills" className="flex flex-wrap gap-2">
+                      <span
+                        data-testid="work-mode-pill-slack"
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
+                          connectionStatus.Slack.connected
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            connectionStatus.Slack.connected ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
+                          }`}
+                        />
+                        {`Slack: ${connectionStatus.Slack.connected ? 'Connected' : 'Not connected'}`}
+                      </span>
+                      <span
+                        data-testid="work-mode-pill-atlassian"
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
+                          connectionStatus.Atlassian.connected
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            connectionStatus.Atlassian.connected ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
+                          }`}
+                        />
+                        {`Jira & Confluence: ${connectionStatus.Atlassian.connected ? 'Connected' : 'Not connected'}`}
+                      </span>
+                      <span
+                        data-testid="work-mode-pill-portfolio"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                        Portfolio &amp; Executive Summary: Enabled
+                      </span>
+                    </div>
+                    <div
+                      data-testid="work-mode-ai-disclosure"
+                      className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
+                    >
+                      Work data stays on your computer until you ask AI to summarize, chat about, or draft a reply to an item. Selected content is then sent to the AI provider you choose under that account's terms. Make sure your workplace policies allow using your connected AI accounts with work content.
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className={prefCardClass}>
+            <SpecSyncSettingsCard />
+          </div>
+        </SettingsGroup>
+
+        <SettingsGroup id="appearance" active={activeSection}>
+          {/* 2. Appearance */}
+          <div id="section-appearance" className={prefCardClass}>
+            <h2 className="text-base font-semibold mb-2.5">Appearance</h2>
+            <div className="space-y-3.5">
+              {/* Accent Color */}
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 block">Accent Color</label>
+                <div className="flex gap-2.5">
+                  {accentColors.map((c) => (
+                    <button
+                      key={c.name}
+                      type="button"
+                      aria-label={`Accent color ${c.name}`}
+                      aria-pressed={accentColor === c.name}
+                      onClick={() => handleAccentColor(c.name)}
+                      className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full ${c.color} flex items-center justify-center transition-transform hover:scale-110`}
+                    >
+                      {accentColor === c.name && (
+                        <Icon name="check" className="text-white" size={16} />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* OS Identifier */}
+              <div>
+                <label htmlFor="os-identifier-input" className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 block">OS Identifier</label>
+                <input
+                  id="os-identifier-input"
+                  type="text"
+                  value={osName}
+                  onChange={(e) => { setOsName(e.target.value); lastQueuedOsName = e.target.value; }}
+                  onBlur={handleOsNameBlur}
+                  onKeyDown={(e) => { if (e.key === 'Enter') handleOsNameBlur(); }}
+                  className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors"
+                />
+              </div>
+
+              {/* Home Greeting */}
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 block">Home Greeting</label>
+                <div className="flex flex-wrap gap-2">
+                  {(['time', 'quote', 'none'] as const).map((style) => (
+                    <button
+                      key={style}
+                      type="button"
+                      onClick={() => setGreetingStyle(style)}
+                      className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+                        greetingStyle === style
+                          ? 'accent-bg !text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {style === 'time' ? 'Time of day' : style === 'quote' ? 'Quote' : 'None'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
           {/* 4. Sidebar Features (2-column compact grid) */}
           <div className={prefCardClass} data-testid="sidebar-features-section">
             <h2 className="text-base font-semibold mb-1">Sidebar Features</h2>
@@ -3442,7 +3281,183 @@ export default function Settings() {
               })}
             </div>
           </div>
+        </SettingsGroup>
 
+        <SettingsGroup id="notifications" active={activeSection}>
+          {/* 3. Notifications */}
+          <div id="section-notifications" className={prefCardClass}>
+            <h2 className="text-base font-semibold mb-2.5">Notifications</h2>
+            {showIosPushToggle && (
+              <div data-testid="ios-push-notifications-row" className="py-1 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <div className="pr-3">
+                    <p className="text-sm text-slate-700 dark:text-slate-300">iOS Push Notifications</p>
+                    <p className="text-xs text-slate-500">Get alerts for approvals and finished agents on this device</p>
+                  </div>
+                  <Toggle
+                    checked={iosPushEnabled}
+                    onChange={() => void handleIosPushToggle()}
+                    testId="ios-push-toggle"
+                    disabled={iosPushToggling}
+                    label="iOS Push Notifications"
+                  />
+                </div>
+                {iosPushMessage && (
+                  <p data-testid="ios-push-help-message" role="alert" className="text-xs text-amber-700 dark:text-amber-400">
+                    {iosPushMessage}
+                  </p>
+                )}
+                <p data-testid="ios-push-pwa-note" className="text-xs text-slate-500 dark:text-slate-400">
+                  If you also use the Home Screen web app on this device, turn off browser notifications there to avoid duplicate alerts.
+                </p>
+              </div>
+            )}
+            {pushSupported && (
+              <div className="flex items-center justify-between py-1">
+                <div className="pr-3">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Desktop notifications</p>
+                  <p className="text-xs text-slate-500">Get alerts even when the browser tab is closed</p>
+                </div>
+                <Toggle checked={settingsPushEnabled} onChange={handlePushToggle} testId="push-toggle" disabled={pushToggling} label="Desktop notifications" />
+              </div>
+            )}
+            {pushMessage && (
+              <p data-testid="push-help-message" role="alert" className="text-xs text-amber-700 dark:text-amber-400 mt-1">
+                {pushMessage}
+              </p>
+            )}
+            <div className={pushSupported || showIosPushToggle ? 'mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800' : ''}>
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">What triggers notifications</p>
+              <div className="space-y-2">
+                {notifications.map((n, index) => (
+                  <div key={n.label} className="flex items-center justify-between py-0.5">
+                    <span className="text-sm text-slate-700 dark:text-slate-300">{n.label}</span>
+                    <Toggle checked={n.enabled} onChange={() => handleNotificationToggle(index)} label={n.label} />
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="pr-3">
+                <p className="text-sm text-slate-700 dark:text-slate-300">Quiet Hours</p>
+                <p className="text-xs text-slate-500">10pm - 7am. Pauses non-urgent push alerts (approvals and failures still come through).</p>
+              </div>
+              <Toggle checked={quietHours} onChange={handleQuietHoursToggle} testId="quiet-hours-toggle" label="Quiet Hours" />
+            </div>
+          </div>
+        </SettingsGroup>
+
+        <SettingsGroup id="phone" active={activeSection}>
+          {/* Phone & iPad Access (Mac-only) */}
+          {!isRemotePhone && (
+            <div id="section-phone-access">
+              <PhoneAccessSettings />
+            </div>
+          )}
+          {/* This device / Disconnect this device (remote phone & native iOS) */}
+          {isRemotePhone && !demoModeActive && (
+            <div id="section-this-device" className={prefCardClass} data-testid="remote-disconnect-card">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                    This device
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Disconnect this device from your Mac and return to pairing. Your Mac data stays untouched.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={disconnectingDevice}
+                  onClick={() => void handleDisconnectDevice()}
+                  data-testid="disconnect-device-button"
+                  className="shrink-0 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70 text-sm font-medium text-red-700 dark:text-red-300 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Icon name="logout" size={16} />
+                  {disconnectingDevice ? 'Disconnecting...' : 'Disconnect this device'}
+                </button>
+              </div>
+              {disconnectWarning && (
+                <p
+                  role="alert"
+                  data-testid="disconnect-device-warning"
+                  className="mt-2.5 text-xs text-amber-700 dark:text-amber-400"
+                >
+                  {disconnectWarning}
+                </p>
+              )}
+            </div>
+          )}
+          {/* Mobile Bottom Nav */}
+          <div id="section-mobile-nav" className={prefCardClass} data-testid="mobile-nav-customization-card">
+            <h2 className="text-base font-semibold mb-1">Bottom Navigation</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+              Choose up to 5 tabs. Tap to add or remove. Drag to reorder.
+            </p>
+            <div className="space-y-3">
+              <div>
+                <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">Current tabs (tap to remove)</p>
+                <div className="flex flex-wrap gap-2">
+                  {mobileNavPins.map((id, idx) => {
+                    const item = ALL_MOBILE_NAV_ITEMS.find((i) => i.id === id)
+                    if (!item) return null
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        data-testid={`mobile-nav-pin-${id}`}
+                        onClick={() => setMobileNavPins(mobileNavPins.filter((p) => p !== id))}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 text-blue-700 dark:text-blue-300 text-sm font-medium hover:bg-red-50 dark:hover:bg-red-950/40 hover:border-red-300 dark:hover:border-red-800 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                        title={`Remove ${item.label} (position ${idx + 1})`}
+                      >
+                        <Icon name={item.icon} size={16} />
+                        <span>{item.label}</span>
+                        <Icon name="close" size={14} className="opacity-60" />
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+              {mobileNavPins.length < 5 && (
+                <div>
+                  <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">Add a tab</p>
+                  <div className="flex flex-wrap gap-2">
+                    {ALL_MOBILE_NAV_ITEMS.filter((item) => !mobileNavPins.includes(item.id)).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-testid={`mobile-nav-add-${item.id}`}
+                        onClick={() => setMobileNavPins([...mobileNavPins, item.id])}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 text-sm font-medium hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:border-blue-300 dark:hover:border-blue-700 hover:text-blue-700 dark:hover:text-blue-300 transition-colors"
+                      >
+                        <Icon name={item.icon} size={16} />
+                        <span>{item.label}</span>
+                        <Icon name="add" size={14} className="opacity-60" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <button
+                type="button"
+                data-testid="mobile-nav-reset"
+                onClick={() => setMobileNavPins(DEFAULT_MOBILE_NAV_PINS)}
+                className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 underline underline-offset-2 transition-colors"
+              >
+                Reset to defaults
+              </button>
+            </div>
+          </div>
+        </SettingsGroup>
+
+        <SettingsGroup id="advanced" active={activeSection}>
+          {/* Webhook triggers & scoped secret proxy (Mac and Demo Mode only) */}
+          {(!isRemotePhone || demoModeActive) && (
+            <>
+              <WebhookTriggersPanel />
+              <SecretProxyPanel />
+            </>
+          )}
           {/* 5. Danger zone (Mac-only: never expose Mac-wide data deletion to remote phones) */}
           {!isRemotePhone && (
             <div className={prefCardClass}>
@@ -3468,8 +3483,8 @@ export default function Settings() {
               </div>
             </div>
           )}
-        </div>
-      </div>
+        </SettingsGroup>
+      </SettingsMenu>
       <ConfirmModal {...confirmProps} />
     </PageShell>
   );

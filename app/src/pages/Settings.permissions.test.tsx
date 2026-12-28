@@ -76,8 +76,7 @@ function renderSettings(darkMode = false) {
       <Settings />
     </MemoryRouter>,
   )
-  const prefsTab = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-  if (prefsTab) fireEvent.click(prefsTab)
+  fireEvent.click(screen.getByRole('button', { name: 'Safety' }))
   return result
 }
 

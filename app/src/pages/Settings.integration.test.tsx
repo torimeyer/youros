@@ -295,30 +295,23 @@ describe('Settings integration: hash navigation and cross-model delegation', () 
     vi.mocked(api.patch).mockResolvedValue({})
   })
 
-  it('switches to Preferences tab on #memory and #section-phone-access including dynamic hash changes', async () => {
+  it('opens the right section from a link, including while already on the page', async () => {
     render(
-      <MemoryRouter initialEntries={['/settings']}>
+      <MemoryRouter initialEntries={['/settings#appearance']}>
         <SettingsHashDriver />
       </MemoryRouter>,
     )
-
-    // Starts on Connections tab so Preferences grid is hidden.
-    expect(screen.getByTestId('preferences-masonry-grid').className).toContain('hidden')
+    const isOpen = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-current') === 'page'
+    await waitFor(() => expect(isOpen('Appearance')).toBe(true))
 
     fireEvent.click(screen.getByTestId('go-phone-access'))
-    await waitFor(() => {
-      expect(screen.getByTestId('preferences-masonry-grid').className).not.toContain('hidden')
-    })
+    await waitFor(() => expect(isOpen('Phone & iPad Access')).toBe(true))
 
-    // Switch back to Connections manually, then navigate to #memory dynamically.
-    const connectionsBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Connections')
-    if (connectionsBtn) fireEvent.click(connectionsBtn)
-    expect(screen.getByTestId('preferences-masonry-grid').className).toContain('hidden')
+    fireEvent.click(screen.getByRole('button', { name: 'AI accounts' }))
+    await waitFor(() => expect(isOpen('AI accounts')).toBe(true))
 
     fireEvent.click(screen.getByTestId('go-memory'))
-    await waitFor(() => {
-      expect(screen.getByTestId('preferences-masonry-grid').className).not.toContain('hidden')
-    })
+    await waitFor(() => expect(isOpen('AI instructions')).toBe(true))
   })
 
   it('persists allow_auto_cross_model_delegation toggle via PATCH /settings', async () => {
