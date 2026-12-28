@@ -176,6 +176,10 @@
               <td>Draft documents</td>
             </tr>
             <tr>
+              <td><code>~/.youros/reviews/</code></td>
+              <td>Local pre-merge review records for optional independent code review (checked requirements, findings, outcomes, and recorded overrides; never sent anywhere)</td>
+            </tr>
+            <tr>
               <td><code>~/.youros/plans/</code></td>
               <td>Live <code>task.md</code> progress checklists under <code>chat/&lt;hash&gt;/task.md</code> and <code>agent/&lt;hash&gt;/task.md</code></td>
             </tr>
@@ -229,6 +233,9 @@
       <p>When you switch models in a chat, the new model receives your recent messages (up to 20, within a size limit), including what the other model said. yourOS tells you this the first time. Cross-model delegation (asking another AI provider to help via <code>delegate_to_model</code>) requires one-time in-app approval before sending context to a different provider, unless you explicitly turn on automatic cross-model delegation in Settings.</p>
       <p>yourOS stores your conversations in the local chat history in <code>~/.youros/</code>. The browser or iOS Companion app also keeps a short local cache of recent chat messages on the device for fast reload (scoped per Mac and cleared when you disconnect or switch Macs). Claude Code, Antigravity, Gemini CLI, and Codex also keep their own history on your computer and with their companies. Active Sessions reads the chats those apps used in the last day so you can open them in yourOS. It only reads them, keeps no copy, and sends them nowhere, except to your own phone if you paired it with full control. Deleting a chat in yourOS does not delete those copies.</p>
       <p>If your plan cannot answer, yourOS says so and stops. It uses an API key instead only if you turn that on in Settings.</p>
+
+      <h3>Independent code review (optional)</h3>
+      <p>Independent code review before merge is off by default. When you turn it on in Settings, yourOS runs your chosen reviewer provider (OpenAI for Codex, Anthropic for Claude, or Google for Gemini) against a temporary read-only folder containing the git diff, structured requirements, sanitized test results, and tracked files at the reviewed commit. Chat transcripts, handoff notes, commit messages, and <code>.ostk/</code> files are excluded. Before anything is sent to the reviewer provider, local secret scanning checks the diff, requirements, test results, and every file in the review folder, and stops the review immediately if a possible secret is detected.</p>
 
       <h3>Web search in chat</h3>
       <p>When chat runs a web search tool call, yourOS sends the search query to DuckDuckGo (<code>https://html.duckduckgo.com/html/</code>). No API key or account token is sent with the query, and this only happens when chat actively runs a web search.</p>
@@ -304,7 +311,7 @@ yourOS frontend (localhost:8000, or localhost:3010 in dev)
      v
 yourOS backend (localhost:8000; Host-header validated against DNS rebinding)
      |
-     +---&gt; model provider API (chat text only, when you send a message)
+     +---&gt; model provider API (chat text when you send a message, plus optional code review when enabled)
      |       Claude: Anthropic (via local Claude Code CLI or API key)
      |       Gemini: Google (via Antigravity, Gemini CLI, OAuth, or API key)
      |       Codex:  OpenAI (api.openai.com via local Codex CLI + ChatGPT plan, when you pick Codex)

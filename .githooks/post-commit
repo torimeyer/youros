@@ -92,7 +92,18 @@ subject=$(echo "$msg" | head -1)
 commit_type=$(echo "$subject" | sed -n 's/^\([a-z][a-z]*\)[:(].*/\1/p' | tr '[:upper:]' '[:lower:]')
 
 # Gate needle auto-close to allowed commit types, while still running passive claim below.
-if echo "|${SUBJECT_TYPES}|" | grep -qF "|${commit_type}|"; then
+# When inside a worktree branch and the review gate is enabled, defer task closing until merge.
+_RG_DEFER_CLOSE=0
+_GIT_DIR_CUR="$(git rev-parse --git-dir 2>/dev/null || true)"
+_GIT_COMMON_CUR="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+if [ -n "$_GIT_DIR_CUR" ] && [ -n "$_GIT_COMMON_CUR" ] && [ "$_GIT_DIR_CUR" != "$_GIT_COMMON_CUR" ]; then
+    _RG_JSON=$(backend_curl "/api/review-gate/status" || echo "")
+    if [ -n "$_RG_JSON" ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if isinstance(d,dict) and d.get("enabled") is True else 1)' "$_RG_JSON" 2>/dev/null; then
+        _RG_DEFER_CLOSE=1
+    fi
+fi
+
+if [ "$_RG_DEFER_CLOSE" -eq 0 ] && echo "|${SUBJECT_TYPES}|" | grep -qF "|${commit_type}|"; then
     if [ -n "$subject" ]; then
         while IFS= read -r needle; do
             if [ -n "$needle" ]; then

@@ -91,6 +91,7 @@ from routers import focus as focus_router
 from routers import capture as capture_router
 from routers import nudges as nudges_router
 from routers import remote_access as remote_access_router
+from routers import agent_reviews as agent_reviews_router
 from services.settings_store import is_enterprise_enabled, is_team_mode_enabled
 
 
@@ -412,6 +413,7 @@ async def _start_autonomous_background_work(target_app: FastAPI) -> bool:
         await schedule_test_artifact_spec_sweep()
         await schedule_merge_debt_watcher()
         await schedule_spec_commit_scanner()
+        await agent_reviews_router.start_review_gate_background()
         from services.provider_detection import warm_provider_cache
         _keep(asyncio.create_task(warm_provider_cache()))
         # Data-only seed loader (spec S009 Track 0.3): apply any starter
@@ -750,6 +752,7 @@ app.include_router(gemini_capture_router.router, prefix="/api")
 app.include_router(rules_router.router, prefix="/api")
 app.include_router(intel_router.router, prefix="/api")
 app.include_router(agents.router, prefix="/api")
+app.include_router(agent_reviews_router.router, prefix="/api")
 app.include_router(chat.router)
 app.include_router(tool_approvals_router.router, prefix="/api")
 app.include_router(status.router, prefix="/api")

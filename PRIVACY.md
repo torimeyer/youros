@@ -20,6 +20,7 @@ All user data is stored in `~/.youros/` (owner-only `0700` directory; credential
 | `~/.youros/atlassian.json` | Atlassian site URL and email |
 | `~/.youros/specs/` | Your spec files |
 | `~/.youros/drafts/` | Draft documents |
+| `~/.youros/reviews/` | Local pre-merge review records for optional independent code review (checked requirements, findings, outcomes, and recorded overrides; never sent anywhere) |
 | `~/.youros/cache/conversations.db` | Search index of what was said in your saved Claude Code conversations (owner-only `0600`; built from `~/.claude/projects/`, never sent anywhere, and safe to delete because it rebuilds itself) |
 | `~/.youros/upgrade_cache.json` | Cached version-check result (1-hour TTL) |
 | `~/.youros/remote_devices.json` | Paired phone device records and hashed session identifiers (owner-only `0600`) |
@@ -54,6 +55,10 @@ When you switch models in a chat, the new model receives your recent messages (u
 yourOS stores your conversations in the local chat history in `~/.youros/`. The browser or iOS Companion app also keeps a short local cache of recent chat messages on the device for fast reload (scoped per Mac and cleared when you disconnect or switch Macs). Claude Code, Antigravity, Gemini CLI, and Codex also keep their own history on your computer and with their companies. Active Sessions reads the chats those apps used in the last day so you can open them in yourOS. It only reads them, keeps no copy, and sends them nowhere, except to your own phone if you paired it with full control. Deleting a chat in yourOS does not delete those copies.
 
 **API keys are never used by surprise.** If your plan can't answer, yourOS says so and stops, unless you turn on "Use my API key if my plan can't answer" in Settings.
+
+### Independent code review (optional)
+
+Independent code review before merge is off by default. When you turn it on in Settings, yourOS runs your chosen reviewer provider (OpenAI for Codex, Anthropic for Claude, or Google for Gemini) against a temporary read-only folder containing the git diff, structured requirements, sanitized test results, and tracked files at the reviewed commit. Chat transcripts, handoff notes, commit messages, and `.ostk/` files are excluded. Before anything is sent to the reviewer provider, local secret scanning checks the diff, requirements, test results, and every file in the review folder, and stops the review immediately if a possible secret is detected.
 
 ### Web search in chat
 
@@ -139,7 +144,7 @@ yourOS frontend (localhost:8000, or localhost:3010 in dev)
      v
 yourOS backend (localhost:8000; Host-header validated against DNS rebinding)
      |
-     +---> model provider API (chat text only, when you send a message)
+     +---> model provider API (chat text when you send a message, plus optional code review when enabled)
      |       Claude: Anthropic (via local Claude Code CLI or API key)
      |       Gemini: Google (via Antigravity, Gemini CLI, OAuth, or API key)
      |       Codex:  OpenAI (api.openai.com via local Codex CLI + ChatGPT plan, when you pick Codex)
@@ -175,4 +180,4 @@ Repo:          code only
 
 ---
 
-*Verified against the source. Checked files: `api/services/github.py`, `api/services/google_auth.py`, `api/services/slack.py`, `api/services/atlassian.py`, `api/services/settings_store.py`, `api/services/secret_files.py`, `api/services/host_guard.py`, `api/services/codex_provider.py`, `api/services/chatgpt_sign_in.py`, `api/routers/secrets.py`, `api/services/upgrade_check.py`, `api/services/tool_executor.py`, `api/services/briefing.py`, `api/routers/chat.py`, `api/services/chat_providers.py`, `api/services/gemini_cli_provider.py`.*
+*Verified against the source. Checked files: `api/services/github.py`, `api/services/google_auth.py`, `api/services/slack.py`, `api/services/atlassian.py`, `api/services/settings_store.py`, `api/services/secret_files.py`, `api/services/host_guard.py`, `api/services/codex_provider.py`, `api/services/chatgpt_sign_in.py`, `api/routers/secrets.py`, `api/services/upgrade_check.py`, `api/services/tool_executor.py`, `api/services/briefing.py`, `api/routers/chat.py`, `api/services/chat_providers.py`, `api/services/gemini_cli_provider.py`, `api/services/review_runner.py`, `api/services/review_gate.py`.*

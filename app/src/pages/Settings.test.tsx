@@ -2522,4 +2522,93 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       window.removeEventListener('youros-session-switch', switchListener)
     }
   })
+
+  describe('Independent review before merge settings', () => {
+    it('hydrates review gate fields, disables toggle until a reviewer is selected, and patches settings on changes', async () => {
+      vi.mocked(api.get).mockImplementation((path: string) => {
+        if (path === '/settings') {
+          return Promise.resolve({
+            review_gate_enabled: false,
+            review_gate_reviewer: null,
+            review_gate_max_revisions: 2,
+          })
+        }
+        return Promise.resolve({})
+      })
+
+      try {
+        renderSettings()
+        const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+        if (prefBtn) fireEvent.click(prefBtn)
+
+        const card = await screen.findByTestId('review-gate-settings-card')
+        expect(card).toHaveTextContent('Independent review before merge')
+
+        const toggle = screen.getByTestId('review-gate-enabled-toggle')
+        expect(toggle).toHaveAttribute('aria-checked', 'false')
+        expect(toggle).toBeDisabled()
+
+        // Gemini option includes paid API key or eligible Workspace account note
+        expect(screen.getByTestId('review-gate-reviewer-gemini')).toHaveTextContent(
+          'Gemini (requires paid API key or eligible Workspace account)'
+        )
+
+        // Pick Codex -> patches reviewer and shows OpenAI disclosure
+        fireEvent.click(screen.getByTestId('review-gate-reviewer-codex'))
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { review_gate_reviewer: 'codex' })
+        expect(screen.getByTestId('review-gate-provider-disclosure')).toHaveTextContent(/OpenAI/)
+
+        // Now toggle is enabled and patches review_gate_enabled
+        expect(toggle).not.toBeDisabled()
+        fireEvent.click(toggle)
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { review_gate_enabled: true })
+        expect(toggle).toHaveAttribute('aria-checked', 'true')
+
+        // Switch reviewer to Claude -> Anthropic disclosure
+        fireEvent.click(screen.getByTestId('review-gate-reviewer-claude'))
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { review_gate_reviewer: 'claude' })
+        expect(screen.getByTestId('review-gate-provider-disclosure')).toHaveTextContent(/Anthropic/)
+
+        // Switch reviewer to Gemini -> Google disclosure
+        fireEvent.click(screen.getByTestId('review-gate-reviewer-gemini'))
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { review_gate_reviewer: 'gemini' })
+        expect(screen.getByTestId('review-gate-provider-disclosure')).toHaveTextContent(/Google/)
+
+        // Change max revisions -> patches review_gate_max_revisions
+        const select = screen.getByTestId('review-gate-max-revisions-select') as HTMLSelectElement
+        expect(select.value).toBe('2')
+        fireEvent.change(select, { target: { value: '4' } })
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { review_gate_max_revisions: 4 })
+      } finally {
+        vi.mocked(api.get).mockResolvedValue({})
+      }
+    })
+
+    it('hydrates enabled state, reviewer, and max revisions from GET /settings', async () => {
+      vi.mocked(api.get).mockImplementation((path: string) => {
+        if (path === '/settings') {
+          return Promise.resolve({
+            review_gate_enabled: true,
+            review_gate_reviewer: 'codex',
+            review_gate_max_revisions: 3,
+          })
+        }
+        return Promise.resolve({})
+      })
+
+      try {
+        renderSettings()
+        const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+        if (prefBtn) fireEvent.click(prefBtn)
+
+        await waitFor(() => {
+          expect(screen.getByTestId('review-gate-enabled-toggle')).toHaveAttribute('aria-checked', 'true')
+        })
+        expect((screen.getByTestId('review-gate-max-revisions-select') as HTMLSelectElement).value).toBe('3')
+        expect(screen.getByTestId('review-gate-provider-disclosure')).toHaveTextContent(/OpenAI/)
+      } finally {
+        vi.mocked(api.get).mockResolvedValue({})
+      }
+    })
+  })
 })

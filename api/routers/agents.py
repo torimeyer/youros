@@ -192,15 +192,29 @@ def _set_agent_status(name: str, new_status: str, **extra_fields) -> None:
             meta["summary"] = _pending_summary
     _fire_delta(name, new_status)
     if new_status in _TERMINAL_STATUSES:
-        # Reset any in_progress needle(s) this agent held back to open, so a task
-        # never sticks at in_progress after its agent dies without closing it
-        # (→2039). Skips needles still claimed by another live agent.
-        nid = meta.get("needle_id")
-        if nid:
-            _fire_release_needle_if_orphaned(nid)
-        for _extra_nid in meta.get("needle_ids") or []:
-            if _extra_nid:
-                _fire_release_needle_if_orphaned(_extra_nid)
+        # When the review gate is on, keep a completed worktree agent's task held
+        # in review instead of releasing it back to open for another agent to claim.
+        _hold_in_review = False
+        if new_status == "completed" and (
+            meta.get("isolation") == "worktree"
+            or meta.get("branch_name")
+            or meta.get("worktree_branch")
+        ):
+            try:
+                from services.settings_store import is_review_gate_enabled as _rg_en
+                _hold_in_review = _rg_en()
+            except Exception:
+                _hold_in_review = False
+        if not _hold_in_review:
+            # Reset any in_progress needle(s) this agent held back to open, so a task
+            # never sticks at in_progress after its agent dies without closing it
+            # (→2039). Skips needles still claimed by another live agent.
+            nid = meta.get("needle_id")
+            if nid:
+                _fire_release_needle_if_orphaned(nid)
+            for _extra_nid in meta.get("needle_ids") or []:
+                if _extra_nid:
+                    _fire_release_needle_if_orphaned(_extra_nid)
         # →2612: the agent is finished — unlock its worktree so the
         # cleanup reaper can triage it (absorbed → removed, unique →
         # parked) instead of refusing it forever as locked.
@@ -2977,7 +2991,13 @@ def _autocomplete_exited_subagents() -> bool:
                     # from liveness (dead PID + idle transcript); a crashed
                     # agent looks identical to a finished one, so without
                     # landing evidence the task stays open.
-                    if _sweep_close_verified(meta):
+                    from services.settings_store import is_review_gate_enabled as _rg_en_a
+                    _rg_hold_a = _rg_en_a() and bool(
+                        meta.get("isolation") == "worktree"
+                        or meta.get("branch_name")
+                        or meta.get("worktree_branch")
+                    )
+                    if not _rg_hold_a and _sweep_close_verified(meta):
                         _nid = meta.get("needle_id")
                         _extra_nids = list(meta.get("needle_ids") or [])
                         if _nid:
@@ -2986,6 +3006,11 @@ def _autocomplete_exited_subagents() -> bool:
                             _s = str(_extra)
                             if _s not in _pending_needle_closes:
                                 _pending_needle_closes.append(_s)
+                    elif _rg_hold_a:
+                        logger.info(
+                            "sweep.task_close_deferred name=%s reason=review_gate_enabled",
+                            name,
+                        )
                     elif meta.get("needle_id") or meta.get("needle_ids"):
                         logger.info(
                             "sweep.task_close_skipped name=%s reason=no_verified_work (→2620)",
@@ -3055,7 +3080,13 @@ def _autocomplete_exited_subagents() -> bool:
             # verified success (→2620). Path B is even weaker inference than
             # Path A (no transcript at all, just a stale heartbeat); a task
             # must never close on it without landing evidence.
-            if _sweep_close_verified(meta):
+            from services.settings_store import is_review_gate_enabled as _rg_en_b
+            _rg_hold_b = _rg_en_b() and bool(
+                meta.get("isolation") == "worktree"
+                or meta.get("branch_name")
+                or meta.get("worktree_branch")
+            )
+            if not _rg_hold_b and _sweep_close_verified(meta):
                 _nid = meta.get("needle_id")
                 _extra_nids = list(meta.get("needle_ids") or [])
                 if _nid:
@@ -3064,6 +3095,11 @@ def _autocomplete_exited_subagents() -> bool:
                     _s = str(_extra)
                     if _s not in _pending_needle_closes:
                         _pending_needle_closes.append(_s)
+            elif _rg_hold_b:
+                logger.info(
+                    "sweep.task_close_deferred name=%s reason=review_gate_enabled",
+                    name,
+                )
             elif meta.get("needle_id") or meta.get("needle_ids"):
                 logger.info(
                     "sweep.task_close_skipped name=%s reason=no_verified_work (→2620)",
@@ -7471,7 +7507,9 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
     except OSError:
         logger.warning("Could not prepare agent checklist", exc_info=True)
     if _demo_mode_active():
-        mailbox_block += _DEMO_BUILD_RULE
+        from services.settings_store import is_review_gate_enabled as _is_rg_demo
+        if not _is_rg_demo():
+            mailbox_block += _DEMO_BUILD_RULE
     if prompt_with_memory:
         prompt_with_memory = mailbox_block + "\n\n---\n\n" + prompt_with_memory
     else:
@@ -9844,9 +9882,15 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
     # The PostToolUse complete-agent.sh hook handles this for native Agent-tool spawns
     # (source="claude-code"), but the bridge blocks those calls (exit 2) so PostToolUse
     # never fires — leaving worktree commits stranded until manual cherry-pick. (→999)
-    _am_branch = existing_meta.get("worktree_branch")
+    from services.settings_store import is_review_gate_enabled as _is_rg_enabled
+    _rg_enabled = _is_rg_enabled()
+    _am_branch = existing_meta.get("worktree_branch") or existing_meta.get("branch_name")
+    _is_worktree_agent = bool(
+        existing_meta.get("isolation") == "worktree" or _am_branch
+    )
     if (
-        existing_meta.get("isolation") == "worktree"
+        not _rg_enabled
+        and existing_meta.get("isolation") == "worktree"
         and _am_branch
         and existing_meta.get("source") != "claude-code"
     ):
@@ -9906,42 +9950,49 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
     _set_agent_status(name, "completed")
 
     # Auto-close the needle(s) associated with this agent on completion (→2042).
-    # The auto-merge block above closes the needle only for non-claude-code
-    # worktree agents when the ff-merge succeeds. All other agents (especially
-    # source="claude-code" subagents, the most common case) have no close path,
-    # leaving tasks stuck open/in_progress until the next server restart.
-    # close_task is idempotent — a double-close from the merge path is safe.
-    _cn_meta = agent_metadata.get(name) or existing_meta
-    _cn_nid = _cn_meta.get("needle_id")
-    _cn_extra = list(_cn_meta.get("needle_ids") or [])
-    _cn_all: list[str] = []
-    if _cn_nid:
-        _cn_all.append(str(_cn_nid))
-    for _n in _cn_extra:
-        if str(_n) not in _cn_all:
-            _cn_all.append(str(_n))
-    if _cn_all:
-        for _n in _cn_all:
-            try:
-                _arrow_n = f"→{_n.lstrip('→')}"
-                await ostk.close_task(_arrow_n, closed_reason="completed")
-            except Exception:
-                pass  # best-effort; never block completion
+    # When the independent review gate is enabled for a worktree agent, defer
+    # closing both regular tasks and spec builder tasks until the work merges.
+    if not (_rg_enabled and _is_worktree_agent):
+        _cn_meta = agent_metadata.get(name) or existing_meta
+        _cn_nid = _cn_meta.get("needle_id")
+        _cn_extra = list(_cn_meta.get("needle_ids") or [])
+        _cn_all: list[str] = []
+        if _cn_nid:
+            _cn_all.append(str(_cn_nid))
+        for _n in _cn_extra:
+            if str(_n) not in _cn_all:
+                _cn_all.append(str(_n))
+        if _cn_all:
+            for _n in _cn_all:
+                try:
+                    _arrow_n = f"→{_n.lstrip('→')}"
+                    await ostk.close_task(_arrow_n, closed_reason="completed")
+                except Exception:
+                    pass  # best-effort; never block completion
 
-    # Auto-close the spec builder task if this agent was spawned from a
-    # Build it click. The spec_build prompt tells the agent to edit
-    # files directly and NOT run `ostk work close` itself, so /complete
-    # is the only signal we get. Without this, builder tasks stay open
-    # forever and the spec never advances past in-progress. Imported
-    # lazily to avoid a cross-router circular import at module load.
-    try:
-        from routers.specs import close_spec_builder_task
-        await close_spec_builder_task(name)
-    except Exception:
-        logger.exception(
-            "mark_agent_complete: spec builder auto-close failed for %s",
-            name,
-        )
+        # Auto-close the spec builder task if this agent was spawned from a
+        # Build it click. The spec_build prompt tells the agent to edit
+        # files directly and NOT run `ostk work close` itself, so /complete
+        # is the only signal we get. Without this, builder tasks stay open
+        # forever and the spec never advances past in-progress. Imported
+        # lazily to avoid a cross-router circular import at module load.
+        try:
+            from routers.specs import close_spec_builder_task
+            await close_spec_builder_task(name)
+        except Exception:
+            logger.exception(
+                "mark_agent_complete: spec builder auto-close failed for %s",
+                name,
+            )
+    else:
+        try:
+            from routers.agent_reviews import schedule_review_for_agent
+            schedule_review_for_agent(name)
+        except Exception:
+            logger.exception(
+                "mark_agent_complete: failed to schedule independent review for %s",
+                name,
+            )
 
     # Log to audit so the audit_agents() helper also reflects completion
     _emit_audit_event("agent.completed", {"name": name})

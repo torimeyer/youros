@@ -377,12 +377,17 @@ def _extract_exit_code(entry: dict) -> Optional[int]:
 
 
 def _collect_audit_test_runs(repo_root: Path, worktree_path: Optional[Path]) -> list[dict]:
-    candidate_paths: list[Path] = [repo_root / ".ostk" / "audit.jsonl"]
+    candidate_paths: list[Path] = []
     if worktree_path is not None:
+        candidate_paths.append(worktree_path / ".ostk" / "journal.jsonl")
         candidate_paths.append(worktree_path / ".ostk" / "audit.jsonl")
+    candidate_paths.append(repo_root / ".ostk" / "journal.jsonl")
+    candidate_paths.append(repo_root / ".ostk" / "audit.jsonl")
 
     seen_resolved: set[Path] = set()
-    per_file_runs: list[list[dict]] = []
+    worktree_runs: list[dict] = []
+    repo_runs: list[dict] = []
+    wt_resolved_root = worktree_path.resolve() if worktree_path and worktree_path.exists() else None
 
     for audit_path in candidate_paths:
         if not audit_path.exists():
@@ -394,6 +399,12 @@ def _collect_audit_test_runs(repo_root: Path, worktree_path: Optional[Path]) -> 
         if resolved in seen_resolved:
             continue
         seen_resolved.add(resolved)
+
+        is_wt_file = (
+            wt_resolved_root is not None
+            and (resolved == wt_resolved_root / ".ostk" / "journal.jsonl"
+                 or resolved == wt_resolved_root / ".ostk" / "audit.jsonl")
+        )
 
         file_runs: list[dict] = []
         try:
@@ -424,15 +435,17 @@ def _collect_audit_test_runs(repo_root: Path, worktree_path: Optional[Path]) -> 
                 "timestamp": ts,
             })
         if file_runs:
-            per_file_runs.append(file_runs)
+            if is_wt_file:
+                worktree_runs.extend(file_runs)
+            else:
+                repo_runs.extend(file_runs)
 
-    if not per_file_runs:
+    # Prefer worktree-local test runs when present so stale runs on main cannot
+    # mask a failing or unrun worktree test suite.
+    combined = worktree_runs if worktree_runs else repo_runs
+    if not combined:
         return []
-    if len(per_file_runs) == 1:
-        return per_file_runs[0]
-
-    combined = [run for group in per_file_runs for run in group]
-    if all(r.get("timestamp") for r in combined):
+    if len(combined) > 1 and all(r.get("timestamp") for r in combined):
         combined.sort(key=lambda r: r["timestamp"])
     return combined
 

@@ -338,7 +338,7 @@ fi
 
 _AM_SKIP=0
 case "$_AM_PROJ" in
-    */.claude/worktrees/*)
+    */.claude/worktrees/*|*/.youros/worktrees/*)
         echo "complete-agent: skip auto-merge (running inside worktree)" >&2
         _AM_SKIP=1 ;;
 esac
@@ -347,6 +347,37 @@ case "$AGENT_NAME" in
         echo "complete-agent: skip auto-merge (session row: $AGENT_NAME)" >&2
         _AM_SKIP=1 ;;
 esac
+
+_rg_check_gate_off() {
+    local base resp=""
+    local configured_base=""
+    if [ -n "${YOUROS_COMPLETE_URL_BASE:-}" ]; then
+        configured_base="${YOUROS_COMPLETE_URL_BASE%/api/agents}"
+    fi
+    for base in "$configured_base" "https://127.0.0.1:${PORT:-8000}" "http://127.0.0.1:${PORT:-8000}"; do
+        [ -z "$base" ] && continue
+        resp=$(curl -sSkf --connect-timeout 2 -m 4 "${base}/api/review-gate/status" 2>/dev/null || true)
+        if [ -n "$resp" ]; then
+            break
+        fi
+    done
+    [ -z "$resp" ] && return 1
+    python3 -c '
+import json, sys
+try:
+    d = json.loads(sys.argv[1])
+    sys.exit(0 if isinstance(d, dict) and d.get("enabled") is False else 1)
+except Exception:
+    sys.exit(1)
+' "$resp" 2>/dev/null
+}
+
+if [ "$_AM_SKIP" -eq 0 ] && [ -n "$_AM_PROJ" ]; then
+    if ! _rg_check_gate_off; then
+        echo "complete-agent: skip auto-merge (review gate is on or server unreachable; leaving branch in place)" >&2
+        _AM_SKIP=1
+    fi
+fi
 
 if [ "$_AM_SKIP" -eq 0 ] && [ -n "$_AM_PROJ" ]; then
     _AM_BRANCH="worktree-agent-${AGENT_NAME}"

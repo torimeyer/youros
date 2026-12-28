@@ -12,6 +12,7 @@ import { useNowTick } from "../hooks/useNowTick";
 import { api, ApiError, ApiTimeoutError } from "../lib/api";
 import { apiFetch } from "../lib/remoteCsrf";
 import { isDemoMode, useDemoMode } from "../lib/demoMode";
+import { isNativeIos } from "../lib/serverOrigin";
 import { onAgentsChange, addDismissed, isDismissed, clearDismissed } from "../lib/sidebarBus";
 import { useRunningAgentsStore } from "../stores/runningAgents";
 import { useGrantsStore } from "../stores/grantsStore";
@@ -33,6 +34,11 @@ import { RecentAgentActions } from "../components/RecentAgentActions";
 import { isChatAgent, useChatFilter, ChatFilterChip } from "../components/AgentsFilter";
 import { VirtualList } from "../components/VirtualList";
 import ReceiptPanel, { type ReceiptData } from "../components/ReceiptPanel";
+import ReviewGate, {
+  getReviewBadgeStyle,
+  getReviewPillLabel,
+  type ReviewRecord,
+} from "../components/ReviewGate";
 import { LiveTaskPlan } from "../components/TodoListPanel";
 import HandoffRuntimeModal from "../components/HandoffRuntimeModal";
 
@@ -2305,6 +2311,15 @@ export default function Agents() {
     currentModel?: string;
     stillRunning?: boolean;
   } | null>(null);
+  const [agentReviews, setAgentReviews] = useState<Record<string, ReviewRecord | null>>({});
+  const [receiptVisibleMap, setReceiptVisibleMap] = useState<Record<string, boolean>>({});
+  const [reviewRefreshKey, setReviewRefreshKey] = useState(0);
+  const handleAgentReviewChange = useCallback((name: string, next: ReviewRecord | null) => {
+    setAgentReviews((prev) => (prev[name] === next ? prev : { ...prev, [name]: next }));
+  }, []);
+  const handleReceiptVisibilityChange = useCallback((name: string, visible: boolean) => {
+    setReceiptVisibleMap((prev) => (prev[name] === visible ? prev : { ...prev, [name]: visible }));
+  }, []);
   const [agentRoadmaps, setAgentRoadmaps] = useState<Record<string, RoadmapQuarter[]>>({});
   const [roadmapFilePath, setRoadmapFilePath] = useState<string>('');
   // Active Sessions cards start collapsed so the list is scannable at a
@@ -3473,8 +3488,55 @@ export default function Agents() {
   useEffect(() => {
     const unsubscribe = onAgentsChange(() => {
       fetchAgents();
+      setReviewRefreshKey((k) => k + 1);
     });
     return () => unsubscribe();
+  }, []);
+
+  // Refresh agent rows and mounted review panels immediately when an
+  // agent.review_* SSE event arrives on the consolidated event stream.
+  useEffect(() => {
+    if (isDemoMode() || isNativeIos() || typeof EventSource === "undefined") return;
+    let es: EventSource | null = null;
+
+    const closeStream = () => {
+      if (es !== null) {
+        es.close();
+        es = null;
+      }
+    };
+
+    const openStream = () => {
+      if (es !== null) return;
+      const next = new EventSource("/api/events");
+      es = next;
+      next.onmessage = (event) => {
+        try {
+          const frame = JSON.parse(event.data) as { type?: string };
+          if (typeof frame.type === "string" && frame.type.startsWith("agent.review_")) {
+            fetchAgents();
+            setReviewRefreshKey((k) => k + 1);
+          }
+        } catch {
+          // Ignore keepalives and non-JSON frames.
+        }
+      };
+    };
+
+    const onPageHide = () => closeStream();
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) openStream();
+    };
+
+    openStream();
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
+
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
+      closeStream();
+    };
   }, []);
 
   const handleSpawn = async (name: string, prompt?: string, model?: string, budget?: number, tokenLimit?: number | null, template?: string, isolation?: string) => {
@@ -4292,14 +4354,39 @@ export default function Agents() {
                               </div>
                             </div>
                           )}
+                          {agentReviews[agent.name] && (
+                            <div className="mt-2 flex items-center gap-2">
+                              <span
+                                data-testid={`agent-review-pill-${agent.name}`}
+                                className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${getReviewBadgeStyle(agentReviews[agent.name]!.state)}`}
+                              >
+                                {getReviewPillLabel(agentReviews[agent.name]!)}
+                              </span>
+                            </div>
+                          )}
                           <ReceiptPanel
                             agentName={agent.name}
                             taskId={resolveAgentTaskId(agent)}
                             receipt={resolveAgentReceipt(agent)}
+                            reviewRefreshKey={reviewRefreshKey}
+                            onReviewStateChange={(rec) => handleAgentReviewChange(agent.name, rec)}
+                            onReceiptVisibilityChange={(visible) => handleReceiptVisibilityChange(agent.name, visible)}
                             onActionComplete={() => {
                               fetchAgents();
                             }}
                           />
+                          {!resolveAgentReceipt(agent) && !receiptVisibleMap[agent.name] && (
+                            <div className="mt-3">
+                              <ReviewGate
+                                agentName={agent.name}
+                                refreshKey={reviewRefreshKey}
+                                onReviewStateChange={(rec) => handleAgentReviewChange(agent.name, rec)}
+                                onOverrideRecorded={() => {
+                                  fetchAgents();
+                                }}
+                              />
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex items-center justify-between mt-4">
@@ -4763,14 +4850,39 @@ export default function Agents() {
                                 </div>
                               </div>
                             )}
+                            {agentReviews[agent.name] && (
+                              <div className="mt-2 flex items-center gap-2">
+                                <span
+                                  data-testid={`agent-review-pill-${agent.name}`}
+                                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${getReviewBadgeStyle(agentReviews[agent.name]!.state)}`}
+                                >
+                                  {getReviewPillLabel(agentReviews[agent.name]!)}
+                                </span>
+                              </div>
+                            )}
                             <ReceiptPanel
                               agentName={agent.name}
                               taskId={resolveAgentTaskId(agent)}
                               receipt={resolveAgentReceipt(agent)}
+                              reviewRefreshKey={reviewRefreshKey}
+                              onReviewStateChange={(rec) => handleAgentReviewChange(agent.name, rec)}
+                              onReceiptVisibilityChange={(visible) => handleReceiptVisibilityChange(agent.name, visible)}
                               onActionComplete={() => {
                                 fetchAgents();
                               }}
                             />
+                            {!resolveAgentReceipt(agent) && !receiptVisibleMap[agent.name] && (
+                              <div className="mt-3">
+                                <ReviewGate
+                                  agentName={agent.name}
+                                  refreshKey={reviewRefreshKey}
+                                  onReviewStateChange={(rec) => handleAgentReviewChange(agent.name, rec)}
+                                  onOverrideRecorded={() => {
+                                    fetchAgents();
+                                  }}
+                                />
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>

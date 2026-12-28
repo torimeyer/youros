@@ -3751,26 +3751,26 @@ async def _build_fallback_from_acceptance_criteria(
     return configs
 
 
-async def close_spec_builder_task(agent_name: str) -> Optional[str]:
-    """Close the builder task tied to ``agent_name`` and advance spec status.
+async def close_spec_builder_task(
+    agent_name: str,
+    task_id: Optional[str] = None,
+) -> Optional[str]:
+    """Close the builder task tied to ``agent_name`` (or ``task_id``) and advance spec status.
 
-    Called from ``agents.mark_agent_complete`` when a spec-spawned builder
-    reports done. The builder prompt tells the agent to edit files and
-    NOT run ``ostk work close`` itself, so this is the only path that
-    turns an agent ``/complete`` into a closed task. Without it, Build it
-    tasks stay open forever, spec status never advances past
-    ``in-progress``, and the UI looks stuck even though the agents are
-    done.
-
-    Returns the task_id that was closed, or ``None`` if ``agent_name`` is
-    not a registered spec builder. Never raises to the caller; a flaky
-    ostk must not break agent completion.
+    Called from ``agents.mark_agent_complete`` (when the review gate is off) or
+    from ``agents_finish.merge_and_reap_agent_endpoint`` (when the review gate
+    is on). Accepts an optional ``task_id`` so revision rounds with a new agent
+    name still close the original spec task on merge.
     """
     target_tid: Optional[str] = None
     for tid, aname in _task_assignments.items():
         if aname == agent_name:
             target_tid = tid
             break
+    if not target_tid and task_id:
+        norm = str(task_id).strip().lstrip("\u2192")
+        if norm in _task_assignments or norm in _spec_task_origin:
+            target_tid = norm
     if not target_tid:
         return None
     try:
@@ -4431,17 +4431,29 @@ async def build_spec(spec_path: str, model: Optional[str] = None, preview: bool 
         # tasks never conflict with each other, while preventing the same
         # task from being spawned twice (same lock key → 409 if still held).
         from config import get_local_api_base_url as _get_local_api_base_url
+        from services.settings_store import is_review_gate_enabled as _is_rg_enabled
 
+        _rg_on = _is_rg_enabled()
         spawn_lock = [f"tasks/{task_id}"] if task_id else [f"specs/{spec_path}"]
-        prompt_with_close = (
-            build_recheck_preamble(spawn_lock)
-            + prompt
-            + "\n\n## When done\n\n"
-            + f"Delete task {task_id} via `curl -sSk --connect-timeout 3 -m 5 "
-            + f"-X DELETE {_get_local_api_base_url()}/api/tasks/{task_id}` so "
-            + "the spec's progress bar updates and the Tasks page does not "
-            + "keep the spec-build row around after the work is done.\n"
-        )
+        if _rg_on:
+            prompt_with_close = (
+                build_recheck_preamble(spawn_lock)
+                + prompt
+                + "\n\n## When done\n\n"
+                + "Commit all changes on your worktree branch and run tests before finishing. "
+                + "Do NOT delete or close the task yourself; yourOS will review your commit "
+                + "and close the task after merge.\n"
+            )
+        else:
+            prompt_with_close = (
+                build_recheck_preamble(spawn_lock)
+                + prompt
+                + "\n\n## When done\n\n"
+                + f"Delete task {task_id} via `curl -sSk --connect-timeout 3 -m 5 "
+                + f"-X DELETE {_get_local_api_base_url()}/api/tasks/{task_id}` so "
+                + "the spec's progress bar updates and the Tasks page does not "
+                + "keep the spec-build row around after the work is done.\n"
+            )
         # Build a friendly task label so the Agents page shows what each
         # builder is working on instead of the opaque agent name.
         if task_title:
@@ -4476,6 +4488,8 @@ async def build_spec(spec_path: str, model: Optional[str] = None, preview: bool 
             source="spec-build",
             task=friendly_task,
             locks=spawn_lock,
+            isolation="worktree" if _rg_on else None,
+            needle_id=str(task_id).lstrip("\u2192") if task_id else None,
         )
         # Record assignment up front so the first poll after the HTTP
         # return already shows the agent-to-task mapping. Also record the

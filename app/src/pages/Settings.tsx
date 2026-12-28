@@ -101,6 +101,29 @@ async function setNativePushOptedOutSafe(optedOut: boolean): Promise<void> {
 
 
 type AgentPermissionMode = 'autonomous' | 'ask_before_edits';
+type ReviewGateReviewer = 'codex' | 'claude' | 'gemini';
+
+const REVIEW_GATE_OPTIONS: {
+  value: ReviewGateReviewer;
+  label: string;
+  providerName: string;
+}[] = [
+  {
+    value: 'codex',
+    label: 'Codex',
+    providerName: 'OpenAI',
+  },
+  {
+    value: 'claude',
+    label: 'Claude',
+    providerName: 'Anthropic',
+  },
+  {
+    value: 'gemini',
+    label: 'Gemini (requires paid API key or eligible Workspace account)',
+    providerName: 'Google',
+  },
+];
 
 const AGENT_PERMISSION_OPTIONS: {
   value: AgentPermissionMode;
@@ -137,6 +160,9 @@ interface SettingsData {
   briefing_wrapup_enabled?: boolean;
   briefing_evening_time?: string;
   agent_permission_mode?: AgentPermissionMode;
+  review_gate_enabled?: boolean;
+  review_gate_reviewer?: ReviewGateReviewer | null;
+  review_gate_max_revisions?: number;
   [key: string]: unknown;
 }
 
@@ -237,6 +263,9 @@ export default function Settings() {
   const [chatMemoryEnabled, setChatMemoryEnabled] = useState(true);
   const [chatReceiptsGateEnabled, setChatReceiptsGateEnabled] = useState(true);
   const [allowAutoCrossModelDelegation, setAllowAutoCrossModelDelegation] = useState(false);
+  const [reviewGateEnabled, setReviewGateEnabled] = useState(false);
+  const [reviewGateReviewer, setReviewGateReviewer] = useState<ReviewGateReviewer | null>(null);
+  const [reviewGateMaxRevisions, setReviewGateMaxRevisions] = useState(2);
   const [memoryContent, setMemoryContent] = useState('');
   const [savedMemoryContent, setSavedMemoryContent] = useState('');
   const [memorySaveStatus, setMemorySaveStatus] = useState<string | null>(null);
@@ -461,6 +490,26 @@ export default function Settings() {
           setChatReceiptsGateEnabled((data as any).chat_receipts_gate_enabled);
         }
         setAllowAutoCrossModelDelegation((data as any).allow_auto_cross_model_delegation === true);
+        if (data.review_gate_enabled !== undefined) {
+          setReviewGateEnabled(Boolean(data.review_gate_enabled));
+        }
+        if (
+          data.review_gate_reviewer === 'codex' ||
+          data.review_gate_reviewer === 'claude' ||
+          data.review_gate_reviewer === 'gemini'
+        ) {
+          setReviewGateReviewer(data.review_gate_reviewer);
+        } else if (data.review_gate_reviewer === null) {
+          setReviewGateReviewer(null);
+        }
+        if (
+          typeof data.review_gate_max_revisions === 'number' &&
+          Number.isInteger(data.review_gate_max_revisions) &&
+          data.review_gate_max_revisions >= 0 &&
+          data.review_gate_max_revisions <= 5
+        ) {
+          setReviewGateMaxRevisions(data.review_gate_max_revisions);
+        }
         if (typeof (data as any).standing_instructions === 'string') {
           setStandingInstructions((data as any).standing_instructions);
           setSavedStandingInstructions((data as any).standing_instructions);
@@ -998,6 +1047,24 @@ export default function Settings() {
     const next = !allowAutoCrossModelDelegation;
     setAllowAutoCrossModelDelegation(next);
     api.patch('/settings', { allow_auto_cross_model_delegation: next }).catch(notifySettingsSaveError);
+  };
+
+  const handleReviewGateToggle = () => {
+    if (!reviewGateEnabled && !reviewGateReviewer) return;
+    const next = !reviewGateEnabled;
+    setReviewGateEnabled(next);
+    api.patch('/settings', { review_gate_enabled: next }).catch(notifySettingsSaveError);
+  };
+
+  const handleReviewGateReviewerChange = (next: ReviewGateReviewer) => {
+    setReviewGateReviewer(next);
+    api.patch('/settings', { review_gate_reviewer: next }).catch(notifySettingsSaveError);
+  };
+
+  const handleReviewGateMaxRevisionsChange = (value: number) => {
+    const clamped = Math.max(0, Math.min(5, Math.round(value)));
+    setReviewGateMaxRevisions(clamped);
+    api.patch('/settings', { review_gate_max_revisions: clamped }).catch(notifySettingsSaveError);
   };
 
   const handleAdhdToggle = () => {
@@ -2983,6 +3050,111 @@ export default function Settings() {
             >
               Built-in yourOS shell and email tools always ask for a one-time confirmation in chat.
             </p>
+          </div>
+
+          {/* Independent review before merge */}
+          <div id="section-review-gate" className={prefCardClass} data-testid="review-gate-settings-card">
+            <div className="flex items-center justify-between gap-3 mb-1.5">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Independent review before merge
+              </h2>
+              <Toggle
+                checked={reviewGateEnabled}
+                onChange={handleReviewGateToggle}
+                testId="review-gate-enabled-toggle"
+                disabled={!reviewGateReviewer && !reviewGateEnabled}
+                label="Independent review before merge"
+              />
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+              Have a fresh AI session review each agent's worktree changes against your requirements before merging.
+            </p>
+            {!reviewGateReviewer && (
+              <p
+                data-testid="review-gate-pick-reviewer-prompt"
+                className="text-xs text-amber-700 dark:text-amber-400 mb-2.5"
+              >
+                Pick a reviewer below first to turn this on.
+              </p>
+            )}
+            <div className="space-y-3">
+              <div>
+                <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Reviewer
+                </p>
+                <div
+                  role="radiogroup"
+                  aria-label="Independent reviewer"
+                  data-testid="review-gate-reviewer-picker"
+                  className="space-y-2"
+                >
+                  {REVIEW_GATE_OPTIONS.map((opt) => {
+                    const selected = reviewGateReviewer === opt.value;
+                    return (
+                      <label
+                        key={opt.value}
+                        data-testid={`review-gate-reviewer-${opt.value}`}
+                        className={`flex items-center gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                          selected
+                            ? 'accent-border accent-highlight'
+                            : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 hover:border-slate-300 dark:hover:border-slate-600'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="review-gate-reviewer"
+                          value={opt.value}
+                          checked={selected}
+                          onChange={() => handleReviewGateReviewerChange(opt.value)}
+                          className="accent-blue-500"
+                        />
+                        <span className="text-sm text-slate-900 dark:text-slate-100">{opt.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                <div className="min-w-0">
+                  <label
+                    htmlFor="review-gate-max-revisions"
+                    className="text-sm text-slate-700 dark:text-slate-300 block"
+                  >
+                    Max automatic revisions
+                  </label>
+                  <p className="text-xs text-slate-500">
+                    How many times to send changes back to the builder before asking you.
+                  </p>
+                </div>
+                <select
+                  id="review-gate-max-revisions"
+                  data-testid="review-gate-max-revisions-select"
+                  value={reviewGateMaxRevisions}
+                  onChange={(e) => handleReviewGateMaxRevisionsChange(Number(e.target.value))}
+                  className="px-2.5 py-1.5 rounded-lg text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 shrink-0"
+                >
+                  {[0, 1, 2, 3, 4, 5].map((count) => (
+                    <option key={count} value={count}>
+                      {count === 2 ? '2 (default)' : String(count)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <p
+                data-testid="review-gate-provider-disclosure"
+                className="text-xs text-slate-500 dark:text-slate-400 pt-2.5 border-t border-slate-200 dark:border-slate-800 leading-relaxed"
+              >
+                {reviewGateReviewer === 'codex'
+                  ? 'When turned on, your git diff and tracked code files are sent to OpenAI (Codex) for review.'
+                  : reviewGateReviewer === 'claude'
+                    ? 'When turned on, your git diff and tracked code files are sent to Anthropic (Claude) for review.'
+                    : reviewGateReviewer === 'gemini'
+                      ? 'When turned on, your git diff and tracked code files are sent to Google (Gemini) for review.'
+                      : 'When turned on, your git diff and tracked code files are sent to the provider you pick (OpenAI for Codex, Anthropic for Claude, or Google for Gemini).'}
+              </p>
+            </div>
           </div>
 
           {/* 3. Assistant features */}

@@ -21,7 +21,16 @@ BIN="$WORK/bin"
 mkdir -p "$BIN"
 printf '#!/bin/bash\nexit 0\n' > "$BIN/ostk"
 chmod +x "$BIN/ostk"
-printf '#!/bin/bash\nexit 0\n' > "$BIN/curl"
+cat <<'EOF' > "$BIN/curl"
+#!/bin/bash
+if [[ "$*" == *"/api/review-gate/status"* ]]; then
+    if [ "${MOCK_REVIEW_GATE_FAIL:-0}" = "1" ]; then
+        exit 7
+    fi
+    printf '{"enabled": %s}\n' "${MOCK_REVIEW_GATE_ENABLED:-false}"
+fi
+exit 0
+EOF
 chmod +x "$BIN/curl"
 
 FAIL=0

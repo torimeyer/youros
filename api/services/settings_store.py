@@ -200,6 +200,50 @@ VALID_SPEC_COMPLETION_POLICIES: tuple[str, ...] = (
 DEFAULT_SPEC_COMPLETION_POLICY = "complete_on_merge"
 DEFAULT_AUTO_CREATE_SPEC_FROM_PLANS = True
 
+VALID_REVIEW_GATE_REVIEWERS: frozenset[str] = frozenset({"codex", "gemini", "claude"})
+DEFAULT_REVIEW_GATE_ENABLED = False
+DEFAULT_REVIEW_GATE_MAX_REVISIONS = 2
+MIN_REVIEW_GATE_MAX_REVISIONS = 0
+MAX_REVIEW_GATE_MAX_REVISIONS = 5
+
+
+def _normalize_review_gate_enabled(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return DEFAULT_REVIEW_GATE_ENABLED
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if cleaned in ("1", "true", "yes", "on"):
+            return True
+        if cleaned in ("0", "false", "no", "off"):
+            return False
+    return bool(value)
+
+
+def _normalize_review_gate_reviewer(value) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if cleaned == "":
+            return None
+        if cleaned in VALID_REVIEW_GATE_REVIEWERS:
+            return cleaned
+    return None
+
+
+def _normalize_review_gate_max_revisions(value) -> int:
+    if isinstance(value, bool) or value is None:
+        return DEFAULT_REVIEW_GATE_MAX_REVISIONS
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_REVIEW_GATE_MAX_REVISIONS
+    if MIN_REVIEW_GATE_MAX_REVISIONS <= parsed <= MAX_REVIEW_GATE_MAX_REVISIONS:
+        return parsed
+    return DEFAULT_REVIEW_GATE_MAX_REVISIONS
+
 
 def _normalize_spec_completion_policy(value) -> str:
     """Return a valid spec_completion_policy, falling back to the default."""
@@ -326,6 +370,15 @@ class SettingsStore:
             data["auto_create_spec_from_plans"] = _normalize_auto_create_spec_from_plans(
                 data.get("auto_create_spec_from_plans")
             )
+            data["review_gate_enabled"] = _normalize_review_gate_enabled(
+                data.get("review_gate_enabled")
+            )
+            data["review_gate_reviewer"] = _normalize_review_gate_reviewer(
+                data.get("review_gate_reviewer")
+            )
+            data["review_gate_max_revisions"] = _normalize_review_gate_max_revisions(
+                data.get("review_gate_max_revisions")
+            )
             return data
 
     def save(self, data: dict):
@@ -380,6 +433,40 @@ class SettingsStore:
                     _normalize_auto_create_spec_from_plans(
                         patch_data["auto_create_spec_from_plans"]
                     )
+                )
+            if "review_gate_reviewer" in patch_data:
+                raw_rev = patch_data["review_gate_reviewer"]
+                if raw_rev is None or (isinstance(raw_rev, str) and not raw_rev.strip()):
+                    patch_data["review_gate_reviewer"] = None
+                elif isinstance(raw_rev, str) and raw_rev.strip().lower() in VALID_REVIEW_GATE_REVIEWERS:
+                    patch_data["review_gate_reviewer"] = raw_rev.strip().lower()
+                else:
+                    raise ValueError(
+                        "review_gate_reviewer must be 'codex', 'gemini', 'claude', or null"
+                    )
+            if "review_gate_max_revisions" in patch_data:
+                raw_max = patch_data["review_gate_max_revisions"]
+                if isinstance(raw_max, bool) or not isinstance(raw_max, int) or not (
+                    MIN_REVIEW_GATE_MAX_REVISIONS <= raw_max <= MAX_REVIEW_GATE_MAX_REVISIONS
+                ):
+                    raise ValueError(
+                        "review_gate_max_revisions must be an integer between 0 and 5"
+                    )
+            if "review_gate_enabled" in patch_data:
+                raw_en = patch_data["review_gate_enabled"]
+                if not isinstance(raw_en, bool):
+                    raise ValueError("review_gate_enabled must be a boolean")
+            effective_enabled = patch_data.get(
+                "review_gate_enabled", current.get("review_gate_enabled", False)
+            )
+            effective_reviewer = (
+                patch_data["review_gate_reviewer"]
+                if "review_gate_reviewer" in patch_data
+                else current.get("review_gate_reviewer")
+            )
+            if effective_enabled and not effective_reviewer:
+                raise ValueError(
+                    "Choose a reviewer (codex, claude, or gemini) before turning on the review gate"
                 )
             current.pop("quiet_hours", None)
             _deep_update(current, patch_data)
@@ -482,3 +569,51 @@ def is_auto_create_spec_from_plans_enabled(settings: Optional[dict] = None) -> b
     except Exception:
         return DEFAULT_AUTO_CREATE_SPEC_FROM_PLANS
     return _normalize_auto_create_spec_from_plans(raw)
+
+
+def is_review_gate_enabled(settings: Optional[dict] = None) -> bool:
+    """Return True when the independent pre-merge review gate is turned on."""
+    if settings is not None and isinstance(settings, dict):
+        return _normalize_review_gate_enabled(
+            settings.get("review_gate_enabled", DEFAULT_REVIEW_GATE_ENABLED)
+        )
+    try:
+        return _normalize_review_gate_enabled(
+            settings_store.get("review_gate_enabled", DEFAULT_REVIEW_GATE_ENABLED)
+        )
+    except Exception:
+        return DEFAULT_REVIEW_GATE_ENABLED
+
+
+def get_review_gate_reviewer(settings: Optional[dict] = None) -> Optional[str]:
+    """Return the configured reviewer runtime ('codex', 'claude', 'gemini') or None."""
+    if settings is not None and isinstance(settings, dict):
+        return _normalize_review_gate_reviewer(settings.get("review_gate_reviewer"))
+    try:
+        return _normalize_review_gate_reviewer(settings_store.get("review_gate_reviewer"))
+    except Exception:
+        return None
+
+
+def get_review_gate_max_revisions(settings: Optional[dict] = None) -> int:
+    """Return the allowed automatic revision rounds (0..5, default 2)."""
+    if settings is not None and isinstance(settings, dict):
+        return _normalize_review_gate_max_revisions(
+            settings.get("review_gate_max_revisions", DEFAULT_REVIEW_GATE_MAX_REVISIONS)
+        )
+    try:
+        return _normalize_review_gate_max_revisions(
+            settings_store.get("review_gate_max_revisions", DEFAULT_REVIEW_GATE_MAX_REVISIONS)
+        )
+    except Exception:
+        return DEFAULT_REVIEW_GATE_MAX_REVISIONS
+
+
+def get_review_gate_config(settings: Optional[dict] = None) -> dict:
+    """Return a normalized snapshot of all review gate settings."""
+    loaded = settings if isinstance(settings, dict) else settings_store.load()
+    return {
+        "enabled": is_review_gate_enabled(loaded),
+        "reviewer": get_review_gate_reviewer(loaded),
+        "max_revisions": get_review_gate_max_revisions(loaded),
+    }
