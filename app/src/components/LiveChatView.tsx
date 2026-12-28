@@ -42,6 +42,8 @@ export interface LiveChatViewProps {
   chat: LiveChat
   /** Optional custom header (e.g. modal drawer header with close button). */
   header?: ReactNode
+  /** Optional content placed on the right side of the default header (e.g. usage limit pill). */
+  headerRight?: ReactNode
   /** Render the default header when no custom header is passed. Defaults to true. */
   showHeader?: boolean
   /** Render the "Read-only live view" banner above messages. Defaults to true. */
@@ -59,6 +61,7 @@ export interface LiveChatViewProps {
 export default function LiveChatView({
   chat,
   header,
+  headerRight,
   showHeader = true,
   showReadOnlyBanner = true,
   footer,
@@ -165,6 +168,7 @@ export default function LiveChatView({
                 .join(' · ')}
             </p>
           </div>
+          {headerRight && <div className="shrink-0">{headerRight}</div>}
         </header>
       ) : null}
 

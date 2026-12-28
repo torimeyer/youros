@@ -42,6 +42,7 @@ import { PRReviewCard, type PRReviewData } from './PRReviewCard'
 import { formatTime, formatElapsed, formatTokenCount } from '../lib/time'
 import { api } from '../lib/api'
 import { ToolApprovalCard, parseApprovalRequest, type ApprovalRequest } from './ToolApprovalCard'
+import ChatUsagePill from './ChatUsagePill'
 import { bumpAgents, bumpCalendar } from '../lib/sidebarBus'
 import {
   isRoadmapToTasksRequest,
@@ -1756,7 +1757,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }, [selectedExternalChatKey])
 
   useEffect(() => {
-    if (!selectedExternalChat) return
+    if (!panelVisible) return
     const now = Date.now()
     if (modelLimits && now - modelLimitsFetchedAtRef.current < MODEL_LIMITS_CACHE_TTL_MS) return
     let cancelled = false
@@ -1767,12 +1768,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         setModelLimits(data)
       })
       .catch(() => {
-        // Gracefully ignore missing/404 limits; Continue here still works without them.
+        // Gracefully ignore missing/404 limits; chat and Continue here still work without them.
       })
     return () => {
       cancelled = true
     }
-  }, [selectedExternalChat, modelLimits])
+  }, [panelVisible, selectedExternalChat, modelLimits])
 
   const availableProviders = useMemo<Provider[] | null>(() => {
     if (chatModels === DEFAULT_CHAT_MODELS) return null
@@ -4942,6 +4943,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             )}
           </div>
           <div className="flex items-center gap-2">
+            {!selectedExternalChat &&
+              (defaultChatModel === 'claude' || defaultChatModel === 'gemini' || defaultChatModel === 'codex') && (
+                <ChatUsagePill
+                  provider={defaultChatModel}
+                  limits={modelLimits?.[defaultChatModel]}
+                  className="hidden sm:inline-flex"
+                />
+              )}
             <button
               type="button"
               onClick={handleClearHistory}
@@ -5046,6 +5055,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           {selectedExternalChat && continueDraft ? (
             <LiveChatView
               chat={selectedExternalChat}
+              headerRight={
+                <ChatUsagePill
+                  provider={selectedExternalChat.provider}
+                  limits={modelLimits?.[selectedExternalChat.provider]}
+                  className="hidden sm:inline-flex"
+                />
+              }
               onMessagesChange={setExternalMessages}
               footer={
                 <footer
