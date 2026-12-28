@@ -195,10 +195,9 @@ export function ChatSessionsBar({
           data-testid="new-tab-button"
           aria-label="New chat"
           title="New chat"
-          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
         >
           <Icon name="add" className="text-sm" />
-          <span className="hidden sm:inline">New chat</span>
         </button>
       </div>
 

@@ -6211,7 +6211,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             </div>
             <div
               data-testid="chat-composer-toolbar"
-              className="flex items-center justify-between gap-2 px-2 pb-2 pt-1"
+              className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1.5 px-2 pb-2 pt-1"
             >
               <div className="flex items-center gap-0.5 shrink-0">
                 {!isNativeIos() && !demoMode && (
@@ -6270,7 +6270,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                   </button>
                 )}
               </div>
-              <div className="flex items-center gap-1.5 min-w-0">
+              <div className="ml-auto flex items-center gap-1.5 min-w-0 max-w-full">
                 <ChatModelPicker
                   provider={defaultChatModel}
                   hidden={sideBySideEnabled}
