@@ -10,6 +10,25 @@ export interface ReleaseGroup {
 }
 
 const releaseNotes: ReleaseGroup[] = [
+  // v5.19.1
+  {
+    date: '2026-12-28',
+    label: 'December 28, 2026',
+    entries: [
+      {
+        title: 'Approve sensitive changes on your Mac',
+        description: 'Use Touch ID or your Mac password to authorize sensitive changes. In Preferences, Mac approvals lets you allow one action in advance for five minutes. Protected changes are unavailable on other platforms.',
+      },
+      {
+        title: 'New phone pairings start with Interact',
+        description: 'Existing devices keep their chosen permissions. Manage credentials and approve review decisions on your Mac.',
+      },
+      {
+        title: 'Update generic webhook senders',
+        description: 'Include X-YourOS-Timestamp in Unix seconds and sign the timestamp, a dot, and the exact body. GitHub deliveries now have a 24-hour duplicate check.',
+      },
+    ],
+  },
   // v5.19.0
   {
     date: '2026-12-27',

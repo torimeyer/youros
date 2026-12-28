@@ -1,6 +1,7 @@
 """Webhook and event trigger management and ingest router."""
 from __future__ import annotations
 
+import json
 from typing import Any, Optional
 
 from fastapi import APIRouter, Header, HTTPException, Request
@@ -79,7 +80,7 @@ async def create_webhook(
 ):
     _require_confirmation(x_youros_confirm, body.confirm)
     try:
-        await authorize("webhook.create", f"{body.source} / {body.action} / {body.name}")
+        await authorize("webhook.create", json.dumps(body.model_dump(exclude={"confirm"})))
         return webhooks_svc.create_webhook(
             name=body.name,
             source=body.source,
@@ -96,6 +97,11 @@ async def create_webhook(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _configuration(webhook_id: str) -> dict:
+    rule = webhooks_svc.get_webhook(webhook_id)
+    return {key: rule.get(key) for key in WebhookCreateRequest.model_fields if key != "confirm"}
+
+
 @router.patch("/webhooks/{webhook_id}")
 async def update_webhook(
     webhook_id: str,
@@ -106,9 +112,9 @@ async def update_webhook(
     updates = body.model_dump(exclude_unset=True)
     updates.pop("confirm", None)
     try:
-        before = webhooks_svc.get_webhook(webhook_id)
-        await authorize("webhook.edit", f"{webhook_id} / {updates.get('action') or before['action']} / {before['name']}")
-        if webhooks_svc.get_webhook(webhook_id) != before:
+        before = _configuration(webhook_id)
+        await authorize("webhook.edit", f"{webhook_id} / {before['name']} / {json.dumps(updates)}")
+        if _configuration(webhook_id) != before:
             raise HTTPException(409, "Webhook changed during approval.")
         return webhooks_svc.update_webhook(webhook_id, updates)
     except webhooks_svc.WebhookNotFoundError as exc:
@@ -124,7 +130,10 @@ async def delete_webhook(
 ):
     _require_confirmation(x_youros_confirm)
     try:
-        await authorize("webhook.delete", webhook_id)
+        before = _configuration(webhook_id)
+        await authorize("webhook.delete", f"{webhook_id} / {before['name']}")
+        if _configuration(webhook_id) != before:
+            raise HTTPException(409, "Webhook changed during approval.")
         result = webhooks_svc.delete_webhook(webhook_id)
     except webhooks_svc.WebhookNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

@@ -1,5 +1,7 @@
 """Per-request owner verification and one optional, single-use local exception."""
 import asyncio
+import hashlib
+from sys import platform
 import logging
 import math
 import threading
@@ -17,6 +19,8 @@ ACTIONS = {
     "proxy.create": "Create a secret proxy rule",
     "proxy.edit": "Edit a secret proxy rule",
     "proxy.delete": "Delete a secret proxy rule",
+    "review.policy": "Change independent review settings",
+    "settings.tools": "Change tool servers",
     "settings.credentials": "Change credentials in settings",
     "secret.save": "Save or replace a secret",
     "secret.delete": "Delete a secret",
@@ -68,6 +72,8 @@ def _local():
 
 
 def _verify(reason: str):
+    if platform != "darwin":
+        raise HTTPException(503, "This action requires macOS owner verification. It is unavailable on this platform.")
     if not _prompt.acquire(blocking=False):
         raise HTTPException(409, "Another Mac approval is pending.")
     try:
@@ -130,8 +136,11 @@ async def authorize(action: str, target: str) -> str:
     global _exception
     _local()
     reason = f"{ACTIONS[action]}: {target}"
-    if not reason.isprintable() or len(reason) > 350:
-        raise HTTPException(400, "The approval details are too long or contain hidden characters.")
+    if not reason.isprintable():
+        raise HTTPException(400, "The approval details contain hidden characters.")
+    if len(reason) > 350:
+        digest = hashlib.sha256(reason.encode()).hexdigest()
+        reason = f"{reason[:205]}...{reason[-60:]} (SHA256 {digest})"
     with _lock:
         if status()["action"] == action:
             _exception = None

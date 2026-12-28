@@ -724,6 +724,7 @@ async def confirm_agent_review_requirement_endpoint(
         )
     canonical, _meta, repo_root, branch_name, _wt_path = _resolve_agent_branch_context(name)
 
+    await _check_approved_head(repo_root, branch_name, body.head_sha)
     actor = await authorize(
         "review.confirm", f"{branch_name} at {body.head_sha}, requirement {body.requirement_id}, round {body.round_index}"
     )

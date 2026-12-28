@@ -336,5 +336,6 @@ class TestResolveApiKey:
 
 @pytest.fixture(autouse=True)
 def mac_approval(monkeypatch):
+    monkeypatch.setattr("services.native_approval.platform", "darwin")
     monkeypatch.setattr("services.native_approval._active_console", lambda: True)
     monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)

@@ -984,6 +984,7 @@ async def test_get_settings_empty_secret_stays_empty(client, settings_file):
 
 
 @pytest.mark.asyncio
+@patch("services.native_approval.platform", new="darwin")
 @patch("services.native_approval._active_console", new=lambda: True)
 @patch("services.native_approval._authenticate", new=lambda reason: True)
 async def test_patch_new_anthropic_key_saves(client, settings_file):
@@ -1068,6 +1069,7 @@ async def test_patch_has_flag_is_never_persisted(client, settings_file):
 
 
 @pytest.mark.asyncio
+@patch("services.native_approval.platform", new="darwin")
 @patch("services.native_approval._active_console", new=lambda: True)
 @patch("services.native_approval._authenticate", new=lambda reason: True)
 async def test_patch_mcp_servers_with_masked_token_keeps_stored_token(client, settings_file):
@@ -1097,6 +1099,7 @@ async def test_patch_mcp_servers_with_masked_token_keeps_stored_token(client, se
 
 
 @pytest.mark.asyncio
+@patch("services.native_approval.platform", new="darwin")
 @patch("services.native_approval._active_console", new=lambda: True)
 @patch("services.native_approval._authenticate", new=lambda reason: True)
 async def test_patch_mcp_servers_new_entry_with_real_token_saves(client, settings_file):

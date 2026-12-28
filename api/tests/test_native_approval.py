@@ -69,6 +69,7 @@ def mac_approval(monkeypatch, tmp_path):
     target = tmp_path / "HUMANFILE"
     target.write_text("test trust")
     monkeypatch.setattr("services.provider_detection._resolve_humanfile_path", lambda *a, **kw: target)
+    monkeypatch.setattr("services.native_approval.platform", "darwin")
     monkeypatch.setattr("services.native_approval._active_console", lambda: True)
     monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)
 
@@ -92,7 +93,7 @@ async def test_grant_http_boundary_and_revoke(client):
     url = "/api/secrets/approval/grant"
     payload = {"action": "review.override"}
     header = {"X-YourOS-Confirm": "1"}
-    for headers in ({}, {**header, "Sec-Fetch-Site": "cross-site"}, {**header, "Authorization": "Bearer paired"}):
+    for headers in ({}, {**header, "Sec-Fetch-Site": "same-site"}, {**header, "X-Real-IP": "192.0.2.1"}, {**header, "Sec-Fetch-Site": "cross-site"}, {**header, "Authorization": "Bearer paired"}):
         assert (await client.post(url, headers=headers, json=payload)).status_code == 403
     response = await client.post(url, headers=header, json=payload)
     assert response.status_code == 200
@@ -178,3 +179,77 @@ async def test_overlap_rejected_before_second_prompt(monkeypatch):
     finally:
         finish.set()
         await first
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"review_gate_reviewer": "gemini"},
+    {"review_gate_max_revisions": 0},
+    {"mcp_servers": [{"name": "demo", "url": "https://example.org/mcp"}]},
+])
+async def test_protected_settings_denied(client, monkeypatch, change):
+    from services.settings_store import settings_store
+    monkeypatch.setattr(settings_store, "load", lambda: {"review_gate_enabled": True, "review_gate_reviewer": "claude"})
+    monkeypatch.setattr(settings_store, "update", lambda body: None)
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: False)
+    assert (await client.patch("/api/settings", json=change)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_settings_conflict(client, monkeypatch):
+    from services.settings_store import settings_store
+    current = {"review_gate_enabled": True, "review_gate_reviewer": "claude"}
+    monkeypatch.setattr(settings_store, "load", lambda: dict(current))
+    monkeypatch.setattr(settings_store, "update", lambda body: None)
+    def change(reason):
+        current["review_gate_reviewer"] = "codex"
+        return True
+    monkeypatch.setattr("services.native_approval._authenticate", change)
+    assert (await client.patch("/api/settings", json={"review_gate_enabled": False})).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_explicit_approved_trust_path(client, tmp_path, monkeypatch):
+    import subprocess
+    from unittest.mock import Mock
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, "", ""))
+    monkeypatch.setattr("services.provider_detection.detect_ostk_trust", AsyncMock(return_value={"humanfile_valid":True}))
+    monkeypatch.setattr("services.provider_detection.subprocess.run", run)
+    response = await client.post("/api/secrets/trust-sign", headers={"X-YourOS-Confirm":"1"}, json={"confirm":True})
+    assert response.status_code == 200
+    assert run.call_args.args[0] == ["ostk", "trust", "sign", str(tmp_path / "HUMANFILE")]
+
+
+@pytest.mark.asyncio
+async def test_long_target_is_bound_to_prompt(monkeypatch):
+    from services import native_approval as a
+    reasons = []
+    monkeypatch.setattr(a, "_authenticate", lambda reason: reasons.append(reason) or True)
+    for suffix in ("a", "b"):
+        await a.authorize("review.override", "branch " + "x" * 400 + suffix)
+    assert reasons[0] != reasons[1]
+    assert max(map(len, reasons)) <= 350
+
+
+@pytest.mark.asyncio
+async def test_unsupported_host_reports_unavailable(client, monkeypatch):
+    from services import native_approval as a
+    monkeypatch.setattr(a, "platform", "win32", raising=False)
+    status = await client.get("/api/secrets/approval/status")
+    assert status.json()["supported"] is False
+    with pytest.raises(HTTPException) as error:
+        await a.authorize("trust.sign", "file")
+    assert error.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_webhook_prompt_describes_config_change(client, monkeypatch, tmp_path):
+    from services import webhooks
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    rule = webhooks.create_webhook(name="demo")
+    reasons = []
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: reasons.append(reason) or False)
+    result = await client.patch("/api/webhooks/" + rule["id"], headers={"X-YourOS-Confirm": "1"},
+                                json={"enabled": False, "event_filter": "push", "confirm": True})
+    assert result.status_code == 403
+    assert "enabled" in reasons[0] and "push" in reasons[0] and rule["secret"] not in reasons[0]

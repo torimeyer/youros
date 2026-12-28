@@ -252,10 +252,14 @@ async def sign_trust_humanfile(
 
     def snapshot():
         target = _pd._resolve_humanfile_path(root, allow_home_fallback=True)
-        if not target or target.is_symlink():
+        if not target or target.is_symlink() or not target.is_file() or target.resolve() != target:
             raise HTTPException(409, "Review a regular HUMANFILE before signing.")
         try:
-            return target, hashlib.sha256(target.read_bytes()).hexdigest()
+            with target.open("rb") as source:
+                data = source.read(_pd._HUMANFILE_PREVIEW_MAX_BYTES + 1)
+            if len(data) > _pd._HUMANFILE_PREVIEW_MAX_BYTES:
+                raise HTTPException(409, "The full HUMANFILE must fit in the preview before signing.")
+            return target, hashlib.sha256(data).hexdigest()
         except OSError as exc:
             raise HTTPException(409, "Cannot read HUMANFILE.") from exc
 
@@ -263,7 +267,7 @@ async def sign_trust_humanfile(
     await native_approval.authorize("trust.sign", f"{path} SHA256 {digest}")
     if snapshot() != (path, digest) or Path(get_effective_root()).resolve() != root:
         raise HTTPException(409, "HUMANFILE changed during approval.")
-    return await _pd.sign_ostk_humanfile(cwd=root)
+    return await _pd.sign_ostk_humanfile(cwd=root, approved_path=path)
 
 
 @router.get("/secrets/roster")
@@ -291,7 +295,7 @@ class ApprovalGrant(BaseModel):
 
 @router.get("/secrets/approval/status")
 async def approval_status():
-    return native_approval.status()
+    return {**native_approval.status(), "supported": native_approval.platform == "darwin"}
 
 
 @router.post("/secrets/approval/grant")
@@ -301,7 +305,8 @@ async def grant_approval(body: ApprovalGrant, request: Request):
     except ValueError:
         local = False
     if (not local or request.headers.get("x-youros-confirm") != "1"
-            or request.headers.get("sec-fetch-site") == "cross-site"
+            or request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}
+            or "x-real-ip" in request.headers
             or SESSION_COOKIE_NAME in request.cookies or "authorization" in request.headers
             or "forwarded" in request.headers or "x-forwarded-for" in request.headers):
         raise HTTPException(403, "Grant exceptions from local Mac settings only.")

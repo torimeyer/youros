@@ -713,6 +713,7 @@ def test_webhook_test_endpoint_dry_run_default_never_creates_or_spawns(webhooks_
 
 @pytest.fixture(autouse=True)
 def mac_approval(monkeypatch):
+    monkeypatch.setattr("services.native_approval.platform", "darwin")
     monkeypatch.setattr("services.native_approval._active_console", lambda: True)
     monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)
 

@@ -496,6 +496,9 @@ class TestEvictAllWarmProcs:
 
 
 @pytest.mark.asyncio
+@patch("services.native_approval.platform", new="darwin")
+@patch("services.native_approval._active_console", new=lambda: True)
+@patch("services.native_approval._authenticate", new=lambda reason: True)
 async def test_settings_update_with_mcp_servers_evicts_warm_procs(client, tmp_path):
     """Changing mcp_servers through the settings API rebuilds warm workers."""
     sf = tmp_path / "settings.json"

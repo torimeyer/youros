@@ -873,5 +873,6 @@ def test_windows_stops_the_old_daemon_only_if_it_is_really_ostk(tmp_path, monkey
 
 @pytest.fixture(autouse=True)
 def mac_approval(monkeypatch):
+    monkeypatch.setattr("services.native_approval.platform", "darwin")
     monkeypatch.setattr("services.native_approval._active_console", lambda: True)
     monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)

@@ -408,9 +408,9 @@ describe('api client', () => {
       expect(calls).toBe(2)
     })
 
-    it('does not repeat a sensitive settings approval on timeout', async () => {
+    it.each([{ review_gate_enabled: false }, { review_gate_reviewer: 'gemini' }, { nested: { token: 'demo' } }])('does not repeat a sensitive settings approval on timeout %o', async (body) => {
       global.fetch = vi.fn().mockRejectedValue(new DOMException('Timed out', 'AbortError'))
-      await expect(api.patch('/settings', { review_gate_enabled: false })).rejects.toBeInstanceOf(ApiTimeoutError)
+      await expect(api.patch('/settings', body)).rejects.toBeInstanceOf(ApiTimeoutError)
       expect(global.fetch).toHaveBeenCalledTimes(1)
     })
 

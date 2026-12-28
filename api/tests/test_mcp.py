@@ -67,6 +67,9 @@ async def test_get_settings_returns_mcp_servers(client, settings_file_with_mcp):
 
 
 @pytest.mark.asyncio
+@patch("services.native_approval.platform", new="darwin")
+@patch("services.native_approval._active_console", new=lambda: True)
+@patch("services.native_approval._authenticate", new=lambda reason: True)
 async def test_patch_settings_adds_mcp_server(client, settings_file_with_mcp):
     new_servers = [
         {"name": "stitch", "url": "https://stitch.example.com", "auth_token": "", "enabled": True},
@@ -81,6 +84,9 @@ async def test_patch_settings_adds_mcp_server(client, settings_file_with_mcp):
 
 
 @pytest.mark.asyncio
+@patch("services.native_approval.platform", new="darwin")
+@patch("services.native_approval._active_console", new=lambda: True)
+@patch("services.native_approval._authenticate", new=lambda reason: True)
 async def test_patch_settings_removes_mcp_server(client, settings_file_with_mcp):
     with patch("services.settings_store.SETTINGS_PATH", settings_file_with_mcp):
         resp = await client.patch("/api/settings", json={"mcp_servers": []})
@@ -473,6 +479,9 @@ async def test_mcp_servers_endpoint_empty_token_has_flag_false(client, settings_
 
 
 @pytest.mark.asyncio
+@patch("services.native_approval.platform", new="darwin")
+@patch("services.native_approval._active_console", new=lambda: True)
+@patch("services.native_approval._authenticate", new=lambda reason: True)
 async def test_mcp_servers_endpoint_roundtrip_keeps_stored_token(client, settings_file_with_mcp_token):
     """Echoing a masked entry from this endpoint back through PATCH
     /api/settings must keep the stored real token and must not write the

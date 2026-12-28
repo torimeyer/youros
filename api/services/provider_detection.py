@@ -483,7 +483,7 @@ async def get_ostk_humanfile_preview(cwd: Path | None = None) -> dict:
     }
 
 
-async def sign_ostk_humanfile(cwd: Path | None = None) -> dict:
+async def sign_ostk_humanfile(cwd: Path | None = None, *, approved_path: Path | None = None) -> dict:
     """Non-interactively run `ostk trust sign --humanfile` and re-verify trust.
 
     Uses a worker thread with stdin=DEVNULL and a 5s timeout so passphrase-protected
@@ -503,7 +503,7 @@ async def sign_ostk_humanfile(cwd: Path | None = None) -> dict:
         r = await asyncio.wait_for(
             asyncio.to_thread(
                 subprocess.run,
-                ["ostk", "trust", "sign", "--humanfile"],
+                ["ostk", "trust", "sign", str(approved_path) if approved_path else "--humanfile"],
                 cwd=effective_cwd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,

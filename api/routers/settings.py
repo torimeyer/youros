@@ -375,10 +375,24 @@ async def _guard_settings(body: dict, current: dict):
     changes = [key for key, value in body.items()
                if (_is_secret_name(key) or _contains_credentials(value) or _contains_credentials(current.get(key)))
                and value != current.get(key)]
+    prompts = []
+    if "mcp_servers" in body and body["mcp_servers"] != current.get("mcp_servers"):
+        prompts.append(("settings.tools", "local tool server configuration"))
+        changes = [key for key in changes if key != "mcp_servers"]
     if changes:
-        await authorize("settings.credentials", ", ".join(changes))
-    if current.get("review_gate_enabled") and body.get("review_gate_enabled") is False:
-        await authorize("review.disable", "all future merges")
+        prompts.append(("settings.credentials", ", ".join(changes)))
+    policy = {k: v for k, v in body.items() if k.startswith("review_gate_") and v != current.get(k)}
+    if policy:
+        if current.get("review_gate_enabled") and body.get("review_gate_enabled") is False:
+            prompts.append(("review.disable", "all future merges"))
+        else:
+            prompts.append(("review.policy", str(policy)))
+    if len(prompts) > 1:
+        raise HTTPException(400, "Save credentials, tool servers and review settings separately.")
+    if prompts:
+        await authorize(*prompts[0])
+        if settings_store.load() != current:
+            raise HTTPException(409, "Settings changed during approval. Refresh and try again.")
 
 
 @router.put("/settings")
@@ -460,7 +474,7 @@ async def patch_settings(body: dict, request: Request = None):
             referer,
             ua[:80],
         )
-    body = _scrub_incoming_secrets(body, settings_store.load())
+    body = _scrub_incoming_secrets(body, current_settings)
     await _guard_settings(body, current_settings)
     settings_store.update(body)
     if ent_in_body or secret_in_body:

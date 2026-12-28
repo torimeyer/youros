@@ -73,6 +73,8 @@ const approvalActions: Record<string, string> = {
   'proxy.create': 'Create a secret proxy rule',
   'proxy.edit': 'Edit a secret proxy rule',
   'proxy.delete': 'Delete a secret proxy rule',
+  'review.policy': 'Change independent review settings',
+  'settings.tools': 'Change tool servers',
   'settings.credentials': 'Change credentials in settings',
   'secret.save': 'Save or replace a secret',
   'secret.delete': 'Delete a secret',
@@ -81,7 +83,7 @@ const approvalActions: Record<string, string> = {
   'webhook.delete': 'Delete a webhook',
 }
 
-type ExceptionStatus = { action: string | null; seconds: number }
+type ExceptionStatus = { supported?: boolean; action: string | null; seconds: number }
 
 function ApprovalSettings() {
   const [action, setAction] = useState('')
@@ -124,6 +126,10 @@ function ApprovalSettings() {
     } finally {
       setBusy(false)
     }
+  }
+
+  if (active?.supported === false) {
+    return <p role="status">Sensitive changes require macOS owner verification. This host cannot approve changes to credentials, tool servers, review settings, webhooks or trust files.</p>
   }
 
   return (

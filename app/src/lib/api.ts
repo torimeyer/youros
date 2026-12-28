@@ -408,8 +408,10 @@ function patchWithSettingsBarrier<T>(path: string, body: unknown, options?: Requ
   // on a fresh connection instead of eating the full default timeout
   // before anyone notices (→2777).
   // Never resend a request that may be waiting for a native approval.
-  const needsApproval = (body as Record<string, unknown>).review_gate_enabled === false ||
-    keys.some(key => /api[_-]?key|secret|token|password|credential|private[_-]?key|mcp_servers/i.test(key))
+  const sensitive = (value: unknown): boolean => Boolean(value && typeof value === 'object' &&
+    Object.entries(value).some(([key, child]) =>
+      /api[_-]?key|secret|token|password|credential|private[_-]?key|mcp_servers|review_gate_/i.test(key) || sensitive(child)))
+  const needsApproval = sensitive(body)
   const req = request<T>('PATCH', normalized, body, needsApproval ? {
     ...options, retryOn502: 0, timeoutMs: REQUEST_TIMEOUT_MS, retryOnTimeout: false,
   } : {

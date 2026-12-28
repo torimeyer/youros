@@ -594,6 +594,7 @@ async def test_settings_wipe_confirm_root_guard_and_symlink_safety(
 
 
 @pytest.mark.asyncio
+@patch("services.native_approval.platform", new="darwin")
 @patch("services.native_approval._active_console", new=lambda: True)
 @patch("services.native_approval._authenticate", new=lambda reason: True)
 async def test_settings_chat_backend_status_force_and_secret_clearing(

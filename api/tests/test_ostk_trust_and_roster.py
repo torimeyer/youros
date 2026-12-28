@@ -599,5 +599,6 @@ def mac_approval(monkeypatch, tmp_path):
     target = tmp_path / "HUMANFILE"
     target.write_text("test trust")
     monkeypatch.setattr("services.provider_detection._resolve_humanfile_path", lambda *a, **kw: target)
+    monkeypatch.setattr("services.native_approval.platform", "darwin")
     monkeypatch.setattr("services.native_approval._active_console", lambda: True)
     monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)
