@@ -153,12 +153,9 @@ def test_readme_aligns_providers_permissions_license_and_features() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "path",
-    [PRIVACY_MD_PATH, PRIVACY_HTML_PATH],
-    ids=["PRIVACY.md", "marketing/getyouros/privacy.html"],
-)
-def test_privacy_docs_and_page_are_factual_and_synced(path: Path) -> None:
+def test_privacy_document_keeps_every_technical_detail() -> None:
+    """The website page is the plain summary, so PRIVACY.md must hold the rest."""
+    path = PRIVACY_MD_PATH
     text = path.read_text(encoding="utf-8")
     lower = text.lower()
 
@@ -200,6 +197,36 @@ def test_privacy_docs_and_page_are_factual_and_synced(path: Path) -> None:
     assert "preview screenshot" in lower and "loopback" in lower
     assert "prior findings" in lower
     assert "recorded overrides; never sent anywhere" not in lower
+
+    # Details that used to live only on the website page.
+    assert "touch id" in lower and "one attempt, five minutes" in lower
+    assert "signed timestamp within five minutes" in lower
+    assert "usage_ledger.db" in lower and "local export controls" in lower
+    assert "retention and deletion" in lower
+
+
+def test_privacy_page_is_short_plain_and_names_every_destination() -> None:
+    raw = PRIVACY_HTML_PATH.read_text(encoding="utf-8")
+    main = raw.split("<main", 1)[1].split("</main>", 1)[0]
+    words = re.sub(r"<[^>]+>", " ", main)
+    lower = words.lower()
+    assert len(words.split()) < 800, "keep the page short; details belong in PRIVACY.md"
+
+    # Everything that can receive data, matching the data flow list in PRIVACY.md.
+    for place in ("anthropic", "google", "openai", "github", "slack", "atlassian", "jira", "duckduckgo",
+                  "giphy", "settings sync", "secret proxy", "push.getyouros.com", "apple", "cloudflare"):
+        assert place in lower, place
+
+    # Honest limits, plus what an App Store privacy policy needs.
+    assert "not separately encrypted" in lower
+    assert "off by default" in lower and "does not delete theirs" in lower
+    assert "calendar unless you turn briefings off" in lower
+    assert "never gets your messages" in lower and "up to one hour" in lower
+    assert "delete everything" in lower and "last updated" in lower
+    assert "mailto:hi@getyouros.com" in main and "/blob/main/PRIVACY.md" in main
+
+    for jargon in ("0600", "oauth", "hmac", "loopback", "worktree", "dns rebinding", "app-server", "in-memory"):
+        assert jargon not in lower, f"too technical for the website: {jargon}"
 
 
 # ---------------------------------------------------------------------------
@@ -333,7 +360,7 @@ def test_homepage_interactive_iphone_demo_windows_and_honest_privacy_banner() ->
     # Push privacy details live on /privacy and PRIVACY.md with accurate in-memory rate-limiting wording
     privacy_lower = _read_lower(PRIVACY_HTML_PATH)
     privacy_md_lower = _read_lower(PRIVACY_MD_PATH)
-    assert "in-memory rate limiting" in privacy_lower
+    assert "in memory only" in privacy_lower
     assert "in-memory rate limiting" in privacy_md_lower
     assert 'id="push-privacy"' in privacy_lower
 
@@ -525,3 +552,9 @@ def test_marketing_pages_and_llms_reflect_review_webhooks_and_secret_proxy() -> 
     assert "last checked december 27, 2026." in parallel_lower
     assert "secret proxy" in parallel_lower and "webhook" in parallel_lower
 
+
+@pytest.mark.parametrize("path", sorted(SITE_DIR.glob("*.html")), ids=lambda p: p.name)
+def test_no_page_says_windows_is_unsupported(path: Path) -> None:
+    lower = _read_lower(path)
+    for stale in ("runs on macos and linux.", "only through wsl2", "natively on windows, or in the cloud"):
+        assert stale not in lower, f"{path.name}: {stale}"

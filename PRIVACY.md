@@ -24,6 +24,8 @@ All user data is stored in `~/.youros/` (owner-only `0700` directory; credential
 | `~/.youros/webhooks.json` | Webhook trigger definitions and per-trigger HMAC-SHA256 signing secrets (owner-only `0600`) |
 | `~/.youros/secret_proxy_rules.json` | Scoped secret proxy allowlist rules mapping keychain credentials to explicit HTTPS hosts (owner-only `0600`) |
 | `~/.youros/logs/secret-proxy.jsonl` | Local audit log of scoped secret proxy requests (timestamps, rule, target host, and status; never raw token values) |
+| `~/.youros/plans/` | Live `task.md` progress checklists under `chat/<hash>/task.md` and `agent/<hash>/task.md` |
+| `~/.youros/usage_ledger.db` | Local SQLite usage ledger and locally observed quota window snapshots (plus `usage_ledger.lock`; no prompts, replies, or credentials) |
 | `~/.youros/cache/conversations.db` | Search index of what was said in your saved Claude Code conversations (owner-only `0600`; built from `~/.claude/projects/`, never sent anywhere, and safe to delete because it rebuilds itself) |
 | `~/.youros/upgrade_cache.json` | Cached version-check result (1-hour TTL) |
 | `~/.youros/remote_devices.json` | Paired phone device records and hashed session identifiers (owner-only `0600`) |
@@ -32,6 +34,17 @@ All user data is stored in `~/.youros/` (owner-only `0700` directory; credential
 On Windows, the folder is `%USERPROFILE%\.youros`. Windows does not use `0700` or `0600` permissions, so yourOS sets a Windows access list on the folder instead (`api/services/secret_files.py`): inherited access is removed, and only your user account, the Windows SYSTEM account, and local Administrators are granted access. Files inside inherit that list. It is applied once, when the backend starts. If Windows refuses the change, yourOS logs a warning and still starts.
 
 The repo directory holds code, configuration, and ostk state in `.ostk/`. Local fleet metrics (agent run history, token counts, and savings summaries) stay strictly on disk in `~/.youros/` and `.ostk/` with zero outbound telemetry. The pre-commit hook in this repo blocks any accidental commit of session content.
+
+### Local task plans: retention and deletion
+
+Multi-step chats and background agents keep live progress checklists in `~/.youros/plans/chat/<sha256-tab-id>/task.md` and `~/.youros/plans/agent/<sha256-agent-key>/task.md`. Deleting a chat tab deletes its matching `chat/<hash>/task.md` file immediately, and clearing chat history removes all `chat/*/task.md` files. Background agent checklists stay locally under `~/.youros/plans/agent/` until removed or purged with `./uninstall.sh --purge`.
+
+### Local usage ledger, quota snapshots, and export controls
+
+- **SQLite usage ledger (`~/.youros/usage_ledger.db`):** stores normalized token counts, model and runtime names, project folder attribution, and local dollar estimates. Conversation text, prompts, replies, and credentials are never copied into the ledger.
+- **Quota snapshots:** the `usage_quota_snapshots` table stores locally observed runtime rate limits (such as Codex 5-hour and 7-day `rate_limits` windows scoped by account key, and active Claude `quotaLimits` cooldown notices) without scraping provider accounts externally.
+- **Per-source exclusions and clearing:** under **Usage → History → Local usage sources**, you can toggle local session ingestion on or off individually for **Claude Code history**, **Codex history**, and **Gemini and Antigravity history**, or click **Clear imported usage data** to wipe imported external records while leaving your original CLI session files untouched.
+- **Local export controls:** download filtered usage reports directly to your computer in **CSV** or **Markdown** format, scoped by your selected time period, scope, provider, type, project, search filter, and ledger revision.
 
 ### Local security boundaries
 
@@ -69,9 +82,17 @@ Independent code review before merge is off by default. When you turn it on in S
 
 When you enable local UI preview capture for pre-merge review, yourOS uses a local headless browser restricted to the loopback preview origin you configure (blocking external requests and yourOS API routes). Preview screenshots are stored strictly locally under `~/.youros/reviews/` and are never sent to external AI providers.
 
+### Approving sensitive changes
+
+Starting in version 5.19.1, yourOS asks for Touch ID or your Mac password before changing credentials, proxy rules, webhook settings, tool servers or review policies. Signing trust files and approving review decisions also require verification. These actions are unavailable on Windows, Linux and headless hosts.
+
+In **Settings → Preferences → Mac approvals**, you can authorize one action in advance. Any local app or agent can use it for any matching target. The permission ends after one attempt, five minutes, revocation or a backend restart.
+
 ### Webhook triggers
 
 Incoming webhook triggers are off until you create one. Each trigger requires a per-trigger HMAC-SHA256 signature on incoming deliveries (`~/.youros/webhooks.json`, `0600`). Webhooks work for local tools on your computer or through tunnels and private networks you explicitly configure, and default to creating tasks rather than running agents automatically.
+
+Generic webhook requests must include a signed timestamp within five minutes of the Mac’s clock. yourOS stores hashes of request bodies and delivery IDs to detect repeat deliveries for ten minutes on generic triggers and 24 hours on GitHub triggers. [Update a webhook sender](https://github.com/torimeyer/youros/blob/v5.19.1/SECURITY.md#webhook-sender-migration).
 
 ### Scoped secret proxy
 
