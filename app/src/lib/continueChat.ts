@@ -8,11 +8,19 @@ export const TRUNCATED_MESSAGE_NOTE = '[Earlier part of this message was trimmed
 
 const ALL_PROVIDERS: Provider[] = ['claude', 'codex', 'gemini']
 
+export interface ContinuedArtifact {
+  path: string
+  name: string
+  label: string
+  kind: 'markdown'
+}
+
 export interface ContinuedFromMeta {
   app: string
   id: string
   title: string
   sourcePath?: string
+  artifacts?: ContinuedArtifact[]
 }
 
 export interface ContinuedChatMessage {
@@ -34,6 +42,7 @@ export interface BuildContinuedChatDraftInput {
   existingTabs: ExistingTabSummary[]
   modelLimits?: ModelLimitsResponse | null
   availableProviders?: Provider[] | null
+  artifacts?: ContinuedArtifact[] | null
 }
 
 export type ContinuedChatDraft =
@@ -197,6 +206,7 @@ export function buildContinuedChatDraft({
   existingTabs,
   modelLimits = null,
   availableProviders = null,
+  artifacts = null,
 }: BuildContinuedChatDraftInput): ContinuedChatDraft {
   const existing = existingTabs.find(
     (tab) => Boolean(tab.continued_from?.id) && tab.continued_from?.id === chat.id,
@@ -214,6 +224,7 @@ export function buildContinuedChatDraft({
     id: chat.id,
     title: chat.title,
     ...(sourcePath ? { sourcePath } : {}),
+    ...(artifacts && artifacts.length > 0 ? { artifacts } : {}),
   }
 
   const advice = resolveProviderAdvice(chat.provider, modelLimits, availableProviders)

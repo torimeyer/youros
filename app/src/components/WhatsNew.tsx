@@ -28,7 +28,13 @@ export function getUnseenCount(): number {
   return computeUnseenCount(lastSeen)
 }
 
-export default function WhatsNew() {
+interface WhatsNewProps {
+  onNavigate?: () => void
+  className?: string
+  role?: string
+}
+
+export default function WhatsNew({ onNavigate, className, role }: WhatsNewProps = {}) {
   const whatsNewLastSeen = useAppStore((s) => s.whatsNewLastSeen)
   const navigate = useNavigate()
   const [unseenCount, setUnseenCount] = useState(() => computeUnseenCount(whatsNewLastSeen))
@@ -41,18 +47,24 @@ export default function WhatsNew() {
   }, [whatsNewLastSeen])
 
   const handleClick = useCallback(() => {
+    onNavigate?.()
     navigate('/releases')
-  }, [navigate])
+  }, [navigate, onNavigate])
 
   return (
     <button
+      type="button"
+      role={role}
       onClick={handleClick}
-      className="group relative flex items-center gap-3 w-full px-4 py-1.5 rounded-lg transition-colors duration-200 cursor-pointer text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/30"
+      className={
+        className ??
+        'group relative flex items-center gap-3 w-full px-3 py-2 rounded-lg transition-colors duration-150 cursor-pointer text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+      }
       title="What's New"
       data-testid="whats-new-button"
     >
-      <Icon name="auto_awesome" className="text-lg" />
-      <span className="text-xs font-medium">What&apos;s New</span>
+      <Icon name="auto_awesome" className="text-lg text-slate-500 dark:text-slate-400" />
+      <span className="text-sm font-medium">What&apos;s New</span>
       {unseenCount > 0 && (
         <span
           className="ml-auto min-w-[16px] h-4 bg-blue-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center px-1"

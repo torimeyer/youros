@@ -838,3 +838,77 @@ async def test_delete_recent_doc_404_when_missing(client):
             resp = await client.delete("/api/docs/recent?path=missing.md")
 
         assert resp.status_code == 404
+
+
+# --- POST /projects/open-folder endpoint ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("platform_name", "expected_cmd"),
+    [
+        ("darwin", "open"),
+        ("win32", "explorer"),
+        ("linux", "xdg-open"),
+    ],
+)
+async def test_open_folder_launches_native_file_manager(client, platform_name, expected_cmd):
+    """Should launch the native file manager non-blocking for an authorized folder on each OS."""
+    with tempfile.TemporaryDirectory() as tmpdir, \
+         tempfile.TemporaryDirectory() as fake_home:
+        tmppath = Path(tmpdir)
+        repo_dir = Path(fake_home) / "claude" / "sample-repo"
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        resolved_repo = repo_dir.resolve()
+
+        with patch("routers.projects.TORIOS_DIR", tmppath), \
+             patch("routers.projects.Path.home", return_value=Path(fake_home)), \
+             patch("routers.projects.get_active_repo_path", return_value=tmppath), \
+             patch("routers.projects.settings_store_mod.load_settings", return_value={}), \
+             patch("routers.projects.sys.platform", platform_name), \
+             patch("routers.projects.subprocess.Popen") as mock_popen:
+            resp = await client.post("/api/projects/open-folder", json={"path": str(repo_dir)})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"opened": True, "path": str(resolved_repo)}
+        mock_popen.assert_called_once()
+        cmd_arg = mock_popen.call_args.args[0]
+        assert cmd_arg == [expected_cmd, str(resolved_repo)]
+
+
+@pytest.mark.asyncio
+async def test_open_folder_rejects_unapproved_path_with_403(client):
+    """Should reject paths outside authorized workspace roots with HTTP 403."""
+    with tempfile.TemporaryDirectory() as tmpdir, \
+         tempfile.TemporaryDirectory() as fake_home, \
+         tempfile.TemporaryDirectory() as outside_dir:
+        tmppath = Path(tmpdir)
+
+        with patch("routers.projects.TORIOS_DIR", tmppath), \
+             patch("routers.projects.Path.home", return_value=Path(fake_home)), \
+             patch("routers.projects.get_active_repo_path", return_value=tmppath), \
+             patch("routers.projects.settings_store_mod.load_settings", return_value={}), \
+             patch("routers.projects.subprocess.Popen") as mock_popen:
+            resp = await client.post("/api/projects/open-folder", json={"path": outside_dir})
+
+        assert resp.status_code == 403
+        mock_popen.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_open_folder_returns_404_for_missing_authorized_path(client):
+    """Should return HTTP 404 when an authorized folder path does not exist."""
+    with tempfile.TemporaryDirectory() as tmpdir, \
+         tempfile.TemporaryDirectory() as fake_home:
+        tmppath = Path(tmpdir)
+        missing_dir = Path(fake_home) / "claude" / "does-not-exist"
+
+        with patch("routers.projects.TORIOS_DIR", tmppath), \
+             patch("routers.projects.Path.home", return_value=Path(fake_home)), \
+             patch("routers.projects.get_active_repo_path", return_value=tmppath), \
+             patch("routers.projects.settings_store_mod.load_settings", return_value={}), \
+             patch("routers.projects.subprocess.Popen") as mock_popen:
+            resp = await client.post("/api/projects/open-folder", json={"path": str(missing_dir)})
+
+        assert resp.status_code == 404
+        mock_popen.assert_not_called()

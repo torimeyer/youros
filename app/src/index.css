@@ -212,6 +212,16 @@ body {
 /* AI Provider Claude card dot (softer in light mode) */
 [data-theme="light"] .claude-provider-dot { background-color: #6ee7b7; }
 
+/* Signature twilight gradient sidebar surface (distinct from main canvas in both themes) */
+.youros-sidebar-surface {
+  background: linear-gradient(168deg, #12172e 0%, #19132e 45%, #231428 78%, #1e1622 100%);
+  border-color: rgba(139, 92, 246, 0.22);
+}
+[data-theme="light"] .youros-sidebar-surface {
+  background: linear-gradient(168deg, #eceffe 0%, #f4eafe 42%, #fbe8f2 74%, #fef1e6 100%);
+  border-color: rgba(139, 92, 246, 0.2);
+}
+
 /* Light mode overrides for Tailwind slate-* classes used in the app */
 [data-theme="light"] .bg-slate-950 { background-color: #f8fafc; }
 [data-theme="light"] .bg-slate-900 { background-color: #f1f5f9; }

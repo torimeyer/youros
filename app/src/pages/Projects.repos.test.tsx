@@ -9,6 +9,7 @@ vi.mock('../lib/api', () => ({
   api: {
     get: vi.fn(),
     post: vi.fn(),
+    delete: vi.fn(),
   },
 }))
 
@@ -30,6 +31,7 @@ import { api } from '../lib/api'
 
 const mockedApiGet = vi.mocked(api.get)
 const mockedApiPost = vi.mocked(api.post)
+const mockedApiDelete = vi.mocked(api.delete)
 
 const mockRepos = [
   {
@@ -88,6 +90,7 @@ function renderProjects() {
 describe('Projects page managed repositories section', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
     useAppStore.setState({
       chatOpen: false,
       osName: 'yourOS',
@@ -106,12 +109,12 @@ describe('Projects page managed repositories section', () => {
     expect(within(reposSection).getByText('/Users/dev/torios')).toBeInTheDocument()
     expect(within(reposSection).getByText('main')).toBeInTheDocument()
     expect(within(reposSection).getByText('Active')).toBeInTheDocument()
-    expect(within(reposSection).getByTestId('repo-ostk-badge-torios')).toHaveTextContent('ostk')
+    expect(within(reposSection).getByTestId('repo-ostk-badge-torios')).toHaveTextContent('Tracking enabled')
 
     expect(within(reposSection).getByText('demo-web-app')).toBeInTheDocument()
     expect(within(reposSection).getByText('/Users/dev/demo-web-app')).toBeInTheDocument()
     expect(within(reposSection).getByText('feat/treehouse')).toBeInTheDocument()
-    expect(within(reposSection).getByTestId('repo-ostk-badge-demo-web-app')).toHaveTextContent('no .ostk')
+    expect(within(reposSection).getByTestId('repo-ostk-badge-demo-web-app')).toHaveTextContent('Not tracked')
 
     // Workspace folders section stays visible underneath with a clear subheading
     expect(screen.getByText('Workspace folders')).toBeInTheDocument()
@@ -192,6 +195,7 @@ describe('Projects page managed repositories section', () => {
     renderProjects()
 
     const initBtn = await screen.findByTestId('repo-init-ostk-demo-web-app')
+    expect(initBtn).toHaveTextContent('Enable task & agent tracking')
     fireEvent.click(initBtn)
 
     await waitFor(() => {
@@ -201,7 +205,7 @@ describe('Projects page managed repositories section', () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByTestId('repo-ostk-badge-demo-web-app')).toHaveTextContent('ostk')
+      expect(screen.getByTestId('repo-ostk-badge-demo-web-app')).toHaveTextContent('Tracking enabled')
     })
     expect(screen.queryByTestId('repo-init-ostk-demo-web-app')).not.toBeInTheDocument()
   })
@@ -251,5 +255,60 @@ describe('Projects page managed repositories section', () => {
     expect(screen.getByText('demo-web-app')).toBeInTheDocument()
     expect(screen.queryByText('torios')).not.toBeInTheDocument()
     expect(screen.queryByText('observations')).not.toBeInTheDocument()
+  })
+
+  it('hides a non-active repo locally without calling any delete endpoint and restores it with Show again', async () => {
+    renderProjects()
+
+    const reposSection = await screen.findByTestId('managed-repos-section')
+    expect(within(reposSection).queryByTestId('hide-repo-torios')).not.toBeInTheDocument()
+
+    const hideBtn = within(reposSection).getByTestId('hide-repo-demo-web-app')
+    expect(hideBtn).toHaveAttribute('title', 'Hide from yourOS without deleting files')
+    fireEvent.click(hideBtn)
+
+    // Removed from main list immediately, with no delete or post API calls
+    expect(within(reposSection).queryByText('demo-web-app')).not.toBeInTheDocument()
+    expect(within(reposSection).getByText('torios')).toBeInTheDocument()
+    expect(mockedApiDelete).not.toHaveBeenCalled()
+    expect(mockedApiPost).not.toHaveBeenCalled()
+    expect(localStorage.getItem('myos-hidden-projects')).toBe(
+      JSON.stringify(['/Users/dev/demo-web-app']),
+    )
+
+    // Collapsible Hidden projects section appears at bottom
+    const hiddenSection = screen.getByTestId('hidden-projects-section')
+    const toggleBtn = within(hiddenSection).getByTestId('hidden-projects-toggle')
+    expect(toggleBtn).toHaveTextContent('Hidden projects (1)')
+    expect(within(hiddenSection).queryByTestId('unhide-repo-demo-web-app')).not.toBeInTheDocument()
+
+    // Expand and restore via Show again
+    fireEvent.click(toggleBtn)
+    const unhideBtn = within(hiddenSection).getByTestId('unhide-repo-demo-web-app')
+    expect(unhideBtn).toHaveTextContent('Show again')
+    fireEvent.click(unhideBtn)
+
+    expect(within(reposSection).getByText('demo-web-app')).toBeInTheDocument()
+    expect(screen.queryByTestId('hidden-projects-section')).not.toBeInTheDocument()
+    expect(localStorage.getItem('myos-hidden-projects')).toBe(JSON.stringify([]))
+  })
+
+  it('opens a repo folder in the native file manager via POST /projects/open-folder', async () => {
+    mockedApiPost.mockResolvedValue({
+      opened: true,
+      path: '/Users/dev/demo-web-app',
+    })
+
+    renderProjects()
+
+    const openBtn = await screen.findByTestId('open-folder-repo-demo-web-app')
+    expect(openBtn).toHaveAttribute('title')
+    fireEvent.click(openBtn)
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/projects/open-folder', {
+        path: '/Users/dev/demo-web-app',
+      })
+    })
   })
 })

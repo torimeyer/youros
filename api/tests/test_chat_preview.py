@@ -396,3 +396,136 @@ async def test_preview_blocks_remote_view_and_interact_phones(client, tmp_path):
             assert raw_resp.status_code == 200
         finally:
             REMOTE_REQUEST_CTX.reset(tok)
+
+
+@pytest.mark.asyncio
+async def test_antigravity_artifacts_returns_task_and_plan_and_preview_allows_them(client, tmp_path):
+    workspace = tmp_path / "ws"
+    home_dir = tmp_path / "home"
+    youros_dir = home_dir / ".youros"
+    session_id = "12345678-1234-4abc-8def-1234567890ab"
+    session_dir = home_dir / ".gemini" / "antigravity" / "brain" / session_id
+    workspace.mkdir()
+    youros_dir.mkdir(parents=True)
+    session_dir.mkdir(parents=True)
+
+    task_file = session_dir / "task.md"
+    plan_file = session_dir / "implementation_plan.md"
+    task_file.write_text("# Tasks\n- [x] Done\n", encoding="utf-8")
+    plan_file.write_text("# Plan\nShip it.\n", encoding="utf-8")
+
+    p1, p2, p3 = _patch_roots(workspace, home_dir, youros_dir)
+    with p1, p2, p3:
+        resp = await client.get(
+            "/api/chat/antigravity-artifacts", params={"session_id": session_id}
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["artifacts"] == [
+            {
+                "path": str(task_file.resolve()),
+                "name": "task.md",
+                "label": "Task",
+                "kind": "markdown",
+            },
+            {
+                "path": str(plan_file.resolve()),
+                "name": "implementation_plan.md",
+                "label": "Plan",
+                "kind": "markdown",
+            },
+        ]
+
+        # Confirm /api/chat/preview allows every returned artifact path.
+        for artifact in data["artifacts"]:
+            preview_resp = await client.get(
+                "/api/chat/preview", params={"path": artifact["path"]}
+            )
+            assert preview_resp.status_code == 200
+            preview = preview_resp.json()
+            assert preview["kind"] == "markdown"
+            assert preview["name"] == artifact["name"]
+            assert preview["content"]
+
+
+@pytest.mark.asyncio
+async def test_antigravity_artifacts_missing_session_returns_empty_list(client, tmp_path):
+    workspace = tmp_path / "ws"
+    home_dir = tmp_path / "home"
+    youros_dir = home_dir / ".youros"
+    workspace.mkdir()
+    youros_dir.mkdir(parents=True)
+
+    p1, p2, p3 = _patch_roots(workspace, home_dir, youros_dir)
+    with p1, p2, p3:
+        resp = await client.get(
+            "/api/chat/antigravity-artifacts",
+            params={"session_id": "missing-session-12345"},
+        )
+    assert resp.status_code == 200
+    assert resp.json() == {"artifacts": []}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_id",
+    [
+        "../outside",
+        "../../etc/passwd",
+        "valid1234/sub",
+        "short",
+        "has space 1234",
+        "a" * 129,
+    ],
+)
+async def test_antigravity_artifacts_rejects_invalid_and_traversal_session_ids(
+    client, tmp_path, bad_id
+):
+    workspace = tmp_path / "ws"
+    home_dir = tmp_path / "home"
+    youros_dir = home_dir / ".youros"
+    workspace.mkdir()
+    youros_dir.mkdir(parents=True)
+
+    p1, p2, p3 = _patch_roots(workspace, home_dir, youros_dir)
+    with p1, p2, p3:
+        resp = await client.get(
+            "/api/chat/antigravity-artifacts", params={"session_id": bad_id}
+        )
+    assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_antigravity_artifacts_skips_symlinks_escaping_session_dir(client, tmp_path):
+    workspace = tmp_path / "ws"
+    home_dir = tmp_path / "home"
+    youros_dir = home_dir / ".youros"
+    session_id = "abcdef12-3456-7890-abcd-ef1234567890"
+    session_dir = home_dir / ".gemini" / "antigravity" / "brain" / session_id
+    workspace.mkdir()
+    youros_dir.mkdir(parents=True)
+    session_dir.mkdir(parents=True)
+
+    outside = tmp_path / "outside.md"
+    outside.write_text("secret", encoding="utf-8")
+    (session_dir / "task.md").symlink_to(outside)
+
+    plan_file = session_dir / "implementation_plan.md"
+    plan_file.write_text("# Safe Plan", encoding="utf-8")
+
+    p1, p2, p3 = _patch_roots(workspace, home_dir, youros_dir)
+    with p1, p2, p3:
+        resp = await client.get(
+            "/api/chat/antigravity-artifacts", params={"session_id": session_id}
+        )
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "artifacts": [
+            {
+                "path": str(plan_file.resolve()),
+                "name": "implementation_plan.md",
+                "label": "Plan",
+                "kind": "markdown",
+            }
+        ]
+    }

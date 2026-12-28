@@ -16,14 +16,12 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import Icon from './Icon'
-import WhatsNew from './WhatsNew'
 import ConfirmModal from './ConfirmModal'
 import RepoSwitcher from './RepoSwitcher'
 import { useAppStore, TEAM_MODE_VISIBLE, DEFAULT_CORE_NAV_ORDER } from '../stores/app'
 import AdminSection from './AdminSection'
 import { api } from '../lib/api'
 import { isDemoMode, useDemoMode } from '../lib/demoMode'
-import { isNativeIos } from '../lib/serverOrigin'
 import { onTasksChange, onSpecsChange } from '../lib/sidebarBus'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 import { useNotificationStore } from '../stores/notifications'
@@ -69,7 +67,6 @@ const NAV_GROUPS: NavGroup[] = [
     icon: 'hub',
     defaultCollapsed: true,
     items: [
-      { to: '/projects', icon: 'folder', label: 'Projects', featureLabel: 'Projects', iconColor: 'text-blue-600 dark:text-blue-400' },
       { to: '/executive-summary', icon: 'insights', label: 'Executive Summary', featureLabel: 'Executive Summary', enterpriseOnly: true, iconColor: 'text-amber-600 dark:text-amber-400' },
       { to: '/slack', icon: 'chat', label: 'Slack', featureLabel: 'Slack', enterpriseOnly: true, iconColor: 'text-purple-600 dark:text-purple-400' },
       { to: '/jira', icon: 'bug_report', label: 'Jira', featureLabel: 'Jira', enterpriseOnly: true, iconColor: 'text-blue-700 dark:text-blue-400' },
@@ -91,22 +88,16 @@ const ALL_NAV_ITEMS: NavItem[] = [
 
 // Usage sits at the bottom next to Settings, not inside a group
 const USAGE_NAV_ITEM: NavItem = { to: '/costs', icon: 'payments', label: 'Usage', featureLabel: 'Cost Tracking' }
-// Arcade sits in the bottom cluster alongside What's New / Usage / Settings
+// The Arcade and Activity live in the top-right avatar menu (TopBar.tsx)
 export const ARCADE_NAV_ITEM: NavItem = { to: '/break', icon: 'sports_esports', label: 'The Arcade', featureLabel: 'The Arcade', iconColor: 'text-rose-600 dark:text-rose-400' }
-// Activity also lives in the bottom cluster. The constant gives it the same
-// feature-switch treatment as Usage and The Arcade so the Settings switch
-// and the hover x actually hide it (→2884).
 export const ACTIVITY_NAV_ITEM: NavItem = { to: '/activity', icon: 'monitoring', label: 'Activity', featureLabel: 'Activity' }
 
-// Every nav item a user can hide, used by the "Hidden items" restore row
-// (→2886). Switches with no nav item of their own (Chat, Backlog,
-// Automations) never appear here: restoring them from the sidebar would
-// change nothing visible.
+// Every nav item a user can hide in the sidebar, used by the "Hidden items"
+// restore row (→2886). Switches with no sidebar item of their own (Chat,
+// Backlog, Automations, Activity, The Arcade) never appear here.
 const HIDEABLE_NAV_ITEMS: NavItem[] = [
   ...ALL_NAV_ITEMS,
   USAGE_NAV_ITEM,
-  ARCADE_NAV_ITEM,
-  ACTIVITY_NAV_ITEM,
 ].filter((item) => item.featureLabel !== null)
 
 // ------------- helpers -------------
@@ -157,9 +148,9 @@ function HideItemButton({ item, onHide, className = '' }: {
         e.stopPropagation()
         onHide(item)
       }}
-      className={`opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-slate-500 hover:text-red-400 transition-opacity duration-150 shrink-0 flex items-center ${className}`}
+      className={`opacity-0 group-hover:opacity-75 hover:!opacity-100 focus-visible:opacity-100 w-5 h-5 rounded-md text-slate-400 hover:text-red-400 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-all duration-150 shrink-0 flex items-center justify-center ${className}`}
     >
-      <Icon name="close" className="text-sm" />
+      <Icon name="close" className="text-[12px] leading-none" />
     </button>
   )
 }
@@ -375,7 +366,6 @@ export function Sidebar() {
   const setIsSidebarResizing = useAppStore((s) => s.setIsSidebarResizing)
   const darkMode = useAppStore((s) => s.darkMode)
   const toggleDarkMode = useAppStore((s) => s.toggleDarkMode)
-  const setShowTour = useAppStore((s) => s.setShowTour)
   const demoMode = useDemoMode()
   const [mobileOpen, setMobileOpen] = useState(false)
   // Restore row for hidden nav items (→2886). Starts collapsed.
@@ -692,15 +682,11 @@ export function Sidebar() {
     return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi)
   })
 
-  const nativeIos = isNativeIos()
   const usageEnabled = isEnabled(USAGE_NAV_ITEM)
-  const arcadeEnabled = !nativeIos && isEnabled(ARCADE_NAV_ITEM)
-  const activityEnabled = isEnabled(ACTIVITY_NAV_ITEM)
 
   // Nav items the user has hidden, for the "Hidden items" restore row
   // (→2886).
   const hiddenNavItems = HIDEABLE_NAV_ITEMS.filter((item) => {
-    if (nativeIos && item.to === ARCADE_NAV_ITEM.to) return false
     if (item.enterpriseOnly && !enterpriseEnabled) return false
     return !isEnabled(item)
   })
@@ -746,7 +732,7 @@ export function Sidebar() {
       demoMode
         ? 'h-[calc(100dvh-2rem-env(safe-area-inset-top,0px))] fixed top-[calc(2rem+env(safe-area-inset-top,0px))] pt-6'
         : 'h-dvh fixed top-0 pt-[calc(1.5rem+env(safe-area-inset-top,0px))]'
-    } ${sidebarPosition === 'right' ? 'right-0 border-l' : 'left-0 border-r'} border-slate-800 bg-slate-950 shadow-2xl flex flex-col pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] z-50 transition-transform duration-200 ${mobileOpen ? 'translate-x-0' : sidebarPosition === 'right' ? 'translate-x-full' : '-translate-x-full'} lg:translate-x-0`}>
+    } ${sidebarPosition === 'right' ? 'right-0 border-l' : 'left-0 border-r'} youros-sidebar-surface shadow-2xl flex flex-col pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] z-50 transition-transform duration-200 ${mobileOpen ? 'translate-x-0' : sidebarPosition === 'right' ? 'translate-x-full' : '-translate-x-full'} lg:translate-x-0`}>
       {/* Resize handle (hidden on mobile) */}
       <div
         onMouseDown={handleSidebarMouseDown}
@@ -979,23 +965,6 @@ export function Sidebar() {
       </nav>
 
       <div className="px-3 pt-3 mt-1 border-t border-slate-800/60 flex flex-col gap-0.5">
-        <WhatsNew />
-        {/* Take the tour (→2971): plain action next to What's New. It does
-            not navigate, it just opens the walkthrough overlay that Layout
-            renders globally via showTour. */}
-        <button
-          type="button"
-          data-testid="take-the-tour-button"
-          title="Take the tour"
-          onClick={() => {
-            setMobileOpen(false)
-            setShowTour(true)
-          }}
-          className={utilLinkClass(false)}
-        >
-          <Icon name="tour" className="text-lg" />
-          <span className="text-sm font-medium">Take the tour</span>
-        </button>
         {TEAM_MODE_VISIBLE && instanceMode === 'team' && enterpriseUser?.role === 'admin' && (
           <AdminSection
             linkClass={linkClass}
@@ -1027,38 +996,6 @@ export function Sidebar() {
             <Icon name="person" filled={false} className="text-xl" />
             <span className="text-sm font-medium">Switch to personal</span>
           </button>
-        )}
-        {activityEnabled && (
-          <NavLink
-            data-testid="activity-nav-link"
-            to={ACTIVITY_NAV_ITEM.to}
-            onClick={() => setMobileOpen(false)}
-            className={({ isActive }) => utilLinkClass(isActive)}
-          >
-            {({ isActive }) => (
-              <>
-                <Icon name={ACTIVITY_NAV_ITEM.icon} filled={iconStyle === 'filled' ? true : isActive} className="text-lg" />
-                <span className="text-sm font-medium">{ACTIVITY_NAV_ITEM.label}</span>
-                <HideItemButton item={ACTIVITY_NAV_ITEM} onHide={handleHide} className="ml-auto" />
-              </>
-            )}
-          </NavLink>
-        )}
-        {arcadeEnabled && (
-          <NavLink
-            data-testid="arcade-nav-link"
-            to={ARCADE_NAV_ITEM.to}
-            onClick={() => setMobileOpen(false)}
-            className={({ isActive }) => utilLinkClass(isActive)}
-          >
-            {({ isActive }) => (
-              <>
-                <Icon name={ARCADE_NAV_ITEM.icon} filled={iconStyle === 'filled' ? true : isActive} className="text-lg" />
-                <span className="text-sm font-medium">{ARCADE_NAV_ITEM.label}</span>
-                <HideItemButton item={ARCADE_NAV_ITEM} onHide={handleHide} className="ml-auto" />
-              </>
-            )}
-          </NavLink>
         )}
         {usageEnabled && (
           <NavLink

@@ -87,9 +87,14 @@ describe('Sidebar', () => {
     renderSidebar()
     expandAllGroups()
 
-    const navLabels = ['Dashboard', 'Chat', 'Plans', 'Tasks', 'Agents', 'Projects', 'The Arcade', 'Activity', 'Usage', 'Settings']
+    const navLabels = ['Dashboard', 'Chat', 'Plans', 'Tasks', 'Agents', 'Usage', 'Settings']
     for (const label of navLabels) {
       expect(screen.getByText(label)).toBeInTheDocument()
+    }
+    expect(screen.queryByTestId('group-header-integrations')).not.toBeInTheDocument()
+    expect(screen.queryByText('Projects')).not.toBeInTheDocument()
+    for (const movedToTopBar of ['The Arcade', 'Activity', "What's New", 'Take the tour']) {
+      expect(screen.queryByText(movedToTopBar)).not.toBeInTheDocument()
     }
     for (const removed of ['Gmail', 'Calendar', 'Drive', 'Messages', 'Gems', 'GitHub', 'Portfolio', 'Jira', 'Confluence', 'Slack']) {
       expect(screen.queryByText(removed)).not.toBeInTheDocument()
@@ -98,11 +103,14 @@ describe('Sidebar', () => {
     expect(gmailCalls).toHaveLength(0)
   })
 
-  it('Activity is in the sidebar bottom cluster, pointing to /activity', () => {
+  it('keeps only Usage and Settings in the sidebar bottom utility cluster (What\'s New, Take the tour, Activity, The Arcade live in TopBar)', () => {
     renderSidebar()
-    const activityLink = document.querySelector('a[href="/activity"]')
-    expect(activityLink).not.toBeNull()
-    expect(screen.getByText('Activity')).toBeInTheDocument()
+    expect(screen.getByTestId('usage-nav-link')).toHaveAttribute('href', '/costs')
+    expect(screen.getByText('Settings').closest('a')).toHaveAttribute('href', '/settings')
+    expect(screen.queryByTestId('whats-new-button')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('take-the-tour-button')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('activity-nav-link')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('arcade-nav-link')).not.toBeInTheDocument()
   })
 
   it('sidebar shows "Usage" label for the costs nav entry', () => {
@@ -186,8 +194,7 @@ describe('Sidebar', () => {
       Plans: '/specs',
       Tasks: '/tasks',
       Agents: '/agents',
-      Projects: '/projects',
-      'The Arcade': '/break',
+      Usage: '/costs',
       Settings: '/settings',
     }
 
@@ -453,23 +460,15 @@ describe('Sidebar', () => {
   })
 
   it('sidebar badge excludes chat, audit, hook, and subscription agents', async () => {
-    mockedApiGet.mockImplementation((url: string) => {
-      if (url.startsWith('/agents')) return Promise.resolve({
-        active: ['chat-abc', 'audit-row', 'hook-row', 'sub-row', 'real-agent'],
-        agents: [
-          { name: 'chat-abc', status: 'running', source: 'chat' },
-          { name: 'audit-row', status: 'running', source: 'audit' },
-          { name: 'hook-row', status: 'running', source: 'hook' },
-          { name: 'sub-row', status: 'running', source: 'claude-code', model: 'claude-code-subscription' },
-          { name: 'real-agent', status: 'running', source: 'claude-code' },
-        ],
-      })
-      if (url === '/tasks/counts') return Promise.resolve({ open: 0 })
-      return Promise.resolve({ authenticated: false, unread_count: 0 })
+    // Backend's _compute_running_snapshot filters out chat, audit, hook, and
+    // subscription agents before pushing to useRunningAgentsStore.
+    useRunningAgentsStore.setState({
+      count: 1,
+      agents: [{ name: 'real-agent' }],
     })
     renderSidebar()
     await waitFor(() => {
-      expect(screen.getByText('1')).toBeInTheDocument()
+      expect(screen.getByTestId('sidebar-agents-badge')).toHaveTextContent('1')
     })
   })
 
@@ -481,9 +480,9 @@ describe('Sidebar', () => {
     expect(agentsLink?.querySelector('.animate-pulse')).toBeNull()
   })
 
-  it('renders the What\'s New button in the sidebar footer', () => {
+  it('What\'s New button is NOT in the sidebar footer (moved to TopBar avatar menu)', () => {
     renderSidebar()
-    expect(screen.getByTestId('whats-new-button')).toBeInTheDocument()
+    expect(screen.queryByTestId('whats-new-button')).not.toBeInTheDocument()
   })
 
   it('Tour button is NOT in the sidebar (moved to Settings)', () => {
@@ -750,7 +749,7 @@ describe('Sidebar grouped nav', () => {
     useAppStore.setState({
       osName: 'yourOS',
       features: DEFAULT_FEATURES,
-      enterpriseEnabled: false,
+      enterpriseEnabled: true,
     })
     mockedApiGet.mockImplementation((url: string) => {
       if (url.startsWith('/agents')) return Promise.resolve({ agents: [] })
@@ -760,7 +759,14 @@ describe('Sidebar grouped nav', () => {
     })
   })
 
-  it('Integrations group header is rendered', () => {
+  it('does NOT render Integrations group for non-enterprise users by default', () => {
+    useAppStore.setState({ enterpriseEnabled: false })
+    renderSidebar()
+    expect(screen.queryByTestId('group-header-integrations')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('group-items-integrations')).not.toBeInTheDocument()
+  })
+
+  it('Integrations group header is rendered when enterpriseEnabled is true', () => {
     renderSidebar()
     expect(screen.getByTestId('group-header-integrations')).toBeInTheDocument()
   })
@@ -771,7 +777,8 @@ describe('Sidebar grouped nav', () => {
 
     expect(screen.getByTestId('group-header-integrations')).toBeInTheDocument()
     expect(screen.queryByTestId('group-items-integrations')).not.toBeInTheDocument()
-    expect(screen.queryByText('Projects')).not.toBeInTheDocument()
+    expect(screen.queryByText('Slack')).not.toBeInTheDocument()
+    expect(screen.queryByText('Jira')).not.toBeInTheDocument()
   })
 
   it('collapses the Integrations group by default on a brand-new first run (no saved state)', () => {
@@ -779,7 +786,7 @@ describe('Sidebar grouped nav', () => {
     renderSidebar('/')
     expect(screen.getByTestId('group-header-integrations')).toBeInTheDocument()
     expect(screen.queryByTestId('group-items-integrations')).not.toBeInTheDocument()
-    expect(screen.queryByText('Projects')).not.toBeInTheDocument()
+    expect(screen.queryByText('Slack')).not.toBeInTheDocument()
   })
 
   it('persists the first-run collapsed default so later toggles stick', () => {
@@ -793,10 +800,13 @@ describe('Sidebar grouped nav', () => {
     localStorage.setItem('sidebar-group-collapsed', JSON.stringify({ integrations: false }))
     renderSidebar('/')
     expect(screen.getByTestId('group-items-integrations')).toBeInTheDocument()
-    expect(screen.getByText('Projects')).toBeInTheDocument()
+    expect(screen.getByText('Executive Summary')).toBeInTheDocument()
+    expect(screen.getByText('Slack')).toBeInTheDocument()
+    expect(screen.getByText('Jira')).toBeInTheDocument()
+    expect(screen.getByText('Confluence')).toBeInTheDocument()
   })
 
-  it('expanded Integrations group shows Projects in Core mode and Enterprise items when enterpriseEnabled=true', () => {
+  it('expanded Integrations group shows Enterprise items when enterpriseEnabled=true', () => {
     useAppStore.setState({ enterpriseEnabled: true })
     renderSidebar()
     const header = screen.getByTestId('group-header-integrations')
@@ -805,10 +815,11 @@ describe('Sidebar grouped nav', () => {
     }
     const items = screen.getByTestId('group-items-integrations')
     expect(items).toBeInTheDocument()
-    expect(screen.getByText('Projects')).toBeInTheDocument()
+    expect(screen.getByText('Executive Summary')).toBeInTheDocument()
     expect(screen.getByText('Slack')).toBeInTheDocument()
     expect(screen.getByText('Jira')).toBeInTheDocument()
     expect(screen.getByText('Confluence')).toBeInTheDocument()
+    expect(screen.queryByText('Projects')).not.toBeInTheDocument()
     expect(screen.queryByText('Gems')).not.toBeInTheDocument()
     expect(screen.queryByText('Gmail')).not.toBeInTheDocument()
     expect(screen.queryByText('Calendar')).not.toBeInTheDocument()
@@ -824,7 +835,10 @@ describe('Sidebar grouped nav', () => {
     fireEvent.click(screen.getByTestId('group-header-integrations'))
 
     expect(screen.getByTestId('group-items-integrations')).toBeInTheDocument()
-    expect(screen.getByText('Projects')).toBeInTheDocument()
+    expect(screen.getByText('Slack')).toBeInTheDocument()
+    expect(screen.getByText('Jira')).toBeInTheDocument()
+    expect(screen.getByText('Confluence')).toBeInTheDocument()
+    expect(screen.getByText('Executive Summary')).toBeInTheDocument()
   })
 
   it('clicking an expanded group header collapses it and hides sub-items', () => {
@@ -866,10 +880,10 @@ describe('Sidebar grouped nav', () => {
 
   it('active route group (Integrations) auto-expands on mount when collapsed in localStorage', () => {
     localStorage.setItem('sidebar-group-collapsed', JSON.stringify({ integrations: true }))
-    renderSidebar('/projects')
+    renderSidebar('/slack')
 
     expect(screen.getByTestId('group-items-integrations')).toBeInTheDocument()
-    expect(screen.getByText('Projects')).toBeInTheDocument()
+    expect(screen.getByText('Slack')).toBeInTheDocument()
   })
 
   it('Integrations group stays collapsed when navigating to a non-integrations route', () => {
@@ -889,9 +903,6 @@ describe('Sidebar grouped nav', () => {
       { label: 'Plans', href: '/specs' },
       { label: 'Tasks', href: '/tasks' },
       { label: 'Agents', href: '/agents' },
-      { label: 'Projects', href: '/projects' },
-      { label: 'The Arcade', href: '/break' },
-      { label: 'Activity', href: '/activity' },
       { label: 'Usage', href: '/costs' },
       { label: 'Settings', href: '/settings' },
     ]
@@ -1461,15 +1472,17 @@ describe('Jira and Confluence sidebar entries', () => {
 })
 
 describe('Projects and purged Bucket 4 sidebar entries', () => {
-  it('shows Projects entry in Integrations group and hides Files/Drive/Inbox', () => {
+  it('omits Projects from sidebar nav (lives in RepoSwitcher) and hides Files/Drive/Inbox', () => {
     useAppStore.setState({ enterpriseEnabled: false })
     renderSidebar()
     expandAllGroups()
-    expect(screen.getByText('Projects')).toBeInTheDocument()
+    expect(screen.queryByTestId('group-header-integrations')).not.toBeInTheDocument()
+    expect(screen.queryByText('Projects')).not.toBeInTheDocument()
     expect(screen.queryByText('Files')).not.toBeInTheDocument()
     expect(screen.queryByText('Drive')).not.toBeInTheDocument()
+    expect(screen.getByTestId('repo-switcher')).toBeInTheDocument()
     const links = screen.getAllByRole('link')
-    expect(links.some((l) => l.getAttribute('href') === '/projects')).toBe(true)
+    expect(links.some((l) => l.getAttribute('href') === '/projects')).toBe(false)
     expect(links.some((l) => l.getAttribute('href') === '/files')).toBe(false)
     expect(links.some((l) => l.getAttribute('href') === '/drive')).toBe(false)
     expect(links.some((l) => l.getAttribute('href') === '/inbox')).toBe(false)
@@ -1563,18 +1576,18 @@ describe('nav rename and reorder', () => {
     })
   })
 
-  it('Files label is renamed to Projects', () => {
+  it('Files is not in the sidebar nav and Projects lives in RepoSwitcher instead of Integrations', () => {
     renderSidebar()
     expandAllGroups()
     expect(screen.queryByText('Files')).not.toBeInTheDocument()
-    expect(screen.getByText('Projects')).toBeInTheDocument()
+    expect(screen.queryByText('Projects')).not.toBeInTheDocument()
+    expect(screen.getByTestId('repo-switcher')).toBeInTheDocument()
   })
 
-  it('Projects nav link points to /projects route', () => {
+  it('Projects is not duplicated as a standalone /projects sidebar nav link', () => {
     renderSidebar()
     expandAllGroups()
-    const link = screen.getByText('Projects').closest('a')
-    expect(link).toHaveAttribute('href', '/projects')
+    expect(document.querySelector('a[href="/projects"]')).toBeNull()
   })
 
   it('Gems is completely purged from the sidebar', () => {
@@ -1627,24 +1640,25 @@ describe('nav rename and reorder', () => {
     it('every nav item backed by a feature switch has a hide button; Home does not', () => {
       renderSidebar()
       expandAllGroups()
+      expect(screen.getByLabelText('Hide Plans from the sidebar')).toBeTruthy()
       expect(screen.getByLabelText('Hide Tasks from the sidebar')).toBeTruthy()
-      expect(screen.getByLabelText('Hide Projects from the sidebar')).toBeTruthy()
+      expect(screen.getByLabelText('Hide Agents from the sidebar')).toBeTruthy()
       expect(screen.getByLabelText('Hide Usage from the sidebar')).toBeTruthy()
-      expect(screen.getByLabelText('Hide The Arcade from the sidebar')).toBeTruthy()
+      expect(screen.queryByLabelText('Hide Dashboard from the sidebar')).toBeNull()
       expect(screen.queryByLabelText('Hide Home from the sidebar')).toBeNull()
     })
 
     it('clicking the hide button removes the item and saves the change to the server', async () => {
       renderSidebar()
       expandAllGroups()
-      fireEvent.click(screen.getByLabelText('Hide Projects from the sidebar'))
+      fireEvent.click(screen.getByLabelText('Hide Plans from the sidebar'))
       await waitFor(() => {
-        expect(screen.queryByText('Projects')).toBeNull()
+        expect(screen.queryByText('Plans')).toBeNull()
       })
       expect(api.patch).toHaveBeenCalledWith(
         '/settings',
         expect.objectContaining({
-          features: expect.objectContaining({ Projects: false }),
+          features: expect.objectContaining({ Specs: false }),
         }),
       )
     })
@@ -1682,7 +1696,7 @@ describe('nav rename and reorder', () => {
   })
 })
 
-describe('Activity obeys its feature switch (→2884)', () => {
+describe('Activity, The Arcade, What\'s New, and Take the tour are moved out of Sidebar', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
@@ -1703,33 +1717,14 @@ describe('Activity obeys its feature switch (→2884)', () => {
     })
   })
 
-  it('shows the Activity link when the Activity switch is on', () => {
-    renderSidebar()
-    expect(screen.getByTestId('activity-nav-link')).toBeInTheDocument()
-  })
-
-  it('hides the Activity link when the Activity switch is off', () => {
-    useAppStore.setState({
-      features: DEFAULT_FEATURES.map((f) =>
-        f.label === 'Activity' ? { ...f, enabled: false } : f,
-      ),
-    })
+  it('does not render Activity, The Arcade, What\'s New, or Take the tour in the sidebar', () => {
     renderSidebar()
     expect(screen.queryByTestId('activity-nav-link')).not.toBeInTheDocument()
-  })
-
-  it('Activity has a hide button that removes the link and saves the change', async () => {
-    renderSidebar()
-    fireEvent.click(screen.getByLabelText('Hide Activity from the sidebar'))
-    await waitFor(() => {
-      expect(screen.queryByTestId('activity-nav-link')).not.toBeInTheDocument()
-    })
-    expect(api.patch).toHaveBeenCalledWith(
-      '/settings',
-      expect.objectContaining({
-        features: expect.objectContaining({ Activity: false }),
-      }),
-    )
+    expect(screen.queryByTestId('arcade-nav-link')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('whats-new-button')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('take-the-tour-button')).not.toBeInTheDocument()
+    expect(screen.getByTestId('usage-nav-link')).toBeInTheDocument()
+    expect(screen.getByText('Settings').closest('a')).toHaveAttribute('href', '/settings')
   })
 })
 
@@ -1774,7 +1769,7 @@ describe('bring hidden nav items back from the sidebar (→2886)', () => {
     useAppStore.setState({
       enterpriseEnabled: true,
       features: DEFAULT_FEATURES.map((f) =>
-        f.label === 'Projects' ? { ...f, enabled: false } : f,
+        f.label === 'Specs' ? { ...f, enabled: false } : f,
       ).concat([{ label: 'Portfolio', enabled: false }]),
     })
     renderSidebar()
@@ -1783,7 +1778,7 @@ describe('bring hidden nav items back from the sidebar (→2886)', () => {
     fireEvent.click(toggle)
     const list = screen.getByTestId('hidden-items-list')
     expect(within(list).getByTestId('restore-Portfolio').textContent).toContain('Portfolio')
-    expect(within(list).getByTestId('restore-Projects').textContent).toContain('Projects')
+    expect(within(list).getByTestId('restore-Specs').textContent).toContain('Plans')
   })
 
   it('clicking a hidden item turns it back on and saves the change', async () => {
@@ -1807,28 +1802,18 @@ describe('bring hidden nav items back from the sidebar (→2886)', () => {
     expect(screen.queryByTestId('hidden-items-toggle')).not.toBeInTheDocument()
   })
 
-  it('The Arcade and Usage appear in the hidden list when switched off', () => {
+  it('Usage appears in the hidden list when switched off, while moved TopBar items do not', () => {
     useAppStore.setState({
       features: DEFAULT_FEATURES.map((f) =>
-        f.label === 'Cost Tracking' ? { ...f, enabled: false } : f,
+        f.label === 'Cost Tracking' || f.label === 'Activity' ? { ...f, enabled: false } : f,
       ).concat([{ label: 'The Arcade', enabled: false }]),
     })
     renderSidebar()
     fireEvent.click(screen.getByTestId('hidden-items-toggle'))
     const list = screen.getByTestId('hidden-items-list')
-    expect(within(list).getByTestId('restore-The Arcade').textContent).toContain('The Arcade')
     expect(within(list).getByTestId('restore-Cost Tracking').textContent).toContain('Usage')
-  })
-
-  it('Activity appears in the hidden list when its switch is off (→2884)', () => {
-    useAppStore.setState({
-      features: DEFAULT_FEATURES.map((f) =>
-        f.label === 'Activity' ? { ...f, enabled: false } : f,
-      ),
-    })
-    renderSidebar()
-    fireEvent.click(screen.getByTestId('hidden-items-toggle'))
-    expect(screen.getByTestId('restore-Activity')).toBeInTheDocument()
+    expect(within(list).queryByTestId('restore-The Arcade')).not.toBeInTheDocument()
+    expect(within(list).queryByTestId('restore-Activity')).not.toBeInTheDocument()
   })
 
   it('switches with no nav item (Chat, Backlog, Automations) never appear in the list', () => {
@@ -1847,43 +1832,6 @@ describe('bring hidden nav items back from the sidebar (→2886)', () => {
     })
     renderSidebar()
     expect(screen.queryByTestId('hidden-items-toggle')).not.toBeInTheDocument()
-  })
-})
-
-describe('Take the tour starts the walkthrough from the sidebar (→2971)', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    localStorage.clear()
-    _resetSidebarBus()
-    useRunningAgentsStore.setState({ count: 0, agents: [], connected: false, lastUpdatedAt: null })
-    useAppStore.setState({ osName: 'yourOS', features: DEFAULT_FEATURES, showTour: false })
-    mockedApiGet.mockImplementation((url: string) => {
-      if (url.startsWith('/agents')) return Promise.resolve({ agents: [] })
-      if (url === '/tasks/counts') return Promise.resolve({ open: 0 })
-      if (url === '/specs/counts') return Promise.resolve({ unfinished: 0, total: 0 })
-      return Promise.resolve({ authenticated: false, unread_count: 0 })
-    })
-  })
-
-  it('renders a Take the tour entry in the bottom cluster next to What\'s New', () => {
-    renderSidebar()
-    const cluster = screen.getByTestId('whats-new-button').parentElement!
-    expect(within(cluster).getByTestId('take-the-tour-button')).toBeInTheDocument()
-    expect(screen.getByText('Take the tour')).toBeInTheDocument()
-  })
-
-  it('clicking Take the tour turns the tour on in the store', () => {
-    renderSidebar()
-    expect(useAppStore.getState().showTour).toBe(false)
-    fireEvent.click(screen.getByTestId('take-the-tour-button'))
-    expect(useAppStore.getState().showTour).toBe(true)
-  })
-
-  it('Take the tour is a plain action, not a navigation link', () => {
-    renderSidebar()
-    const button = screen.getByTestId('take-the-tour-button')
-    expect(button.tagName).toBe('BUTTON')
-    expect(button.closest('a')).toBeNull()
   })
 })
 

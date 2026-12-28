@@ -1,9 +1,13 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useInRouterContext, useNavigate } from 'react-router-dom'
 import Icon from './Icon'
 import { api } from '../lib/api'
 import { useAppStore } from '../stores/app'
 import { pathBasename } from '../lib/platform'
+import {
+  getHiddenProjectPaths,
+  HIDDEN_PROJECTS_CHANGED_EVENT,
+} from '../lib/hiddenProjects'
 
 export const ACTIVE_REPO_CHANGED_EVENT = 'myos:active-repo-changed'
 
@@ -46,13 +50,17 @@ interface RepoSwitcherProps {
   onNavigate?: () => void
 }
 
-export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitcherProps) {
-  const navigate = useNavigate()
+interface RepoSwitcherInnerProps extends RepoSwitcherProps {
+  navigate?: (to: string) => void
+}
+
+function RepoSwitcherInner({ compact = false, onNavigate, navigate }: RepoSwitcherInnerProps) {
   const activeRepoPath = useAppStore((s) => s.activeRepoPath)
   const setActiveRepoPath = useAppStore((s) => s.setActiveRepoPath)
 
   const [open, setOpen] = useState(false)
   const [repos, setRepos] = useState<DiscoveredRepo[]>([])
+  const [hiddenPaths, setHiddenPaths] = useState<string[]>(() => getHiddenProjectPaths())
   const [fetchedActivePath, setFetchedActivePath] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [switchingPath, setSwitchingPath] = useState<string | null>(null)
@@ -65,6 +73,22 @@ export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitch
   const activeRepoEntry = repos.find((repo) =>
     effectivePath ? repo.path === effectivePath : repo.is_active,
   )
+  const hiddenPathSet = new Set(hiddenPaths)
+  const visibleRepos = repos.filter((repo) => {
+    const isActive = effectivePath ? repo.path === effectivePath : repo.is_active
+    if (repo.is_active || isActive) return true
+    return !hiddenPathSet.has(repo.path)
+  })
+
+  useEffect(() => {
+    const syncHidden = () => {
+      setHiddenPaths(getHiddenProjectPaths())
+    }
+    window.addEventListener(HIDDEN_PROJECTS_CHANGED_EVENT, syncHidden)
+    return () => {
+      window.removeEventListener(HIDDEN_PROJECTS_CHANGED_EVENT, syncHidden)
+    }
+  }, [])
 
   const fetchRepos = useCallback(async () => {
     setLoading(true)
@@ -88,6 +112,7 @@ export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitch
     setOpen(next)
     if (next) {
       setInitError(null)
+      setHiddenPaths(getHiddenProjectPaths())
       void fetchRepos()
     }
   }
@@ -188,7 +213,7 @@ export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitch
   const handleManageRepos = () => {
     setOpen(false)
     onNavigate?.()
-    navigate('/projects')
+    navigate?.('/projects')
   }
 
   useEffect(() => {
@@ -266,12 +291,12 @@ export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitch
           )}
 
           <div className="max-h-60 overflow-y-auto py-1">
-            {loading && repos.length === 0 ? (
+            {loading && visibleRepos.length === 0 ? (
               <div className="px-3 py-2 text-xs text-slate-500">Scanning repositories...</div>
-            ) : repos.length === 0 ? (
+            ) : visibleRepos.length === 0 ? (
               <div className="px-3 py-2 text-xs text-slate-500">No repositories found</div>
             ) : (
-              repos.map((repo) => {
+              visibleRepos.map((repo) => {
                 const isSelected = effectivePath
                   ? repo.path === effectivePath
                   : repo.is_active
@@ -359,15 +384,26 @@ export default function RepoSwitcher({ compact = false, onNavigate }: RepoSwitch
           <div className="border-t border-slate-700 p-1">
             <button
               type="button"
+              data-testid="manage-projects-link"
               onClick={handleManageRepos}
               className="flex items-center gap-2 w-full px-2.5 py-1.5 rounded-lg text-sm font-medium text-slate-400 hover:text-white hover:bg-slate-700 transition-colors cursor-pointer"
             >
               <Icon name="settings" className="text-sm text-slate-500" />
-              <span>Manage repos</span>
+              <span>Manage projects...</span>
             </button>
           </div>
         </div>
       )}
     </div>
   )
+}
+
+function RepoSwitcherWithRouter(props: RepoSwitcherProps) {
+  const navigate = useNavigate()
+  return <RepoSwitcherInner {...props} navigate={navigate} />
+}
+
+export default function RepoSwitcher(props: RepoSwitcherProps) {
+  const inRouter = useInRouterContext()
+  return inRouter ? <RepoSwitcherWithRouter {...props} /> : <RepoSwitcherInner {...props} />
 }

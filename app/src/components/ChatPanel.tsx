@@ -71,7 +71,7 @@ import { copyTextToClipboard } from '../lib/clipboard'
 import { createSlashCommands, filterCommands } from '../lib/slashCommands'
 import { ChatSessionsBar, type ChatSessionItem } from './ChatSessionsBar'
 import { ChatList } from './ChatList'
-import LiveChatView from './LiveChatView'
+import LiveChatView, { type AntigravityArtifact } from './LiveChatView'
 import { useLiveChats } from '../hooks/useLiveChats'
 import type { LiveChat, LiveChatMessage, Provider } from '../lib/liveChats'
 import { buildContinuedChatDraft, type ContinuedFromMeta } from '../lib/continueChat'
@@ -1238,6 +1238,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   })
   const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceFileTab[]>([])
   const [workspaceActiveTabId, setWorkspaceActiveTabId] = useState<string>('steps')
+  const [externalAntigravityArtifacts, setExternalAntigravityArtifacts] = useState<AntigravityArtifact[]>([])
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280
   )
@@ -1276,6 +1277,40 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     safeChatLsSet('myos-chat-workspace-open', 'true')
     return true
   }, [])
+
+  const openAntigravityArtifactsInWorkspace = useCallback(
+    (artifacts: AntigravityArtifact[], options?: { autoOpenDesktop?: boolean }) => {
+      if (!fullPage || artifacts.length === 0) return
+      const nextTabs: WorkspaceFileTab[] = artifacts.map((artifact) => ({
+        id: `file:${artifact.path}`,
+        path: artifact.path,
+        name: artifact.name,
+        kind: artifact.kind,
+      }))
+      setWorkspaceTabs((prev) => {
+        const existingIds = new Set(prev.map((tab) => tab.id))
+        const toAdd = nextTabs.filter((tab) => !existingIds.has(tab.id))
+        return toAdd.length > 0 ? [...prev, ...toAdd] : prev
+      })
+      const artifactIds = new Set(nextTabs.map((tab) => tab.id))
+      setWorkspaceActiveTabId((cur) => (artifactIds.has(cur) ? cur : nextTabs[0].id))
+      if ((options?.autoOpenDesktop ?? true) && !isCompactViewport) {
+        setWorkspaceOpen(true)
+        safeChatLsSet('myos-chat-workspace-open', 'true')
+      }
+    },
+    [fullPage, isCompactViewport],
+  )
+
+  const handleExternalArtifactsChange = useCallback(
+    (artifacts: AntigravityArtifact[]) => {
+      setExternalAntigravityArtifacts(artifacts)
+      if (artifacts.length > 0) {
+        openAntigravityArtifactsInWorkspace(artifacts, { autoOpenDesktop: true })
+      }
+    },
+    [openAntigravityArtifactsInWorkspace],
+  )
 
   const handleCloseWorkspaceTab = useCallback((tabId: string) => {
     setWorkspaceTabs((prev) => {
@@ -1904,8 +1939,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       existingTabs: tabs,
       modelLimits,
       availableProviders,
+      artifacts: externalAntigravityArtifacts,
     })
-  }, [selectedExternalChat, externalMessages, tabs, modelLimits, availableProviders])
+  }, [selectedExternalChat, externalMessages, tabs, modelLimits, availableProviders, externalAntigravityArtifacts])
 
   const activeTabPlan = plans[activeTabId]
   const recomputeStepsWidthOverride = useCallback(() => {
@@ -4917,8 +4953,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const handleContinueExternalChat = (chosenProvider?: Provider, confirmedEvict = false) => {
     if (!selectedExternalChat || !continueDraft) return
+    const artifactsToPreserve = externalAntigravityArtifacts
     if (continueDraft.kind === 'reopen') {
       handleSwitchTab(continueDraft.tabId)
+      if (artifactsToPreserve.length > 0) {
+        openAntigravityArtifactsInWorkspace(artifactsToPreserve, { autoOpenDesktop: true })
+      }
       return
     }
     const targetProvider = chosenProvider ?? continueDraft.provider
@@ -4973,6 +5013,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setShowGiphy(false)
     clearAllDoneGraceTimers()
     setPendingImage(null)
+    if (artifactsToPreserve.length > 0) {
+      openAntigravityArtifactsInWorkspace(artifactsToPreserve, { autoOpenDesktop: true })
+    }
   }
 
   return (
@@ -5068,8 +5111,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 type="button"
                 onClick={toggleWorkspacePane}
                 aria-pressed={workspaceOpen}
-                aria-label="Toggle workspace pane"
-                title={workspaceOpen ? 'Hide Steps and files pane' : 'Show Steps and files pane'}
+                aria-label="Toggle Steps & Files"
+                title={workspaceOpen ? 'Hide Steps & Files' : 'Show Steps & Files'}
                 data-testid="chat-workspace-toggle"
                 className={`hidden lg:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                   workspaceOpen
@@ -5078,7 +5121,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 }`}
               >
                 <Icon name="view_sidebar" size={16} />
-                <span>Workspace</span>
+                <span>Steps &amp; Files</span>
               </button>
             )}
             <button
@@ -5196,6 +5239,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 />
               }
               onMessagesChange={setExternalMessages}
+              onOpenFileInWorkspace={fullPage ? openFileInWorkspace : undefined}
+              onArtifactsChange={handleExternalArtifactsChange}
               footer={
                 <footer
                   data-testid="continue-here-footer"
@@ -6364,7 +6409,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               data-testid="chat-workspace-mobile-overlay"
               role="dialog"
               aria-modal="true"
-              aria-label="Workspace preview"
+              aria-label="Steps & Files"
               onKeyDown={(e) => {
                 if (e.key === 'Escape') {
                   setWorkspaceOpen(false)

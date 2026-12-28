@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import ProviderTag from './ProviderTag'
 import { api, ApiError } from '../lib/api'
+import { isDemoMode } from '../lib/demoMode'
 import { renderMarkdown } from '../lib/markdown'
 import {
   mergeNewest,
@@ -31,6 +32,27 @@ export async function fetchLiveChatMessages(
   }
 }
 
+export interface AntigravityArtifact {
+  path: string
+  name: string
+  label: string
+  kind: 'markdown'
+}
+
+export async function fetchAntigravityArtifacts(
+  sessionId: string,
+): Promise<AntigravityArtifact[]> {
+  if (!sessionId || isDemoMode()) return []
+  try {
+    const data = await api.get<{ artifacts?: AntigravityArtifact[] }>(
+      `/chat/antigravity-artifacts?session_id=${encodeURIComponent(sessionId)}`,
+    )
+    return Array.isArray(data?.artifacts) ? data.artifacts : []
+  } catch {
+    return []
+  }
+}
+
 function clock(iso: string): string {
   const date = new Date(iso)
   return iso && !Number.isNaN(date.getTime())
@@ -52,6 +74,10 @@ export interface LiveChatViewProps {
   footer?: ReactNode
   /** Notified whenever the loaded messages change (used by "Continue here"). */
   onMessagesChange?: (messages: LiveChatMessage[]) => void
+  /** Open a local file path (e.g. Antigravity task.md or implementation_plan.md) in the right Workspace pane. */
+  onOpenFileInWorkspace?: (path: string) => boolean | void
+  /** Notified whenever Antigravity artifacts are discovered for the current chat. */
+  onArtifactsChange?: (artifacts: AntigravityArtifact[]) => void
 }
 
 /**
@@ -66,16 +92,28 @@ export default function LiveChatView({
   showReadOnlyBanner = true,
   footer,
   onMessagesChange,
+  onOpenFileInWorkspace,
+  onArtifactsChange,
 }: LiveChatViewProps) {
   const [page, setPage] = useState<LiveChatPage>(EMPTY)
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState('')
   const [loadingEarlier, setLoadingEarlier] = useState(false)
+  const [artifacts, setArtifacts] = useState<AntigravityArtifact[]>([])
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickToBottom = useRef(true)
   const heightBeforeEarlier = useRef<number | null>(null)
   const onMessagesChangeRef = useRef(onMessagesChange)
   onMessagesChangeRef.current = onMessagesChange
+  const onOpenFileInWorkspaceRef = useRef(onOpenFileInWorkspace)
+  onOpenFileInWorkspaceRef.current = onOpenFileInWorkspace
+  const onArtifactsChangeRef = useRef(onArtifactsChange)
+  onArtifactsChangeRef.current = onArtifactsChange
+
+  const antigravitySessionId =
+    chat.source === 'antigravity'
+      ? ((chat as LiveChat & { sessionId?: string }).sessionId ?? chat.id)
+      : ''
 
   useEffect(() => {
     setPage(EMPTY)
@@ -85,6 +123,36 @@ export default function LiveChatView({
     stickToBottom.current = true
     heightBeforeEarlier.current = null
   }, [chat.source, chat.id])
+
+  useEffect(() => {
+    let cancelled = false
+    setArtifacts([])
+    onArtifactsChangeRef.current?.([])
+
+    if (chat.source !== 'antigravity' || !antigravitySessionId || isDemoMode()) {
+      return
+    }
+
+    void fetchAntigravityArtifacts(antigravitySessionId).then((found) => {
+      if (cancelled) return
+      setArtifacts(found)
+      if (onArtifactsChangeRef.current) {
+        onArtifactsChangeRef.current(found)
+      } else if (
+        found.length > 0 &&
+        onOpenFileInWorkspaceRef.current &&
+        (typeof window === 'undefined' || window.innerWidth >= 1024)
+      ) {
+        for (let i = found.length - 1; i >= 0; i -= 1) {
+          onOpenFileInWorkspaceRef.current(found[i].path)
+        }
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [chat.source, antigravitySessionId])
 
   useEffect(() => {
     onMessagesChangeRef.current?.(page.messages)
@@ -168,6 +236,25 @@ export default function LiveChatView({
                 .join(' · ')}
             </p>
           </div>
+          {artifacts.length > 0 && onOpenFileInWorkspace && (
+            <div
+              data-testid="live-chat-antigravity-artifacts"
+              className="flex shrink-0 items-center gap-1.5"
+            >
+              {artifacts.map((artifact) => (
+                <button
+                  key={artifact.path}
+                  type="button"
+                  data-testid={`antigravity-artifact-pill-${artifact.name}`}
+                  onClick={() => onOpenFileInWorkspace(artifact.path)}
+                  title={`Open ${artifact.name} in Workspace`}
+                  className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-500/30 dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25 transition-colors cursor-pointer"
+                >
+                  <span>{artifact.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
           {headerRight && <div className="shrink-0">{headerRight}</div>}
         </header>
       ) : null}

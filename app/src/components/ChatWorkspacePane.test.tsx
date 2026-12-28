@@ -129,6 +129,7 @@ describe('ChatWorkspacePane', () => {
     const onClose = vi.fn()
     render(<ChatWorkspacePane {...makeProps({ onClose, hasSteps: false, stepsNode: null })} />)
 
+    expect(screen.getByTestId('chat-workspace-pane')).toHaveAttribute('aria-label', 'Steps & Files')
     expect(screen.getByTestId('workspace-tab-steps')).toBeTruthy()
     expect(screen.queryByTestId('workspace-steps-dot')).toBeNull()
     expect(

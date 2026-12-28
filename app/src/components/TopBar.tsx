@@ -1,8 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
+import { Link } from 'react-router-dom'
 import Icon from './Icon'
 import FocusDigestModal from './FocusDigestModal'
 import type { FocusDigestData } from './FocusDigestModal'
 import QuickCaptureModal from './QuickCaptureModal'
+import WhatsNew, { computeUnseenCount } from './WhatsNew'
+import { ACTIVITY_NAV_ITEM, ARCADE_NAV_ITEM } from './Sidebar'
 import { api } from '../lib/api'
 import { apiFetch } from '../lib/remoteCsrf'
 import { useAppStore } from '../stores/app'
@@ -10,6 +13,7 @@ import { useNotificationStore } from '../stores/notifications'
 import { useNotificationsStore } from '../stores/notificationsStore'
 import { isMacOs, modKeyPrefix } from '../lib/platform'
 import { useDemoMode } from '../lib/demoMode'
+import { isNativeIos } from '../lib/serverOrigin'
 
 const modKey = modKeyPrefix()
 
@@ -115,6 +119,8 @@ export default function TopBar() {
   const isSidebarResizing = useAppStore((s) => s.isSidebarResizing)
   const tourComplete = useAppStore((s) => s.tourComplete)
   const setShowTour = useAppStore((s) => s.setShowTour)
+  const features = useAppStore((s) => s.features)
+  const whatsNewLastSeen = useAppStore((s) => s.whatsNewLastSeen)
   const demoMode = useDemoMode()
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
@@ -136,8 +142,19 @@ export default function TopBar() {
   const [digestOpen, setDigestOpen] = useState(false)
   const [digestData, setDigestData] = useState<FocusDigestData | null>(null)
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false)
+  const [avatarMenuOpen, setAvatarMenuOpen] = useState(false)
   const focusContainerRef = useRef<HTMLDivElement>(null)
+  const avatarMenuRef = useRef<HTMLDivElement>(null)
   const digestFetchedForSessionRef = useRef(false)
+
+  const isFeatureEnabled = (label: string | null) => {
+    if (!label) return true
+    const feature = features.find((f) => f.label === label)
+    return feature ? feature.enabled : true
+  }
+  const whatsNewUnseenCount = computeUnseenCount(whatsNewLastSeen)
+  const activityEnabled = isFeatureEnabled(ACTIVITY_NAV_ITEM.featureLabel)
+  const arcadeEnabled = !isNativeIos() && isFeatureEnabled(ARCADE_NAV_ITEM.featureLabel)
 
   const openDigestFromApi = useCallback(async () => {
     try {
@@ -230,6 +247,30 @@ export default function TopBar() {
       window.removeEventListener('keydown', handleKeyDown)
     }
   }, [focusPopoverOpen])
+
+  // Dismiss avatar menu on outside click or Escape
+  useEffect(() => {
+    if (!avatarMenuOpen) return
+    const handleMouseDown = (e: MouseEvent) => {
+      if (
+        avatarMenuRef.current &&
+        !avatarMenuRef.current.contains(e.target as Node)
+      ) {
+        setAvatarMenuOpen(false)
+      }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAvatarMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleMouseDown)
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [avatarMenuOpen])
 
   const handleStartFocus = async (durationMinutes: number) => {
     if (focusBusy) return
@@ -569,8 +610,78 @@ export default function TopBar() {
             <span className="text-xs text-amber-700 dark:text-amber-300">Offline</span>
           </div>
         )}
-        <div className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-bold bg-gradient-to-br from-pink-500 to-purple-600">
-          {displayOsName.charAt(0).toUpperCase()}
+        <div ref={avatarMenuRef} className="relative">
+          <button
+            type="button"
+            data-testid="topbar-avatar-menu-btn"
+            onClick={() => setAvatarMenuOpen((v) => !v)}
+            aria-label="Account and extras menu"
+            aria-expanded={avatarMenuOpen}
+            aria-haspopup="menu"
+            title="Account and extras"
+            className="relative w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-bold bg-gradient-to-br from-pink-500 to-purple-600 cursor-pointer hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-400 transition-opacity"
+          >
+            {displayOsName.charAt(0).toUpperCase()}
+            {whatsNewUnseenCount > 0 && (
+              <span
+                data-testid="topbar-avatar-unread-dot"
+                aria-label={`${whatsNewUnseenCount} unread updates`}
+                className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-blue-500 ring-2 ring-white dark:ring-slate-950"
+              />
+            )}
+          </button>
+
+          {avatarMenuOpen && (
+            <div
+              data-testid="topbar-avatar-menu"
+              role="menu"
+              aria-label="Account and extras"
+              className="absolute right-0 mt-2 w-56 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 z-50 flex flex-col gap-0.5"
+            >
+              <WhatsNew
+                role="menuitem"
+                onNavigate={() => setAvatarMenuOpen(false)}
+              />
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="take-the-tour-button"
+                title="Take the tour"
+                onClick={() => {
+                  setAvatarMenuOpen(false)
+                  setShowTour(true)
+                }}
+                className="group flex items-center gap-3 w-full px-3 py-2 rounded-lg transition-colors duration-150 cursor-pointer text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Icon name="tour" className="text-lg text-slate-500 dark:text-slate-400" />
+                <span className="text-sm font-medium">Take the tour</span>
+              </button>
+              {activityEnabled && (
+                <Link
+                  role="menuitem"
+                  data-testid="activity-nav-link"
+                  to={ACTIVITY_NAV_ITEM.to}
+                  onClick={() => setAvatarMenuOpen(false)}
+                  className="group flex items-center gap-3 w-full px-3 py-2 rounded-lg transition-colors duration-150 cursor-pointer text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Icon name={ACTIVITY_NAV_ITEM.icon} className="text-lg text-slate-500 dark:text-slate-400" />
+                  <span className="text-sm font-medium">{ACTIVITY_NAV_ITEM.label}</span>
+                </Link>
+              )}
+              {arcadeEnabled && (
+                <Link
+                  role="menuitem"
+                  data-testid="arcade-nav-link"
+                  to={ARCADE_NAV_ITEM.to}
+                  onClick={() => setAvatarMenuOpen(false)}
+                  className="group flex items-center gap-3 w-full px-3 py-2 rounded-lg transition-colors duration-150 cursor-pointer text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Icon name={ARCADE_NAV_ITEM.icon} className={`text-lg ${ARCADE_NAV_ITEM.iconColor ?? 'text-slate-500 dark:text-slate-400'}`} />
+                  <span className="text-sm font-medium">{ARCADE_NAV_ITEM.label}</span>
+                </Link>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </header>

@@ -91,13 +91,14 @@ describe('Typography root scale and light-mode dark-button contrast', () => {
     expect(topBarSrc).toMatch(/Search \{displayOsName\}/)
   })
 
-  it('uses readable text sizes for Sidebar version, bottom-left nav items, and Backend status label', () => {
+  it('uses readable text sizes for Sidebar version, bottom-left nav items, TopBar avatar menu items, and Backend status label', () => {
     const sidebarSrc = readFileSync(sidebarPath, 'utf8')
+    const topBarSrc = readFileSync(topBarPath, 'utf8')
 
     expect(sidebarSrc).toMatch(/<span className="block text-xs text-slate-500 font-mono mt-0\.5">\{version\}<\/span>/)
-    expect(sidebarSrc).toMatch(/<span className="text-sm font-medium">Take the tour<\/span>/)
-    expect(sidebarSrc).toMatch(/<span className="text-sm font-medium">\{ACTIVITY_NAV_ITEM\.label\}<\/span>/)
-    expect(sidebarSrc).toMatch(/<span className="text-sm font-medium">\{ARCADE_NAV_ITEM\.label\}<\/span>/)
+    expect(topBarSrc).toMatch(/<span className="text-sm font-medium">Take the tour<\/span>/)
+    expect(topBarSrc).toMatch(/<span className="text-sm font-medium">\{ACTIVITY_NAV_ITEM\.label\}<\/span>/)
+    expect(topBarSrc).toMatch(/<span className="text-sm font-medium">\{ARCADE_NAV_ITEM\.label\}<\/span>/)
     expect(sidebarSrc).toMatch(/<span className="text-sm font-medium">\{USAGE_NAV_ITEM\.label\}<\/span>/)
     expect(sidebarSrc).toMatch(/<span className="text-sm font-medium">Settings<\/span>/)
     expect(sidebarSrc).toMatch(/<span className="text-xs text-slate-500">Backend<\/span>/)
@@ -108,7 +109,7 @@ describe('Typography root scale and light-mode dark-button contrast', () => {
     const switcherSrc = readFileSync(repoSwitcherPath, 'utf8')
 
     expect(switcherSrc).toMatch(/<span className="text-sm font-mono font-medium truncate flex-1">\{activeLabel\}<\/span>/)
-    expect(switcherSrc).toMatch(/className="[^"]*\btext-sm\b[^"]*"[\s\S]*?<span>Manage repos<\/span>/)
+    expect(switcherSrc).toMatch(/className="[^"]*\btext-sm\b[^"]*"[\s\S]*?<span>Manage projects\.\.\.<\/span>/)
     expect(switcherSrc).not.toContain('text-[10px]')
     expect(switcherSrc).not.toContain('text-[11px]')
   })

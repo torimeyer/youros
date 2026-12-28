@@ -4890,8 +4890,13 @@ describe('ChatPanel', () => {
         </MemoryRouter>,
       )
 
+      const toggle = screen.getByTestId('chat-workspace-toggle')
+      expect(toggle).toHaveTextContent('Steps & Files')
+      expect(toggle).toHaveAttribute('aria-label', 'Toggle Steps & Files')
+
       const pane = await screen.findByTestId('chat-workspace-pane')
       expect(pane).toBeInTheDocument()
+      expect(pane).toHaveAttribute('aria-label', 'Steps & Files')
       expect(screen.getByTestId('workspace-tab-file:transcripts/plan-42.md')).toBeInTheDocument()
 
       await waitFor(() => {
@@ -4929,6 +4934,97 @@ describe('ChatPanel', () => {
         })
       } finally {
         Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: prevWidth })
+      }
+    })
+
+    it('auto-opens Antigravity task.md and implementation_plan.md in Workspace and keeps them open after Continue here', async () => {
+      const prevWidth = window.innerWidth
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1280 })
+      const { api } = await import('../lib/api')
+      const getMock = vi.mocked(api.get)
+      const originalGetImpl = getMock.getMockImplementation()
+      const sessionId = 'ag-session-12345678'
+      const taskPath = `/tmp/antigravity/brain/${sessionId}/task.md`
+      const planPath = `/tmp/antigravity/brain/${sessionId}/implementation_plan.md`
+
+      const sampleAntigravityChat = {
+        key: `antigravity:${sessionId}`,
+        source: 'antigravity',
+        id: sessionId,
+        provider: 'gemini',
+        app: 'Antigravity',
+        title: 'Build workspace pane',
+        project: 'torios',
+        last_active_at: new Date().toISOString(),
+        age_seconds: 5,
+        state: 'working',
+        background: false,
+      }
+
+      getMock.mockImplementation((path: string) => {
+        if (path === '/sessions/chats') {
+          return Promise.resolve({ chats: [sampleAntigravityChat], unavailable: [] }) as never
+        }
+        if (path === `/sessions/chats/antigravity/${sessionId}`) {
+          return Promise.resolve({
+            messages: [
+              { key: 'm1', role: 'user', text: 'Wire up the workspace pane', steps: [], timestamp: '2026-12-28T10:00:00Z' },
+              { key: 'm2', role: 'assistant', text: 'Plan and task list are ready.', steps: [], timestamp: '2026-12-28T10:01:00Z' },
+            ],
+            earlier: null,
+          }) as never
+        }
+        if (path === `/chat/antigravity-artifacts?session_id=${sessionId}`) {
+          return Promise.resolve({
+            artifacts: [
+              { path: taskPath, name: 'task.md', label: 'Task', kind: 'markdown' },
+              { path: planPath, name: 'implementation_plan.md', label: 'Plan', kind: 'markdown' },
+            ],
+          }) as never
+        }
+        if (path.startsWith('/chat/preview?path=')) {
+          const decoded = decodeURIComponent(path.slice('/chat/preview?path='.length))
+          return Promise.resolve({
+            kind: 'markdown',
+            name: decoded.endsWith('task.md') ? 'task.md' : 'implementation_plan.md',
+            path: decoded,
+            content: decoded.endsWith('task.md') ? '# Task Checklist' : '# Implementation Plan',
+            truncated: false,
+          }) as never
+        }
+        if (path === '/usage/model-limits') {
+          return Promise.reject(new Error('404')) as never
+        }
+        if (originalGetImpl) return originalGetImpl(path)
+        return Promise.resolve({}) as never
+      })
+
+      try {
+        render(<ChatPanel fullPage />)
+
+        const extRow = await screen.findByTestId(`external-chat-antigravity:${sessionId}`)
+        fireEvent.click(extRow)
+
+        expect(await screen.findByTestId('live-chat-view')).toBeInTheDocument()
+        expect(await screen.findByTestId('antigravity-artifact-pill-task.md')).toHaveTextContent('Task')
+        expect(screen.getByTestId('antigravity-artifact-pill-implementation_plan.md')).toHaveTextContent('Plan')
+
+        // Workspace pane auto-opens on desktop with both tabs.
+        expect(await screen.findByTestId('chat-workspace-pane')).toBeInTheDocument()
+        expect(screen.getByTestId(`workspace-tab-file:${taskPath}`)).toBeInTheDocument()
+        expect(screen.getByTestId(`workspace-tab-file:${planPath}`)).toBeInTheDocument()
+
+        // Continuing the chat keeps the Workspace pane and both artifact tabs open.
+        fireEvent.click(await screen.findByTestId('continue-here-button'))
+        await waitFor(() => {
+          expect(screen.queryByTestId('live-chat-view')).toBeNull()
+        })
+        expect(screen.getByTestId('chat-workspace-pane')).toBeInTheDocument()
+        expect(screen.getByTestId(`workspace-tab-file:${taskPath}`)).toBeInTheDocument()
+        expect(screen.getByTestId(`workspace-tab-file:${planPath}`)).toBeInTheDocument()
+      } finally {
+        Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: prevWidth })
+        if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
       }
     })
   })

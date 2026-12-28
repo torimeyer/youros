@@ -271,7 +271,7 @@ export function ChatWorkspacePane({
       <div
         role="separator"
         aria-orientation="vertical"
-        aria-label="Resize workspace pane"
+        aria-label="Resize Steps & Files pane"
         aria-valuemin={minWidth}
         aria-valuemax={maxWidth}
         aria-valuenow={width}
@@ -286,19 +286,19 @@ export function ChatWorkspacePane({
             onResizeWidth(clampWidth(width + delta, minWidth, maxWidth))
           }
         }}
-        title="Drag to resize workspace pane (double-click to reset)"
+        title="Drag to resize Steps & Files pane (double-click to reset)"
         className="w-1.5 shrink-0 cursor-col-resize bg-transparent hover:bg-blue-500/30 focus-visible:bg-blue-500/40 focus-visible:outline-none transition-colors"
       />
       <aside
         data-testid="chat-workspace-pane"
-        aria-label="Workspace"
+        aria-label="Steps & Files"
         style={{ width: `${width}px` }}
         className="flex min-h-0 min-w-0 flex-col overflow-hidden border-l border-slate-200 bg-slate-50 text-slate-800 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
       >
         <div className="flex shrink-0 items-center gap-1 border-b border-slate-200 bg-white/80 px-2 py-1.5 dark:border-slate-800 dark:bg-slate-950/70">
           <div
             role="tablist"
-            aria-label="Workspace tabs"
+            aria-label="Steps & Files tabs"
             className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
           >
             <button
@@ -370,11 +370,11 @@ export function ChatWorkspacePane({
 
           <button
             type="button"
-            aria-label="Close workspace pane"
+            aria-label="Close Steps & Files pane"
             data-testid="chat-workspace-close"
             onClick={onClose}
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-            title="Close workspace pane"
+            title="Close Steps & Files pane"
           >
             <Icon name="close" size={16} />
           </button>

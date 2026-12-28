@@ -18,6 +18,12 @@ import {
   ACTIVE_REPO_CHANGED_EVENT,
   type DiscoveredRepo,
 } from '../components/RepoSwitcher';
+import {
+  getHiddenProjectPaths,
+  hideProjectPath,
+  unhideProjectPath,
+  HIDDEN_PROJECTS_CHANGED_EVENT,
+} from '../lib/hiddenProjects';
 
 interface Project {
   name: string;
@@ -86,6 +92,14 @@ const typeConfig: Record<string, { icon: string; color: string; label: string }>
   folder: { icon: 'folder', color: 'bg-slate-500/20 text-slate-600 dark:text-slate-400', label: 'Folder' },
 };
 
+function getOpenFolderLabel(): string {
+  if (typeof navigator === 'undefined') return 'Open in Files';
+  const platform = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`.toLowerCase();
+  if (platform.includes('mac')) return 'Open in Finder';
+  if (platform.includes('win')) return 'Open in Explorer';
+  return 'Open in Files';
+}
+
 export default function Projects() {
   const activeRepoPath = useAppStore((s) => s.activeRepoPath);
   const setActiveRepoPath = useAppStore((s) => s.setActiveRepoPath);
@@ -101,6 +115,7 @@ export default function Projects() {
   const [error, setError] = useState<string | null>(null);
   const [switchingPath, setSwitchingPath] = useState<string | null>(null);
   const [initializingPath, setInitializingPath] = useState<string | null>(null);
+  const [openingPath, setOpeningPath] = useState<string | null>(null);
   const [repoActionError, setRepoActionError] = useState<string | null>(null);
   const [selectedProjectPath, setSelectedProjectPath] = useState<string | null>(null);
   const [copiedProjectPath, setCopiedProjectPath] = useState<string | null>(null);
@@ -118,6 +133,8 @@ export default function Projects() {
   const [deleting, setDeleting] = useState(false);
   const [deleteBanner, setDeleteBanner] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [hiddenPaths, setHiddenPaths] = useState<string[]>(() => getHiddenProjectPaths());
+  const [hiddenSectionOpen, setHiddenSectionOpen] = useState(false);
 
   const effectiveActivePath = activeRepoPath ?? fetchedActivePath;
 
@@ -176,6 +193,16 @@ export default function Projects() {
       window.removeEventListener(ACTIVE_REPO_CHANGED_EVENT, onActiveRepoChanged);
     };
   }, [fetchRepos]);
+
+  useEffect(() => {
+    const onHiddenProjectsChanged = () => {
+      setHiddenPaths(getHiddenProjectPaths());
+    };
+    window.addEventListener(HIDDEN_PROJECTS_CHANGED_EVENT, onHiddenProjectsChanged);
+    return () => {
+      window.removeEventListener(HIDDEN_PROJECTS_CHANGED_EVENT, onHiddenProjectsChanged);
+    };
+  }, []);
 
   useEffect(() => {
     if (!enterpriseEnabled || !enterpriseRuntimeReady) {
@@ -294,24 +321,67 @@ export default function Projects() {
       }
     } catch (err) {
       const msg =
-        err instanceof Error && err.message ? err.message : 'Failed to initialize ostk';
+        err instanceof Error && err.message ? err.message : 'Failed to enable task & agent tracking';
       setRepoActionError(msg);
     } finally {
       setInitializingPath(null);
     }
   };
 
+  const handleHideRepo = (path: string) => {
+    setHiddenPaths(hideProjectPath(path));
+  };
+
+  const handleOpenFolder = async (targetPath: string) => {
+    setOpeningPath(targetPath);
+    setRepoActionError(null);
+    try {
+      await api.post('/projects/open-folder', { path: targetPath });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not open folder in your file manager. Please try again.';
+      setRepoActionError(msg);
+    } finally {
+      setOpeningPath(null);
+    }
+  };
+
+  const openFolderLabel = getOpenFolderLabel();
+
+  const handleUnhideRepo = (path: string) => {
+    setHiddenPaths(unhideProjectPath(path));
+  };
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
+  const { visibleRepos, hiddenRepos } = useMemo(() => {
+    const hiddenSet = new Set(hiddenPaths);
+    const visible: DiscoveredRepo[] = [];
+    const hidden: DiscoveredRepo[] = [];
+    for (const repo of repos) {
+      const isActive = effectiveActivePath
+        ? repo.path === effectiveActivePath
+        : repo.is_active;
+      if (!isActive && hiddenSet.has(repo.path)) {
+        hidden.push(repo);
+      } else {
+        visible.push(repo);
+      }
+    }
+    return { visibleRepos: visible, hiddenRepos: hidden };
+  }, [repos, effectiveActivePath, hiddenPaths]);
+
   const filteredRepos = useMemo(() => {
-    if (!normalizedQuery) return repos;
-    return repos.filter((repo) => {
+    if (!normalizedQuery) return visibleRepos;
+    return visibleRepos.filter((repo) => {
       const nameMatch = repo.name.toLowerCase().includes(normalizedQuery);
       const pathMatch = repo.path.toLowerCase().includes(normalizedQuery);
       const branchMatch = (repo.branch ?? '').toLowerCase().includes(normalizedQuery);
       return nameMatch || pathMatch || branchMatch;
     });
-  }, [repos, normalizedQuery]);
+  }, [visibleRepos, normalizedQuery]);
 
   const visibleProjects = useMemo(() => {
     return projects.filter((p) => {
@@ -674,7 +744,7 @@ export default function Projects() {
                 Repositories
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Git folders on your computer that you can switch between or initialize with ostk.
+                Git folders on your computer that you can switch between or enable task & agent tracking on.
               </p>
             </div>
           </div>
@@ -696,6 +766,7 @@ export default function Projects() {
                 : repo.is_active;
               const isSwitching = switchingPath === repo.path;
               const isInitializing = initializingPath === repo.path;
+              const isOpening = openingPath === repo.path;
 
               return (
                 <div
@@ -734,26 +805,26 @@ export default function Projects() {
                           {repo.ostk_initialized === true && (
                             <span
                               data-testid={`repo-ostk-badge-${repo.name}`}
-                              title={repo.ostk_socket_live ? 'ostk live' : 'ostk initialized'}
+                              title={repo.ostk_socket_live ? 'Tracking live' : 'Tracking enabled'}
                               className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
                             >
                               {repo.ostk_socket_live && (
                                 <span
-                                  aria-label="ostk live"
+                                  aria-label="Tracking live"
                                   className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
                                 />
                               )}
-                              <span>ostk</span>
+                              <span>Tracking enabled</span>
                             </span>
                           )}
 
                           {repo.ostk_initialized === false && (
                             <span
                               data-testid={`repo-ostk-badge-${repo.name}`}
-                              title="ostk not initialized"
+                              title="Task & agent tracking not enabled"
                               className="inline-flex items-center px-2 py-0.5 rounded-full font-mono bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700"
                             >
-                              no .ostk
+                              Not tracked
                             </span>
                           )}
                         </div>
@@ -796,7 +867,34 @@ export default function Projects() {
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <Icon name="bolt" size={15} />
-                          <span>{isInitializing ? 'Initializing...' : 'Initialize ostk'}</span>
+                          <span>{isInitializing ? 'Enabling...' : 'Enable task & agent tracking'}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        data-testid={`open-folder-repo-${repo.name}`}
+                        title={openFolderLabel}
+                        disabled={isOpening}
+                        onClick={() => {
+                          void handleOpenFolder(repo.path);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <Icon name="folder_open" size={14} />
+                        <span>{openFolderLabel}</span>
+                      </button>
+
+                      {!isActive && (
+                        <button
+                          type="button"
+                          data-testid={`hide-repo-${repo.name}`}
+                          title="Hide from yourOS without deleting files"
+                          onClick={() => handleHideRepo(repo.path)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                        >
+                          <Icon name="visibility_off" size={14} />
+                          <span>Hide</span>
                         </button>
                       )}
                     </div>
@@ -1212,6 +1310,60 @@ export default function Projects() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Collapsible hidden projects section */}
+      {hiddenRepos.length > 0 && (
+        <section
+          data-testid="hidden-projects-section"
+          className="mt-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40"
+        >
+          <button
+            type="button"
+            data-testid="hidden-projects-toggle"
+            aria-expanded={hiddenSectionOpen}
+            onClick={() => setHiddenSectionOpen((prev) => !prev)}
+            className="flex items-center justify-between gap-2 w-full px-4 py-3 text-left text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Icon name="visibility_off" size={16} />
+              <span>Hidden projects ({hiddenRepos.length})</span>
+            </span>
+            <Icon name={hiddenSectionOpen ? 'expand_less' : 'expand_more'} size={18} />
+          </button>
+
+          {hiddenSectionOpen && (
+            <div className="border-t border-slate-200 dark:border-slate-800 px-4 py-3 space-y-2">
+              {hiddenRepos.map((repo) => (
+                <div
+                  key={repo.path}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/60 px-3.5 py-2.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-mono font-medium text-slate-700 dark:text-slate-300 truncate">
+                      {repo.name}
+                    </div>
+                    <div
+                      title={repo.path}
+                      className="text-xs font-mono text-slate-500 dark:text-slate-400 break-all mt-0.5"
+                    >
+                      {repo.path}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`unhide-repo-${repo.name}`}
+                    onClick={() => handleUnhideRepo(repo.path)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer shrink-0"
+                  >
+                    <Icon name="visibility" size={14} />
+                    <span>Show again</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {/* Summary footer */}

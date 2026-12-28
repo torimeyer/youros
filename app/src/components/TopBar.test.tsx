@@ -6,6 +6,16 @@ import { useNotificationStore } from '../stores/notifications'
 import { useNotificationsStore } from '../stores/notificationsStore'
 import { useAppStore } from '../stores/app'
 import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
+import releaseNotes from '../data/releaseNotes'
+
+const mockIsNativeIos = vi.hoisted(() => vi.fn(() => false))
+vi.mock('../lib/serverOrigin', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/serverOrigin')>()
+  return {
+    ...actual,
+    isNativeIos: mockIsNativeIos,
+  }
+})
 
 // Mock the api module so HTTP endpoints do not hit the network.
 vi.mock('../lib/api', () => ({
@@ -480,6 +490,98 @@ describe('TopBar flow spacer', () => {
     } finally {
       exitDemoMode()
     }
+  })
+})
+
+describe('TopBar avatar menu (What\'s New, Take the tour, Activity, The Arcade)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockIsNativeIos.mockReturnValue(false)
+    useNotificationStore.setState({ notifications: [], toastIds: [] })
+    useNotificationsStore.setState({ notifications: [], wsConnected: false })
+    useAppStore.setState({
+      osName: 'yourOS',
+      chatOpen: false,
+      chatWidth: 400,
+      showTour: false,
+      whatsNewLastSeen: '',
+      features: [
+        { label: 'Activity', enabled: true },
+        { label: 'The Arcade', enabled: true },
+      ],
+    })
+  })
+
+  it('opens the avatar dropdown with What\'s New, Take the tour, Activity, and The Arcade', () => {
+    renderTopBar()
+
+    expect(screen.queryByTestId('topbar-avatar-menu')).toBeNull()
+    expect(screen.getByTestId('topbar-avatar-unread-dot')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('topbar-avatar-menu-btn'))
+
+    const menu = screen.getByTestId('topbar-avatar-menu')
+    expect(menu).toBeInTheDocument()
+    expect(screen.getByTestId('whats-new-button')).toBeInTheDocument()
+    expect(screen.getByTestId('whats-new-badge')).toBeInTheDocument()
+    expect(screen.getByTestId('take-the-tour-button')).toHaveTextContent('Take the tour')
+    expect(screen.getByTestId('activity-nav-link')).toHaveAttribute('href', '/activity')
+    expect(screen.getByTestId('arcade-nav-link')).toHaveAttribute('href', '/break')
+  })
+
+  it('hides the unread dot and What\'s New badge once all release notes are seen', () => {
+    useAppStore.setState({ whatsNewLastSeen: releaseNotes[0].date })
+    renderTopBar()
+
+    expect(screen.queryByTestId('topbar-avatar-unread-dot')).toBeNull()
+    fireEvent.click(screen.getByTestId('topbar-avatar-menu-btn'))
+    expect(screen.getByTestId('whats-new-button')).toBeInTheDocument()
+    expect(screen.queryByTestId('whats-new-badge')).toBeNull()
+  })
+
+  it('clicking Take the tour starts the walkthrough and closes the avatar menu', () => {
+    renderTopBar()
+
+    fireEvent.click(screen.getByTestId('topbar-avatar-menu-btn'))
+    fireEvent.click(screen.getByTestId('take-the-tour-button'))
+
+    expect(useAppStore.getState().showTour).toBe(true)
+    expect(screen.queryByTestId('topbar-avatar-menu')).toBeNull()
+  })
+
+  it('respects the Activity and The Arcade feature toggles', () => {
+    useAppStore.setState({
+      features: [
+        { label: 'Activity', enabled: false },
+        { label: 'The Arcade', enabled: false },
+      ],
+    })
+    renderTopBar()
+
+    fireEvent.click(screen.getByTestId('topbar-avatar-menu-btn'))
+    expect(screen.queryByTestId('activity-nav-link')).toBeNull()
+    expect(screen.queryByTestId('arcade-nav-link')).toBeNull()
+    expect(screen.getByTestId('whats-new-button')).toBeInTheDocument()
+    expect(screen.getByTestId('take-the-tour-button')).toBeInTheDocument()
+  })
+
+  it('hides The Arcade on native iOS even when its feature toggle is enabled', () => {
+    mockIsNativeIos.mockReturnValue(true)
+    renderTopBar()
+
+    fireEvent.click(screen.getByTestId('topbar-avatar-menu-btn'))
+    expect(screen.queryByTestId('arcade-nav-link')).toBeNull()
+    expect(screen.getByTestId('activity-nav-link')).toBeInTheDocument()
+  })
+
+  it('closes the avatar menu on Escape', () => {
+    renderTopBar()
+
+    fireEvent.click(screen.getByTestId('topbar-avatar-menu-btn'))
+    expect(screen.getByTestId('topbar-avatar-menu')).toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('topbar-avatar-menu')).toBeNull()
   })
 })
 

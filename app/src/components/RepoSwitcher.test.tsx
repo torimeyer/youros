@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import RepoSwitcher from './RepoSwitcher'
 import { useAppStore } from '../stores/app'
+import { hideProjectPath, unhideProjectPath } from '../lib/hiddenProjects'
 
 vi.mock('../lib/api', () => ({
   api: {
@@ -92,7 +93,7 @@ describe('RepoSwitcher', () => {
     })
   })
 
-  it('navigates to /projects when clicking Manage repos in the dropdown footer', async () => {
+  it('navigates to /projects when clicking Manage projects... in the dropdown footer', async () => {
     mockedGet.mockResolvedValueOnce({
       active_repo_path: '/Users/dev/claude/torios',
       repos: [
@@ -108,12 +109,28 @@ describe('RepoSwitcher', () => {
     renderSwitcher()
     fireEvent.click(screen.getByTestId('repo-switcher'))
 
-    const manageBtn = await screen.findByText('Manage repos')
+    const manageBtn = await screen.findByTestId('manage-projects-link')
+    expect(manageBtn.textContent).toContain('Manage projects...')
     fireEvent.click(manageBtn)
 
     await waitFor(() => {
       expect(screen.getByTestId('projects-page')).toBeInTheDocument()
     })
+  })
+
+  it('renders safely outside a router context without crashing', async () => {
+    mockedGet.mockResolvedValueOnce({ repos: [] })
+    render(<RepoSwitcher />)
+    const trigger = screen.getByTestId('repo-switcher')
+    expect(trigger).toBeInTheDocument()
+    fireEvent.click(trigger)
+    await waitFor(() => {
+      expect(mockedGet).toHaveBeenCalledWith('/projects/repos')
+    })
+    const manageBtn = screen.getByTestId('manage-projects-link')
+    expect(manageBtn.textContent).toContain('Manage projects...')
+    fireEvent.click(manageBtn)
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
   })
 
   it('uses theme-mapped trigger classes and accent-text folder icon without unmapped dark-opacity or blue classes (→3106)', () => {
@@ -143,7 +160,7 @@ describe('RepoSwitcher', () => {
     }
   })
 
-  it('styles dropdown listbox, active repo option, and Manage repos footer with theme-mapped surfaces and accent classes (→3106)', async () => {
+  it('styles dropdown listbox, active repo option, and Manage projects... footer with theme-mapped surfaces and accent classes (→3106)', async () => {
     document.documentElement.setAttribute('data-theme', 'light')
     document.documentElement.style.setProperty('--color-accent', '#ec4899')
 
@@ -192,7 +209,7 @@ describe('RepoSwitcher', () => {
       expect(inactiveOption?.className).toContain('hover:bg-slate-700')
       expect(inactiveOption?.className).toContain('hover:text-white')
 
-      const manageBtn = screen.getByText('Manage repos').closest('button')
+      const manageBtn = screen.getByTestId('manage-projects-link')
       expect(manageBtn).not.toBeNull()
       expect(manageBtn?.className).not.toContain('hover:bg-slate-800/70')
       expect(manageBtn?.className).not.toContain('hover:text-slate-200')
@@ -475,5 +492,54 @@ describe('RepoSwitcher', () => {
       document.documentElement.removeAttribute('data-theme')
       document.documentElement.style.removeProperty('--color-accent')
     }
+  })
+
+  it('filters hidden non-active repos, keeps active repo visible, and syncs live on hidden-projects events', async () => {
+    hideProjectPath('/Users/dev/claude/torios')
+
+    mockedGet.mockResolvedValueOnce({
+      active_repo_path: '/Users/dev/claude/torios',
+      repos: [
+        {
+          name: 'torios',
+          path: '/Users/dev/claude/torios',
+          is_active: true,
+          branch: 'main',
+        },
+        {
+          name: 'beta-engine',
+          path: '/Users/dev/claude/beta-engine',
+          is_active: false,
+          branch: 'feat/v2',
+        },
+      ],
+    })
+
+    renderSwitcher()
+    fireEvent.click(screen.getByTestId('repo-switcher'))
+
+    const listbox = await screen.findByRole('listbox')
+    await waitFor(() => {
+      expect(within(listbox).getByText('torios')).toBeInTheDocument()
+      expect(within(listbox).getByText('beta-engine')).toBeInTheDocument()
+    })
+
+    // Hiding a non-active repo removes it from the open switcher immediately
+    act(() => {
+      hideProjectPath('/Users/dev/claude/beta-engine')
+    })
+    await waitFor(() => {
+      expect(within(listbox).queryByText('beta-engine')).not.toBeInTheDocument()
+    })
+    // Active repo remains visible even though its path was in hidden list
+    expect(within(listbox).getByText('torios')).toBeInTheDocument()
+
+    // Unhiding restores it immediately
+    act(() => {
+      unhideProjectPath('/Users/dev/claude/beta-engine')
+    })
+    await waitFor(() => {
+      expect(within(listbox).getByText('beta-engine')).toBeInTheDocument()
+    })
   })
 })

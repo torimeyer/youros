@@ -109,4 +109,79 @@ describe('LiveChatView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
     expect(await screen.findByText('Earlier note')).toBeInTheDocument()
   })
+
+  it('fetches Antigravity task and plan artifacts, renders header pills, and opens them in Workspace', async () => {
+    const taskPath = '/tmp/antigravity/brain/conv-12345678/task.md'
+    const planPath = '/tmp/antigravity/brain/conv-12345678/implementation_plan.md'
+
+    const getSpy = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path === '/chat/antigravity-artifacts?session_id=conv-12345678') {
+        return {
+          artifacts: [
+            { path: taskPath, name: 'task.md', label: 'Task', kind: 'markdown' },
+            { path: planPath, name: 'implementation_plan.md', label: 'Plan', kind: 'markdown' },
+          ],
+        } as never
+      }
+      return {
+        messages: [msg('m1', 'assistant', 'Working through the plan.')],
+        earlier: null,
+      } as never
+    })
+
+    const onOpenFileInWorkspace = vi.fn()
+    render(
+      <LiveChatView
+        chat={makeChat({
+          key: 'antigravity:conv-12345678',
+          source: 'antigravity',
+          id: 'conv-12345678',
+          provider: 'gemini',
+          app: 'Antigravity',
+        })}
+        onOpenFileInWorkspace={onOpenFileInWorkspace}
+      />,
+    )
+
+    expect(await screen.findByText('Working through the plan.')).toBeInTheDocument()
+    const taskPill = await screen.findByTestId('antigravity-artifact-pill-task.md')
+    const planPill = screen.getByTestId('antigravity-artifact-pill-implementation_plan.md')
+    expect(taskPill).toHaveTextContent('Task')
+    expect(planPill).toHaveTextContent('Plan')
+    expect(getSpy).toHaveBeenCalledWith('/chat/antigravity-artifacts?session_id=conv-12345678')
+    expect(onOpenFileInWorkspace).toHaveBeenCalledWith(planPath)
+    expect(onOpenFileInWorkspace).toHaveBeenCalledWith(taskPath)
+
+    onOpenFileInWorkspace.mockClear()
+    fireEvent.click(planPill)
+    expect(onOpenFileInWorkspace).toHaveBeenCalledWith(planPath)
+  })
+
+  it('degrades gracefully if antigravity-artifacts fails', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path.startsWith('/chat/antigravity-artifacts')) {
+        throw new Error('offline')
+      }
+      return {
+        messages: [msg('m1', 'assistant', 'Still readable.')],
+        earlier: null,
+      } as never
+    })
+
+    render(
+      <LiveChatView
+        chat={makeChat({
+          key: 'antigravity:conv-offline-1',
+          source: 'antigravity',
+          id: 'conv-offline-1',
+          provider: 'gemini',
+          app: 'Antigravity',
+        })}
+        onOpenFileInWorkspace={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText('Still readable.')).toBeInTheDocument()
+    expect(screen.queryByTestId('live-chat-antigravity-artifacts')).toBeNull()
+  })
 })

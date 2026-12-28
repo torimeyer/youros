@@ -3,6 +3,7 @@ import base64
 import os
 import shutil
 import socket
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -132,6 +133,18 @@ def _is_git_repo(path: Path) -> bool:
             return False
         git_marker = path / ".git"
         return git_marker.is_dir() or git_marker.is_file()
+    except OSError:
+        return False
+
+
+def _is_linked_git_worktree(path: Path) -> bool:
+    """Return True when path is a secondary git worktree (its .git is a gitdir pointer file)."""
+    try:
+        git_marker = path / ".git"
+        if not git_marker.is_file():
+            return False
+        content = git_marker.read_text(encoding="utf-8", errors="replace")
+        return "gitdir:" in content and ("/worktrees/" in content or "\\worktrees\\" in content)
     except OSError:
         return False
 
@@ -443,6 +456,64 @@ class OstkInitRequest(BaseModel):
     import_existing: bool = False
 
 
+class OpenFolderRequest(BaseModel):
+    path: str
+
+
+def _authorized_folder_roots() -> list[Path]:
+    """Return resolved workspace and project roots authorized for opening in the OS file manager."""
+    candidates: list[Path] = [
+        TORIOS_DIR,
+        Path.home() / "claude",
+        Path.home() / "myos",
+        Path.home() / "code",
+        youros_home() / "projects",
+        _projects_root(),
+        get_active_repo_path(),
+    ]
+    saved_active = settings_store_mod.load_settings().get("active_repo_path")
+    if isinstance(saved_active, str) and saved_active.strip():
+        candidates.append(Path(saved_active.strip()).expanduser())
+
+    roots: list[Path] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        try:
+            resolved = candidate.expanduser().resolve()
+        except OSError:
+            continue
+        key = str(resolved)
+        if key not in seen:
+            seen.add(key)
+            roots.append(resolved)
+    return roots
+
+
+def _resolve_authorized_folder(raw_path: str) -> Path:
+    """Validate that raw_path resolves to an existing directory inside an authorized workspace root."""
+    cleaned = (raw_path or "").strip()
+    if not cleaned or "\x00" in cleaned:
+        raise HTTPException(status_code=400, detail="A valid folder path is required.")
+    try:
+        resolved = Path(cleaned).expanduser().resolve()
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid folder path: {exc}")
+
+    allowed_roots = _authorized_folder_roots()
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        raise HTTPException(
+            status_code=403,
+            detail="Folder is outside authorized workspace roots.",
+        )
+
+    if not resolved.exists():
+        raise HTTPException(status_code=404, detail="Folder not found.")
+    if not resolved.is_dir():
+        raise HTTPException(status_code=400, detail="Path is not a directory.")
+
+    return resolved
+
+
 def _validate_git_repo_dir(raw_path: str) -> Path:
     """Resolve and validate that raw_path points to an existing git repository directory."""
     if "\x00" in raw_path:
@@ -522,6 +593,8 @@ async def list_git_repos():
             continue
         if not _is_git_repo(resolved):
             continue
+        if resolved != active_resolved and _is_linked_git_worktree(resolved):
+            continue
         seen_paths.add(resolved_str)
         repos.append({
             "name": resolved.name,
@@ -595,6 +668,33 @@ async def set_active_repo(body: ActiveRepoRequest):
         "name": resolved.name,
         **_ostk_repo_status(effective_resolved),
     }
+
+
+@router.post("/projects/open-folder")
+async def open_project_folder(body: OpenFolderRequest):
+    """Open an authorized project folder in the native OS file manager."""
+    resolved = _resolve_authorized_folder(body.path)
+
+    if sys.platform == "darwin":
+        cmd = ["open", str(resolved)]
+    elif sys.platform == "win32":
+        cmd = ["explorer", str(resolved)]
+    else:
+        cmd = ["xdg-open", str(resolved)]
+
+    try:
+        subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, FileNotFoundError) as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not open folder in file manager: {exc}",
+        )
+
+    return {"opened": True, "path": str(resolved)}
 
 
 @router.post("/projects/ostk-init")

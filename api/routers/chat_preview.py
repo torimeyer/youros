@@ -38,6 +38,11 @@ router = APIRouter(tags=["chat-preview"])
 MAX_TEXT_PREVIEW_BYTES = 512 * 1024  # 512 KB UTF-8 cap
 
 _LINE_ANCHOR_RE = re.compile(r"#L\d+(?:-L?\d+)?$")
+_ANTIGRAVITY_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+_ANTIGRAVITY_ARTIFACTS: tuple[tuple[str, str], ...] = (
+    ("task.md", "Task"),
+    ("implementation_plan.md", "Plan"),
+)
 
 _TEXT_KINDS: dict[str, str] = {
     ".md": "markdown",
@@ -334,3 +339,44 @@ async def chat_preview_raw(path: str = Query(..., description="Local binary file
             "Content-Disposition": "inline",
         },
     )
+
+
+@router.get("/chat/antigravity-artifacts")
+async def chat_antigravity_artifacts(
+    session_id: str = Query(..., description="Antigravity conversation session ID"),
+):
+    """Return existing task.md and implementation_plan.md artifacts for an Antigravity session."""
+    _require_local_or_control()
+
+    if not _ANTIGRAVITY_SESSION_ID_RE.fullmatch(session_id):
+        raise HTTPException(status_code=400, detail="Invalid Antigravity session ID.")
+
+    brain_root = (Path.home() / ".gemini" / "antigravity" / "brain").resolve(strict=False)
+    session_dir = (brain_root / session_id).resolve(strict=False)
+    if not session_dir.is_relative_to(brain_root):
+        raise HTTPException(status_code=400, detail="Invalid Antigravity session ID.")
+
+    if not session_dir.exists() or not session_dir.is_dir():
+        return {"artifacts": []}
+
+    artifacts: list[dict[str, str]] = []
+    for filename, label in _ANTIGRAVITY_ARTIFACTS:
+        candidate = session_dir / filename
+        try:
+            resolved = candidate.resolve(strict=True)
+        except OSError:
+            continue
+        if not resolved.is_relative_to(session_dir):
+            continue
+        if not resolved.is_file():
+            continue
+        artifacts.append(
+            {
+                "path": str(resolved),
+                "name": filename,
+                "label": label,
+                "kind": "markdown",
+            }
+        )
+
+    return {"artifacts": artifacts}
