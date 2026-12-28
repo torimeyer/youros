@@ -211,7 +211,7 @@
       <p>The yourOS Companion app connects directly to your own computer over your private HTTPS network. There is no yourOS account or cloud workspace to sign into.</p>
       <ol>
         <li>Install and start yourOS on your Mac (or Linux/Windows machine) and make sure <a href="https://tailscale.com/" target="_blank" rel="noopener noreferrer">Tailscale</a> is connected on both your computer and your iPhone or iPad with HTTPS enabled.</li>
-        <li>Open <strong>Settings &rarr; Mobile Companion</strong> in yourOS on your computer and click <strong>Pair new device</strong> to show a one-time QR code.</li>
+        <li>Open <strong>Settings → Preferences → Phone &amp; iPad Access</strong> in yourOS on your computer and click <strong>Pair a device</strong> to show a one-time QR code.</li>
         <li>Open the <strong>yourOS Companion</strong> app on your iPhone or iPad, tap <strong>Scan QR Code</strong>, and scan the code on your screen.</li>
         <li>Your device stores its session credential locally in the iOS Keychain (<code>WhenUnlockedThisDeviceOnly</code>) and connects straight to your computer's private HTTPS address.</li>
       </ol>
@@ -271,7 +271,10 @@
       <h2>Troubleshooting &amp; common questions</h2>
 
       <h3>How do I pair my iPhone or iPad with my computer?</h3>
-      <p>On your Mac or desktop, open yourOS <strong>Settings</strong>, choose <strong>Mobile Companion</strong>, turn on your private Tailscale HTTPS address, and generate a pairing QR code. Open the yourOS Companion app on your iPhone or iPad, tap <strong>Scan QR Code</strong>, and point your camera at the screen. Your pairing session token is saved locally in the iOS Keychain.</p>
+      <p>On your computer, open <strong>Settings → Preferences → Phone &amp; iPad Access</strong>, turn on your private Tailscale HTTPS address, and generate a pairing QR code. Open the yourOS Companion app on your iPhone or iPad, tap <strong>Scan QR Code</strong>, and point your camera at the screen. Your pairing session token is saved locally in the iOS Keychain.</p>
+
+      <h3>What can my paired device do?</h3>
+      <p>New pairings start with <strong>Interact</strong> for chat and tasks. Existing devices keep their assigned permissions. Even with Full control, use your Mac to manage secrets, sign trust files and approve review decisions. To change a device’s permissions, open <strong>Settings → Preferences → Phone &amp; iPad Access</strong> on your computer.</p>
 
       <h3>Can I try the iPhone or iPad app without a Mac?</h3>
       <p>Yes. Open the yourOS Companion app on your iPhone or iPad and tap <strong>Try Demo Mode</strong> on the welcome screen. Demo Mode loads local sample chats, agents, review gates, and tasks right on the device with zero account sign-in, zero pairing, and zero network requests.</p>
@@ -286,7 +289,7 @@
       <p>Run the installer with <code>powershell -ExecutionPolicy Bypass -File .\install.ps1</code> (or use the one-line command <code>irm https://getyouros.com/install.ps1 | iex</code>). Bypass applies only to that single command and does not change your Windows security policy.</p>
 
       <h3>How do I disconnect a paired iPhone or iPad?</h3>
-      <p>Open the <strong>More</strong> tab in the iPhone or iPad app and tap <strong>Disconnect this device</strong>, or remove the device under <strong>Settings &rarr; Mobile Companion</strong> on your computer. Disconnecting immediately revokes the pairing session, deletes the local iOS Keychain credential and cached messages on the phone, and unregisters push notifications.</p>
+      <p>Open the <strong>More</strong> tab in the iPhone or iPad app and tap <strong>Disconnect this device</strong>, or remove the device under <strong>Settings → Preferences → Phone &amp; iPad Access</strong> on your computer. Disconnecting immediately revokes the pairing session, deletes the local iOS Keychain credential and cached messages on the phone, and unregisters push notifications.</p>
 
       <h3>How do I run a health check or back up my workspace?</h3>
       <p>On macOS and Linux, run <code>scripts/youros-doctor.sh</code> to check your setup and <code>scripts/youros-bail.sh pack ~/youros-backup.yourosbail</code> to create a portable backup. On Windows, run <code>youros-doctor</code> in PowerShell. Your personal files live outside the app folder in <code>~/.youros/</code> (or <code>%USERPROFILE%\.youros</code> on Windows).</p>

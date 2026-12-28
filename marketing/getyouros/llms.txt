@@ -10,16 +10,19 @@ yourOS (formerly toriOS) is an app that works with Claude Code, Gemini, and Code
 - Needs: Python 3.11 or newer, Node 18 or newer, git, and curl (on Debian/Ubuntu, also python3-venv).
 - Claude: uses an existing Claude Code sign-in, or an optional Anthropic API key. Runs chat and parallel background agents.
 - Gemini: uses a Google plan through Google's Antigravity program, Gemini CLI with a Gemini Code Assist license, or an optional Gemini API key.
-- Codex: uses a locally installed Codex CLI (0.180 or newer) and Sign in with ChatGPT (ChatGPT plan). Runs guarded chat tools through yourOS's approval-gated tool executor (inside an isolated ~/.youros/codex-home/ folder with Codex's own OS shell, file, and browser tools disabled). Chat only for now: people cannot pick Codex for background jobs in the app yet.
+- Codex: uses a locally installed Codex CLI (0.180 or newer) and Sign in with ChatGPT (ChatGPT plan). Runs guarded chat tools through yourOS's approval-gated tool executor (inside an isolated ~/.youros/codex-home/ folder with Codex's own OS shell, file, and browser tools disabled). Supports background agents.
 - API keys are never used without permission when a plan cannot answer.
 - Modes: optional solo Work mode turns on Portfolio, Executive Summary, Slack, Jira, and Confluence views; multi-user Team mode is disabled in solo installs.
 - Data: stored on the user's computer in ~/.youros/ (including plans/, specs/, drafts/, reviews/, webhooks.json, secret_proxy_rules.json, logs/secret-proxy.jsonl, usage_ledger.db, and credentials in 0600/0700 permissions). Chats go only to the chosen AI provider. Local UI preview screenshots stay strictly on disk and are never sent to external AI providers. No telemetry.
 - Built on ostk (https://ostk.ai).
 
 ## What it does
+- New paired devices default to Interact. Secret management, trust signing and review decisions require the local Mac.
+- Sensitive changes require macOS owner verification. A one-use exception expires within five minutes and can be used by any local caller.
+- Generic webhook senders must sign the timestamp and body. Duplicate GitHub deliveries are suppressed for 24 hours.
 - Plans (called specs) with checklists that break into tasks, plus live task.md checklists saved under ~/.youros/plans/.
 - Tasks with priorities and links showing what blocks what.
-- Parallel background agents on Claude Code. Jobs that edit files get separate git worktrees. Includes approve and deny for risky actions. "Continue with another AI" starts a new worker on Claude or Gemini (Gemini needs Gemini CLI).
+- Parallel background agents on Claude Code, Codex and Gemini. Jobs that edit files get separate git worktrees. Includes approve and deny for risky actions. "Continue with another AI" starts a new worker on Claude or Gemini (Gemini needs Gemini CLI).
 - Optional independent pre-merge code review from another AI (Claude, Gemini, or Codex), with inline line-by-line diff hunks, per-requirement visual sign-off, local secret scanning before review, and optional local-only UI preview screenshots captured from a configured loopback dev server.
 - HMAC-SHA256 signed webhook triggers (~/.youros/webhooks.json, 0600) that work for local tools or configured tunnels and default to creating tasks rather than running agents automatically.
 - Scoped secret proxy (~/.youros/secret_proxy_rules.json, 0600; audited in ~/.youros/logs/secret-proxy.jsonl) that keeps raw API tokens out of agent prompts, transcripts, environment variables, and HTTP responses by injecting keychain headers only to explicitly allowlisted HTTPS hosts on port 443 with redirects disabled.

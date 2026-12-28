@@ -260,8 +260,14 @@
       <h3>Optional local UI preview screenshots</h3>
       <p>When you enable local UI preview capture for pre-merge review, yourOS uses a local headless browser restricted to the loopback preview origin you configure (blocking external requests and yourOS API routes). Preview screenshots are stored strictly locally under <code>~/.youros/reviews/</code> and are never sent to external AI providers.</p>
 
+      <h3>Approving sensitive changes</h3>
+      <p>Starting in version 5.19.1, yourOS asks for Touch ID or your Mac password before changing credentials, proxy rules, webhook settings, tool servers or review policies. Signing trust files and approving review decisions also require verification. These actions are unavailable on Windows, Linux and headless hosts.</p>
+      <p>In <strong>Settings → Preferences → Mac approvals</strong>, you can authorize one action in advance. Any local app or agent can use it for any matching target. The permission ends after one attempt, five minutes, revocation or a backend restart.</p>
+
       <h3>Webhook triggers</h3>
       <p>Incoming webhook triggers are off until you create one. Each trigger requires a per-trigger HMAC-SHA256 signature on incoming deliveries (<code>~/.youros/webhooks.json</code>, <code>0600</code>). Webhooks work for local tools on your computer or through tunnels and private networks you explicitly configure, and default to creating tasks rather than running agents automatically.</p>
+
+      <p>Generic webhook requests must include a signed timestamp within five minutes of the Mac’s clock. yourOS stores hashes of request bodies and delivery IDs to detect repeat deliveries for ten minutes on generic triggers and 24 hours on GitHub triggers. <a href="https://github.com/torimeyer/youros/blob/v5.19.1/SECURITY.md#webhook-sender-migration">Update a webhook sender</a>.</p>
 
       <h3>Scoped secret proxy</h3>
       <p>The optional scoped secret proxy (<code>~/.youros/secret_proxy_rules.json</code>, <code>0600</code>, audited locally in <code>~/.youros/logs/secret-proxy.jsonl</code>) keeps raw API tokens out of agent prompts, transcripts, environment variables, and HTTP responses. It injects keychain headers only on requests to explicitly allowlisted HTTPS hosts on port 443 with redirects disabled. It is a workflow guardrail to prevent accidental token leakage, not OS-level container isolation.</p>
