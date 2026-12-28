@@ -396,3 +396,10 @@ def test_comparison_page_covers_every_tool_with_official_sources() -> None:
     for source in ("https://code.claude.com/docs/", "https://learn.chatgpt.com/docs/",
                    "https://antigravity.google/docs/"):
         assert any(link.startswith(source) for link in links), source
+
+
+def test_screenshots_are_plain_images_without_zoom() -> None:
+    for name in ("site.js", "styles.css", "index.html"):
+        lower = _read_lower(SITE_DIR / name)
+        for word in ("lightbox", "tap image to zoom", "showcase-zoom", "zoom-in"):
+            assert word not in lower, f"{name}: {word}"
