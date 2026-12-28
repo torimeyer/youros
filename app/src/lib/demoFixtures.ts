@@ -50,6 +50,18 @@ export interface DemoSpec {
   is_promoted: boolean
 }
 
+export interface DemoPlan {
+  filename: string
+  path: string
+  title: string
+  modified_at: string
+  plan_type: 'repo_plan' | 'task_plan'
+  repo_name: string | null
+  already_tracked_spec_id: string | null
+  task_id?: string | null
+  body: string
+}
+
 export interface DemoChatMessage {
   id: string
   role: 'user' | 'assistant' | 'system'
@@ -119,6 +131,7 @@ interface DemoWorkspaceState {
   nextApprovalSeq: number
   nextWebhookSeq: number
   nextSecretRuleSeq: number
+  nextSpecSeq: number
   briefingDismissed: boolean
   wrapupDismissed: boolean
   localSources: {
@@ -136,6 +149,8 @@ interface DemoWorkspaceState {
   webhooks: WebhookRule[]
   secretProxyRules: SecretProxyRule[]
   specs: DemoSpec[]
+  localPlans: DemoPlan[]
+  taskPlans: DemoPlan[]
   memories: DemoMemoryItem[]
   removedMemories: DemoMemoryItem[]
   notifications: Notification[]
@@ -190,6 +205,7 @@ function createInitialState(): DemoWorkspaceState {
     nextApprovalSeq: 2,
     nextWebhookSeq: 3,
     nextSecretRuleSeq: 2,
+    nextSpecSeq: 3,
     briefingDismissed: false,
     wrapupDismissed: false,
     localSources: {
@@ -663,6 +679,76 @@ function createInitialState(): DemoWorkspaceState {
         is_promoted: true,
       },
     ],
+    localPlans: [
+      {
+        filename: 'companion-sync-plan.md',
+        path: 'plans/companion-sync-plan.md',
+        title: 'Companion Sync Rollout Plan',
+        modified_at: isoAgo(95, nowMs),
+        plan_type: 'repo_plan',
+        repo_name: 'demo-shop',
+        already_tracked_spec_id: 'demo-spec-1',
+        body: [
+          '# Companion Sync Rollout Plan',
+          '',
+          'Keep tasks, active agents, and chat synchronized across desktop and phone without extra setup.',
+          '',
+          '## Goals',
+          '- Refresh open tasks automatically whenever the companion app wakes up.',
+          '- Surface pending tool approvals inline so you can approve or deny in one tap.',
+          '- Show a clear offline banner whenever the encrypted connection drops.',
+          '',
+          '## Verification',
+          '- Confirm reconnect recovery after sleeping a laptop for 5 minutes.',
+          '- Verify pending approvals stay readable on 390px phone screens.',
+        ].join('\n'),
+      },
+      {
+        filename: 'checkout-redesign-plan.md',
+        path: 'plans/checkout-redesign-plan.md',
+        title: 'Checkout Redesign Plan',
+        modified_at: isoAgo(35, nowMs),
+        plan_type: 'repo_plan',
+        repo_name: 'demo-shop',
+        already_tracked_spec_id: null,
+        body: [
+          '# Checkout Redesign Plan',
+          '',
+          'Simplify discount entry, shipping selection, and order confirmation on mobile and desktop.',
+          '',
+          '## Goals',
+          '- Apply each discount code once at checkout and show the exact savings line.',
+          '- Update express shipping rates to match the latest carrier sheet.',
+          '- Put the order number, delivery window, and tracking button at the top of the confirmation screen.',
+          '',
+          '## Next Steps',
+          '- Track this plan as a spec before kicking off parallel agent work.',
+          '- Run responsive layout checks at 390px and 1280px before merging.',
+        ].join('\n'),
+      },
+    ],
+    taskPlans: [
+      {
+        filename: 'plan-101.md',
+        path: 'transcripts/plan-101.md',
+        title: 'Webhook retry timing fix',
+        modified_at: isoAgo(50, nowMs),
+        plan_type: 'task_plan',
+        repo_name: 'demo-shop',
+        already_tracked_spec_id: null,
+        task_id: 'T-1',
+        body: [
+          '# Webhook Retry Timing Fix',
+          '',
+          'Task plan linked to T-1 for smoothing out retry backoff on GitHub webhook deliveries.',
+          '',
+          '## Steps',
+          '- Replace fixed 5-second retry loops with exponential backoff and jitter.',
+          '- Record the last delivery status and next retry timestamp on each rule.',
+          '- Add unit coverage for duplicate delivery payloads and timeout recovery.',
+        ].join('\n'),
+      },
+    ],
     memories: [
       {
         id: 'demo-mem-1',
@@ -775,7 +861,7 @@ function createInitialState(): DemoWorkspaceState {
             model_label: 'Claude Sonnet',
             execution_providers: ['claude'],
             content:
-              'Here are three short release highlights: unified chat list across connected AI apps, inline Steps checklist beside long replies, and faster mobile navigation.',
+              'Here are three short release highlights: unified chat list across connected AI apps, inline Steps checklist beside long replies, and faster mobile navigation. Full rollout notes are in [companion-sync-plan.md](plans/companion-sync-plan.md).',
             timestamp: isoAgo(42, nowMs),
           },
         ],
@@ -901,7 +987,7 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
       claude_code_available: true,
       claude_cli_available: true,
       claude_logged_in: true,
-      gemini_cli_available: true,
+      gemini_cli_available: false,
       antigravity: 'ready',
       antigravity_available: true,
       codex_installed: true,
@@ -1441,9 +1527,90 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
     return jsonResponse({ deleted: true, name })
   }
 
-  // Specs
+  // Specs & unified plans
   if ((pathname === '/specs' || pathname === '/specs/recent') && method === 'GET') {
     return jsonResponse({ docs: state.specs })
+  }
+  if (pathname === '/specs/plans' && method === 'GET') {
+    const includeAll = searchParams.get('include_all') === 'true'
+    return jsonResponse({
+      plans: state.localPlans.map((p) => ({ ...p })),
+      task_plans: includeAll ? state.taskPlans.map((p) => ({ ...p })) : [],
+    })
+  }
+  if (pathname === '/specs/from-plan' && method === 'POST') {
+    const rawPlanPath = typeof body.plan_path === 'string' ? body.plan_path.trim() : ''
+    const rawMarkdown = typeof body.markdown_content === 'string' ? body.markdown_content.trim() : ''
+    const normalizedPlanPath = rawPlanPath.replace(/\\/g, '/').replace(/^\.\//, '')
+    const matchedPlan =
+      state.localPlans.find(
+        (p) =>
+          p.path === normalizedPlanPath ||
+          p.filename === normalizedPlanPath ||
+          normalizedPlanPath.endsWith(`/${p.path}`) ||
+          normalizedPlanPath.endsWith(`/${p.filename}`),
+      ) ??
+      state.taskPlans.find(
+        (p) =>
+          p.path === normalizedPlanPath ||
+          p.filename === normalizedPlanPath ||
+          normalizedPlanPath.endsWith(`/${p.path}`) ||
+          normalizedPlanPath.endsWith(`/${p.filename}`),
+      )
+
+    if (matchedPlan?.already_tracked_spec_id) {
+      const existing = state.specs.find((s) => s.spec_id === matchedPlan.already_tracked_spec_id)
+      if (existing) {
+        return jsonResponse({
+          spec_id: existing.spec_id,
+          path: existing.path,
+          title: existing.title,
+          status: existing.status,
+        })
+      }
+    }
+
+    const specId = `demo-spec-${state.nextSpecSeq++}`
+    const title =
+      (typeof body.title === 'string' && body.title.trim()) ||
+      matchedPlan?.title ||
+      'Imported Plan'
+    const slug =
+      title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || specId
+    const filename = `${slug}.md`
+    const specPath = `docs/spec/${filename}`
+    const nowIso = new Date().toISOString()
+    const specBody = rawMarkdown || matchedPlan?.body || `# ${title}\n\nTracked from a demo plan.`
+
+    if (matchedPlan) {
+      matchedPlan.already_tracked_spec_id = specId
+    }
+
+    state.specs.unshift({
+      path: specPath,
+      filename,
+      title,
+      spec_id: specId,
+      status: 'draft',
+      created_at: nowIso,
+      promoted_at: nowIso,
+      body: specBody,
+      task_summary: { total: 0, open: 0, closed: 0 },
+      acceptance_criteria: [],
+      task_ids: [],
+      clear_to_build: true,
+      is_promoted: true,
+    })
+
+    return jsonResponse({
+      spec_id: specId,
+      path: specPath,
+      title,
+      status: 'draft',
+    })
   }
   if (pathname === '/specs/counts' && method === 'GET') {
     const unfinished = state.specs.filter((s) => s.status !== 'complete').length
@@ -1460,6 +1627,37 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
     const targetPath = decodeURIComponent(pathname.slice('/specs/'.length))
     state.specs = state.specs.filter((s) => s.path !== targetPath)
     return jsonResponse({ deleted: true })
+  }
+
+  // Chat workspace file preview
+  if (pathname === '/chat/preview' && method === 'GET') {
+    const rawPath = (searchParams.get('path') || '').trim()
+    const normalized = rawPath.replace(/\\/g, '/').replace(/^\.\//, '')
+    const candidates: Array<{ path: string; filename: string; body: string }> = [
+      ...state.localPlans,
+      ...state.taskPlans,
+      ...state.specs,
+    ]
+    const matched = normalized
+      ? candidates.find(
+          (item) =>
+            item.path === normalized ||
+            item.filename === normalized ||
+            normalized.endsWith(`/${item.path}`) ||
+            normalized.endsWith(`/${item.filename}`),
+        )
+      : undefined
+    if (matched) {
+      return jsonResponse({
+        path: matched.path,
+        name: matched.filename,
+        kind: 'markdown',
+        content: matched.body,
+        size: matched.body.length,
+        truncated: false,
+      })
+    }
+    return jsonResponse({ detail: 'File not found in demo workspace.' }, 404)
   }
 
   // Chat models
@@ -2009,7 +2207,7 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
         manage_url: null,
       },
       gemini: {
-        auth_source: 'gemini_cli',
+        auth_source: 'antigravity',
         connection_state: 'ready',
         plan_tier: 'Standard',
         account_label: 'Demo Google plan',

@@ -634,7 +634,7 @@ describe('Demo Mode (strictly in-memory)', () => {
     // Connected AI providers & import sources
     const backendStatus = await (await handleDemoApiFetch('/api/settings/chat-backend-status')).json()
     expect(backendStatus.claude_code_available).toBe(true)
-    expect(backendStatus.gemini_cli_available).toBe(true)
+    expect(backendStatus.gemini_cli_available).toBe(false)
     expect(backendStatus.antigravity).toBe('ready')
     expect(backendStatus.codex_installed).toBe(true)
     expect(backendStatus.codex_signed_in).toBe(true)
@@ -738,7 +738,7 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(assistantMsg.content).toContain('I prepared the test run and paused for your approval.')
     expect(assistantMsg.content).not.toContain('below')
 
-    // 7. Short crisp titles for live chats (including gemini-cli, older, and background) and Recall transcripts
+    // 7. Short crisp titles for live chats (including antigravity, older, and background) and Recall transcripts
     const liveChats = await (await handleDemoApiFetch('/api/sessions/chats')).json()
     expect(liveChats.chats.map((c: { title: string }) => c.title)).toEqual([
       'Fix checkout discounts',
@@ -748,7 +748,8 @@ describe('Demo Mode (strictly in-memory)', () => {
       'Clean up cart icons',
       'Nightly link checker',
     ])
-    expect(liveChats.chats.some((c: { source: string }) => c.source === 'gemini-cli')).toBe(true)
+    expect(liveChats.chats.some((c: { source: string }) => c.source === 'antigravity')).toBe(true)
+    expect(liveChats.chats.some((c: { source: string }) => c.source === 'gemini-cli')).toBe(false)
     expect(liveChats.chats.some((c: { state: string }) => c.state === 'earlier')).toBe(true)
     expect(liveChats.chats.some((c: { background: boolean }) => c.background === true)).toBe(true)
 
@@ -758,6 +759,75 @@ describe('Demo Mode (strictly in-memory)', () => {
       'Webhook retry timing audit',
       'Onboarding checklist copy',
     ])
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('serves unified local and task plans, tracks a plan as a spec, and previews markdown files in Demo Mode', async () => {
+    enterDemoMode()
+
+    // 1. GET /specs/plans?include_all=true returns both local repo plans and task plans with markdown bodies
+    const plansRes = await (await handleDemoApiFetch('/api/specs/plans?include_all=true')).json()
+    expect(Array.isArray(plansRes.plans)).toBe(true)
+    expect(Array.isArray(plansRes.task_plans)).toBe(true)
+    expect(plansRes.plans.map((p: { path: string }) => p.path)).toEqual([
+      'plans/companion-sync-plan.md',
+      'plans/checkout-redesign-plan.md',
+    ])
+    expect(plansRes.task_plans.map((p: { path: string }) => p.path)).toEqual([
+      'transcripts/plan-101.md',
+    ])
+    expect(plansRes.plans[0].plan_type).toBe('repo_plan')
+    expect(plansRes.plans[0].body).toContain('# Companion Sync Rollout Plan')
+    expect(plansRes.task_plans[0].plan_type).toBe('task_plan')
+    expect(plansRes.task_plans[0].task_id).toBe('T-1')
+    expect(plansRes.task_plans[0].body).toContain('# Webhook Retry Timing Fix')
+
+    // 2. POST /specs/from-plan marks the local plan as tracked and adds a new spec to /specs
+    const trackedRes = await (
+      await handleDemoApiFetch('/api/specs/from-plan', {
+        method: 'POST',
+        body: JSON.stringify({ plan_path: 'plans/checkout-redesign-plan.md' }),
+      })
+    ).json()
+    expect(trackedRes.spec_id).toBeTruthy()
+    expect(trackedRes.status).toBe('draft')
+    expect(trackedRes.title).toBe('Checkout Redesign Plan')
+
+    const plansAfter = await (await handleDemoApiFetch('/api/specs/plans?include_all=true')).json()
+    const checkoutPlan = plansAfter.plans.find(
+      (p: { path: string }) => p.path === 'plans/checkout-redesign-plan.md',
+    )
+    expect(checkoutPlan.already_tracked_spec_id).toBe(trackedRes.spec_id)
+
+    const specsAfter = await (await handleDemoApiFetch('/api/specs')).json()
+    expect(specsAfter.docs.some((s: { spec_id: string }) => s.spec_id === trackedRes.spec_id)).toBe(true)
+
+    // 3. GET /chat/preview returns valid WorkspaceFilePreview objects for local plans and task plans
+    const localPreview = await (
+      await handleDemoApiFetch('/api/chat/preview?path=plans%2Fcompanion-sync-plan.md')
+    ).json()
+    expect(localPreview.kind).toBe('markdown')
+    expect(localPreview.name).toBe('companion-sync-plan.md')
+    expect(localPreview.path).toBe('plans/companion-sync-plan.md')
+    expect(localPreview.content).toContain('# Companion Sync Rollout Plan')
+    expect(localPreview.size).toBe(localPreview.content.length)
+    expect(localPreview.truncated).toBe(false)
+
+    const taskPreview = await (
+      await handleDemoApiFetch('/api/chat/preview?path=transcripts%2Fplan-101.md')
+    ).json()
+    expect(taskPreview.kind).toBe('markdown')
+    expect(taskPreview.name).toBe('plan-101.md')
+    expect(taskPreview.path).toBe('transcripts/plan-101.md')
+    expect(taskPreview.content).toContain('# Webhook Retry Timing Fix')
+    expect(taskPreview.truncated).toBe(false)
+
+    // 4. Demo tab 2 includes a clickable link to plans/companion-sync-plan.md
+    const historyBody = await (await handleDemoApiFetch('/api/chat/history')).json()
+    const tab2 = historyBody.tabs.find((t: { id: string }) => t.id === 'demo-tab-2')
+    const tab2Assistant = tab2.messages.find((m: { role: string }) => m.role === 'assistant')
+    expect(tab2Assistant.content).toContain('[companion-sync-plan.md](plans/companion-sync-plan.md)')
 
     expect(fetchSpy).not.toHaveBeenCalled()
   })

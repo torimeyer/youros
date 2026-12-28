@@ -36,7 +36,7 @@ const CHATS: Array<{
   },
   {
     chat: {
-      source: 'gemini-cli', id: 'demo-gemini-cli', provider: 'gemini', app: 'Gemini CLI', project: 'demo-shop',
+      source: 'antigravity', id: 'demo-antigravity-shipping', provider: 'gemini', app: 'Antigravity', project: 'demo-shop',
       title: 'Audit shipping rates', state: 'open', age_seconds: 1500,
     },
     ask: 'Check the flat shipping rates against our carrier sheet.',
