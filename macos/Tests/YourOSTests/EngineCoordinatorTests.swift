@@ -317,6 +317,23 @@ final class EngineCoordinatorTests: XCTestCase {
         XCTAssertTrue(runner.commands.isEmpty)
     }
 
+    func testTranslocatedBundleAlsoAsksToMoveToApplicationsWithoutTouchingLaunchd() async {
+        let probe = MockEngineProbe(secret: testSecret)
+        let runner = MockCoordinatorCommandRunner()
+        let path = "/private/var/folders/ab/T/AppTranslocation/1234/d/yourOS.app"
+        let coordinator = makeCoordinator(
+            bundleOverride: URL(fileURLWithPath: path),
+            probe: probe,
+            runner: runner
+        )
+
+        await coordinator.bootstrap()
+        guard case .launchedFromMountedDMG = coordinator.state else {
+            return XCTFail("expected the move-to-Applications screen, got \(coordinator.state)")
+        }
+        XCTAssertTrue(runner.commands.isEmpty)
+    }
+
     func testHealthySameVersionMacAppEngineIsAdoptedWithoutRestartAndUnlocksBridge() async {
         let probe = MockEngineProbe(secret: testSecret)
         let identity = EngineIdentity(

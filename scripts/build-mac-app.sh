@@ -156,6 +156,18 @@ if [ "$MODE" = "public-release" ]; then
     GATE_FAILED=1
   fi
 
+  # Never publish whatever ostk happens to be installed on the build Mac: it can
+  # be a local test build. Require the official one, matched by fingerprint.
+  if [ "$OSTK_MODE" = "bundle" ]; then
+    if [ ! -x "${YOUROS_OSTK_BIN:-}" ]; then
+      echo "PUBLIC RELEASE GATE FAILED: YOUROS_OSTK_BIN must point to the ostk binary from the official ostk release." >&2
+      GATE_FAILED=1
+    elif [ "$(shasum -a 256 "$YOUROS_OSTK_BIN" | cut -d' ' -f1)" != "${YOUROS_OSTK_SHA256:-}" ]; then
+      echo "PUBLIC RELEASE GATE FAILED: YOUROS_OSTK_SHA256 does not match the fingerprint of $YOUROS_OSTK_BIN." >&2
+      GATE_FAILED=1
+    fi
+  fi
+
   if [ "$OSTK_MODE" = "first-launch-download" ]; then
     OSTK_DL_URL="${YOUROS_OSTK_DOWNLOAD_URL:-}"
     OSTK_DL_SHA="${YOUROS_OSTK_SHA256:-}"

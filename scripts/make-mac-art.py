@@ -113,7 +113,7 @@ def draw_background() -> None:
     draw.text((w // 2, 52 * s), "Drag yourOS into Applications", font=title, fill=INK, anchor="mm")
     draw.text(
         (w // 2, 362 * s),
-        "Then open yourOS from your Applications folder.",
+        "Or just double-click yourOS and it will move itself.",
         font=note,
         fill=SOFT_INK,
         anchor="mm",

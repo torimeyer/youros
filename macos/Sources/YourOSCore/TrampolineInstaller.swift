@@ -541,13 +541,14 @@ public struct TrampolineInstaller: Sendable {
         export YOUROS_INSTALL_METHOD=mac_app
         export YOUROS_BUNDLE_PATH="$BUNDLE_PATH"
         export YOUROS_HOME=\(yourosHomePath)
-        export YOUROS_DIST_DIR="$BUNDLE_PATH/Contents/Resources/app/dist"
+        export YOUROS_DIST_DIR="$BUNDLE_PATH/Contents/Resources/dist"
         export YOUROS_APP_ASSETS_DIR="$BUNDLE_PATH/Contents/Resources/assets"
-        export YOUROS_MIGRATIONS_DIR="$BUNDLE_PATH/Contents/Resources/api/migrations"
+        export YOUROS_MIGRATIONS_DIR="$BUNDLE_PATH/Contents/Resources/assets/migrations"
+        export YOUROS_BIN_DIR="$BUNDLE_PATH/Contents/Resources/runtime/bin"
         export PORT=\(portString)
         export YOUROS_PORT=\(portString)
         \(extraExportsBlock)export PATH="$BUNDLE_PATH/Contents/Resources/runtime/bin:$BUNDLE_PATH/Contents/Resources/runtime/python/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        export PYTHONPATH="$BUNDLE_PATH/Contents/Resources/api"
+        export PYTHONPATH="$BUNDLE_PATH/Contents/Resources/api:$BUNDLE_PATH/Contents/Resources/runtime/site-packages"
         export PYTHONDONTWRITEBYTECODE=1
 
         /bin/mkdir -p "$YOUROS_HOME"
@@ -588,7 +589,7 @@ public struct TrampolineInstaller: Sendable {
                 ;;
         esac
 
-        WATCHDOG_SCRIPT="$BUNDLE_PATH/Contents/Resources/scripts/backend_watchdog.sh"
+        WATCHDOG_SCRIPT="$BUNDLE_PATH/Contents/Resources/assets/scripts/backend_watchdog.sh"
         if [ ! -f "$WATCHDOG_SCRIPT" ]; then
             echo "Bundled watchdog script was not found at $WATCHDOG_SCRIPT" >&2
             exit 78

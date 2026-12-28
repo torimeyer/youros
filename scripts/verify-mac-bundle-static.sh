@@ -72,6 +72,28 @@ else
   echo "QUARANTINE: none"
 fi
 
+# 1b. Files the background engine needs at launch. These must match the paths in
+# macos/Sources/YourOSCore/TrampolineInstaller.swift, or yourOS opens but never starts.
+if [ -d "$APP_BUNDLE/Contents/Resources/runtime" ] || [ "$MODE" = "public-release" ]; then
+  MISSING_ENGINE_FILES=0
+  for needed in \
+      runtime/python/bin/python3.13 \
+      runtime/site-packages/uvicorn \
+      runtime/bin/ostk \
+      api/main.py \
+      dist/index.html \
+      assets/migrations \
+      assets/scripts/backend_watchdog.sh; do
+    if [ ! -e "$APP_BUNDLE/Contents/Resources/$needed" ]; then
+      [ "$needed" = "runtime/bin/ostk" ] && [ "$MODE" != "public-release" ] && continue
+      echo "ERROR: Missing from the app, so yourOS could not start: Contents/Resources/$needed" >&2
+      MISSING_ENGINE_FILES=1
+    fi
+  done
+  [ "$MISSING_ENGINE_FILES" -eq 0 ] || exit 2
+  echo "ENGINE_FILES: PASS"
+fi
+
 # 2. Deep strict signature verification (static)
 codesign --verify --deep --strict "$APP_BUNDLE"
 echo "CODESIGN_VERIFY: PASS (deep strict)"

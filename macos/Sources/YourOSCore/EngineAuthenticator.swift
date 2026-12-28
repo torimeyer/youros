@@ -50,31 +50,6 @@ public struct EngineAuthenticator: Sendable {
     private let pidAliveChecker: @Sendable (Int) -> Bool
 
     public init(
-        yourosHomeDirectory: URL,
-        checkLocalPID: Bool = true,
-        pidAliveChecker: (@Sendable (Int) -> Bool)? = nil
-    ) {
-        let syntheticProfile = RuntimeProfile(
-            mode: .development,
-            bundleIdentifier: RuntimeProfile.developmentBundleIdentifier,
-            port: RuntimeProfile.defaultDevelopmentPort,
-            yourosHomeDirectory: yourosHomeDirectory,
-            defaultWorkspaceDirectory: nil,
-            appSupportDirectory: yourosHomeDirectory.appendingPathComponent("app-support", isDirectory: true),
-            launchAgentsDirectory: yourosHomeDirectory.appendingPathComponent("launch-agents", isDirectory: true),
-            backendLabel: RuntimeProfile.developmentBackendLabel,
-            watchdogLabel: RuntimeProfile.developmentWatchdogLabel,
-            disableExternalDispatch: true,
-            webDataStoreIdentifier: RuntimeProfile.developmentWebDataStoreUUID
-        )
-        self.init(
-            profile: syntheticProfile,
-            checkLocalPID: checkLocalPID,
-            pidAliveChecker: pidAliveChecker
-        )
-    }
-
-    public init(
         profile: RuntimeProfile,
         checkLocalPID: Bool = true,
         pidAliveChecker: (@Sendable (Int) -> Bool)? = nil

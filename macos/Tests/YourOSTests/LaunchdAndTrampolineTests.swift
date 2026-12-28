@@ -259,6 +259,17 @@ final class LaunchdAndTrampolineTests: XCTestCase {
         XCTAssertTrue(runEngineText.contains("export PYTHONDONTWRITEBYTECODE=1"))
         XCTAssertTrue(runEngineText.contains("-m uvicorn main:app --host 127.0.0.1 --port 18765"))
 
+        // Paths must match what scripts/build-mac-app.sh packages, or the engine never starts.
+        XCTAssertTrue(runEngineText.contains(
+            "PYTHONPATH=\"$BUNDLE_PATH/Contents/Resources/api:$BUNDLE_PATH/Contents/Resources/runtime/site-packages\""
+        ))
+        XCTAssertTrue(runEngineText.contains("YOUROS_DIST_DIR=\"$BUNDLE_PATH/Contents/Resources/dist\""))
+        XCTAssertTrue(runEngineText.contains("YOUROS_MIGRATIONS_DIR=\"$BUNDLE_PATH/Contents/Resources/assets/migrations\""))
+        XCTAssertTrue(runEngineText.contains("YOUROS_BIN_DIR=\"$BUNDLE_PATH/Contents/Resources/runtime/bin\""))
+        XCTAssertTrue(runWatchdogText.contains(
+            "$BUNDLE_PATH/Contents/Resources/assets/scripts/backend_watchdog.sh"
+        ))
+
         XCTAssertTrue(runWatchdogText.contains("export YOUROS_WATCHDOG_KILL_ONLY=1"))
         XCTAssertTrue(runWatchdogText.contains("export YOUROS_WATCHDOG_BACKEND_PORT=18765"))
         XCTAssertTrue(runWatchdogText.contains("export YOUROS_WATCHDOG_HEALTH_URL='http://127.0.0.1:18765/api/health'"))
