@@ -90,6 +90,12 @@ if [ -d "$APP_BUNDLE/Contents/Resources/runtime" ] || [ "$MODE" = "public-releas
       MISSING_ENGINE_FILES=1
     fi
   done
+  APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || true)"
+  ENGINE_VERSION="$(cat "$APP_BUNDLE/Contents/Resources/assets/VERSION" 2>/dev/null || true)"
+  if [ "$ENGINE_VERSION" != "$APP_VERSION" ]; then
+    echo "ERROR: The app says version '$APP_VERSION' but its engine says '${ENGINE_VERSION:-nothing}'." >&2
+    MISSING_ENGINE_FILES=1
+  fi
   [ "$MISSING_ENGINE_FILES" -eq 0 ] || exit 2
   echo "ENGINE_FILES: PASS"
 fi

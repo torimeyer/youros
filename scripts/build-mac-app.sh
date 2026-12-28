@@ -641,6 +641,10 @@ done
 
 cp -R "$REPO_ROOT/app/dist/." "$RESOURCES/dist/"
 
+# The engine reports this version. If it reads older than the app, the app
+# thinks an update is pending and restarts the engine on every open.
+printf '%s\n' "$APP_VERSION" > "$RESOURCES/assets/VERSION"
+
 # Hard forbidden-secret-file gate across bundled app code/assets (excluding Python certifi root CA pem).
 FORBIDDEN_BUNDLE_FILES="$(
   {
@@ -763,6 +767,11 @@ fi
 
 find "$RUNTIME_DIR" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -111 \) -print0 | while IFS= read -r -d '' bin; do
   if file "$bin" | grep -q 'Mach-O'; then
+    if [ "$bin" = "$RUNTIME_DIR/bin/ostk" ]; then
+      # The official ostk ships with permissions it needs to run; keep them.
+      codesign "${CODESIGN_OPTS[@]}" --preserve-metadata=entitlements --sign "$SIGN_IDENTITY" "$bin"
+      continue
+    fi
     codesign "${CODESIGN_OPTS[@]}" --sign "$SIGN_IDENTITY" "$bin"
   fi
 done

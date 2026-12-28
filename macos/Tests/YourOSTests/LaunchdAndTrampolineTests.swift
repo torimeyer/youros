@@ -259,6 +259,9 @@ final class LaunchdAndTrampolineTests: XCTestCase {
         XCTAssertTrue(runEngineText.contains("export PYTHONDONTWRITEBYTECODE=1"))
         XCTAssertTrue(runEngineText.contains("-m uvicorn main:app --host 127.0.0.1 --port 18765"))
 
+        // Same server options as the Terminal install; request logging floods the log file.
+        XCTAssertTrue(runEngineText.contains("--timeout-keep-alive 75 --timeout-graceful-shutdown 5 --no-access-log"))
+
         // Paths must match what scripts/build-mac-app.sh packages, or the engine never starts.
         XCTAssertTrue(runEngineText.contains(
             "PYTHONPATH=\"$BUNDLE_PATH/Contents/Resources/api:$BUNDLE_PATH/Contents/Resources/runtime/site-packages\""

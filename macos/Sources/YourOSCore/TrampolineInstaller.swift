@@ -553,7 +553,7 @@ public struct TrampolineInstaller: Sendable {
 
         /bin/mkdir -p "$YOUROS_HOME"
         cd "$YOUROS_HOME"
-        exec "$PYTHON_BIN" -m uvicorn main:app --host 127.0.0.1 --port \(portString)
+        exec "$PYTHON_BIN" -m uvicorn main:app --host 127.0.0.1 --port \(portString) --timeout-keep-alive 75 --timeout-graceful-shutdown 5 --no-access-log
         """ + "\n"
     }
 
