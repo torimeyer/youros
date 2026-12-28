@@ -3256,7 +3256,7 @@ export default function Settings() {
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
               {[
-                { featureLabel: 'Specs', displayLabel: 'Specs' },
+                { featureLabel: 'Specs', displayLabel: 'Plans' },
                 { featureLabel: 'Tasks', displayLabel: 'Tasks' },
                 { featureLabel: 'Agents', displayLabel: 'Agents' },
                 { featureLabel: 'ChatHistory', displayLabel: 'Chat' },

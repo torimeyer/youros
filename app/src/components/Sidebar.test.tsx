@@ -87,7 +87,7 @@ describe('Sidebar', () => {
     renderSidebar()
     expandAllGroups()
 
-    const navLabels = ['Dashboard', 'Chat', 'Specs', 'Tasks', 'Agents', 'Projects', 'The Arcade', 'Activity', 'Usage', 'Settings']
+    const navLabels = ['Dashboard', 'Chat', 'Plans', 'Tasks', 'Agents', 'Projects', 'The Arcade', 'Activity', 'Usage', 'Settings']
     for (const label of navLabels) {
       expect(screen.getByText(label)).toBeInTheDocument()
     }
@@ -183,7 +183,7 @@ describe('Sidebar', () => {
     const expectedPaths: Record<string, string> = {
       Dashboard: '/',
       Chat: '/chat',
-      Specs: '/specs',
+      Plans: '/specs',
       Tasks: '/tasks',
       Agents: '/agents',
       Projects: '/projects',
@@ -598,13 +598,13 @@ describe('Sidebar', () => {
     renderSidebar()
 
     await waitFor(() => {
-      const specsLink = screen.getByText('Specs').closest('a')
+      const specsLink = screen.getByText('Plans').closest('a')
       expect(specsLink?.textContent).toContain('3')
     })
 
-    // Static Specs count uses the same accessible neutral slate pill as Tasks
+    // Static Plans count uses the same accessible neutral slate pill as Tasks
     // (no pulsing dot and no low-contrast neon green text on light backgrounds).
-    const specsLink = screen.getByText('Specs').closest('a')
+    const specsLink = screen.getByText('Plans').closest('a')
     const badge = specsLink?.querySelector('[data-testid="sidebar-specs-badge"]')
     expect(badge).not.toBeNull()
     expect(badge?.className).toContain('bg-slate-200/80')
@@ -648,10 +648,10 @@ describe('Sidebar', () => {
       expect(mockedApiGet).toHaveBeenCalledWith('/specs/counts')
     })
 
-    const specsLink = screen.getByText('Specs').closest('a')
+    const specsLink = screen.getByText('Plans').closest('a')
     // No count pill should render when unfinished count is 0.
     expect(specsLink?.querySelectorAll('.rounded-full').length).toBe(0)
-    expect(specsLink?.textContent).toContain('Specs')
+    expect(specsLink?.textContent).toContain('Plans')
   })
 
   it('polls specs every 2 seconds so the badge stays up to date', async () => {
@@ -719,7 +719,7 @@ describe('Sidebar', () => {
       expect(agentsLink?.textContent).toContain('1')
       const tasksLink = screen.getByText('Tasks').closest('a')
       expect(tasksLink?.textContent).toContain('2')
-      const specsLink = screen.getByText('Specs').closest('a')
+      const specsLink = screen.getByText('Plans').closest('a')
       expect(specsLink?.textContent).toContain('3')
     })
   })
@@ -886,7 +886,7 @@ describe('Sidebar grouped nav', () => {
     const expectedLinks = [
       { label: 'Dashboard', href: '/' },
       { label: 'Chat', href: '/chat' },
-      { label: 'Specs', href: '/specs' },
+      { label: 'Plans', href: '/specs' },
       { label: 'Tasks', href: '/tasks' },
       { label: 'Agents', href: '/agents' },
       { label: 'Projects', href: '/projects' },
@@ -1542,7 +1542,7 @@ describe('Sidebar — nav restructure (→1489)', () => {
     renderSidebar()
     expandAllGroups()
     await waitFor(() => {
-      const specsLink = screen.getByText('Specs').closest('a')
+      const specsLink = screen.getByText('Plans').closest('a')
       expect(specsLink?.textContent).toContain('3')
     })
   })

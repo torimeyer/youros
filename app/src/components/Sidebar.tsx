@@ -81,7 +81,7 @@ const NAV_GROUPS: NavGroup[] = [
 const ALL_NAV_ITEMS: NavItem[] = [
   { to: '/', icon: 'dashboard', label: 'Dashboard', featureLabel: null },
   { to: '/chat', icon: 'chat', label: 'Chat', featureLabel: 'ChatHistory', iconColor: 'text-amber-600 dark:text-amber-400' },
-  { to: '/specs', icon: 'article', label: 'Specs', featureLabel: 'Specs', specsBadge: true, iconColor: 'text-violet-600 dark:text-violet-400' },
+  { to: '/specs', icon: 'article', label: 'Plans', featureLabel: 'Specs', specsBadge: true, iconColor: 'text-violet-600 dark:text-violet-400' },
   { to: '/tasks', icon: 'checklist', label: 'Tasks', featureLabel: 'Tasks', tasksBadge: true, iconColor: 'text-emerald-600 dark:text-emerald-400' },
   { to: '/agents', icon: 'smart_toy', label: 'Agents', badge: true, featureLabel: 'Agents', iconColor: 'text-sky-600 dark:text-sky-400' },
   { to: '/portfolio', icon: 'donut_small', label: 'Portfolio', featureLabel: 'Portfolio', enterpriseOnly: true, iconColor: 'text-orange-600 dark:text-orange-400' },

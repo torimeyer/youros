@@ -18,7 +18,7 @@ export const ALL_MOBILE_NAV_ITEMS: MobileNavItem[] = [
   { id: 'tasks', label: 'Tasks', icon: 'task_alt', path: '/tasks' },
   { id: 'settings', label: 'Settings', icon: 'settings', path: '/settings' },
   { id: 'more', label: 'More', icon: 'apps', path: '/more' },
-  { id: 'specs', label: 'Specs', icon: 'article', path: '/specs' },
+  { id: 'specs', label: 'Plans', icon: 'article', path: '/specs' },
   { id: 'activity', label: 'Activity', icon: 'monitoring', path: '/activity' },
   { id: 'projects', label: 'Projects', icon: 'folder', path: '/projects' },
   { id: 'usage', label: 'Usage', icon: 'payments', path: '/costs' },

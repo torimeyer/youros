@@ -111,6 +111,30 @@ interface PlanCandidate {
   spec_id?: string | null;
   existing_spec_id?: string | null;
   already_tracked?: boolean;
+  body?: string;
+  preview?: string;
+  source?: string;
+  plan_type?: string;
+  kind?: string;
+  category?: string;
+  repo_name?: string | null;
+  task_id?: string | null;
+}
+
+type PlanTypeFilter = "all" | "specs" | "task_plans" | "local_plans";
+
+function getPlanCategory(plan: PlanCandidate): "task_plan" | "local_plan" {
+  const hint = (plan.plan_type || plan.kind || plan.category || plan.source || "").toLowerCase();
+  if (hint.includes("task") || hint.includes("transcript")) return "task_plan";
+  if (hint.includes("local") || hint.includes("repo") || hint.includes("home")) return "local_plan";
+  const normalizedPath = (plan.path || "").replace(/\\/g, "/");
+  if (
+    normalizedPath.includes("transcripts/plan-") ||
+    (normalizedPath.includes("/transcripts/") && (plan.filename || "").startsWith("plan-"))
+  ) {
+    return "task_plan";
+  }
+  return "local_plan";
 }
 
 interface SpecPlansResponse {
@@ -607,11 +631,14 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const focusParam = searchParams.get("focus");
   const specRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const hasScrolledForFocusRef = useRef<string | null>(null);
+  const [planTypeFilter, setPlanTypeFilter] = useState<PlanTypeFilter>("all");
   const [stageFilter, setStageFilter] = useState<StageFilter>("all");
   // →2624: done specs live behind the history button, not in the tabs.
   const [showHistory, setShowHistory] = useState(false);
   const [spawnAgentSpec, setSpawnAgentSpec] = useState<{ path: string; title: string; checks?: ReadinessCheck[] } | null>(null);
   const [docs, setDocs] = useState<Spec[]>(() => readSpecsCache());
+  const [externalPlans, setExternalPlans] = useState<PlanCandidate[]>([]);
+  const [trackingPlanPath, setTrackingPlanPath] = useState<string | null>(null);
   // Pending specs that were optimistically navigated here from
   // FilePreviewPane's "Make spec" click. The skeleton rows render in the
   // "all" and "drafts" tabs so the user sees motion the instant they
@@ -918,8 +945,18 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     }
   };
 
+  const fetchPlans = async () => {
+    try {
+      const data = await api.get<SpecPlansResponse>("/specs/plans?include_all=true");
+      setExternalPlans(Array.isArray(data?.plans) ? data.plans : []);
+    } catch {
+      setExternalPlans([]);
+    }
+  };
+
   useEffect(() => {
     fetchDocs();
+    fetchPlans();
     // Check for URL parameter to expand a specific spec. Read through the
     // router's search params (not window.location) so MemoryRouter-based
     // tests and in-app navigation both see the value (→2624).
@@ -928,10 +965,11 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
       setExpandedPath(decodeURIComponent(expandParam));
     }
     // Refetch whenever any other surface (FilePreviewPane's "Make spec",
-    // another tab, etc.) bumps the specs channel. This keeps the Specs
+    // another tab, etc.) bumps the specs channel. This keeps the Plans
     // page in sync in real time without polling.
     const off = onSpecsChange(() => {
       fetchDocs();
+      fetchPlans();
     });
     return off;
   }, []);
@@ -1070,7 +1108,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
         plan_path: plan.path,
         ...(plan.title ? { title: plan.title } : {}),
       });
-      await fetchDocs();
+      await Promise.all([fetchDocs(), fetchPlans()]);
       const createdPath = res?.path || res?.result;
       if (createdPath) {
         setExpandedPath(createdPath);
@@ -1085,6 +1123,31 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
       setPlanImportError("Could not import that plan. Try again.");
     } finally {
       setImportingPlanPath(null);
+    }
+  };
+
+  const handleTrackPlanAsSpec = async (plan: PlanCandidate) => {
+    if (trackingPlanPath) return;
+    setTrackingPlanPath(plan.path);
+    try {
+      const res = await api.post<{
+        spec_id?: string;
+        path?: string;
+        result?: string;
+      }>("/specs/from-plan", {
+        plan_path: plan.path,
+        ...(plan.title ? { title: plan.title } : {}),
+      });
+      await Promise.all([fetchDocs(), fetchPlans()]);
+      showMessage(
+        res?.spec_id
+          ? `Tracked as spec ${res.spec_id}.`
+          : "Plan tracked as a spec."
+      );
+    } catch {
+      showMessage("Could not track that plan as a spec. Try again.", "error");
+    } finally {
+      setTrackingPlanPath(null);
     }
   };
 
@@ -1490,8 +1553,56 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     { key: "in_progress", label: "In Progress" },
   ];
 
+  const taskPlans = externalPlans.filter((p) => getPlanCategory(p) === "task_plan");
+  const localPlans = externalPlans.filter((p) => getPlanCategory(p) === "local_plan");
+
+  const showSpecsList = planTypeFilter === "all" || planTypeFilter === "specs";
+  const showExternalPlans =
+    planTypeFilter === "task_plans" ||
+    planTypeFilter === "local_plans" ||
+    (planTypeFilter === "all" && !showHistory && stageFilter === "all");
+
+  const visibleSpecs = showSpecsList ? stageFiltered : [];
+  const visibleExternalPlans =
+    planTypeFilter === "task_plans"
+      ? taskPlans
+      : planTypeFilter === "local_plans"
+        ? localPlans
+        : showExternalPlans
+          ? externalPlans
+          : [];
+
+  const totalActivePlansCount = notDoneDocs.length + externalPlans.length;
+
+  const planTypeTabItems = [
+    {
+      id: "all",
+      label: "All",
+      count: totalActivePlansCount > 0 ? totalActivePlansCount : undefined,
+      testId: "plan-type-filter-all",
+    },
+    {
+      id: "specs",
+      label: "Specs",
+      count: notDoneDocs.length > 0 ? notDoneDocs.length : undefined,
+      testId: "plan-type-filter-specs",
+    },
+    {
+      id: "task_plans",
+      label: "Task plans",
+      count: taskPlans.length > 0 ? taskPlans.length : undefined,
+      testId: "plan-type-filter-task_plans",
+    },
+    {
+      id: "local_plans",
+      label: "Local plans",
+      count: localPlans.length > 0 ? localPlans.length : undefined,
+      testId: "plan-type-filter-local_plans",
+    },
+  ];
+
   // Husks in the current stage-filtered view
-  const visibleHusks = stageFiltered.filter((d) => d.husk);
+  const visibleHusks = visibleSpecs.filter((d) => d.husk);
 
   const stageTabItems = stagePills.map((p) => {
     const count = stageCountByKey(p.key);
@@ -1529,10 +1640,10 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const pageBody = (
       <div data-tour="specs">
         <PageHeader
-          title="Specs"
+          title="Plans"
           badge={
             <span className="bg-blue-500 text-white text-xs rounded-full px-2">
-              {notDoneDocs.length}
+              {totalActivePlansCount}
             </span>
           }
           secondaryActions={
@@ -1568,10 +1679,10 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
 
         <PageExplainer
           testId="specs-onboarding"
-          title="What are Specs?"
-          description="Specs let you define what you want built, break it into tasks, and have AI agents build it."
+          title="What are Plans?"
+          description="Plans brings together formal Specs, Task plans generated with an agent, and Local plans from your project in one place."
           chatHint="Add them here or tell an AI to in chat."
-          secondaryText="The flow: Draft a spec with acceptance criteria > Promote to lock it in > Break into tasks > Build with agents > Verify the work."
+          secondaryText="Specs are structured plans with acceptance criteria that you can promote, break into tasks, and build with agents."
           learnMoreLabel="Learn what a spec is (and isn't)"
           learnMoreTo="/specs/faq"
           dismissKey={SPECS_ONBOARDING_KEY}
@@ -1579,19 +1690,39 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
           className="mb-6"
         />
 
-        {/* Stage filter pills + history toggle */}
+        {/* Plan-type filter tabs */}
         <FilterTabs
-          variant="pills"
-          accent="blue"
-          items={stageTabItems}
-          activeId={showHistory ? "" : stageFilter}
+          variant="underline"
+          semantics="tabs"
+          ariaLabel="Plan types"
+          testId="plan-type-filters"
+          items={planTypeTabItems}
+          activeId={planTypeFilter}
           onChange={(id) => {
-            setShowHistory(false);
-            setStageFilter(id as StageFilter);
+            const next = id as PlanTypeFilter;
+            setPlanTypeFilter(next);
+            if (next === "task_plans" || next === "local_plans") {
+              setShowHistory(false);
+            }
           }}
-          trailing={showHistoryButton}
-          className="mb-6"
+          className={showSpecsList ? "mb-4" : "mb-6"}
         />
+
+        {/* Stage filter pills + history toggle (for Specs) */}
+        {showSpecsList && (
+          <FilterTabs
+            variant="pills"
+            accent="blue"
+            items={stageTabItems}
+            activeId={showHistory ? "" : stageFilter}
+            onChange={(id) => {
+              setShowHistory(false);
+              setStageFilter(id as StageFilter);
+            }}
+            trailing={showHistoryButton}
+            className="mb-6"
+          />
+        )}
 
         {/* Bulk empty-draft delete: appears when 2+ empty drafts are visible */}
         {visibleHusks.length >= 2 && (
@@ -1726,28 +1857,36 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
           </div>
         )}
 
-        {/* Spec list */}
-        {stageFiltered.length === 0 && pendingList.length === 0 ? (
+        {/* Spec & plan list */}
+        {visibleSpecs.length === 0 && visibleExternalPlans.length === 0 && pendingList.length === 0 ? (
           <EmptyState
             icon="description"
             title={
-              showHistory && doneDocs.length > 0 && normalizedHistoryQuery
-                ? "No matching finished specs"
-                : showHistory
-                  ? "No finished specs yet"
-                  : "No specs yet"
+              planTypeFilter === "task_plans"
+                ? "No task plans yet"
+                : planTypeFilter === "local_plans"
+                  ? "No local plans yet"
+                  : showHistory && doneDocs.length > 0 && normalizedHistoryQuery
+                    ? "No matching finished specs"
+                    : showHistory
+                      ? "No finished specs yet"
+                      : "No specs yet"
             }
             description={
-              showHistory && doneDocs.length > 0 && normalizedHistoryQuery
-                ? "Try a different search term."
-                : showHistory
-                  ? "Specs you finish will show up here."
-                  : "Create a draft to start planning."
+              planTypeFilter === "task_plans"
+                ? 'Plans created with "Plan with an agent" will show up here.'
+                : planTypeFilter === "local_plans"
+                  ? "Markdown plans in your project's plans/ folder or ~/.youros/plans/ will show up here."
+                  : showHistory && doneDocs.length > 0 && normalizedHistoryQuery
+                    ? "Try a different search term."
+                    : showHistory
+                      ? "Specs you finish will show up here."
+                      : "Create a draft to start planning."
             }
           />
-        ) : stageFiltered.length === 0 ? null : (
+        ) : visibleSpecs.length === 0 && visibleExternalPlans.length === 0 ? null : (
           <div className="space-y-3">
-            {stageFiltered.map((doc) => {
+            {visibleSpecs.map((doc) => {
               const isExpanded = expandedPath === doc.path;
               const criteria = getAcceptanceCriteria(doc);
               const tasks = linkedTasks[doc.path] || [];
@@ -1809,6 +1948,14 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                             return [header, ...lines].join('\n');
                           })()}
                         />
+                        {planTypeFilter === "all" && (
+                          <span
+                            className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-500/30 flex-shrink-0"
+                            data-testid="spec-type-badge"
+                          >
+                            Spec
+                          </span>
+                        )}
                         {(claimsMap[doc.path] ?? [])
                           .filter((c) => c.source !== "build")
                           .map((c, i) => (
@@ -2476,6 +2623,146 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                 </div>
               );
             })}
+            {visibleExternalPlans.map((plan) => {
+              const category = getPlanCategory(plan);
+              const isTaskPlan = category === "task_plan";
+              const isExpanded = expandedPath === plan.path;
+              const trackedId =
+                plan.already_tracked_spec_id ||
+                plan.existing_spec_id ||
+                plan.spec_id ||
+                null;
+              const isTracked = Boolean(trackedId || plan.already_tracked);
+              const displayName =
+                plan.title ||
+                plan.filename ||
+                plan.name ||
+                getRepoBasename(plan.path);
+              const previewText =
+                plan.preview || (plan.body ? specPreviewLine(plan.body) : "");
+              const dateRaw = plan.modified_at || plan.updated_at;
+              const isTracking = trackingPlanPath === plan.path;
+
+              return (
+                <div
+                  key={plan.path}
+                  className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
+                  data-testid="plan-card"
+                  data-plan-type={category}
+                >
+                  <div
+                    className="p-5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800/30 transition-colors"
+                    onClick={() =>
+                      setExpandedPath((prev) => (prev === plan.path ? null : plan.path))
+                    }
+                    data-testid="plan-card-header"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <Icon
+                          name={isExpanded ? "expand_more" : "chevron_right"}
+                          className="text-slate-500 flex-shrink-0"
+                          size={20}
+                        />
+                        <p className="text-slate-900 dark:text-white text-lg font-medium truncate">
+                          {displayName}
+                        </p>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium flex-shrink-0 ${
+                            isTaskPlan
+                              ? "bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30"
+                              : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
+                          }`}
+                          data-testid="plan-type-badge"
+                        >
+                          {isTaskPlan ? "Task plan" : "Local plan"}
+                        </span>
+                        {isTracked && (
+                          <span
+                            className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 flex-shrink-0"
+                            data-testid="plan-tracked-badge"
+                          >
+                            {trackedId ? `Tracked (${trackedId})` : "Tracked"}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 flex-shrink-0">
+                        {dateRaw && (
+                          <span className="text-slate-500 dark:text-slate-400 text-xs hidden sm:block mr-1">
+                            {(() => {
+                              const d = new Date(dateRaw);
+                              return isNaN(d.getTime()) ? "" : d.toLocaleDateString();
+                            })()}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="open-plan-workspace-button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate(`/chat?file=${encodeURIComponent(plan.path)}`);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                        >
+                          <Icon name="open_in_new" size={14} />
+                          Open in Workspace
+                        </button>
+                        {!isTaskPlan && !isTracked && (
+                          <button
+                            type="button"
+                            data-testid="track-plan-as-spec-button"
+                            disabled={trackingPlanPath !== null}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleTrackPlanAsSpec(plan);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white dark:bg-blue-500 dark:hover:bg-blue-400 dark:text-slate-950 transition-colors disabled:opacity-50 cursor-pointer"
+                          >
+                            {isTracking ? "Tracking..." : "Track as Spec"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {plan.repo_name && (
+                      <div className="mt-2 ml-8 flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 flex-shrink-0">
+                          <Icon name="folder" size={12} className="text-slate-500 dark:text-slate-400" />
+                          {plan.repo_name}
+                        </span>
+                      </div>
+                    )}
+
+                    {!isExpanded && previewText && (
+                      <p className="text-slate-600 dark:text-slate-400 text-sm mt-2 ml-8 line-clamp-1">
+                        {previewText}
+                      </p>
+                    )}
+                  </div>
+
+                  {isExpanded && (
+                    <div
+                      className="border-t border-slate-200 dark:border-slate-800 px-5 pb-5"
+                      data-testid="plan-detail"
+                    >
+                      <div className="mt-4">
+                        {plan.body ? (
+                          <SpecBody body={plan.body} />
+                        ) : (
+                          <p className="text-sm text-slate-500 dark:text-slate-400">
+                            Open in Workspace to view and edit the full plan.
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-4">
+                        <Icon name="folder" className="text-sm" />
+                        <span className="font-mono break-all">{plan.path}</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -2533,7 +2820,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
           onSpawned={() => { setSpawnAgentSpec(null); fetchDocs(); }}
         />
       )}
-      {embedded ? pageBody : <PageShell title="Specs">{pageBody}</PageShell>}
+      {embedded ? pageBody : <PageShell title="Plans">{pageBody}</PageShell>}
 
       {undoDelete && (
         <div

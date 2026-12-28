@@ -129,20 +129,20 @@ describe('GuidedTour', () => {
     expect(leftPx + 320).toBeLessThanOrEqual(1200 - 16)
   })
 
-  it('renders the Specs step as part of the tour', () => {
+  it('renders the Plans step as part of the tour', () => {
     renderTour()
-    // Click through steps until Specs appears
-    let seenSpecs = false
+    // Click through steps until Plans appears
+    let seenPlans = false
     for (let i = 0; i < 10; i++) {
-      if (screen.queryByRole('heading', { name: 'Specs' })) {
-        seenSpecs = true
+      if (screen.queryByRole('heading', { name: 'Plans' })) {
+        seenPlans = true
         break
       }
       const nextBtn = screen.queryByRole('button', { name: /Next/ })
       if (!nextBtn) break
       fireEvent.click(nextBtn)
     }
-    expect(seenSpecs).toBe(true)
+    expect(seenPlans).toBe(true)
     expect(screen.getByText(/Build it/)).toBeInTheDocument()
     expect(screen.queryByText(/Build-it/i)).toBeNull()
     expect(screen.queryByText(/pull request/i)).toBeNull()
@@ -165,7 +165,7 @@ describe('GuidedTour', () => {
     expect(seenHeadings).toEqual([
       'Dashboard',
       'Chat',
-      'Specs',
+      'Plans',
       'Tasks',
       'Agents',
       'AI Accounts and Phone',

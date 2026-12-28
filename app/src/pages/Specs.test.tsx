@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
 import Specs, { displayStatus, SpecBody } from './Specs'
 
 vi.mock('../lib/api', () => ({
@@ -137,18 +137,18 @@ describe('Specs page', () => {
   it('shows the page title', async () => {
     renderSpecs()
 
-    const heading = screen.getAllByRole('heading', { name: 'Specs' })[0]
+    const heading = screen.getAllByRole('heading', { name: 'Plans' })[0]
     expect(heading).toBeInTheDocument()
   })
 
-  it('onboarding banner uses "Specs" vocabulary and light-mode-readable colors', async () => {
+  it('onboarding banner uses "Plans" vocabulary and light-mode-readable colors', async () => {
     localStorage.removeItem('specs-onboarding-dismissed')
     renderSpecs()
 
-    const banner = await screen.findByRole('heading', { name: 'What are Specs?' })
+    const banner = await screen.findByRole('heading', { name: 'What are Plans?' })
     expect(banner).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'What are Plans?' })).toBeNull()
-    expect(screen.getByText(/Specs let you define/i)).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'What are Specs?' })).toBeNull()
+    expect(screen.getByText(/Plans brings together formal Specs/i)).toBeInTheDocument()
 
     const bannerContainer = banner.closest('[data-testid="specs-onboarding"]')!
     expect(bannerContainer).not.toBeNull()
@@ -156,7 +156,7 @@ describe('Specs page', () => {
     expect(banner.className).toMatch(/text-slate-900/)
     expect(bannerContainer).toHaveTextContent('Add them here or tell an AI to in chat.')
 
-    const heading = screen.getByRole('heading', { name: 'Specs' })
+    const heading = screen.getByRole('heading', { name: 'Plans' })
     expect(heading.compareDocumentPosition(bannerContainer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
@@ -853,7 +853,7 @@ describe('Specs page', () => {
     })
 
     // Page title should still be visible
-    expect(screen.getAllByRole('heading', { name: 'Specs' }).length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('heading', { name: 'Plans' }).length).toBeGreaterThan(0)
   })
 
   it('shows promote error about acceptance criteria', async () => {
@@ -3678,5 +3678,134 @@ describe('Specs cross-session delivery sync and receipt polish', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('Unified Plans view', () => {
+  const mockUnifiedPlans = [
+    {
+      filename: 'plan-fix-login.md',
+      path: 'transcripts/plan-fix-login.md',
+      title: 'Fix login redirect loop',
+      modified_at: '2026-04-12T10:00:00Z',
+      plan_type: 'task_plan',
+      body: '## Steps\n- Inspect auth middleware\n- Add regression test',
+      already_tracked_spec_id: null,
+    },
+    {
+      filename: '2026-04-12-plans-view.md',
+      path: '/workspace/repo/plans/2026-04-12-plans-view.md',
+      title: 'Unified Plans View Rollout',
+      modified_at: '2026-04-12T11:00:00Z',
+      plan_type: 'local_plan',
+      body: '## Goal\nBring specs, task plans, and local plans together.',
+      already_tracked_spec_id: null,
+    },
+  ]
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs') return Promise.resolve(mockDocsResponse)
+      if (path === '/specs/plans?include_all=true') {
+        return Promise.resolve({ plans: mockUnifiedPlans })
+      }
+      if (path === '/specs/templates') return Promise.resolve({ templates: [] })
+      if (path.includes('/tasks')) return Promise.resolve({ tasks: [] })
+      return Promise.resolve({})
+    })
+    mockedApiPost.mockResolvedValue({ spec_id: 'SPEC-042', path: 'docs/spec/unified-plans.md' })
+  })
+
+  it('renders plan-type filter tabs and filters Specs, Task plans, and Local plans cleanly', async () => {
+    renderSpecs()
+
+    await waitFor(() => {
+      expect(screen.getByText('onboarding flow')).toBeInTheDocument()
+      expect(screen.getByText('Fix login redirect loop')).toBeInTheDocument()
+      expect(screen.getByText('Unified Plans View Rollout')).toBeInTheDocument()
+    })
+
+    expect(screen.getByTestId('plan-type-filter-all')).toBeInTheDocument()
+    expect(screen.getByTestId('plan-type-filter-specs')).toBeInTheDocument()
+    expect(screen.getByTestId('plan-type-filter-task_plans')).toBeInTheDocument()
+    expect(screen.getByTestId('plan-type-filter-local_plans')).toBeInTheDocument()
+
+    // Filter to Specs only
+    fireEvent.click(screen.getByTestId('plan-type-filter-specs'))
+    expect(screen.getByText('onboarding flow')).toBeInTheDocument()
+    expect(screen.queryByText('Fix login redirect loop')).not.toBeInTheDocument()
+    expect(screen.queryByText('Unified Plans View Rollout')).not.toBeInTheDocument()
+
+    // Filter to Task plans only
+    fireEvent.click(screen.getByTestId('plan-type-filter-task_plans'))
+    expect(screen.getByText('Fix login redirect loop')).toBeInTheDocument()
+    expect(screen.queryByText('onboarding flow')).not.toBeInTheDocument()
+    expect(screen.queryByText('Unified Plans View Rollout')).not.toBeInTheDocument()
+
+    // Filter to Local plans only
+    fireEvent.click(screen.getByTestId('plan-type-filter-local_plans'))
+    expect(screen.getByText('Unified Plans View Rollout')).toBeInTheDocument()
+    expect(screen.queryByText('onboarding flow')).not.toBeInTheDocument()
+    expect(screen.queryByText('Fix login redirect loop')).not.toBeInTheDocument()
+  })
+
+  it('renders Task plan and Local plan badges, expandable markdown body, Track as Spec, and Open in Workspace link', async () => {
+    function ChatLocationProbe() {
+      const loc = useLocation()
+      return <div data-testid="chat-route-probe">{`${loc.pathname}${loc.search}`}</div>
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/specs']}>
+        <Routes>
+          <Route path="/specs" element={<Specs />} />
+          <Route path="/chat" element={<ChatLocationProbe />} />
+        </Routes>
+      </MemoryRouter>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Fix login redirect loop')).toBeInTheDocument()
+      expect(screen.getByText('Unified Plans View Rollout')).toBeInTheDocument()
+    })
+
+    const badges = screen.getAllByTestId('plan-type-badge').map((el) => el.textContent)
+    expect(badges).toContain('Task plan')
+    expect(badges).toContain('Local plan')
+
+    // Expand the Task plan card and verify markdown body renders
+    const planCards = screen.getAllByTestId('plan-card')
+    const taskPlanCard = planCards.find((c) => c.textContent?.includes('Fix login redirect loop'))!
+    const localPlanCard = planCards.find((c) => c.textContent?.includes('Unified Plans View Rollout'))!
+
+    fireEvent.click(taskPlanCard.querySelector('[data-testid="plan-card-header"]')!)
+    expect(screen.getByText('Inspect auth middleware')).toBeInTheDocument()
+
+    // Local plan has Track as Spec button; clicking posts to /specs/from-plan
+    const trackBtn = localPlanCard.querySelector('[data-testid="track-plan-as-spec-button"]') as HTMLButtonElement
+    expect(trackBtn).not.toBeNull()
+    expect(trackBtn.textContent).toBe('Track as Spec')
+    fireEvent.click(trackBtn)
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/specs/from-plan', {
+        plan_path: '/workspace/repo/plans/2026-04-12-plans-view.md',
+        title: 'Unified Plans View Rollout',
+      })
+    })
+
+    // Clicking Open in Workspace navigates to /chat?file=<encoded path>
+    const openBtn = taskPlanCard.querySelector('[data-testid="open-plan-workspace-button"]') as HTMLButtonElement
+    expect(openBtn).not.toBeNull()
+    expect(openBtn.textContent).toContain('Open in Workspace')
+    fireEvent.click(openBtn)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-route-probe')).toHaveTextContent(
+        `/chat?file=${encodeURIComponent('transcripts/plan-fix-login.md')}`
+      )
+    })
   })
 })

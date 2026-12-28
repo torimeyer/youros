@@ -33,8 +33,8 @@ function getTourSteps(): TourStep[] {
     },
     {
       selector: '[data-tour="specs"]',
-      title: 'Specs',
-      description: 'Turn an idea into a clear plan, then click Build it to have an agent write and verify the code for you.',
+      title: 'Plans',
+      description: 'All your plans and formal Specs in one place. Turn an idea into a clear spec, then click Build it to have an agent write and verify the code for you.',
       route: '/specs',
       position: 'bottom',
     },

@@ -878,6 +878,7 @@ export default function App() {
           <Route path="break" element={isNativeIos() ? <Navigate to="/" replace /> : <BreakRoom />} />
           <Route path="arcade" element={<Navigate to={isNativeIos() ? "/" : "/break"} replace />} />
           <Route path="specs" element={<Specs />} />
+          <Route path="plans" element={<Specs />} />
           <Route path="specs/import" element={<SpecImport />} />
           <Route path="specs/faq" element={<SpecFaq />} />
           <Route path="projects" element={<Projects />} />

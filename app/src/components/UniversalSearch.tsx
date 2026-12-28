@@ -80,7 +80,7 @@ interface SearchNavItem {
 const NAV_ITEMS: SearchNavItem[] = [
   { id: 'home', label: 'Dashboard', icon: 'dashboard', path: '/' },
   { id: 'tasks', label: 'Tasks', icon: 'checklist', path: '/tasks' },
-  { id: 'specs', label: 'Specs', icon: 'description', path: '/specs' },
+  { id: 'specs', label: 'Plans', icon: 'description', path: '/specs' },
   { id: 'agents', label: 'Agents', icon: 'smart_toy', path: '/agents' },
   { id: 'chat', label: 'Chat', icon: 'chat', path: '/chat' },
   { id: 'projects', label: 'Projects', icon: 'folder', path: '/projects' },
@@ -600,14 +600,14 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
                 : null
           )}
 
-          {/* Specs */}
+          {/* Plans */}
           {q && (
             specsList === null
-              ? spinnerRow('Searching specs...', 'specs-loading')
+              ? spinnerRow('Searching plans...', 'specs-loading')
               : specsResults.length > 0
                 ? (
                   <div data-testid="section-specs">
-                    {sectionHeader('Specs', 'text-amber-600 dark:text-amber-400')}
+                    {sectionHeader('Plans', 'text-amber-600 dark:text-amber-400')}
                     {specsResults.map((d, i) => {
                       const idx = specsOffset + i
                       const sel = idx === selectedIndex

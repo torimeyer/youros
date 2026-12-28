@@ -1818,14 +1818,21 @@ def _tracked_plan_spec_ids() -> dict[str, str]:
     return tracked
 
 
-@router.get("/specs/plans")
-async def list_spec_plans():
-    """List recent markdown plan files under youros_home()/plans."""
-    plans_dir = youros_home() / "plans"
-    if not plans_dir.is_dir():
-        return {"plans": []}
+_PLAN_BODY_MAX_CHARS = 20_000
 
-    tracked = _tracked_plan_spec_ids()
+
+def _scan_plan_dir(
+    plans_dir: Path,
+    *,
+    plan_type: str,
+    repo_name: Optional[str],
+    tracked: dict[str, str],
+    seen_resolved: set[str],
+    include_body: bool,
+) -> list[tuple[float, dict]]:
+    """Scan a single plans directory for markdown plan files."""
+    if not plans_dir.is_dir():
+        return []
     entries: list[tuple[float, dict]] = []
     for md in plans_dir.glob("*.md"):
         if not md.is_file():
@@ -1833,9 +1840,12 @@ async def list_spec_plans():
         try:
             stat = md.stat()
             resolved_str = str(md.resolve())
+            if resolved_str in seen_resolved:
+                continue
             text = md.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        seen_resolved.add(resolved_str)
         fallback_title = md.stem.replace("-", " ").replace("_", " ").strip() or md.stem
         title = _extract_markdown_title(text, fallback_title)
         modified_at = (
@@ -1843,21 +1853,200 @@ async def list_spec_plans():
             .isoformat()
             .replace("+00:00", "Z")
         )
-        entries.append(
-            (
-                stat.st_mtime,
-                {
-                    "filename": md.name,
-                    "path": resolved_str,
-                    "title": title,
-                    "modified_at": modified_at,
-                    "already_tracked_spec_id": tracked.get(resolved_str),
-                },
+        item: dict = {
+            "filename": md.name,
+            "path": resolved_str,
+            "title": title,
+            "modified_at": modified_at,
+            "already_tracked_spec_id": tracked.get(resolved_str),
+        }
+        if include_body:
+            item["plan_type"] = plan_type
+            item["repo_name"] = repo_name
+            item["body"] = text[:_PLAN_BODY_MAX_CHARS]
+        entries.append((stat.st_mtime, item))
+    return entries
+
+
+def _read_task_plan_body(rel_path: str, fallback_body: str) -> tuple[str, Optional[float]]:
+    """Read full task plan markdown from disk (capped) and return (body, mtime)."""
+    if rel_path and "\x00" not in rel_path:
+        try:
+            root = Path(ostk.cwd).resolve()
+            candidate = (root / rel_path).resolve()
+            if candidate.is_relative_to(root) and candidate.is_file():
+                stat = candidate.stat()
+                text = candidate.read_text(encoding="utf-8", errors="replace")
+                return text[:_PLAN_BODY_MAX_CHARS], stat.st_mtime
+        except (OSError, ValueError):
+            pass
+    return (fallback_body or "")[:_PLAN_BODY_MAX_CHARS], None
+
+
+@router.get("/specs/plans")
+async def list_spec_plans(include_all: bool = False):
+    """List recent markdown plan files.
+
+    When include_all is False (default), returns only ~/.youros/plans/*.md
+    for backward compatibility with existing callers.
+    When include_all is True, returns saved plans, active/authorized repo
+    plans/*.md (deduplicated by resolved path), and non-orphan task plans
+    from transcripts/plan-*.md.
+    """
+    plans_dir = youros_home() / "plans"
+    if not include_all:
+        if not plans_dir.is_dir():
+            return {"plans": []}
+        tracked = _tracked_plan_spec_ids()
+        seen_resolved: set[str] = set()
+        entries = _scan_plan_dir(
+            plans_dir,
+            plan_type="saved_plan",
+            repo_name=None,
+            tracked=tracked,
+            seen_resolved=seen_resolved,
+            include_body=False,
+        )
+        entries.sort(key=lambda item: item[0], reverse=True)
+        return {"plans": [item[1] for item in entries[:30]]}
+
+    from routers import projects as projects_router
+
+    repo_dirs: list[tuple[Path, str]] = []
+    seen_repo_plan_dirs: set[str] = set()
+
+    def _add_repo_plan_dir(repo_root: Path, repo_name: Optional[str] = None) -> None:
+        try:
+            resolved_root = repo_root.expanduser().resolve()
+            candidate_plans = (resolved_root / "plans").resolve()
+        except OSError:
+            return
+        key = str(candidate_plans)
+        if key in seen_repo_plan_dirs:
+            return
+        seen_repo_plan_dirs.add(key)
+        repo_dirs.append((candidate_plans, repo_name or resolved_root.name))
+
+    try:
+        active_repo = projects_router.get_active_repo_path()
+        if active_repo:
+            _add_repo_plan_dir(Path(active_repo))
+    except Exception:
+        pass
+
+    try:
+        repos_resp = await projects_router.list_git_repos()
+    except Exception:
+        repos_resp = {}
+    discovered_repos = (
+        repos_resp.get("repos", []) if isinstance(repos_resp, dict) else []
+    )
+    for repo in discovered_repos:
+        if not isinstance(repo, dict):
+            continue
+        rname = repo.get("name") if isinstance(repo.get("name"), str) else None
+        for key in ("canonical_repo_path", "path"):
+            rval = repo.get(key)
+            if isinstance(rval, str) and rval.strip():
+                _add_repo_plan_dir(Path(rval.strip()), rname)
+        for wt in repo.get("worktrees") or []:
+            if isinstance(wt, str) and wt.strip():
+                _add_repo_plan_dir(Path(wt.strip()), rname)
+
+    def _collect_local_plans_sync() -> list[dict]:
+        tracked = _tracked_plan_spec_ids()
+        seen_resolved: set[str] = set()
+        entries: list[tuple[float, dict]] = []
+        entries.extend(
+            _scan_plan_dir(
+                plans_dir,
+                plan_type="saved_plan",
+                repo_name=None,
+                tracked=tracked,
+                seen_resolved=seen_resolved,
+                include_body=True,
             )
         )
+        for repo_plans_dir, repo_name in repo_dirs:
+            entries.extend(
+                _scan_plan_dir(
+                    repo_plans_dir,
+                    plan_type="repo_plan",
+                    repo_name=repo_name,
+                    tracked=tracked,
+                    seen_resolved=seen_resolved,
+                    include_body=True,
+                )
+            )
+        entries.sort(key=lambda item: item[0], reverse=True)
+        return [item[1] for item in entries[:200]]
 
-    entries.sort(key=lambda item: item[0], reverse=True)
-    return {"plans": [item[1] for item in entries[:30]]}
+    plans = await asyncio.to_thread(_collect_local_plans_sync)
+
+    try:
+        docs = await ostk.list_docs()
+    except Exception:
+        docs = []
+
+    def _collect_task_plans_sync() -> list[dict]:
+        task_entries: list[tuple[float, dict]] = []
+        for doc in docs:
+            if not isinstance(doc, dict) or doc.get("status") != "plan":
+                continue
+            rel_path = str(doc.get("path") or "").strip()
+            if not rel_path:
+                continue
+            filename = str(doc.get("filename") or Path(rel_path).name)
+            task_ids = doc.get("task_ids")
+            task_id: Optional[str] = None
+            if isinstance(task_ids, list) and task_ids:
+                first_tid = str(task_ids[0]).strip()
+                if first_tid:
+                    task_id = first_tid
+            body_text, disk_mtime = _read_task_plan_body(
+                rel_path, str(doc.get("body") or "")
+            )
+            updated_ms = doc.get("updated_at_ms")
+            sort_ts = 0.0
+            modified_at = ""
+            if isinstance(updated_ms, (int, float)) and updated_ms > 0:
+                sort_ts = float(updated_ms) / 1000.0
+                modified_at = (
+                    datetime.fromtimestamp(sort_ts, tz=timezone.utc)
+                    .isoformat()
+                    .replace("+00:00", "Z")
+                )
+            elif disk_mtime is not None:
+                sort_ts = disk_mtime
+                modified_at = (
+                    datetime.fromtimestamp(disk_mtime, tz=timezone.utc)
+                    .isoformat()
+                    .replace("+00:00", "Z")
+                )
+            elif doc.get("created_at"):
+                modified_at = str(doc["created_at"]).replace("+00:00", "Z")
+            title = str(doc.get("title") or "").strip() or (
+                Path(filename).stem.replace("-", " ").replace("_", " ").strip()
+            )
+            task_entries.append(
+                (
+                    sort_ts,
+                    {
+                        "plan_type": "task_plan",
+                        "filename": filename,
+                        "path": rel_path,
+                        "title": title,
+                        "task_id": task_id,
+                        "modified_at": modified_at,
+                        "body": body_text,
+                    },
+                )
+            )
+        task_entries.sort(key=lambda item: item[0], reverse=True)
+        return [item[1] for item in task_entries]
+
+    task_plans = await asyncio.to_thread(_collect_task_plans_sync)
+    return {"plans": plans, "task_plans": task_plans}
 
 
 @router.post("/specs/from-plan")
@@ -1885,6 +2074,15 @@ async def create_spec_from_plan(body: SpecFromPlanRequest):
 
         allowed_plan_dirs: list[Path] = [(youros_home() / "plans").resolve()]
         from routers import projects as projects_router
+
+        try:
+            active_repo = projects_router.get_active_repo_path()
+            if active_repo:
+                allowed_plan_dirs.append(
+                    (Path(active_repo).expanduser().resolve() / "plans").resolve()
+                )
+        except Exception:
+            pass
 
         repos_resp = await projects_router.list_git_repos()
         discovered_repos = (
