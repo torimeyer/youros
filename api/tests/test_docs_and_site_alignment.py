@@ -212,7 +212,7 @@ def _check_milestones(sections: list[str]) -> None:
 def test_roadmap_reflects_shipped_next_and_later_reality() -> None:
     lower = _read_lower(ROADMAP_HTML_PATH)
     cards = re.findall(r'<article class="roadmap-card [^"]+">(.*?)</article>', lower, re.S)
-    assert re.findall(r'class="roadmap-badge">([^<]+)', lower) == ["shipped", "next up", "later"]
+    assert re.findall(r'class="roadmap-badge">([^<]+)', lower) == ["released", "next up", "later"]
     _check_milestones(cards)
 
 
