@@ -411,7 +411,7 @@ def test_run_independent_review_blocks_on_secret_before_cli_and_never_leaks_valu
     from services.review_runner import run_independent_review
 
     # High-entropy real-shaped synthetic GitHub PAT (zero placeholder words).
-    synthetic_pat = "ghp_K8mQ2vR7xL4nP9wZ3cF6jH1bT5dY0sA8eU2q"
+    synthetic_pat = "ghp_" + "K8mQ2vR7xL4nP9wZ3cF6jH1bT5dY0sA8eU2q"
 
     repo = _init_git_repo(tmp_path)
     (repo / "app").mkdir()
@@ -709,8 +709,8 @@ def test_run_independent_review_blocks_secret_in_requirements_or_removed_diff_li
 ) -> None:
     from services.review_runner import run_independent_review
 
-    removed_pat = "ghp_W9cT4mN2kV7qP3zL8rF5xJ1bH6dY0sE4uA7n"
-    req_pat = "ghp_Q3vX8pL2nM7kR5wZ9cF4jH6bT1dY0sA8eU5m"
+    removed_pat = "ghp_" + "W9cT4mN2kV7qP3zL8rF5xJ1bH6dY0sE4uA7n"
+    req_pat = "ghp_" + "Q3vX8pL2nM7kR5wZ9cF4jH6bT1dY0sA8eU5m"
 
     repo = _init_git_repo(tmp_path)
     (repo / "legacy.py").write_text(f"OLD = '{removed_pat}'\n", encoding="utf-8")
