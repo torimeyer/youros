@@ -15,9 +15,9 @@ export function DemoModeBanner({ onPairMac, className = '' }: DemoModeBannerProp
     <div
       role="status"
       data-testid="demo-mode-banner"
-      className={`w-full border-b border-amber-200 dark:border-amber-800/70 bg-amber-50/95 dark:bg-amber-950/90 text-amber-900 dark:text-amber-100 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] ${className}`}
+      className={`fixed top-[calc(env(safe-area-inset-top,0px)+0.35rem)] left-1/2 -translate-x-1/2 z-[70] max-w-[calc(100vw-1rem)] shadow-lg rounded-full border border-amber-300 dark:border-amber-700/80 bg-amber-50/95 dark:bg-amber-950/95 backdrop-blur-md text-amber-900 dark:text-amber-100 ${className}`}
     >
-      <div className="mx-auto flex max-w-5xl items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium">
+      <div className="flex items-center justify-center gap-2 px-3 py-1 text-xs font-medium whitespace-nowrap">
         <span className="inline-flex items-center gap-1.5">
           <span
             aria-hidden="true"

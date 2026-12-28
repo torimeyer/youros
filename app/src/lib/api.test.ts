@@ -1121,5 +1121,84 @@ describe('api client', () => {
       await expect(req).rejects.toMatchObject({ name: 'AbortError' })
       expect(calls).toBe(1)
     })
+
+    it('aborts and discards a delayed Mac A JSON body when switching to Mac B mid-body-read', async () => {
+      await enableNativePairing('https://mac-a.tail123.ts.net', 'tok-mac-a')
+      let resolveJson!: (val: unknown) => void
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'Content-Type': 'application/json' }),
+        json: () =>
+          new Promise((resolve) => {
+            resolveJson = resolve
+          }),
+        text: () => Promise.resolve('{}'),
+      }) as unknown as typeof fetch
+
+      const bus = await import('./sidebarBus')
+      const tasksListener = vi.fn()
+      const off = bus.onTasksChange(tasksListener)
+      try {
+        const req = api.post('/tasks', { title: 'From Mac A' })
+        // Let fetch resolve so requestOnce is now awaiting res.json()
+        await new Promise((r) => setTimeout(r, 10))
+
+        // Switch to Mac B while response body is still streaming
+        await saveNativePairing('https://mac-b.tail123.ts.net', 'tok-mac-b')
+
+        // Delayed Mac A body finally resolves; must be discarded!
+        resolveJson({ id: 'mac-a-task', title: 'From Mac A' })
+
+        await expect(req).rejects.toMatchObject({ name: 'AbortError' })
+        expect(tasksListener).not.toHaveBeenCalled()
+        expect(getServerOrigin()).toBe('https://mac-b.tail123.ts.net')
+        expect(getNativeBearerToken()).toBe('tok-mac-b')
+      } finally {
+        off()
+      }
+    })
+
+    it('never revokes Mac B when a delayed Mac A 401 response body resolves after switching Macs', async () => {
+      await enableNativePairing('https://mac-a.tail123.ts.net', 'tok-mac-a')
+      const revokedListener = vi.fn()
+      window.addEventListener(REMOTE_REVOKED_EVENT, revokedListener)
+
+      let resolveCloneText!: (text: string) => void
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 401,
+        headers: new Headers({
+          'Content-Type': 'application/json',
+          'X-YourOS-Remote-Auth-Error': 'revoked',
+        }),
+        clone: () => ({
+          text: () =>
+            new Promise<string>((resolve) => {
+              resolveCloneText = resolve
+            }),
+        }),
+        text: () => Promise.resolve(JSON.stringify({ detail: 'Session revoked', code: 'remote_session_revoked' })),
+      }) as unknown as typeof fetch
+
+      try {
+        const req = api.get('/tasks')
+        // Let fetch resolve so inspectAndHandleRemoteRevocation is now awaiting cloned.text()
+        await new Promise((r) => setTimeout(r, 10))
+
+        // Switch to Mac B before Mac A's 401 body finishes reading
+        await saveNativePairing('https://mac-b.tail123.ts.net', 'tok-mac-b')
+
+        // Now Mac A's delayed 401 body resolves
+        resolveCloneText(JSON.stringify({ detail: 'Session revoked', code: 'remote_session_revoked' }))
+
+        await expect(req).rejects.toMatchObject({ name: 'AbortError' })
+        expect(revokedListener).not.toHaveBeenCalled()
+        expect(getServerOrigin()).toBe('https://mac-b.tail123.ts.net')
+        expect(getNativeBearerToken()).toBe('tok-mac-b')
+      } finally {
+        window.removeEventListener(REMOTE_REVOKED_EVENT, revokedListener)
+      }
+    })
   })
 })

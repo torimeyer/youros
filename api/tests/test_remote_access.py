@@ -1901,3 +1901,252 @@ def test_normalize_origin_capacitor_and_ticket_log_redaction():
     formatted = rec.getMessage()
     assert "my_raw_ticket_999" not in formatted
     assert "ticket=[REDACTED]" in formatted
+
+
+def test_downgrade_to_view_immediately_removes_push_subscriptions(tmp_path, monkeypatch):
+    """Downgrading a paired device to view immediately removes its Web Push and APNs registrations."""
+    from services import push as push_mod
+
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    remote_client = TestClient(_build_test_app(remote_listener=True))
+    dev1 = _pair_new_device(local_client, remote_client, label="Phone 1", permission="control")
+    dev2 = _pair_new_device(
+        local_client,
+        TestClient(_build_test_app(remote_listener=True)),
+        label="Phone 2",
+        permission="control",
+        enable_remote=False,
+    )
+
+    monkeypatch.setattr(push_mod, "SUBSCRIPTIONS_FILE", tmp_path / "push_subscriptions.json")
+    monkeypatch.setattr(push_mod, "MYOS_DIR", tmp_path)
+
+    push_mod.push_service.add_subscription(
+        {"endpoint": "https://push.example.com/dev1", "keys": {}, "device_id": dev1["device_id"]}
+    )
+    push_mod.push_service.add_subscription(
+        {"endpoint": "https://push.example.com/dev2", "keys": {}, "device_id": dev2["device_id"]}
+    )
+    push_mod.push_service.register_apns("aa" * 32, "rt-1", device_id=dev1["device_id"])
+    push_mod.push_service.register_apns("bb" * 32, "rt-2", device_id=dev2["device_id"])
+
+    # Downgrade to interact keeps push subscriptions intact
+    resp_interact = local_client.patch(
+        f"/api/remote-access/devices/{dev1['device_id']}/permission",
+        json={"permission": "interact"},
+    )
+    assert resp_interact.status_code == 200
+    assert len(push_mod.push_service.list_subscriptions()) == 2
+    assert len(push_mod.push_service.list_apns_subscriptions()) == 2
+
+    # Downgrade to view immediately removes BOTH Web Push and APNs subscriptions for dev1 only
+    resp_view = local_client.patch(
+        f"/api/remote-access/devices/{dev1['device_id']}/permission",
+        json={"permission": "view"},
+    )
+    assert resp_view.status_code == 200
+    assert [s["device_id"] for s in push_mod.push_service.list_subscriptions()] == [dev2["device_id"]]
+    assert [s["device_id"] for s in push_mod.push_service.list_apns_subscriptions()] == [dev2["device_id"]]
+
+
+@pytest.mark.asyncio
+async def test_interact_device_cannot_trigger_reminders_pr_reviews_or_memory_writes(monkeypatch):
+    """Interact devices cannot trigger reminders, PR reviews, or memory writes, while tasks stay allowed."""
+    from routers import chat as chat_router
+    from services import pr_review as pr_review_svc
+    from services import reminders as reminders_svc
+
+    remind_created: list[dict[str, Any]] = []
+    pr_reviewed: list[tuple[str, str, int]] = []
+    memory_calls: list[str] = []
+    task_added: list[str] = []
+    task_listed: list[bool] = []
+    model_calls: list[dict[str, Any]] = []
+
+    def _spy_create_reminder(**kwargs):
+        remind_created.append(kwargs)
+        return {"text": kwargs.get("text", ""), "channel": "default"}
+
+    async def _spy_review_pr(owner: str, repo: str, pr_number: int):
+        pr_reviewed.append((owner, repo, pr_number))
+        return {"summary": "ok"}
+
+    async def _spy_memory_trigger(text: str, websocket):
+        memory_calls.append(text)
+
+    async def _spy_add_task(text: str, websocket) -> bool:
+        if text.lower().startswith("add task:"):
+            task_added.append(text)
+            await websocket.send_json({"type": "token", "data": "Added task"})
+            await websocket.send_json({"type": "done"})
+            return True
+        return False
+
+    async def _spy_list_tasks(text: str, websocket) -> bool:
+        if "show my tasks" in text.lower():
+            task_listed.append(True)
+            await websocket.send_json({"type": "token", "data": "Open tasks"})
+            await websocket.send_json({"type": "done"})
+            return True
+        return False
+
+    async def _fake_call_model(model_key, messages, ws, **kwargs):
+        model_calls.append({"model_key": model_key, "messages": messages, "kwargs": kwargs})
+        await ws.send_json({"type": "token", "data": "text-only reply"})
+        await ws.send_json({"type": "done"})
+        return "text-only reply"
+
+    monkeypatch.setattr(reminders_svc, "create_reminder", _spy_create_reminder)
+    monkeypatch.setattr(pr_review_svc, "review_pr", _spy_review_pr)
+    monkeypatch.setattr(chat_router, "_handle_memory_trigger", _spy_memory_trigger)
+    monkeypatch.setattr(chat_router, "_handle_add_task", _spy_add_task)
+    monkeypatch.setattr(chat_router, "_handle_list_tasks", _spy_list_tasks)
+    monkeypatch.setattr(chat_router, "call_model", _fake_call_model)
+
+    class _FakeWebSocket:
+        def __init__(self, payloads: list[dict[str, Any]]) -> None:
+            self._payloads = list(payloads)
+            self.sent: list[dict[str, Any]] = []
+            self.client_state = None
+
+        async def accept(self) -> None:
+            from starlette.websockets import WebSocketState
+
+            self.client_state = WebSocketState.CONNECTED
+
+        async def receive_json(self) -> dict[str, Any]:
+            if not self._payloads:
+                raise WebSocketDisconnect(code=1000)
+            return self._payloads.pop(0)
+
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            self.sent.append(payload)
+
+    # 1. Direct helper checks under interact permission
+    tok = REMOTE_REQUEST_CTX.set(
+        {"is_remote": True, "device_id": "dev_interact", "permission": "interact"}
+    )
+    try:
+        direct_ws = _FakeWebSocket([])
+        assert (
+            await chat_router._handle_remind_me("remind me to buy milk at 5pm", direct_ws)
+            is False
+        )
+        assert (
+            await chat_router._handle_pr_review(
+                "review https://github.com/acme/repo/pull/42", direct_ws
+            )
+            is False
+        )
+        assert remind_created == []
+        assert pr_reviewed == []
+
+        # 2. End-to-end chat_websocket turn under interact permission
+        ws = _FakeWebSocket(
+            [
+                {
+                    "messages": [{"role": "user", "content": "remind me to buy milk at 5pm"}],
+                    "fallback_model": "claude",
+                    "tools": True,
+                    "plan_mode": True,
+                },
+                {
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": "please check https://github.com/acme/repo/pull/42",
+                        }
+                    ],
+                    "fallback_model": "claude",
+                    "tools": True,
+                },
+                {
+                    "messages": [
+                        {"role": "user", "content": "remember I always prefer dark mode"}
+                    ],
+                    "fallback_model": "claude",
+                    "tools": True,
+                },
+                {
+                    "messages": [{"role": "user", "content": "add task: call mom"}],
+                    "fallback_model": "claude",
+                },
+                {
+                    "messages": [{"role": "user", "content": "show my tasks"}],
+                    "fallback_model": "claude",
+                },
+            ]
+        )
+        await chat_router.chat_websocket(ws)
+
+        # Reminders, PR reviews, and memory mutations NEVER ran for interact
+        assert remind_created == []
+        assert pr_reviewed == []
+        assert memory_calls == []
+        # All 3 blocked triggers fell through to strictly text-only model calls
+        assert len(model_calls) == 3
+        assert all(call["kwargs"].get("use_tools") is False for call in model_calls)
+        assert all(call["kwargs"].get("plan_mode") is False for call in model_calls)
+        # Task add/list remained allowed for interact
+        assert task_added == ["add task: call mom"]
+        assert task_listed == [True]
+    finally:
+        REMOTE_REQUEST_CTX.reset(tok)
+
+    # 3. Verify control permission still allows reminders, PR reviews, and memory triggers
+    tok_ctrl = REMOTE_REQUEST_CTX.set(
+        {"is_remote": True, "device_id": "dev_ctrl", "permission": "control"}
+    )
+    try:
+        ctrl_ws = _FakeWebSocket(
+            [
+                {
+                    "messages": [{"role": "user", "content": "remind me to buy milk at 5pm"}],
+                    "fallback_model": "claude",
+                },
+                {
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": "review https://github.com/acme/repo/pull/42",
+                        }
+                    ],
+                    "fallback_model": "claude",
+                },
+                {
+                    "messages": [
+                        {"role": "user", "content": "remember I always prefer dark mode"}
+                    ],
+                    "fallback_model": "claude",
+                },
+            ]
+        )
+        await chat_router.chat_websocket(ctrl_ws)
+        assert len(remind_created) == 1
+        assert pr_reviewed == [("acme", "repo", 42)]
+        assert memory_calls == ["remember I always prefer dark mode"]
+    finally:
+        REMOTE_REQUEST_CTX.reset(tok_ctrl)
+
+
+def test_remote_cors_exposes_content_disposition_for_native_exports():
+    """Remote :8010 CORS exposes Content-Disposition so native exports can read filenames."""
+    from main import app as main_app
+
+    remote_access_service.update_config(enabled=True, tailscale_host="mymac.tail123.ts.net")
+    remote_client = TestClient(ListenerTagMiddleware(main_app, listener="remote"))
+
+    resp = remote_client.get(
+        "/api/health",
+        headers={
+            "host": "mymac.tail123.ts.net",
+            "origin": "capacitor://localhost",
+        },
+    )
+    assert resp.status_code == 200
+    exposed = {
+        h.strip().lower()
+        for h in (resp.headers.get("access-control-expose-headers") or "").split(",")
+        if h.strip()
+    }
+    assert "content-disposition" in exposed

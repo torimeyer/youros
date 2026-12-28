@@ -47,10 +47,19 @@ public class DeviceCheckPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "DeviceCheckPlugin"
     public let jsName = "DeviceCheck"
     public let pluginMethods: [CAPPluginMethod] = [
-        CAPPluginMethod(name: "generateToken", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "generateToken", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getEnvironment", returnType: CAPPluginReturnPromise)
     ]
 
     private let provider: DeviceCheckTokenProviding
+
+    public static func currentApnsEnvironment() -> String {
+        #if DEBUG
+        return "sandbox"
+        #else
+        return "production"
+        #endif
+    }
 
     override public init() {
         self.provider = LiveDeviceCheckProvider()
@@ -62,19 +71,28 @@ public class DeviceCheckPlugin: CAPPlugin, CAPBridgedPlugin {
         super.init()
     }
 
+    @objc func getEnvironment(_ call: CAPPluginCall) {
+        call.resolve([
+            "environment": Self.currentApnsEnvironment()
+        ])
+    }
+
     @objc func generateToken(_ call: CAPPluginCall) {
+        let environment = Self.currentApnsEnvironment()
         provider.generateToken { result in
             switch result {
             case .success(let value):
                 if let token = value.token {
                     call.resolve([
                         "token": token,
-                        "supported": value.supported
+                        "supported": value.supported,
+                        "environment": environment
                     ])
                 } else {
                     call.resolve([
                         "token": NSNull(),
-                        "supported": value.supported
+                        "supported": value.supported,
+                        "environment": environment
                     ])
                 }
             case .failure(let error):

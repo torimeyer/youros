@@ -526,6 +526,9 @@ class TestApnsPushBackend:
 
         with patch.object(httpx, "Client", _FakeHttpxClient), patch(
             "builtins.__import__", side_effect=block_pywebpush
+        ), patch(
+            "services.remote_access.remote_access_service.is_device_push_eligible",
+            side_effect=lambda dev_id: dev_id in {"dev-a", "dev-b"},
         ):
             delivered = svc.send_to_all(
                 title="SUPER SECRET COMMAND rm -rf /",
@@ -592,7 +595,10 @@ class TestApnsPushBackend:
         }
         late_night = datetime(2026, 5, 1, 23, 30)
 
-        with patch.object(httpx, "Client", _FakeClient):
+        with patch.object(httpx, "Client", _FakeClient), patch(
+            "services.remote_access.remote_access_service.is_device_push_eligible",
+            side_effect=lambda dev_id: dev_id == "dev-qh",
+        ):
             # Non-urgent during quiet hours -> suppressed
             assert (
                 svc.send_to_all(
@@ -628,28 +634,199 @@ class TestApnsPushBackend:
 
         assert map_to_apns_event_type("approval:123") == "approval_needed"
         assert map_to_apns_event_type("approval_needed") == "approval_needed"
+        assert map_to_apns_event_type("agent") == "agent_done"
+        assert map_to_apns_event_type("agent_done") == "agent_done"
         assert map_to_apns_event_type("agent_completed") == "agent_done"
         assert map_to_apns_event_type("agent_complete") == "agent_done"
+        assert map_to_apns_event_type("agent_finished") == "agent_done"
+        assert map_to_apns_event_type("spec_complete") == "agent_done"
         assert map_to_apns_event_type("agent_failed") == "agent_error"
         assert map_to_apns_event_type("agent_error") == "agent_error"
         assert map_to_apns_event_type("agent_question") == "agent_attention"
         assert map_to_apns_event_type("agent_attention") == "agent_attention"
         assert map_to_apns_event_type("test") == "test"
-        assert map_to_apns_event_type("arbitrary-tag", urgent=True) == "agent_attention"
-        assert map_to_apns_event_type("arbitrary-tag", urgent=False) == "agent_done"
-        for sample in (None, "", "weird", "test", "approval:x", "agent_failed", "agent_question"):
+
+        # Non-agent alerts (reminders, briefings, Jira/Confluence, app updates,
+        # overdue tasks, sync, and general notifications) map to agent_attention.
+        for non_agent_tag in (
+            "reminder",
+            "briefing",
+            "jira_update",
+            "confluence_update",
+            "upgrade",
+            "sync",
+            "task_overdue",
+            "yourOS",
+            "arbitrary-tag",
+            "",
+            None,
+        ):
+            assert map_to_apns_event_type(non_agent_tag, urgent=False) == "agent_attention"
+            assert map_to_apns_event_type(non_agent_tag, urgent=True) == "agent_attention"
+
+        for sample in (None, "", "weird", "test", "approval:x", "agent_failed", "agent_question", "reminder"):
             assert map_to_apns_event_type(sample) in APNS_ALLOWED_EVENT_TYPES
+
+    def test_apns_register_deduplicates_same_token_across_repairings(self, tmp_path):
+        """Re-pairing one phone with a new device_id replaces the old APNs entry so alerts never duplicate."""
+        import httpx
+
+        svc = make_push_service(tmp_path)
+        phone_token = "dd" * 32
+
+        svc.register_apns(phone_token, "relay-old", environment="production", device_id="dev_old")
+        svc.register_apns(phone_token.upper(), "relay-new", environment="production", device_id="dev_new")
+
+        entries = svc.list_apns_subscriptions()
+        assert len(entries) == 1
+        assert entries[0]["device_id"] == "dev_new"
+        assert entries[0]["relay_token"] == "relay-new"
+        assert entries[0]["apns_token"] == phone_token
+
+        sent: list[dict] = []
+
+        class _FakeResp:
+            status_code = 200
+
+        class _FakeClient:
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def post(self, url, headers=None, json=None):
+                sent.append(dict(json or {}))
+                return _FakeResp()
+
+        with patch.object(httpx, "Client", _FakeClient), patch(
+            "services.remote_access.remote_access_service.is_device_push_eligible",
+            return_value=True,
+        ):
+            delivered = svc.send_to_all(title="Done", body="Finished", tag="agent_completed")
+
+        assert delivered == 1
+        assert len(sent) == 1
+
+    def test_send_to_all_skips_and_prunes_expired_revoked_and_view_only_devices(
+        self, tmp_path, monkeypatch
+    ):
+        """send_to_all skips and prunes expired, revoked, view-only, and unknown remote devices."""
+        import httpx
+        from services.remote_access import SESSION_TTL_DAYS, remote_access_service
+
+        monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+        now_box = [1_750_000_000.0]
+        monkeypatch.setattr(remote_access_service, "_clock", lambda: now_box[0])
+        remote_access_service.reset_runtime_state()
+        remote_access_service.update_config(enabled=True)
+
+        def _pair(label: str, perm: str) -> str:
+            code = remote_access_service.generate_pairing_code(label=label, permission=perm)["code"]
+            info, _raw = remote_access_service.pair_device(code)
+            return info["device_id"]
+
+        # Create an expired device first, then advance clock past 30 days.
+        dev_expired = _pair("Expired Phone", "control")
+        now_box[0] += SESSION_TTL_DAYS * 86400 + 60
+
+        dev_ctrl = _pair("Control Phone", "control")
+        dev_interact = _pair("Interact Phone", "interact")
+        dev_view = _pair("View Phone", "view")
+        dev_revoked = _pair("Revoked Phone", "control")
+
+        # Mark dev_revoked as revoked directly in store without calling push cleanup so
+        # we verify dispatch-time verification + pruning catches stale entries too.
+        store = remote_access_service._load_store()
+        for rec in store["devices"]:
+            if rec["device_id"] == dev_revoked:
+                rec["revoked"] = True
+        remote_access_service._save_store(store)
+
+        svc = make_push_service(tmp_path)
+
+        # Register APNs + Web Push for local, eligible remote, and ineligible remote devices.
+        svc.register_apns("10" * 32, "rt-local", device_id="local")
+        svc.register_apns("11" * 32, "rt-ctrl", device_id=dev_ctrl)
+        svc.register_apns("12" * 32, "rt-interact", device_id=dev_interact)
+        svc.register_apns("13" * 32, "rt-view", device_id=dev_view)
+        svc.register_apns("14" * 32, "rt-revoked", device_id=dev_revoked)
+        svc.register_apns("15" * 32, "rt-expired", device_id=dev_expired)
+        svc.register_apns("16" * 32, "rt-unknown", device_id="dev_missing_999")
+
+        svc.add_subscription({"endpoint": "https://push.example.com/local", "keys": {}})
+        svc.add_subscription({"endpoint": "https://push.example.com/ctrl", "keys": {}, "device_id": dev_ctrl})
+        svc.add_subscription({"endpoint": "https://push.example.com/interact", "keys": {}, "device_id": dev_interact})
+        svc.add_subscription({"endpoint": "https://push.example.com/view", "keys": {}, "device_id": dev_view})
+        svc.add_subscription({"endpoint": "https://push.example.com/revoked", "keys": {}, "device_id": dev_revoked})
+        svc.add_subscription({"endpoint": "https://push.example.com/expired", "keys": {}, "device_id": dev_expired})
+        svc.add_subscription({"endpoint": "https://push.example.com/unknown", "keys": {}, "device_id": "dev_missing_999"})
+
+        apns_tokens_sent: list[str] = []
+        web_endpoints_sent: list[str] = []
+
+        class _FakeResp:
+            status_code = 200
+
+        class _FakeClient:
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def post(self, url, headers=None, json=None):
+                apns_tokens_sent.append(json["apns_token"])
+                return _FakeResp()
+
+        def fake_webpush(subscription_info, **kwargs):
+            web_endpoints_sent.append(subscription_info["endpoint"])
+
+        fake_pywebpush = MagicMock(webpush=fake_webpush, WebPushException=Exception)
+
+        with patch.object(httpx, "Client", _FakeClient), patch.object(
+            svc, "get_vapid_keys", return_value={"public": "p", "private": "k"}
+        ), patch.dict("sys.modules", {"pywebpush": fake_pywebpush}):
+            delivered = svc.send_to_all(title="Alert", body="Update", tag="reminder")
+
+        assert delivered == 6  # 3 APNs + 3 Web Push
+        assert set(apns_tokens_sent) == {"10" * 32, "11" * 32, "12" * 32}
+        assert set(web_endpoints_sent) == {
+            "https://push.example.com/local",
+            "https://push.example.com/ctrl",
+            "https://push.example.com/interact",
+        }
+
+        # Expired, revoked, view-only, and unknown device subscriptions were pruned!
+        remaining_apns_devs = {s["device_id"] for s in svc.list_apns_subscriptions()}
+        assert remaining_apns_devs == {"local", dev_ctrl, dev_interact}
+
+        remaining_web_eps = {s["endpoint"] for s in svc.list_subscriptions()}
+        assert remaining_web_eps == {
+            "https://push.example.com/local",
+            "https://push.example.com/ctrl",
+            "https://push.example.com/interact",
+        }
 
 
 @pytest.mark.asyncio
 async def test_register_and_unregister_apns_endpoints_validation_and_remote_binding(
     client, tmp_path, monkeypatch
 ):
+    import httpx
     from services import push as push_mod
     from services.remote_access import REMOTE_REQUEST_CTX
 
+    monkeypatch.delenv("YOUROS_APNS_RELAY_URL", raising=False)
     svc = make_push_service(tmp_path)
-    valid_token = "ab" * 32
+    local_token = "ab" * 32
+    remote_token = "cd" * 32
 
     with patch("routers.push.push_service", svc):
         # Invalid hex token -> 400
@@ -669,26 +846,24 @@ async def test_register_and_unregister_apns_endpoints_validation_and_remote_bind
         # Empty relay_token -> 400
         empty_rt = await client.post(
             "/api/push/register-apns",
-            json={"apns_token": valid_token, "relay_token": "   "},
+            json={"apns_token": local_token, "relay_token": "   "},
         )
         assert empty_rt.status_code == 400
 
-        # Non-HTTPS relay_url -> 400
-        bad_url = await client.post(
+        # Invalid Mac-side YOUROS_APNS_RELAY_URL env var is rejected by get_apns_relay_url
+        monkeypatch.setenv("YOUROS_APNS_RELAY_URL", "http://insecure.example.com")
+        bad_env = await client.post(
             "/api/push/register-apns",
-            json={
-                "apns_token": valid_token,
-                "relay_token": "rt-1",
-                "relay_url": "http://insecure.example.com",
-            },
+            json={"apns_token": local_token, "relay_token": "rt-1"},
         )
-        assert bad_url.status_code == 400
+        assert bad_env.status_code == 400
+        monkeypatch.delenv("YOUROS_APNS_RELAY_URL", raising=False)
 
         # Local call binds to device_id="local"
         local_ok = await client.post(
             "/api/push/register-apns",
             json={
-                "apns_token": valid_token,
+                "apns_token": local_token,
                 "relay_token": "rt-local",
                 "environment": "sandbox",
             },
@@ -700,7 +875,7 @@ async def test_register_and_unregister_apns_endpoints_validation_and_remote_bind
             "environment": "sandbox",
         }
 
-        # Remote call binds to REMOTE_REQUEST_CTX["device_id"]
+        # Remote call binds to REMOTE_REQUEST_CTX["device_id"] and IGNORES caller-supplied relay_url
         ctx_tok = REMOTE_REQUEST_CTX.set(
             {
                 "is_remote": True,
@@ -713,10 +888,10 @@ async def test_register_and_unregister_apns_endpoints_validation_and_remote_bind
             remote_ok = await client.post(
                 "/api/push/register-apns",
                 json={
-                    "apns_token": valid_token,
+                    "apns_token": remote_token,
                     "relay_token": "rt-remote",
                     "environment": "production",
-                    "relay_url": "https://relay.example.com/",
+                    "relay_url": "https://attacker.example.com/",
                 },
             )
             assert remote_ok.status_code == 200
@@ -725,13 +900,52 @@ async def test_register_and_unregister_apns_endpoints_validation_and_remote_bind
                 "device_id": "dev_ios_99",
                 "environment": "production",
             }
-            # Both local and dev_ios_99 entries coexist (keyed by (device_id, apns_token))
-            assert len(svc.list_apns_subscriptions()) == 2
+            # Different tokens on local and dev_ios_99 coexist
+            all_subs = svc.list_apns_subscriptions()
+            assert len(all_subs) == 2
+            remote_entry = next(s for s in all_subs if s["device_id"] == "dev_ios_99")
+            # Caller-supplied relay_url MUST NOT be stored or used
+            assert remote_entry["relay_url"] == push_mod.DEFAULT_APNS_RELAY_URL
+
+            # Even if a legacy disk record had a foreign relay_url, dispatch ALWAYS uses trusted Mac URL
+            remote_entry["relay_url"] = "https://legacy-attacker.example.com"
+            svc._save_apns_subscriptions(all_subs)
+
+            posted_urls: list[str] = []
+
+            class _FakeResp:
+                status_code = 200
+
+            class _FakeClient:
+                def __init__(self, *args, **kwargs) -> None:
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def post(self, url, headers=None, json=None):
+                    posted_urls.append(url)
+                    return _FakeResp()
+
+            with patch.object(httpx, "Client", _FakeClient), patch(
+                "services.remote_access.remote_access_service.is_device_push_eligible",
+                return_value=True,
+            ):
+                delivered = svc.send_to_all(title="Check", body="No SSRF", tag="test")
+
+            assert delivered == 2
+            assert posted_urls == [
+                "https://push.getyouros.com/v1/push",
+                "https://push.getyouros.com/v1/push",
+            ]
 
             # Unregister from remote device removes ONLY dev_ios_99 entry
             unreg_remote = await client.post(
                 "/api/push/unregister-apns",
-                json={"apns_token": valid_token},
+                json={"apns_token": remote_token},
             )
             assert unreg_remote.status_code == 200
             assert unreg_remote.json() == {"result": "ok", "found": True}
@@ -746,8 +960,49 @@ async def test_register_and_unregister_apns_endpoints_validation_and_remote_bind
         # Unregister from local removes the local entry
         unreg_local = await client.post(
             "/api/push/unregister-apns",
-            json={"apns_token": valid_token},
+            json={"apns_token": local_token},
         )
         assert unreg_local.status_code == 200
         assert unreg_local.json() == {"result": "ok", "found": True}
         assert svc.list_apns_subscriptions() == []
+
+
+@pytest.mark.asyncio
+async def test_test_push_endpoint_runs_off_event_loop(client):
+    """POST /api/push/test delegates send_to_all to a worker thread without blocking the event loop."""
+    import asyncio
+    import threading
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_send_to_all(**kwargs):
+        entered.set()
+        assert release.wait(timeout=3.0), "Event loop was blocked and could not release worker thread"
+        return 1
+
+    with patch("routers.push.push_service") as mock_svc:
+        mock_svc.send_to_all.side_effect = slow_send_to_all
+        mock_svc.get_public_key.return_value = "pub-key-nonblocking"
+
+        push_task = asyncio.create_task(
+            client.post("/api/push/test", json={"title": "Slow", "body": "Check"})
+        )
+
+        # Wait until send_to_all is running in its worker thread while our event loop stays responsive
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set(), "send_to_all never started"
+
+        # Another async request completes immediately while send_to_all is still blocked
+        other_resp = await client.get("/api/push/vapid-public-key")
+        assert other_resp.status_code == 200
+        assert other_resp.json() == {"public_key": "pub-key-nonblocking"}
+
+        release.set()
+        push_resp = await push_task
+
+    assert push_resp.status_code == 200
+    assert push_resp.json() == {"result": "ok", "delivered": 1}

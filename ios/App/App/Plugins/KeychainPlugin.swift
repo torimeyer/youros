@@ -2,7 +2,7 @@ import Foundation
 import Security
 import Capacitor
 
-enum KeychainStoreError: LocalizedError {
+enum KeychainStoreError: LocalizedError, Equatable {
     case invalidEncoding
     case unexpectedStatus(operation: String, status: OSStatus)
 
@@ -97,6 +97,13 @@ struct KeychainStore {
         throw KeychainStoreError.unexpectedStatus(operation: "write", status: addStatus)
     }
 
+    static func validateDeleteStatus(_ status: OSStatus) throws {
+        if status == errSecSuccess || status == errSecItemNotFound {
+            return
+        }
+        throw KeychainStoreError.unexpectedStatus(operation: "delete", status: status)
+    }
+
     func delete(key: String) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -105,10 +112,7 @@ struct KeychainStore {
         ]
 
         let status = SecItemDelete(query as CFDictionary)
-        if status == errSecSuccess || status == errSecItemNotFound {
-            return
-        }
-        throw KeychainStoreError.unexpectedStatus(operation: "delete", status: status)
+        try Self.validateDeleteStatus(status)
     }
 }
 

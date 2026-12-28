@@ -95,10 +95,18 @@ def validate_apns_relay_url(raw_url: Optional[str] = None) -> str:
     return candidate.rstrip("/")
 
 
+def get_apns_relay_url() -> str:
+    """Return the Mac's trusted configured APNs relay base URL."""
+    return validate_apns_relay_url(None)
+
+
 def map_to_apns_event_type(tag: Optional[str], *, urgent: bool = False) -> str:
     """Map notification tag/category and urgency to a strict fixed APNs event_type.
 
     Never passes free-form text, titles, bodies, or URLs to the APNs relay.
+    Reserves ``agent_done`` for completed agent notifications; reminders,
+    briefings, Jira/Confluence, app updates, and general notifications map to
+    ``agent_attention``.
     """
     norm = (tag or "").strip().lower()
     if norm == "test":
@@ -115,20 +123,36 @@ def map_to_apns_event_type(tag: Optional[str], *, urgent: bool = False) -> str:
         "agent_attention",
         "agent_question",
         "agent_input",
+        "agent_needs_input",
         "question",
         "attention",
         "needs_input",
         "urgent",
+        "reminder",
+        "briefing",
+        "jira_update",
+        "confluence_update",
+        "upgrade",
+        "sync",
+        "task_overdue",
     ):
         return "agent_attention"
     if (
-        norm in ("agent_done", "agent_complete", "agent_completed", "spec_complete")
+        norm
+        in (
+            "agent",
+            "agent_done",
+            "agent_complete",
+            "agent_completed",
+            "agent_finished",
+            "spec_complete",
+        )
         or "complete" in norm
         or "done" in norm
         or "finished" in norm
     ):
         return "agent_done"
-    return "agent_attention" if urgent else "agent_done"
+    return "agent_attention"
 
 
 def _get_push_executor() -> ThreadPoolExecutor:
@@ -158,6 +182,19 @@ def _parse_hhmm(value: object) -> Optional[int]:
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         return None
     return hour * 60 + minute
+
+
+def _is_remote_device_eligible(device_id: Optional[str]) -> bool:
+    """Return True for local subscriptions or active remote devices with interact/control permission."""
+    cleaned = (device_id or "").strip()
+    if not cleaned or cleaned == "local":
+        return True
+    try:
+        from services.remote_access import remote_access_service
+
+        return bool(remote_access_service.is_device_push_eligible(cleaned))
+    except Exception:
+        return False
 
 
 def _get_remote_device_metadata() -> tuple[Optional[str], Optional[str]]:
@@ -503,11 +540,10 @@ class PushService:
         relay_token: str,
         *,
         environment: str = "production",
-        relay_url: Optional[str] = None,
         device_id: Optional[str] = None,
         device_label: Optional[str] = None,
     ) -> dict:
-        """Save or update an APNs relay registration keyed by ``(device_id, apns_token)``."""
+        """Save or update an APNs relay registration, deduplicating by ``apns_token`` across devices."""
         norm_token = validate_apns_token(apns_token)
         clean_relay_token = (relay_token or "").strip() if isinstance(relay_token, str) else ""
         if not clean_relay_token:
@@ -515,7 +551,7 @@ class PushService:
         clean_env = (environment or "production").strip().lower()
         if clean_env not in APNS_ALLOWED_ENVIRONMENTS:
             raise ValueError("Invalid environment: must be 'sandbox' or 'production'")
-        norm_relay_url = validate_apns_relay_url(relay_url)
+        norm_relay_url = get_apns_relay_url()
 
         remote_id, remote_label = _get_remote_device_metadata()
         if remote_id:
@@ -537,13 +573,12 @@ class PushService:
 
         with self._store_lock:
             apns_subs = self._load_apns_subscriptions()
+            # Deduplicate strictly by apns_token across all device_ids so re-pairing
+            # one physical phone never leaves stale registrations that cause duplicate alerts.
             apns_subs = [
                 s
                 for s in apns_subs
-                if not (
-                    (s.get("device_id") or "local").strip() == resolved_device_id
-                    and (s.get("apns_token") or "").strip().lower() == norm_token
-                )
+                if (s.get("apns_token") or "").strip().lower() != norm_token
             ]
             apns_subs.append(entry)
             self._save_apns_subscriptions(apns_subs)
@@ -647,6 +682,54 @@ class PushService:
             self._recent_pushes[key] = now_mono
             return False
 
+    def _prune_web_endpoints(self, endpoints: set[str]) -> int:
+        """Reload Web Push subscriptions under lock and remove only matching endpoints."""
+        if not endpoints:
+            return 0
+        with self._store_lock:
+            current = self._load_subscriptions()
+            remaining = [s for s in current if s.get("endpoint") not in endpoints]
+            removed = len(current) - len(remaining)
+            if removed > 0:
+                self._save_subscriptions(remaining)
+            return removed
+
+    def _prune_web_entries(self, entries: set[tuple[str, str]]) -> int:
+        """Reload Web Push subscriptions under lock and remove only matching (endpoint, device_id) pairs."""
+        if not entries:
+            return 0
+        with self._store_lock:
+            current = self._load_subscriptions()
+            remaining = [
+                s
+                for s in current
+                if (s.get("endpoint") or "", (s.get("device_id") or "").strip()) not in entries
+            ]
+            removed = len(current) - len(remaining)
+            if removed > 0:
+                self._save_subscriptions(remaining)
+            return removed
+
+    def _prune_apns_keys(self, keys: set[tuple[str, str]]) -> int:
+        """Reload APNs subscriptions under lock and remove only matching (device_id, apns_token) pairs."""
+        if not keys:
+            return 0
+        with self._store_lock:
+            current = self._load_apns_subscriptions()
+            remaining = [
+                s
+                for s in current
+                if (
+                    (s.get("device_id") or "local").strip() or "local",
+                    (s.get("apns_token") or "").strip().lower(),
+                )
+                not in keys
+            ]
+            removed = len(current) - len(remaining)
+            if removed > 0:
+                self._save_apns_subscriptions(remaining)
+            return removed
+
     def _send_apns_to_all(
         self,
         apns_subs: list[dict],
@@ -656,13 +739,20 @@ class PushService:
         """Send a fixed-enum event notification to all APNs relay registrations.
 
         Independent of pywebpush/VAPID. Strips all private text: ONLY sends
-        ``apns_token``, ``event_type``, and ``environment`` to the relay.
-        On HTTP 410, prunes ONLY that specific ``(device_id, apns_token)`` entry.
+        ``apns_token``, ``event_type``, and ``environment`` to the Mac's own
+        configured relay URL. On HTTP 410, prunes ONLY that specific
+        ``(device_id, apns_token)`` entry.
         """
         if not apns_subs:
             return 0
         if event_type not in APNS_ALLOWED_EVENT_TYPES:
-            event_type = "agent_done"
+            event_type = "agent_attention"
+
+        try:
+            relay_url = get_apns_relay_url()
+        except ValueError as exc:
+            logger.warning("Invalid APNs relay URL configuration: %s", exc)
+            return 0
 
         try:
             import httpx
@@ -681,12 +771,7 @@ class PushService:
                 env = (entry.get("environment") or "production").strip().lower()
                 if env not in APNS_ALLOWED_ENVIRONMENTS:
                     env = "production"
-                raw_relay_url = entry.get("relay_url")
                 if not token or not relay_token:
-                    continue
-                try:
-                    relay_url = validate_apns_relay_url(raw_relay_url)
-                except ValueError:
                     continue
 
                 payload = {
@@ -714,19 +799,7 @@ class PushService:
                     logger.debug("APNs relay push failed for device %s: %s", device_id, exc)
 
         if stale_keys:
-            with self._store_lock:
-                current = self._load_apns_subscriptions()
-                remaining = [
-                    s
-                    for s in current
-                    if (
-                        (s.get("device_id") or "local").strip() or "local",
-                        (s.get("apns_token") or "").strip().lower(),
-                    )
-                    not in stale_keys
-                ]
-                if len(remaining) < len(current):
-                    self._save_apns_subscriptions(remaining)
+            self._prune_apns_keys(stale_keys)
 
         return delivered
 
@@ -746,8 +819,10 @@ class PushService:
         """Send a push notification to all Web Push and APNs subscriptions.
 
         Returns the number of successfully delivered pushes.
-        Silently removes subscriptions that return 404/410 (unsubscribed).
-        APNs dispatch runs independently of browser subscriptions and pywebpush.
+        Silently removes subscriptions that return 404/410 (unsubscribed) and
+        prunes subscriptions belonging to expired, revoked, or view-only remote
+        devices before delivery. APNs dispatch runs independently of browser
+        subscriptions and pywebpush.
         """
         if _external_dispatch_disabled():
             return 0
@@ -762,13 +837,42 @@ class PushService:
         # so iPhone-only users with zero browser subscriptions still receive alerts.
         apns_subs = self._load_apns_subscriptions()
         if apns_subs:
-            delivered += self._send_apns_to_all(
-                apns_subs,
-                event_type=map_to_apns_event_type(tag, urgent=urgent),
-            )
+            eligible_apns: list[dict] = []
+            ineligible_apns_keys: set[tuple[str, str]] = set()
+            for entry in apns_subs:
+                dev_id = (entry.get("device_id") or "").strip()
+                if _is_remote_device_eligible(dev_id):
+                    eligible_apns.append(entry)
+                else:
+                    ineligible_apns_keys.add(
+                        (
+                            dev_id or "local",
+                            (entry.get("apns_token") or "").strip().lower(),
+                        )
+                    )
+            if ineligible_apns_keys:
+                self._prune_apns_keys(ineligible_apns_keys)
+            if eligible_apns:
+                delivered += self._send_apns_to_all(
+                    eligible_apns,
+                    event_type=map_to_apns_event_type(tag, urgent=urgent),
+                )
 
         subs = self._load_subscriptions()
         if not subs:
+            return delivered
+
+        eligible_subs: list[dict] = []
+        ineligible_web_entries: set[tuple[str, str]] = set()
+        for sub in subs:
+            dev_id = (sub.get("device_id") or "").strip()
+            if _is_remote_device_eligible(dev_id):
+                eligible_subs.append(sub)
+            else:
+                ineligible_web_entries.add((sub.get("endpoint") or "", dev_id))
+        if ineligible_web_entries:
+            self._prune_web_entries(ineligible_web_entries)
+        if not eligible_subs:
             return delivered
 
         keys = self.get_vapid_keys()
@@ -797,7 +901,7 @@ class PushService:
 
         vapid_subject = _get_vapid_subject()
 
-        for sub in subs:
+        for sub in eligible_subs:
             webpush_sub = {
                 k: v for k, v in sub.items()
                 if k in ("endpoint", "keys", "expirationTime")
@@ -822,10 +926,10 @@ class PushService:
             except Exception as e:
                 logger.debug("Push failed for %s: %s", sub.get("endpoint", "?"), e)
 
-        # Clean up stale subscriptions
+        # Clean up stale subscriptions by reloading under lock so concurrent
+        # revocations or new registrations are never overwritten.
         if stale_endpoints:
-            subs = [s for s in subs if s.get("endpoint") not in stale_endpoints]
-            self._save_subscriptions(subs)
+            self._prune_web_endpoints(set(stale_endpoints))
 
         return delivered
 

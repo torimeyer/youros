@@ -28,12 +28,14 @@ vi.mock('@capacitor/core', () => ({
 }))
 
 import {
+  IOS_APP_VERSION,
   IOS_PROTOCOL_VERSION,
   MIN_MAC_PROTOCOL_VERSION,
   clearRemoteCsrfToken,
   fetchMacCapabilities,
   fetchRemoteSession,
   isLikelyRemoteOrigin,
+  isVersionOlder,
 } from './remoteCsrf'
 import { enterDemoMode, exitDemoMode } from './demoMode'
 import { resetNativeAuthForTests, saveNativePairing } from './serverOrigin'
@@ -56,9 +58,23 @@ describe('remoteCsrf protocol negotiation and capabilities', () => {
     vi.restoreAllMocks()
   })
 
-  it('exports protocol version constants', () => {
+  it('exports protocol and iOS app version constants', () => {
+    expect(IOS_APP_VERSION).toBe('1.0.0')
     expect(IOS_PROTOCOL_VERSION).toBe(1)
     expect(MIN_MAC_PROTOCOL_VERSION).toBe(1)
+  })
+
+  it('compares semver strings accurately with isVersionOlder', () => {
+    expect(isVersionOlder('1.0.0', '1.0.0')).toBe(false)
+    expect(isVersionOlder('1.0.0', '1.0.1')).toBe(true)
+    expect(isVersionOlder('1.0.0', '1.1.0')).toBe(true)
+    expect(isVersionOlder('1.0.0', '2.0.0')).toBe(true)
+    expect(isVersionOlder('1.2.0', '1.10.0')).toBe(true)
+    expect(isVersionOlder('1.10.0', '1.2.0')).toBe(false)
+    expect(isVersionOlder('1.0.1', '1.0.0')).toBe(false)
+    expect(isVersionOlder('v1.0.0', 'v1.0.2')).toBe(true)
+    expect(isVersionOlder('1.0.0', '')).toBe(false)
+    expect(isVersionOlder('1.0.0', 'not-a-version')).toBe(false)
   })
 
   it('treats native iOS as a remote origin', () => {
@@ -124,6 +140,26 @@ describe('remoteCsrf protocol negotiation and capabilities', () => {
           authenticated: true,
           enabled: true,
           native_protocol_version: IOS_PROTOCOL_VERSION + 1,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    ) as unknown as typeof fetch
+
+    const session = await fetchRemoteSession()
+    expect(session?.incompatible).toBe('app_outdated')
+  })
+
+  it('marks app_outdated in fetchRemoteSession when min_ios_version is newer than IOS_APP_VERSION', async () => {
+    capMock.isNativePlatform = true
+    await saveNativePairing('https://future-min-ios.tail123.ts.net', 'tok-3')
+    global.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          is_remote: true,
+          authenticated: true,
+          enabled: true,
+          native_protocol_version: IOS_PROTOCOL_VERSION,
+          min_ios_version: '1.1.0',
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       ),
@@ -204,5 +240,18 @@ describe('remoteCsrf protocol negotiation and capabilities', () => {
       ),
     )
     expect((await fetchMacCapabilities('https://newer.tail123.ts.net')).status).toBe('app_outdated')
+
+    // app_outdated (newer min_ios_version on same protocol)
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          remote_access_enabled: true,
+          native_protocol_version: IOS_PROTOCOL_VERSION,
+          min_ios_version: '1.2.0',
+        }),
+        { status: 200 },
+      ),
+    )
+    expect((await fetchMacCapabilities('https://newer-min-ios.tail123.ts.net')).status).toBe('app_outdated')
   })
 })

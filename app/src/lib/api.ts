@@ -190,6 +190,55 @@ function isRetryableError(err: unknown, retryOnTimeout: boolean): boolean {
   return false
 }
 
+function raceBodyReadWithAbort<T>(
+  promise: Promise<T>,
+  sessionSignal: AbortSignal,
+  timeoutSignal: AbortSignal,
+  epoch: number,
+): Promise<T> {
+  if (getSessionEpoch() !== epoch || sessionSignal.aborted) {
+    return Promise.reject(createAbortError('Session changed'))
+  }
+  if (timeoutSignal.aborted) {
+    return Promise.reject(createAbortError('The operation was aborted.'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => {
+      sessionSignal.removeEventListener('abort', onSessionAbort)
+      timeoutSignal.removeEventListener('abort', onTimeoutAbort)
+    }
+    const onSessionAbort = () => {
+      cleanup()
+      reject(createAbortError('Session changed'))
+    }
+    const onTimeoutAbort = () => {
+      cleanup()
+      reject(createAbortError('The operation was aborted.'))
+    }
+    sessionSignal.addEventListener('abort', onSessionAbort, { once: true })
+    timeoutSignal.addEventListener('abort', onTimeoutAbort, { once: true })
+
+    promise.then(
+      (value) => {
+        cleanup()
+        if (getSessionEpoch() !== epoch) {
+          reject(createAbortError('Session changed'))
+          return
+        }
+        resolve(value)
+      },
+      (err) => {
+        cleanup()
+        if (getSessionEpoch() !== epoch) {
+          reject(createAbortError('Session changed'))
+          return
+        }
+        reject(err)
+      },
+    )
+  })
+}
+
 async function requestOnce<T>(
   method: string,
   path: string,
@@ -197,6 +246,7 @@ async function requestOnce<T>(
   timeoutMs = REQUEST_TIMEOUT_MS,
   customHeaders?: HeadersInit,
   epoch = getSessionEpoch(),
+  sessionSignal = getSessionAbortSignal(),
 ): Promise<T> {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
@@ -208,6 +258,7 @@ async function requestOnce<T>(
     defaultJsonContentType: true,
   })
 
+  let revokedByThisResponse = false
   try {
     const res = await apiFetch(apiPath, {
       method,
@@ -216,33 +267,63 @@ async function requestOnce<T>(
       signal: controller.signal,
       credentials: 'include',
     })
+    revokedByThisResponse = _revocationHandledResponses.has(res)
+    if (!revokedByThisResponse && getSessionEpoch() !== epoch) {
+      throw createAbortError('Session changed')
+    }
     if (!res.ok) {
-      const text = await res.text()
+      const text = revokedByThisResponse
+        ? await res.text()
+        : await raceBodyReadWithAbort(
+            res.text(),
+            sessionSignal,
+            controller.signal,
+            epoch,
+          )
+      if (!revokedByThisResponse && getSessionEpoch() !== epoch) {
+        throw createAbortError('Session changed')
+      }
       const apiErr = new ApiError(res.status, text, res.headers)
       if (
         res.status === 401 &&
         !isNativeIos() &&
-        !_revocationHandledResponses.has(res) &&
+        !revokedByThisResponse &&
         !isNonSession401Path(apiPath) &&
         (isRemoteSessionActive() || Boolean(getRemoteCsrfToken())) &&
         isWebRemoteAuthFallbackMessage(apiErr.message)
       ) {
+        if (getSessionEpoch() !== epoch) {
+          throw createAbortError('Session changed')
+        }
+        revokedByThisResponse = true
         triggerRemoteSessionRevoked(apiErr.message)
       }
       throw apiErr
     }
     if (res.status === 204) {
+      if (getSessionEpoch() !== epoch) {
+        throw createAbortError('Session changed')
+      }
       notifySidebarOnWrite(method, normalizedPath)
       return undefined as T
     }
-    const data = await res.json()
+    const data = await raceBodyReadWithAbort<T>(
+      res.json(),
+      sessionSignal,
+      controller.signal,
+      epoch,
+    )
+    if (getSessionEpoch() !== epoch) {
+      throw createAbortError('Session changed')
+    }
     notifySidebarOnWrite(method, normalizedPath)
     return data
   } catch (err) {
-    // If the user switched Macs while this request was in flight, propagate
-    // the AbortError directly so callers discard it and request() never retries.
-    if (isAbortError(err) && getSessionEpoch() !== epoch) {
-      throw err
+    // If the user switched Macs while this request or body read was in flight,
+    // propagate an AbortError directly so callers discard it and request() never retries.
+    // When this 401 response itself triggered session revocation, surface the ApiError.
+    if (!revokedByThisResponse && getSessionEpoch() !== epoch) {
+      throw isAbortError(err) ? err : createAbortError('Session changed')
     }
     // AbortController.abort() causes fetch to reject with a DOMException
     // whose name is "AbortError". Convert it to our own typed error so
@@ -278,7 +359,15 @@ async function request<T>(method: string, path: string, body?: unknown, options:
       }
     }
     try {
-      return await requestOnce<T>(method, path, body, timeoutMs, options.headers, epoch)
+      return await requestOnce<T>(
+        method,
+        path,
+        body,
+        timeoutMs,
+        options.headers,
+        epoch,
+        sessionSignal,
+      )
     } catch (err) {
       lastErr = err
       if (err instanceof ApiError && err.status === 401) {

@@ -60,22 +60,22 @@ public class QrScannerPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 }
 
-private enum QrScanResult {
+enum QrScanResult {
     case scanned(String)
     case cancelled
     case failed(String)
 }
 
-private final class QrScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+final class QrScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var onResult: ((QrScanResult) -> Void)?
 
     private let captureSession = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "com.getyouros.companion.qrscanner")
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var hasFinished = false
-    private let reticleView = UIView()
-    private let instructionLabel = UILabel()
-    private let cancelButton = UIButton(type: .system)
+    let reticleView = UIView()
+    let instructionLabel = UILabel()
+    let cancelButton = UIButton(type: .system)
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         return .lightContent
@@ -175,20 +175,37 @@ private final class QrScannerViewController: UIViewController, AVCaptureMetadata
         cancelButton.addTarget(self, action: #selector(handleCancel), for: .touchUpInside)
         view.addSubview(cancelButton)
 
+        instructionLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+
         let guide = view.safeAreaLayoutGuide
+        let reticleCenterY = reticleView.centerYAnchor.constraint(equalTo: guide.centerYAnchor)
+        reticleCenterY.priority = .defaultHigh
+
+        let reticlePreferredWidth = reticleView.widthAnchor.constraint(equalToConstant: 240)
+        reticlePreferredWidth.priority = .defaultHigh
+
+        let instructionPreferredTop = instructionLabel.topAnchor.constraint(equalTo: reticleView.bottomAnchor, constant: 24)
+        instructionPreferredTop.priority = UILayoutPriority(749)
+
         NSLayoutConstraint.activate([
             cancelButton.topAnchor.constraint(equalTo: guide.topAnchor, constant: 12),
             cancelButton.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
 
-            reticleView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            reticleView.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            reticleView.widthAnchor.constraint(equalToConstant: 240),
-            reticleView.heightAnchor.constraint(equalToConstant: 240),
+            reticleView.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
+            reticleCenterY,
+            reticleView.topAnchor.constraint(greaterThanOrEqualTo: guide.topAnchor, constant: 12),
+            reticleView.widthAnchor.constraint(equalTo: reticleView.heightAnchor),
+            reticleView.widthAnchor.constraint(lessThanOrEqualToConstant: 240),
+            reticleView.widthAnchor.constraint(lessThanOrEqualTo: guide.widthAnchor, multiplier: 0.72),
+            reticleView.heightAnchor.constraint(lessThanOrEqualTo: guide.heightAnchor, multiplier: 0.48),
+            reticlePreferredWidth,
 
-            instructionLabel.topAnchor.constraint(equalTo: reticleView.bottomAnchor, constant: 24),
+            instructionLabel.topAnchor.constraint(greaterThanOrEqualTo: reticleView.bottomAnchor, constant: 12),
+            instructionPreferredTop,
+            instructionLabel.bottomAnchor.constraint(lessThanOrEqualTo: guide.bottomAnchor, constant: -12),
             instructionLabel.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 24),
             instructionLabel.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -24),
-            instructionLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            instructionLabel.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
             instructionLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 36)
         ])
     }

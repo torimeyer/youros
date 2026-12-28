@@ -1,4 +1,5 @@
 import type { CostData, UsageScope } from './types'
+import { isDemoMode } from '../../lib/demoMode'
 
 /** Last totals per view, so the page paints before the first reply arrives. */
 const PREFIX = 'myos_usage_v2_'
@@ -9,6 +10,7 @@ const OLD_PREFIXES = ['myos_cost_data_cache', 'myos_savings_data_cache']
 const MAX_CACHED_ROWS = 100
 
 function removeKeys(matches: (key: string) => boolean) {
+  if (isDemoMode()) return
   try {
     const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
     for (const key of keys) {
@@ -20,6 +22,7 @@ function removeKeys(matches: (key: string) => boolean) {
 }
 
 export function loadCachedUsage(period: string, scope: UsageScope): CostData | null {
+  if (isDemoMode()) return null
   try {
     const raw = localStorage.getItem(`${PREFIX}${period}_${scope}`)
     return raw ? (JSON.parse(raw) as CostData) : null
@@ -29,6 +32,7 @@ export function loadCachedUsage(period: string, scope: UsageScope): CostData | n
 }
 
 export function saveCachedUsage(period: string, scope: UsageScope, data: CostData) {
+  if (isDemoMode()) return
   try {
     // Rows arrive oldest first, so the newest are at the end.
     const trimmed: CostData = {

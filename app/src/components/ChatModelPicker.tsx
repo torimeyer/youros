@@ -3,6 +3,7 @@ import { api } from '../lib/api'
 import { apiFetch } from '../lib/remoteCsrf'
 import { isNativeIos } from '../lib/serverOrigin'
 import { openExternalUrl } from '../lib/nativeBridge'
+import { isDemoMode } from '../lib/demoMode'
 
 export type PickerProvider = 'claude' | 'gemini' | 'codex'
 export type ClaudeTier = 'haiku' | 'sonnet' | 'opus'
@@ -440,10 +441,12 @@ export function ChatModelPicker({
         : 'ChatGPT plan'
 
   const handleModelClick = (option: ChatModelOption) => {
-    try {
-      localStorage.setItem(getModelStorageKey(provider), option.id)
-    } catch {
-      /* ignore */
+    if (!isDemoMode()) {
+      try {
+        localStorage.setItem(getModelStorageKey(provider), option.id)
+      } catch {
+        /* ignore */
+      }
     }
     const settingsField = `${provider}_model`
     Promise.resolve(api.patch('/settings', { [settingsField]: option.id })).catch(
@@ -453,10 +456,12 @@ export function ChatModelPicker({
   }
 
   const handleClaudePathwayClick = (pathway: ClaudePathway) => {
-    try {
-      localStorage.setItem(CLAUDE_PATHWAY_STORAGE_KEY, pathway)
-    } catch {
-      /* ignore */
+    if (!isDemoMode()) {
+      try {
+        localStorage.setItem(CLAUDE_PATHWAY_STORAGE_KEY, pathway)
+      } catch {
+        /* ignore */
+      }
     }
     Promise.resolve(api.patch('/settings', { claude_pathway: pathway })).catch(
       () => {},
@@ -465,10 +470,12 @@ export function ChatModelPicker({
   }
 
   const handleGeminiPathwayClick = (pathway: GeminiPathway) => {
-    try {
-      localStorage.setItem(GEMINI_PATHWAY_STORAGE_KEY, pathway)
-    } catch {
-      /* ignore */
+    if (!isDemoMode()) {
+      try {
+        localStorage.setItem(GEMINI_PATHWAY_STORAGE_KEY, pathway)
+      } catch {
+        /* ignore */
+      }
     }
     Promise.resolve(api.patch('/settings', { gemini_pathway: pathway })).catch(
       () => {},

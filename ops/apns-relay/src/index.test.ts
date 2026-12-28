@@ -4,7 +4,7 @@ import { describe, it, before } from "node:test";
 import { createWorker, type Env } from "./index.ts";
 import { getApnsJwt, ApnsJwtCache } from "./apns.ts";
 import { RateLimiter } from "./rateLimit.ts";
-import { base64UrlDecode } from "./auth.ts";
+import { base64UrlDecode, mintRelayToken, verifyRelayToken } from "./auth.ts";
 
 const SAMPLE_TOKEN_A = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 const SAMPLE_TOKEN_B = "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f";
@@ -912,11 +912,13 @@ describe("yourOS APNs Push Relay Worker", () => {
     }
   });
 
-  it("keeps Cloudflare observability disabled and DeviceCheck enabled in wrangler.toml", () => {
+  it("keeps Cloudflare observability disabled, workers_dev disabled, and DeviceCheck enabled in wrangler.toml", () => {
     const wranglerToml = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+    assert.match(wranglerToml, /^workers_dev = false$/m);
     assert.match(wranglerToml, /\[observability\]\s*\nenabled = false/);
     assert.match(wranglerToml, /\[observability\.traces\]\s*\nenabled = false/);
     assert.match(wranglerToml, /APP_ATTEST_MODE = "devicecheck"/);
+    assert.match(wranglerToml, /push\.getyouros\.com/);
   });
 
   it("rejects malformed APNs tokens and oversized request bodies", async () => {
@@ -983,5 +985,322 @@ describe("yourOS APNs Push Relay Worker", () => {
     const rawBody = await pushRes.text();
     assert.equal(rawBody.includes(SAMPLE_TOKEN_A), false);
     assert.deepEqual(JSON.parse(rawBody), { ok: false, error: "apns_unreachable" });
+  });
+
+  it("handles strict CORS preflight on /v1/register and /health for capacitor://localhost only", async () => {
+    const worker = createWorker();
+    const env = makeEnv(testKeyPair.pkcs8Pem);
+
+    const okPreflight = await worker.fetch(
+      new Request("https://relay.getyouros.test/v1/register", {
+        method: "OPTIONS",
+        headers: { origin: "capacitor://localhost" },
+      }),
+      env,
+    );
+    assert.equal(okPreflight.status, 204);
+    assert.equal(okPreflight.headers.get("access-control-allow-origin"), "capacitor://localhost");
+    assert.equal(okPreflight.headers.get("access-control-allow-methods"), "POST, OPTIONS");
+    assert.equal(okPreflight.headers.get("access-control-allow-headers"), "Content-Type");
+    assert.equal(okPreflight.headers.get("access-control-max-age"), "86400");
+    assert.equal(okPreflight.headers.get("vary"), "Origin");
+
+    const evilPreflight = await worker.fetch(
+      new Request("https://relay.getyouros.test/v1/register", {
+        method: "OPTIONS",
+        headers: { origin: "https://evil.example" },
+      }),
+      env,
+    );
+    assert.equal(evilPreflight.status, 403);
+    assert.equal(evilPreflight.headers.get("access-control-allow-origin"), null);
+    assert.equal(evilPreflight.headers.get("vary"), "Origin");
+
+    const healthOkPreflight = await worker.fetch(
+      new Request("https://relay.getyouros.test/health", {
+        method: "OPTIONS",
+        headers: { origin: "capacitor://localhost" },
+      }),
+      env,
+    );
+    assert.equal(healthOkPreflight.status, 204);
+    assert.equal(healthOkPreflight.headers.get("access-control-allow-origin"), "capacitor://localhost");
+    assert.equal(healthOkPreflight.headers.get("vary"), "Origin");
+
+    const healthEvilPreflight = await worker.fetch(
+      new Request("https://relay.getyouros.test/health", {
+        method: "OPTIONS",
+        headers: { origin: "https://evil.example" },
+      }),
+      env,
+    );
+    assert.equal(healthEvilPreflight.status, 403);
+    assert.equal(healthEvilPreflight.headers.get("access-control-allow-origin"), null);
+    assert.equal(healthEvilPreflight.headers.get("vary"), "Origin");
+  });
+
+  it("includes CORS headers on all /v1/register responses for capacitor://localhost and never for untrusted origins", async () => {
+    const trustedHeaders = { origin: "capacitor://localhost" };
+    const untrustedHeaders = { origin: "https://evil.example" };
+    const env = makeEnv(testKeyPair.pkcs8Pem);
+
+    // 200 OK with trusted origin
+    const worker = createWorker({
+      rateLimiter: new RateLimiter({ registerPerIpPerHour: 1 }),
+    });
+    const okRes = await worker.fetch(
+      makeJsonRequest(
+        "/v1/register",
+        { apns_token: SAMPLE_TOKEN_A, bundle_id: BUNDLE_ID, environment: "production" },
+        { ...trustedHeaders, "cf-connecting-ip": "198.51.100.1" },
+      ),
+      env,
+    );
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.headers.get("access-control-allow-origin"), "capacitor://localhost");
+    assert.equal(okRes.headers.get("vary"), "Origin");
+
+    // 429 rate limited with trusted origin
+    const rateLimitedRes = await worker.fetch(
+      makeJsonRequest(
+        "/v1/register",
+        { apns_token: SAMPLE_TOKEN_A, bundle_id: BUNDLE_ID, environment: "production" },
+        { ...trustedHeaders, "cf-connecting-ip": "198.51.100.1" },
+      ),
+      env,
+    );
+    assert.equal(rateLimitedRes.status, 429);
+    assert.equal(rateLimitedRes.headers.get("access-control-allow-origin"), "capacitor://localhost");
+
+    // 400 bad request with trusted origin
+    const badRes = await worker.fetch(
+      makeJsonRequest(
+        "/v1/register",
+        { apns_token: "bad", bundle_id: BUNDLE_ID, environment: "production" },
+        { ...trustedHeaders, "cf-connecting-ip": "198.51.100.2" },
+      ),
+      env,
+    );
+    assert.equal(badRes.status, 400);
+    assert.equal(badRes.headers.get("access-control-allow-origin"), "capacitor://localhost");
+
+    // 403 wrong bundle_id with trusted origin
+    const forbiddenRes = await worker.fetch(
+      makeJsonRequest(
+        "/v1/register",
+        { apns_token: SAMPLE_TOKEN_A, bundle_id: "com.evil.app", environment: "production" },
+        { ...trustedHeaders, "cf-connecting-ip": "198.51.100.3" },
+      ),
+      env,
+    );
+    assert.equal(forbiddenRes.status, 403);
+    assert.equal(forbiddenRes.headers.get("access-control-allow-origin"), "capacitor://localhost");
+
+    // 413 payload too large with trusted origin
+    const hugeRes = await worker.fetch(
+      new Request("https://relay.getyouros.test/v1/register", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "cf-connecting-ip": "198.51.100.4",
+          ...trustedHeaders,
+        },
+        body: JSON.stringify({
+          apns_token: SAMPLE_TOKEN_A,
+          bundle_id: BUNDLE_ID,
+          environment: "production",
+          app_attest: { key_id: "k".repeat(20), attestation: "a".repeat(40_000) },
+        }),
+      }),
+      env,
+    );
+    assert.equal(hugeRes.status, 413);
+    assert.equal(hugeRes.headers.get("access-control-allow-origin"), "capacitor://localhost");
+
+    // 502 upstream DeviceCheck unreachable with trusted origin
+    const upstreamFailWorker = createWorker({
+      fetchFn: async () => {
+        throw new Error("upstream unreachable");
+      },
+    });
+    const dcFailRes = await upstreamFailWorker.fetch(
+      makeJsonRequest(
+        "/v1/register",
+        {
+          apns_token: SAMPLE_TOKEN_A,
+          bundle_id: BUNDLE_ID,
+          environment: "production",
+          device_token: Buffer.from("apple-devicecheck-token-bytes-0123456789").toString("base64"),
+        },
+        { ...trustedHeaders, "cf-connecting-ip": "198.51.100.5" },
+      ),
+      makeEnv(testKeyPair.pkcs8Pem, { APP_ATTEST_MODE: "devicecheck" }),
+    );
+    assert.equal(dcFailRes.status, 502);
+    assert.equal(dcFailRes.headers.get("access-control-allow-origin"), "capacitor://localhost");
+
+    // Untrusted origin on POST /v1/register must NEVER receive Access-Control-Allow-Origin
+    const untrustedRes = await createWorker().fetch(
+      makeJsonRequest(
+        "/v1/register",
+        { apns_token: SAMPLE_TOKEN_A, bundle_id: BUNDLE_ID, environment: "production" },
+        { ...untrustedHeaders, "cf-connecting-ip": "198.51.100.6" },
+      ),
+      env,
+    );
+    assert.equal(untrustedRes.status, 200);
+    assert.equal(untrustedRes.headers.get("access-control-allow-origin"), null);
+    assert.equal(untrustedRes.headers.get("vary"), "Origin");
+  });
+
+  it("embeds 30-day exp claim in minted relay tokens and rejects expired tokens with 401", async () => {
+    const startSec = 1_750_000_000;
+    const thirtyDaysSec = 30 * 24 * 60 * 60;
+    let fakeNowMs = startSec * 1000;
+
+    // Direct verifyRelayToken unit check with deterministic nowSec
+    const minted = await mintRelayToken({
+      apnsToken: SAMPLE_TOKEN_A,
+      bundleId: BUNDLE_ID,
+      environment: "production",
+      secret: TEST_SECRET,
+      nowMs: fakeNowMs,
+    });
+    assert.equal(minted.payload.iat, startSec);
+    assert.equal(minted.payload.exp, startSec + thirtyDaysSec);
+
+    const beforeExpiry = await verifyRelayToken({
+      token: minted.relay_token,
+      secret: TEST_SECRET,
+      nowSec: startSec + thirtyDaysSec - 1,
+    });
+    assert.equal(beforeExpiry.ok, true);
+
+    const atExpiry = await verifyRelayToken({
+      token: minted.relay_token,
+      secret: TEST_SECRET,
+      nowSec: startSec + thirtyDaysSec,
+    });
+    assert.equal(atExpiry.ok, false);
+    if (!atExpiry.ok) {
+      assert.equal(atExpiry.status, 401);
+    }
+
+    // End-to-end Worker push check: valid before 30d, rejected with 401 after 30d
+    const worker = createWorker({
+      fetchFn: async () => new Response(null, { status: 200 }),
+      nowMs: () => fakeNowMs,
+    });
+    const env = makeEnv(testKeyPair.pkcs8Pem);
+
+    const regRes = await worker.fetch(
+      makeJsonRequest("/v1/register", {
+        apns_token: SAMPLE_TOKEN_A,
+        bundle_id: BUNDLE_ID,
+        environment: "production",
+      }),
+      env,
+    );
+    assert.equal(regRes.status, 200);
+    const { relay_token } = (await regRes.json()) as { relay_token: string };
+
+    // 29 days later -> still accepted
+    fakeNowMs = (startSec + 29 * 24 * 60 * 60) * 1000;
+    const validPush = await worker.fetch(
+      makeJsonRequest(
+        "/v1/push",
+        { apns_token: SAMPLE_TOKEN_A, environment: "production", event_type: "test" },
+        { authorization: `Bearer ${relay_token}` },
+      ),
+      env,
+    );
+    assert.equal(validPush.status, 200);
+
+    // 30 days + 1 second later -> rejected with 401
+    fakeNowMs = (startSec + thirtyDaysSec + 1) * 1000;
+    const expiredPush = await worker.fetch(
+      makeJsonRequest(
+        "/v1/push",
+        { apns_token: SAMPLE_TOKEN_A, environment: "production", event_type: "test" },
+        { authorization: `Bearer ${relay_token}` },
+      ),
+      env,
+    );
+    assert.equal(expiredPush.status, 401);
+  });
+
+  it("gives approval_needed its own burst bucket so routine updates cannot crowd out urgent approvals", async () => {
+    const fakeNow = 1_750_000_000_000;
+    const limiter = new RateLimiter({
+      nowMs: () => fakeNow,
+      pushPerDevicePerMinute: 5,
+      pushApprovalPerDevicePerMinute: 10,
+      pushPerDevicePerHour: 30,
+      pushGlobalPerMinute: 500,
+    });
+    const worker = createWorker({
+      fetchFn: async () => new Response(null, { status: 200 }),
+      rateLimiter: limiter,
+      nowMs: () => fakeNow,
+    });
+    const env = makeEnv(testKeyPair.pkcs8Pem);
+
+    const regRes = await worker.fetch(
+      makeJsonRequest("/v1/register", {
+        apns_token: SAMPLE_TOKEN_A,
+        bundle_id: BUNDLE_ID,
+        environment: "production",
+      }),
+      env,
+    );
+    const { relay_token } = (await regRes.json()) as { relay_token: string };
+
+    // Exhaust the routine 5/min burst bucket with agent_done pushes
+    for (let i = 0; i < 5; i++) {
+      const res = await worker.fetch(
+        makeJsonRequest(
+          "/v1/push",
+          { apns_token: SAMPLE_TOKEN_A, environment: "production", event_type: "agent_done" },
+          { authorization: `Bearer ${relay_token}` },
+        ),
+        env,
+      );
+      assert.equal(res.status, 200);
+    }
+
+    // 6th routine push is rate limited
+    const sixthRoutine = await worker.fetch(
+      makeJsonRequest(
+        "/v1/push",
+        { apns_token: SAMPLE_TOKEN_A, environment: "production", event_type: "agent_done" },
+        { authorization: `Bearer ${relay_token}` },
+      ),
+      env,
+    );
+    assert.equal(sixthRoutine.status, 429);
+
+    // Urgent approval_needed pushes still succeed in their own 10/min priority bucket
+    for (let i = 0; i < 10; i++) {
+      const approvalRes = await worker.fetch(
+        makeJsonRequest(
+          "/v1/push",
+          { apns_token: SAMPLE_TOKEN_A, environment: "production", event_type: "approval_needed" },
+          { authorization: `Bearer ${relay_token}` },
+        ),
+        env,
+      );
+      assert.equal(approvalRes.status, 200, `Expected approval_needed #${i + 1} to succeed`);
+    }
+
+    // 11th approval_needed in the same minute hits the priority burst cap
+    const eleventhApproval = await worker.fetch(
+      makeJsonRequest(
+        "/v1/push",
+        { apns_token: SAMPLE_TOKEN_A, environment: "production", event_type: "approval_needed" },
+        { authorization: `Bearer ${relay_token}` },
+      ),
+      env,
+    );
+    assert.equal(eleventhApproval.status, 429);
   });
 });

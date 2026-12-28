@@ -22,6 +22,7 @@ import SpecWizard from "../components/SpecWizard";
 import ReceiptPanel from "../components/ReceiptPanel";
 import SpecDeliveryPanel from "../components/SpecDeliveryPanel";
 import { downloadAuthenticatedExport } from "../components/ExportButton";
+import { isDemoMode } from "../lib/demoMode";
 
 // --- Data types ---
 
@@ -568,6 +569,7 @@ const SPECS_ONBOARDING_KEY = "specs-onboarding-dismissed";
 const SPECS_CACHE_KEY = 'myos.specsCache.v1'
 
 function readSpecsCache(): Spec[] {
+  if (isDemoMode()) return []
   try {
     if (typeof window === 'undefined' || !window.localStorage) return []
     const raw = window.localStorage.getItem(SPECS_CACHE_KEY)
@@ -578,6 +580,7 @@ function readSpecsCache(): Spec[] {
 }
 
 function writeSpecsCache(docs: Spec[]): void {
+  if (isDemoMode()) return
   try {
     if (typeof window === 'undefined' || !window.localStorage) return
     window.localStorage.setItem(SPECS_CACHE_KEY, JSON.stringify(docs))

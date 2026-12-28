@@ -1,6 +1,7 @@
 import { useState, useEffect, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../lib/api'
+import { isDemoMode } from '../lib/demoMode'
 import { buildSpec } from '../lib/spawn'
 import type { ConflictItem } from '../lib/spawn'
 import { displaySpecStatus, type Task as BaseTask } from '../lib/tasks'
@@ -215,6 +216,7 @@ const KANBAN_SPECS_CACHE_KEY = 'myos.kanbanSpecsCache.v1'
 const KANBAN_TASKS_CACHE_KEY = 'myos.kanbanTasksCache.v1'
 
 function readCache<T>(key: string): T[] {
+  if (isDemoMode()) return []
   try {
     if (typeof window === 'undefined' || !window.localStorage) return []
     const raw = window.localStorage.getItem(key)
@@ -225,6 +227,7 @@ function readCache<T>(key: string): T[] {
 }
 
 function writeCache<T>(key: string, data: T[]): void {
+  if (isDemoMode()) return
   try {
     if (typeof window === 'undefined' || !window.localStorage) return
     window.localStorage.setItem(key, JSON.stringify(data))

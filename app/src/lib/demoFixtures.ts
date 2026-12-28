@@ -60,10 +60,25 @@ export interface DemoChatTab {
   updatedAt: string
 }
 
+interface DemoLockItem {
+  lock_name: string
+  held_by_session: string
+  started_at: string | null
+  paths: string[]
+}
+
 interface DemoWorkspaceState {
   nextTaskSeq: number
   nextMemorySeq: number
   nextApprovalSeq: number
+  briefingDismissed: boolean
+  wrapupDismissed: boolean
+  localSources: {
+    claude_history: boolean
+    codex_history: boolean
+    gemini_history: boolean
+  }
+  locks: DemoLockItem[]
   settings: Record<string, unknown>
   tasks: Task[]
   agents: AgentInfo[]
@@ -103,6 +118,21 @@ function createInitialState(): DemoWorkspaceState {
     nextTaskSeq: 5,
     nextMemorySeq: 4,
     nextApprovalSeq: 2,
+    briefingDismissed: false,
+    wrapupDismissed: false,
+    localSources: {
+      claude_history: true,
+      codex_history: true,
+      gemini_history: true,
+    },
+    locks: [
+      {
+        lock_name: 'release-notes',
+        held_by_session: 'release-notes-drafter',
+        started_at: '2026-04-16T14:00:00Z',
+        paths: ['CHANGELOG.md'],
+      },
+    ],
     settings: {
       onboarded: true,
       os_name: 'yourOS',
@@ -443,8 +473,8 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
     })
   }
 
-  // Settings
-  if (pathname === '/settings') {
+  // Settings (/api/settings and /api/settings/*)
+  if (pathname === '/settings' || pathname.startsWith('/settings/')) {
     if (method === 'PATCH' || method === 'PUT') {
       state.settings = { ...state.settings, ...body }
     }
@@ -559,8 +589,32 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
   if (pathname === '/agents/grants') {
     return jsonResponse({ grants: [] })
   }
-  if (pathname === '/agents/locks') {
-    return jsonResponse({ locks: [] })
+  if (pathname === '/agents/locks' || pathname === '/locks') {
+    if (method === 'POST') {
+      const lockName =
+        typeof body.lock_name === 'string' && body.lock_name.trim()
+          ? body.lock_name.trim()
+          : 'demo-lock'
+      const paths = Array.isArray(body.paths) ? body.paths.map(String) : []
+      const createdLock: DemoLockItem = {
+        lock_name: lockName,
+        held_by_session:
+          typeof body.held_by_session === 'string' && body.held_by_session.trim()
+            ? body.held_by_session.trim()
+            : 'companion-workspace',
+        started_at: new Date().toISOString(),
+        paths,
+      }
+      state.locks = [...state.locks.filter((l) => l.lock_name !== lockName), createdLock]
+      return jsonResponse({ ok: true, lock: createdLock })
+    }
+    return jsonResponse({ locks: state.locks })
+  }
+  const lockDeleteMatch = /^\/(?:agents\/)?locks\/([^/]+)$/.exec(pathname)
+  if (lockDeleteMatch && method === 'DELETE') {
+    const lockName = decodeURIComponent(lockDeleteMatch[1])
+    state.locks = state.locks.filter((l) => l.lock_name !== lockName)
+    return jsonResponse({ ok: true, released: true, lock_name: lockName })
   }
   const agentCancelMatch = /^\/agents\/([^/]+)\/(cancel|kill)$/.exec(pathname)
   if (agentCancelMatch && method === 'POST') {
@@ -751,6 +805,480 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
       n.id === notifId ? { ...n, read: true } : n,
     )
     return jsonResponse({ ok: true })
+  }
+
+  // Sessions (/api/sessions*)
+  if (pathname === '/sessions/digest') {
+    const nowIso = new Date().toISOString()
+    return jsonResponse({
+      sessions: [
+        {
+          session_id: 'demo-session-1',
+          label: 'Companion workspace',
+          activity_count: 6,
+          files_touched: ['app/src/pages/Dashboard.tsx', 'docs/spec/companion-sync.md'],
+          recent_activity: 'Verified mobile layout and synced task statuses',
+        },
+        {
+          session_id: 'demo-session-2',
+          label: 'Release notes drafter',
+          activity_count: 3,
+          files_touched: ['CHANGELOG.md'],
+          recent_activity: 'Grouped merged changes into plain-language highlights',
+        },
+      ],
+      closed_tasks_today: state.tasks
+        .filter((t) => t.status === 'closed')
+        .map((t) => ({
+          id: t.id,
+          title: t.title,
+          closed_at: t.closed_at ?? nowIso,
+        })),
+      generated_at: nowIso,
+    })
+  }
+  if (pathname === '/sessions/coordination' || pathname === '/sessions' || pathname.startsWith('/sessions/')) {
+    const nowIso = new Date().toISOString()
+    return jsonResponse({
+      sessions: [
+        {
+          id: 'demo-session-1',
+          name: 'companion-workspace',
+          label: 'Companion workspace',
+          type: 'claude-code',
+          started_at: '2026-04-16T13:30:00Z',
+          last_active_at: nowIso,
+          status: 'active',
+          activity: 'Drafting release notes and verifying mobile layout',
+          recent_files: ['app/src/pages/Dashboard.tsx', 'docs/spec/companion-sync.md'],
+          stuck: false,
+        },
+        {
+          id: 'demo-session-2',
+          name: 'release-notes-drafter',
+          label: 'Release notes drafter',
+          type: 'agent',
+          started_at: '2026-04-16T14:00:00Z',
+          last_active_at: nowIso,
+          status: 'active',
+          activity: 'Grouping merged changes into plain-language highlights',
+          recent_files: ['CHANGELOG.md'],
+          stuck: false,
+        },
+      ],
+      locks: state.locks,
+      events: [
+        {
+          from_session: 'companion-workspace',
+          to_session: 'release-notes-drafter',
+          message: 'Please summarize merged tasks for this week.',
+          timestamp: '2026-04-16T14:01:00Z',
+          kind: 'note',
+        },
+      ],
+      conflicts: [],
+    })
+  }
+
+  // My Setup (/api/my-setup*) & Setup (/api/setup*)
+  if (pathname === '/my-setup/export') {
+    const format = (searchParams.get('format') ?? 'json').toLowerCase()
+    const summaryPayload = {
+      provider: 'Claude',
+      model: 'Claude Sonnet',
+      connected_tools: ['Calendar', 'GitHub', 'Tasks'],
+      connected_tools_count: 3,
+      top_skills: ['release-notes', 'code-review', 'daily-briefing'],
+      agents_created: 12,
+      agentfiles_count: 5,
+    }
+    if (format === 'markdown') {
+      const md = [
+        '# My AI Setup',
+        '',
+        `**Your AI assistant:** ${summaryPayload.provider} (${summaryPayload.model})`,
+        `**Connected tools:** ${summaryPayload.connected_tools_count} (${summaryPayload.connected_tools.join(', ')})`,
+        `**Top skills this week:** ${summaryPayload.top_skills.join(', ')}`,
+        `**Agents created:** ${summaryPayload.agents_created}`,
+        `**Skills installed:** ${summaryPayload.agentfiles_count}`,
+      ].join('\n')
+      return new Response(md, {
+        status: 200,
+        headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+      })
+    }
+    return jsonResponse(summaryPayload)
+  }
+  if (pathname === '/my-setup/summary' || pathname === '/my-setup' || pathname.startsWith('/my-setup/')) {
+    return jsonResponse({
+      provider: 'Claude',
+      model: 'Claude Sonnet',
+      connected_tools: ['Calendar', 'GitHub', 'Tasks'],
+      connected_tools_count: 3,
+      top_skills: ['release-notes', 'code-review', 'daily-briefing'],
+      agents_created: 12,
+      agentfiles_count: 5,
+    })
+  }
+  if (pathname === '/setup' || pathname.startsWith('/setup/')) {
+    return jsonResponse({
+      ok: true,
+      onboarded: true,
+      steps: [],
+      demo: true,
+    })
+  }
+
+  // Secrets (/api/secrets*)
+  if (pathname === '/secrets/key-status') {
+    return jsonResponse({
+      google_oauth_available: false,
+      google_connected: false,
+      anthropic: true,
+      gemini: true,
+      openai: false,
+      anthropic_source: 'plan',
+      gemini_source: 'plan',
+    })
+  }
+  if (pathname === '/secrets' || pathname.startsWith('/secrets/')) {
+    if (method === 'GET') {
+      return jsonResponse({ keys: [], secrets: [] })
+    }
+    return jsonResponse({ ok: true, demo: true })
+  }
+
+  // Briefing (/api/briefing*)
+  if (pathname === '/briefing/dismiss' && method === 'POST') {
+    state.briefingDismissed = true
+    return jsonResponse({ ok: true })
+  }
+  if (pathname === '/briefing/undismiss' && method === 'POST') {
+    state.briefingDismissed = false
+    return jsonResponse({ ok: true })
+  }
+  if (pathname === '/briefing/wrapup/dismiss' && method === 'POST') {
+    state.wrapupDismissed = true
+    return jsonResponse({ ok: true })
+  }
+  if (pathname === '/briefing/wrapup') {
+    const closedTasks = state.tasks.filter((t) => t.status === 'closed')
+    const openTasks = state.tasks.filter((t) => t.status !== 'closed')
+    return jsonResponse({
+      show: !state.wrapupDismissed,
+      dismissed: state.wrapupDismissed,
+      summary: `Demo wrap-up: ${closedTasks.length} task closed, ${state.agents.length} agents tracked, and ${openTasks.length} tasks ready for tomorrow.`,
+      closed_today: closedTasks.map((t) => ({ id: t.id, title: t.title, priority: t.priority })),
+      closed_today_count: closedTasks.length,
+      carry_over_tasks: openTasks.slice(0, 3).map((t) => ({ id: t.id, title: t.title, priority: t.priority })),
+      agent_runs_today: state.agents.map((a) => ({
+        name: a.name,
+        task: a.task ?? a.description ?? '',
+        status: a.status,
+      })),
+      commits_today: [],
+      tomorrow_first_event: null,
+    })
+  }
+  if (pathname === '/briefing' || pathname.startsWith('/briefing/')) {
+    const openTasks = state.tasks.filter((t) => t.status !== 'closed')
+    const runningAgents = state.agents.filter((a) => a.status === 'running').length
+    return jsonResponse({
+      show: !state.briefingDismissed,
+      briefing: `Good morning! You have ${openTasks.length} open tasks in your demo workspace, ${runningAgents} active agent drafting release notes, and ${state.specs.length} specs tracked.`,
+      action_items: openTasks.slice(0, 2).map((t) => ({
+        type: 'close_task',
+        label: t.title,
+        action_url: '/tasks',
+        context: `${t.priority} demo task`,
+      })),
+      reminders_today: [],
+    })
+  }
+
+  // Usage (/api/usage*)
+  if (pathname === '/usage' || pathname.startsWith('/usage/')) {
+    const nowIso = new Date().toISOString()
+    return jsonResponse({
+      ledger_revision: 1,
+      indexed_at: nowIso,
+      allow_paid_fallback: false,
+      codex_enabled: true,
+      claude: {
+        auth_source: 'claude_plan',
+        connection_state: 'ready',
+        plan_tier: 'Pro',
+        account_label: 'Demo Claude plan',
+        billing_kind: 'plan',
+        billing_method: 'subscription',
+        messages_today: 8,
+        requests_today: 8,
+        tokens_today: 14200,
+        total_messages: 42,
+        total_requests: 42,
+        recent_daily: [
+          { date: '2026-04-16', messages: 8, requests: 8, input_tokens: 11200, output_tokens: 3000, total_tokens: 14200 },
+        ],
+        quota_available: true,
+        quota_note: 'Demo workspace usage sample.',
+        quota_windows: [],
+        manage_url: null,
+      },
+      gemini: {
+        auth_source: 'gemini_cli',
+        connection_state: 'ready',
+        plan_tier: 'Standard',
+        account_label: 'Demo Google plan',
+        billing_kind: 'plan',
+        billing_method: 'subscription',
+        messages_today: 2,
+        requests_today: 2,
+        tokens_today: 3100,
+        total_messages: 10,
+        total_requests: 10,
+        recent_daily: [
+          { date: '2026-04-16', messages: 2, requests: 2, input_tokens: 2400, output_tokens: 700, total_tokens: 3100 },
+        ],
+        quota_available: true,
+        quota_note: 'Demo workspace usage sample.',
+        quota_windows: [],
+        manage_url: null,
+      },
+      codex: {
+        auth_source: 'chatgpt_plan',
+        connection_state: 'ready',
+        plan_tier: 'Plus',
+        account_label: 'Demo ChatGPT plan',
+        billing_kind: 'plan',
+        billing_method: 'subscription',
+        messages_today: 4,
+        requests_today: 4,
+        tokens_today: 8900,
+        total_messages: 18,
+        total_requests: 18,
+        recent_daily: [
+          { date: '2026-04-16', messages: 4, requests: 4, input_tokens: 7100, output_tokens: 1800, total_tokens: 8900 },
+        ],
+        quota_available: true,
+        quota_note: 'Demo workspace usage sample.',
+        quota_windows: [],
+        manage_url: null,
+      },
+    })
+  }
+
+  // Costs (/api/costs*)
+  if (pathname === '/costs/savings') {
+    return jsonResponse({
+      available: true,
+      savings_usd: 4.82,
+      cache_efficiency_pct: 78,
+      compression_pct: 42,
+      cost_without_ostk_usd: 8.4,
+      cost_with_ostk_usd: 3.58,
+      conversation_cache_pct: 72,
+      conversation_cache_tokens: 18400,
+      conversation_cache_read_tokens: 14200,
+      conversation_cache_creation_tokens: 4200,
+      subscription_savings_usd: 4.82,
+      subscription_input_tokens: 18500,
+      subscription_output_tokens: 4600,
+      squash_tokens_saved: 6200,
+      period: searchParams.get('period') ?? 'week',
+    })
+  }
+  if (pathname === '/costs/kernel-cache') {
+    return jsonResponse({
+      api_calls: 24,
+      cache_read_tokens: 18400,
+      cache_create_tokens: 4600,
+      cache_create_5m_tokens: 3200,
+      cache_create_1h_tokens: 1400,
+      hit_rate_pct: 80,
+      invalidation_events: 1,
+    })
+  }
+  if (pathname === '/costs/local-sources') {
+    if (method === 'POST') {
+      state.localSources = {
+        ...state.localSources,
+        ...(typeof body.claude_history === 'boolean' ? { claude_history: body.claude_history } : {}),
+        ...(typeof body.codex_history === 'boolean' ? { codex_history: body.codex_history } : {}),
+        ...(typeof body.gemini_history === 'boolean' ? { gemini_history: body.gemini_history } : {}),
+      }
+    }
+    return jsonResponse(state.localSources)
+  }
+  if (pathname === '/costs/clear-ledger' && method === 'POST') {
+    return jsonResponse({ ok: true })
+  }
+  if (pathname === '/costs' || pathname.startsWith('/costs/')) {
+    const period = searchParams.get('period') ?? 'week'
+    const scope = searchParams.get('scope') === 'youros' ? 'youros' : 'all'
+    const nowIso = new Date().toISOString()
+    return jsonResponse({
+      ledger_revision: 1,
+      indexed_at: nowIso,
+      pricing_version: 'demo-1',
+      scope,
+      period,
+      total_budget: 0,
+      total_cost_usd: 0,
+      total_input_tokens: 18500,
+      total_input_tokens_with_cache: 23100,
+      total_output_tokens: 4600,
+      total_reasoning_tokens: 0,
+      total_cache_read_tokens: 14200,
+      total_cache_creation_tokens: 4600,
+      total_tokens: 23100,
+      context_reuse_pct: 78,
+      event_count: 14,
+      model_request_count: 14,
+      agent_count: state.agents.length,
+      by_provider: [
+        {
+          provider: 'claude',
+          label: 'Claude',
+          requests: 8,
+          new_input_tokens: 5200,
+          cache_read_tokens: 6000,
+          cache_write_tokens: 1200,
+          total_input_tokens: 11200,
+          output_tokens: 3000,
+          reasoning_tokens: 0,
+          total_tokens: 14200,
+          billing_method: 'subscription',
+          estimated_api_charges_usd: 0,
+          subscription_api_equivalent_usd: 2.95,
+        },
+        {
+          provider: 'codex',
+          label: 'Codex',
+          requests: 4,
+          new_input_tokens: 4100,
+          cache_read_tokens: 3000,
+          cache_write_tokens: 0,
+          total_input_tokens: 7100,
+          output_tokens: 1800,
+          reasoning_tokens: 0,
+          total_tokens: 8900,
+          billing_method: 'subscription',
+          estimated_api_charges_usd: 0,
+          subscription_api_equivalent_usd: 1.87,
+        },
+      ],
+      by_model: [
+        {
+          model: 'claude-sonnet',
+          provider: 'claude',
+          count: 8,
+          requests: 8,
+          total_budget: 0,
+          input_tokens: 11200,
+          output_tokens: 3000,
+          total_tokens: 14200,
+          billing_kind: 'plan',
+          billing_method: 'subscription',
+          pricing_status: 'priced',
+        },
+        {
+          model: 'codex',
+          provider: 'codex',
+          count: 4,
+          requests: 4,
+          total_budget: 0,
+          input_tokens: 7100,
+          output_tokens: 1800,
+          total_tokens: 8900,
+          billing_kind: 'plan',
+          billing_method: 'subscription',
+          pricing_status: 'priced',
+        },
+      ],
+      by_date: [
+        {
+          date: '2026-04-16',
+          count: 12,
+          requests: 12,
+          total_budget: 0,
+          input_tokens: 18300,
+          output_tokens: 4800,
+          total_tokens: 23100,
+        },
+      ],
+      by_type: [
+        { event: 'chat', count: 10, total_budget: 0, input_tokens: 12000, output_tokens: 3200 },
+        { event: 'agent', count: 2, total_budget: 0, input_tokens: 6300, output_tokens: 1600 },
+      ],
+      by_project: [],
+      by_journey: [],
+      agents: [
+        {
+          id: 'demo-cost-1',
+          name: 'release-notes-drafter',
+          event: 'agent',
+          provider: 'claude',
+          origin: 'youros',
+          model: 'claude-sonnet',
+          budget: 0,
+          input_tokens: 11200,
+          output_tokens: 3000,
+          total_tokens: 14200,
+          timestamp: '2026-04-16T14:00:00Z',
+          billing_kind: 'plan',
+          billing_method: 'subscription',
+          pricing_status: 'priced',
+        },
+      ],
+      billing_buckets: {
+        plan_tokens: 23100,
+        plan_runs: 12,
+        api_spend_usd: 0,
+        api_runs: 0,
+        estimated_api_equivalent_usd: 4.82,
+        estimated_runs: 0,
+        unavailable_runs: 0,
+      },
+      billing_breakdown: {
+        subscription_tokens: 23100,
+        subscription_requests: 12,
+        subscription_pct: 100,
+        metered_api_tokens: 0,
+        metered_api_requests: 0,
+        metered_api_pct: 0,
+        unknown_tokens: 0,
+        unknown_requests: 0,
+        unknown_pct: 0,
+      },
+      cost_estimates: {
+        estimated_api_charges_usd: 0,
+        priced_metered_requests: 0,
+        unpriced_metered_requests: 0,
+        subscription_api_equivalent_usd: 4.82,
+        priced_subscription_requests: 12,
+        unpriced_subscription_requests: 0,
+        pricing_version: 'demo-1',
+        pricing_verified_date: '2026-04-16',
+      },
+      local_sources: state.localSources,
+    })
+  }
+
+  // Backlog (/api/backlog*)
+  if (pathname === '/backlog' || pathname.startsWith('/backlog/')) {
+    return jsonResponse({
+      docs: state.specs,
+      specs: state.specs,
+      tasks: state.tasks,
+    })
+  }
+
+  // Calendar (/api/calendar*)
+  if (pathname === '/calendar/auth/status') {
+    return jsonResponse({ authenticated: false, email: null })
+  }
+  if (pathname === '/calendar/events' || pathname.startsWith('/calendar/')) {
+    return jsonResponse({ events: [] })
   }
 
   // Time

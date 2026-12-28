@@ -32,6 +32,7 @@ export interface WorkerDependencies {
 }
 
 const DEFAULT_BUNDLE_ID = "com.getyouros.companion";
+const ALLOWED_CORS_ORIGIN = "capacitor://localhost";
 const MAX_REGISTER_BODY_BYTES = 16 * 1024;
 const MAX_PUSH_BODY_BYTES = 4 * 1024;
 const ALLOWED_REGISTER_FIELDS: ReadonlySet<string> = new Set([
@@ -42,6 +43,40 @@ const ALLOWED_REGISTER_FIELDS: ReadonlySet<string> = new Set([
   "app_attest",
 ]);
 const DEVICE_CHECK_BASE64_RE = /^[A-Za-z0-9+/=_-]{16,16384}$/;
+
+export function corsHeaders(
+  request: Request,
+  allowedMethods = "POST, OPTIONS",
+): Record<string, string> {
+  if (request.headers.get("origin") === ALLOWED_CORS_ORIGIN) {
+    return {
+      "access-control-allow-origin": ALLOWED_CORS_ORIGIN,
+      "access-control-allow-methods": allowedMethods,
+      "access-control-allow-headers": "Content-Type",
+      "access-control-max-age": "86400",
+      vary: "Origin",
+    };
+  }
+  return { vary: "Origin" };
+}
+
+function handleCorsPreflight(
+  request: Request,
+  allowedMethods = "POST, OPTIONS",
+): Response {
+  const headers = corsHeaders(request, allowedMethods);
+  if (request.headers.get("origin") === ALLOWED_CORS_ORIGIN) {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        ...headers,
+      },
+    });
+  }
+  return jsonResponse(403, { ok: false, error: "origin_not_allowed" }, headers);
+}
 
 function jsonResponse(
   status: number,
@@ -180,9 +215,16 @@ export function createWorker(deps: WorkerDependencies = {}) {
   const nowMs = deps.nowMs ?? (() => Date.now());
 
   async function handleRegister(request: Request, env: Env): Promise<Response> {
+    const registerCors = corsHeaders(request);
+    const registerJson = (
+      status: number,
+      body: Record<string, unknown>,
+      extraHeaders: Record<string, string> = {},
+    ): Response => jsonResponse(status, body, { ...registerCors, ...extraHeaders });
+
     const secret = env.RELAY_SIGNING_SECRET?.trim() ?? "";
     if (secret.length < 16) {
-      return jsonResponse(500, { ok: false, error: "relay_not_configured" });
+      return registerJson(500, { ok: false, error: "relay_not_configured" });
     }
 
     const clientIp =
@@ -191,7 +233,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
       "unknown";
     const rateDecision = await rateLimiter.checkRegister(clientIp, secret);
     if (!rateDecision.allowed) {
-      return jsonResponse(
+      return registerJson(
         429,
         {
           ok: false,
@@ -204,48 +246,48 @@ export function createWorker(deps: WorkerDependencies = {}) {
 
     const bodyResult = await readBoundedJsonObject(request, MAX_REGISTER_BODY_BYTES);
     if (!bodyResult.ok) {
-      return jsonResponse(bodyResult.status, { ok: false, error: bodyResult.error });
+      return registerJson(bodyResult.status, { ok: false, error: bodyResult.error });
     }
 
     const body = bodyResult.data;
     for (const key of Object.keys(body)) {
       if (!ALLOWED_REGISTER_FIELDS.has(key)) {
-        return jsonResponse(400, { ok: false, error: "unexpected_field" });
+        return registerJson(400, { ok: false, error: "unexpected_field" });
       }
     }
 
     const expectedBundleId = getExpectedBundleId(env);
     if (typeof body.bundle_id !== "string" || body.bundle_id !== expectedBundleId) {
-      return jsonResponse(403, { ok: false, error: "invalid_bundle_id" });
+      return registerJson(403, { ok: false, error: "invalid_bundle_id" });
     }
 
     const normalizedToken = validateApnsToken(body.apns_token);
     if (!normalizedToken) {
-      return jsonResponse(400, { ok: false, error: "invalid_apns_token" });
+      return registerJson(400, { ok: false, error: "invalid_apns_token" });
     }
 
     const environment = validateEnvironment(body.environment);
     if (!environment) {
-      return jsonResponse(400, { ok: false, error: "invalid_environment" });
+      return registerJson(400, { ok: false, error: "invalid_environment" });
     }
 
     const attestShape = validateOptionalAppAttestShape(body.app_attest);
     if (!attestShape.ok) {
-      return jsonResponse(attestShape.status, { ok: false, error: attestShape.error });
+      return registerJson(attestShape.status, { ok: false, error: attestShape.error });
     }
 
     const attestMode = resolveAttestMode(env.APP_ATTEST_MODE);
     if (attestMode === "devicecheck") {
       const deviceToken = validateDeviceCheckField(body.device_token);
       if (!deviceToken) {
-        return jsonResponse(403, { ok: false, error: "device_check_required" });
+        return registerJson(403, { ok: false, error: "device_check_required" });
       }
 
       const keyP8 = env.APNS_KEY_P8?.trim() ?? "";
       const keyId = env.APNS_KEY_ID?.trim() ?? "";
       const teamId = env.APNS_TEAM_ID?.trim() ?? "";
       if (!keyP8 || !keyId || !teamId) {
-        return jsonResponse(500, { ok: false, error: "apns_not_configured" });
+        return registerJson(500, { ok: false, error: "apns_not_configured" });
       }
 
       const dcResult = await validateDeviceCheckToken({
@@ -257,7 +299,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
         nowMs,
       });
       if (!dcResult.ok) {
-        return jsonResponse(dcResult.status, { ok: false, error: dcResult.error });
+        return registerJson(dcResult.status, { ok: false, error: dcResult.error });
       }
     }
 
@@ -269,7 +311,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
       nowMs: nowMs(),
     });
 
-    return jsonResponse(200, {
+    return registerJson(200, {
       ok: true,
       relay_token: minted.relay_token,
       token_id: minted.token_id,
@@ -287,7 +329,11 @@ export function createWorker(deps: WorkerDependencies = {}) {
       return jsonResponse(401, { ok: false, error: "missing_authorization" });
     }
 
-    const verified = await verifyRelayToken({ token: bearerToken, secret });
+    const verified = await verifyRelayToken({
+      token: bearerToken,
+      secret,
+      nowSec: Math.floor(nowMs() / 1000),
+    });
     if (!verified.ok) {
       return jsonResponse(verified.status, { ok: false, error: verified.error });
     }
@@ -345,7 +391,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
       return jsonResponse(403, { ok: false, error: "device_token_mismatch" });
     }
 
-    const rateDecision = rateLimiter.checkPush(verified.payload.apns_hash);
+    const rateDecision = rateLimiter.checkPush(verified.payload.apns_hash, body.event_type);
     if (!rateDecision.allowed) {
       return jsonResponse(
         429,
@@ -403,15 +449,33 @@ export function createWorker(deps: WorkerDependencies = {}) {
       const { pathname } = url;
 
       if (pathname === "/health") {
-        if (request.method !== "GET") {
-          return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "GET" });
+        if (request.method === "OPTIONS") {
+          return handleCorsPreflight(request, "GET, OPTIONS");
         }
-        return jsonResponse(200, { ok: true, service: "youros-apns-relay" });
+        if (request.method !== "GET") {
+          return jsonResponse(
+            405,
+            { ok: false, error: "method_not_allowed" },
+            { allow: "GET, OPTIONS", ...corsHeaders(request, "GET, OPTIONS") },
+          );
+        }
+        return jsonResponse(
+          200,
+          { ok: true, service: "youros-apns-relay" },
+          corsHeaders(request, "GET, OPTIONS"),
+        );
       }
 
       if (pathname === "/v1/register") {
+        if (request.method === "OPTIONS") {
+          return handleCorsPreflight(request, "POST, OPTIONS");
+        }
         if (request.method !== "POST") {
-          return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "POST" });
+          return jsonResponse(
+            405,
+            { ok: false, error: "method_not_allowed" },
+            { allow: "POST, OPTIONS", ...corsHeaders(request) },
+          );
         }
         return handleRegister(request, env);
       }

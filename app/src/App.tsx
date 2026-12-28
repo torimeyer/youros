@@ -21,6 +21,7 @@ import {
 } from './lib/remoteCsrf'
 import { clearAllRemoteClientState } from './lib/remoteSessionCleanup'
 import { hydrateNativeAuth, isNativeIos } from './lib/serverOrigin'
+import * as nativeBridge from './lib/nativeBridge'
 import { registerNativeApnsPush, unregisterNativeApnsPush } from './lib/nativeBridge'
 import { enterDemoMode, exitDemoMode, isDemoMode, subscribeDemoMode } from './lib/demoMode'
 import { DemoModeBanner } from './components/DemoModeBanner'
@@ -107,6 +108,63 @@ function RouteNotFound() {
 }
 
 const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000
+const SWITCH_MAC_LOGOUT_TIMEOUT_MS = 3000
+const CHAT_CACHE_LEGACY_KEY = 'myos-chat-messages'
+const CHAT_CACHE_PREFIX = 'myos-chat-messages:'
+const PUSH_OPT_OUT_FALLBACK_KEY = 'youros_native_push_opted_out'
+
+function clearCachedChatHistory(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  try {
+    const keysToRemove: string[] = [CHAT_CACHE_LEGACY_KEY]
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i)
+      if (key && key.startsWith(CHAT_CACHE_PREFIX)) {
+        keysToRemove.push(key)
+      }
+    }
+    for (const key of keysToRemove) {
+      window.localStorage.removeItem(key)
+    }
+  } catch {
+    // Ignore storage access errors in restricted contexts.
+  }
+}
+
+async function isNativePushOptedOutSafe(): Promise<boolean> {
+  const bridge = nativeBridge as unknown as {
+    isNativePushOptedOut?: () => Promise<boolean> | boolean
+  }
+  if (typeof bridge.isNativePushOptedOut === 'function') {
+    try {
+      return Boolean(await bridge.isNativePushOptedOut())
+    } catch {
+      return false
+    }
+  }
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(PUSH_OPT_OUT_FALLBACK_KEY) === '1'
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  return false
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
+}
 
 function getExpiringSoonDays(expiresAt: string | null | undefined): number | null {
   if (!expiresAt) return null
@@ -151,6 +209,7 @@ export default function App() {
   const bootText = darkMode ? '#9ca3af' : '#475569'
   const [remoteSession, setRemoteSession] = useState<RemoteSessionState | null>(null)
   const [remoteRevokedMessage, setRemoteRevokedMessage] = useState<string | null>(null)
+  const [keychainError, setKeychainError] = useState<string | null>(null)
   const [demoActive, setDemoActive] = useState<boolean>(() => isDemoMode())
   const [expiryNoticeDismissed, setExpiryNoticeDismissed] = useState(false)
   const autoOpenedMobileChatRef = useRef(false)
@@ -168,7 +227,22 @@ export default function App() {
 
   const checkRemoteAndHydrate = useCallback(async () => {
     if (isNativeIos()) {
-      await hydrateNativeAuth()
+      setKeychainError(null)
+      try {
+        const authResult = (await hydrateNativeAuth()) as {
+          origin: string | null
+          token: string | null
+          keychainError?: string
+        } | null
+        if (authResult?.keychainError) {
+          setKeychainError(authResult.keychainError)
+          return
+        }
+      } catch (err) {
+        const msg = err instanceof Error && err.message ? err.message : 'Keychain read failed'
+        setKeychainError(msg)
+        return
+      }
     }
     const session = await fetchRemoteSession()
     if (session?.is_remote) {
@@ -181,13 +255,25 @@ export default function App() {
         !session.authenticated ||
         session.paired === false
       ) {
+        if (
+          !session.connection_error &&
+          !session.incompatible &&
+          session.enabled !== false &&
+          (!session.authenticated || session.paired === false)
+        ) {
+          clearCachedChatHistory()
+        }
         return
       }
       if (session.csrf_token) {
         setRemoteCsrfToken(session.csrf_token)
       }
       setRemoteSessionActive(true)
-      if (session.is_remote === true && session.authenticated === true) {
+      if (
+        session.is_remote === true &&
+        session.authenticated === true &&
+        session.permission !== 'view'
+      ) {
         maybeAutoOpenMobileChat(false)
       }
     }
@@ -206,13 +292,15 @@ export default function App() {
     return subscribeDemoMode((active) => {
       setDemoActive(active)
       if (active) {
+        setKeychainError(null)
         setRemoteRevokedMessage(null)
         hydrateFromServer()
       }
     })
   }, [hydrateFromServer])
 
-  // Register APNs push notifications on native iOS when paired with interact or control permission.
+  // Register APNs push notifications on native iOS when paired with interact or control permission,
+  // unless the user explicitly turned iOS push notifications off.
   useEffect(() => {
     if (demoActive || !isNativeIos()) return
     if (!remoteSession?.is_remote || !remoteSession.authenticated) return
@@ -221,45 +309,100 @@ export default function App() {
 
     const regKey = `${remoteSession.device_id ?? 'native'}:${permission}`
     if (apnsRegisteredKeyRef.current === regKey) return
-    apnsRegisteredKeyRef.current = regKey
 
-    void registerNativeApnsPush({
-      registerWithMac: async (payload) => {
-        const res = await apiFetch('/api/push/register-apns', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        })
-        if (!res.ok) {
-          throw new Error(`APNs registration failed (${res.status})`)
-        }
-      },
-      onNotificationTap: (eventType) => {
-        useAppStore.getState().setChatOpen(true)
-        const target =
-          eventType === 'agent_done' || eventType === 'agent_error' ? '/agents' : '/'
-        if (navigateRef.current) {
-          navigateRef.current(target)
-        } else if (typeof window !== 'undefined') {
-          window.history.pushState({}, '', target)
-        }
-      },
-    })
+    let cancelled = false
+    void (async () => {
+      const optedOut = await isNativePushOptedOutSafe()
+      if (cancelled || optedOut) return
+      apnsRegisteredKeyRef.current = regKey
+
+      await registerNativeApnsPush({
+        registerWithMac: async (payload) => {
+          const res = await apiFetch('/api/push/register-apns', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          })
+          if (!res.ok) {
+            throw new Error(`APNs registration failed (${res.status})`)
+          }
+        },
+        onNotificationTap: (eventType) => {
+          useAppStore.getState().setChatOpen(true)
+          const target =
+            eventType === 'agent_done' || eventType === 'agent_error' ? '/agents' : '/'
+          if (navigateRef.current) {
+            navigateRef.current(target)
+          } else if (typeof window !== 'undefined') {
+            window.history.pushState({}, '', target)
+          }
+        },
+      })
+    })()
+
+    return () => {
+      cancelled = true
+    }
   }, [demoActive, remoteSession])
 
   const handleSwitchMac = useCallback(async () => {
     apnsRegisteredKeyRef.current = null
     if (isNativeIos()) {
-      await unregisterNativeApnsPush(async (apnsToken) => {
-        await apiFetch('/api/push/unregister-apns', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ apns_token: apnsToken }),
-        })
-      }).catch(() => {})
+      await withTimeout(
+        unregisterNativeApnsPush(async (apnsToken) => {
+          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+          const timer = controller ? setTimeout(() => controller.abort(), SWITCH_MAC_LOGOUT_TIMEOUT_MS) : null
+          try {
+            await apiFetch('/api/push/unregister-apns', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ apns_token: apnsToken }),
+              signal: controller?.signal,
+            })
+          } finally {
+            if (timer !== null) clearTimeout(timer)
+          }
+        }).catch(() => {}),
+        SWITCH_MAC_LOGOUT_TIMEOUT_MS,
+      )
     }
+    const logoutController = typeof AbortController !== 'undefined' ? new AbortController() : null
+    const logoutTimer = logoutController
+      ? setTimeout(() => logoutController.abort(), SWITCH_MAC_LOGOUT_TIMEOUT_MS)
+      : null
+    try {
+      await withTimeout(
+        apiFetch('/api/remote-access/logout', {
+          method: 'POST',
+          signal: logoutController?.signal,
+        }).catch(() => {}),
+        SWITCH_MAC_LOGOUT_TIMEOUT_MS,
+      )
+    } finally {
+      if (logoutTimer !== null) clearTimeout(logoutTimer)
+    }
+    clearCachedChatHistory()
     await clearAllRemoteClientState()
     window.dispatchEvent(new Event('youros-session-switch'))
+    setKeychainError(null)
+    setRemoteRevokedMessage(null)
+    setExpiryNoticeDismissed(false)
+    setRemoteSession({
+      is_remote: true,
+      remote: true,
+      enabled: true,
+      authenticated: false,
+      paired: false,
+      unconfigured: isNativeIos(),
+    })
+  }, [])
+
+  const handleKeychainPairMac = useCallback(async () => {
+    apnsRegisteredKeyRef.current = null
+    clearCachedChatHistory()
+    await clearAllRemoteClientState()
+    window.dispatchEvent(new Event('youros-session-switch'))
+    setKeychainError(null)
     setRemoteRevokedMessage(null)
     setExpiryNoticeDismissed(false)
     setRemoteSession({
@@ -275,6 +418,8 @@ export default function App() {
   const handleDemoPairMac = useCallback(() => {
     exitDemoMode()
     apnsRegisteredKeyRef.current = null
+    clearCachedChatHistory()
+    setKeychainError(null)
     setRemoteRevokedMessage(null)
     setExpiryNoticeDismissed(false)
     window.dispatchEvent(new Event('youros-session-switch'))
@@ -295,6 +440,7 @@ export default function App() {
       const detail = (event as CustomEvent<{ message?: string }>).detail
       apnsRegisteredKeyRef.current = null
       clearRemoteCsrfToken()
+      clearCachedChatHistory()
       void clearAllRemoteClientState().then(() => {
         window.dispatchEvent(new Event('youros-session-switch'))
       })
@@ -312,10 +458,14 @@ export default function App() {
       })
     }
     const handleSessionSwitch = (event: Event) => {
-      const detail = (event as CustomEvent<{ reason?: string }>).detail
+      const detail = (event as CustomEvent<{ reason?: string; warning?: string }>).detail
       if (detail?.reason === 'disconnect') {
         apnsRegisteredKeyRef.current = null
-        setRemoteRevokedMessage(null)
+        clearCachedChatHistory()
+        setKeychainError(null)
+        setRemoteRevokedMessage(
+          typeof detail.warning === 'string' && detail.warning.trim() ? detail.warning.trim() : null,
+        )
         setExpiryNoticeDismissed(false)
         setRemoteSession({
           is_remote: true,
@@ -337,10 +487,13 @@ export default function App() {
 
   const handleRemotePaired = useCallback(
     (paired: PairedSessionInfo) => {
+      clearCachedChatHistory()
+      window.dispatchEvent(new CustomEvent('youros-session-switch', { detail: { reason: 'paired' } }))
       if (paired.csrf_token) {
         setRemoteCsrfToken(paired.csrf_token)
       }
       setRemoteSessionActive(true)
+      setKeychainError(null)
       setRemoteRevokedMessage(null)
       setExpiryNoticeDismissed(false)
       setRemoteSession({
@@ -356,7 +509,9 @@ export default function App() {
         expires_at: paired.expires_at ?? null,
         incompatible: null,
       })
-      maybeAutoOpenMobileChat(true)
+      if (paired.permission !== 'view') {
+        maybeAutoOpenMobileChat(true)
+      }
       hydrateFromServer()
     },
     [hydrateFromServer, maybeAutoOpenMobileChat],
@@ -385,6 +540,52 @@ export default function App() {
       window.history.replaceState({}, '', url)
     }
   }, [])
+
+  // Native iOS Keychain boot recovery: if iOS cannot read saved credentials on startup,
+  // show an actionable recovery screen instead of stalling on Loading.
+  if (!demoActive && keychainError) {
+    return (
+      <div
+        data-testid="keychain-error-screen"
+        className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-4"
+      >
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-6 sm:p-8 space-y-4 text-center">
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-white">
+            Could not read your saved Mac connection
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            Unlock your device and try again, pair a Mac again, or explore Demo Mode while offline.
+          </p>
+          <div className="flex flex-col gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => void checkRemoteAndHydrate()}
+              className="w-full min-h-[44px] rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
+            >
+              Try again
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleKeychainPairMac()}
+              className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
+            >
+              Pair a Mac
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setKeychainError(null)
+                enterDemoMode()
+              }}
+              className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
+            >
+              Try Demo Mode
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   // Remote companion gate: when opened through the phone listener or native iOS,
   // never fall back to the desktop OnboardingWizard. Handle unconfigured,
@@ -600,7 +801,7 @@ export default function App() {
         <ErrorBoundary>
           <Suspense fallback={null}>
             <Routes>
-              <Route path="/pair" element={<RemotePairingScreen onPaired={() => { window.location.href = '/' }} />} />
+              <Route path="/pair" element={<RemotePairingScreen onPaired={() => { clearCachedChatHistory(); window.location.href = '/' }} />} />
               <Route path="/privacy" element={<PrivacyPolicy />} />
               <Route path="/about" element={<AboutYourOS />} />
               <Route path="*" element={<OnboardingWizard />} />
@@ -623,18 +824,18 @@ export default function App() {
         <div
           role="status"
           data-testid="pairing-expiry-notice"
-          className="w-full border-b border-amber-200 dark:border-amber-800/70 bg-amber-50/95 dark:bg-amber-950/90 text-amber-900 dark:text-amber-100 px-4 py-2 text-xs flex items-center justify-center gap-3"
+          className="fixed top-[calc(env(safe-area-inset-top,0px)+0.35rem)] left-1/2 -translate-x-1/2 z-[70] max-w-[calc(100vw-1.5rem)] shadow-lg rounded-full border border-amber-300 dark:border-amber-700/80 bg-amber-50/95 dark:bg-amber-950/95 backdrop-blur-md text-amber-900 dark:text-amber-100 px-3.5 py-1.5 text-xs flex items-center justify-center gap-2"
         >
-          <span>
+          <span className="truncate">
             Your pairing expires in {expiringSoonDays === 1 ? '1 day' : `${expiringSoonDays} days`}. Generate a new pairing code on your Mac soon to stay connected.
           </span>
           <button
             type="button"
             onClick={() => setExpiryNoticeDismissed(true)}
             aria-label="Dismiss pairing expiry notice"
-            className="shrink-0 rounded-md px-2 py-0.5 font-semibold text-amber-900 dark:text-amber-100 hover:bg-amber-200/70 dark:hover:bg-amber-900/60 transition-colors cursor-pointer"
+            className="shrink-0 inline-flex h-6 w-6 items-center justify-center rounded-full font-semibold text-sm leading-none text-amber-900 dark:text-amber-100 hover:bg-amber-200/70 dark:hover:bg-amber-900/60 transition-colors cursor-pointer"
           >
-            Dismiss
+            ×
           </button>
         </div>
       )}
@@ -655,7 +856,7 @@ export default function App() {
           </div>
         }>
         <Routes>
-          <Route path="/pair" element={<RemotePairingScreen onPaired={() => { window.location.href = '/' }} />} />
+          <Route path="/pair" element={<RemotePairingScreen onPaired={() => { clearCachedChatHistory(); window.location.href = '/' }} />} />
           <Route path="/approvals/*" element={<Navigate to="/" replace />} />
           {TEAM_MODE_VISIBLE && enterpriseEnabled && (
             <>

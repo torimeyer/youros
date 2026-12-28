@@ -16,6 +16,7 @@ import {
 import { DemoModeBanner } from '../components/DemoModeBanner'
 import { parseMemoryItems } from '../components/MemoryDrawer'
 import { parseApprovalRequest } from '../components/ToolApprovalCard'
+import { loadCachedUsage, saveCachedUsage, removeOldUsageCaches } from '../pages/usage/usageCache'
 
 function snapshotLocalStorage(): Record<string, string> {
   const out: Record<string, string> = {}
@@ -229,8 +230,8 @@ describe('Demo Mode (strictly in-memory)', () => {
     render(createElement(DemoModeBanner, { onPairMac }))
     const banner = screen.getByTestId('demo-mode-banner')
     expect(banner).toHaveTextContent('Demo Mode')
-    expect(banner.className).toContain('pl-[env(safe-area-inset-left,0px)]')
-    expect(banner.className).toContain('pr-[env(safe-area-inset-right,0px)]')
+    expect(banner.className).toContain('top-[calc(env(safe-area-inset-top,0px)+0.35rem)]')
+    expect(banner.className).toContain('rounded-full')
 
     fireEvent.click(screen.getByTestId('demo-mode-pair-button'))
     expect(isDemoMode()).toBe(false)
@@ -315,6 +316,23 @@ describe('Demo Mode (strictly in-memory)', () => {
       '/api/notifications',
       '/api/chat/tool-approvals',
       '/api/time/estimate/chat',
+      '/api/sessions/coordination',
+      '/api/sessions/digest',
+      '/api/locks',
+      '/api/my-setup/summary',
+      '/api/my-setup/export?format=json',
+      '/api/my-setup/export?format=markdown',
+      '/api/setup',
+      '/api/secrets/key-status',
+      '/api/briefing',
+      '/api/briefing/wrapup',
+      '/api/usage',
+      '/api/costs?period=week&scope=all',
+      '/api/costs/savings?period=week',
+      '/api/costs/kernel-cache?period=week',
+      '/api/backlog',
+      '/api/calendar/auth/status',
+      '/api/calendar/events?days=14',
     ]
 
     const payloads: string[] = []
@@ -360,5 +378,89 @@ describe('Demo Mode (strictly in-memory)', () => {
     removeItemSpy.mockRestore()
     clearSpy.mockRestore()
     expect(JSON.stringify(snapshotLocalStorage())).toBe(beforeStorage)
+  })
+
+  it('serves complete realistic shapes for /api/sessions*, /api/locks*, /api/my-setup*, /api/briefing*, /api/usage*, /api/costs*, and /api/backlog*', async () => {
+    enterDemoMode()
+
+    // Sessions coordination + digest (exact shapes expected by Sessions.tsx and TodayDigestPanel.tsx)
+    const coord = await (await handleDemoApiFetch('/api/sessions/coordination')).json()
+    expect(Array.isArray(coord.sessions)).toBe(true)
+    expect(coord.sessions.length).toBeGreaterThan(0)
+    expect(Array.isArray(coord.locks)).toBe(true)
+    expect(Array.isArray(coord.events)).toBe(true)
+    expect(Array.isArray(coord.conflicts)).toBe(true)
+
+    const digest = await (await handleDemoApiFetch('/api/sessions/digest')).json()
+    expect(Array.isArray(digest.sessions)).toBe(true)
+    expect(Array.isArray(digest.closed_tasks_today)).toBe(true)
+    expect(typeof digest.generated_at).toBe('string')
+
+    // Locks
+    const locks = await (await handleDemoApiFetch('/api/locks')).json()
+    expect(Array.isArray(locks.locks)).toBe(true)
+    expect(locks.locks.length).toBeGreaterThan(0)
+
+    // My Setup summary + markdown/json exports (exact shapes expected by MySetup.tsx)
+    const setupSummary = await (await handleDemoApiFetch('/api/my-setup/summary')).json()
+    expect(typeof setupSummary.provider).toBe('string')
+    expect(typeof setupSummary.model).toBe('string')
+    expect(Array.isArray(setupSummary.connected_tools)).toBe(true)
+    expect(typeof setupSummary.connected_tools_count).toBe('number')
+    expect(Array.isArray(setupSummary.top_skills)).toBe(true)
+    expect(typeof setupSummary.agents_created).toBe('number')
+    expect(typeof setupSummary.agentfiles_count).toBe('number')
+
+    const exportMdRes = await handleDemoApiFetch('/api/my-setup/export?format=markdown')
+    expect(exportMdRes.status).toBe(200)
+    expect(await exportMdRes.text()).toContain('# My AI Setup')
+
+    // Briefing + wrapup + dismiss/undismiss
+    const briefing = await (await handleDemoApiFetch('/api/briefing')).json()
+    expect(briefing.show).toBe(true)
+    expect(typeof briefing.briefing).toBe('string')
+
+    await handleDemoApiFetch('/api/briefing/dismiss', { method: 'POST' })
+    expect((await (await handleDemoApiFetch('/api/briefing')).json()).show).toBe(false)
+
+    await handleDemoApiFetch('/api/briefing/undismiss', { method: 'POST' })
+    expect((await (await handleDemoApiFetch('/api/briefing')).json()).show).toBe(true)
+
+    const wrapup = await (await handleDemoApiFetch('/api/briefing/wrapup')).json()
+    expect(Array.isArray(wrapup.closed_today)).toBe(true)
+    expect(Array.isArray(wrapup.carry_over_tasks)).toBe(true)
+
+    // Usage + costs + backlog + secrets
+    const usage = await (await handleDemoApiFetch('/api/usage')).json()
+    expect(usage.claude.connection_state).toBe('ready')
+    expect(usage.gemini.connection_state).toBe('ready')
+    expect(usage.codex.connection_state).toBe('ready')
+
+    const costs = await (await handleDemoApiFetch('/api/costs?period=week&scope=all')).json()
+    expect(Array.isArray(costs.by_model)).toBe(true)
+    expect(Array.isArray(costs.by_date)).toBe(true)
+    expect(Array.isArray(costs.by_type)).toBe(true)
+    expect(Array.isArray(costs.agents)).toBe(true)
+
+    const backlog = await (await handleDemoApiFetch('/api/backlog')).json()
+    expect(Array.isArray(backlog.docs)).toBe(true)
+    expect(Array.isArray(backlog.tasks)).toBe(true)
+
+    const secrets = await (await handleDemoApiFetch('/api/secrets/key-status')).json()
+    expect(typeof secrets.anthropic).toBe('boolean')
+
+    // usageCache must not touch localStorage in Demo Mode
+    const getSpy = vi.spyOn(Storage.prototype, 'getItem')
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem')
+    const remSpy = vi.spyOn(Storage.prototype, 'removeItem')
+    expect(loadCachedUsage('week', 'all')).toBeNull()
+    saveCachedUsage('week', 'all', costs)
+    removeOldUsageCaches()
+    expect(getSpy).not.toHaveBeenCalled()
+    expect(setSpy).not.toHaveBeenCalled()
+    expect(remSpy).not.toHaveBeenCalled()
+    getSpy.mockRestore()
+    setSpy.mockRestore()
+    remSpy.mockRestore()
   })
 })

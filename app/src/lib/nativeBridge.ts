@@ -17,6 +17,13 @@ export interface QrScannerPlugin {
 
 export interface DeviceCheckPlugin {
   generateToken(): Promise<{ token: string | null }>
+  getEnvironment?(): Promise<{ environment: 'sandbox' | 'production' }>
+}
+
+export type QrScanErrorCode = 'CAMERA_DENIED' | 'CAMERA_UNAVAILABLE' | 'SCAN_FAILED'
+
+export interface QrScanError extends Error {
+  code: QrScanErrorCode | string
 }
 
 export const Keychain = registerPlugin<KeychainPlugin>('Keychain')
@@ -24,9 +31,11 @@ export const QrScanner = registerPlugin<QrScannerPlugin>('QrScanner')
 export const DeviceCheck = registerPlugin<DeviceCheckPlugin>('DeviceCheck')
 
 export const APNS_TOKEN_KEYCHAIN_KEY = 'youros_apns_token'
+export const APNS_OPT_OUT_KEYCHAIN_KEY = 'youros_apns_opt_out'
 const DEFAULT_PUSH_RELAY_URL = 'https://push.getyouros.com'
 const COMPANION_BUNDLE_ID = 'com.getyouros.companion'
 const APNS_REGISTRATION_TIMEOUT_MS = 15000
+const DEFAULT_APNS_UNREGISTER_TIMEOUT_MS = 3500
 
 function isNativePlatform(): boolean {
   try {
@@ -61,6 +70,10 @@ export async function keychainDelete(key: string): Promise<void> {
   await Keychain.delete({ key })
 }
 
+function createQrScanError(message: string, code: QrScanErrorCode | string): QrScanError {
+  return Object.assign(new Error(message), { code })
+}
+
 export async function scanQrCode(): Promise<string | null> {
   if (!isNativePlatform()) return null
   try {
@@ -69,8 +82,52 @@ export async function scanQrCode(): Promise<string | null> {
       return null
     }
     return result.value
-  } catch {
-    return null
+  } catch (err) {
+    const rawCode =
+      err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+        ? (err as { code: string }).code.trim().toUpperCase()
+        : ''
+    const rawMessage =
+      err instanceof Error
+        ? err.message
+        : err && typeof err === 'object' && typeof (err as { message?: unknown }).message === 'string'
+          ? (err as { message: string }).message
+          : ''
+
+    if (
+      rawCode === 'CANCELLED' ||
+      rawCode === 'CANCELED' ||
+      /\bcancel(?:l)?ed\b/i.test(rawMessage)
+    ) {
+      return null
+    }
+
+    if (
+      rawCode === 'CAMERA_DENIED' ||
+      rawCode === 'PERMISSION_DENIED' ||
+      /(?:camera|permission).*(?:denied|restricted)|denied.*(?:camera|permission)/i.test(rawMessage)
+    ) {
+      throw createQrScanError(
+        rawMessage || 'Camera permission is denied. Enable Camera access in Settings.',
+        'CAMERA_DENIED',
+      )
+    }
+
+    if (
+      rawCode === 'CAMERA_UNAVAILABLE' ||
+      rawCode === 'UNAVAILABLE' ||
+      /camera.*unavailable|unavailable/i.test(rawMessage)
+    ) {
+      throw createQrScanError(
+        rawMessage || 'Camera is unavailable on this device.',
+        'CAMERA_UNAVAILABLE',
+      )
+    }
+
+    throw createQrScanError(
+      rawMessage || 'Unable to scan QR code.',
+      rawCode || 'SCAN_FAILED',
+    )
   }
 }
 
@@ -82,6 +139,40 @@ export async function generateDeviceCheckToken(): Promise<string | null> {
     return token.length > 0 ? token : null
   } catch {
     return null
+  }
+}
+
+export async function getNativeApnsEnvironment(): Promise<'sandbox' | 'production'> {
+  if (!isNativePlatform()) return 'production'
+  try {
+    if (typeof DeviceCheck.getEnvironment === 'function') {
+      const result = await DeviceCheck.getEnvironment()
+      if (result?.environment === 'sandbox' || result?.environment === 'production') {
+        return result.environment
+      }
+    }
+  } catch {
+    // Fall back to production when the native helper is unavailable.
+  }
+  return 'production'
+}
+
+export async function isNativePushOptedOut(): Promise<boolean> {
+  if (!isNativePlatform()) return false
+  try {
+    const raw = await keychainGet(APNS_OPT_OUT_KEYCHAIN_KEY)
+    return raw === '1' || raw === 'true'
+  } catch {
+    return false
+  }
+}
+
+export async function setNativePushOptedOut(optedOut: boolean): Promise<void> {
+  if (!isNativePlatform()) return
+  if (optedOut) {
+    await keychainSet(APNS_OPT_OUT_KEYCHAIN_KEY, '1')
+  } else {
+    await keychainDelete(APNS_OPT_OUT_KEYCHAIN_KEY)
   }
 }
 
@@ -246,8 +337,18 @@ export interface RegisterApnsPushOptions {
     apns_token: string
     relay_token: string
     environment: 'sandbox' | 'production'
-  }) => Promise<void>
+  }) => Promise<void | boolean | { ok: boolean; reason?: string }>
   onNotificationTap?: (eventType: string) => void
+}
+
+export interface UnregisterApnsPushOptions {
+  timeoutMs?: number
+  forceClearLocal?: boolean
+}
+
+export interface UnregisterApnsPushResult {
+  ok: boolean
+  remoteUnregistered: boolean
 }
 
 let actionPerformedHandle: PluginListenerHandle | null = null
@@ -339,7 +440,8 @@ export async function registerNativeApnsPush(
     })
 
     const deviceToken = await generateDeviceCheckToken()
-    const environment: 'sandbox' | 'production' = opts.environment ?? 'production'
+    const environment: 'sandbox' | 'production' =
+      opts.environment ?? (await getNativeApnsEnvironment())
     const relayBase = (opts.relayUrl ?? DEFAULT_PUSH_RELAY_URL).replace(/\/+$/, '')
     const relayRes = await fetch(`${relayBase}/v1/register`, {
       method: 'POST',
@@ -363,12 +465,25 @@ export async function registerNativeApnsPush(
       return { ok: false, reason: 'missing_relay_token' }
     }
 
-    await keychainSet(APNS_TOKEN_KEYCHAIN_KEY, apnsToken)
-    await opts.registerWithMac({
+    const macResult = await opts.registerWithMac({
       apns_token: apnsToken,
       relay_token: relayToken,
       environment,
     })
+    if (macResult === false) {
+      return { ok: false, reason: 'mac_registration_failed' }
+    }
+    if (macResult && typeof macResult === 'object' && 'ok' in macResult && !macResult.ok) {
+      return {
+        ok: false,
+        reason:
+          typeof macResult.reason === 'string' && macResult.reason
+            ? macResult.reason
+            : 'mac_registration_failed',
+      }
+    }
+
+    await keychainSet(APNS_TOKEN_KEYCHAIN_KEY, apnsToken)
 
     return { ok: true }
   } catch (err) {
@@ -379,12 +494,56 @@ export async function registerNativeApnsPush(
 
 export async function unregisterNativeApnsPush(
   unregisterWithMac: (apnsToken: string) => Promise<void>,
-): Promise<void> {
+  opts?: UnregisterApnsPushOptions,
+): Promise<UnregisterApnsPushResult> {
   const token = await keychainGet(APNS_TOKEN_KEYCHAIN_KEY)
-  if (!token) return
-  try {
-    await unregisterWithMac(token)
-  } finally {
-    await keychainDelete(APNS_TOKEN_KEYCHAIN_KEY)
+  if (!token) {
+    return { ok: true, remoteUnregistered: true }
   }
+
+  const timeoutMs =
+    typeof opts?.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : DEFAULT_APNS_UNREGISTER_TIMEOUT_MS
+  const forceClearLocal = Boolean(opts?.forceClearLocal)
+
+  let remoteUnregistered = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+  try {
+    await Promise.race([
+      Promise.resolve().then(() => unregisterWithMac(token)),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('apns_unregister_timeout'))
+        }, timeoutMs)
+      }),
+    ])
+    remoteUnregistered = true
+  } catch {
+    remoteUnregistered = false
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer)
+    }
+  }
+
+  if (remoteUnregistered) {
+    try {
+      await keychainDelete(APNS_TOKEN_KEYCHAIN_KEY)
+      return { ok: true, remoteUnregistered: true }
+    } catch {
+      return { ok: false, remoteUnregistered: true }
+    }
+  }
+
+  if (forceClearLocal) {
+    try {
+      await keychainDelete(APNS_TOKEN_KEYCHAIN_KEY)
+      return { ok: true, remoteUnregistered: false }
+    } catch {
+      return { ok: false, remoteUnregistered: false }
+    }
+  }
+
+  return { ok: false, remoteUnregistered: false }
 }

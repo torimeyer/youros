@@ -207,7 +207,10 @@ describe('MorePage', () => {
 
     try {
       renderMorePage()
-      expect(screen.getByTestId('more-disconnect-card')).toBeInTheDocument()
+      const card = screen.getByTestId('more-disconnect-card')
+      expect(card).toBeInTheDocument()
+      expect(card).toHaveTextContent('This device')
+      expect(card).not.toHaveTextContent('This iPhone')
       fireEvent.click(screen.getByTestId('more-disconnect-button'))
 
       await waitFor(() => {
@@ -221,6 +224,41 @@ describe('MorePage', () => {
             String(url).includes('/api/remote-access/logout') && init?.method === 'POST',
         ),
       ).toBe(true)
+    } finally {
+      window.removeEventListener('youros-session-switch', switchListener)
+    }
+  })
+
+  it('still disconnects locally and shows clear warning when Mac is unreachable during logout', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    setRemoteSessionActive(true)
+    globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+      if (String(url).includes('/api/remote-access/logout')) {
+        return Promise.reject(new Error('Mac asleep'))
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }))
+    }) as unknown as typeof fetch
+
+    const switchEvents: CustomEvent[] = []
+    const switchListener = (e: Event) => switchEvents.push(e as CustomEvent)
+    window.addEventListener('youros-session-switch', switchListener)
+
+    try {
+      renderMorePage()
+      fireEvent.click(screen.getByTestId('more-disconnect-button'))
+
+      await waitFor(() => {
+        expect(mockClearAllRemoteClientState).toHaveBeenCalledTimes(1)
+        expect(switchEvents).toHaveLength(1)
+      })
+
+      const expectedWarning =
+        'Disconnected on this device. Your Mac could not be reached, so revoke this device in yourOS Settings on your Mac when it wakes up.'
+      expect(screen.getByTestId('more-disconnect-warning')).toHaveTextContent(expectedWarning)
+      expect(switchEvents[0].detail).toEqual({
+        reason: 'disconnect',
+        warning: expectedWarning,
+      })
     } finally {
       window.removeEventListener('youros-session-switch', switchListener)
     }

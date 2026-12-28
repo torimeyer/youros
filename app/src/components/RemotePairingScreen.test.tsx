@@ -238,7 +238,7 @@ describe('RemotePairingScreen', () => {
   it.each([
     [
       'unreachable',
-      'Your Mac looks asleep or unreachable. Wake your Mac or check Tailscale.',
+      'Your Mac may be asleep, Phone Access may be off, or yourOS on your Mac may need an update.',
     ],
     [
       'mac_outdated',
@@ -289,5 +289,17 @@ describe('RemotePairingScreen', () => {
       'That pairing code is invalid or expired. Generate a new code on your Mac.',
     )
     expect(mockSaveNativePairing).not.toHaveBeenCalled()
+  })
+
+  it('shows camera permission guidance when scanQrCode rejects with CAMERA_DENIED', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockScanQrCode.mockRejectedValueOnce(new Error('CAMERA_DENIED'))
+
+    render(<RemotePairingScreen />)
+    fireEvent.click(screen.getByTestId('scan-qr-button'))
+
+    expect(await screen.findByTestId('remote-pairing-error')).toHaveTextContent(
+      'Allow camera access for yourOS in iOS Settings to scan QR codes, or enter your code manually below.',
+    )
   })
 })

@@ -27,7 +27,7 @@ import { useRunningAgentsStore } from '../stores/runningAgents'
 import { useMemoryToastStore } from '../stores/memoryToast'
 import { useWebSocket, type WSMessage } from '../hooks/useWebSocket'
 import { apiFetch } from '../lib/remoteCsrf'
-import { isNativeIos } from '../lib/serverOrigin'
+import { getServerOrigin, isNativeIos } from '../lib/serverOrigin'
 import { isDemoMode, useDemoMode } from '../lib/demoMode'
 import { createDemoChatTurn } from '../lib/demoFixtures'
 import { renderMarkdown, renderTextWithMarkdown } from '../lib/markdown'
@@ -62,7 +62,39 @@ import { useMobileKeyboardOpen } from '../hooks/useMobileKeyboardOpen'
 // Local cache key. The server is the source of truth for chat history.
 // We still mirror to localStorage so the very first paint after a hard
 // refresh shows messages instantly while the server fetch is in flight.
+// Remote / native iOS pairings namespace the cache by Mac origin so messages
+// from Mac A can never load on or be uploaded to Mac B.
 const CHAT_CACHE_KEY = 'myos-chat-messages'
+const CHAT_CACHE_PREFIX = 'myos-chat-messages:'
+
+function getActiveChatCacheOrigin(): string | null {
+  const nativeOrigin = getServerOrigin()
+  if (nativeOrigin) return nativeOrigin
+  if (isNativeIos()) return null
+  return 'local'
+}
+
+function getChatCacheKeyForOrigin(origin: string): string {
+  return origin === 'local' ? CHAT_CACHE_KEY : `${CHAT_CACHE_PREFIX}${origin}`
+}
+
+function clearAllChatCacheKeys(): void {
+  if (isDemoMode() || typeof localStorage === 'undefined') return
+  try {
+    const keysToRemove: string[] = [CHAT_CACHE_KEY]
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)
+      if (key && key.startsWith(CHAT_CACHE_PREFIX)) {
+        keysToRemove.push(key)
+      }
+    }
+    for (const key of keysToRemove) {
+      localStorage.removeItem(key)
+    }
+  } catch {
+    // ignore storage access errors
+  }
+}
 
 // localStorage key for the id of the most recent feature-live notification
 // the All pill has already pulsed for. Prevents the pulse from re-firing
@@ -143,13 +175,59 @@ const AI_CONSENT_PROVIDERS: Record<string, AiConsentProviderInfo> = {
 }
 
 const AI_CONSENT_LS_PREFIX = 'youros_ai_consent_'
+const AI_MODEL_MENTION_GLOBAL_RE = /(?:^|\s)@(claude|gemini|codex|all|both|everyone)\b/gi
+const AI_SINGLE_MODEL_MENTION_RE = /(?:^|\s)@(claude|gemini|codex)\b/i
 
-function resolveAiConsentProviders(
-  targetProviderKey: string,
-  effectiveSideBySide: boolean,
-  allModelKeys: string[],
-): AiConsentProviderInfo[] {
-  const keys = effectiveSideBySide && allModelKeys.length > 0 ? allModelKeys : [targetProviderKey]
+function resolveAiConsentProviders(opts: {
+  text: string
+  modelOverride?: string
+  replyTargetModel: string | null
+  defaultModel: string
+  effectiveSideBySide: boolean
+  allModelKeys: string[]
+}): AiConsentProviderInfo[] {
+  const keys: string[] = []
+  const allKeys = opts.allModelKeys.length > 0 ? opts.allModelKeys : ['claude', 'gemini']
+
+  if (opts.modelOverride) {
+    keys.push(opts.modelOverride)
+  } else {
+    let hasExplicitMention = false
+    for (const match of opts.text.matchAll(AI_MODEL_MENTION_GLOBAL_RE)) {
+      const token = (match[1] ?? '').toLowerCase()
+      if (!token) continue
+      hasExplicitMention = true
+      if (token === 'all' || token === 'both' || token === 'everyone') {
+        keys.push(...allKeys)
+      } else {
+        keys.push(token)
+      }
+    }
+
+    if (isPeerChatIntent(opts.text)) {
+      const peerKeys: string[] = []
+      if (/\b(?:claude|anthropic|sonnet|opus|haiku)\b/i.test(opts.text)) peerKeys.push('claude')
+      if (/\bgemini\b/i.test(opts.text)) peerKeys.push('gemini')
+      if (/\b(?:codex|openai|gpt)\b/i.test(opts.text)) peerKeys.push('codex')
+      if (peerKeys.length >= 2) {
+        keys.push(...peerKeys)
+      } else if (peerKeys.length === 1) {
+        keys.push(peerKeys[0], opts.defaultModel)
+        if (peerKeys[0] === opts.defaultModel.toLowerCase()) {
+          keys.push(...allKeys)
+        }
+      } else {
+        keys.push(...allKeys)
+      }
+    }
+
+    if (opts.effectiveSideBySide) {
+      keys.push(...allKeys)
+    } else if (!hasExplicitMention && keys.length === 0) {
+      keys.push(opts.replyTargetModel ?? opts.defaultModel)
+    }
+  }
+
   const seen = new Set<AiConsentCompanyKey>()
   const providers: AiConsentProviderInfo[] = []
   for (const rawKey of keys) {
@@ -1051,21 +1129,59 @@ export function ChatPanel() {
   const [demoLastMessage, setDemoLastMessage] = useState<WSMessage | null>(null)
   const demoTurnCancelRef = useRef<(() => void) | null>(null)
   const demoConsentedProvidersRef = useRef<Set<AiConsentCompanyKey>>(new Set())
-  const [pendingAiConsent, setPendingAiConsent] = useState<{
-    text: string
-    options?: { modelOverride?: string; forceSingleModel?: boolean }
-    providers: AiConsentProviderInfo[]
-    fromComposer?: boolean
-  } | null>(null)
+  const [pendingAiConsent, setPendingAiConsent] = useState<
+    | {
+        kind: 'message'
+        text: string
+        options?: { modelOverride?: string; forceSingleModel?: boolean }
+        providers: AiConsentProviderInfo[]
+        fromComposer?: boolean
+      }
+    | {
+        kind: 'gif'
+        gifUrl: string
+        providers: AiConsentProviderInfo[]
+      }
+    | null
+  >(null)
 
   // --- Tab state ---
-  // First paint reads cached messages from localStorage so the panel is
-  // never blank, then hydrateChatHistory below fetches the authoritative
-  // copy from the server and replaces it.
+  // First paint reads cached messages from localStorage (scoped by Mac origin)
+  // so the panel is never blank, then hydrateChatHistory below fetches the
+  // authoritative copy from the server and replaces it.
   const [tabs, setTabs] = useState<ChatTab[]>(() => {
     try {
-      const saved = safeChatLsGet(CHAT_CACHE_KEY)
-      const msgs: Message[] = saved ? normalizeMessages(JSON.parse(saved)) : []
+      const origin = getActiveChatCacheOrigin()
+      if (!origin) {
+        return [{ id: genId(), name: 'New Chat', messages: [] }]
+      }
+      const cacheKey = getChatCacheKeyForOrigin(origin)
+      const saved = safeChatLsGet(cacheKey)
+      let msgs: Message[] = []
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (origin === 'local') {
+          if (Array.isArray(parsed)) {
+            msgs = normalizeMessages(parsed)
+          } else if (
+            parsed &&
+            typeof parsed === 'object' &&
+            parsed.origin === 'local' &&
+            Array.isArray(parsed.messages)
+          ) {
+            msgs = normalizeMessages(parsed.messages)
+          }
+        } else if (
+          parsed &&
+          typeof parsed === 'object' &&
+          parsed.origin === origin &&
+          Array.isArray(parsed.messages)
+        ) {
+          msgs = normalizeMessages(parsed.messages)
+        } else {
+          safeChatLsRemove(cacheKey)
+        }
+      }
       const firstTab: ChatTab = { id: genId(), name: deriveTabName(msgs), messages: msgs }
       return [firstTab]
     } catch {
@@ -2943,8 +3059,9 @@ export function ChatPanel() {
 
   // Hydrate chat history from the server on first mount. The server is
   // the source of truth, so anything it returns replaces what was in the
-  // localStorage cache. This makes chat history survive cache clears and
-  // follow the user across devices.
+  // localStorage cache. Only mark historyHydrated=true when the server
+  // fetch actually succeeds so a failed initial fetch NEVER auto-uploads
+  // stale cached local messages to a newly connected Mac.
   useEffect(() => {
     let cancelled = false
     api
@@ -2959,12 +3076,11 @@ export function ChatPanel() {
             : serverTabs[0].id
           setActiveTabId(activeId)
         }
+        setHistoryHydrated(true)
       })
       .catch(() => {
-        // Server unreachable. Keep whatever the localStorage cache gave us.
-      })
-      .finally(() => {
-        if (!cancelled) setHistoryHydrated(true)
+        // Server unreachable. Keep whatever the origin-scoped localStorage cache gave us,
+        // and leave historyHydrated=false so we never PUT cached local messages back to the Mac.
       })
     return () => {
       cancelled = true
@@ -2981,15 +3097,17 @@ export function ChatPanel() {
       .get<ChatHistoryPayload>('/chat/history')
       .then((data) => {
         const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
-        if (serverTabs.length === 0) return
-        setTabs(prev =>
-          mergeServerHistoryTabs(
-            prev,
-            serverTabs,
-            closedTabIdsRef.current,
-            streamingByTabRef.current,
-          ),
-        )
+        if (serverTabs.length > 0) {
+          setTabs(prev =>
+            mergeServerHistoryTabs(
+              prev,
+              serverTabs,
+              closedTabIdsRef.current,
+              streamingByTabRef.current,
+            ),
+          )
+        }
+        setHistoryHydrated(true)
       })
       .catch(() => {
         // Server unreachable; keep current local tabs.
@@ -3103,11 +3221,9 @@ export function ChatPanel() {
             : serverTabs[0].id
           setActiveTabId(activeId)
         }
+        setHistoryHydrated(true)
       })
       .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setHistoryHydrated(true)
-      })
     return () => {
       cancelled = true
     }
@@ -3129,6 +3245,7 @@ export function ChatPanel() {
       setDraftByTab({})
       setInput('')
       clearAllDoneGraceTimers()
+      clearAllChatCacheKeys()
       const freshTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
       setTabs([freshTab])
       setActiveTabId(freshTab.id)
@@ -3138,23 +3255,30 @@ export function ChatPanel() {
     return () => window.removeEventListener('youros-session-switch', handleSessionSwitch)
   }, [clearAllDoneGraceTimers])
 
-  // Persist tabs. Cache the active tab in localStorage for fast first
-  // paint, and write the full set of tabs to the server (debounced) so it
-  // survives cache clears and device switches. We only start writing to
-  // the server after the initial hydrate completes so we never overwrite
+  // Persist tabs. Cache the active tab in localStorage (scoped by Mac origin)
+  // for fast first paint, and write the full set of tabs to the server (debounced)
+  // so it survives cache clears and device switches. We only start writing to
+  // the server after the initial hydrate succeeds so we never overwrite
   // server state with stale local state.
   useEffect(() => {
     if (isDemoMode()) return
+    const origin = getActiveChatCacheOrigin()
+    if (!origin) return
     try {
       const toSave = messages.map((m) => (m.imageUrl ? { ...m, imageUrl: undefined } : m))
-      safeChatLsSet(CHAT_CACHE_KEY, JSON.stringify(toSave))
+      const cacheKey = getChatCacheKeyForOrigin(origin)
+      if (origin === 'local') {
+        safeChatLsSet(cacheKey, JSON.stringify(toSave))
+      } else {
+        safeChatLsSet(cacheKey, JSON.stringify({ origin, messages: toSave }))
+      }
     } catch {
       /* quota exceeded, skip */
     }
   }, [messages])
 
   useEffect(() => {
-    if (!historyHydrated) return
+    if (!historyHydrated || isDemoMode()) return
     const handle = setTimeout(() => {
       // Strip base64 images before sending so we never blow past the
       // server payload limit.
@@ -3504,24 +3628,19 @@ export function ChatPanel() {
     const effectiveSideBySidePreview = options?.forceSingleModel
       ? false
       : (sideBySideEnabled && !replyTargetPreview)
-    const mentionPreview = options?.modelOverride ? null : text.match(/@(\w+)/i)
-    const providerKeyPreview = (
-      options?.modelOverride
-        ? options.modelOverride
-        : mentionPreview
-          ? mentionPreview[1]
-          : (replyTargetPreview ?? defaultChatModel)
-    ).toLowerCase()
 
     // Apple Guideline 5.1.2: before sending the first chat message to a given
     // third-party AI provider on native iOS, require explicit per-provider
     // consent naming the exact company receiving the message.
     if (isNativeIos() && !options?.skipConsentCheck) {
-      const targetProviders = resolveAiConsentProviders(
-        providerKeyPreview,
-        effectiveSideBySidePreview,
-        modelsForAll(chatModels),
-      )
+      const targetProviders = resolveAiConsentProviders({
+        text,
+        modelOverride: options?.modelOverride,
+        replyTargetModel: replyTargetPreview,
+        defaultModel: defaultChatModel,
+        effectiveSideBySide: effectiveSideBySidePreview,
+        allModelKeys: modelsForAll(chatModels),
+      })
       const unconsented = targetProviders.filter((p) => {
         if (isDemoMode()) {
           return !demoConsentedProvidersRef.current.has(p.companyKey)
@@ -3530,6 +3649,7 @@ export function ChatPanel() {
       })
       if (unconsented.length > 0) {
         setPendingAiConsent({
+          kind: 'message',
           text,
           options: {
             modelOverride: options?.modelOverride,
@@ -3588,7 +3708,7 @@ export function ChatPanel() {
     }
 
     const targetModel = options?.modelOverride ?? defaultChatModel
-    const mentionMatch = options?.modelOverride ? null : text.match(/@(\w+)/i)
+    const mentionMatch = options?.modelOverride ? null : text.match(AI_SINGLE_MODEL_MENTION_RE)
     const detectedModel = (mentionMatch ? mentionMatch[1] : targetModel).toLowerCase()
 
     // When replying to a specific model's message, route to that provider
@@ -3866,7 +3986,32 @@ export function ChatPanel() {
     sendMessage(text)
   }
 
-  const sendGif = (gifUrl: string) => {
+  const sendGif = (gifUrl: string, options?: { skipConsentCheck?: boolean }) => {
+    if (isNativeIos() && !options?.skipConsentCheck) {
+      const targetProviders = resolveAiConsentProviders({
+        text: '',
+        replyTargetModel: null,
+        defaultModel: defaultChatModel,
+        effectiveSideBySide: sideBySideEnabled,
+        allModelKeys: modelsForAll(chatModels),
+      })
+      const unconsented = targetProviders.filter((p) => {
+        if (isDemoMode()) {
+          return !demoConsentedProvidersRef.current.has(p.companyKey)
+        }
+        return safeChatLsGet(`${AI_CONSENT_LS_PREFIX}${p.companyKey}`) !== '1'
+      })
+      if (unconsented.length > 0) {
+        setShowGiphy(false)
+        setPendingAiConsent({
+          kind: 'gif',
+          gifUrl,
+          providers: unconsented,
+        })
+        return
+      }
+    }
+
     const gifNowIso = new Date().toISOString()
     const userMessage: Message = {
       id: genId(),
@@ -3995,6 +4140,10 @@ export function ChatPanel() {
       }
     }
     setPendingAiConsent(null)
+    if (pending.kind === 'gif') {
+      sendGif(pending.gifUrl, { skipConsentCheck: true })
+      return
+    }
     const sent = sendMessage(pending.text, {
       ...pending.options,
       skipConsentCheck: true,
@@ -4233,7 +4382,7 @@ export function ChatPanel() {
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
-    safeChatLsRemove(CHAT_CACHE_KEY)
+    clearAllChatCacheKeys()
     api.delete('/chat/history').catch(() => {
       /* best effort */
     })
@@ -5132,7 +5281,7 @@ export function ChatPanel() {
       {showGiphy && (
         <GiphyPicker
           initialSearch={giphyInitialSearch}
-          onSelect={sendGif}
+          onSelect={(gifUrl) => sendGif(gifUrl)}
           onClose={() => setShowGiphy(false)}
         />
       )}

@@ -585,6 +585,7 @@ _REMOTE_CORS_EXPOSE_HEADERS = [
     "X-YourOS-Restarting",
     "Retry-After",
     "X-YourOS-Remote-Auth-Error",
+    "Content-Disposition",
 ]
 
 

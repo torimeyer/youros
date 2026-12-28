@@ -1,7 +1,12 @@
 name = "youros-apns-relay"
 main = "src/index.ts"
 compatibility_date = "2026-04-01"
-workers_dev = true
+workers_dev = false
+
+# Custom domain route (uncomment once the getyouros.com zone is active in Cloudflare):
+# [[routes]]
+# pattern = "push.getyouros.com"
+# custom_domain = true
 
 # Observability and tracing are intentionally DISABLED because Apple's APNs URL path
 # (/3/device/<apns_token>) contains the device push token and tracing must never record it.

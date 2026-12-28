@@ -1926,6 +1926,8 @@ async def _handle_pr_review(text: str, websocket: WebSocket) -> bool:
     Returns False if no PR URL is found, so the message falls through to the
     normal AI routing path.
     """
+    if not remote_tools_allowed():
+        return False
     m = _GITHUB_PR_URL_RE.search(text)
     if not m:
         return False
@@ -1984,6 +1986,8 @@ async def _handle_remind_me(text: str, websocket: WebSocket, tab_id: str = "", d
     Asks for clarification when no time can be parsed (AC6/AC13).
     Includes the delivery channel in the confirmation message (AC12).
     """
+    if not remote_tools_allowed():
+        return False
     import re as _re
     _REMIND_PATTERN = _re.compile(
         r"\bremind\s+me\s+to\b|\btext\s+me\b",
@@ -2350,15 +2354,17 @@ async def chat_websocket(websocket: WebSocket):
                 if handled:
                     continue
 
+            tools_allowed = remote_tools_allowed()
+
             # --- Remind-me: intercept "remind me to X at TIME" ---
-            if isinstance(last_text, str):
+            if tools_allowed and isinstance(last_text, str):
                 _remind_tab = data.get("tab_id", "")
                 _remind_handled = await _handle_remind_me(last_text.strip(), websocket, tab_id=_remind_tab, data=data)
                 if _remind_handled:
                     continue
 
             # --- PR review: detect a GitHub PR URL and trigger a structured review ---
-            if isinstance(last_text, str):
+            if tools_allowed and isinstance(last_text, str):
                 _pr_handled = await _handle_pr_review(last_text.strip(), websocket)
                 if _pr_handled:
                     continue
@@ -2379,14 +2385,14 @@ async def chat_websocket(websocket: WebSocket):
             # Fires before model routing so the bullet lands in the file
             # before the model assembles its system prompt for this turn.
             # The message is still forwarded to the model unchanged.
-            if isinstance(last_text, str):
+            if tools_allowed and isinstance(last_text, str):
                 await _handle_memory_trigger(last_text.strip(), websocket)
 
             # Extract tab_id early so streaming keepalives and backend_active
             # events are tagged with the correct tab.
             tab_id = data.get("tab_id", "")
 
-            if not remote_tools_allowed():
+            if not tools_allowed:
                 # Remote devices without "control" permission are strictly text-only.
                 use_tools = False
                 plan_mode = False

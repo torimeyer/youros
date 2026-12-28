@@ -490,7 +490,10 @@ def test_generic_preview_flag_defaults_true_and_respects_override_and_settings(t
 
     fake_pywebpush = MagicMock(webpush=fake_webpush, WebPushException=Exception)
 
-    with patch.dict("sys.modules", {"pywebpush": fake_pywebpush}):
+    with patch.dict("sys.modules", {"pywebpush": fake_pywebpush}), patch(
+        "services.remote_access.remote_access_service.is_device_push_eligible",
+        side_effect=lambda dev_id: dev_id == "dev-1",
+    ):
         # Default: genericPreview is True while title/body remain backward-compatible.
         assert svc.send_to_all(title="Secret", body="Private command", settings={}) == 1
         # Explicit generic_preview=False opts into detailed preview.
@@ -692,6 +695,9 @@ def test_dispatch_to_all_apns_honors_dedup_quiet_hours_and_urgent_with_zero_brow
 
     with patch.object(push_mod, "is_in_quiet_hours", return_value=False), patch.object(
         httpx, "Client", _FakeClient
+    ), patch(
+        "services.remote_access.remote_access_service.is_device_push_eligible",
+        side_effect=lambda dev_id: dev_id == "dev-ios",
     ):
         fut1 = svc.dispatch_to_all(title="Done", body="Task A", tag="agent_completed")
         assert fut1 is not None
@@ -709,5 +715,42 @@ def test_dispatch_to_all_apns_honors_dedup_quiet_hours_and_urgent_with_zero_brow
         assert fut3.result(timeout=2.0) == 1
 
     assert [c["event_type"] for c in calls] == ["agent_done", "approval_needed"]
+
+
+def test_webpush_410_cleanup_does_not_resurrect_concurrently_revoked_device(tmp_path):
+    """410 cleanup reloads under lock and removes ONLY dead endpoints without resurrecting revoked devices."""
+    svc = _make_isolated_push_service(tmp_path)
+    svc.add_subscription({"endpoint": "https://push.example.com/dead-410", "keys": {}})
+    svc.add_subscription({
+        "endpoint": "https://push.example.com/concurrent-revoked",
+        "keys": {},
+        "device_id": "dev-revoked-midflight",
+    })
+
+    class FakeWebPushException(Exception):
+        def __init__(self, status_code: int):
+            super().__init__(f"HTTP {status_code}")
+            self.response = MagicMock(status_code=status_code)
+
+    def fake_webpush(subscription_info, **kwargs):
+        ep = subscription_info["endpoint"]
+        if ep.endswith("dead-410"):
+            # Simulate concurrent device revocation and a new subscription arriving mid-delivery.
+            svc.remove_subscriptions_for_device("dev-revoked-midflight")
+            svc.add_subscription({"endpoint": "https://push.example.com/added-midflight", "keys": {}})
+            raise FakeWebPushException(410)
+
+    fake_pywebpush = MagicMock(webpush=fake_webpush, WebPushException=FakeWebPushException)
+
+    with patch.dict("sys.modules", {"pywebpush": fake_pywebpush}), patch(
+        "services.remote_access.remote_access_service.is_device_push_eligible",
+        return_value=True,
+    ):
+        svc.send_to_all(title="Cleanup", body="Race test")
+
+    remaining = [s["endpoint"] for s in svc.list_subscriptions()]
+    assert "https://push.example.com/dead-410" not in remaining
+    assert "https://push.example.com/concurrent-revoked" not in remaining
+    assert remaining == ["https://push.example.com/added-midflight"]
 
 

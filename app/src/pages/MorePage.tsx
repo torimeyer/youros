@@ -40,6 +40,10 @@ const PHONE_ACCESS_TILE: MoreNavTile = {
   iconColor: 'text-teal-600 dark:text-teal-400',
 }
 
+const DISCONNECT_OFFLINE_WARNING =
+  'Disconnected on this device. Your Mac could not be reached, so revoke this device in yourOS Settings on your Mac when it wakes up.'
+const DISCONNECT_LOGOUT_TIMEOUT_MS = 3000
+
 export default function MorePage() {
   const darkMode = useAppStore((s) => s.darkMode)
   const toggleDarkMode = useAppStore((s) => s.toggleDarkMode)
@@ -51,6 +55,7 @@ export default function MorePage() {
   const [backendReachable, setBackendReachable] = useState<boolean | null>(null)
   const [pendingApprovals, setPendingApprovals] = useState(0)
   const [disconnecting, setDisconnecting] = useState(false)
+  const [disconnectWarning, setDisconnectWarning] = useState<string | null>(null)
 
   const nativeIos = isNativeIos()
   const isRemote = isRemoteSessionActive() || isLikelyRemoteOrigin() || nativeIos
@@ -60,19 +65,48 @@ export default function MorePage() {
   const handleDisconnectDevice = async () => {
     if (disconnecting) return
     setDisconnecting(true)
+    setDisconnectWarning(null)
+    let logoutConfirmed = false
     try {
       if (isNativeIos()) {
         await unregisterNativeApnsPush(async (apnsToken) => {
-          await apiFetch('/api/push/unregister-apns', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ apns_token: apnsToken }),
-          })
+          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+          const timer = controller ? setTimeout(() => controller.abort(), DISCONNECT_LOGOUT_TIMEOUT_MS) : null
+          try {
+            await apiFetch('/api/push/unregister-apns', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ apns_token: apnsToken }),
+              signal: controller?.signal,
+            })
+          } finally {
+            if (timer !== null) clearTimeout(timer)
+          }
         }).catch(() => {})
       }
-      await apiFetch('/api/remote-access/logout', { method: 'POST' }).catch(() => {})
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+      const timer = controller ? setTimeout(() => controller.abort(), DISCONNECT_LOGOUT_TIMEOUT_MS) : null
+      try {
+        const res = await apiFetch('/api/remote-access/logout', {
+          method: 'POST',
+          signal: controller?.signal,
+        })
+        logoutConfirmed = Boolean(res?.ok)
+      } catch {
+        logoutConfirmed = false
+      } finally {
+        if (timer !== null) clearTimeout(timer)
+      }
       await clearAllRemoteClientState()
-      window.dispatchEvent(new CustomEvent('youros-session-switch', { detail: { reason: 'disconnect' } }))
+      const warning = logoutConfirmed ? undefined : DISCONNECT_OFFLINE_WARNING
+      if (warning) {
+        setDisconnectWarning(warning)
+      }
+      window.dispatchEvent(
+        new CustomEvent('youros-session-switch', {
+          detail: warning ? { reason: 'disconnect', warning } : { reason: 'disconnect' },
+        }),
+      )
     } finally {
       setDisconnecting(false)
     }
@@ -240,28 +274,39 @@ export default function MorePage() {
 
         {showDisconnectCard && (
           <section
-            aria-label={nativeIos ? 'This iPhone' : 'This device'}
+            aria-label="This device"
             data-testid="more-disconnect-card"
-            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 space-y-3"
           >
-            <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                {nativeIos ? 'This iPhone' : 'This device'}
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Disconnect this device from your Mac. Your Mac data stays untouched.
-              </p>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  This device
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Disconnect this device from your Mac. Your Mac data stays untouched.
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="more-disconnect-button"
+                disabled={disconnecting}
+                onClick={() => void handleDisconnectDevice()}
+                className="shrink-0 min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70 px-4 py-2 text-sm font-medium text-red-700 dark:text-red-300 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Icon name="logout" size={18} />
+                <span>{disconnecting ? 'Disconnecting...' : 'Disconnect this device'}</span>
+              </button>
             </div>
-            <button
-              type="button"
-              data-testid="more-disconnect-button"
-              disabled={disconnecting}
-              onClick={() => void handleDisconnectDevice()}
-              className="shrink-0 min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70 px-4 py-2 text-sm font-medium text-red-700 dark:text-red-300 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <Icon name="logout" size={18} />
-              <span>{disconnecting ? 'Disconnecting...' : 'Disconnect this device'}</span>
-            </button>
+            {disconnectWarning && (
+              <p
+                role="alert"
+                data-testid="more-disconnect-warning"
+                className="text-xs text-amber-700 dark:text-amber-400"
+              >
+                {disconnectWarning}
+              </p>
+            )}
           </section>
         )}
       </div>

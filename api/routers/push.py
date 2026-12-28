@@ -4,6 +4,7 @@ Endpoints for managing Web Push and APNs relay subscriptions and sending test
 notifications. Subscriptions are stored in ~/.youros/push_subscriptions.json.
 """
 
+import asyncio
 from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -12,8 +13,8 @@ from pydantic import BaseModel
 from services.push import (
     _get_remote_device_metadata,
     enrich_subscription_metadata,
+    get_apns_relay_url,
     push_service,
-    validate_apns_relay_url,
     validate_apns_token,
 )
 
@@ -34,7 +35,6 @@ class ApnsRegisterRequest(BaseModel):
     apns_token: str
     relay_token: str
     environment: Literal["sandbox", "production"] = "production"
-    relay_url: Optional[str] = None
 
 
 class ApnsUnregisterRequest(BaseModel):
@@ -77,7 +77,8 @@ async def register_apns(req: ApnsRegisterRequest):
         clean_relay_token = (req.relay_token or "").strip()
         if not clean_relay_token:
             raise ValueError("Invalid relay_token: must be a non-empty string")
-        norm_relay_url = validate_apns_relay_url(req.relay_url)
+        # Always validate and use the Mac's own trusted configured relay URL.
+        get_apns_relay_url()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -89,7 +90,6 @@ async def register_apns(req: ApnsRegisterRequest):
             norm_token,
             clean_relay_token,
             environment=req.environment,
-            relay_url=norm_relay_url,
             device_id=device_id,
             device_label=remote_label,
         )
@@ -122,7 +122,12 @@ async def test_push(req: TestPushRequest = TestPushRequest()):
     """Send a test push notification to all subscriptions."""
     title = req.title or "myOS Test"
     body = req.body or "Push notifications are working."
-    count = push_service.send_to_all(title=title, body=body, tag="test")
+    count = await asyncio.to_thread(
+        push_service.send_to_all,
+        title=title,
+        body=body,
+        tag="test",
+    )
     return {"result": "ok", "delivered": count}
 
 

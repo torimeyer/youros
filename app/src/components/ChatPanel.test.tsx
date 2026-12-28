@@ -4490,6 +4490,148 @@ describe('ChatPanel', () => {
       expect(mockConnect).not.toHaveBeenCalled()
       expect(mockSend).not.toHaveBeenCalled()
     })
+
+    it('still triggers consent for the selected provider when text contains an email address like sam@example.com', () => {
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
+      useAppStore.setState({ defaultChatModel: 'claude', sideBySideEnabled: false })
+
+      render(<ChatPanel />)
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'Email sam@example.com about launch' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      const prompt = screen.getByTestId('ai-provider-consent-prompt')
+      expect(prompt).toHaveTextContent('Anthropic')
+      expect(prompt).toHaveTextContent('Claude')
+      expect(mockSend).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByTestId('ai-consent-continue'))
+      expect(mockSend).toHaveBeenCalledTimes(1)
+    })
+
+    it('requires consent for BOTH Anthropic and Google on multi-model debate messages like @claude and @gemini', () => {
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
+      useAppStore.setState({ defaultChatModel: 'claude', sideBySideEnabled: false })
+
+      render(<ChatPanel />)
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'Have @claude and @gemini debate this' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      const prompt = screen.getByTestId('ai-provider-consent-prompt')
+      expect(prompt).toHaveTextContent('Anthropic')
+      expect(prompt).toHaveTextContent('Google')
+      expect(mockSend).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByTestId('ai-consent-continue'))
+      expect(localStorage.getItem('youros_ai_consent_anthropic')).toBe('1')
+      expect(localStorage.getItem('youros_ai_consent_google')).toBe('1')
+      expect(mockSend).toHaveBeenCalledTimes(1)
+    })
+
+    it('triggers AI provider consent before sending a GIF when unconsented on native iOS', async () => {
+      const originalFetch = globalThis.fetch
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
+      useAppStore.setState({ defaultChatModel: 'claude', sideBySideEnabled: false })
+      globalThis.fetch = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify([
+            {
+              id: 'gif-1',
+              url: 'https://gif.example/party.gif',
+              preview: 'https://gif.example/party-preview.gif',
+              title: 'Party Parrot',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ) as unknown as typeof fetch
+
+      try {
+        render(<ChatPanel />)
+        fireEvent.click(screen.getByLabelText('Search GIFs'))
+        const searchInput = screen.getByPlaceholderText('Search GIFs...')
+        fireEvent.change(searchInput, { target: { value: 'party' } })
+
+        const gifImg = await screen.findByAltText('Party Parrot')
+        fireEvent.click(gifImg)
+
+        const prompt = screen.getByTestId('ai-provider-consent-prompt')
+        expect(prompt).toHaveTextContent('Anthropic')
+        expect(mockSend).not.toHaveBeenCalled()
+
+        fireEvent.click(screen.getByTestId('ai-consent-continue'))
+        expect(localStorage.getItem('youros_ai_consent_anthropic')).toBe('1')
+        expect(mockSend).toHaveBeenCalledTimes(1)
+        expect(mockSend).toHaveBeenCalledWith(
+          expect.objectContaining({
+            messages: expect.arrayContaining([
+              expect.objectContaining({ content: '[gif:https://gif.example/party.gif]' }),
+            ]),
+          }),
+        )
+      } finally {
+        globalThis.fetch = originalFetch
+      }
+    })
+
+    it('isolates cached chat messages per Mac origin and never auto-uploads Mac A messages to Mac B when initial history fetch fails', async () => {
+      vi.useFakeTimers()
+      const { api } = await import('../lib/api')
+      const getMock = vi.mocked(api.get)
+      const putMock = vi.mocked(api.put)
+      const originalGetImpl = getMock.getMockImplementation()
+
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
+      const originSpy = vi.spyOn(serverOrigin, 'getServerOrigin')
+
+      // Seed Mac A cached chat messages and legacy un-scoped cache
+      localStorage.setItem(
+        'myos-chat-messages:https://mac-a.tail1234.ts.net',
+        JSON.stringify({
+          origin: 'https://mac-a.tail1234.ts.net',
+          messages: [{ id: 'mac-a-1', role: 'user', content: 'MAC_A_PRIVATE_SECRET' }],
+        }),
+      )
+      localStorage.setItem(
+        'myos-chat-messages',
+        JSON.stringify([{ id: 'legacy-1', role: 'user', content: 'LEGACY_SECRET' }]),
+      )
+
+      // Now connect to Mac B where initial /chat/history fetch fails
+      originSpy.mockReturnValue('https://mac-b.tail5678.ts.net')
+      getMock.mockImplementation(async (path: string) => {
+        if (path === '/chat/history') {
+          throw new Error('Mac B temporarily unreachable')
+        }
+        return {}
+      })
+      putMock.mockClear()
+
+      try {
+        render(<ChatPanel />)
+
+        // Neither Mac A's messages nor legacy messages appear on Mac B
+        expect(screen.queryByText('MAC_A_PRIVATE_SECRET')).toBeNull()
+        expect(screen.queryByText('LEGACY_SECRET')).toBeNull()
+
+        // Wait well past the 500ms history save debounce
+        await act(async () => {
+          vi.advanceTimersByTime(1500)
+        })
+
+        // Failed initial /chat/history fetch must NEVER auto-PUT cached messages to Mac B
+        const historyPuts = putMock.mock.calls.filter(([path]) => path === '/chat/history')
+        expect(historyPuts).toHaveLength(0)
+      } finally {
+        vi.useRealTimers()
+        if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
+      }
+    })
   })
 
 })

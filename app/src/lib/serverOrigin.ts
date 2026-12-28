@@ -1,8 +1,10 @@
 import { Capacitor } from '@capacitor/core'
 import { keychainDelete, keychainGet, keychainSet } from './nativeBridge'
 
-const KEYCHAIN_ORIGIN_KEY = 'youros_server_origin'
-const KEYCHAIN_TOKEN_KEY = 'youros_bearer_token'
+export const KEYCHAIN_PAIRING_KEY = 'youros_native_pairing_v1'
+const LEGACY_KEYCHAIN_ORIGIN_KEY = 'youros_server_origin'
+const LEGACY_KEYCHAIN_BEARER_TOKEN_KEY = 'youros_bearer_token'
+const LEGACY_KEYCHAIN_SESSION_TOKEN_KEY = 'youros_session_token'
 
 export type MacOriginValidationResult =
   | { ok: true; origin: string; host: string; isTailscaleHost: boolean }
@@ -17,6 +19,7 @@ export interface ParsedPairingPayload {
 
 let cachedOrigin: string | null = null
 let cachedToken: string | null = null
+let lastKeychainError: string | null = null
 let hydrated = false
 let sessionEpoch = 0
 let sessionAbortController = new AbortController()
@@ -212,38 +215,108 @@ export function parsePairingPayload(raw: string): ParsedPairingPayload | null {
   }
 }
 
+function parseAtomicPairingRecord(
+  raw: string,
+): { origin: string; token: string } | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null
+  }
+  const record = parsed as Record<string, unknown>
+  if (typeof record.origin !== 'string' || typeof record.token !== 'string') {
+    return null
+  }
+  const validated = validateMacOrigin(record.origin)
+  const trimmedToken = record.token.trim()
+  if (!validated.ok || !trimmedToken) {
+    return null
+  }
+  return { origin: validated.origin, token: trimmedToken }
+}
+
 export async function hydrateNativeAuth(): Promise<{
   origin: string | null
   token: string | null
+  keychainError?: string
 }> {
   if (!isNativeIos()) {
     cachedOrigin = null
     cachedToken = null
+    lastKeychainError = null
     hydrated = true
     return { origin: null, token: null }
   }
 
-  const [rawOrigin, rawToken] = await Promise.all([
-    keychainGet(KEYCHAIN_ORIGIN_KEY),
-    keychainGet(KEYCHAIN_TOKEN_KEY),
-  ])
-
-  let validOrigin: string | null = null
-  if (rawOrigin) {
-    const validated = validateMacOrigin(rawOrigin)
-    if (validated.ok) {
-      validOrigin = validated.origin
+  try {
+    const rawAtomic = await keychainGet(KEYCHAIN_PAIRING_KEY)
+    if (rawAtomic) {
+      const atomicRecord = parseAtomicPairingRecord(rawAtomic)
+      cachedOrigin = atomicRecord ? atomicRecord.origin : null
+      cachedToken = atomicRecord ? atomicRecord.token : null
+      lastKeychainError = null
+      hydrated = true
+      return { origin: cachedOrigin, token: cachedToken }
     }
+
+    // Legacy migration fallback: read separate origin and token keys if present.
+    const [rawOrigin, rawBearerToken, rawSessionToken] = await Promise.all([
+      keychainGet(LEGACY_KEYCHAIN_ORIGIN_KEY),
+      keychainGet(LEGACY_KEYCHAIN_BEARER_TOKEN_KEY),
+      keychainGet(LEGACY_KEYCHAIN_SESSION_TOKEN_KEY),
+    ])
+
+    let validOrigin: string | null = null
+    if (rawOrigin) {
+      const validated = validateMacOrigin(rawOrigin)
+      if (validated.ok) {
+        validOrigin = validated.origin
+      }
+    }
+
+    const rawToken = rawBearerToken || rawSessionToken
+    const validToken =
+      typeof rawToken === 'string' && rawToken.trim().length > 0 ? rawToken.trim() : null
+
+    if (validOrigin && validToken) {
+      cachedOrigin = validOrigin
+      cachedToken = validToken
+      // Best-effort upgrade to the single atomic Keychain record.
+      await keychainSet(
+        KEYCHAIN_PAIRING_KEY,
+        JSON.stringify({ origin: validOrigin, token: validToken }),
+      )
+        .then(() =>
+          Promise.allSettled([
+            keychainDelete(LEGACY_KEYCHAIN_ORIGIN_KEY),
+            keychainDelete(LEGACY_KEYCHAIN_BEARER_TOKEN_KEY),
+            keychainDelete(LEGACY_KEYCHAIN_SESSION_TOKEN_KEY),
+          ]),
+        )
+        .catch(() => {})
+    } else {
+      cachedOrigin = null
+      cachedToken = null
+    }
+
+    lastKeychainError = null
+    hydrated = true
+    return { origin: cachedOrigin, token: cachedToken }
+  } catch (err) {
+    const message =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Unable to read saved credentials from Keychain.'
+    cachedOrigin = null
+    cachedToken = null
+    lastKeychainError = message
+    hydrated = true
+    return { origin: null, token: null, keychainError: message }
   }
-
-  const validToken =
-    typeof rawToken === 'string' && rawToken.trim().length > 0 ? rawToken.trim() : null
-
-  cachedOrigin = validOrigin
-  cachedToken = validToken
-  hydrated = true
-
-  return { origin: cachedOrigin, token: cachedToken }
 }
 
 export function getServerOrigin(): string | null {
@@ -252,6 +325,10 @@ export function getServerOrigin(): string | null {
 
 export function getNativeBearerToken(): string | null {
   return cachedToken
+}
+
+export function getNativeKeychainError(): string | null {
+  return lastKeychainError
 }
 
 export function isNativeAuthHydrated(): boolean {
@@ -269,37 +346,56 @@ export async function saveNativePairing(origin: string, token: string): Promise<
     throw new Error('Pairing token is required.')
   }
 
-  let originWritten = false
-  try {
-    await keychainSet(KEYCHAIN_ORIGIN_KEY, validated.origin)
-    originWritten = true
-    await keychainSet(KEYCHAIN_TOKEN_KEY, trimmedToken)
-  } catch (err) {
-    if (originWritten) {
-      await keychainDelete(KEYCHAIN_ORIGIN_KEY).catch(() => {})
-    }
-    throw err
-  }
+  const atomicPayload = JSON.stringify({
+    origin: validated.origin,
+    token: trimmedToken,
+  })
+  await keychainSet(KEYCHAIN_PAIRING_KEY, atomicPayload)
+
+  // Clean up any legacy split keys after the atomic write succeeds.
+  await Promise.allSettled([
+    keychainDelete(LEGACY_KEYCHAIN_ORIGIN_KEY),
+    keychainDelete(LEGACY_KEYCHAIN_BEARER_TOKEN_KEY),
+    keychainDelete(LEGACY_KEYCHAIN_SESSION_TOKEN_KEY),
+  ])
 
   cachedOrigin = validated.origin
   cachedToken = trimmedToken
+  lastKeychainError = null
   hydrated = true
   bumpSessionEpoch()
 }
 
 export async function clearNativePairing(): Promise<void> {
-  await Promise.allSettled([
-    keychainDelete(KEYCHAIN_ORIGIN_KEY),
-    keychainDelete(KEYCHAIN_TOKEN_KEY),
+  const results = await Promise.allSettled([
+    keychainDelete(KEYCHAIN_PAIRING_KEY),
+    keychainDelete(LEGACY_KEYCHAIN_ORIGIN_KEY),
+    keychainDelete(LEGACY_KEYCHAIN_BEARER_TOKEN_KEY),
+    keychainDelete(LEGACY_KEYCHAIN_SESSION_TOKEN_KEY),
   ])
   cachedOrigin = null
   cachedToken = null
   bumpSessionEpoch()
+
+  const failures = results.filter(
+    (r): r is PromiseRejectedResult => r.status === 'rejected',
+  )
+  if (failures.length > 0) {
+    const firstReason = failures[0].reason
+    const message =
+      firstReason instanceof Error && firstReason.message
+        ? firstReason.message
+        : String(firstReason || 'Unable to clear saved credentials from Keychain.')
+    lastKeychainError = message
+    throw firstReason instanceof Error ? firstReason : new Error(message)
+  }
+  lastKeychainError = null
 }
 
 export function resetNativeAuthForTests(): void {
   cachedOrigin = null
   cachedToken = null
+  lastKeychainError = null
   hydrated = false
   sessionEpoch = 0
   sessionAbortController = new AbortController()

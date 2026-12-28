@@ -1,11 +1,14 @@
 export type ApnsEnvironment = "sandbox" | "production";
 
+export const RELAY_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
+
 export interface RelayTokenPayload {
   tid: string;
   apns_hash: string;
   env: ApnsEnvironment;
   bid: string;
   iat: number;
+  exp: number;
 }
 
 export interface MintedRelayToken {
@@ -118,12 +121,14 @@ export async function mintRelayToken(params: {
   const tid = crypto.randomUUID();
   const apns_hash = await sha256Hex(normalized);
   const iat = Math.floor((params.nowMs ?? Date.now()) / 1000);
+  const exp = iat + RELAY_TOKEN_TTL_SECONDS;
   const payload: RelayTokenPayload = {
     tid,
     apns_hash,
     env: params.environment,
     bid: params.bundleId,
     iat,
+    exp,
   };
   const payloadB64 = base64UrlEncode(encoder.encode(JSON.stringify(payload)));
   const signingInput = `${TOKEN_VERSION}.${payloadB64}`;
@@ -159,6 +164,7 @@ export function extractBearerToken(authorizationHeader: string | null): string |
 export async function verifyRelayToken(params: {
   token: string;
   secret: string;
+  nowSec?: number;
 }): Promise<VerifyTokenResult> {
   const parts = params.token.split(".");
   if (parts.length !== 3 || parts[0] !== TOKEN_VERSION) {
@@ -200,6 +206,7 @@ export async function verifyRelayToken(params: {
   const env = validateEnvironment(obj.env);
   const bid = obj.bid;
   const iat = obj.iat;
+  const exp = obj.exp;
 
   if (
     typeof tid !== "string" ||
@@ -212,13 +219,21 @@ export async function verifyRelayToken(params: {
     bid.length === 0 ||
     typeof iat !== "number" ||
     !Number.isFinite(iat) ||
-    iat <= 0
+    iat <= 0 ||
+    typeof exp !== "number" ||
+    !Number.isFinite(exp) ||
+    exp <= iat
   ) {
     return { ok: false, status: 401, error: "invalid_relay_token" };
   }
 
+  const nowSec = params.nowSec ?? Math.floor(Date.now() / 1000);
+  if (nowSec >= exp) {
+    return { ok: false, status: 401, error: "relay_token_expired" };
+  }
+
   return {
     ok: true,
-    payload: { tid, apns_hash, env, bid, iat },
+    payload: { tid, apns_hash, env, bid, iat, exp },
   };
 }

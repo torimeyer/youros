@@ -12,6 +12,7 @@ import { clearAllRemoteClientState } from './remoteSessionCleanup'
 
 export const REMOTE_CSRF_STORAGE_KEY = 'youros_remote_csrf'
 export const REMOTE_REVOKED_EVENT = 'youros:remote-revoked'
+export const IOS_APP_VERSION = '1.0.0'
 export const IOS_PROTOCOL_VERSION = 1
 export const MIN_MAC_PROTOCOL_VERSION = 1
 
@@ -183,8 +184,50 @@ export function triggerRemoteSessionRevoked(message: string): void {
   }
 }
 
-async function inspectAndHandleRemoteRevocation(path: string, res: Response): Promise<boolean> {
+function raceWithSessionSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  epoch: number,
+): Promise<T> {
+  if (getSessionEpoch() !== epoch || signal.aborted) {
+    return Promise.reject(createAbortError('Session changed'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(createAbortError('Session changed'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        if (getSessionEpoch() !== epoch) {
+          reject(createAbortError('Session changed'))
+          return
+        }
+        resolve(value)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        if (getSessionEpoch() !== epoch) {
+          reject(createAbortError('Session changed'))
+          return
+        }
+        reject(err)
+      },
+    )
+  })
+}
+
+async function inspectAndHandleRemoteRevocation(
+  path: string,
+  res: Response,
+  epoch: number,
+  signal: AbortSignal,
+): Promise<boolean> {
   if (res.status !== 401) return false
+  if (getSessionEpoch() !== epoch) {
+    throw createAbortError('Session changed')
+  }
 
   const headerVal =
     res.headers && typeof res.headers.get === 'function'
@@ -198,7 +241,7 @@ async function inspectAndHandleRemoteRevocation(path: string, res: Response): Pr
     try {
       const cloned = res.clone()
       if (typeof cloned.text === 'function') {
-        rawText = await cloned.text()
+        rawText = await raceWithSessionSignal(cloned.text(), signal, epoch)
         if (rawText) {
           const parsed = JSON.parse(rawText)
           if (parsed && typeof parsed === 'object') {
@@ -206,9 +249,16 @@ async function inspectAndHandleRemoteRevocation(path: string, res: Response): Pr
           }
         }
       }
-    } catch {
+    } catch (err) {
+      if (getSessionEpoch() !== epoch || isAbortError(err)) {
+        throw createAbortError('Session changed')
+      }
       // Non-JSON body or clone unavailable
     }
+  }
+
+  if (getSessionEpoch() !== epoch) {
+    throw createAbortError('Session changed')
   }
 
   const code = typeof parsedBody?.code === 'string' ? parsedBody.code.trim().toLowerCase() : ''
@@ -221,6 +271,9 @@ async function inspectAndHandleRemoteRevocation(path: string, res: Response): Pr
         : 'Authentication required'
 
   if (hasExplicitHeader || hasExplicitCode) {
+    if (getSessionEpoch() !== epoch) {
+      throw createAbortError('Session changed')
+    }
     _revocationHandledResponses.add(res)
     triggerRemoteSessionRevoked(detailMessage)
     return true
@@ -238,6 +291,9 @@ async function inspectAndHandleRemoteRevocation(path: string, res: Response): Pr
     rawText !== null &&
     isWebRemoteAuthFallbackMessage(detailMessage)
   ) {
+    if (getSessionEpoch() !== epoch) {
+      throw createAbortError('Session changed')
+    }
     _revocationHandledResponses.add(res)
     triggerRemoteSessionRevoked(detailMessage)
     return true
@@ -278,8 +334,12 @@ export async function apiFetch(path: string, init?: ApiFetchInit): Promise<Respo
     if (getSessionEpoch() !== epoch) {
       throw createAbortError('Session changed')
     }
+    let revokedByThisResponse = false
     if (res.status === 401) {
-      await inspectAndHandleRemoteRevocation(path, res)
+      revokedByThisResponse = await inspectAndHandleRemoteRevocation(path, res, epoch, signal)
+    }
+    if (!revokedByThisResponse && getSessionEpoch() !== epoch) {
+      throw createAbortError('Session changed')
     }
     return res
   } catch (err) {
@@ -308,6 +368,7 @@ export interface RemoteSessionState {
   label?: string | null
   expires_at?: string | null
   native_protocol_version?: number
+  min_ios_version?: string
   mac_version?: string
   incompatible?: ProtocolIncompatibility
 }
@@ -419,8 +480,35 @@ export function clearRemoteCsrfToken(): void {
   }
 }
 
+function parseSemverTuple(version: string): [number, number, number] | null {
+  if (typeof version !== 'string') return null
+  const core = version.trim().replace(/^[vV]/, '').split(/[-+]/)[0]
+  if (!core) return null
+  const parts = core.split('.')
+  if (parts.length === 0 || parts.length > 3) return null
+  const nums: number[] = []
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) return null
+    nums.push(Number.parseInt(part, 10))
+  }
+  return [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0]
+}
+
+export function isVersionOlder(current: string, minimum: string): boolean {
+  const cur = parseSemverTuple(current)
+  const min = parseSemverTuple(minimum)
+  if (!cur || !min) return false
+  for (let i = 0; i < 3; i += 1) {
+    if (cur[i] !== min[i]) {
+      return cur[i] < min[i]
+    }
+  }
+  return false
+}
+
 function evaluateProtocolCompatibility(
   nativeProtocolVersion: unknown,
+  minIosVersion?: unknown,
 ): ProtocolIncompatibility {
   if (
     typeof nativeProtocolVersion !== 'number' ||
@@ -430,6 +518,13 @@ function evaluateProtocolCompatibility(
     return 'mac_outdated'
   }
   if (nativeProtocolVersion > IOS_PROTOCOL_VERSION) {
+    return 'app_outdated'
+  }
+  if (
+    typeof minIosVersion === 'string' &&
+    minIosVersion.trim().length > 0 &&
+    isVersionOlder(IOS_APP_VERSION, minIosVersion)
+  ) {
     return 'app_outdated'
   }
   return null
@@ -476,6 +571,8 @@ export async function fetchRemoteSession(timeoutMs = 10000): Promise<RemoteSessi
   if (typeof fetch !== 'function') {
     return null
   }
+  const epoch = getSessionEpoch()
+  const sessionSignal = getSessionAbortSignal()
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null
   try {
@@ -487,16 +584,26 @@ export async function fetchRemoteSession(timeoutMs = 10000): Promise<RemoteSessi
     if (!res.ok) {
       return remoteErrorFallback()
     }
-    const raw = (await res.json()) as RemoteSessionState
+    const raw = (await raceWithSessionSignal(
+      res.json() as Promise<RemoteSessionState>,
+      sessionSignal,
+      epoch,
+    ))
+    if (getSessionEpoch() !== epoch) {
+      return remoteErrorFallback()
+    }
     if (!raw || typeof raw !== 'object') {
       return remoteErrorFallback()
     }
     const isRemote = isNativeIos() || Boolean(raw.is_remote ?? raw.remote)
     const isAuthenticated = Boolean(raw.authenticated ?? raw.paired)
     const incompatible: ProtocolIncompatibility = isRemote
-      ? evaluateProtocolCompatibility(raw.native_protocol_version)
-      : typeof raw.native_protocol_version === 'number' &&
-          raw.native_protocol_version > IOS_PROTOCOL_VERSION
+      ? evaluateProtocolCompatibility(raw.native_protocol_version, raw.min_ios_version)
+      : (typeof raw.native_protocol_version === 'number' &&
+            raw.native_protocol_version > IOS_PROTOCOL_VERSION) ||
+          (typeof raw.min_ios_version === 'string' &&
+            raw.min_ios_version.trim().length > 0 &&
+            isVersionOlder(IOS_APP_VERSION, raw.min_ios_version))
         ? 'app_outdated'
         : null
 
@@ -591,7 +698,7 @@ export async function fetchMacCapabilities(
       }
     }
 
-    const incompatibility = evaluateProtocolCompatibility(nativeProtocolVersion)
+    const incompatibility = evaluateProtocolCompatibility(nativeProtocolVersion, minIosVersion)
     if (incompatibility) {
       return {
         status: incompatibility,

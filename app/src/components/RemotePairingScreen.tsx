@@ -50,7 +50,7 @@ function storeCsrfToken(token: string): void {
 function capabilityErrorMessage(status: Exclude<MacCapabilitiesStatus, 'ok'>): string {
   switch (status) {
     case 'unreachable':
-      return 'Your Mac looks asleep or unreachable. Wake your Mac or check Tailscale.';
+      return 'Your Mac may be asleep, Phone Access may be off, or yourOS on your Mac may need an update.';
     case 'mac_outdated':
       return 'Update yourOS on your Mac to pair with the iOS app.';
     case 'app_outdated':
@@ -58,6 +58,23 @@ function capabilityErrorMessage(status: Exclude<MacCapabilitiesStatus, 'ok'>): s
     case 'disabled':
       return 'Turn on Phone Access in Settings on your Mac first.';
   }
+}
+
+function isCameraDeniedError(err: unknown): boolean {
+  if (!err) return false;
+  if (typeof err === 'string') return err.includes('CAMERA_DENIED');
+  if (err instanceof Error) {
+    const code = (err as { code?: unknown }).code;
+    return err.message.includes('CAMERA_DENIED') || code === 'CAMERA_DENIED';
+  }
+  if (typeof err === 'object') {
+    const rec = err as { code?: unknown; message?: unknown };
+    return (
+      rec.code === 'CAMERA_DENIED' ||
+      (typeof rec.message === 'string' && rec.message.includes('CAMERA_DENIED'))
+    );
+  }
+  return false;
 }
 
 export function RemotePairingScreen({
@@ -165,7 +182,7 @@ export function RemotePairingScreen({
       storeCsrfToken(session.csrf_token);
       onPaired?.(session);
     } catch {
-      setError('Your Mac looks asleep or unreachable. Wake your Mac or check Tailscale.');
+      setError('Your Mac may be asleep, Phone Access may be off, or yourOS on your Mac may need an update.');
     } finally {
       setSubmitting(false);
     }
@@ -200,8 +217,14 @@ export function RemotePairingScreen({
         code: parsed.code,
         isTailscaleHost: validated.isTailscaleHost,
       });
-    } catch {
-      setError('Could not scan the QR code. Check camera permissions in iOS Settings and try again.');
+    } catch (err) {
+      if (isCameraDeniedError(err)) {
+        setError(
+          'Allow camera access for yourOS in iOS Settings to scan QR codes, or enter your code manually below.',
+        );
+      } else {
+        setError('Could not scan the QR code. Check camera permissions in iOS Settings and try again.');
+      }
     } finally {
       setScanning(false);
     }

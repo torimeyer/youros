@@ -4,6 +4,7 @@ export interface RateLimitConfig {
   nowMs?: () => number;
   registerPerIpPerHour?: number;
   pushPerDevicePerMinute?: number;
+  pushApprovalPerDevicePerMinute?: number;
   pushPerDevicePerHour?: number;
   pushGlobalPerMinute?: number;
   maxBuckets?: number;
@@ -12,6 +13,7 @@ export interface RateLimitConfig {
 export type RateLimitScope =
   | "register_ip"
   | "push_device_burst"
+  | "push_approval_burst"
   | "push_device_hourly"
   | "push_global";
 
@@ -23,6 +25,7 @@ const ONE_MINUTE_MS = 60_000;
 const ONE_HOUR_MS = 3_600_000;
 const DEFAULT_REGISTER_PER_IP_PER_HOUR = 10;
 const DEFAULT_PUSH_PER_DEVICE_PER_MINUTE = 5;
+const DEFAULT_PUSH_APPROVAL_PER_DEVICE_PER_MINUTE = 10;
 const DEFAULT_PUSH_PER_DEVICE_PER_HOUR = 30;
 const DEFAULT_PUSH_GLOBAL_PER_MINUTE = 500;
 const DEFAULT_MAX_BUCKETS = 10_000;
@@ -35,12 +38,14 @@ export class RateLimiter {
   private readonly nowMs: () => number;
   private readonly registerPerIpPerHour: number;
   private readonly pushPerDevicePerMinute: number;
+  private readonly pushApprovalPerDevicePerMinute: number;
   private readonly pushPerDevicePerHour: number;
   private readonly pushGlobalPerMinute: number;
   private readonly maxBuckets: number;
 
   private readonly registerBuckets = new Map<string, SlidingBucket>();
   private readonly pushDeviceMinuteBuckets = new Map<string, SlidingBucket>();
+  private readonly pushApprovalMinuteBuckets = new Map<string, SlidingBucket>();
   private readonly pushDeviceHourBuckets = new Map<string, SlidingBucket>();
   private globalPushTimestamps: number[] = [];
 
@@ -49,6 +54,8 @@ export class RateLimiter {
     this.registerPerIpPerHour = config.registerPerIpPerHour ?? DEFAULT_REGISTER_PER_IP_PER_HOUR;
     this.pushPerDevicePerMinute =
       config.pushPerDevicePerMinute ?? DEFAULT_PUSH_PER_DEVICE_PER_MINUTE;
+    this.pushApprovalPerDevicePerMinute =
+      config.pushApprovalPerDevicePerMinute ?? DEFAULT_PUSH_APPROVAL_PER_DEVICE_PER_MINUTE;
     this.pushPerDevicePerHour =
       config.pushPerDevicePerHour ?? DEFAULT_PUSH_PER_DEVICE_PER_HOUR;
     this.pushGlobalPerMinute = config.pushGlobalPerMinute ?? DEFAULT_PUSH_GLOBAL_PER_MINUTE;
@@ -72,19 +79,29 @@ export class RateLimiter {
     return { allowed: true };
   }
 
-  checkPush(apnsHash: string): RateLimitDecision {
+  checkPush(apnsHash: string, eventType?: string): RateLimitDecision {
     const now = this.nowMs();
+    const isPriorityApproval = eventType === "approval_needed";
+    const burstBuckets = isPriorityApproval
+      ? this.pushApprovalMinuteBuckets
+      : this.pushDeviceMinuteBuckets;
+    const burstLimit = isPriorityApproval
+      ? this.pushApprovalPerDevicePerMinute
+      : this.pushPerDevicePerMinute;
+    const burstScope: RateLimitScope = isPriorityApproval
+      ? "push_approval_burst"
+      : "push_device_burst";
 
     // Check all windows before recording so a rejected request does not consume tokens.
     const burstRetry = this.peekBucketRetryAfter(
-      this.pushDeviceMinuteBuckets,
+      burstBuckets,
       apnsHash,
       now,
       ONE_MINUTE_MS,
-      this.pushPerDevicePerMinute,
+      burstLimit,
     );
     if (burstRetry !== null) {
-      return { allowed: false, retryAfterSeconds: burstRetry, scope: "push_device_burst" };
+      return { allowed: false, retryAfterSeconds: burstRetry, scope: burstScope };
     }
 
     const hourRetry = this.peekBucketRetryAfter(
@@ -105,7 +122,7 @@ export class RateLimiter {
       return { allowed: false, retryAfterSeconds, scope: "push_global" };
     }
 
-    this.recordBucket(this.pushDeviceMinuteBuckets, apnsHash, now, ONE_MINUTE_MS);
+    this.recordBucket(burstBuckets, apnsHash, now, ONE_MINUTE_MS);
     this.recordBucket(this.pushDeviceHourBuckets, apnsHash, now, ONE_HOUR_MS);
     this.globalPushTimestamps.push(now);
     return { allowed: true };

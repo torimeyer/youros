@@ -890,6 +890,24 @@ class RemoteAccessService:
             store = self._load_store()
             return [_public_device_view(d) for d in store["devices"]]
 
+    def is_device_push_eligible(self, device_id: str) -> bool:
+        """Return True if ``device_id`` exists, is not revoked/expired, and has interact or control permission."""
+        target = (device_id or "").strip()
+        if not target:
+            return False
+        with self._lock:
+            store = self._load_store()
+            now = self._now()
+            for record in store["devices"]:
+                if record.get("device_id") == target:
+                    if record.get("revoked"):
+                        return False
+                    exp_ts = _parse_iso_utc(record.get("expires_at"))
+                    if exp_ts is not None and exp_ts <= now:
+                        return False
+                    return record.get("permission") in ("interact", "control")
+            return False
+
     async def update_device_permission(
         self, device_id: str, permission: str
     ) -> dict[str, Any] | None:
@@ -916,6 +934,8 @@ class RemoteAccessService:
         await self._close_device_websockets(
             device_id, code=_POLICY_VIOLATION, reason="Permission updated"
         )
+        if permission == "view":
+            self._remove_push_subscriptions_fail_safe(device_id)
         return updated
 
     # ------------------------------------------------------------------

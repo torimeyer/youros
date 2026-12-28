@@ -14,6 +14,7 @@ import QueryWidget from '../components/QueryWidget';
 import { QUERY_PRESETS } from '../components/queryPresets';
 import { Card, SkeletonLine } from '../components/ui';
 import { api } from '../lib/api';
+import { isDemoMode } from '../lib/demoMode';
 import { reportError } from '../lib/reportError';
 import { renderMarkdown } from '../lib/markdown';
 import {
@@ -167,6 +168,7 @@ const BRIEFING_SEED_KEY = 'myos.briefing.last';
 const BRIEFING_SEED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 function readBriefingSeed(): BriefingData | null {
+  if (isDemoMode()) return null;
   try {
     if (typeof window === 'undefined') return null;
     const raw = localStorage.getItem(BRIEFING_SEED_KEY);
@@ -181,6 +183,7 @@ function readBriefingSeed(): BriefingData | null {
 }
 
 function writeBriefingSeed(data: BriefingData): void {
+  if (isDemoMode()) return;
   try {
     if (typeof window === 'undefined') return;
     // Only cache briefings with actual content. A null briefing
@@ -274,7 +277,7 @@ const CALENDAR_RANGE_LABEL: Record<CalendarRange, string> = {
 };
 
 function readCalendarRange(): CalendarRange {
-  if (typeof window === 'undefined') return 'agenda';
+  if (isDemoMode() || typeof window === 'undefined') return 'agenda';
   try {
     const raw = localStorage.getItem(CALENDAR_RANGE_KEY);
     if (raw === 'agenda' || raw === 'day' || raw === 'week') return raw;
@@ -1488,11 +1491,13 @@ export default function Dashboard() {
       e.stopPropagation();
       if (range === calendarRange) return;
       setCalendarRange(range);
-      try {
-        localStorage.setItem(CALENDAR_RANGE_KEY, range);
-      } catch {
-        // localStorage write failures are non-fatal. The selection
-        // will still apply for this session.
+      if (!isDemoMode()) {
+        try {
+          localStorage.setItem(CALENDAR_RANGE_KEY, range);
+        } catch {
+          // localStorage write failures are non-fatal. The selection
+          // will still apply for this session.
+        }
       }
     };
     const rangeSelector = (

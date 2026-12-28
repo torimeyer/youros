@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor, within, act } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom'
 import Settings from './Settings'
 import { useAppStore } from '../stores/app'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
 
 // Mock the api module
 vi.mock('../lib/api', () => ({
@@ -30,6 +31,8 @@ const {
   mockApiFetch,
   mockRegisterNativeApnsPush,
   mockUnregisterNativeApnsPush,
+  mockIsNativePushOptedOut,
+  mockSetNativePushOptedOut,
   mockKeychainGet,
   mockClearAllRemoteClientState,
 } = vi.hoisted(() => ({
@@ -38,6 +41,8 @@ const {
   mockApiFetch: vi.fn(),
   mockRegisterNativeApnsPush: vi.fn(async () => ({ ok: true })),
   mockUnregisterNativeApnsPush: vi.fn(async () => {}),
+  mockIsNativePushOptedOut: vi.fn(async () => false),
+  mockSetNativePushOptedOut: vi.fn(async () => {}),
   mockKeychainGet: vi.fn(async () => null as string | null),
   mockClearAllRemoteClientState: vi.fn(async () => {}),
 }))
@@ -70,6 +75,8 @@ vi.mock('../lib/nativeBridge', async () => {
       mockRegisterNativeApnsPush(opts),
     unregisterNativeApnsPush: (fn: Parameters<typeof actual.unregisterNativeApnsPush>[0]) =>
       mockUnregisterNativeApnsPush(fn),
+    isNativePushOptedOut: () => mockIsNativePushOptedOut(),
+    setNativePushOptedOut: (optedOut: boolean) => mockSetNativePushOptedOut(optedOut),
     keychainGet: (key: string) => mockKeychainGet(key),
   }
 })
@@ -2268,8 +2275,11 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
     mockApiFetch.mockReset()
     mockRegisterNativeApnsPush.mockResolvedValue({ ok: true })
     mockUnregisterNativeApnsPush.mockResolvedValue(undefined)
+    mockIsNativePushOptedOut.mockResolvedValue(false)
+    mockSetNativePushOptedOut.mockResolvedValue(undefined)
     mockKeychainGet.mockResolvedValue(null)
     mockClearAllRemoteClientState.mockResolvedValue(undefined)
+    exitDemoMode()
     vi.mocked(api.get).mockImplementation((path: string) => {
       if (path === '/secrets/key-status') {
         return Promise.resolve({ google_oauth_available: true, google_connected: false })
@@ -2315,18 +2325,26 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         expect(mockClearAllRemoteClientState).toHaveBeenCalledTimes(1)
         expect(switchListener).toHaveBeenCalledTimes(1)
       })
-      expect(mockApiFetch).toHaveBeenCalledWith('/api/remote-access/logout', { method: 'POST' })
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        '/api/remote-access/logout',
+        expect.objectContaining({ method: 'POST' }),
+      )
       expect(api.delete).not.toHaveBeenCalled()
     } finally {
       window.removeEventListener('youros-session-switch', switchListener)
     }
   })
 
-  it('shows This iPhone disconnect (with APNs unregister) and iOS Push Notifications toggle with PWA duplicate note on native iOS', async () => {
+  it('shows device-neutral This device disconnect (with APNs unregister) and iOS Push Notifications toggle with opt-out persistence on native iOS', async () => {
     mockIsNativeIos.mockReturnValue(true)
     mockIsLikelyRemoteOrigin.mockReturnValue(true)
     mockKeychainGet.mockResolvedValue(null)
-    mockApiFetch.mockResolvedValue(new Response(JSON.stringify({ result: 'ok' }), { status: 200 }))
+    mockApiFetch.mockImplementation(async (url: string) => {
+      if (url === '/api/remote-access/session') {
+        return new Response(JSON.stringify({ is_remote: true, authenticated: true, permission: 'control' }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ result: 'ok' }), { status: 200 })
+    })
 
     const switchListener = vi.fn()
     window.addEventListener('youros-session-switch', switchListener)
@@ -2338,7 +2356,9 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
 
       expect(screen.queryByTestId('phone-access-settings')).not.toBeInTheDocument()
       expect(screen.queryByTestId('delete-all-data-button')).not.toBeInTheDocument()
-      expect(screen.getByTestId('remote-disconnect-card')).toHaveTextContent('This iPhone')
+      const disconnectCard = screen.getByTestId('remote-disconnect-card')
+      expect(disconnectCard).toHaveTextContent('This device')
+      expect(disconnectCard).not.toHaveTextContent('This iPhone')
 
       const iosPushToggle = await screen.findByTestId('ios-push-toggle')
       expect(iosPushToggle).toHaveAttribute('aria-checked', 'false')
@@ -2348,6 +2368,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       fireEvent.click(iosPushToggle)
       await waitFor(() => {
         expect(mockRegisterNativeApnsPush).toHaveBeenCalledTimes(1)
+        expect(mockSetNativePushOptedOut).toHaveBeenCalledWith(false)
         expect(iosPushToggle).toHaveAttribute('aria-checked', 'true')
       })
 
@@ -2355,6 +2376,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       fireEvent.click(iosPushToggle)
       await waitFor(() => {
         expect(mockUnregisterNativeApnsPush).toHaveBeenCalledTimes(1)
+        expect(mockSetNativePushOptedOut).toHaveBeenCalledWith(true)
         expect(iosPushToggle).toHaveAttribute('aria-checked', 'false')
       })
 
@@ -2364,6 +2386,137 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         expect(mockUnregisterNativeApnsPush).toHaveBeenCalledTimes(2)
         expect(mockClearAllRemoteClientState).toHaveBeenCalledTimes(1)
         expect(switchListener).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      window.removeEventListener('youros-session-switch', switchListener)
+    }
+  })
+
+  it('guards Demo Mode preference writes so localStorage is never overwritten in Demo Mode', async () => {
+    localStorage.setItem('myos-accent-color', 'pink')
+    localStorage.setItem('myos-os-name', 'PrivateMacOS')
+    localStorage.setItem('myos-dark-mode', 'false')
+    localStorage.setItem('myos-default-chat-model', 'gemini')
+
+    enterDemoMode()
+    vi.mocked(api.get).mockImplementation((path: string) => {
+      if (path === '/settings') {
+        return Promise.resolve({
+          accent_color: 'blue',
+          os_name: 'Demo Workspace',
+          dark_mode: true,
+          default_model: '@claude',
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    try {
+      renderSettings()
+      await waitFor(() => {
+        expect(api.get).toHaveBeenCalledWith('/settings')
+      })
+      expect(localStorage.getItem('myos-accent-color')).toBe('pink')
+      expect(localStorage.getItem('myos-os-name')).toBe('PrivateMacOS')
+      expect(localStorage.getItem('myos-dark-mode')).toBe('false')
+      expect(localStorage.getItem('myos-default-chat-model')).toBe('gemini')
+    } finally {
+      exitDemoMode()
+    }
+  })
+
+  it('hides iOS Push Notifications toggle for view-only devices', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockIsLikelyRemoteOrigin.mockReturnValue(true)
+    mockApiFetch.mockImplementation(async (url: string) => {
+      if (url === '/api/remote-access/session') {
+        return new Response(
+          JSON.stringify({ is_remote: true, authenticated: true, permission: 'view' }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+
+    renderSettings()
+    const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+    if (prefBtn) fireEvent.click(prefBtn)
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('ios-push-notifications-row')).not.toBeInTheDocument()
+    })
+  })
+
+  it('keeps iOS Push toggle ON and shows an error when Mac rejects unregister', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockIsLikelyRemoteOrigin.mockReturnValue(true)
+    mockKeychainGet.mockResolvedValue('apns-token-123')
+    mockApiFetch.mockImplementation(async (url: string) => {
+      if (url === '/api/remote-access/session') {
+        return new Response(
+          JSON.stringify({ is_remote: true, authenticated: true, permission: 'control' }),
+          { status: 200 },
+        )
+      }
+      if (url === '/api/push/unregister-apns') {
+        return new Response(JSON.stringify({ detail: 'Mac error' }), { status: 500 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    mockUnregisterNativeApnsPush.mockImplementation(async (unregisterWithMac) => {
+      await unregisterWithMac('apns-token-123')
+    })
+
+    renderSettings()
+    const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+    if (prefBtn) fireEvent.click(prefBtn)
+
+    const toggle = await screen.findByTestId('ios-push-toggle')
+    await waitFor(() => {
+      expect(toggle).toHaveAttribute('aria-checked', 'true')
+    })
+
+    fireEvent.click(toggle)
+
+    expect(await screen.findByTestId('ios-push-help-message')).toHaveTextContent(
+      /Could not turn off iOS notifications/i,
+    )
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    expect(mockSetNativePushOptedOut).not.toHaveBeenCalled()
+  })
+
+  it('still disconnects locally and shows a warning when Mac is unreachable during logout', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockIsLikelyRemoteOrigin.mockReturnValue(true)
+    mockApiFetch.mockImplementation(async (url: string) => {
+      if (url === '/api/remote-access/logout') {
+        throw new Error('Network unreachable')
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+
+    const switchEvents: CustomEvent[] = []
+    const switchListener = (e: Event) => switchEvents.push(e as CustomEvent)
+    window.addEventListener('youros-session-switch', switchListener)
+
+    try {
+      renderSettings()
+      const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+      if (prefBtn) fireEvent.click(prefBtn)
+
+      fireEvent.click(screen.getByTestId('disconnect-device-button'))
+
+      await waitFor(() => {
+        expect(mockClearAllRemoteClientState).toHaveBeenCalledTimes(1)
+        expect(switchEvents).toHaveLength(1)
+      })
+
+      const expectedWarning =
+        'Disconnected on this device. Your Mac could not be reached, so revoke this device in yourOS Settings on your Mac when it wakes up.'
+      expect(screen.getByTestId('disconnect-device-warning')).toHaveTextContent(expectedWarning)
+      expect(switchEvents[0].detail).toEqual({
+        reason: 'disconnect',
+        warning: expectedWarning,
       })
     } finally {
       window.removeEventListener('youros-session-switch', switchListener)

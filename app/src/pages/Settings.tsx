@@ -42,6 +42,7 @@ import { PhoneAccessSettings } from '../components/PhoneAccessSettings';
 import { apiFetch, isLikelyRemoteOrigin, isRemoteSessionActive } from '../lib/remoteCsrf';
 import { clearAllRemoteClientState } from '../lib/remoteSessionCleanup';
 import { isNativeIos } from '../lib/serverOrigin';
+import * as nativeBridge from '../lib/nativeBridge';
 import {
   APNS_TOKEN_KEYCHAIN_KEY,
   keychainGet,
@@ -50,6 +51,53 @@ import {
   unregisterNativeApnsPush,
 } from '../lib/nativeBridge';
 import { isDemoMode } from '../lib/demoMode';
+
+const PUSH_OPT_OUT_FALLBACK_KEY = 'youros_native_push_opted_out';
+const DISCONNECT_OFFLINE_WARNING =
+  'Disconnected on this device. Your Mac could not be reached, so revoke this device in yourOS Settings on your Mac when it wakes up.';
+const DISCONNECT_LOGOUT_TIMEOUT_MS = 3000;
+
+async function isNativePushOptedOutSafe(): Promise<boolean> {
+  const bridge = nativeBridge as unknown as {
+    isNativePushOptedOut?: () => Promise<boolean> | boolean;
+  };
+  if (typeof bridge.isNativePushOptedOut === 'function') {
+    try {
+      return Boolean(await bridge.isNativePushOptedOut());
+    } catch {
+      return false;
+    }
+  }
+  try {
+    if (!isDemoMode() && typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(PUSH_OPT_OUT_FALLBACK_KEY) === '1';
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  return false;
+}
+
+async function setNativePushOptedOutSafe(optedOut: boolean): Promise<void> {
+  const bridge = nativeBridge as unknown as {
+    setNativePushOptedOut?: (optedOut: boolean) => Promise<void> | void;
+  };
+  if (typeof bridge.setNativePushOptedOut === 'function') {
+    await bridge.setNativePushOptedOut(optedOut);
+    return;
+  }
+  try {
+    if (!isDemoMode() && typeof window !== 'undefined' && window.localStorage) {
+      if (optedOut) {
+        window.localStorage.setItem(PUSH_OPT_OUT_FALLBACK_KEY, '1');
+      } else {
+        window.localStorage.removeItem(PUSH_OPT_OUT_FALLBACK_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 
 type AgentPermissionMode = 'autonomous' | 'ask_before_edits';
@@ -260,7 +308,10 @@ export default function Settings() {
   const [iosPushEnabled, setIosPushEnabled] = useState(false);
   const [iosPushToggling, setIosPushToggling] = useState(false);
   const [iosPushMessage, setIosPushMessage] = useState<string | null>(null);
+  const [remotePermission, setRemotePermission] = useState<string | null>(null);
   const [disconnectingDevice, setDisconnectingDevice] = useState(false);
+  const [disconnectWarning, setDisconnectWarning] = useState<string | null>(null);
+  const showIosPushToggle = nativeIos && !demoModeActive && remotePermission !== 'view';
 
   // Sync state
   const [syncConfigured, setSyncConfigured] = useState(false);
@@ -306,7 +357,9 @@ export default function Settings() {
           // reply that raced a change made while the request was in flight.
           // The barrier guard (→2778) skips a reply whose fetch started after
           // a save had already landed.
-          localStorage.setItem('myos-accent-color', data.accent_color);
+          if (!isDemoMode()) {
+            localStorage.setItem('myos-accent-color', data.accent_color);
+          }
           useAppStore.setState({ accentColor: data.accent_color as AccentColor });
         }
         if (data.os_name && useAppStore.getState().osName === osNameBeforeFetch && !fetchedSettingsValueIsStale('os_name', fetchStartedAt)) {
@@ -317,12 +370,16 @@ export default function Settings() {
           // disk with the stale one (→2777). The snapshot guard keeps a
           // reply that arrives mid-edit from clobbering what the user
           // typed while the request was in flight.
-          localStorage.setItem('myos-os-name', data.os_name);
+          if (!isDemoMode()) {
+            localStorage.setItem('myos-os-name', data.os_name);
+          }
           useAppStore.setState({ osName: data.os_name });
         }
         if (data.dark_mode !== undefined && data.dark_mode !== darkMode && !fetchedSettingsValueIsStale('dark_mode', fetchStartedAt)) {
           // Set directly via store to avoid a toggle flash
-          localStorage.setItem('myos-dark-mode', String(data.dark_mode));
+          if (!isDemoMode()) {
+            localStorage.setItem('myos-dark-mode', String(data.dark_mode));
+          }
           useAppStore.setState({ darkMode: data.dark_mode });
         }
         if (data.features) {
@@ -350,12 +407,16 @@ export default function Settings() {
         if (useAppStore.getState().defaultChatModel === defaultChatModelBeforeFetch && !fetchedSettingsValueIsStale('default_model', fetchStartedAt)) {
           if ((data as any).default_model) {
             const raw = (data as any).default_model.replace(/^@/, '');
-            localStorage.setItem('myos-default-chat-model', raw);
+            if (!isDemoMode()) {
+              localStorage.setItem('myos-default-chat-model', raw);
+            }
             useAppStore.setState({ defaultChatModel: raw });
           } else if (data.provider) {
             // Fall back to provider if default_model is not set
             const chatModel = PROVIDER_TO_MODEL[data.provider] ?? 'claude';
-            localStorage.setItem('myos-default-chat-model', chatModel);
+            if (!isDemoMode()) {
+              localStorage.setItem('myos-default-chat-model', chatModel);
+            }
             useAppStore.setState({ defaultChatModel: chatModel });
           }
         }
@@ -534,8 +595,19 @@ export default function Settings() {
       isSubscribed().then(setSettingsPushEnabled).catch(() => {});
     }
     if (nativeIos && !demoModeActive) {
-      keychainGet(APNS_TOKEN_KEYCHAIN_KEY)
-        .then((token) => setIosPushEnabled(Boolean(token)))
+      Promise.all([
+        keychainGet(APNS_TOKEN_KEYCHAIN_KEY).catch(() => null),
+        isNativePushOptedOutSafe(),
+      ])
+        .then(([token, optedOut]) => setIosPushEnabled(!optedOut && Boolean(token)))
+        .catch(() => {});
+      apiFetch('/api/remote-access/session', { method: 'GET' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((sessionData: { permission?: unknown } | null) => {
+          if (typeof sessionData?.permission === 'string') {
+            setRemotePermission(sessionData.permission);
+          }
+        })
         .catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -633,12 +705,16 @@ export default function Settings() {
     try {
       if (iosPushEnabled) {
         await unregisterNativeApnsPush(async (apnsToken) => {
-          await apiFetch('/api/push/unregister-apns', {
+          const res = await apiFetch('/api/push/unregister-apns', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ apns_token: apnsToken }),
           });
+          if (!res.ok) {
+            throw new Error(`APNs unregistration failed (${res.status})`);
+          }
         });
+        await setNativePushOptedOutSafe(true);
         setIosPushEnabled(false);
       } else {
         const result = await registerNativeApnsPush({
@@ -654,6 +730,7 @@ export default function Settings() {
           },
         });
         if (result.ok) {
+          await setNativePushOptedOutSafe(false);
           setIosPushEnabled(true);
         } else {
           setIosPushEnabled(false);
@@ -669,7 +746,11 @@ export default function Settings() {
         }
       }
     } catch {
-      setIosPushMessage('Could not update iOS notifications. Check your connection and try again.');
+      setIosPushMessage(
+        iosPushEnabled
+          ? 'Could not turn off iOS notifications right now. Check your connection to your Mac and try again.'
+          : 'Could not update iOS notifications. Check your connection and try again.',
+      );
     } finally {
       setIosPushToggling(false);
     }
@@ -678,20 +759,47 @@ export default function Settings() {
   const handleDisconnectDevice = async () => {
     if (disconnectingDevice) return;
     setDisconnectingDevice(true);
+    setDisconnectWarning(null);
+    let logoutConfirmed = false;
     try {
       if (isNativeIos()) {
         await unregisterNativeApnsPush(async (apnsToken) => {
-          await apiFetch('/api/push/unregister-apns', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ apns_token: apnsToken }),
-          });
+          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = controller ? setTimeout(() => controller.abort(), DISCONNECT_LOGOUT_TIMEOUT_MS) : null;
+          try {
+            await apiFetch('/api/push/unregister-apns', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ apns_token: apnsToken }),
+              signal: controller?.signal,
+            });
+          } finally {
+            if (timer !== null) clearTimeout(timer);
+          }
         }).catch(() => {});
       }
-      await apiFetch('/api/remote-access/logout', { method: 'POST' }).catch(() => {});
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), DISCONNECT_LOGOUT_TIMEOUT_MS) : null;
+      try {
+        const res = await apiFetch('/api/remote-access/logout', {
+          method: 'POST',
+          signal: controller?.signal,
+        });
+        logoutConfirmed = Boolean(res?.ok);
+      } catch {
+        logoutConfirmed = false;
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
       await clearAllRemoteClientState();
+      const warning = logoutConfirmed ? undefined : DISCONNECT_OFFLINE_WARNING;
+      if (warning) {
+        setDisconnectWarning(warning);
+      }
       window.dispatchEvent(
-        new CustomEvent('youros-session-switch', { detail: { reason: 'disconnect' } }),
+        new CustomEvent('youros-session-switch', {
+          detail: warning ? { reason: 'disconnect', warning } : { reason: 'disconnect' },
+        }),
       );
     } finally {
       setDisconnectingDevice(false);
@@ -2572,12 +2680,12 @@ export default function Settings() {
           {/* 3. Notifications */}
           <div id="section-notifications" className={prefCardClass}>
             <h2 className="text-base font-semibold mb-2.5">Notifications</h2>
-            {nativeIos && !demoModeActive && (
+            {showIosPushToggle && (
               <div data-testid="ios-push-notifications-row" className="py-1 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <div className="pr-3">
                     <p className="text-sm text-slate-700 dark:text-slate-300">iOS Push Notifications</p>
-                    <p className="text-xs text-slate-500">Get alerts for approvals and finished agents on this iPhone</p>
+                    <p className="text-xs text-slate-500">Get alerts for approvals and finished agents on this device</p>
                   </div>
                   <Toggle
                     checked={iosPushEnabled}
@@ -2593,7 +2701,7 @@ export default function Settings() {
                   </p>
                 )}
                 <p data-testid="ios-push-pwa-note" className="text-xs text-slate-500 dark:text-slate-400">
-                  If you also use the Home Screen web app on this phone, turn off browser notifications there to avoid duplicate alerts.
+                  If you also use the Home Screen web app on this device, turn off browser notifications there to avoid duplicate alerts.
                 </p>
               </div>
             )}
@@ -2611,7 +2719,7 @@ export default function Settings() {
                 {pushMessage}
               </p>
             )}
-            <div className={pushSupported || (nativeIos && !demoModeActive) ? 'mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800' : ''}>
+            <div className={pushSupported || showIosPushToggle ? 'mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800' : ''}>
               <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">What triggers notifications</p>
               <div className="space-y-2">
                 {notifications.map((n, index) => (
@@ -2952,13 +3060,13 @@ export default function Settings() {
             </div>
           )}
 
-          {/* This iPhone / Disconnect this device (remote phone & native iOS) */}
+          {/* This device / Disconnect this device (remote phone & native iOS) */}
           {isRemotePhone && !demoModeActive && (
             <div id="section-this-device" className={prefCardClass} data-testid="remote-disconnect-card">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                    {nativeIos ? 'This iPhone' : 'This device'}
+                    This device
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     Disconnect this device from your Mac and return to pairing. Your Mac data stays untouched.
@@ -2975,6 +3083,15 @@ export default function Settings() {
                   {disconnectingDevice ? 'Disconnecting...' : 'Disconnect this device'}
                 </button>
               </div>
+              {disconnectWarning && (
+                <p
+                  role="alert"
+                  data-testid="disconnect-device-warning"
+                  className="mt-2.5 text-xs text-amber-700 dark:text-amber-400"
+                >
+                  {disconnectWarning}
+                </p>
+              )}
             </div>
           )}
 
