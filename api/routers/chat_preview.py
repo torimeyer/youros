@@ -29,6 +29,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from config import get_active_repo_path
+from services.app_paths import get_transcripts_dir
 from services.remote_access import remote_tools_allowed
 from services.youros_paths import youros_home
 
@@ -98,6 +99,7 @@ def _allowed_roots() -> list[Path]:
     candidates = [
         _get_workspace_root(),
         youros_home(),
+        get_transcripts_dir(),
         home / ".claude",
         home / ".gemini" / "antigravity" / "brain",
         home / ".codex",
@@ -162,6 +164,16 @@ def _resolve_preview_path(raw_path: str, *, binary_only: bool = False) -> Path:
     else:
         workspace_root = _get_workspace_root().resolve(strict=False)
         resolved = (workspace_root / incoming).resolve(strict=False)
+        if (
+            not resolved.exists()
+            and incoming.parts
+            and incoming.parts[0] == "transcripts"
+        ):
+            transcripts_candidate = (
+                get_transcripts_dir().parent / incoming
+            ).resolve(strict=False)
+            if transcripts_candidate.exists():
+                resolved = transcripts_candidate
 
     # 1. Strict allowlist check (after symlink resolution).
     allowed = _allowed_roots()

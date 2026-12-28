@@ -54,6 +54,58 @@ _WS_HEARTBEAT_INTERVAL_S: float = 10.0
 _detection_cache: dict[str, Any] = {"result": None, "expires_at": 0.0}
 _detection_lock: asyncio.Lock | None = None
 
+GEMINI_CLI_UNSUPPORTED_MESSAGE = (
+    "Google no longer supports the Gemini CLI for personal plans. "
+    "Switch to Claude or Codex for agents, or use Antigravity for Gemini chat."
+)
+
+_UNSUPPORTED_CLIENT_MARKERS: tuple[str, ...] = (
+    "ineligibletiererror",
+    "ineligible tier",
+    "unsupported_client",
+    "no longer supported for gemini code assist",
+)
+
+_gemini_cli_unsupported: bool = False
+_gemini_cli_unsupported_reason: str = ""
+
+
+def is_gemini_cli_unsupported_error(text: str) -> bool:
+    """Return True when Gemini CLI output indicates the client/tier is unsupported."""
+    if not text:
+        return False
+    lowered = str(text).lower()
+    return any(marker in lowered for marker in _UNSUPPORTED_CLIENT_MARKERS)
+
+
+def mark_gemini_cli_unsupported(reason: str = "") -> None:
+    """Trip the process-wide circuit breaker so broken Gemini CLI calls stop retrying."""
+    global _gemini_cli_unsupported, _gemini_cli_unsupported_reason
+    first_trip = not _gemini_cli_unsupported
+    _gemini_cli_unsupported = True
+    if reason:
+        _gemini_cli_unsupported_reason = str(reason).strip()[:500]
+    _detection_cache["result"] = False
+    _detection_cache["expires_at"] = 0.0
+    if first_trip:
+        _gemini_log.warning(
+            "gemini_cli marked unsupported for this session: %s",
+            _gemini_cli_unsupported_reason or GEMINI_CLI_UNSUPPORTED_MESSAGE,
+        )
+
+
+def is_gemini_cli_marked_unsupported() -> bool:
+    """Return True once Gemini CLI has been detected as unsupported in this process."""
+    return _gemini_cli_unsupported
+
+
+def reset_gemini_cli_unsupported_state() -> None:
+    """Reset the Gemini CLI unsupported circuit breaker (intended for tests)."""
+    global _gemini_cli_unsupported, _gemini_cli_unsupported_reason
+    _gemini_cli_unsupported = False
+    _gemini_cli_unsupported_reason = ""
+    clear_detection_cache()
+
 # Per-tab Gemini CLI session registry mapping tab_id -> session_id.
 _gemini_tab_sessions: dict[str, str] = {}
 # tab_id -> (session_id, transcript length the session has seen, counting
@@ -272,6 +324,8 @@ def _find_gemini_binary() -> Optional[str]:
 
 async def is_gemini_cli_available(force: bool = False) -> bool:
     """Fast, zero-ping local check for Gemini CLI binary and credentials."""
+    if is_gemini_cli_marked_unsupported():
+        return False
     now = time.monotonic()
     if not force and _detection_cache["result"] is not None and now < _detection_cache["expires_at"]:
         return bool(_detection_cache["result"])
@@ -576,6 +630,7 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
         async def _watch_gemini_subagent() -> None:
             tokens_used = 0
             stderr_buf = bytearray()
+            stdout_err_parts: list[str] = []
 
             async def _drain_stdout() -> None:
                 nonlocal tokens_used
@@ -592,12 +647,27 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
                         tfh.flush()
                         try:
                             ev = json.loads(line.decode("utf-8", errors="replace"))
-                            if isinstance(ev, dict) and ev.get("type") == "result":
-                                stats = ev.get("stats")
-                                if isinstance(stats, dict):
-                                    tokens_used += int(stats.get("input_tokens", 0) or 0) + int(
-                                        stats.get("output_tokens", 0) or 0
-                                    )
+                            if isinstance(ev, dict):
+                                if ev.get("type") == "result":
+                                    stats = ev.get("stats")
+                                    if isinstance(stats, dict):
+                                        tokens_used += int(stats.get("input_tokens", 0) or 0) + int(
+                                            stats.get("output_tokens", 0) or 0
+                                        )
+                                    if ev.get("status") == "error":
+                                        err_obj = ev.get("error")
+                                        if isinstance(err_obj, dict):
+                                            stdout_err_parts.append(
+                                                str(err_obj.get("type") or "")
+                                                + " "
+                                                + str(err_obj.get("message") or "")
+                                            )
+                                        elif err_obj:
+                                            stdout_err_parts.append(str(err_obj))
+                                elif ev.get("type") == "error":
+                                    msg = ev.get("message") or ev.get("data") or ""
+                                    if msg:
+                                        stdout_err_parts.append(str(msg))
                         except Exception:
                             pass
                         hb_now = datetime.now(timezone.utc).isoformat()
@@ -627,6 +697,12 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
             if tokens_used:
                 meta_record["tokens_used"] = tokens_used
 
+            stderr_text = stderr_buf.decode("utf-8", errors="replace").strip() if stderr_buf else ""
+            combined_err = " ".join(p for p in [stderr_text, *stdout_err_parts] if p).strip()
+            unsupported_hit = rc != 0 and is_gemini_cli_unsupported_error(combined_err)
+            if unsupported_hit:
+                mark_gemini_cli_unsupported(combined_err)
+
             try:
                 import routers.agents as agents_mod
 
@@ -638,8 +714,10 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
                         "last_heartbeat_at": done_iso,
                         "exit_code": rc,
                     }
-                    if rc != 0 and stderr_buf:
-                        extra_done["error"] = stderr_buf.decode("utf-8", errors="replace").strip()[:500]
+                    if unsupported_hit:
+                        extra_done["error"] = GEMINI_CLI_UNSUPPORTED_MESSAGE
+                    elif rc != 0 and stderr_text:
+                        extra_done["error"] = stderr_text[:500]
                     live_meta["status"] = final_status
                     live_meta.update(extra_done)
             except Exception as exc:
@@ -711,6 +789,10 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
         config = parse_agentfile(recipe_path)
         prompt = config.prompt or ""
 
+        if is_gemini_cli_marked_unsupported():
+            logger.warning("skills.run: %s", GEMINI_CLI_UNSUPPORTED_MESSAGE)
+            return
+
         gemini_bin = _find_gemini_binary()
         if not gemini_bin:
             logger.warning("skills.run: gemini CLI not found for skill=%s", sid)
@@ -727,12 +809,23 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
                 env=_build_subprocess_env(),
                 cwd=str(repo_root),
             )
-            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=300)
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=300)
             if proc.returncode not in (0, None):
-                logger.warning(
-                    "skills.run: gemini skill=%s exit=%s stderr=%s",
-                    sid, proc.returncode, stderr.decode(errors="replace")[:500],
-                )
+                stdout_text = stdout.decode(errors="replace") if stdout else ""
+                stderr_text = stderr.decode(errors="replace") if stderr else ""
+                combined_err = f"{stdout_text}\n{stderr_text}"
+                if is_gemini_cli_unsupported_error(combined_err):
+                    mark_gemini_cli_unsupported(combined_err)
+                    logger.warning(
+                        "skills.run: gemini skill=%s unsupported: %s",
+                        sid,
+                        GEMINI_CLI_UNSUPPORTED_MESSAGE,
+                    )
+                else:
+                    logger.warning(
+                        "skills.run: gemini skill=%s exit=%s stderr=%s",
+                        sid, proc.returncode, stderr_text[:500],
+                    )
         except asyncio.TimeoutError:
             logger.warning("skills.run: gemini skill=%s timed out after 300s", sid)
         except Exception as exc:
@@ -1121,11 +1214,30 @@ async def stream_chat(
         return full_text
 
     if outcome["pending_error"] is not None:
-        await websocket.send_json({"type": "error", "data": outcome["pending_error"]})
+        combined_err = " ".join(
+            part
+            for part in (
+                outcome["error_type"],
+                outcome["pending_error"] or "",
+                outcome["stderr_text"],
+            )
+            if part
+        )
+        if is_gemini_cli_unsupported_error(combined_err):
+            mark_gemini_cli_unsupported(combined_err)
+            await websocket.send_json({"type": "error", "data": GEMINI_CLI_UNSUPPORTED_MESSAGE})
+        else:
+            await websocket.send_json({"type": "error", "data": outcome["pending_error"]})
         return full_text
 
     if not full_text.strip():
         rc = outcome["returncode"]
+        combined_err = " ".join(
+            part for part in (outcome["error_type"], outcome["stderr_text"]) if part
+        )
+        if is_gemini_cli_unsupported_error(combined_err):
+            mark_gemini_cli_unsupported(combined_err)
+            raise RuntimeError(GEMINI_CLI_UNSUPPORTED_MESSAGE)
         stderr_snippet = outcome["stderr_text"][:300]
         if rc not in (0, None) and stderr_snippet:
             raise RuntimeError(f"Gemini CLI returned no tokens (exit {rc}): {stderr_snippet}")

@@ -99,6 +99,29 @@ def _migrate_feature_defaults_all_true(data: dict) -> tuple[dict, bool]:
     return data, True
 
 
+def _migrate_gemini_default_provider(data: dict) -> tuple[dict, bool]:
+    """One-shot migration healing stale invisible default_provider='gemini'.
+
+    Older installs could leave ``default_provider`` stuck on ``"gemini"`` even
+    when the user never opted into the local Gemini CLI pathway. When the
+    migration flag has not been set yet, switch ``default_provider`` back to
+    ``"claude"`` unless ``gemini_pathway == "gemini_cli"`` or
+    ``use_gemini_cli`` is explicitly enabled.
+    """
+    if data.get("gemini_default_provider_migrated") is True:
+        return data, False
+
+    if (
+        str(data.get("default_provider") or "").strip().lower() == "gemini"
+        and str(data.get("gemini_pathway", "auto") or "auto").strip().lower() != "gemini_cli"
+        and not data.get("use_gemini_cli")
+    ):
+        data["default_provider"] = "claude"
+
+    data["gemini_default_provider_migrated"] = True
+    return data, True
+
+
 def _migrate_briefing_keys(data: dict) -> tuple[dict, bool]:
     """One-shot migration of the old morning_briefing keys to briefing.
 
@@ -382,12 +405,19 @@ class SettingsStore:
             # is on by default for existing users. Subsequent user toggles
             # are preserved via the ``features_default_on_migrated`` flag.
             data, features_migrated = _migrate_feature_defaults_all_true(data)
+            data, gemini_provider_migrated = _migrate_gemini_default_provider(data)
             blocked_stripped = False
             for blocked_key in _BLOCKED_SETTINGS_KEYS:
                 if blocked_key in data:
                     data.pop(blocked_key, None)
                     blocked_stripped = True
-            if migrated or features_migrated or quiet_hours_migrated or blocked_stripped:
+            if (
+                migrated
+                or features_migrated
+                or quiet_hours_migrated
+                or gemini_provider_migrated
+                or blocked_stripped
+            ):
                 atomic_write_json(SETTINGS_PATH, data, mode=SECRET_FILE_MODE)
             # Backfill any fields missing from an older settings.json with the
             # pydantic schema defaults. This is how new server-backed settings

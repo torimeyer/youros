@@ -8016,4 +8016,111 @@ describe('Agents page - Power user retirement, embedded Template Insights, & Ses
       screen.queryByText(/Background workers that finish tasks on their own/i),
     ).not.toBeInTheDocument()
   })
+
+  it('shows a plain-English error callout on failed Recent agent rows with full error in title', async () => {
+    const rawError = [
+      'YOLO mode is enabled.',
+      'Warning: old client',
+      'IneligibleTierError: client no longer supported for Gemini Code Assist',
+    ].join('\n')
+
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') {
+        return {
+          daemon_running: true,
+          status: 'ok',
+          active: [],
+          agents: [
+            {
+              name: 'plan-17',
+              status: 'failed',
+              source: 'api',
+              model: 'gemini-2.5-pro',
+              task: 'Plan the workspace refresh',
+              error: rawError,
+              spawned_at: new Date(Date.now() - 60_000).toISOString(),
+            },
+          ],
+        }
+      }
+      if (path.startsWith('/agents/templates')) return { templates: [] }
+      if (path.startsWith('/agentfiles')) return { agentfiles: [] }
+      return {}
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/agents?tab=recent']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    const callout = await screen.findByTestId('recent-agent-error-plan-17')
+    expect(callout).toBeVisible()
+    expect(callout).toHaveTextContent(
+      'Gemini CLI login was rejected by Google (client no longer supported). Switch your default provider to Claude or Codex in Settings.',
+    )
+    expect(callout).toHaveAttribute('title', rawError)
+  })
+
+  it('shows an Open plan button for completed plan-* agents and navigates to /chat?file=...', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') {
+        return {
+          daemon_running: true,
+          status: 'ok',
+          active: [],
+          agents: [
+            {
+              name: 'plan-42',
+              status: 'completed',
+              source: 'api',
+              model: 'sonnet',
+              task: 'Draft rollout plan',
+              transcript_bytes: 2048,
+              spawned_at: new Date(Date.now() - 60_000).toISOString(),
+            },
+          ],
+        }
+      }
+      if (path.startsWith('/agents/templates')) return { templates: [] }
+      if (path.startsWith('/agentfiles')) return { agentfiles: [] }
+      return {}
+    })
+
+    let navigatedTo = ''
+    function ChatTargetProbe() {
+      const search = window.location.search
+      return <div data-testid="chat-route-probe">{search}</div>
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/agents?tab=recent']}>
+        <Routes>
+          <Route path="/agents" element={<Agents />} />
+          <Route
+            path="/chat"
+            element={
+              <div
+                data-testid="chat-route-landed"
+                ref={(el) => {
+                  if (el) navigatedTo = 'landed'
+                }}
+              >
+                <ChatTargetProbe />
+              </div>
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const openPlanBtn = await screen.findByTestId('open-plan-plan-42')
+    expect(openPlanBtn).toHaveTextContent('Open plan')
+    fireEvent.click(openPlanBtn)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-route-landed')).toBeInTheDocument()
+      expect(navigatedTo).toBe('landed')
+    })
+  })
 })

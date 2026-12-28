@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { ChatPanel } from './ChatPanel'
 import { useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
@@ -4872,6 +4873,36 @@ describe('ChatPanel', () => {
         if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
         useAppStore.setState({ chatStepsWideOverride: null })
       }
+    })
+  })
+
+  describe('Workspace file query parameter', () => {
+    it('opens the right Workspace pane for ?file= in fullPage mode and strips only the file param', async () => {
+      function UrlProbe() {
+        const loc = useLocation()
+        return <div data-testid="chat-url-probe">{`${loc.pathname}${loc.search}`}</div>
+      }
+
+      render(
+        <MemoryRouter initialEntries={['/chat?file=transcripts%2Fplan-42.md&tab=main']}>
+          <UrlProbe />
+          <ChatPanel fullPage />
+        </MemoryRouter>,
+      )
+
+      const pane = await screen.findByTestId('chat-workspace-pane')
+      expect(pane).toBeInTheDocument()
+      expect(screen.getByTestId('workspace-tab-file:transcripts/plan-42.md')).toBeInTheDocument()
+
+      await waitFor(() => {
+        expect(screen.getByTestId('chat-url-probe')).toHaveTextContent('/chat?tab=main')
+      })
+
+      // Closing the pane should keep it closed because ?file= was removed.
+      fireEvent.click(screen.getByTestId('chat-workspace-close'))
+      await waitFor(() => {
+        expect(screen.queryByTestId('chat-workspace-pane')).not.toBeInTheDocument()
+      })
     })
   })
 

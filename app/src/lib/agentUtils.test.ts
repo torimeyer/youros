@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect } from 'vitest'
-import { isAgentActive, isUserSpawnedAgent, isMainSession, computeAgentGhostState } from './agentUtils'
+import { isAgentActive, isUserSpawnedAgent, isMainSession, computeAgentGhostState, formatAgentErrorSummary } from './agentUtils'
 
 describe('isUserSpawnedAgent (shared sidebar + Agents page filter)', () => {
   const now = '2026-04-15T10:00:00Z'
@@ -387,5 +387,45 @@ describe('isMainSession (frontend/backend parity, →1674/→1675)', () => {
         description: 'Some custom description',
       }),
     ).toBe(false)
+  })
+})
+
+describe('formatAgentErrorSummary', () => {
+  it('turns Gemini IneligibleTierError stderr into plain-English guidance', () => {
+    const stderr = [
+      'YOLO mode is enabled. All tool calls will be automatically approved.',
+      'Warning: deprecated flag',
+      'IneligibleTierError: This version of the client is no longer supported for Gemini Code Assist.',
+      '    at checkTier (cli.js:42:11)',
+    ].join('\n')
+
+    expect(formatAgentErrorSummary(stderr)).toBe(
+      'Gemini CLI login was rejected by Google (client no longer supported). Switch your default provider to Claude or Codex in Settings.',
+    )
+  })
+
+  it('skips warnings and YOLO banners and extracts the Error line over stack frames', () => {
+    const stderr = [
+      'YOLO mode is enabled.',
+      'Warning: experimental feature active',
+      'Error: API quota exceeded for this account',
+      '    at runAgent (runner.js:18:5)',
+    ].join('\n')
+
+    expect(formatAgentErrorSummary(stderr)).toBe('Error: API quota exceeded for this account')
+  })
+
+  it('falls back to the last non-warning line when no explicit error keyword is present', () => {
+    const stderr = [
+      'Warning: slow network',
+      'Connecting to provider...',
+      'Process exited with code 1',
+    ].join('\n')
+
+    expect(formatAgentErrorSummary(stderr)).toBe('Process exited with code 1')
+  })
+
+  it('returns an empty string for blank input', () => {
+    expect(formatAgentErrorSummary('   \n  ')).toBe('')
   })
 })

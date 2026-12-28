@@ -270,7 +270,17 @@ async def _complete_gemini_cli_readonly(
         return None
 
     if res.returncode != 0:
-        logger.warning("gemini_cli readonly draft exited %d", res.returncode)
+        err_text = res.stderr.decode("utf-8", errors="replace").strip() if res.stderr else ""
+        out_text = res.stdout.decode("utf-8", errors="replace").strip() if res.stdout else ""
+        combined = f"{out_text}\n{err_text}".strip()
+        if gemini_cli_provider.is_gemini_cli_unsupported_error(combined):
+            gemini_cli_provider.mark_gemini_cli_unsupported(combined)
+            logger.warning(
+                "gemini_cli readonly draft failed: %s",
+                gemini_cli_provider.GEMINI_CLI_UNSUPPORTED_MESSAGE,
+            )
+        else:
+            logger.warning("gemini_cli readonly draft exited %d", res.returncode)
         return None
     out = res.stdout.decode("utf-8", errors="replace").strip()
     return out or None
@@ -419,11 +429,15 @@ async def _draft_gemini_readonly(
         return reply.strip()
 
     if pathway == "gemini_cli":
+        if gemini_cli_provider.is_gemini_cli_marked_unsupported():
+            raise RuntimeError(gemini_cli_provider.GEMINI_CLI_UNSUPPORTED_MESSAGE)
         gemini_bin = gemini_cli_provider._find_gemini_binary()
         if not gemini_bin or not gemini_cli_provider._gemini_signed_in():
             raise RuntimeError("No AI provider connected: Gemini CLI is not connected.")
         text = await _complete_gemini_cli_readonly(gemini_bin, prompt, system, chosen_model)
         if not text:
+            if gemini_cli_provider.is_gemini_cli_marked_unsupported():
+                raise RuntimeError(gemini_cli_provider.GEMINI_CLI_UNSUPPORTED_MESSAGE)
             raise RuntimeError(
                 "Your Gemini CLI subscription could not respond or reached its limit, and paid API fallback is off."
             )
@@ -447,11 +461,17 @@ async def _draft_gemini_readonly(
                 raise RuntimeError(str(exc)) from exc
 
     gemini_bin = gemini_cli_provider._find_gemini_binary()
-    if gemini_bin and gemini_cli_provider._gemini_signed_in():
+    if (
+        gemini_bin
+        and gemini_cli_provider._gemini_signed_in()
+        and not gemini_cli_provider.is_gemini_cli_marked_unsupported()
+    ):
         text = await _complete_gemini_cli_readonly(gemini_bin, prompt, system, chosen_model)
         if text:
             return text
         if not allow_paid_fallback:
+            if gemini_cli_provider.is_gemini_cli_marked_unsupported():
+                raise RuntimeError(gemini_cli_provider.GEMINI_CLI_UNSUPPORTED_MESSAGE)
             raise RuntimeError(
                 "Your Gemini subscription could not respond or reached its limit, and paid API fallback is off."
             )

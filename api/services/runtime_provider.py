@@ -342,7 +342,8 @@ def default_provider(spawn_fn: Optional[SpawnFn] = None) -> RuntimeProvider:
     """
     import os
 
-    runtime = os.environ.get("YOUROS_RUNTIME", "").strip().lower()
+    env_runtime = os.environ.get("YOUROS_RUNTIME", "").strip().lower()
+    runtime = env_runtime
     if not runtime:
         try:
             from services.settings_store import settings_store
@@ -353,7 +354,13 @@ def default_provider(spawn_fn: Optional[SpawnFn] = None) -> RuntimeProvider:
             runtime = "claude"
 
     if runtime == "gemini":
-        from services.gemini_cli_provider import GeminiCliRuntimeProvider
+        from services.gemini_cli_provider import (
+            GeminiCliRuntimeProvider,
+            is_gemini_cli_marked_unsupported,
+        )
+        if not env_runtime and is_gemini_cli_marked_unsupported():
+            from services.claude_code_provider import ClaudeCodeRuntimeProvider
+            return ClaudeCodeRuntimeProvider(spawn_fn=spawn_fn)
         return GeminiCliRuntimeProvider(spawn_fn=spawn_fn)
 
     if runtime == "codex":

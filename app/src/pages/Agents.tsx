@@ -20,7 +20,7 @@ import { useNotificationStore } from "../stores/notifications";
 import { useAppStore, type CustomAgentTemplate } from "../stores/app";
 import { AGENT_MARKETPLACE } from "../data/agentMarketplace";
 import { TimePill } from "../lib/timePill";
-import { type AgentInfo, agentTitleParts, isAgentActive, isUserSpawnedAgent, computeAgentGhostState, isTerminalAgentStatus } from "../lib/agentUtils";
+import { type AgentInfo, agentTitleParts, isAgentActive, isUserSpawnedAgent, computeAgentGhostState, isTerminalAgentStatus, formatAgentErrorSummary } from "../lib/agentUtils";
 import { renderMarkdown } from "../lib/markdown";
 import { hasSpeakerPrefixes, parseTranscript } from "../lib/transcript";
 import { Button, EmptyState, Card, PageHeader, PageExplainer, FilterTabs, LoadingState } from "../components/ui";
@@ -4702,6 +4702,17 @@ export default function Agents() {
                               <Icon name="swap_horiz" size={14} />
                               Continue with another AI
                             </button>
+                            {agent.status === 'completed' && /^plan-\d+$/.test(agent.name) && (agent.transcript_bytes ?? 0) > 0 && (
+                              <button
+                                type="button"
+                                data-testid={`open-plan-${agent.name}`}
+                                onClick={() => navigate(`/chat?file=${encodeURIComponent(`transcripts/${agent.name}.md`)}`)}
+                                className="shrink-0 whitespace-nowrap text-xs text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition-colors flex items-center gap-1"
+                              >
+                                <Icon name="article" size={14} />
+                                Open plan
+                              </button>
+                            )}
                             {(agent.transcript_bytes ?? 0) > 0 && (
                               <button
                                 onClick={() => openTranscript(agent.name)}
@@ -4742,6 +4753,16 @@ export default function Agents() {
                             </button>
                           </div>
                         </div>
+                        {agent.error && formatAgentErrorSummary(agent.error) && (
+                          <div
+                            data-testid={`recent-agent-error-${agent.name}`}
+                            title={agent.error}
+                            className="mt-2 flex items-start gap-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 px-2.5 py-1.5 text-xs text-red-700 dark:text-red-300 leading-snug"
+                          >
+                            <Icon name="error_outline" size={14} className="shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                            <span className="break-words">{formatAgentErrorSummary(agent.error)}</span>
+                          </div>
+                        )}
                         {agent.actionable_doc && agent.status === 'completed' && (
                           <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-snug" data-testid="recent-actionable-doc">
                             {agent.actionable_doc}

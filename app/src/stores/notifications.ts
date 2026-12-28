@@ -19,6 +19,8 @@ export interface AppNotification {
    *  status-change toasts leave this undefined and fall back to the
    *  generic "Agent finished / failed / ..." message. */
   body?: string
+  /** Optional in-app route opened when the user clicks the toast body. */
+  action_url?: string | null
 }
 
 /**
@@ -244,6 +246,7 @@ export const useNotificationStore = create<NotificationStore>((set, get) => ({
       timestamp: new Date().toISOString(),
       read: false,
       body: notif.body || undefined,
+      action_url: notif.action_url ?? null,
     }
     set((s) => {
       const persistentToastIds = new Set(s.persistentToastIds)

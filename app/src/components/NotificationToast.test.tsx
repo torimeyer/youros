@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it } from 'vitest'
 import NotificationToasts from './NotificationToast'
 import { useNotificationStore } from '../stores/notifications'
@@ -107,5 +108,79 @@ describe('NotificationToasts', () => {
       screen.queryByText(/Agent some_other_type/),
     ).not.toBeInTheDocument()
     expect(screen.getByText('New notification')).toBeInTheDocument()
+  })
+
+  it('navigates to action_url and dismisses when clicking a toast with action_url', () => {
+    function LocationDisplay() {
+      const loc = useLocation()
+      return <div data-testid="current-url">{`${loc.pathname}${loc.search}`}</div>
+    }
+
+    useNotificationStore.getState().addPersistentToast({
+      id: 'plan-ready-toast',
+      type: 'plan_ready',
+      title: 'Plan ready',
+      body: 'Click to open your plan in the workspace.',
+      action_url: '/chat?file=transcripts%2Fplan-42.md',
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/tasks']}>
+        <Routes>
+          <Route
+            path="*"
+            element={
+              <>
+                <LocationDisplay />
+                <NotificationToasts />
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByText('Plan ready'))
+
+    expect(screen.getByTestId('current-url')).toHaveTextContent(
+      '/chat?file=transcripts%2Fplan-42.md',
+    )
+    expect(screen.queryByText('Plan ready')).not.toBeInTheDocument()
+  })
+
+  it('dismisses without navigating when clicking the close button', () => {
+    function LocationDisplay() {
+      const loc = useLocation()
+      return <div data-testid="current-url">{`${loc.pathname}${loc.search}`}</div>
+    }
+
+    useNotificationStore.getState().addPersistentToast({
+      id: 'plan-dismiss-toast',
+      type: 'plan_ready',
+      title: 'Plan ready',
+      body: 'Click to open your plan in the workspace.',
+      action_url: '/chat?file=transcripts%2Fplan-99.md',
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/tasks']}>
+        <Routes>
+          <Route
+            path="*"
+            element={
+              <>
+                <LocationDisplay />
+                <NotificationToasts />
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByLabelText('Dismiss notification'))
+
+    expect(screen.getByTestId('current-url')).toHaveTextContent('/tasks')
+    expect(screen.queryByText('Plan ready')).not.toBeInTheDocument()
   })
 })

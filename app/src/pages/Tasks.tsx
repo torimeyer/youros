@@ -3102,10 +3102,11 @@ export default function Tasks() {
                           <Icon name="task_alt" className="text-blue-600 dark:text-blue-400 text-sm" />
                           <a
                             data-testid={`task-plan-${task.id}`}
-                            href={`/specs?highlight=${encodeURIComponent(task.plan_path)}`}
+                            href={`/chat?file=${encodeURIComponent(task.plan_path)}`}
+                            title="Open plan in workspace"
                             onClick={e => {
                               e.preventDefault();
-                              navigate(`/specs?highlight=${encodeURIComponent(task.plan_path!)}`);
+                              navigate(`/chat?file=${encodeURIComponent(task.plan_path!)}`);
                             }}
                             className="text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 underline underline-offset-2"
                           >

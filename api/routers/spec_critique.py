@@ -45,7 +45,7 @@ _CHECKBOX_RE = re.compile(r"^\s*[-*+]\s+\[(?P<mark>[ xX])\]\s+(?P<text>.+)$")
 
 
 class SpecCrossCritiqueRequest(BaseModel):
-    reviewer_runtime: str = "gemini"
+    reviewer_runtime: Optional[str] = None
     reviewer_model: Optional[str] = None
     run_live_llm: bool = False
     repo_path: Optional[str] = None
@@ -241,12 +241,18 @@ async def _run_optional_live_critique(
     try:
         if runtime == "gemini":
             from services.gemini_cli_provider import (
+                GEMINI_CLI_UNSUPPORTED_MESSAGE,
                 _build_subprocess_env,
                 _find_gemini_binary,
                 build_gemini_readonly_args,
+                is_gemini_cli_marked_unsupported,
+                is_gemini_cli_unsupported_error,
+                mark_gemini_cli_unsupported,
                 resolve_gemini_cli_model,
             )
 
+            if is_gemini_cli_marked_unsupported():
+                return GEMINI_CLI_UNSUPPORTED_MESSAGE
             gem_bin = _find_gemini_binary()
             if not gem_bin:
                 return None
@@ -261,9 +267,15 @@ async def _run_optional_live_critique(
                 cwd=str(repo_root),
                 env=augmented_subprocess_env(_build_subprocess_env()),
             )
-            out, _ = await _communicate_or_kill(proc, timeout=20.0)
-            if proc.returncode == 0 and out:
-                return out.decode("utf-8", errors="replace").strip()[:1500]
+            out, err = await _communicate_or_kill(proc, timeout=20.0)
+            out_text = out.decode("utf-8", errors="replace").strip() if out else ""
+            err_text = err.decode("utf-8", errors="replace").strip() if err else ""
+            combined_err = f"{out_text}\n{err_text}".strip()
+            if is_gemini_cli_unsupported_error(combined_err):
+                mark_gemini_cli_unsupported(combined_err)
+                return GEMINI_CLI_UNSUPPORTED_MESSAGE
+            if proc.returncode == 0 and out_text:
+                return out_text[:1500]
         elif runtime == "codex":
             from services import codex_provider
 
@@ -345,7 +357,24 @@ async def cross_critique_spec(
 ):
     """Run a Pre-Design Audit and structural cross-critique against the active repository."""
     req = body or SpecCrossCritiqueRequest()
-    norm_runtime = (req.reviewer_runtime or "gemini").strip().lower()
+    if req.reviewer_runtime is not None and req.reviewer_runtime.strip():
+        norm_runtime = req.reviewer_runtime.strip().lower()
+    else:
+        from services.gemini_cli_provider import is_gemini_cli_marked_unsupported
+        from services.settings_store import settings_store
+
+        gemini_pathway = str(
+            settings_store.get("gemini_pathway", "auto") or "auto"
+        ).strip().lower()
+        if is_gemini_cli_marked_unsupported() or gemini_pathway != "gemini_cli":
+            if resolve_cli_binary("claude", env_override="CLAUDE_CLI_PATH"):
+                norm_runtime = "claude"
+            elif resolve_cli_binary("codex", env_override="CODEX_CLI_PATH"):
+                norm_runtime = "codex"
+            else:
+                norm_runtime = "claude"
+        else:
+            norm_runtime = "gemini"
     if norm_runtime not in {"gemini", "claude", "codex"}:
         raise HTTPException(
             status_code=400,

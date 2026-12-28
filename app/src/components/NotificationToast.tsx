@@ -1,3 +1,4 @@
+import { useInRouterContext, useNavigate } from 'react-router-dom'
 import { useNotificationStore } from '../stores/notifications'
 import type { AppNotification } from '../stores/notifications'
 import Icon from './Icon'
@@ -79,12 +80,21 @@ function splitAgentDoneTitle(raw: string): {
 function Toast({
   notification,
   onDismiss,
+  onNavigate,
 }: {
   notification: AppNotification
   onDismiss: () => void
+  onNavigate?: (url: string) => void
 }) {
   const { icon, color } = statusIcon(notification.status)
   const { statusLabel, name } = splitAgentDoneTitle(notification.agentName)
+  const actionUrl = notification.action_url?.trim() || null
+  const isClickable = Boolean(actionUrl)
+  const handleToastClick = () => {
+    if (!actionUrl) return
+    onNavigate?.(actionUrl)
+    onDismiss()
+  }
   // Persistent notifications (roadmap_ready, upgrade, sync, etc.) come
   // through ``addPersistentToast`` and carry a human-readable ``body``
   // from the backend. Use that verbatim so the toast reads like
@@ -106,7 +116,26 @@ function Toast({
   // The body (agent description) is suppressed because it typically
   // just repeats the name in the completion case.
   return (
-    <div className="flex items-start gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 pt-4 pb-3 shadow-xl w-72 animate-toast-in">
+    <div
+      role={isClickable ? 'button' : undefined}
+      tabIndex={isClickable ? 0 : undefined}
+      onClick={isClickable ? handleToastClick : undefined}
+      onKeyDown={
+        isClickable
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                handleToastClick()
+              }
+            }
+          : undefined
+      }
+      className={`flex items-start gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 pt-4 pb-3 shadow-xl w-72 animate-toast-in${
+        isClickable
+          ? ' cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors'
+          : ''
+      }`}
+    >
       <Icon name={icon} size={20} className={`${color} mt-0.5 shrink-0`} />
       <div className="flex-1 min-w-0">
         {statusLabel ? (
@@ -124,7 +153,10 @@ function Toast({
         )}
       </div>
       <button
-        onClick={onDismiss}
+        onClick={(e) => {
+          e.stopPropagation()
+          onDismiss()
+        }}
         aria-label="Dismiss notification"
         className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 shrink-0 transition-colors"
       >
@@ -134,7 +166,7 @@ function Toast({
   )
 }
 
-export default function NotificationToasts() {
+function NotificationToastsInner({ onNavigate }: { onNavigate?: (url: string) => void }) {
   const notifications = useNotificationStore((s) => s.notifications)
   const toastIds = useNotificationStore((s) => s.toastIds)
   const dismissToast = useNotificationStore((s) => s.dismissToast)
@@ -147,9 +179,19 @@ export default function NotificationToasts() {
     <div className="fixed bottom-6 right-6 z-50 flex flex-col gap-2 pointer-events-none">
       {toasts.map((n) => (
         <div key={n.id} className="pointer-events-auto">
-          <Toast notification={n} onDismiss={() => dismissToast(n.id)} />
+          <Toast notification={n} onDismiss={() => dismissToast(n.id)} onNavigate={onNavigate} />
         </div>
       ))}
     </div>
   )
+}
+
+function NotificationToastsWithRouter() {
+  const navigate = useNavigate()
+  return <NotificationToastsInner onNavigate={(url) => navigate(url)} />
+}
+
+export default function NotificationToasts() {
+  const inRouter = useInRouterContext()
+  return inRouter ? <NotificationToastsWithRouter /> : <NotificationToastsInner />
 }

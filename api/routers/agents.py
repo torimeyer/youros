@@ -10085,18 +10085,26 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
     _close_orphan_plan_transcript(name)
 
     # Fire a persistent notification so the bell lights up when an agent finishes.
-    # Skip internal housekeeping agents — they are infrastructure noise, not user work.
+    # Skip internal housekeeping agents (infrastructure noise, not user work).
     if not _is_test_artifact_agent_name(name):
         try:
+            import re as _re_notif
+            from urllib.parse import quote
             from services.notifications import notifications_service
+
             description = agent_metadata.get(name, {}).get("description", "")
             body = description if description else f"Agent '{name}' finished its work."
+            action_label = "View agents"
+            action_url = "/agents"
+            if _re_notif.match(r"^plan-\d+$", name) and transcript.is_file():
+                action_label = "View plan"
+                action_url = f"/chat?file={quote(f'transcripts/{name}.md', safe='')}"
             notifications_service.add(
                 type="agent",
                 title=f"Agent done: {name}",
                 body=body,
-                action_label="View agents",
-                action_url="/agents",
+                action_label=action_label,
+                action_url=action_url,
                 metadata={"agent_name": name},
             )
         except Exception:

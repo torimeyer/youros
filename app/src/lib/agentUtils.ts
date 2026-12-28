@@ -101,6 +101,48 @@ export interface AgentInfo {
   /** Absolute paths of files this agent wrote to ~/.youros/files/ (→2485).
    *  Populated after /complete when the agent produced a summary doc. */
   artifacts?: string[];
+  /** Error text captured when an agent fails or crashes. */
+  error?: string | null;
+}
+
+/**
+ * Extracts a short, plain-English failure summary from raw agent stderr.
+ * Skips noisy CLI banners and warnings, translates known provider rejection
+ * errors into actionable copy, and prefers explicit error/failed lines.
+ */
+export function formatAgentErrorSummary(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+
+  if (
+    /IneligibleTierError/i.test(trimmed) ||
+    /no longer supported for Gemini Code Assist/i.test(trimmed)
+  ) {
+    return "Gemini CLI login was rejected by Google (client no longer supported). Switch your default provider to Claude or Codex in Settings.";
+  }
+
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  if (lines.length === 0) return "";
+
+  const nonWarningLines = lines.filter(
+    (line) =>
+      !/^Warning:/i.test(line) &&
+      !/^YOLO mode is enabled/i.test(line),
+  );
+
+  const candidates = nonWarningLines.length > 0 ? nonWarningLines : lines;
+  const nonStackCandidates = candidates.filter((line) => !/^at\s+/.test(line));
+  const pool = nonStackCandidates.length > 0 ? nonStackCandidates : candidates;
+
+  const preferred =
+    pool.find((line) => /\b(error|failed)\b/i.test(line) || /Error:/i.test(line)) ||
+    pool[pool.length - 1];
+
+  return preferred.length > 240 ? `${preferred.slice(0, 237)}...` : preferred;
 }
 
 /**

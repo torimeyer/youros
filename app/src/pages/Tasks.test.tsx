@@ -2508,7 +2508,9 @@ describe('Tasks page', () => {
     await waitFor(() => {
       expect(screen.getByTestId('task-plan-5')).toBeInTheDocument()
     })
-    expect(screen.getByTestId('task-plan-5')).toHaveTextContent('Plan attached')
+    const planLink = screen.getByTestId('task-plan-5')
+    expect(planLink).toHaveTextContent('Plan attached')
+    expect(planLink).toHaveAttribute('href', '/chat?file=transcripts%2Fplan-5.md')
   })
 
   it('does not render task-plan testid when task has no plan_path', async () => {

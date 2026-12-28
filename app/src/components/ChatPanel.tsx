@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { flushSync } from 'react-dom'
+import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom'
 import ParkedTaskPill, { type ParkedTask } from './ParkedTaskPill'
 import TackAutocomplete from './TackAutocomplete'
 import Icon from './Icon'
@@ -1134,7 +1135,35 @@ export interface ChatPanelProps {
   fullPage?: boolean
 }
 
+function ChatFileQueryBridge({
+  onOpenFile,
+}: {
+  onOpenFile: (href: string) => boolean
+}) {
+  const location = useLocation()
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search)
+    const fileParam = params.get('file')
+    if (!fileParam) return
+    onOpenFile(fileParam)
+    params.delete('file')
+    const nextSearch = params.toString()
+    navigate(
+      {
+        pathname: location.pathname,
+        search: nextSearch ? `?${nextSearch}` : '',
+      },
+      { replace: true },
+    )
+  }, [location.pathname, location.search, navigate, onOpenFile])
+
+  return null
+}
+
 export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
+  const inRouter = useInRouterContext()
   // →2982: ChatPanel is always mounted inside Layout, so it must subscribe
   // with narrow selectors. A bare useAppStore() re-rendered this whole panel
   // on every app-store write from any page or polling feed.
@@ -4979,6 +5008,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             }
       }
     >
+      {fullPage && inRouter && <ChatFileQueryBridge onOpenFile={openFileInWorkspace} />}
       {fullPage ? (
         <style>{`@media (min-width: 1024px) { [data-tour="chat"][data-chat-mode="full-page"] { ${
           sidebarPosition === 'right'

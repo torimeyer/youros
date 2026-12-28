@@ -771,6 +771,24 @@ def run_independent_review(
         )
         output_path = isolated_home / "review_output.json"
 
+        if (reviewer_runtime or "").strip().lower() == "gemini":
+            from services.gemini_cli_provider import (
+                GEMINI_CLI_UNSUPPORTED_MESSAGE,
+                is_gemini_cli_marked_unsupported,
+            )
+
+            if is_gemini_cli_marked_unsupported():
+                return ReviewRunResult(
+                    outcome="needs_you",
+                    reason=GEMINI_CLI_UNSUPPORTED_MESSAGE,
+                    requirements=[],
+                    findings=[],
+                    merge_base_sha=merge_base_sha,
+                    head_sha=head_sha,
+                    diff_chars=diff_chars,
+                    secret_files=[],
+                )
+
         try:
             cmd, env = build_reviewer_command(
                 reviewer_runtime=reviewer_runtime,
@@ -837,9 +855,21 @@ def run_independent_review(
             )
 
         if proc.returncode != 0:
+            reason = f"Reviewer CLI exited with status {proc.returncode}."
+            if (reviewer_runtime or "").strip().lower() == "gemini":
+                from services.gemini_cli_provider import (
+                    GEMINI_CLI_UNSUPPORTED_MESSAGE,
+                    is_gemini_cli_unsupported_error,
+                    mark_gemini_cli_unsupported,
+                )
+
+                combined_err = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
+                if is_gemini_cli_unsupported_error(combined_err):
+                    mark_gemini_cli_unsupported(combined_err)
+                    reason = GEMINI_CLI_UNSUPPORTED_MESSAGE
             return ReviewRunResult(
                 outcome="needs_you",
-                reason=f"Reviewer CLI exited with status {proc.returncode}.",
+                reason=reason,
                 requirements=[],
                 findings=[],
                 merge_base_sha=merge_base_sha,
