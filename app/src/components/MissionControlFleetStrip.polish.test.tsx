@@ -196,4 +196,26 @@ describe('MissionControlFleetStrip visual polish (Track L-F)', () => {
     expect(within(header).getByTestId('mission-control-trust-pill')).toHaveTextContent('ostk verified')
     expect(screen.queryByTestId('mission-control-metrics-bar')).toBeNull()
   })
+
+  it('does not show a HUMANFILE warning or resign button when ostk is not installed', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/sessions') return Promise.resolve({ sessions: [] })
+      if (path === '/secrets/key-status') {
+        return Promise.resolve({
+          ostk_available: false,
+          humanfile_valid: null,
+          humanfile_warning: null,
+        })
+      }
+      return Promise.resolve(null)
+    })
+
+    renderStrip()
+
+    const header = await screen.findByTestId('mission-control-header')
+    await within(header).findByTestId('mission-control-active-seats-pill')
+    expect(screen.queryByTestId('mission-control-trust-pill')).toBeNull()
+    expect(screen.queryByTestId('mission-control-resign-btn')).toBeNull()
+    expect(screen.queryByText(/HUMANFILE signature needs ostk trust sign/i)).toBeNull()
+  })
 })

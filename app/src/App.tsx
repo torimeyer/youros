@@ -3,7 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, Link, useNavigate, useSearchPar
 import { useNotificationStore } from './stores/notifications'
 import { Layout } from './components/Layout'
 import { ErrorBoundary } from './components/ErrorBoundary'
-import { TEAM_MODE_VISIBLE, useAppStore } from './stores/app'
+import { TEAM_MODE_VISIBLE, getDefaultLandingRoute, useAppStore } from './stores/app'
 import { useRunningAgentsFeed } from './hooks/useRunningAgentsFeed'
 import { useDashboardFeed } from './hooks/useDashboardFeed'
 import { useNotificationsFeed } from './hooks/useNotificationsFeed'
@@ -67,6 +67,15 @@ const BreakRoom = lazy(() => import('./pages/BreakRoom'))
 const Projects = lazy(() => import('./pages/Projects'))
 const MorePage = lazy(() => import('./pages/MorePage'))
 const QuickCaptureModal = lazy(() => import('./components/QuickCaptureModal'))
+
+function DefaultHomeRoute() {
+  const coreNavOrder = useAppStore((s) => s.coreNavOrder)
+  const landingRoute = getDefaultLandingRoute(coreNavOrder)
+  if (landingRoute !== '/') {
+    return <Navigate to={landingRoute} replace />
+  }
+  return <Dashboard />
+}
 
 function CaptureDeepLink() {
   const [searchParams] = useSearchParams()
@@ -864,8 +873,8 @@ export default function App() {
             </>
           )}
           <Route element={<Layout />}>
-            <Route index element={<Dashboard />} />
-            <Route path="dashboard" element={<Navigate to="/" replace />} />
+            <Route index element={<DefaultHomeRoute />} />
+            <Route path="dashboard" element={<Dashboard />} />
             <Route path="chat" element={<div data-testid="chat-page-host" className="h-full" />} />
             <Route path="capture" element={<CaptureDeepLink />} />
           <Route path="tasks" element={<Tasks />} />

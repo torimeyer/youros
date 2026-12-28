@@ -61,12 +61,12 @@ interface SessionsResponse {
 
 interface TrustStatusResponse {
   ostk_available?: boolean
-  humanfile_valid?: boolean
+  humanfile_valid?: boolean | null
   humanfile_warning?: string | null
   ostk_boot_ok?: boolean
   ostk_trust?: {
     ostk_available?: boolean
-    humanfile_valid?: boolean
+    humanfile_valid?: boolean | null
     humanfile_warning?: string | null
     ostk_boot_ok?: boolean
   }
@@ -443,20 +443,25 @@ export default function MissionControlFleetStrip() {
     [sessionsPayload, seats],
   )
 
-  const humanfileInvalid = useMemo(() => {
+  const ostkUnavailable = useMemo(() => {
     if (!trustStatus) return false
     const nested = trustStatus.ostk_trust
-    return trustStatus.humanfile_valid === false || nested?.humanfile_valid === false
+    return trustStatus.ostk_available === false || nested?.ostk_available === false
   }, [trustStatus])
 
+  const humanfileInvalid = useMemo(() => {
+    if (!trustStatus || ostkUnavailable) return false
+    const nested = trustStatus.ostk_trust
+    return trustStatus.humanfile_valid === false || nested?.humanfile_valid === false
+  }, [trustStatus, ostkUnavailable])
+
   const trustInvalid = useMemo(() => {
-    if (!trustStatus) return false
+    if (!trustStatus || ostkUnavailable) return false
     const nested = trustStatus.ostk_trust
     if (trustStatus.humanfile_valid === false || nested?.humanfile_valid === false) return true
     if (trustStatus.ostk_boot_ok === false || nested?.ostk_boot_ok === false) return true
-    if (trustStatus.ostk_available === false || nested?.ostk_available === false) return true
     return false
-  }, [trustStatus])
+  }, [trustStatus, ostkUnavailable])
 
   const handleTrustSigned = async (resp: TrustSignResult) => {
     setTrustSignFeedback(null)
@@ -634,18 +639,20 @@ export default function MissionControlFleetStrip() {
             />
             {activeSeats.length} active {activeSeats.length === 1 ? 'seat' : 'seats'}
           </span>
-          <span
-            data-testid="mission-control-trust-pill"
-            title={trustTooltip}
-            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
-              trustInvalid
-                ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-            }`}
-          >
-            <Icon name={trustInvalid ? 'warning' : 'verified_user'} size={13} />
-            {trustInvalid ? 'HUMANFILE signature needs ostk trust sign' : 'ostk verified'}
-          </span>
+          {!ostkUnavailable && (
+            <span
+              data-testid="mission-control-trust-pill"
+              title={trustTooltip}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                trustInvalid
+                  ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              <Icon name={trustInvalid ? 'warning' : 'verified_user'} size={13} />
+              {trustInvalid ? 'HUMANFILE signature needs ostk trust sign' : 'ostk verified'}
+            </span>
+          )}
           {humanfileInvalid && (
             <button
               type="button"

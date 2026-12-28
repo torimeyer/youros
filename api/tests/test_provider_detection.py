@@ -48,8 +48,8 @@ async def test_detect_no_providers():
                                 new=AsyncMock(
                                     return_value={
                                         "ostk_available": False,
-                                        "humanfile_valid": False,
-                                        "humanfile_warning": "ostk CLI not found on PATH.",
+                                        "humanfile_valid": None,
+                                        "humanfile_warning": None,
                                     }
                                 ),
                             ):
@@ -67,8 +67,8 @@ async def test_detect_no_providers():
         "bedrock": False,
         "gemini_cli": False,
         "ostk_available": False,
-        "humanfile_valid": False,
-        "humanfile_warning": "ostk CLI not found on PATH.",
+        "humanfile_valid": None,
+        "humanfile_warning": None,
     }
 
 
@@ -152,10 +152,10 @@ def test_detect_endpoint_returns_dict():
         "vertex_ai",
         "bedrock",
         "ostk_available",
-        "humanfile_valid",
     }
     for key in bool_keys:
         assert isinstance(data[key], bool), f"{key} should be bool"
+    assert data["humanfile_valid"] is None or isinstance(data["humanfile_valid"], bool)
 
 
 # ---------------------------------------------------------------------------
@@ -817,5 +817,5 @@ async def test_detect_ostk_trust_missing_binary():
         res = await detect_ostk_trust()
 
     assert res["ostk_available"] is False
-    assert res["humanfile_valid"] is False
-    assert res["humanfile_warning"] is not None
+    assert res["humanfile_valid"] is None
+    assert res["humanfile_warning"] is None

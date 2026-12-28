@@ -19,7 +19,7 @@ import Icon from './Icon'
 import WhatsNew from './WhatsNew'
 import ConfirmModal from './ConfirmModal'
 import RepoSwitcher from './RepoSwitcher'
-import { useAppStore, TEAM_MODE_VISIBLE } from '../stores/app'
+import { useAppStore, TEAM_MODE_VISIBLE, DEFAULT_CORE_NAV_ORDER } from '../stores/app'
 import AdminSection from './AdminSection'
 import { api } from '../lib/api'
 import { isDemoMode, useDemoMode } from '../lib/demoMode'
@@ -60,6 +60,7 @@ interface NavGroup {
 const COLLAPSED_KEY = 'sidebar-group-collapsed'
 
 export const TOP_LEVEL_ROUTES = new Set(['/', '/chat', '/specs', '/tasks', '/agents', '/portfolio'])
+const CORE_NAV_ROUTE_SET = new Set<string>(DEFAULT_CORE_NAV_ORDER)
 
 const NAV_GROUPS: NavGroup[] = [
   {
@@ -357,6 +358,10 @@ export function Sidebar() {
   const features = useAppStore((s) => s.features)
   const navOrder = useAppStore((s) => s.navOrder)
   const setNavOrder = useAppStore((s) => s.setNavOrder)
+  const coreNavOrder = useAppStore((s) => s.coreNavOrder)
+  const reorderCoreNav = useAppStore((s) => s.reorderCoreNav)
+  const [draggingCoreRoute, setDraggingCoreRoute] = useState<string | null>(null)
+  const [dragOverCoreRoute, setDragOverCoreRoute] = useState<string | null>(null)
   const hideFeature = useAppStore((s) => s.hideFeature)
   const showFeature = useAppStore((s) => s.showFeature)
   const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled)
@@ -675,12 +680,16 @@ export function Sidebar() {
       })
   }
 
-  // Top-level Core items (Home, Chat, Specs, Tasks, Agents) plus Portfolio when enterprise is enabled
+  // Top-level Core items (Dashboard, Chat, Plans, Tasks, Agents) ordered by
+  // coreNavOrder (top item is the default landing screen), plus Portfolio when
+  // enterprise is enabled.
+  const coreOrder = [...coreNavOrder, '/portfolio']
   const topLevelItems = ALL_NAV_ITEMS.filter(
     (i) => TOP_LEVEL_ROUTES.has(i.to) && isEnabled(i) && (!i.enterpriseOnly || enterpriseEnabled),
   ).sort((a, b) => {
-    const order = ['/', '/chat', '/specs', '/tasks', '/agents', '/portfolio']
-    return order.indexOf(a.to) - order.indexOf(b.to)
+    const ai = coreOrder.indexOf(a.to)
+    const bi = coreOrder.indexOf(b.to)
+    return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi)
   })
 
   const nativeIos = isNativeIos()
@@ -778,42 +787,130 @@ export function Sidebar() {
       </div>
 
       <nav className="flex flex-col gap-0.5 px-3 flex-1 overflow-y-auto" data-testid="primary-nav">
-        {/* Top-level items: Home, Tasks, Agents */}
-        {topLevelItems.map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            end={item.to === '/'}
-            onClick={() => setMobileOpen(false)}
-            className={({ isActive }) => linkClass(isActive)}
-          >
-            {({ isActive }) => (
-              <>
-                <Icon name={item.icon} filled={iconStyle === 'filled' ? true : isActive} className={`text-xl ${!isActive && item.iconColor ? item.iconColor : ''}`} />
-                <span className="text-sm font-medium">{item.label}</span>
-                <span className="ml-auto flex items-center gap-1.5">
-                  {item.badge && activeAgents > 0 && (
-                    <span data-testid="sidebar-agents-badge" className={LIVE_AGENTS_BADGE_CLASS}>
-                      <span className={LIVE_AGENTS_DOT_CLASS} />
-                      {activeAgents}
+        {/* Top-level items: Dashboard, Chat, Plans, Tasks, Agents (draggable to set default landing screen) */}
+        {topLevelItems.map((item) => {
+          const isCoreItem = CORE_NAV_ROUTE_SET.has(item.to)
+          const isDefaultLanding = isCoreItem && coreNavOrder[0] === item.to
+          const targetTo = item.to === '/' && coreNavOrder[0] !== '/' ? '/dashboard' : item.to
+          const isDraggingThis = isCoreItem && draggingCoreRoute === item.to
+          const isDragOverThis = isCoreItem && dragOverCoreRoute === item.to && draggingCoreRoute !== item.to
+          return (
+            <NavLink
+              key={item.to}
+              to={targetTo}
+              end={targetTo === '/' || targetTo === '/dashboard'}
+              data-core-route={isCoreItem ? item.to : undefined}
+              draggable={isCoreItem}
+              title={
+                isCoreItem
+                  ? isDefaultLanding
+                    ? `${item.label} (Default home screen, drag any item to the top to change)`
+                    : `Drag to reorder ${item.label}`
+                  : undefined
+              }
+              onDragStart={
+                isCoreItem
+                  ? (e) => {
+                      setDraggingCoreRoute(item.to)
+                      try {
+                        e.dataTransfer.effectAllowed = 'move'
+                        e.dataTransfer.setData('text/plain', item.to)
+                      } catch {
+                        // ignore in environments without dataTransfer
+                      }
+                    }
+                  : undefined
+              }
+              onDragOver={
+                isCoreItem
+                  ? (e) => {
+                      e.preventDefault()
+                      try {
+                        e.dataTransfer.dropEffect = 'move'
+                      } catch {
+                        // ignore
+                      }
+                      if (dragOverCoreRoute !== item.to) setDragOverCoreRoute(item.to)
+                    }
+                  : undefined
+              }
+              onDragLeave={
+                isCoreItem
+                  ? () => {
+                      if (dragOverCoreRoute === item.to) setDragOverCoreRoute(null)
+                    }
+                  : undefined
+              }
+              onDrop={
+                isCoreItem
+                  ? (e) => {
+                      e.preventDefault()
+                      let fromRoute = draggingCoreRoute
+                      if (!fromRoute) {
+                        try {
+                          fromRoute = e.dataTransfer.getData('text/plain') || null
+                        } catch {
+                          fromRoute = null
+                        }
+                      }
+                      if (fromRoute && fromRoute !== item.to) {
+                        reorderCoreNav(fromRoute, item.to)
+                      }
+                      setDraggingCoreRoute(null)
+                      setDragOverCoreRoute(null)
+                    }
+                  : undefined
+              }
+              onDragEnd={
+                isCoreItem
+                  ? () => {
+                      setDraggingCoreRoute(null)
+                      setDragOverCoreRoute(null)
+                    }
+                  : undefined
+              }
+              onClick={() => setMobileOpen(false)}
+              className={({ isActive }) =>
+                `${linkClass(isActive)}${isDraggingThis ? ' opacity-50' : ''}${isDragOverThis ? ' ring-2 ring-blue-500/70 bg-blue-500/10' : ''}`
+              }
+            >
+              {({ isActive }) => (
+                <>
+                  {isCoreItem && (
+                    <span
+                      aria-hidden="true"
+                      data-testid={`core-nav-grip-${item.to === '/' ? 'dashboard' : item.to.slice(1)}`}
+                      className="opacity-0 group-hover:opacity-60 transition-opacity duration-150 -ml-2 -mr-1 text-slate-500 cursor-grab active:cursor-grabbing shrink-0 flex items-center"
+                    >
+                      <Icon name="drag_indicator" className="text-sm" />
                     </span>
                   )}
-                  {item.tasksBadge && openTasksCount > 0 && (
-                    <span data-testid="sidebar-tasks-badge" className={STATIC_COUNT_BADGE_CLASS}>
-                      {openTasksCount}
-                    </span>
-                  )}
-                  {item.specsBadge && Math.max(0, unfinishedSpecs + pendingSpecDelta) > 0 && (
-                    <span data-testid="sidebar-specs-badge" className={STATIC_COUNT_BADGE_CLASS}>
-                      {Math.max(0, unfinishedSpecs + pendingSpecDelta)}
-                    </span>
-                  )}
-                  <HideItemButton item={item} onHide={handleHide} />
-                </span>
-              </>
-            )}
-          </NavLink>
-        ))}
+                  <Icon name={item.icon} filled={iconStyle === 'filled' ? true : isActive} className={`text-xl ${!isActive && item.iconColor ? item.iconColor : ''}`} />
+                  <span className="text-sm font-medium">{item.label}</span>
+                  <span className="ml-auto flex items-center gap-1.5">
+                    {item.badge && activeAgents > 0 && (
+                      <span data-testid="sidebar-agents-badge" className={LIVE_AGENTS_BADGE_CLASS}>
+                        <span className={LIVE_AGENTS_DOT_CLASS} />
+                        {activeAgents}
+                      </span>
+                    )}
+                    {item.tasksBadge && openTasksCount > 0 && (
+                      <span data-testid="sidebar-tasks-badge" className={STATIC_COUNT_BADGE_CLASS}>
+                        {openTasksCount}
+                      </span>
+                    )}
+                    {item.specsBadge && Math.max(0, unfinishedSpecs + pendingSpecDelta) > 0 && (
+                      <span data-testid="sidebar-specs-badge" className={STATIC_COUNT_BADGE_CLASS}>
+                        {Math.max(0, unfinishedSpecs + pendingSpecDelta)}
+                      </span>
+                    )}
+                    <HideItemButton item={item} onHide={handleHide} />
+                  </span>
+                </>
+              )}
+            </NavLink>
+          )
+        })}
 
         {/* Divider */}
         <div className="my-1.5 border-t border-slate-800/60" />

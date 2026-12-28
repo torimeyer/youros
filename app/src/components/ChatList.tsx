@@ -386,8 +386,8 @@ export function ChatList({
             : 'border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800/80 dark:bg-slate-900/40 dark:hover:border-slate-700 dark:hover:bg-slate-800/70'
         } ${isArchivedRow ? 'opacity-85' : 'cursor-pointer'}`}
       >
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex min-w-0 items-start gap-2.5">
             <span
               className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${getStatusDotClass(session.status)}`}
               aria-hidden="true"
@@ -452,7 +452,7 @@ export function ChatList({
                   }}
                   className="flex w-full items-start gap-1.5 text-left"
                 >
-                  <span className="min-w-0 break-words [overflow-wrap:anywhere] text-sm font-medium leading-snug text-slate-900 dark:text-white">
+                  <span className="min-w-0 flex-1 break-words text-sm font-medium leading-snug text-slate-900 dark:text-white">
                     {displayTitle}
                   </span>
                   {isActive && !isArchivedRow && (
@@ -490,7 +490,7 @@ export function ChatList({
 
           {!isRenaming && (
             <div
-              className="flex shrink-0 items-center gap-1"
+              className="flex flex-wrap items-center justify-end gap-0.5 pl-4"
               onClick={(event) => event.stopPropagation()}
             >
               {isConfirmingDelete ? (

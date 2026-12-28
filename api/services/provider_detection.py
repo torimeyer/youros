@@ -264,8 +264,8 @@ async def detect_ostk_trust(force: bool = False, cwd: Path | None = None) -> dic
     if not ostk_bin:
         res = {
             "ostk_available": False,
-            "humanfile_valid": False,
-            "humanfile_warning": "ostk CLI not found on PATH.",
+            "humanfile_valid": None,
+            "humanfile_warning": None,
         }
         _ostk_trust_cache[cwd_key] = (now, res)
         if cwd is None:
@@ -762,7 +762,7 @@ async def _run_full_detection() -> dict:
         "vertex_ai_signed_in": vx.get("vertex_ai_signed_in", False),
         "bedrock": bedrock,
         "ostk_available": ostk_trust.get("ostk_available", False),
-        "humanfile_valid": ostk_trust.get("humanfile_valid", False),
+        "humanfile_valid": ostk_trust.get("humanfile_valid"),
         "humanfile_warning": ostk_trust.get("humanfile_warning"),
     }
 

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react'
 import { BrowserRouter, MemoryRouter } from 'react-router-dom'
 import { Sidebar } from './Sidebar'
-import { useAppStore } from '../stores/app'
+import { useAppStore, DEFAULT_CORE_NAV_ORDER } from '../stores/app'
 
 const { mockIsNativeIos } = vi.hoisted(() => ({ mockIsNativeIos: vi.fn(() => false) }))
 
@@ -1972,5 +1972,77 @@ describe('Sidebar RepoSwitcher (Phase 2A)', () => {
     } finally {
       mockIsNativeIos.mockReturnValue(false)
     }
+  })
+})
+
+describe('Sidebar core nav drag-and-drop reordering', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    _resetSidebarBus()
+    useRunningAgentsStore.setState({ count: 0, agents: [], connected: false, lastUpdatedAt: null })
+    useAppStore.setState({
+      osName: 'yourOS',
+      features: DEFAULT_FEATURES,
+      enterpriseEnabled: false,
+      coreNavOrder: [...DEFAULT_CORE_NAV_ORDER],
+    })
+    mockedApiGet.mockImplementation((url: string) => {
+      if (url.startsWith('/agents')) return Promise.resolve({ agents: [] })
+      if (url === '/tasks/counts') return Promise.resolve({ open: 0 })
+      if (url === '/specs/counts') return Promise.resolve({ unfinished: 0, total: 0 })
+      return Promise.resolve({ authenticated: false, unread_count: 0 })
+    })
+  })
+
+  it('drags Chat above Dashboard, updates coreNavOrder, and links Dashboard to /dashboard', () => {
+    renderSidebar('/')
+
+    const nav = screen.getByTestId('primary-nav')
+    const initialCoreLinks = Array.from(nav.querySelectorAll('a[data-core-route]'))
+    expect(initialCoreLinks.map((el) => el.getAttribute('data-core-route'))).toEqual([
+      '/',
+      '/chat',
+      '/specs',
+      '/tasks',
+      '/agents',
+    ])
+
+    const dashboardLink = screen.getByText('Dashboard').closest('a')!
+    const chatLink = screen.getByText('Chat').closest('a')!
+    expect(dashboardLink).toHaveAttribute('href', '/')
+    expect(dashboardLink).toHaveAttribute('draggable', 'true')
+    expect(dashboardLink.getAttribute('title')).toContain('Default')
+    expect(chatLink).toHaveAttribute('draggable', 'true')
+
+    fireEvent.dragStart(chatLink)
+    fireEvent.dragOver(dashboardLink)
+    expect(dashboardLink.className).toContain('ring-2')
+    fireEvent.drop(dashboardLink)
+    fireEvent.dragEnd(chatLink)
+
+    expect(useAppStore.getState().coreNavOrder).toEqual([
+      '/chat',
+      '/',
+      '/specs',
+      '/tasks',
+      '/agents',
+    ])
+
+    const reorderedCoreLinks = Array.from(nav.querySelectorAll('a[data-core-route]'))
+    expect(reorderedCoreLinks.map((el) => el.getAttribute('data-core-route'))).toEqual([
+      '/chat',
+      '/',
+      '/specs',
+      '/tasks',
+      '/agents',
+    ])
+
+    const updatedDashboardLink = screen.getByText('Dashboard').closest('a')!
+    const updatedChatLink = screen.getByText('Chat').closest('a')!
+    expect(updatedDashboardLink).toHaveAttribute('href', '/dashboard')
+    expect(updatedChatLink).toHaveAttribute('href', '/chat')
+    expect(updatedChatLink.getAttribute('title')).toContain('Default')
+    expect(updatedDashboardLink.className).not.toContain('ring-2')
   })
 })

@@ -4,7 +4,6 @@ import Icon from './Icon'
 import { api, ApiError } from '../lib/api'
 import { reportError } from '../lib/reportError'
 import { GoogleAccountSetupCard } from './GoogleWorkspaceSetupCard'
-import TrustSignModal, { type TrustSignResult } from './TrustSignModal'
 import {
   OrgNameStep,
   AdminEmailStep,
@@ -57,8 +56,6 @@ export default function OnboardingWizard() {
   const [finishing, setFinishing] = useState(false)
   const finishingRef = useRef(false)
   const [vertexAiSignedIn, setVertexAiSignedIn] = useState(false)
-  const [humanfileValid, setHumanfileValid] = useState<boolean | null>(null)
-  const [humanfileWarning, setHumanfileWarning] = useState<string | null>(null)
   const [detectLoading, setDetectLoading] = useState(true)
   const [detectError, setDetectError] = useState(false)
   const [oauthError, setOauthError] = useState<string | null>(null)
@@ -99,9 +96,6 @@ export default function OnboardingWizard() {
       vertex_ai?: boolean
       bedrock?: boolean
       vertex_ai_signed_in?: boolean
-      ostk_available?: boolean
-      humanfile_valid?: boolean
-      humanfile_warning?: string | null
     }>('/providers/detect')
       .then((data) => {
         const anthropicLabel = data.claude_code ? 'Claude Code' : data.anthropic_key ? 'Anthropic' : null
@@ -115,8 +109,6 @@ export default function OnboardingWizard() {
           setDefaultChatModel('gemini')
         }
         setVertexAiSignedIn(data.vertex_ai_signed_in ?? false)
-        setHumanfileValid(typeof data.humanfile_valid === 'boolean' ? data.humanfile_valid : null)
-        setHumanfileWarning(data.humanfile_warning ?? null)
       })
       .catch((e) => {
         reportError('provider detection failed', e)
@@ -432,7 +424,7 @@ export default function OnboardingWizard() {
         <Icon name="close" size={20} />
       </button>
 
-      <div className="w-full max-w-lg my-auto mx-auto px-4 sm:px-8">
+      <div className={`w-full ${step === 'Connect' ? 'max-w-lg lg:max-w-4xl' : 'max-w-lg'} my-auto mx-auto px-4 sm:px-8`}>
         {/* Progress dots */}
         <div className="flex justify-center gap-2 mb-10" data-testid="progress-dots">
           {STEPS.map((s, i) => (
@@ -479,13 +471,7 @@ export default function OnboardingWizard() {
               detectLoading={detectLoading}
               detectError={detectError}
               vertexAiSignedIn={vertexAiSignedIn}
-              humanfileValid={humanfileValid}
-              humanfileWarning={humanfileWarning}
               onRecheck={runProviderDetect}
-              onTrustSigned={() => {
-                setHumanfileValid(true)
-                setHumanfileWarning(null)
-              }}
             />
           )}
           {step === 'Tracking' && (
@@ -1141,10 +1127,7 @@ function ConnectStep({
   detectLoading,
   detectError,
   vertexAiSignedIn,
-  humanfileValid,
-  humanfileWarning,
   onRecheck,
-  onTrustSigned,
 }: {
   selectedProvider: string
   onSelectProvider: (name: string) => void
@@ -1164,33 +1147,10 @@ function ConnectStep({
   detectLoading?: boolean
   detectError?: boolean
   vertexAiSignedIn?: boolean
-  humanfileValid?: boolean | null
-  humanfileWarning?: string | null
   onRecheck?: () => void
-  onTrustSigned?: () => void
 }) {
   const [googleOAuthAvailable, setGoogleOAuthAvailable] = useState(false)
   const [googleConnected, setGoogleConnected] = useState(false)
-  const [trustModalOpen, setTrustModalOpen] = useState(false)
-  const [humanfileSignedNotice, setHumanfileSignedNotice] = useState<string | null>(null)
-  const [humanfileSignFallback, setHumanfileSignFallback] = useState<{
-    message: string
-    manualCommand: string
-  } | null>(null)
-
-  const handleTrustSigned = (resp: TrustSignResult) => {
-    setHumanfileSignFallback(null)
-    setHumanfileSignedNotice(resp.message || 'HUMANFILE signed and verified.')
-    onTrustSigned?.()
-    onRecheck?.()
-    api
-      .get<{ google_oauth_available?: boolean; google_connected?: boolean }>('/secrets/key-status')
-      .then((data) => {
-        setGoogleOAuthAvailable(data.google_oauth_available ?? false)
-        setGoogleConnected(data.google_connected ?? false)
-      })
-      .catch(() => {})
-  }
   type AtlassianProductInfo = { connected?: boolean; site?: string; method?: string | null; authenticated_today?: boolean }
   type AtlassianProducts = { jira?: AtlassianProductInfo; confluence?: AtlassianProductInfo }
   const [atlassianConnected, setAtlassianConnected] = useState<boolean | null>(null)
@@ -1312,172 +1272,102 @@ function ConnectStep({
     Boolean(atlassianJira?.connected || atlassianConfluence?.connected) && !atlassianOneSite
 
   return (
-    <div data-testid="step-connect">
-      <h2 className="text-2xl font-bold mb-2">Connect your providers</h2>
-      {detectedProvider && (
-        <div
-          className="inline-flex items-center gap-1.5 mb-4 px-3 py-1.5 rounded-full text-sm font-medium bg-green-500/15 text-green-400 border border-green-500/30"
-          data-testid="already-connected-badge"
-        >
-          <span>Already connected: {detectedProvider}</span>
-        </div>
-      )}
-      {humanfileSignedNotice && humanfileValid !== false && (
-        <div
-          className="mb-4 p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-left"
-          data-testid="humanfile-trust-verified"
-        >
-          <div className="flex items-center gap-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-            <Icon name="verified_user" size={16} />
-            <span>{humanfileSignedNotice}</span>
-          </div>
-        </div>
-      )}
-      {humanfileValid === false && (
-        <div
-          className="mb-4 p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-left"
-          data-testid="humanfile-trust-warning"
-        >
-          <div className="flex items-start gap-2">
-            <Icon name="warning" size={18} className="text-amber-500 shrink-0 mt-0.5" />
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold text-amber-600 dark:text-amber-400 mb-1">
-                Security file needs your approval again
-              </p>
-              <p className={`text-xs mb-2 ${subtextCls}`}>
-                {humanfileWarning || 'Your permissions file changed since you last approved it, so saved keys are paused until you approve it again.'}
-              </p>
-              <p className={`text-xs font-mono mb-2 ${subtextCls}`}>
-                Or run in your terminal: ostk trust sign --humanfile
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setTrustModalOpen(true)}
-                  style={{ backgroundColor: 'var(--color-accent)' }}
-                  className="px-3 py-1 rounded-md text-xs font-medium text-white hover:opacity-90 transition-opacity"
-                  data-testid="resign-humanfile-trust"
-                >
-                  Re-sign HUMANFILE
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onRecheck?.()}
-                  className="px-3 py-1 rounded-md text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white transition-colors"
-                  data-testid="recheck-humanfile-trust"
-                >
-                  Re-check signature
-                </button>
-              </div>
-              {humanfileSignFallback && (
-                <div
-                  data-testid="humanfile-sign-fallback"
-                  style={{
-                    backgroundColor: 'var(--color-surface, var(--theme-surface))',
-                    borderColor: 'var(--color-border, var(--theme-border))',
-                  }}
-                  className="mt-2.5 rounded-md border p-2.5 text-xs"
-                >
-                  <p className="mb-1 text-amber-700 dark:text-amber-300">
-                    {humanfileSignFallback.message}
-                  </p>
-                  <code className="block font-mono text-[11px] opacity-90">
-                    {humanfileSignFallback.manualCommand}
-                  </code>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-      <TrustSignModal
-        open={trustModalOpen}
-        onClose={() => setTrustModalOpen(false)}
-        warning={humanfileWarning}
-        onSigned={handleTrustSigned}
-        onFailed={(failure) => setHumanfileSignFallback(failure)}
-      />
-      <p className={`${subtextCls} mb-3`}>
-        Pick how you want to talk to your AI. You can change this anytime in Settings.
-      </p>
-      <p
-        className={`text-xs mb-6 px-3 py-2 rounded-lg ${darkMode ? 'bg-slate-800/60 text-slate-300' : 'bg-blue-50 text-slate-600'}`}
-        data-testid="connect-reassurance"
-      >
-        yourOS runs on your computer and uses your existing AI logins. It does not
-        change, replace, or sign into anything you already use.{' '}
-        <a
-          href="/privacy"
-          className="underline opacity-70 hover:opacity-100"
-          data-testid="connect-privacy-link"
-        >
-          Privacy details
-        </a>
-      </p>
-
-      {/* First-run workspace folder selector (shown only when no project folder is configured) */}
-      {workspaceSavedPath && (
-        <div
-          className="mb-5 flex items-center gap-2 px-3 py-2 rounded-lg bg-green-500/10 border border-green-500/30 text-green-400 text-sm"
-          data-testid="workspace-saved-banner"
-        >
-          <Icon name="check_circle" size={16} />
-          <span>Project folder saved: {workspaceSavedPath}</span>
-        </div>
-      )}
-      {workspaceNeedsChoice && (
-        <div
-          className={`mb-5 p-4 rounded-xl border ${darkMode ? 'border-slate-700 bg-slate-800/50' : 'border-gray-200 bg-gray-50'}`}
-          data-testid="workspace-folder-card"
-        >
-          <p className={sectionDivider}>Choose your project folder</p>
-          <p className={`text-xs mb-3 ${subtextCls}`}>
-            Pick a folder on your computer where yourOS should keep project files. You can change this later in Settings.
-          </p>
-          <div className="flex gap-2 mb-2">
-            <input
-              type="text"
-              value={workspacePath}
-              onChange={(e) => {
-                setWorkspacePath(e.target.value)
-                if (workspaceError) setWorkspaceError(null)
-              }}
-              placeholder={exampleProjectsPlaceholder()}
-              className={`flex-1 border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 transition-colors ${inputCls}`}
-              data-testid="workspace-folder-input"
-            />
-            <button
-              type="button"
-              onClick={handleSaveWorkspace}
-              disabled={workspaceSaving}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg text-sm font-medium text-white transition-colors whitespace-nowrap"
-              data-testid="workspace-save-button"
+    <div data-testid="step-connect" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="lg:col-span-5 space-y-4">
+        <div>
+          <h2 className="text-2xl font-bold mb-2">Connect your providers</h2>
+          {detectedProvider && (
+            <div
+              className="inline-flex items-center gap-1.5 mb-3 px-3 py-1.5 rounded-full text-sm font-medium bg-green-500/15 text-green-400 border border-green-500/30"
+              data-testid="already-connected-badge"
             >
-              {workspaceSaving ? 'Saving...' : 'Save folder'}
-            </button>
-          </div>
-          <label className={`flex items-center gap-2 text-xs cursor-pointer select-none ${subtextCls}`}>
-            <input
-              type="checkbox"
-              checked={workspaceCreateMissing}
-              onChange={(e) => setWorkspaceCreateMissing(e.target.checked)}
-              data-testid="workspace-create-if-missing"
-            />
-            <span>Create this folder if it does not exist yet</span>
-          </label>
-          {workspaceError && (
-            <p className="text-xs text-red-400 mt-2" data-testid="workspace-folder-error">
-              {workspaceError}
-            </p>
+              <span>Already connected: {detectedProvider}</span>
+            </div>
           )}
+          <p className={`${subtextCls} mb-3`}>
+            Pick how you want to talk to your AI. You can change this anytime in Settings.
+          </p>
+          <p
+            className={`text-xs px-3 py-2 rounded-lg ${darkMode ? 'bg-slate-800/60 text-slate-300' : 'bg-blue-50 text-slate-600'}`}
+            data-testid="connect-reassurance"
+          >
+            yourOS runs on your computer and uses your existing AI logins. It does not
+            change, replace, or sign into anything you already use.{' '}
+            <a
+              href="/privacy"
+              className="underline opacity-70 hover:opacity-100"
+              data-testid="connect-privacy-link"
+            >
+              Privacy details
+            </a>
+          </p>
         </div>
-      )}
 
-      {/* Guided 3-provider readiness summary (Claude, Gemini, Codex) */}
-      {threeProviders.length > 0 && (
-        <div
-          className={`mb-5 p-4 rounded-xl border ${darkMode ? 'border-slate-700 bg-slate-800/40' : 'border-gray-200 bg-white'}`}
-          data-testid="onboarding-providers-summary"
+        {/* First-run workspace folder selector (shown only when no project folder is configured) */}
+        {workspaceSavedPath && (
+          <div
+            className="flex items-center gap-2 px-3 py-2 rounded-lg bg-green-500/10 border border-green-500/30 text-green-400 text-sm"
+            data-testid="workspace-saved-banner"
+          >
+            <Icon name="check_circle" size={16} />
+            <span>Project folder saved: {workspaceSavedPath}</span>
+          </div>
+        )}
+        {workspaceNeedsChoice && (
+          <div
+            className={`p-4 rounded-xl border ${darkMode ? 'border-slate-700 bg-slate-800/50' : 'border-gray-200 bg-gray-50'}`}
+            data-testid="workspace-folder-card"
+          >
+            <p className={sectionDivider}>Choose your project folder</p>
+            <p className={`text-xs mb-3 ${subtextCls}`}>
+              Pick a folder on your computer where yourOS should keep project files. You can change this later in Settings.
+            </p>
+            <div className="flex gap-2 mb-2">
+              <input
+                type="text"
+                value={workspacePath}
+                onChange={(e) => {
+                  setWorkspacePath(e.target.value)
+                  if (workspaceError) setWorkspaceError(null)
+                }}
+                placeholder={exampleProjectsPlaceholder()}
+                className={`flex-1 min-w-0 border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 transition-colors ${inputCls}`}
+                data-testid="workspace-folder-input"
+              />
+              <button
+                type="button"
+                onClick={handleSaveWorkspace}
+                disabled={workspaceSaving}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg text-sm font-medium text-white transition-colors whitespace-nowrap"
+                data-testid="workspace-save-button"
+              >
+                {workspaceSaving ? 'Saving...' : 'Save folder'}
+              </button>
+            </div>
+            <label className={`flex items-center gap-2 text-xs cursor-pointer select-none ${subtextCls}`}>
+              <input
+                type="checkbox"
+                checked={workspaceCreateMissing}
+                onChange={(e) => setWorkspaceCreateMissing(e.target.checked)}
+                data-testid="workspace-create-if-missing"
+              />
+              <span>Create this folder if it does not exist yet</span>
+            </label>
+            {workspaceError && (
+              <p className="text-xs text-red-400 mt-2" data-testid="workspace-folder-error">
+                {workspaceError}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="lg:col-span-7 space-y-5">
+        {/* Guided 3-provider readiness summary (Claude, Gemini, Codex) */}
+        {threeProviders.length > 0 && (
+          <div
+            className={`p-4 rounded-xl border ${darkMode ? 'border-slate-700 bg-slate-800/40' : 'border-gray-200 bg-white'}`}
+            data-testid="onboarding-providers-summary"
         >
           <p className={sectionDivider}>Connect your AI tools</p>
           <p className={`text-xs mb-3 ${subtextCls}`} data-testid="providers-minimum-note">
@@ -1852,8 +1742,9 @@ function ConnectStep({
         </div>
       )}
 
-      {/* ── GitHub ────────────────────────────────────────── */}
+      {/* GitHub */}
       <GithubSetupCard darkMode={darkMode} inputCls={inputCls} subtextCls={subtextCls} stepIndex={stepIndex} sectionDivider={sectionDivider} />
+      </div>
     </div>
   )
 }

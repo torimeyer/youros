@@ -214,6 +214,9 @@ interface AppState {
   isFeatureEnabled: (label: string) => boolean
   navOrder: string[]
   setNavOrder: (order: string[]) => void
+  coreNavOrder: string[]
+  setCoreNavOrder: (order: string[]) => void
+  reorderCoreNav: (fromRoute: string, toRoute: string) => void
   mobileNavPins: string[]
   setMobileNavPins: (pins: string[]) => void
   defaultChatModel: string
@@ -313,6 +316,7 @@ const LS_KEYS = {
   sidebarWidth: 'myos-sidebar-width',
   featureOrder: 'myos-feature-order',
   navOrder: 'myos-nav-order',
+  coreNavOrder: 'myos-core-nav-order',
   mobileNavPins: 'myos-mobile-nav-pins',
   sidebarPosition: 'myos-sidebar-position',
   compactMode: 'myos-compact-mode',
@@ -671,6 +675,42 @@ export function readInitialMobileNavPins(): string[] {
 }
 const initialMobileNavPins = readInitialMobileNavPins()
 
+export const DEFAULT_CORE_NAV_ORDER = ['/', '/chat', '/specs', '/tasks', '/agents'] as const
+const CORE_NAV_ROUTE_SET = new Set<string>(DEFAULT_CORE_NAV_ORDER)
+
+export function sanitizeCoreNavOrder(order: unknown): string[] {
+  const result: string[] = []
+  if (Array.isArray(order)) {
+    for (const entry of order) {
+      if (typeof entry === 'string' && CORE_NAV_ROUTE_SET.has(entry) && !result.includes(entry)) {
+        result.push(entry)
+      }
+    }
+  }
+  for (const route of DEFAULT_CORE_NAV_ORDER) {
+    if (!result.includes(route)) {
+      result.push(route)
+    }
+  }
+  return result
+}
+
+export function getDefaultLandingRoute(order: string[]): string {
+  const sanitized = sanitizeCoreNavOrder(order)
+  return sanitized[0] || '/'
+}
+
+export function readInitialCoreNavOrder(): string[] {
+  const raw = lsGet(LS_KEYS.coreNavOrder)
+  if (!raw) return [...DEFAULT_CORE_NAV_ORDER]
+  try {
+    return sanitizeCoreNavOrder(JSON.parse(raw))
+  } catch {
+    return [...DEFAULT_CORE_NAV_ORDER]
+  }
+}
+const initialCoreNavOrder = readInitialCoreNavOrder()
+
 function readInitialNavOrder(): string[] {
   const raw = lsGet(LS_KEYS.navOrder)
   if (!raw) return []
@@ -768,6 +808,25 @@ export const useAppStore = create<AppState>((set, get) => ({
   setNavOrder: (navOrder) => {
     lsSet(LS_KEYS.navOrder, JSON.stringify(navOrder))
     set({ navOrder })
+  },
+  coreNavOrder: initialCoreNavOrder,
+  setCoreNavOrder: (order) => {
+    const sanitized = sanitizeCoreNavOrder(order)
+    lsSet(LS_KEYS.coreNavOrder, JSON.stringify(sanitized))
+    set({ coreNavOrder: sanitized })
+  },
+  reorderCoreNav: (fromRoute, toRoute) => {
+    if (fromRoute === toRoute) return
+    const current = sanitizeCoreNavOrder(get().coreNavOrder)
+    const fromIndex = current.indexOf(fromRoute)
+    const toIndex = current.indexOf(toRoute)
+    if (fromIndex === -1 || toIndex === -1) return
+    const next = [...current]
+    const [moved] = next.splice(fromIndex, 1)
+    next.splice(toIndex, 0, moved)
+    const sanitized = sanitizeCoreNavOrder(next)
+    lsSet(LS_KEYS.coreNavOrder, JSON.stringify(sanitized))
+    set({ coreNavOrder: sanitized })
   },
   mobileNavPins: initialMobileNavPins,
   setMobileNavPins: (mobileNavPins) => {
@@ -1447,6 +1506,7 @@ function buildDemoWorkspaceStoreState(): Partial<AppState> {
     dashboardWidgets: [...FIRST_RUN_DASHBOARD_WIDGETS],
     dashboardWidgetSizes: {},
     navOrder: [],
+    coreNavOrder: [...DEFAULT_CORE_NAV_ORDER],
     mobileNavPins: [...DEFAULT_MOBILE_NAV_PINS],
     features: DEFAULT_FEATURE_TOGGLES.map((f) => ({ ...f })),
     instanceMode: 'personal',
@@ -1481,6 +1541,7 @@ function buildRestoredStoreStateFromStorage(): Partial<AppState> {
     dashboardWidgets: readInitialDashboardWidgets(),
     dashboardWidgetSizes: readInitialDashboardWidgetSizes(),
     navOrder: readInitialNavOrder(),
+    coreNavOrder: readInitialCoreNavOrder(),
     mobileNavPins: readInitialMobileNavPins(),
     features: applyFeatureOrder(DEFAULT_FEATURE_TOGGLES.map((f) => ({ ...f }))),
     gmailUnreadAtTop: lsGet(LS_KEYS.gmailUnreadAtTop) !== 'false',

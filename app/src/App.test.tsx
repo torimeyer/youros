@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
 import { api } from './lib/api'
-import { useAppStore } from './stores/app'
+import { useAppStore, DEFAULT_CORE_NAV_ORDER } from './stores/app'
 import { useGrantsStore } from './stores/grantsStore'
 import { useLocksStore } from './stores/locksStore'
 import { enterDemoMode, exitDemoMode } from './lib/demoMode'
@@ -119,11 +119,17 @@ import App from './App'
 describe('App routing', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    useAppStore.setState({ hydrated: true, onboarded: true, enterpriseEnabled: false } as never)
+    useAppStore.setState({
+      hydrated: true,
+      onboarded: true,
+      enterpriseEnabled: false,
+      coreNavOrder: [...DEFAULT_CORE_NAV_ORDER],
+    } as never)
   })
 
   afterEach(() => {
     window.history.pushState({}, '', '/')
+    useAppStore.setState({ coreNavOrder: [...DEFAULT_CORE_NAV_ORDER] })
   })
 
   it('does not poll /calendar/events unconditionally on boot (root useCalendarFeed removed)', async () => {
@@ -269,6 +275,21 @@ describe('App routing', () => {
     await Promise.resolve()
     expect(window.location.search).toBe('?keep=this')
   })
+
+  it('redirects / to the top coreNavOrder route when non-Dashboard is first, while /dashboard still opens Dashboard', async () => {
+    useAppStore.setState({ coreNavOrder: ['/chat', '/', '/specs', '/tasks', '/agents'] } as never)
+
+    window.history.pushState({}, '', '/')
+    const firstRender = render(<App />)
+    expect(await screen.findByTestId('chat-page-host')).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/chat')
+    firstRender.unmount()
+
+    window.history.pushState({}, '', '/dashboard')
+    render(<App />)
+    expect(await screen.findByTestId('page-dashboard')).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/dashboard')
+  })
 })
 
 // →3191: the Agents page reads grantsStore and locksStore, but the feeds
@@ -301,7 +322,12 @@ describe('App live grants and locks feeds (→3191)', () => {
     vi.clearAllMocks()
     FakeSocket.instances = []
     vi.stubGlobal('WebSocket', FakeSocket)
-    useAppStore.setState({ hydrated: true, onboarded: true, enterpriseEnabled: false } as never)
+    useAppStore.setState({
+      hydrated: true,
+      onboarded: true,
+      enterpriseEnabled: false,
+      coreNavOrder: [...DEFAULT_CORE_NAV_ORDER],
+    } as never)
     useGrantsStore.setState({ grants: [], connected: false })
     useLocksStore.setState({ locks: [], wsConnected: false })
   })
@@ -360,6 +386,7 @@ describe('App native iOS boot, compatibility, Demo Mode, expiry notice, and APNs
       onboarded: true,
       enterpriseEnabled: false,
       chatOpen: false,
+      coreNavOrder: [...DEFAULT_CORE_NAV_ORDER],
     } as never)
   })
 

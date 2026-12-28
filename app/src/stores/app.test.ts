@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { useAppStore, TEAM_MODE_VISIBLE, DEFAULT_FEATURE_TOGGLES, DEFAULT_DASHBOARD_WIDGETS, ENTERPRISE_DASHBOARD_WIDGETS, FIRST_RUN_DASHBOARD_WIDGETS, readInitialDashboardWidgets, readInitialDashboardWidgetSizes, readInitialMobileNavPins, applyFeatureOrder, widgetDefaultSize, DASHBOARD_WIDGET_LABELS, HYDRATION_SETTINGS_TIMEOUT_MS, HYDRATION_RETRY_DELAYS_MS, cancelHydrationRetry, notifySettingsSaveError } from './app'
+import { useAppStore, TEAM_MODE_VISIBLE, DEFAULT_FEATURE_TOGGLES, DEFAULT_DASHBOARD_WIDGETS, ENTERPRISE_DASHBOARD_WIDGETS, FIRST_RUN_DASHBOARD_WIDGETS, DEFAULT_CORE_NAV_ORDER, sanitizeCoreNavOrder, readInitialCoreNavOrder, getDefaultLandingRoute, readInitialDashboardWidgets, readInitialDashboardWidgetSizes, readInitialMobileNavPins, applyFeatureOrder, widgetDefaultSize, DASHBOARD_WIDGET_LABELS, HYDRATION_SETTINGS_TIMEOUT_MS, HYDRATION_RETRY_DELAYS_MS, cancelHydrationRetry, notifySettingsSaveError } from './app'
 import { api } from '../lib/api'
 import {
   recordSettingsWriteStart,
@@ -1453,5 +1453,72 @@ describe('activeRepoPath store slice (Phase 2A)', () => {
     })
     await useAppStore.getState().hydrateFromServer()
     expect(useAppStore.getState().activeRepoPath).toBeNull()
+  })
+})
+
+describe('coreNavOrder store slice (default landing screen & drag order)', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    vi.clearAllMocks()
+    useAppStore.setState({ coreNavOrder: [...DEFAULT_CORE_NAV_ORDER] })
+  })
+
+  it('defaults to the 5 core routes in default order', () => {
+    expect([...DEFAULT_CORE_NAV_ORDER]).toEqual(['/', '/chat', '/specs', '/tasks', '/agents'])
+    expect(useAppStore.getState().coreNavOrder).toEqual(['/', '/chat', '/specs', '/tasks', '/agents'])
+  })
+
+  it('setCoreNavOrder sanitizes duplicates, unknown routes, and appends missing routes in default order', () => {
+    useAppStore.getState().setCoreNavOrder(['/tasks', '/bogus', '/tasks', '/chat'])
+    expect(useAppStore.getState().coreNavOrder).toEqual(['/tasks', '/chat', '/', '/specs', '/agents'])
+    expect(JSON.parse(localStorage.getItem('myos-core-nav-order')!)).toEqual([
+      '/tasks',
+      '/chat',
+      '/',
+      '/specs',
+      '/agents',
+    ])
+  })
+
+  it('sanitizeCoreNavOrder handles non-array and empty inputs safely', () => {
+    expect(sanitizeCoreNavOrder(null)).toEqual(['/', '/chat', '/specs', '/tasks', '/agents'])
+    expect(sanitizeCoreNavOrder([])).toEqual(['/', '/chat', '/specs', '/tasks', '/agents'])
+  })
+
+  it('readInitialCoreNavOrder hydrates from localStorage and recovers from malformed JSON', () => {
+    localStorage.setItem('myos-core-nav-order', JSON.stringify(['/agents', '/chat']))
+    expect(readInitialCoreNavOrder()).toEqual(['/agents', '/chat', '/', '/specs', '/tasks'])
+
+    localStorage.setItem('myos-core-nav-order', '{not-json')
+    expect(readInitialCoreNavOrder()).toEqual(['/', '/chat', '/specs', '/tasks', '/agents'])
+  })
+
+  it('reorderCoreNav moves a route to the target slot and persists to localStorage', () => {
+    useAppStore.getState().reorderCoreNav('/chat', '/')
+    expect(useAppStore.getState().coreNavOrder).toEqual(['/chat', '/', '/specs', '/tasks', '/agents'])
+    expect(JSON.parse(localStorage.getItem('myos-core-nav-order')!)).toEqual([
+      '/chat',
+      '/',
+      '/specs',
+      '/tasks',
+      '/agents',
+    ])
+
+    useAppStore.getState().reorderCoreNav('/chat', '/tasks')
+    expect(useAppStore.getState().coreNavOrder).toEqual(['/', '/specs', '/tasks', '/chat', '/agents'])
+  })
+
+  it('reorderCoreNav ignores same-route or invalid route arguments', () => {
+    useAppStore.getState().reorderCoreNav('/chat', '/chat')
+    useAppStore.getState().reorderCoreNav('/unknown', '/')
+    useAppStore.getState().reorderCoreNav('/', '/unknown')
+    expect(useAppStore.getState().coreNavOrder).toEqual(['/', '/chat', '/specs', '/tasks', '/agents'])
+    expect(localStorage.getItem('myos-core-nav-order')).toBeNull()
+  })
+
+  it('getDefaultLandingRoute returns the first valid route or falls back to /', () => {
+    expect(getDefaultLandingRoute(['/chat', '/', '/specs', '/tasks', '/agents'])).toBe('/chat')
+    expect(getDefaultLandingRoute([])).toBe('/')
+    expect(getDefaultLandingRoute(['/invalid'])).toBe('/')
   })
 })
