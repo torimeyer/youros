@@ -542,6 +542,10 @@ if [ -f "$RUNTIME_DIR/python/lib/libpython3.13.dylib" ]; then
   install_name_tool -id "@rpath/libpython3.13.dylib" "$RUNTIME_DIR/python/lib/libpython3.13.dylib"
 fi
 
+mkdir -p "$RUNTIME_DIR/no-git"
+cp "$REPO_ROOT/macos/Helper/no-git.sh" "$RUNTIME_DIR/no-git/git"
+chmod 755 "$RUNTIME_DIR/no-git/git"
+
 rm -f "$RUNTIME_DIR/bin/ostk"
 if [ "$OSTK_MODE" = "bundle" ]; then
   FOUND_OSTK=""
@@ -628,6 +632,7 @@ copy_tracked_into_assets "docs/primitives"
 copy_tracked_into_assets "config/custom_verbs.jsonl"
 copy_tracked_into_assets "youros-track.sh"
 copy_tracked_into_assets "scripts/backend_watchdog.sh"
+copy_tracked_into_assets "scripts/worktree-reaper.sh"
 copy_tracked_into_assets "ops/com.youros.mac-backend.plist.template"
 copy_tracked_into_assets "ops/com.youros.mac-watchdog.plist.template"
 

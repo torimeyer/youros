@@ -425,7 +425,8 @@ final class EngineCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.stateHistory.contains(.freshInstallStarting(attempt: 2)))
         XCTAssertTrue(coordinator.bridgeGate.isEngineAuthenticated)
 
-        // Now test bounded 12s timeout when engine never becomes reachable.
+        // Now test the bounded timeout when the engine never becomes reachable. The first
+        // open on a new Mac is slow while macOS checks the app, so it must allow a minute.
         let deadProbe = MockEngineProbe(secret: testSecret)
         let deadRunner = MockCoordinatorCommandRunner()
         let timeoutClock = SimulatedClock()
@@ -436,9 +437,9 @@ final class EngineCoordinatorTests: XCTestCase {
             XCTAssertTrue(logPath.hasSuffix("backend.err"))
             XCTAssertTrue(canRepair)
         } else {
-            XCTFail("Expected startupFailed after 12s budget, got \(failingCoordinator.state)")
+            XCTFail("Expected startupFailed after the startup budget, got \(failingCoordinator.state)")
         }
-        XCTAssertGreaterThanOrEqual(timeoutClock.monotonicSeconds(), 12.0)
+        XCTAssertGreaterThanOrEqual(timeoutClock.monotonicSeconds(), 60.0)
         XCTAssertFalse(failingCoordinator.bridgeGate.isEngineAuthenticated)
     }
 

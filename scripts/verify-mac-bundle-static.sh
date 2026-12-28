@@ -80,6 +80,8 @@ if [ -d "$APP_BUNDLE/Contents/Resources/runtime" ] || [ "$MODE" = "public-releas
       runtime/python/bin/python3.13 \
       runtime/site-packages/uvicorn \
       runtime/bin/ostk \
+      runtime/no-git/git \
+      assets/scripts/worktree-reaper.sh \
       api/main.py \
       dist/index.html \
       assets/migrations \

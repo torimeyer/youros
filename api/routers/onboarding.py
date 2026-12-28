@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from services.ai_backend import get_ai_client
 from services.workspace_bootstrap import (
+    ensure_workspace_tasks_ready,
     WorkspaceValidationError,
     get_three_provider_status,
     resolve_active_workspace,
@@ -352,6 +353,10 @@ async def save_onboarding_workspace(body: WorkspaceSaveRequest):
         )
     except (WorkspaceValidationError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        await asyncio.to_thread(ensure_workspace_tasks_ready, Path(saved["workspace_root"]))
+    except WorkspaceValidationError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     return WorkspaceSaveResponse(**saved)
 
 

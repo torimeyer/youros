@@ -318,8 +318,7 @@ public final class EngineAPIClient: EngineProbing, @unchecked Sendable {
         createIfMissing: Bool
     ) async throws -> WorkspaceSaveResult {
         struct SaveWorkspacePayload: Encodable {
-            let workspace_root: String
-            let folder_path: String
+            let path: String
             let create_if_missing: Bool
         }
         let url = origin.appendingPathComponent("api/onboarding/workspace")
@@ -329,8 +328,7 @@ public final class EngineAPIClient: EngineProbing, @unchecked Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = try JSONEncoder().encode(
             SaveWorkspacePayload(
-                workspace_root: folderPath,
-                folder_path: folderPath,
+                path: folderPath,
                 create_if_missing: createIfMissing
             )
         )
@@ -549,7 +547,7 @@ public struct SystemCoordinatorClock: CoordinatorClock, Sendable {
 
 @MainActor
 public final class EngineCoordinator: ObservableObject {
-    nonisolated public static let defaultStartupBudgetSeconds: TimeInterval = 12.0
+    nonisolated public static let defaultStartupBudgetSeconds: TimeInterval = 60.0
     nonisolated public static let defaultPollIntervalSeconds: TimeInterval = 0.25
 
     @Published public private(set) var state: EngineLaunchState = .checking(
@@ -1204,7 +1202,7 @@ public final class EngineCoordinator: ObservableObject {
             }
         }
 
-        // 1-time automatic trampoline repair within the bounded 12s startup budget.
+        // 1-time automatic trampoline repair within the bounded startup budget.
         let elapsed = max(0, clock.monotonicSeconds() - overallStart)
         let remainingBudget = max(pollIntervalSeconds, startupBudgetSeconds - elapsed)
 

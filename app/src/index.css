@@ -454,7 +454,9 @@ select:not([multiple]):not([size]):disabled {
 }
 
 /* Mobile touch ergonomics & iOS safe-area insets */
-@media (max-width: 1023px) {
+/* 16px stops iPhones from zooming into a field. Touch screens only, so a small
+   window on a computer keeps its normal text size. */
+@media (max-width: 1023px) and (pointer: coarse) {
   input,
   textarea,
   select {

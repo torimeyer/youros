@@ -542,6 +542,12 @@ public struct TrampolineInstaller: Sendable {
         export PORT=\(portString)
         export YOUROS_PORT=\(portString)
         \(extraExportsBlock)export PATH="$BUNDLE_PATH/Contents/Resources/runtime/bin:$BUNDLE_PATH/Contents/Resources/runtime/python/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        # On a Mac without Apple's developer tools, /usr/bin/git is a placeholder
+        # that opens an "install developer tools" window every time it runs. Use
+        # one that quietly says git is missing until the tools are there.
+        if ! /usr/bin/xcode-select -p >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/git ]; then
+            export PATH="$BUNDLE_PATH/Contents/Resources/runtime/no-git:$PATH"
+        fi
         export PYTHONPATH="$BUNDLE_PATH/Contents/Resources/api:$BUNDLE_PATH/Contents/Resources/runtime/site-packages"
         export PYTHONDONTWRITEBYTECODE=1
 

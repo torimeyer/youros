@@ -260,6 +260,10 @@ final class LaunchdAndTrampolineTests: XCTestCase {
         XCTAssertTrue(runEngineText.contains("export PYTHONDONTWRITEBYTECODE=1"))
         XCTAssertTrue(runEngineText.contains("-m uvicorn main:app --host 127.0.0.1 --port 18765"))
 
+        // A brand new Mac must not get a surprise "install developer tools" window.
+        XCTAssertTrue(runEngineText.contains("/usr/bin/xcode-select -p"))
+        XCTAssertTrue(runEngineText.contains("$BUNDLE_PATH/Contents/Resources/runtime/no-git:$PATH"))
+
         // Same server options as the Terminal install; request logging floods the log file.
         XCTAssertTrue(runEngineText.contains("--timeout-keep-alive 75 --timeout-graceful-shutdown 5 --no-access-log"))
 
