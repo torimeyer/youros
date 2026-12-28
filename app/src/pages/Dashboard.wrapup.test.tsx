@@ -158,7 +158,7 @@ describe('Dashboard Morning Briefing reminders and Daily Wrap-Up', () => {
     expect(within(remindersBox).getByText('5:15 PM')).toBeInTheDocument()
   })
 
-  it('clicking Daily Wrap-Up tab fetches /briefing/wrapup and displays summary, closed today, carry-over, agents, and tomorrow first event', async () => {
+  it('clicking Daily Wrap-Up tab fetches /briefing/wrapup, starts collapsed by default, and toggles detail panels via stat tiles', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2026, 5, 10, 10, 0, 0))
 
@@ -196,13 +196,48 @@ describe('Dashboard Morning Briefing reminders and Daily Wrap-Up', () => {
     const panel = await screen.findByTestId('daily-wrapup-panel')
     expect(mockedApiGet).toHaveBeenCalledWith('/briefing/wrapup')
     expect(within(panel).getByText('You closed 2 tasks and completed 2 agent runs today.')).toBeInTheDocument()
-    expect(within(panel).getByText('Ship briefing schedule controls')).toBeInTheDocument()
-    expect(within(panel).getByText('Fix calendar daylight offset')).toBeInTheDocument()
-    expect(within(panel).getByText('Finalize Q3 launch checklist')).toBeInTheDocument()
-    expect(within(panel).getByText('Release verifier')).toBeInTheDocument()
-    expect(within(panel).getByText('Docs updater')).toBeInTheDocument()
     expect(within(panel).getByText(/Design sync/)).toBeInTheDocument()
     expect(within(panel).getByText(/9:30 AM/)).toBeInTheDocument()
+
+    // All 4 stat tiles start collapsed by default with zero detail panels visible.
+    const closedTile = within(panel).getByTestId('wrapup-stat-closed')
+    const carryOverTile = within(panel).getByTestId('wrapup-stat-carryover')
+    const agentsTile = within(panel).getByTestId('wrapup-stat-agents')
+    const commitsTile = within(panel).getByTestId('wrapup-stat-commits')
+
+    expect(closedTile).toHaveAttribute('aria-expanded', 'false')
+    expect(carryOverTile).toHaveAttribute('aria-expanded', 'false')
+    expect(agentsTile).toHaveAttribute('aria-expanded', 'false')
+    expect(commitsTile).toHaveAttribute('aria-expanded', 'false')
+    expect(within(panel).queryByTestId('wrapup-section-closed')).toBeNull()
+    expect(within(panel).queryByTestId('wrapup-section-carryover')).toBeNull()
+    expect(within(panel).queryByTestId('wrapup-section-agents')).toBeNull()
+    expect(within(panel).queryByTestId('wrapup-section-commits')).toBeNull()
+
+    // Click Closed tile to expand Closed today details.
+    fireEvent.click(closedTile)
+    expect(closedTile).toHaveAttribute('aria-expanded', 'true')
+    expect(within(panel).getByText('Ship briefing schedule controls')).toBeInTheDocument()
+    expect(within(panel).getByText('Fix calendar daylight offset')).toBeInTheDocument()
+
+    // Click Carry over tile to switch to Carrying over details.
+    fireEvent.click(carryOverTile)
+    expect(closedTile).toHaveAttribute('aria-expanded', 'false')
+    expect(carryOverTile).toHaveAttribute('aria-expanded', 'true')
+    expect(within(panel).queryByTestId('wrapup-section-closed')).toBeNull()
+    expect(within(panel).getByText('Finalize Q3 launch checklist')).toBeInTheDocument()
+
+    // Click Agents tile to switch to Agents details.
+    fireEvent.click(agentsTile)
+    expect(carryOverTile).toHaveAttribute('aria-expanded', 'false')
+    expect(agentsTile).toHaveAttribute('aria-expanded', 'true')
+    expect(within(panel).getByText('Release verifier')).toBeInTheDocument()
+    expect(within(panel).getByText('Docs updater')).toBeInTheDocument()
+
+    // Clicking the already-selected tile collapses it back to null.
+    fireEvent.click(agentsTile)
+    expect(agentsTile).toHaveAttribute('aria-expanded', 'false')
+    expect(within(panel).queryByTestId('wrapup-section-agents')).toBeNull()
   })
 
   it('clicking Dismiss on Daily Wrap-Up posts /briefing/wrapup/dismiss and marks it dismissed cleanly', async () => {
@@ -337,16 +372,25 @@ describe('Dashboard Morning Briefing reminders and Daily Wrap-Up', () => {
     expect(within(statsBar).getByTestId('wrapup-stat-commits')).toHaveTextContent('Commits')
     expect(within(statsBar).getByTestId('wrapup-stat-commits')).toHaveTextContent('2')
 
-    // Empty detail sections should NOT render tall empty cards.
+    // All detail sections start collapsed by default.
     expect(within(panel).queryByTestId('wrapup-section-closed')).toBeNull()
     expect(within(panel).queryByTestId('wrapup-section-carryover')).toBeNull()
     expect(within(panel).queryByTestId('wrapup-section-agents')).toBeNull()
+    expect(within(panel).queryByTestId('wrapup-section-commits')).toBeNull()
 
-    // Non-empty commits section renders short sha and commit messages.
+    // Clicking the Commits stat tile reveals short sha and commit messages.
+    const commitsTile = within(statsBar).getByTestId('wrapup-stat-commits')
+    fireEvent.click(commitsTile)
+    expect(commitsTile).toHaveAttribute('aria-expanded', 'true')
     const commitsSection = within(panel).getByTestId('wrapup-section-commits')
     expect(within(commitsSection).getByText('abcdef1')).toBeInTheDocument()
     expect(within(commitsSection).getByText('Polish Home dashboard layout')).toBeInTheDocument()
     expect(within(commitsSection).getByText('Add Agenda calendar default')).toBeInTheDocument()
+
+    // Clicking Commits again collapses it back.
+    fireEvent.click(commitsTile)
+    expect(commitsTile).toHaveAttribute('aria-expanded', 'false')
+    expect(within(panel).queryByTestId('wrapup-section-commits')).toBeNull()
   })
 
   it('caps wrap-up lists at 5 items and toggles between View all (N) and Show fewer', async () => {
@@ -399,7 +443,8 @@ describe('Dashboard Morning Briefing reminders and Daily Wrap-Up', () => {
 
     const panel = await screen.findByTestId('daily-wrapup-panel')
 
-    // Closed today capped at 5
+    // Closed today capped at 5 after clicking Closed stat tile
+    fireEvent.click(within(panel).getByTestId('wrapup-stat-closed'))
     const closedSection = within(panel).getByTestId('wrapup-section-closed')
     expect(within(closedSection).getByText('Closed task 1')).toBeInTheDocument()
     expect(within(closedSection).getByText('Closed task 5')).toBeInTheDocument()
@@ -417,7 +462,8 @@ describe('Dashboard Morning Briefing reminders and Daily Wrap-Up', () => {
     expect(within(closedSection).queryByText('Closed task 6')).toBeNull()
     expect(expandClosed).toHaveTextContent('View all (7)')
 
-    // Commits today capped at 5
+    // Commits today capped at 5 after clicking Commits stat tile
+    fireEvent.click(within(panel).getByTestId('wrapup-stat-commits'))
     const commitsSection = within(panel).getByTestId('wrapup-section-commits')
     expect(within(commitsSection).getByText('Commit message 5')).toBeInTheDocument()
     expect(within(commitsSection).queryByText('Commit message 6')).toBeNull()

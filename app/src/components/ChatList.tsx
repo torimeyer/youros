@@ -164,6 +164,12 @@ function getStatusDotClass(tab: ChatSessionItem): string | null {
   return null
 }
 
+function getTabMessageCountLabel(session: ChatSessionItem): string {
+  if (session.messageCount === 1) return '1 message'
+  if (session.messageCount > 1) return `${session.messageCount} messages`
+  return 'No messages'
+}
+
 function getTabStatusText(session: ChatSessionItem): string {
   if (session.status === 'working') return 'Working'
   if (session.status === 'waiting') {
@@ -172,15 +178,7 @@ function getTabStatusText(session: ChatSessionItem): string {
       : 'Waiting'
   }
   if (session.status === 'needs_approval') return 'Needs approval'
-  const parts: string[] = []
-  if (session.messageCount > 0) {
-    parts.push(session.messageCount === 1 ? '1 message' : `${session.messageCount} messages`)
-  } else {
-    parts.push('No messages')
-  }
-  const relative = formatRelative(session.lastUpdatedAt)
-  if (relative) parts.push(relative)
-  return parts.join(' · ')
+  return formatRelative(session.lastUpdatedAt)
 }
 
 function OlderChatsLink({ onSearchOlderChats }: { onSearchOlderChats?: () => void }) {
@@ -257,7 +255,9 @@ export function ChatList({
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null)
   const renameInputRef = useRef<HTMLInputElement | null>(null)
+  const menuContainerRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (renamingId && renameInputRef.current) {
@@ -265,6 +265,34 @@ export function ChatList({
       renameInputRef.current.select()
     }
   }, [renamingId])
+
+  useEffect(() => {
+    if (!openMenuId) return
+
+    function handlePointerDown(event: MouseEvent) {
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(event.target as Node)
+      ) {
+        setOpenMenuId(null)
+      }
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setOpenMenuId(null)
+      }
+    }
+
+    document.addEventListener('mousedown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [openMenuId])
 
   const activeTabs = useMemo(() => tabs.filter((tab) => !tab.archived), [tabs])
   const archivedTabs = useMemo(() => tabs.filter((tab) => Boolean(tab.archived)), [tabs])
@@ -379,6 +407,7 @@ export function ChatList({
   }, [archivedTabs, normalizedQuery])
 
   function handleStartRename(session: ChatSessionItem) {
+    setOpenMenuId(null)
     setConfirmDeleteId(null)
     setRenamingId(session.id)
     setRenameDraft(formatDisplayTitle(session.name))
@@ -400,6 +429,7 @@ export function ChatList({
   }
 
   function handleDeleteClick(session: ChatSessionItem) {
+    setOpenMenuId(null)
     setRenamingId(null)
     if (session.messageCount > 0) {
       setConfirmDeleteId(session.id)
@@ -419,27 +449,33 @@ export function ChatList({
     const displayTitle = formatDisplayTitle(session.name)
     const providerLabel = formatProviderLabel(session.provider)
     const statusText = getTabStatusText(session)
+    const messageCountLabel = getTabMessageCountLabel(session)
     const statusDotClass = getStatusDotClass(session)
     const needsUser = tabNeedsUser(session)
     const isRenaming = renamingId === session.id
     const isConfirmingDelete = confirmDeleteId === session.id
+    const isMenuOpen = openMenuId === session.id
 
     return (
       <div
         key={`youros-${session.id}`}
         data-testid={`tab-${session.id}`}
+        title={`${displayTitle} (${messageCountLabel})`}
         onClick={() => {
           if (!isArchivedRow && !isRenaming) {
+            setOpenMenuId(null)
             onSelectTab(session.id)
           }
         }}
-        className={`group rounded-lg border-l-2 px-2.5 py-2 transition-colors ${
+        className={`group relative rounded-lg border-l-2 px-2.5 py-2 transition-colors ${
+          isMenuOpen ? 'z-20' : ''
+        } ${
           isActive
             ? 'border-l-blue-600 bg-blue-500/10 dark:border-l-[#60A5FA] dark:bg-blue-500/15'
             : 'border-l-transparent bg-transparent hover:bg-slate-200/50 dark:hover:bg-white/[0.04]'
         } ${isArchivedRow ? 'opacity-85' : 'cursor-pointer'}`}
       >
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1.5">
           <div className="flex min-w-0 items-start gap-2">
             {statusDotClass && (
               <span
@@ -497,149 +533,203 @@ export function ChatList({
                   </button>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    if (!isArchivedRow) {
-                      onSelectTab(session.id)
-                    }
-                  }}
-                  className="flex w-full items-start gap-1.5 text-left"
-                >
-                  <span className="min-w-0 flex-1 break-words text-sm font-medium leading-snug text-slate-900 dark:text-white">
-                    {displayTitle}
-                  </span>
-                </button>
+                <div className="flex items-start justify-between gap-1.5">
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      if (!isArchivedRow) {
+                        setOpenMenuId(null)
+                        onSelectTab(session.id)
+                      }
+                    }}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <span className="block break-words text-sm font-medium leading-snug text-slate-900 dark:text-white">
+                      {displayTitle}
+                    </span>
+                  </button>
+
+                  {!isConfirmingDelete && (
+                    <div
+                      ref={isMenuOpen ? menuContainerRef : null}
+                      className="relative flex shrink-0 items-center gap-1"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      {!isArchivedRow && session.status === 'working' && onStopTab && (
+                        <button
+                          type="button"
+                          onClick={() => onStopTab(session.id)}
+                          data-testid={`stop-session-${session.id}`}
+                          aria-label={`Stop ${displayTitle}`}
+                          title="Stop response"
+                          className="inline-flex items-center gap-1 rounded-md bg-red-500/10 px-1.5 py-0.5 text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-500/20 transition-colors cursor-pointer"
+                        >
+                          <Icon name="stop" className="text-xs" />
+                          <span>Stop</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          setOpenMenuId((prev) => (prev === session.id ? null : session.id))
+                        }}
+                        data-testid={`chat-row-menu-${session.id}`}
+                        aria-label="Chat actions"
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen}
+                        title="Chat actions"
+                        className={`inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 hover:text-slate-900 dark:hover:text-white transition-all cursor-pointer ${
+                          isMenuOpen
+                            ? 'opacity-100 bg-slate-200/80 dark:bg-slate-700/80 text-slate-900 dark:text-white'
+                            : 'opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100'
+                        }`}
+                      >
+                        <Icon name="more_horiz" className="text-base" />
+                      </button>
+
+                      {isMenuOpen && (
+                        <div
+                          role="menu"
+                          aria-label={`Actions for ${displayTitle}`}
+                          data-testid={`chat-row-menu-popover-${session.id}`}
+                          className="absolute right-0 top-full mt-1 z-30 min-w-[144px] rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#171E2E] p-1 shadow-lg shadow-slate-900/10 dark:shadow-black/40"
+                        >
+                          {!isArchivedRow && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                setOpenMenuId(null)
+                                handleStartRename(session)
+                              }}
+                              data-testid={`rename-session-${session.id}`}
+                              aria-label={`Rename ${displayTitle}`}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+                            >
+                              <Icon name="edit" className="text-sm text-slate-400" />
+                              <span>Rename</span>
+                            </button>
+                          )}
+
+                          {isArchivedRow ? (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                setOpenMenuId(null)
+                                onArchiveTab(session.id, false)
+                              }}
+                              data-testid={`restore-session-${session.id}`}
+                              aria-label={`Restore ${displayTitle}`}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+                            >
+                              <Icon name="unarchive" className="text-sm text-slate-400" />
+                              <span>Restore</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                setOpenMenuId(null)
+                                onArchiveTab(session.id, true)
+                              }}
+                              data-testid={`archive-session-${session.id}`}
+                              aria-label={`Archive ${displayTitle}`}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+                            >
+                              <Icon name="archive" className="text-sm text-slate-400" />
+                              <span>Archive</span>
+                            </button>
+                          )}
+
+                          <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              setOpenMenuId(null)
+                              handleDeleteClick(session)
+                            }}
+                            data-testid={`close-tab-${session.id}`}
+                            aria-label={`Delete ${displayTitle}`}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                          >
+                            <Icon name="delete" className="text-sm" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               )}
 
-              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                  <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400/70 dark:bg-slate-500/70"
-                    aria-hidden="true"
-                  />
-                  <span>yourOS</span>
-                </span>
+              <div
+                data-testid={`chat-row-meta-${session.id}`}
+                className="mt-0.5 flex flex-wrap items-center text-[11px] text-slate-500 dark:text-slate-400"
+              >
+                <span className="font-medium text-slate-600 dark:text-slate-400">yourOS</span>
                 {providerLabel && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    <span
-                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400/60 dark:bg-slate-500/60"
-                      aria-hidden="true"
-                    />
-                    <span>{providerLabel}</span>
-                  </span>
+                  <>
+                    <span className="mx-1 text-slate-300 dark:text-slate-600 select-none"> · </span>
+                    <span className="font-medium text-slate-500 dark:text-slate-400">
+                      {providerLabel}
+                    </span>
+                  </>
                 )}
-                <span
-                  className={
-                    session.status === 'working'
-                      ? 'font-medium text-cyan-600 dark:text-[#22D3EE]'
-                      : needsUser
-                        ? 'font-medium text-amber-600 dark:text-[#FBBF24]'
-                        : ''
-                  }
-                >
-                  {statusText}
-                </span>
+                {statusText && (
+                  <>
+                    <span className="mx-1 text-slate-300 dark:text-slate-600 select-none"> · </span>
+                    <span
+                      className={
+                        session.status === 'working'
+                          ? 'font-medium text-cyan-600 dark:text-[#22D3EE]'
+                          : needsUser
+                            ? 'font-medium text-amber-600 dark:text-[#FBBF24]'
+                            : ''
+                      }
+                    >
+                      {statusText}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
 
-          {!isRenaming && (
+          {!isRenaming && isConfirmingDelete && (
             <div
-              className="flex flex-wrap items-center justify-end gap-0.5"
+              className="flex items-center justify-end gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2 py-1"
               onClick={(event) => event.stopPropagation()}
             >
-              {isConfirmingDelete ? (
-                <div className="flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2 py-1">
-                  <span className="text-xs font-medium text-red-700 dark:text-red-300">
-                    Delete?
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleConfirmDelete(session.id)}
-                    data-testid={`confirm-delete-session-${session.id}`}
-                    className="rounded bg-red-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-red-500 transition-colors"
-                  >
-                    Confirm
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteId(null)}
-                    data-testid={`cancel-delete-session-${session.id}`}
-                    className="rounded px-1.5 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                <>
-                  {!isArchivedRow && session.status === 'working' && onStopTab && (
-                    <button
-                      type="button"
-                      onClick={() => onStopTab(session.id)}
-                      data-testid={`stop-session-${session.id}`}
-                      aria-label={`Stop ${displayTitle}`}
-                      title="Stop response"
-                      className="inline-flex items-center gap-1 rounded-lg bg-red-500/10 px-2 py-1 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/20 transition-colors"
-                    >
-                      <Icon name="stop" className="text-sm" />
-                      <span>Stop</span>
-                    </button>
-                  )}
-
-                  <div className="flex items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
-                    {!isArchivedRow && (
-                      <button
-                        type="button"
-                        onClick={() => handleStartRename(session)}
-                        data-testid={`rename-session-${session.id}`}
-                        aria-label={`Rename ${displayTitle}`}
-                        title="Rename chat"
-                        className="rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-200/80 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white transition-colors"
-                      >
-                        <Icon name="edit" className="text-base" />
-                      </button>
-                    )}
-
-                    {isArchivedRow ? (
-                      <button
-                        type="button"
-                        onClick={() => onArchiveTab(session.id, false)}
-                        data-testid={`restore-session-${session.id}`}
-                        aria-label={`Restore ${displayTitle}`}
-                        title="Restore chat"
-                        className="inline-flex items-center gap-1 rounded-lg bg-slate-200/80 dark:bg-slate-800 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-300/80 dark:hover:bg-slate-700 transition-colors"
-                      >
-                        <Icon name="unarchive" className="text-sm" />
-                        <span>Restore</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => onArchiveTab(session.id, true)}
-                        data-testid={`archive-session-${session.id}`}
-                        aria-label={`Archive ${displayTitle}`}
-                        title="Archive chat"
-                        className="rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-200/80 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white transition-colors"
-                      >
-                        <Icon name="archive" className="text-base" />
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteClick(session)}
-                      data-testid={`close-tab-${session.id}`}
-                      aria-label={`Delete ${displayTitle}`}
-                      title="Delete chat"
-                      className="rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-                    >
-                      <Icon name="delete" className="text-base" />
-                    </button>
-                  </div>
-                </>
-              )}
+              <span className="mr-auto text-xs font-medium text-red-700 dark:text-red-300">
+                Delete?
+              </span>
+              <button
+                type="button"
+                onClick={() => handleConfirmDelete(session.id)}
+                data-testid={`confirm-delete-session-${session.id}`}
+                className="rounded bg-red-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-red-500 transition-colors cursor-pointer"
+              >
+                Confirm
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteId(null)}
+                data-testid={`cancel-delete-session-${session.id}`}
+                className="rounded px-1.5 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
             </div>
           )}
         </div>
@@ -679,22 +769,26 @@ export function ChatList({
                 {displayTitle}
               </span>
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                <span
-                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400/70 dark:bg-slate-500/70"
-                  aria-hidden="true"
-                />
-                <span>{appLabel}</span>
-              </span>
-              {chat.project && <span className="truncate max-w-[120px]">{chat.project}</span>}
-              <span
-                className={
-                  working ? 'font-medium text-cyan-600 dark:text-[#22D3EE]' : ''
-                }
-              >
-                {statusLabel}
-              </span>
+            <div className="mt-0.5 flex flex-wrap items-center text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="font-medium text-slate-600 dark:text-slate-400">{appLabel}</span>
+              {chat.project && (
+                <>
+                  <span className="mx-1 text-slate-300 dark:text-slate-600 select-none"> · </span>
+                  <span className="truncate max-w-[120px]">{chat.project}</span>
+                </>
+              )}
+              {statusLabel && (
+                <>
+                  <span className="mx-1 text-slate-300 dark:text-slate-600 select-none"> · </span>
+                  <span
+                    className={
+                      working ? 'font-medium text-cyan-600 dark:text-[#22D3EE]' : ''
+                    }
+                  >
+                    {statusLabel}
+                  </span>
+                </>
+              )}
             </div>
           </div>
         </div>

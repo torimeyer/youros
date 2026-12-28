@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { UniversalSearch } from './UniversalSearch'
 import { useAppStore } from '../stores/app'
+import { clearRecentOpens, loadRecentOpens, recordRecentOpen } from '../lib/recentOpens'
 
 const mockNavigate = vi.fn()
 vi.mock('react-router-dom', async () => {
@@ -41,6 +42,7 @@ function renderSearch(open = true, onClose = vi.fn()) {
 describe('UniversalSearch', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    clearRecentOpens()
     useAppStore.setState({ chatOpen: false, enterpriseEnabled: false })
     mockedApiGet.mockResolvedValue({ tasks: [], query: '' })
   })
@@ -185,6 +187,7 @@ describe('UniversalSearch', () => {
 describe('UniversalSearch navigation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    clearRecentOpens()
     vi.useFakeTimers({ shouldAdvanceTime: true })
     useAppStore.setState({ chatOpen: false })
   })
@@ -259,6 +262,7 @@ describe('UniversalSearch navigation', () => {
 describe('UniversalSearch search', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    clearRecentOpens()
     vi.useFakeTimers({ shouldAdvanceTime: true })
     useAppStore.setState({ chatOpen: false })
   })
@@ -475,6 +479,7 @@ describe('UniversalSearch speed and past conversations', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    clearRecentOpens()
     vi.useFakeTimers({ shouldAdvanceTime: true })
     useAppStore.setState({ chatOpen: false, enterpriseEnabled: false })
   })
@@ -562,5 +567,284 @@ describe('UniversalSearch speed and past conversations', () => {
     renderSearch()
     type('zzzz-no-nav-match')
     expect(await screen.findByTestId('search-status')).toHaveTextContent('No results')
+  })
+})
+
+describe('UniversalSearch recent opens (5a)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    clearRecentOpens()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    useAppStore.setState({ chatOpen: false, enterpriseEnabled: false })
+    mockedApiGet.mockResolvedValue({ tasks: [], query: '' })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('deduplicates by kind + id so opening the same item twice puts it first once, and clears on Clear recent', () => {
+    const onClose = vi.fn()
+    const { rerender } = render(
+      <MemoryRouter>
+        <UniversalSearch open={true} onClose={onClose} />
+      </MemoryRouter>
+    )
+
+    // Open Agents, then Settings, then Agents again
+    fireEvent.click(screen.getByTestId('nav-item-agents'))
+    rerender(
+      <MemoryRouter>
+        <UniversalSearch open={false} onClose={onClose} />
+      </MemoryRouter>
+    )
+    rerender(
+      <MemoryRouter>
+        <UniversalSearch open={true} onClose={onClose} />
+      </MemoryRouter>
+    )
+    fireEvent.click(screen.getByTestId('nav-item-settings'))
+    rerender(
+      <MemoryRouter>
+        <UniversalSearch open={false} onClose={onClose} />
+      </MemoryRouter>
+    )
+    rerender(
+      <MemoryRouter>
+        <UniversalSearch open={true} onClose={onClose} />
+      </MemoryRouter>
+    )
+    fireEvent.click(screen.getByTestId('nav-item-agents'))
+
+    // Reopen on empty query and inspect Recent section order
+    rerender(
+      <MemoryRouter>
+        <UniversalSearch open={false} onClose={onClose} />
+      </MemoryRouter>
+    )
+    rerender(
+      <MemoryRouter>
+        <UniversalSearch open={true} onClose={onClose} />
+      </MemoryRouter>
+    )
+
+    const recentSection = screen.getByTestId('section-recent')
+    const recentButtons = recentSection.querySelectorAll('[data-us-item]')
+    expect(recentButtons).toHaveLength(2)
+    expect(recentButtons[0]).toHaveAttribute('data-testid', 'recent-item-page-agents')
+    expect(recentButtons[1]).toHaveAttribute('data-testid', 'recent-item-page-settings')
+
+    // Keyboard navigation spans Recent and Navigate seamlessly
+    const input = screen.getByTestId('universal-search-input')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(mockNavigate).toHaveBeenLastCalledWith('/agents')
+
+    // ArrowDown twice moves from index 0 (Recent: Agents) -> 1 (Recent: Settings) -> 2 (Navigate: Dashboard)
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(mockNavigate).toHaveBeenLastCalledWith('/')
+
+    // Clear recent removes section and clears storage
+    fireEvent.click(screen.getByTestId('clear-recent-btn'))
+    expect(screen.queryByTestId('section-recent')).not.toBeInTheDocument()
+    expect(loadRecentOpens()).toHaveLength(0)
+  })
+
+  it('caps recent opens at 8 items and never stores conversation snippets', async () => {
+    for (let i = 1; i <= 10; i++) {
+      recordRecentOpen({
+        id: `page-${i}`,
+        kind: 'page',
+        title: `Page ${i}`,
+        to: `/page-${i}`,
+      })
+    }
+    const stored = loadRecentOpens()
+    expect(stored).toHaveLength(8)
+    expect(stored[0].id).toBe('page-10')
+    expect(stored[7].id).toBe('page-3')
+
+    // Opening a conversation must not persist its message body snippet
+    clearRecentOpens()
+    mockedApiGet.mockImplementation((url: string) => {
+      if (url.startsWith('/search/recall')) {
+        return Promise.resolve({
+          hits: [
+            {
+              session_id: 'sess-secret',
+              title: 'Quarterly planning',
+              snippet: 'PRIVATE_BODY_TEXT_DO_NOT_STORE',
+              date: new Date().toISOString(),
+            },
+          ],
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderSearch()
+    fireEvent.change(screen.getByTestId('universal-search-input'), { target: { value: 'quarterly' } })
+    vi.advanceTimersByTime(200)
+
+    const row = await screen.findByTestId('recall-item-0')
+    fireEvent.click(row)
+
+    const raw = window.localStorage.getItem('youros.recentOpens.v1') ?? ''
+    expect(raw).not.toContain('PRIVATE_BODY_TEXT_DO_NOT_STORE')
+    expect(loadRecentOpens()[0]).toMatchObject({
+      id: 'sess-secret',
+      kind: 'conversation',
+      title: 'Quarterly planning',
+      to: '/transcripts?session=sess-secret',
+    })
+  })
+})
+
+describe('UniversalSearch category filter chips and safe highlighting (5b)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    clearRecentOpens()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    useAppStore.setState({ chatOpen: false, enterpriseEnabled: false })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('selecting Tasks chip, typing a term, and pressing Enter activates the highlighted task while hiding other groups', async () => {
+    mockedApiGet.mockImplementation((url: string) => {
+      if (url.startsWith('/search?q=')) {
+        return Promise.resolve({
+          tasks: [
+            { id: '→101', priority: 'P1', title: 'Tasks cleanup checklist' },
+          ],
+        })
+      }
+      if (url.startsWith('/specs')) {
+        return Promise.resolve({
+          docs: [{ id: 'spec-1', title: 'Tasks spec', path: 'docs/tasks.md' }],
+        })
+      }
+      if (url.startsWith('/search/recall')) {
+        return Promise.resolve({
+          hits: [
+            {
+              session_id: 's1',
+              title: 'Tasks sync',
+              snippet: 'Discussed tasks backlog',
+              date: new Date().toISOString(),
+            },
+          ],
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    const { onClose } = renderSearch()
+
+    // Select Tasks filter chip
+    fireEvent.click(screen.getByTestId('filter-chip-tasks'))
+    expect(screen.getByTestId('filter-chip-tasks')).toHaveAttribute('aria-pressed', 'true')
+
+    const input = screen.getByTestId('universal-search-input')
+    fireEvent.change(input, { target: { value: 'tasks' } })
+    vi.advanceTimersByTime(200)
+
+    await waitFor(() => expect(screen.getByTestId('task-item-→101')).toBeInTheDocument())
+
+    // Other sections are hidden while Tasks filter is active
+    expect(screen.queryByTestId('section-navigate')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('section-specs')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('section-recall')).not.toBeInTheDocument()
+
+    // First task is highlighted at index 0 and Enter opens it
+    expect(screen.getByTestId('task-item-→101').className).toContain('bg-blue-500/20')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(mockNavigate).toHaveBeenCalledWith('/tasks?focus=%E2%86%92101')
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('shows empty state with Clear filters button when a filter yields zero matches and resets selection index on chip change', async () => {
+    mockedApiGet.mockImplementation((url: string) => {
+      if (url.startsWith('/search?q=')) return Promise.resolve({ tasks: [] })
+      if (url.startsWith('/specs')) return Promise.resolve({ docs: [] })
+      if (url.startsWith('/agents')) return Promise.resolve({ agents: [] })
+      if (url.startsWith('/docs/recent')) return Promise.resolve({ files: [] })
+      if (url.startsWith('/search/recall')) return Promise.resolve({ hits: [] })
+      return Promise.resolve({})
+    })
+
+    renderSearch()
+    const input = screen.getByTestId('universal-search-input')
+
+    // Move selection away from 0, then switch chip -> selection resets to 0
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.click(screen.getByTestId('filter-chip-pages'))
+    expect(screen.getByTestId('nav-item-home').className).toContain('bg-blue-500/20')
+
+    // Switch to Tasks with a query that returns 0 tasks
+    fireEvent.click(screen.getByTestId('filter-chip-tasks'))
+    fireEvent.change(input, { target: { value: 'dashboard' } })
+    vi.advanceTimersByTime(200)
+
+    await waitFor(() => expect(screen.getByTestId('clear-filters-btn')).toBeInTheDocument())
+    expect(screen.getByTestId('search-status')).toHaveTextContent('No tasks results')
+
+    // Clicking Clear filters restores All and shows the matching Dashboard page
+    fireEvent.click(screen.getByTestId('clear-filters-btn'))
+    expect(screen.getByTestId('filter-chip-all')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('nav-item-home')).toBeInTheDocument()
+  })
+
+  it('safely highlights regex metacharacters like C++ and renders literal HTML strings as plain text', async () => {
+    const htmlPayload = '<img src=x onerror=alert(1)>'
+    mockedApiGet.mockImplementation((url: string) => {
+      if (url.startsWith('/search?q=')) {
+        return Promise.resolve({
+          tasks: [
+            { id: '→201', priority: 'P1', title: 'Migrate C++ parser to C++20' },
+          ],
+        })
+      }
+      if (url.startsWith('/search/recall')) {
+        return Promise.resolve({
+          hits: [
+            {
+              session_id: 'xss-1',
+              title: `Audit ${htmlPayload} escaping`,
+              snippet: `Check literal ${htmlPayload} in preview`,
+              date: new Date().toISOString(),
+            },
+          ],
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderSearch()
+    const input = screen.getByTestId('universal-search-input')
+
+    // Regex metacharacters: C++
+    fireEvent.change(input, { target: { value: 'C++' } })
+    vi.advanceTimersByTime(200)
+
+    const taskRow = await screen.findByTestId('task-item-→201')
+    const marks = taskRow.querySelectorAll('mark')
+    expect(marks).toHaveLength(2)
+    expect(marks[0].textContent).toBe('C++')
+    expect(marks[1].textContent).toBe('C++')
+
+    // Literal HTML string: must never inject real DOM elements
+    fireEvent.change(input, { target: { value: htmlPayload } })
+    vi.advanceTimersByTime(200)
+
+    const recallRow = await screen.findByTestId('recall-item-0')
+    expect(recallRow.querySelector('img')).toBeNull()
+    const htmlMarks = recallRow.querySelectorAll('mark')
+    expect(htmlMarks).toHaveLength(2)
+    expect(htmlMarks[0].textContent).toBe(htmlPayload)
+    expect(htmlMarks[1].textContent).toBe(htmlPayload)
   })
 })

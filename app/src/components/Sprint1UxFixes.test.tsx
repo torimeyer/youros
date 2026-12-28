@@ -209,22 +209,23 @@ describe('Sprint 1 UX fixes - OnboardingWizard', () => {
     openSpy.mockRestore()
   })
 
-  it('uses plain English for trust warning heading and fallback copy', async () => {
+  it('keeps onboarding free of raw HUMANFILE trust warning jargon', async () => {
     vi.mocked(api.get).mockImplementation((path: string) => {
       if (path === '/providers/detect') {
         return Promise.resolve({
           claude_code: true,
           ostk_available: true,
           humanfile_valid: false,
-          humanfile_warning: null,
+          humanfile_warning: 'HUMANFILE signature needs refresh',
         })
       }
       return Promise.resolve({})
     })
     render(<OnboardingWizard />)
-    const warning = await screen.findByTestId('humanfile-trust-warning')
-    expect(warning.textContent).not.toContain('HUMANFILE signature needs refresh')
-    expect(warning.textContent).not.toContain('paused secret injection')
+    await screen.findByTestId('already-connected-badge')
+    expect(screen.queryByTestId('humanfile-trust-warning')).not.toBeInTheDocument()
+    const wizardText = screen.getByTestId('onboarding-wizard').textContent ?? ''
+    expect(wizardText).not.toMatch(/HUMANFILE|paused secret injection/i)
   })
 })
 
@@ -494,13 +495,12 @@ describe('Sprint 1 UX fixes - App routing and AppFeeds gating', () => {
     expect(FakeWebSocket.instances).toHaveLength(0)
   })
 
-  it('redirects /dashboard to "/" when onboarded is true', async () => {
+  it('renders Dashboard directly at /dashboard when onboarded is true without 404', async () => {
     useAppStore.setState({ hydrated: true, onboarded: true, chatOpen: false, dashboardWidgets: ['todays_focus'] })
     window.history.pushState({}, '', '/dashboard')
     render(<App />)
-    await waitFor(() => {
-      expect(window.location.pathname).toBe('/')
-    })
+    await screen.findByTestId('widget-move-handle-todays_focus')
+    expect(window.location.pathname).toBe('/dashboard')
     expect(screen.queryByTestId('route-not-found')).not.toBeInTheDocument()
   })
 })

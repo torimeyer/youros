@@ -24,6 +24,9 @@ class TaskCreate(BaseModel):
     # Optional discovered git repository path to file this task into without
     # changing the user's active sidebar repository.
     repo_path: Optional[str] = None
+    # Stable ID of the plan or spec that created this task (e.g. "S042").
+    # Null when the task was not created from a plan or spec.
+    origin_plan_id: Optional[str] = None
 
 
 class TaskClose(BaseModel):

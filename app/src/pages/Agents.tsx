@@ -1848,7 +1848,38 @@ const statusColor = (status: string) => {
   }
 };
 
-function tryBrowserNotification(agentName: string, status: string) {
+export function shouldFireBrowserNotification(
+  status: string,
+  prefs?: Record<string, boolean>,
+): boolean {
+  if (!prefs) return true;
+  if (status === "completed") {
+    if (
+      prefs["Agent Complete"] === false ||
+      prefs["notify_agent_complete"] === false ||
+      prefs["agent_complete"] === false
+    ) {
+      return false;
+    }
+  }
+  if (status === "failed") {
+    if (
+      prefs["Agent Failed"] === false ||
+      prefs["notify_agent_failed"] === false ||
+      prefs["agent_failed"] === false
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function tryBrowserNotification(
+  agentName: string,
+  status: string,
+  prefs?: Record<string, boolean>,
+) {
+  if (!shouldFireBrowserNotification(status, prefs)) return;
   if (typeof window === "undefined" || !("Notification" in window)) return;
   const messages: Record<string, string> = {
     completed: "finished successfully",
@@ -2112,8 +2143,6 @@ type ExtendedLockSnapshot = LockSnapshot & {
   ttl_seconds?: number;
 };
 
-const STALE_LOCK_AGE_MS = 2 * 60 * 60 * 1000;
-
 function isLockStale(
   lock: LockSnapshot,
   activeAgentNames: Set<string>,
@@ -2153,12 +2182,6 @@ function isLockStale(
   const owner = (lk.holder || "").trim();
   if (owner && !activeAgentNames.has(owner) && terminalAgentNames.has(owner)) {
     return true;
-  }
-  if (lk.created_at && (!owner || !activeAgentNames.has(owner))) {
-    const createdMs = Date.parse(lk.created_at);
-    if (!Number.isNaN(createdMs) && nowMs - createdMs > STALE_LOCK_AGE_MS) {
-      return true;
-    }
   }
   return false;
 }
@@ -2528,6 +2551,7 @@ export default function Agents() {
   const [coordinationConflicts, setCoordinationConflicts] = useState<ConflictEntry[]>([]);
   const [coordinationEvents, setCoordinationEvents] = useState<CoordinationEventEntry[]>([]);
   const [todayDigest, setTodayDigest] = useState<DigestData | null>(null);
+  const notificationPrefsRef = useRef<Record<string, boolean>>({});
   const [sessionEnrichmentMap, setSessionEnrichmentMap] = useState<Record<string, {
     label?: string;
     activity?: string;
@@ -2866,7 +2890,7 @@ export default function Agents() {
             // the store dedupes on (name, status) so the same terminal
             // transition cannot fire twice (bug 2).
             addNotification(agent, prevStatus, newStatus);
-            tryBrowserNotification(agent.name, newStatus);
+            tryBrowserNotification(agent.name, newStatus, notificationPrefsRef.current);
             // Auto-switch from Active to Recent so the row moves without
             // requiring a manual tab click or page reload.
             if (activeTabRef.current === "Active" &&
@@ -2928,8 +2952,21 @@ export default function Agents() {
   const fetchPersonaTemplates = async () => {
     let persona = "";
     try {
-      const settings = await api.get<{ persona?: string }>("/settings");
+      const settings = await api.get<{
+        persona?: string;
+        notifications?: Record<string, boolean>;
+        notify_agent_complete?: boolean;
+        notify_agent_failed?: boolean;
+      }>("/settings");
       persona = (settings.persona || "").trim();
+      const nextPrefs: Record<string, boolean> = { ...(settings.notifications || {}) };
+      if (typeof settings.notify_agent_complete === "boolean") {
+        nextPrefs.notify_agent_complete = settings.notify_agent_complete;
+      }
+      if (typeof settings.notify_agent_failed === "boolean") {
+        nextPrefs.notify_agent_failed = settings.notify_agent_failed;
+      }
+      notificationPrefsRef.current = nextPrefs;
     } catch {
       // keep empty persona, will default to pm
     }
@@ -4227,14 +4264,15 @@ export default function Agents() {
               </div>
             )}
 
+            <ConflictsStrip conflicts={coordinationConflicts} />
+            <TodayDigestPanel digest={todayDigest} />
+
             {/* Active Sessions */}
             {(hasRunningAgents || agentFilterParam || !agentsLoaded) && (
               <>
                 <h2 className="mb-4 text-lg font-semibold text-slate-900 dark:text-white">
                   Active Sessions
                 </h2>
-                <ConflictsStrip conflicts={coordinationConflicts} />
-                <TodayDigestPanel digest={todayDigest} />
                 <div className="mb-3 flex items-center justify-between gap-4">
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Background agents</h3>
                   {!agentFilterParam && activeRows.length > 0 && (
@@ -4754,7 +4792,7 @@ export default function Agents() {
                       Stale file reservations
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
-                      Left behind by a finished or disconnected session. You can safely release them.
+                      Marked inactive by the server. Check before releasing.
                     </p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {staleLocks.map((lock) => renderReservationCard(lock, true))}

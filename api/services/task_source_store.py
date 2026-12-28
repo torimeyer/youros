@@ -1,15 +1,25 @@
-"""Persistent side-store for task source and source_ref fields.
+"""Persistent side-store for task source, source_ref, and origin_plan_id fields.
 
 Stored in ~/.youros/task_source.json. Format:
-  { "<task_id>": {"source": "slack", "source_ref": "slack:C123/..."} }
+  {
+    "<task_id>": {"source": "slack", "source_ref": "slack:C123/..."},
+    "__origin_plans__": {
+      "<canonical_project_path>": {
+        "<normalized_task_id>": "<origin_plan_id>"
+      }
+    }
+  }
 
-Existing tasks without entries read as None for both fields.
-Only tasks with source set have entries here.
+Existing tasks without entries read as None for all fields.
+Origin plan IDs are scoped per project + normalized task ID so two projects
+that share the same numeric task ID keep independent values across restarts,
+closes, and reopens.
 """
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -19,6 +29,74 @@ from services.youros_paths import youros_home
 TASK_SOURCE_PATH = youros_home() / "task_source.json"
 
 _MAX_SOURCE_REF_LEN = 500
+_ORIGIN_PLANS_KEY = "__origin_plans__"
+
+
+def normalize_task_id(task_id: str) -> str:
+    """Normalize a task ID by stripping whitespace and any leading arrow."""
+    return str(task_id or "").strip().lstrip("→")
+
+
+def normalize_project_key(repo_path: Optional[str | Path] = None) -> str:
+    """Resolve a stable, canonical project key for origin_plan_id scoping.
+
+    Falls back to the active ostk working directory when repo_path is omitted.
+    Pure Python (no git subprocesses) so task list reads stay fast.
+    """
+    raw: Optional[str] = None
+    if repo_path is not None and str(repo_path).strip():
+        raw = str(repo_path).strip()
+    else:
+        try:
+            from services.ostk import ostk
+            if getattr(ostk, "cwd", None):
+                raw = str(ostk.cwd).strip()
+        except Exception:
+            raw = None
+    if not raw:
+        return ""
+    try:
+        resolved = Path(raw).expanduser().resolve()
+    except OSError:
+        return os.path.abspath(os.path.expanduser(raw))
+    try:
+        if (resolved / ".git").is_file():
+            from services.repo_identity import _parse_gitdir_file
+            parent = _parse_gitdir_file(resolved)
+            if parent is not None:
+                return str(parent)
+    except Exception:
+        pass
+    return str(resolved)
+
+
+def resolve_origin_plan_id(
+    source_map: dict,
+    task_id: str,
+    repo_path: Optional[str | Path] = None,
+) -> Optional[str]:
+    """Read a task's project-scoped origin_plan_id from a pre-loaded store dict."""
+    norm_tid = normalize_task_id(task_id)
+    if not norm_tid or not isinstance(source_map, dict):
+        return None
+    origin_plans = source_map.get(_ORIGIN_PLANS_KEY)
+    if isinstance(origin_plans, dict):
+        proj_key = normalize_project_key(repo_path)
+        proj_map = origin_plans.get(proj_key)
+        if isinstance(proj_map, dict):
+            val = proj_map.get(norm_tid)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    # Fallback for flat/mocked dicts that carry origin_plan_id directly on a task row.
+    entry = source_map.get(task_id)
+    if not isinstance(entry, dict) and norm_tid != task_id:
+        entry = source_map.get(norm_tid)
+    if isinstance(entry, dict):
+        val = entry.get("origin_plan_id")
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
 
 class TaskSourceStore:
     def __init__(self, path: Path = TASK_SOURCE_PATH):
@@ -65,18 +143,79 @@ class TaskSourceStore:
     def get_source(self, task_id: str) -> dict:
         data = self._load()
         entry = data.get(task_id, {})
+        if not isinstance(entry, dict):
+            entry = {}
         return {
             "source": entry.get("source"),
             "source_ref": entry.get("source_ref"),
         }
 
+    def set_task_origin_plan(
+        self,
+        task_id: str,
+        origin_plan_id: Optional[str],
+        repo_path: Optional[str | Path] = None,
+    ) -> None:
+        """Persist a nullable project-scoped origin_plan_id for task_id."""
+        norm_tid = normalize_task_id(task_id)
+        if not norm_tid:
+            return
+        proj_key = normalize_project_key(repo_path)
+        data = self._load()
+        origin_plans = data.get(_ORIGIN_PLANS_KEY)
+        if not isinstance(origin_plans, dict):
+            origin_plans = {}
+        proj_map = origin_plans.get(proj_key)
+        if not isinstance(proj_map, dict):
+            proj_map = {}
+
+        cleaned = origin_plan_id.strip() if isinstance(origin_plan_id, str) else ""
+        if not cleaned:
+            proj_map.pop(norm_tid, None)
+            if proj_map:
+                origin_plans[proj_key] = proj_map
+            else:
+                origin_plans.pop(proj_key, None)
+            if origin_plans:
+                data[_ORIGIN_PLANS_KEY] = origin_plans
+            else:
+                data.pop(_ORIGIN_PLANS_KEY, None)
+        else:
+            proj_map[norm_tid] = cleaned
+            origin_plans[proj_key] = proj_map
+            data[_ORIGIN_PLANS_KEY] = origin_plans
+        self._save(data)
+
+    def get_task_origin_plan(
+        self,
+        task_id: str,
+        repo_path: Optional[str | Path] = None,
+    ) -> Optional[str]:
+        """Return the project-scoped origin_plan_id for task_id, or None."""
+        return resolve_origin_plan_id(self._load(), task_id, repo_path=repo_path)
+
     def get_all(self) -> dict[str, dict]:
         """Return the full store keyed by task_id."""
         return self._load()
 
-    def remove_task(self, task_id: str) -> None:
+    def remove_task(
+        self,
+        task_id: str,
+        repo_path: Optional[str | Path] = None,
+    ) -> None:
         data = self._load()
         data.pop(task_id, None)
+        norm_tid = normalize_task_id(task_id)
+        origin_plans = data.get(_ORIGIN_PLANS_KEY)
+        if norm_tid and isinstance(origin_plans, dict):
+            proj_key = normalize_project_key(repo_path)
+            proj_map = origin_plans.get(proj_key)
+            if isinstance(proj_map, dict):
+                proj_map.pop(norm_tid, None)
+                if not proj_map:
+                    origin_plans.pop(proj_key, None)
+            if not origin_plans:
+                data.pop(_ORIGIN_PLANS_KEY, None)
         self._save(data)
 
 

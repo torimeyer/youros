@@ -748,3 +748,244 @@ async def test_non_roadmap_agent_complete_does_not_emit_roadmap_ready(tmp_path):
     assert roadmap_fired == [], (
         f"Non-roadmap agent must not emit roadmap_ready notification, got: {roadmap_fired}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Settings notification toggle enforcement
+# ---------------------------------------------------------------------------
+
+
+class TestNotificationSettingsToggles:
+    def _isolated_service(self, tmp_path: Path):
+        import services.notifications as mod
+        from services.notifications import NotificationsService
+
+        svc = NotificationsService()
+        notif_file = tmp_path / "notifications.json"
+        return mod, svc, notif_file
+
+    def test_defaults_allow_all_four_types_and_aliases(self):
+        from services.notifications import is_notification_type_enabled
+
+        for notif_type in (
+            "agent",
+            "agent_complete",
+            "agent_completed",
+            "agent_done",
+            "agent_failed",
+            "agent_error",
+            "agent_needs_input",
+            "needs_input",
+            "input_needed",
+            "approval_needed",
+            "approval_required",
+            "info",
+            "reminder",
+        ):
+            assert is_notification_type_enabled(notif_type, settings={}) is True
+            assert is_notification_type_enabled(
+                notif_type,
+                settings={
+                    "notifications": {
+                        "agent_complete": True,
+                        "agent_needs_input": True,
+                        "agent_failed": True,
+                        "approval_needed": True,
+                    }
+                },
+            ) is True
+
+    @pytest.mark.parametrize(
+        "disabled_key,disabled_types,enabled_types",
+        [
+            (
+                "agent_complete",
+                ("agent", "agent_complete", "agent_completed"),
+                ("agent_failed", "needs_input", "approval_needed", "info"),
+            ),
+            (
+                "Agent Complete",
+                ("agent", "agent_complete", "agent_completed"),
+                ("agent_failed", "needs_input", "approval_needed", "info"),
+            ),
+            (
+                "agent_failed",
+                ("agent_failed", "agent_error"),
+                ("agent_complete", "needs_input", "approval_needed", "info"),
+            ),
+            (
+                "Agent Failed",
+                ("agent_failed", "agent_error"),
+                ("agent_complete", "needs_input", "approval_needed", "info"),
+            ),
+            (
+                "agent_needs_input",
+                ("agent_needs_input", "needs_input", "input_needed"),
+                ("agent_complete", "agent_failed", "approval_needed", "info"),
+            ),
+            (
+                "Agent Needs Input",
+                ("agent_needs_input", "needs_input", "input_needed"),
+                ("agent_complete", "agent_failed", "approval_needed", "info"),
+            ),
+            (
+                "approval_needed",
+                ("approval_needed", "approval_required"),
+                ("agent_complete", "agent_failed", "needs_input", "info"),
+            ),
+            (
+                "Approval Needed",
+                ("approval_needed", "approval_required"),
+                ("agent_complete", "agent_failed", "needs_input", "info"),
+            ),
+        ],
+    )
+    def test_toggle_off_only_disables_matching_category(
+        self, disabled_key, disabled_types, enabled_types
+    ):
+        from services.notifications import is_notification_type_enabled
+
+        # Simulate Settings.tsx writing Title Case labels alongside schema
+        # snake_case defaults via _deep_update.
+        settings = {
+            "notifications": {
+                "agent_complete": True,
+                "agent_needs_input": True,
+                "agent_failed": True,
+                "approval_needed": True,
+                disabled_key: False,
+            }
+        }
+        for t in disabled_types:
+            assert is_notification_type_enabled(t, settings=settings) is False
+        for t in enabled_types:
+            assert is_notification_type_enabled(t, settings=settings) is True
+
+    @pytest.mark.parametrize(
+        "toggle_key,suppressed_type,allowed_type",
+        [
+            ("agent_complete", "agent_complete", "agent_failed"),
+            ("Agent Complete", "agent", "agent_failed"),
+            ("agent_failed", "agent_failed", "agent_complete"),
+            ("Agent Failed", "agent_error", "agent_complete"),
+            ("agent_needs_input", "needs_input", "agent_complete"),
+            ("Agent Needs Input", "agent_needs_input", "agent_failed"),
+        ],
+    )
+    def test_add_suppresses_non_approval_types_when_toggled_off(
+        self, tmp_path, toggle_key, suppressed_type, allowed_type
+    ):
+        mod, svc, notif_file = self._isolated_service(tmp_path)
+        settings = {
+            "notifications": {
+                "agent_complete": True,
+                "agent_needs_input": True,
+                "agent_failed": True,
+                "approval_needed": True,
+                toggle_key: False,
+            }
+        }
+        published: list[list[tuple[str, dict]]] = []
+
+        with patch.object(mod, "MYOS_DIR", tmp_path), \
+             patch.object(mod, "NOTIFICATIONS_FILE", notif_file), \
+             patch("services.settings_store.settings_store.load", return_value=settings), \
+             patch("services.push.push_service.dispatch_to_all") as mock_push, \
+             patch.object(svc, "_publish_bus_events", side_effect=published.append):
+            suppressed = svc.add(
+                type=suppressed_type,
+                title="Suppressed",
+                body="Should not be created or pushed",
+            )
+            assert suppressed is None
+            assert svc.list_all() == []
+            assert mock_push.call_count == 0
+            assert published == []
+
+            # Other notification types still work normally.
+            allowed = svc.add(
+                type=allowed_type,
+                title="Allowed",
+                body="Should still deliver",
+            )
+            assert allowed is not None
+            assert len(svc.list_all()) == 1
+            assert mock_push.call_count == 1
+            assert len(published) == 1
+            assert [ev[0] for ev in published[0]] == ["notification_added", "snapshot"]
+
+    @pytest.mark.parametrize("approval_type", ["approval_needed", "approval_required"])
+    @pytest.mark.parametrize("toggle_key", ["approval_needed", "Approval Needed"])
+    def test_approval_needed_toggle_off_keeps_in_app_record_and_suppresses_external_alerts(
+        self, tmp_path, approval_type, toggle_key
+    ):
+        mod, svc, notif_file = self._isolated_service(tmp_path)
+        settings = {
+            "notifications": {
+                "agent_complete": True,
+                "agent_needs_input": True,
+                "agent_failed": True,
+                "approval_needed": True,
+                toggle_key: False,
+            }
+        }
+        published: list[list[tuple[str, dict]]] = []
+
+        with patch.object(mod, "MYOS_DIR", tmp_path), \
+             patch.object(mod, "NOTIFICATIONS_FILE", notif_file), \
+             patch("services.settings_store.settings_store.load", return_value=settings), \
+             patch("services.push.push_service.dispatch_to_all") as mock_push, \
+             patch.object(svc, "_publish_bus_events", side_effect=published.append):
+            created = svc.add(
+                type=approval_type,
+                title="Approval needed",
+                body="Run shell command",
+                action_label="Review",
+                action_url="/",
+                metadata={"approval_id": "apr-123"},
+            )
+
+            # Mandatory in-app approval state must remain intact and accessible.
+            assert created is not None
+            assert created.type == approval_type
+            stored = svc.list_all()
+            assert len(stored) == 1
+            assert stored[0].id == created.id
+            assert stored[0].metadata.get("approval_id") == "apr-123"
+
+            # External push and live desktop alert event must be suppressed.
+            assert mock_push.call_count == 0
+            assert len(published) == 1
+            assert [ev[0] for ev in published[0]] == ["snapshot"]
+
+            # Direct _send_push defense-in-depth also respects the toggle.
+            svc._send_push(created)
+            assert mock_push.call_count == 0
+
+    def test_default_settings_deliver_all_four_types(self, tmp_path):
+        mod, svc, notif_file = self._isolated_service(tmp_path)
+        published: list[list[tuple[str, dict]]] = []
+
+        with patch.object(mod, "MYOS_DIR", tmp_path), \
+             patch.object(mod, "NOTIFICATIONS_FILE", notif_file), \
+             patch("services.settings_store.settings_store.load", return_value={}), \
+             patch("services.push.push_service.dispatch_to_all") as mock_push, \
+             patch.object(svc, "_publish_bus_events", side_effect=published.append):
+            for notif_type in (
+                "agent_complete",
+                "agent_failed",
+                "needs_input",
+                "approval_needed",
+            ):
+                created = svc.add(
+                    type=notif_type,
+                    title=f"Event {notif_type}",
+                    body="Body",
+                )
+                assert created is not None
+
+            assert len(svc.list_all()) == 4
+            assert mock_push.call_count == 4
+            assert len(published) == 4
+            for batch in published:
+                assert [ev[0] for ev in batch] == ["notification_added", "snapshot"]

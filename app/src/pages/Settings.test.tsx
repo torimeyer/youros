@@ -193,7 +193,7 @@ describe('Settings', () => {
       const box = screen.getByTestId('standing-instructions-textarea') as HTMLTextAreaElement
       fireEvent.change(box, { target: { value: 'not saved yet' } })
 
-      fireEvent.click(screen.getByRole('button', { name: 'Safety' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Permissions & Safety' }))
       expect(visible()).toEqual(['safety'])
       expect(box.value).toBe('not saved yet')
     })
@@ -2524,7 +2524,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
 
       try {
         renderSettings()
-        fireEvent.click(screen.getByRole('button', { name: 'Safety' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Permissions & Safety' }))
 
         const card = await screen.findByTestId('review-gate-settings-card')
         expect(card).toHaveTextContent('Independent review before merge')
@@ -2583,7 +2583,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
 
       try {
         renderSettings()
-        fireEvent.click(screen.getByRole('button', { name: 'Safety' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Permissions & Safety' }))
 
         await waitFor(() => {
           expect(screen.getByTestId('review-gate-enabled-toggle')).toHaveAttribute('aria-checked', 'true')
@@ -2614,7 +2614,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
 
       try {
         renderSettings()
-        fireEvent.click(screen.getByRole('button', { name: 'Safety' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Permissions & Safety' }))
 
         const previewToggle = await screen.findByTestId('review-gate-visual-preview-toggle')
         expect(previewToggle).toHaveAttribute('aria-checked', 'false')
@@ -2919,6 +2919,96 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         mockIsLikelyRemoteOrigin.mockReturnValue(false)
         vi.mocked(api.get).mockResolvedValue({})
       }
+    })
+  })
+
+  describe('Settings search & Permissions & Safety', () => {
+    it('renames Safety to Permissions & Safety in nav and section heading while preserving #safety and ?section=safety', () => {
+      const { container, unmount } = render(
+        <MemoryRouter initialEntries={['/settings?section=safety']}>
+          <Settings />
+        </MemoryRouter>,
+      )
+      const menu = within(screen.getByTestId('settings-menu'))
+      expect(menu.getByRole('button', { name: 'Permissions & Safety' })).toHaveAttribute('data-section', 'safety')
+      expect(menu.queryByRole('button', { name: 'Safety' })).not.toBeInTheDocument()
+      expect(screen.getByTestId('settings-heading-safety')).toHaveTextContent('Permissions & Safety')
+      expect(container.querySelector('[data-settings-group="safety"]')?.className).not.toBe('hidden')
+      unmount()
+
+      const hashView = render(
+        <MemoryRouter initialEntries={['/settings#safety']}>
+          <Settings />
+        </MemoryRouter>,
+      )
+      expect(hashView.container.querySelector('[data-settings-group="safety"]')?.className).not.toBe('hidden')
+    })
+
+    it('filters desktop menu and mobile picker when searching "permissions", "memory", "API key", and "theme"', () => {
+      renderSettings()
+      const searchInput = screen.getByTestId('settings-search-input') as HTMLInputElement
+      expect(searchInput.placeholder).toBe('Search settings...')
+
+      const menuSections = () =>
+        within(screen.getByTestId('settings-menu'))
+          .getAllByRole('button')
+          .map((btn) => btn.getAttribute('data-section'))
+
+      const selectSections = () =>
+        within(screen.getByTestId('settings-menu-select'))
+          .getAllByRole('option')
+          .map((opt) => (opt as HTMLOptionElement).value)
+
+      fireEvent.change(searchInput, { target: { value: 'permissions' } })
+      expect(menuSections()).toEqual(['safety'])
+      expect(selectSections()).toEqual(['safety'])
+      expect(within(screen.getByTestId('settings-menu')).getByRole('button', { name: 'Permissions & Safety' })).toBeInTheDocument()
+
+      fireEvent.change(searchInput, { target: { value: 'memory' } })
+      expect(menuSections()).toEqual(['instructions'])
+      expect(selectSections()).toEqual(['instructions'])
+
+      fireEvent.change(searchInput, { target: { value: 'API key' } })
+      expect(menuSections()).toEqual(['ai-accounts'])
+      expect(selectSections()).toEqual(['ai-accounts'])
+
+      fireEvent.change(searchInput, { target: { value: 'theme' } })
+      expect(menuSections()).toEqual(['appearance'])
+      expect(selectSections()).toEqual(['appearance'])
+    })
+
+    it('opens the matched section on Enter and clears the filter on Escape', () => {
+      const { container } = renderSettings()
+      const searchInput = screen.getByTestId('settings-search-input') as HTMLInputElement
+
+      fireEvent.change(searchInput, { target: { value: 'quiet hours' } })
+      expect(
+        within(screen.getByTestId('settings-menu'))
+          .getAllByRole('button')
+          .map((btn) => btn.getAttribute('data-section')),
+      ).toEqual(['notifications'])
+
+      fireEvent.keyDown(searchInput, { key: 'Enter' })
+      expect(container.querySelector('[data-settings-group="notifications"]')?.className).not.toBe('hidden')
+
+      fireEvent.keyDown(searchInput, { key: 'Escape' })
+      expect(searchInput.value).toBe('')
+      expect(within(screen.getByTestId('settings-menu')).getAllByRole('button').length).toBe(14)
+    })
+
+    it('shows a clean empty state with a Clear search button when nothing matches', () => {
+      renderSettings()
+      const searchInput = screen.getByTestId('settings-search-input') as HTMLInputElement
+
+      fireEvent.change(searchInput, { target: { value: 'zzzz-nonexistent-setting' } })
+      expect(screen.getByTestId('settings-search-empty')).toBeInTheDocument()
+      expect(screen.getByText('No matching settings')).toBeInTheDocument()
+      expect(screen.queryByTestId('settings-menu')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+      expect(searchInput.value).toBe('')
+      expect(screen.queryByTestId('settings-search-empty')).not.toBeInTheDocument()
+      expect(within(screen.getByTestId('settings-menu')).getAllByRole('button').length).toBe(14)
     })
   })
 })

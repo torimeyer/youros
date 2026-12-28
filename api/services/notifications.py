@@ -57,6 +57,97 @@ _SINGLETON_EVENT_TYPES: frozenset = frozenset({"roadmap_ready"})
 # toast.
 _SINGLETON_EVENT_WINDOW = timedelta(seconds=60)
 
+# Maps incoming notification types to the 4 canonical Settings notification
+# toggle categories. Types outside this map (e.g. info, reminder, briefing,
+# roadmap_ready, spec_complete, upgrade, sync) are unaffected by the 4 switches.
+_NOTIFICATION_TYPE_TO_TOGGLE: dict[str, str] = {
+    "agent": "agent_complete",
+    "agent_complete": "agent_complete",
+    "agent_completed": "agent_complete",
+    "agent_done": "agent_complete",
+    "agent_failed": "agent_failed",
+    "agent_error": "agent_failed",
+    "agent_needs_input": "agent_needs_input",
+    "needs_input": "agent_needs_input",
+    "input_needed": "agent_needs_input",
+    "agent_question": "agent_needs_input",
+    "agent_attention": "agent_needs_input",
+    "approval_needed": "approval_needed",
+    "approval_required": "approval_needed",
+}
+
+# For each canonical toggle category, check both the snake_case schema key and
+# the Title Case UI label written by Settings.tsx, plus any legacy top-level
+# notify_* aliases.
+_NOTIFICATION_TOGGLE_NESTED_KEYS: dict[str, tuple[str, ...]] = {
+    "agent_complete": ("agent_complete", "Agent Complete"),
+    "agent_failed": ("agent_failed", "Agent Failed"),
+    "agent_needs_input": ("agent_needs_input", "Agent Needs Input", "needs_input"),
+    "approval_needed": ("approval_needed", "Approval Needed"),
+}
+
+_NOTIFICATION_TOGGLE_TOP_LEVEL_KEYS: dict[str, tuple[str, ...]] = {
+    "agent_complete": ("notify_agent_complete",),
+    "agent_failed": ("notify_agent_failed",),
+    "agent_needs_input": ("notify_agent_needs_input", "notify_needs_input"),
+    "approval_needed": ("notify_approval_needed",),
+}
+
+# Toggle categories whose in-app record must NEVER be dropped even when the
+# user turns off alerts in Settings (external push / desktop alerts are still
+# suppressed, while the mandatory in-app approval state remains accessible).
+_MANDATORY_IN_APP_TOGGLE_KEYS: frozenset[str] = frozenset({"approval_needed"})
+
+
+def _resolve_notification_toggle_key(notification_type: str) -> Optional[str]:
+    """Return the canonical Settings toggle category for ``notification_type``."""
+    normalized = (notification_type or "").strip().lower()
+    return _NOTIFICATION_TYPE_TO_TOGGLE.get(normalized)
+
+
+def is_notification_type_enabled(
+    notification_type: str,
+    settings: Optional[dict] = None,
+) -> bool:
+    """Return whether Settings allows alert delivery for ``notification_type``.
+
+    Defaults to ``True`` when the type is not one of the 4 toggleable
+    categories, when the setting key is absent, or if settings cannot be loaded.
+    Checks both snake_case schema keys and Title Case labels saved by the
+    Settings UI inside ``settings["notifications"]`` so toggling a switch off
+    in either format takes effect immediately.
+    """
+    toggle_key = _resolve_notification_toggle_key(notification_type)
+    if toggle_key is None:
+        return True
+
+    if settings is None:
+        try:
+            from services.settings_store import settings_store
+
+            loaded = settings_store.load()
+        except Exception:
+            return True
+    else:
+        loaded = settings
+
+    if not isinstance(loaded, dict):
+        return True
+
+    notif_prefs = loaded.get("notifications")
+    if isinstance(notif_prefs, dict):
+        for key in _NOTIFICATION_TOGGLE_NESTED_KEYS.get(toggle_key, ()):
+            if key in notif_prefs and notif_prefs[key] is not None:
+                if not bool(notif_prefs[key]):
+                    return False
+
+    for top_key in _NOTIFICATION_TOGGLE_TOP_LEVEL_KEYS.get(toggle_key, ()):
+        if top_key in loaded and loaded[top_key] is not None:
+            if not bool(loaded[top_key]):
+                return False
+
+    return True
+
 
 class Notification:
     def __init__(
@@ -242,7 +333,12 @@ class NotificationsService:
         action_url: Optional[str] = None,
         metadata: Optional[dict] = None,
         target: Optional[str] = None,
-    ) -> Notification:
+    ) -> Optional[Notification]:
+        toggle_key = _resolve_notification_toggle_key(type)
+        alerts_enabled = is_notification_type_enabled(type)
+        if not alerts_enabled and toggle_key not in _MANDATORY_IN_APP_TOGGLE_KEYS:
+            return None
+
         with self._lock:
             notifications = self._load()
             now_iso = datetime.now(timezone.utc).isoformat()
@@ -329,9 +425,12 @@ class NotificationsService:
                             "count": prev_count + 1,
                         }
                         self._save(notifications)
-                        self._publish_live_and_snapshot(
-                            "notification_updated", existing, notifications
-                        )
+                        if alerts_enabled:
+                            self._publish_live_and_snapshot(
+                                "notification_updated", existing, notifications
+                            )
+                        else:
+                            self._publish_snapshot(notifications)
                         return existing
 
             notifications.insert(0, n)
@@ -344,13 +443,19 @@ class NotificationsService:
             self._save(notifications)
             snapshot_items = list(notifications)
 
-        # Fire a web push notification so the user sees it even when
-        # the browser tab is in the background or closed.
-        self._send_push(n)
-        # Emit the single-item live event before the full snapshot so native
-        # Mac NotificationBridge evaluates deduplication and alerts first, then
-        # reconciles unreadCount from the snapshot (and Web applies snapshot).
-        self._publish_live_and_snapshot("notification_added", n, snapshot_items)
+        if alerts_enabled:
+            # Fire a web push notification so the user sees it even when
+            # the browser tab is in the background or closed.
+            self._send_push(n)
+            # Emit the single-item live event before the full snapshot so native
+            # Mac NotificationBridge evaluates deduplication and alerts first, then
+            # reconciles unreadCount from the snapshot (and Web applies snapshot).
+            self._publish_live_and_snapshot("notification_added", n, snapshot_items)
+        else:
+            # Mandatory in-app notification (e.g. approval_needed) with alerts
+            # switched off in Settings: keep the in-app record and reconcile
+            # snapshot state without firing external push or desktop alerts.
+            self._publish_snapshot(snapshot_items)
 
         return n
 
@@ -382,6 +487,8 @@ class NotificationsService:
 
     def _send_push(self, n: "Notification") -> None:
         """Best-effort non-blocking web push delivery. Never raises."""
+        if not is_notification_type_enabled(n.type):
+            return
         try:
             from services.push import push_service
 

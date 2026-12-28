@@ -132,12 +132,20 @@ describe('ChatList', () => {
     expect(unselectedRow.className).toContain('hover:bg-slate-200/50')
     expect(unselectedRow.className).toContain('dark:hover:bg-white/[0.04]')
 
-    // Actions stay visible on mobile and reveal on hover/focus on desktop
-    const renameBtn = within(unselectedRow).getByTestId('rename-session-tab-today')
-    expect(renameBtn.parentElement?.className).toContain('opacity-100')
-    expect(renameBtn.parentElement?.className).toContain('md:opacity-0')
-    expect(renameBtn.parentElement?.className).toContain('md:group-hover:opacity-100')
-    expect(renameBtn.parentElement?.className).toContain('md:group-focus-within:opacity-100')
+    // Menu button stays visible on mobile and reveals on hover/focus on desktop
+    const menuBtn = within(unselectedRow).getByTestId('chat-row-menu-tab-today')
+    expect(menuBtn).toHaveAttribute('aria-label', 'Chat actions')
+    expect(menuBtn.className).toContain('opacity-100')
+    expect(menuBtn.className).toContain('md:opacity-0')
+    expect(menuBtn.className).toContain('md:group-hover:opacity-100')
+    expect(menuBtn.className).toContain('md:group-focus-within:opacity-100')
+
+    // Action items are collapsed until the menu is opened
+    expect(within(unselectedRow).queryByRole('menu')).not.toBeInTheDocument()
+    fireEvent.click(menuBtn)
+    expect(within(unselectedRow).getByRole('menu')).toBeInTheDocument()
+    expect(menuBtn.className).toContain('opacity-100')
+    expect(menuBtn.className).not.toContain('md:opacity-0')
   })
 
   it('strips raw XML/system tags, Claude Code pasted/command tags, markdown prefixes, and excess whitespace from chat titles', () => {
@@ -203,18 +211,27 @@ describe('ChatList', () => {
     expect(screen.queryByText('Design icon')).not.toBeInTheDocument()
   })
 
-  it('keeps rename, archive, stop, and delete actions for yourOS chats only', () => {
+  it('keeps inline stop and overflow menu actions for yourOS chats only', () => {
     const { props } = renderList()
 
-    // yourOS working tab has stop, rename, archive, delete
+    // yourOS working tab has inline stop button and compact ... menu button
     const workingTab = screen.getByTestId('tab-tab-working')
     expect(within(workingTab).getByTestId('stop-session-tab-working')).toBeInTheDocument()
-    expect(within(workingTab).getByTestId('rename-session-tab-working')).toBeInTheDocument()
-    expect(within(workingTab).getByTestId('archive-session-tab-working')).toBeInTheDocument()
-    expect(within(workingTab).getByTestId('close-tab-tab-working')).toBeInTheDocument()
+    const menuBtn = within(workingTab).getByTestId('chat-row-menu-tab-working')
+    expect(menuBtn).toBeInTheDocument()
+
+    // Rename, archive, and delete live inside the popover menu
+    expect(within(workingTab).queryByTestId('rename-session-tab-working')).not.toBeInTheDocument()
+    fireEvent.click(menuBtn)
+    const menu = within(workingTab).getByRole('menu')
+    expect(within(menu).getByTestId('rename-session-tab-working')).toBeInTheDocument()
+    expect(within(menu).getByTestId('archive-session-tab-working')).toBeInTheDocument()
+    expect(within(menu).getByTestId('close-tab-tab-working')).toBeInTheDocument()
+    expect(props.onSelectTab).not.toHaveBeenCalled()
 
     // External chat has none of those action buttons
     const externalRow = screen.getByTestId('external-chat-codex:ext-working')
+    expect(within(externalRow).queryByLabelText('Chat actions')).not.toBeInTheDocument()
     expect(within(externalRow).queryByLabelText(/Rename/i)).not.toBeInTheDocument()
     expect(within(externalRow).queryByLabelText(/Archive/i)).not.toBeInTheDocument()
     expect(within(externalRow).queryByLabelText(/Delete/i)).not.toBeInTheDocument()
@@ -223,6 +240,119 @@ describe('ChatList', () => {
     expect(props.onSelectExternalChat).toHaveBeenCalledWith(
       expect.objectContaining({ key: 'codex:ext-working' }),
     )
+  })
+
+  it('closes the row actions menu on Escape or outside click and triggers Rename, Archive, Restore, and Delete without switching chats', () => {
+    const { props } = renderList({
+      tabs: [
+        makeTab({ id: 'tab-active', name: 'Active chat', messageCount: 3, provider: 'gemini' }),
+        makeTab({ id: 'tab-archived', name: 'Old archived chat', archived: true, messageCount: 0, provider: null }),
+      ],
+      externalChats: [],
+      activeTabId: 'tab-active',
+    })
+
+    const activeRow = screen.getByTestId('tab-tab-active')
+    const menuBtn = within(activeRow).getByTestId('chat-row-menu-tab-active')
+
+    // Escape closes menu
+    fireEvent.click(menuBtn)
+    expect(within(activeRow).getByRole('menu')).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(within(activeRow).queryByRole('menu')).not.toBeInTheDocument()
+
+    // Outside click closes menu
+    fireEvent.click(menuBtn)
+    expect(within(activeRow).getByRole('menu')).toBeInTheDocument()
+    fireEvent.mouseDown(document.body)
+    expect(within(activeRow).queryByRole('menu')).not.toBeInTheDocument()
+
+    // Archive from menu does not switch chats
+    fireEvent.click(menuBtn)
+    fireEvent.click(within(activeRow).getByTestId('archive-session-tab-active'))
+    expect(props.onArchiveTab).toHaveBeenCalledWith('tab-active', true)
+    expect(props.onSelectTab).not.toHaveBeenCalled()
+    expect(within(activeRow).queryByRole('menu')).not.toBeInTheDocument()
+
+    // Rename from menu opens inline editor
+    fireEvent.click(menuBtn)
+    fireEvent.click(within(activeRow).getByTestId('rename-session-tab-active'))
+    const renameInput = within(activeRow).getByTestId('rename-input-tab-active')
+    fireEvent.change(renameInput, { target: { value: 'Renamed chat' } })
+    fireEvent.keyDown(renameInput, { key: 'Enter' })
+    expect(props.onRenameTab).toHaveBeenCalledWith('tab-active', 'Renamed chat')
+    expect(props.onSelectTab).not.toHaveBeenCalled()
+
+    // Delete on non-empty chat shows inline confirmation
+    fireEvent.click(within(activeRow).getByTestId('chat-row-menu-tab-active'))
+    fireEvent.click(within(activeRow).getByTestId('close-tab-tab-active'))
+    expect(within(activeRow).getByTestId('confirm-delete-session-tab-active')).toBeInTheDocument()
+    fireEvent.click(within(activeRow).getByTestId('confirm-delete-session-tab-active'))
+    expect(props.onDeleteTab).toHaveBeenCalledWith('tab-active')
+
+    // Archived row shows Restore instead of Archive and Rename
+    fireEvent.click(screen.getByTestId('toggle-archived-sessions'))
+    const archivedRow = screen.getByTestId('tab-tab-archived')
+    fireEvent.click(within(archivedRow).getByTestId('chat-row-menu-tab-archived'))
+    expect(within(archivedRow).queryByTestId('rename-session-tab-archived')).not.toBeInTheDocument()
+    expect(within(archivedRow).queryByTestId('archive-session-tab-archived')).not.toBeInTheDocument()
+    fireEvent.click(within(archivedRow).getByTestId('restore-session-tab-archived'))
+    expect(props.onArchiveTab).toHaveBeenCalledWith('tab-archived', false)
+  })
+
+  it('renders clean 2-line metadata with zero gray dots on idle rows and keeps message count in the tooltip', () => {
+    renderList({
+      tabs: [
+        makeTab({
+          id: 'tab-gemini',
+          name: 'Gemini idle chat',
+          provider: 'gemini',
+          messageCount: 18,
+          status: 'idle',
+          lastUpdatedAt: '2026-12-28T14:00:00Z',
+        }),
+        makeTab({
+          id: 'tab-no-provider',
+          name: 'Plain idle chat',
+          provider: null,
+          messageCount: 1,
+          status: 'idle',
+          lastUpdatedAt: '2026-12-28T14:00:00Z',
+        }),
+        makeTab({
+          id: 'tab-approval',
+          name: 'Approval chat',
+          provider: 'claude',
+          messageCount: 2,
+          status: 'needs_approval',
+          lastUpdatedAt: '2026-12-28T14:55:00Z',
+        }),
+      ],
+      externalChats: [],
+      activeTabId: 'tab-gemini',
+    })
+
+    const geminiRow = screen.getByTestId('tab-tab-gemini')
+    expect(geminiRow).toHaveAttribute('title', 'Gemini idle chat (18 messages)')
+    expect(geminiRow.querySelectorAll('span.rounded-full')).toHaveLength(0)
+    const geminiMeta = screen.getByTestId('chat-row-meta-tab-gemini')
+    expect(geminiMeta).toHaveTextContent(/^yourOS · Gemini · /)
+    expect(geminiMeta).not.toHaveTextContent('18 messages')
+
+    const plainRow = screen.getByTestId('tab-tab-no-provider')
+    expect(plainRow).toHaveAttribute('title', 'Plain idle chat (1 message)')
+    expect(plainRow.querySelectorAll('span.rounded-full')).toHaveLength(0)
+    const plainMeta = screen.getByTestId('chat-row-meta-tab-no-provider')
+    expect(plainMeta).toHaveTextContent(/^yourOS · /)
+    expect(plainMeta).not.toHaveTextContent('Gemini')
+    expect(plainMeta).not.toHaveTextContent('1 message')
+
+    // Needs approval row still renders the Amber status dot
+    const approvalRow = screen.getByTestId('tab-tab-approval')
+    const approvalDots = approvalRow.querySelectorAll('span.rounded-full')
+    expect(approvalDots).toHaveLength(1)
+    expect(approvalDots[0].className).toContain('bg-amber-500')
+    expect(approvalDots[0].className).toContain('dark:bg-[#FBBF24]')
   })
 
   it('links Search older chats to /transcripts and keeps New chat touch target', () => {

@@ -1738,11 +1738,12 @@ describe('Dashboard polish: single greeting, focus above suggestions, and pick u
     }
   })
 
-  it('shows the compact Pick up where you left off card for the most recent chat and navigates to /chat', async () => {
+  it('shows the compact Pick up where you left off card for the most recent external chat, strips raw tags, and navigates with ?live=', async () => {
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/dashboard') return Promise.resolve(mockDashboardData)
       if (path === '/dashboard/compounds') return Promise.resolve(mockCompoundsData)
       if (path === '/briefing') return Promise.resolve({ show: false, briefing: null })
+      if (path === '/chat/history') return Promise.resolve({ tabs: [] })
       if (path === '/sessions/chats') {
         return Promise.resolve({
           chats: [
@@ -1765,7 +1766,7 @@ describe('Dashboard polish: single greeting, focus above suggestions, and pick u
               id: 'newest',
               provider: 'gemini',
               app: 'Gemini CLI',
-              title: 'Polish Dashboard greeting and layout',
+              title: '<command-message>polish</command-message> Polish Dashboard greeting and layout',
               project: 'torios',
               last_active_at: '2026-12-28T17:20:00Z',
               age_seconds: 300,
@@ -1783,10 +1784,60 @@ describe('Dashboard polish: single greeting, focus above suggestions, and pick u
     const card = await screen.findByTestId('pickup-last-chat-card')
     expect(within(card).getByText('Pick up where you left off')).toBeInTheDocument()
     expect(within(card).getByText('Polish Dashboard greeting and layout')).toBeInTheDocument()
+    expect(within(card).queryByText(/command-message/)).toBeNull()
     expect(within(card).getByTestId('pickup-last-chat-meta')).toHaveTextContent('Gemini · Quiet for 5m')
 
     fireEvent.click(within(card).getByTestId('pickup-last-chat-btn'))
-    expect(mockNavigate).toHaveBeenCalledWith('/chat')
+    expect(mockNavigate).toHaveBeenCalledWith('/chat?live=gemini-cli%3Anewest')
+  })
+
+  it('picks a newer native yourOS chat tab over external live chats and navigates with ?tab=', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/dashboard') return Promise.resolve(mockDashboardData)
+      if (path === '/dashboard/compounds') return Promise.resolve(mockCompoundsData)
+      if (path === '/briefing') return Promise.resolve({ show: false, briefing: null })
+      if (path === '/sessions/chats') {
+        return Promise.resolve({
+          chats: [
+            {
+              key: 'claude:older',
+              source: 'claude',
+              id: 'older',
+              provider: 'claude',
+              app: 'Claude Code',
+              title: 'Older external chat',
+              project: 'torios',
+              last_active_at: '2026-12-28T10:00:00Z',
+              age_seconds: 3600,
+              state: 'earlier',
+              background: false,
+            },
+          ],
+        })
+      }
+      if (path === '/chat/history') {
+        return Promise.resolve({
+          tabs: [
+            {
+              id: 'tab-q4-plan',
+              name: '<system-reminder>ctx</system-reminder> Q4 release checklist',
+              messages: [{ id: 'm1', role: 'user', content: 'Let us review' }],
+              updatedAt: '2026-12-28T17:30:00Z',
+            },
+          ],
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderDashboard()
+
+    const card = await screen.findByTestId('pickup-last-chat-card')
+    expect(within(card).getByText('Q4 release checklist')).toBeInTheDocument()
+    expect(within(card).queryByText(/system-reminder/)).toBeNull()
+
+    fireEvent.click(within(card).getByTestId('pickup-last-chat-btn'))
+    expect(mockNavigate).toHaveBeenCalledWith('/chat?tab=tab-q4-plan')
   })
 
   it('omits the Pick up where you left off card cleanly when no recent chats exist or the fetch fails', async () => {

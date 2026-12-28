@@ -400,10 +400,19 @@ describe('TopBar Quick Capture and Chat pill controls', () => {
     useAppStore.setState({ osName: 'yourOS', chatOpen: false, chatWidth: 400 })
   })
 
-  it('does not render topbar-add-task-btn and keeps quick-capture-btn', () => {
+  it('does not render topbar-add-task-btn and keeps quick-capture-btn with responsive Capture label', () => {
     renderTopBar()
     expect(screen.queryByTestId('topbar-add-task-btn')).toBeNull()
-    expect(screen.getByTestId('quick-capture-btn')).toBeInTheDocument()
+    const quickCaptureBtn = screen.getByTestId('quick-capture-btn')
+    expect(quickCaptureBtn).toBeInTheDocument()
+    expect(quickCaptureBtn).toHaveAttribute('aria-label', 'Quick capture')
+    expect(quickCaptureBtn).toHaveTextContent('Capture')
+    const captureLabel = Array.from(quickCaptureBtn.querySelectorAll('span')).find(
+      (el) => el.textContent === 'Capture'
+    )
+    expect(captureLabel).toBeDefined()
+    expect(captureLabel?.className).toContain('hidden')
+    expect(captureLabel?.className).toContain('sm:inline')
   })
 
   it('renders topbar-toggle-chat-btn showing Chat when chatOpen is false and opens chat on click', () => {

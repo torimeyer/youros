@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import Projects from './Projects'
 import { useAppStore } from '../stores/app'
 import { ACTIVE_REPO_CHANGED_EVENT } from '../components/RepoSwitcher'
+import { getProjectPrefs } from '../lib/projectPrefs'
 
 vi.mock('../lib/api', () => ({
   api: {
@@ -309,6 +310,121 @@ describe('Projects page managed repositories section', () => {
       expect(mockedApiPost).toHaveBeenCalledWith('/projects/open-folder', {
         path: '/Users/dev/demo-web-app',
       })
+    })
+  })
+
+  it('pins/unpins repos and renames/resets display names without calling any backend API', async () => {
+    renderProjects()
+
+    const reposSection = await screen.findByTestId('managed-repos-section')
+    const pinBtn = within(reposSection).getByTestId('pin-repo-demo-web-app')
+    expect(pinBtn).toHaveAttribute('aria-pressed', 'false')
+    expect(pinBtn).toHaveTextContent('Pin')
+
+    fireEvent.click(pinBtn)
+    expect(pinBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(pinBtn).toHaveTextContent('Unpin')
+    expect(getProjectPrefs().pinnedPaths).toEqual(['/Users/dev/demo-web-app'])
+
+    // Rename display name
+    fireEvent.click(within(reposSection).getByTestId('rename-repo-demo-web-app'))
+    const input = within(reposSection).getByTestId('rename-input-repo-demo-web-app')
+    fireEvent.change(input, { target: { value: 'Treehouse App' } })
+    fireEvent.click(within(reposSection).getByTestId('rename-save-repo-demo-web-app'))
+
+    expect(within(reposSection).getByText('Treehouse App')).toBeInTheDocument()
+    expect(within(reposSection).getByText('Folder: demo-web-app')).toBeInTheDocument()
+    expect(getProjectPrefs().nicknames['/Users/dev/demo-web-app']).toBe('Treehouse App')
+
+    // Search matches both custom nickname and real folder name
+    const searchInput = screen.getByTestId('projects-search-input')
+    fireEvent.change(searchInput, { target: { value: 'Treehouse App' } })
+    expect(within(reposSection).getByText('Treehouse App')).toBeInTheDocument()
+    expect(within(reposSection).queryByText('torios')).not.toBeInTheDocument()
+
+    fireEvent.change(searchInput, { target: { value: 'demo-web-app' } })
+    expect(within(reposSection).getByText('Treehouse App')).toBeInTheDocument()
+    fireEvent.change(searchInput, { target: { value: '' } })
+
+    // Reset name restores original folder name
+    fireEvent.click(within(reposSection).getByTestId('reset-name-repo-demo-web-app'))
+    expect(within(reposSection).queryByText('Treehouse App')).not.toBeInTheDocument()
+    expect(within(reposSection).getByText('demo-web-app')).toBeInTheDocument()
+    expect(getProjectPrefs().nicknames['/Users/dev/demo-web-app']).toBeUndefined()
+
+    // Unpin restores unpinned state
+    fireEvent.click(within(reposSection).getByTestId('pin-repo-demo-web-app'))
+    expect(getProjectPrefs().pinnedPaths).toEqual([])
+
+    // No backend mutation calls were made for pin or rename
+    expect(mockedApiPost).not.toHaveBeenCalled()
+    expect(mockedApiDelete).not.toHaveBeenCalled()
+  })
+
+  it('keeps independent nicknames and pins for identically named repo folders', async () => {
+    const duplicateRepos = [
+      {
+        name: 'app',
+        path: '/Users/dev/work/app',
+        is_active: true,
+        branch: 'main',
+        ostk_initialized: true,
+        ostk_socket_live: false,
+      },
+      {
+        name: 'app',
+        path: '/Users/dev/personal/app',
+        is_active: false,
+        branch: 'feat/fun',
+        ostk_initialized: false,
+        ostk_socket_live: false,
+      },
+    ]
+    useAppStore.setState({ activeRepoPath: '/Users/dev/work/app' })
+    mockEndpoints(duplicateRepos, '/Users/dev/work/app')
+
+    renderProjects()
+
+    const reposSection = await screen.findByTestId('managed-repos-section')
+    const renameButtons = within(reposSection).getAllByTestId('rename-repo-app')
+    expect(renameButtons).toHaveLength(2)
+
+    // Rename only the second folder (/Users/dev/personal/app)
+    fireEvent.click(renameButtons[1])
+    const input = within(reposSection).getByTestId('rename-input-repo-app')
+    fireEvent.change(input, { target: { value: 'Personal App' } })
+    fireEvent.click(within(reposSection).getByTestId('rename-save-repo-app'))
+
+    // Pin only the first folder (/Users/dev/work/app)
+    const pinButtons = within(reposSection).getAllByTestId('pin-repo-app')
+    fireEvent.click(pinButtons[0])
+
+    expect(getProjectPrefs().nicknames).toEqual({
+      '/Users/dev/personal/app': 'Personal App',
+    })
+    expect(getProjectPrefs().pinnedPaths).toEqual(['/Users/dev/work/app'])
+    expect(within(reposSection).getByText('Personal App')).toBeInTheDocument()
+    expect(within(reposSection).getByText('app')).toBeInTheDocument()
+  })
+
+  it('records recent project only when switching succeeds from Projects page', async () => {
+    mockedApiPost.mockRejectedValueOnce(new Error('Switch error'))
+    renderProjects()
+
+    const switchBtn = await screen.findByTestId('switch-repo-demo-web-app')
+    fireEvent.click(switchBtn)
+
+    await screen.findByTestId('repo-action-error')
+    expect(getProjectPrefs().recentPaths).toEqual([])
+
+    mockedApiPost.mockResolvedValueOnce({
+      active_repo_path: '/Users/dev/demo-web-app',
+      name: 'demo-web-app',
+    })
+    fireEvent.click(screen.getByTestId('switch-repo-demo-web-app'))
+
+    await waitFor(() => {
+      expect(getProjectPrefs().recentPaths).toEqual(['/Users/dev/demo-web-app'])
     })
   })
 })

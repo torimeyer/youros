@@ -206,7 +206,8 @@ describe('Settings integration: Feature toggles in Sidebar', () => {
 
   it('shows Core items when all features are enabled', () => {
     renderSidebar()
-    expect(screen.getByText('Projects')).toBeInTheDocument()
+    expect(screen.getByText('Plans')).toBeInTheDocument()
+    expect(screen.getByText('Tasks')).toBeInTheDocument()
     expect(screen.getByText('Chat')).toBeInTheDocument()
     expect(screen.getByText('Agents')).toBeInTheDocument()
   })

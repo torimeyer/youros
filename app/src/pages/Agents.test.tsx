@@ -1,7 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, within, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
-import Agents, { friendlyAgentName, isMainSession, isUserSpawnedAgent } from './Agents'
+import Agents, {
+  friendlyAgentName,
+  isMainSession,
+  isUserSpawnedAgent,
+  shouldFireBrowserNotification,
+} from './Agents'
 import Sessions from './Sessions'
 import Activity from './Activity'
 import { useLocksStore } from '../stores/locksStore'
@@ -8297,5 +8302,84 @@ describe('Agents page - stale lock separation, reservation details, idle state, 
     const budgetBars = screen.getAllByTestId('budget-bar')
     expect(budgetBars).toHaveLength(1)
     expect(budgetBars[0]).toHaveTextContent('25.0k / 100k (25%)')
+  })
+
+  it('keeps a 3-hour-old terminal session reservation in active reservations when the server has not marked it stale', async () => {
+    const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString()
+    useLocksStore.setState({
+      locks: [
+        {
+          name: 'long-running-refactor-55',
+          holder: 'cli:12345',
+          created_at: threeHoursAgo,
+        },
+      ],
+      wsConnected: true,
+    })
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/agents/templates') return { templates: [] }
+      if (path === '/sessions/coordination') return { sessions: [], locks: [], events: [], conflicts: [] }
+      return {}
+    })
+
+    render(<MemoryRouter initialEntries={['/agents']}><Agents /></MemoryRouter>)
+
+    const locksCol = await screen.findByTestId('locks-column')
+    expect(within(locksCol).getByText('Long running refactor')).toBeInTheDocument()
+    expect(within(locksCol).getByText('Reserved by a terminal session')).toBeInTheDocument()
+    expect(screen.queryByTestId('stale-locks-section')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('stale-locks-toggle')).not.toBeInTheDocument()
+  })
+
+  it('still shows file conflict warnings and today summary when no background agent is running', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/agents/templates') return { templates: [] }
+      if (path === '/sessions/coordination') {
+        return {
+          sessions: [],
+          locks: [],
+          events: [],
+          conflicts: [{ path: 'src/shared.ts', session_ids: ['cli:100', 'cli:200'] }],
+        }
+      }
+      if (path === '/sessions/digest') {
+        return {
+          sessions: [
+            {
+              session_id: 'cli:100',
+              label: 'Terminal',
+              activity_count: 3,
+              files_touched: ['src/shared.ts'],
+              recent_activity: 'Edited shared.ts',
+            },
+          ],
+          closed_tasks_today: [
+            { id: '→401', title: 'Shipped cleanup', closed_at: '2026-04-10T10:00:00Z' },
+          ],
+          generated_at: '2026-04-10T10:05:00Z',
+        }
+      }
+      return {}
+    })
+
+    render(<MemoryRouter initialEntries={['/agents']}><Agents /></MemoryRouter>)
+
+    expect(await screen.findByTestId('empty-state')).toBeInTheDocument()
+    expect(await screen.findByTestId('conflicts-strip')).toBeInTheDocument()
+    expect(screen.getByTestId('conflict-path')).toHaveTextContent('shared.ts')
+    expect(await screen.findByTestId('today-digest-panel')).toBeInTheDocument()
+  })
+
+  it('respects Agent Complete and Agent Failed settings preferences for direct browser notifications', () => {
+    expect(shouldFireBrowserNotification('completed', undefined)).toBe(true)
+    expect(shouldFireBrowserNotification('failed', {})).toBe(true)
+    expect(shouldFireBrowserNotification('completed', { 'Agent Complete': false })).toBe(false)
+    expect(shouldFireBrowserNotification('failed', { 'Agent Complete': false })).toBe(true)
+    expect(shouldFireBrowserNotification('failed', { 'Agent Failed': false })).toBe(false)
+    expect(shouldFireBrowserNotification('completed', { 'Agent Failed': false })).toBe(true)
+    expect(shouldFireBrowserNotification('completed', { notify_agent_complete: false })).toBe(false)
+    expect(shouldFireBrowserNotification('failed', { notify_agent_failed: false })).toBe(false)
   })
 })

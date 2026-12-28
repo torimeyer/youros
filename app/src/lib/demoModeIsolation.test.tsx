@@ -119,9 +119,11 @@ describe('Demo Mode complete storage & network isolation', () => {
     expect(JSON.stringify(storeInDemo)).not.toContain(PRIVATE_REPO_PATH_SECRET)
 
     // Store mutations in Demo Mode must NOT write to localStorage.
+    // Chat now defaults to closed, so explicitly open it to verify Demo Mode chat isolation.
     act(() => {
       useAppStore.getState().setActiveRepoPath('/demo/sample-repo')
       useAppStore.getState().setOsName('DemoRenamedOS')
+      useAppStore.setState({ chatOpen: true })
     })
 
     // Render Tasks, Agents, and ChatPanel in Demo Mode.

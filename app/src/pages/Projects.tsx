@@ -24,6 +24,16 @@ import {
   unhideProjectPath,
   HIDDEN_PROJECTS_CHANGED_EVENT,
 } from '../lib/hiddenProjects';
+import {
+  getProjectDisplayName,
+  getProjectPrefs,
+  isProjectPinned,
+  PROJECT_PREFS_CHANGED_EVENT,
+  recordRecentProject,
+  setProjectNickname,
+  toggleProjectPin,
+  type ProjectPrefs,
+} from '../lib/projectPrefs';
 
 interface Project {
   name: string;
@@ -135,6 +145,9 @@ export default function Projects() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [hiddenPaths, setHiddenPaths] = useState<string[]>(() => getHiddenProjectPaths());
   const [hiddenSectionOpen, setHiddenSectionOpen] = useState(false);
+  const [projectPrefs, setProjectPrefs] = useState<ProjectPrefs>(() => getProjectPrefs());
+  const [editingNicknamePath, setEditingNicknamePath] = useState<string | null>(null);
+  const [nicknameDraft, setNicknameDraft] = useState('');
 
   const effectiveActivePath = activeRepoPath ?? fetchedActivePath;
 
@@ -198,9 +211,14 @@ export default function Projects() {
     const onHiddenProjectsChanged = () => {
       setHiddenPaths(getHiddenProjectPaths());
     };
+    const onProjectPrefsChanged = () => {
+      setProjectPrefs(getProjectPrefs());
+    };
     window.addEventListener(HIDDEN_PROJECTS_CHANGED_EVENT, onHiddenProjectsChanged);
+    window.addEventListener(PROJECT_PREFS_CHANGED_EVENT, onProjectPrefsChanged);
     return () => {
       window.removeEventListener(HIDDEN_PROJECTS_CHANGED_EVENT, onHiddenProjectsChanged);
+      window.removeEventListener(PROJECT_PREFS_CHANGED_EVENT, onProjectPrefsChanged);
     };
   }, []);
 
@@ -233,6 +251,7 @@ export default function Projects() {
         res && typeof res.active_repo_path === 'string' && res.active_repo_path
           ? res.active_repo_path
           : targetPath;
+      setProjectPrefs(recordRecentProject(resolved));
       setActiveRepoPath(resolved);
       setFetchedActivePath(resolved);
       setRepos((prev) =>
@@ -354,6 +373,34 @@ export default function Projects() {
     setHiddenPaths(unhideProjectPath(path));
   };
 
+  const handleTogglePin = (path: string) => {
+    setProjectPrefs(toggleProjectPin(path));
+  };
+
+  const handleStartRename = (path: string, fallbackName: string) => {
+    setEditingNicknamePath(path);
+    setNicknameDraft(getProjectDisplayName(path, fallbackName, projectPrefs.nicknames));
+  };
+
+  const handleSaveRename = (path: string) => {
+    setProjectPrefs(setProjectNickname(path, nicknameDraft));
+    setEditingNicknamePath(null);
+    setNicknameDraft('');
+  };
+
+  const handleResetRename = (path: string) => {
+    setProjectPrefs(setProjectNickname(path, ''));
+    if (editingNicknamePath === path) {
+      setEditingNicknamePath(null);
+      setNicknameDraft('');
+    }
+  };
+
+  const handleCancelRename = () => {
+    setEditingNicknamePath(null);
+    setNicknameDraft('');
+  };
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const { visibleRepos, hiddenRepos } = useMemo(() => {
@@ -376,19 +423,23 @@ export default function Projects() {
   const filteredRepos = useMemo(() => {
     if (!normalizedQuery) return visibleRepos;
     return visibleRepos.filter((repo) => {
+      const displayName = getProjectDisplayName(repo.path, repo.name, projectPrefs.nicknames);
+      const displayMatch = displayName.toLowerCase().includes(normalizedQuery);
       const nameMatch = repo.name.toLowerCase().includes(normalizedQuery);
       const pathMatch = repo.path.toLowerCase().includes(normalizedQuery);
       const branchMatch = (repo.branch ?? '').toLowerCase().includes(normalizedQuery);
-      return nameMatch || pathMatch || branchMatch;
+      return displayMatch || nameMatch || pathMatch || branchMatch;
     });
-  }, [visibleRepos, normalizedQuery]);
+  }, [visibleRepos, normalizedQuery, projectPrefs.nicknames]);
 
   const visibleProjects = useMemo(() => {
     return projects.filter((p) => {
       if (pillarFilter && p.pillar !== pillarFilter) return false;
       if (!normalizedQuery) return true;
       const cfg = typeConfig[p.project_type] || typeConfig.folder;
+      const displayName = getProjectDisplayName(p.path, p.name, projectPrefs.nicknames);
       return (
+        displayName.toLowerCase().includes(normalizedQuery) ||
         p.name.toLowerCase().includes(normalizedQuery) ||
         p.path.toLowerCase().includes(normalizedQuery) ||
         (p.description ?? '').toLowerCase().includes(normalizedQuery) ||
@@ -396,7 +447,7 @@ export default function Projects() {
         cfg.label.toLowerCase().includes(normalizedQuery)
       );
     });
-  }, [projects, pillarFilter, normalizedQuery]);
+  }, [projects, pillarFilter, normalizedQuery, projectPrefs.nicknames]);
 
   const hasBothSections = repos.length > 0 && projects.length > 0;
   const showReposSection =
@@ -767,10 +818,19 @@ export default function Projects() {
               const isSwitching = switchingPath === repo.path;
               const isInitializing = initializingPath === repo.path;
               const isOpening = openingPath === repo.path;
+              const displayName = getProjectDisplayName(
+                repo.path,
+                repo.name,
+                projectPrefs.nicknames,
+              );
+              const hasNickname = displayName !== repo.name;
+              const isPinned = isProjectPinned(repo.path, projectPrefs);
+              const isEditingName = editingNicknamePath === repo.path;
 
               return (
                 <div
                   key={repo.path}
+                  data-repo-path={repo.path}
                   className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 px-4 py-3.5 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -785,9 +845,24 @@ export default function Projects() {
                         <Icon name={isActive ? 'check_circle' : 'folder'} size={18} />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <h3 className="text-sm font-mono font-semibold text-slate-900 dark:text-white">
-                          {repo.name}
-                        </h3>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <h3 className="text-sm font-mono font-semibold text-slate-900 dark:text-white truncate">
+                            {displayName}
+                          </h3>
+                          {isPinned && (
+                            <Icon
+                              name="star"
+                              filled
+                              size={14}
+                              className="text-amber-500 dark:text-amber-400 shrink-0"
+                            />
+                          )}
+                        </div>
+                        {hasNickname && (
+                          <p className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                            Folder: {repo.name}
+                          </p>
+                        )}
                         <p
                           title={repo.path}
                           className="text-xs font-mono text-slate-500 dark:text-slate-400 break-all mt-0.5"
@@ -873,6 +948,49 @@ export default function Projects() {
 
                       <button
                         type="button"
+                        data-testid={`pin-repo-${repo.name}`}
+                        data-repo-path={repo.path}
+                        aria-pressed={isPinned}
+                        title={isPinned ? 'Unpin favorite' : 'Pin to favorites'}
+                        onClick={() => handleTogglePin(repo.path)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                          isPinned
+                            ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
+                            : 'border-slate-200 dark:border-slate-700 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        <Icon name="star" filled={isPinned} size={14} />
+                        <span>{isPinned ? 'Unpin' : 'Pin'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid={`rename-repo-${repo.name}`}
+                        data-repo-path={repo.path}
+                        title="Change display name in yourOS (does not rename the folder on disk)"
+                        onClick={() => handleStartRename(repo.path, repo.name)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                      >
+                        <Icon name="edit" size={14} />
+                        <span>Rename display name</span>
+                      </button>
+
+                      {hasNickname && !isEditingName && (
+                        <button
+                          type="button"
+                          data-testid={`reset-name-repo-${repo.name}`}
+                          data-repo-path={repo.path}
+                          title="Restore original folder name"
+                          onClick={() => handleResetRename(repo.path)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                        >
+                          <Icon name="undo" size={14} />
+                          <span>Reset name</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
                         data-testid={`open-folder-repo-${repo.name}`}
                         title={openFolderLabel}
                         disabled={isOpening}
@@ -899,6 +1017,63 @@ export default function Projects() {
                       )}
                     </div>
                   </div>
+
+                  {isEditingName && (
+                    <form
+                      data-testid={`rename-form-repo-${repo.name}`}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleSaveRename(repo.path);
+                      }}
+                      className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={nicknameDraft}
+                          onChange={(e) => setNicknameDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              handleCancelRename();
+                            }
+                          }}
+                          placeholder={repo.name}
+                          aria-label={`Display name for ${repo.name}`}
+                          data-testid={`rename-input-repo-${repo.name}`}
+                          autoFocus
+                          className="flex-1 min-w-[180px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-500/60"
+                        />
+                        <button
+                          type="submit"
+                          data-testid={`rename-save-repo-${repo.name}`}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer"
+                        >
+                          Save
+                        </button>
+                        {hasNickname && (
+                          <button
+                            type="button"
+                            data-testid={`rename-reset-repo-${repo.name}`}
+                            onClick={() => handleResetRename(repo.path)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                          >
+                            Reset name
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleCancelRename}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 transition-colors cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Display name only. Does not rename the folder on disk or change git branches.
+                      </p>
+                    </form>
+                  )}
                 </div>
               );
             })}
@@ -1024,6 +1199,14 @@ export default function Projects() {
               const isBulkChecked = bulkMode && bulkSelected.has(project.name);
               const isAlreadyActiveRepo = effectiveActivePath === project.path;
               const isSwitchingThis = switchingPath === project.path;
+              const displayName = getProjectDisplayName(
+                project.path,
+                project.name,
+                projectPrefs.nicknames,
+              );
+              const hasNickname = displayName !== project.name;
+              const isPinned = isProjectPinned(project.path, projectPrefs);
+              const isEditingName = editingNicknamePath === project.path;
               const handleCardActivate = () => {
                 if (bulkMode) {
                   handleToggleBulkSelect(project.name);
@@ -1049,7 +1232,8 @@ export default function Projects() {
 
               return (
                 <div
-                  key={project.name}
+                  key={project.path}
+                  data-repo-path={project.path}
                   className={`rounded-xl border bg-white dark:bg-slate-900/50 transition-colors ${
                     isSelected || isBulkChecked
                       ? 'border-blue-500/50 ring-1 ring-blue-500/30'
@@ -1089,9 +1273,24 @@ export default function Projects() {
                           <Icon name={cfg.icon} size={18} />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <h3 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                            {project.name}
-                          </h3>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <h3 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                              {displayName}
+                            </h3>
+                            {isPinned && (
+                              <Icon
+                                name="star"
+                                filled
+                                size={14}
+                                className="text-amber-500 dark:text-amber-400 shrink-0"
+                              />
+                            )}
+                          </div>
+                          {hasNickname && (
+                            <p className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                              Folder: {project.name}
+                            </p>
+                          )}
                           <p
                             title={project.path}
                             className="text-xs font-mono text-slate-500 dark:text-slate-400 break-all mt-0.5"
@@ -1207,6 +1406,52 @@ export default function Projects() {
                         )}
                         <button
                           type="button"
+                          data-testid={`project-pin-${project.name}`}
+                          data-repo-path={project.path}
+                          aria-pressed={isPinned}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleTogglePin(project.path);
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                            isPinned
+                              ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          <Icon name="star" filled={isPinned} size={14} />
+                          <span>{isPinned ? 'Unpin' : 'Pin'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`project-rename-${project.name}`}
+                          data-repo-path={project.path}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleStartRename(project.path, project.name);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 transition-colors cursor-pointer"
+                        >
+                          <Icon name="edit" size={14} />
+                          <span>Rename display name</span>
+                        </button>
+                        {hasNickname && !isEditingName && (
+                          <button
+                            type="button"
+                            data-testid={`project-reset-name-${project.name}`}
+                            data-repo-path={project.path}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleResetRename(project.path);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 transition-colors cursor-pointer"
+                          >
+                            <Icon name="undo" size={14} />
+                            <span>Reset name</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
                           data-testid={`project-copy-path-${project.name}`}
                           onClick={handleCopyPath}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 transition-colors cursor-pointer"
@@ -1230,6 +1475,63 @@ export default function Projects() {
                           <span>Move to Trash</span>
                         </button>
                       </div>
+
+                      {isEditingName && (
+                        <form
+                          data-testid={`project-rename-form-${project.name}`}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            handleSaveRename(project.path);
+                          }}
+                          className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              value={nicknameDraft}
+                              onChange={(e) => setNicknameDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  handleCancelRename();
+                                }
+                              }}
+                              placeholder={project.name}
+                              aria-label={`Display name for ${project.name}`}
+                              data-testid={`project-rename-input-${project.name}`}
+                              autoFocus
+                              className="flex-1 min-w-[180px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-500/60"
+                            />
+                            <button
+                              type="submit"
+                              data-testid={`project-rename-save-${project.name}`}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer"
+                            >
+                              Save
+                            </button>
+                            {hasNickname && (
+                              <button
+                                type="button"
+                                data-testid={`project-rename-reset-${project.name}`}
+                                onClick={() => handleResetRename(project.path)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                              >
+                                Reset name
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={handleCancelRename}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 transition-colors cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Display name only. Does not rename the folder on disk or change git branches.
+                          </p>
+                        </form>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1334,33 +1636,46 @@ export default function Projects() {
 
           {hiddenSectionOpen && (
             <div className="border-t border-slate-200 dark:border-slate-800 px-4 py-3 space-y-2">
-              {hiddenRepos.map((repo) => (
-                <div
-                  key={repo.path}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/60 px-3.5 py-2.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-mono font-medium text-slate-700 dark:text-slate-300 truncate">
-                      {repo.name}
-                    </div>
-                    <div
-                      title={repo.path}
-                      className="text-xs font-mono text-slate-500 dark:text-slate-400 break-all mt-0.5"
-                    >
-                      {repo.path}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid={`unhide-repo-${repo.name}`}
-                    onClick={() => handleUnhideRepo(repo.path)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer shrink-0"
+              {hiddenRepos.map((repo) => {
+                const hiddenDisplayName = getProjectDisplayName(
+                  repo.path,
+                  repo.name,
+                  projectPrefs.nicknames,
+                );
+                const hiddenHasNickname = hiddenDisplayName !== repo.name;
+                return (
+                  <div
+                    key={repo.path}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/60 px-3.5 py-2.5"
                   >
-                    <Icon name="visibility" size={14} />
-                    <span>Show again</span>
-                  </button>
-                </div>
-              ))}
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-mono font-medium text-slate-700 dark:text-slate-300 truncate">
+                        {hiddenDisplayName}
+                      </div>
+                      {hiddenHasNickname && (
+                        <div className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                          Folder: {repo.name}
+                        </div>
+                      )}
+                      <div
+                        title={repo.path}
+                        className="text-xs font-mono text-slate-500 dark:text-slate-400 break-all mt-0.5"
+                      >
+                        {repo.path}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`unhide-repo-${repo.name}`}
+                      onClick={() => handleUnhideRepo(repo.path)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer shrink-0"
+                    >
+                      <Icon name="visibility" size={14} />
+                      <span>Show again</span>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>

@@ -49,6 +49,7 @@ from services.spec_report_tokens import (
     revoke_handoff_token,
     verify_handoff_token,
 )
+from services.task_source_store import task_source_store
 from services.tracing import trace_event
 from services.youros_paths import youros_home
 
@@ -60,6 +61,58 @@ router = APIRouter(tags=["specs"])
 def _effective_repo_root() -> Path:
     """Return the active repository root (falling back to config.PROJECT_ROOT)."""
     return ostk_module.get_effective_root()
+
+
+def _resolve_origin_plan_id_for_spec(
+    spec_path: str, spec_text: Optional[str] = None
+) -> Optional[str]:
+    """Return the stable plan or spec ID for a spec file.
+
+    Prefers the frontmatter ``spec_id`` (for example ``S042``) and falls back
+    to the spec path when no frontmatter ID is present.
+    """
+    text = spec_text
+    if text is None and spec_path:
+        try:
+            p = Path(os.path.expanduser(spec_path))
+            full = p if p.is_absolute() else (_effective_repo_root() / spec_path)
+            if full.is_file():
+                text = full.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = None
+    if text:
+        fm_id = (read_frontmatter_value(text, "spec_id") or "").strip().upper()
+        if fm_id:
+            return fm_id
+    cleaned = (spec_path or "").strip()
+    return cleaned or None
+
+
+def _record_tasks_origin_plan(
+    task_ids: list[str],
+    origin_plan_id: Optional[str],
+    repo_path: Optional[str] = None,
+) -> None:
+    """Persist origin_plan_id for tasks created from or linked to a spec/plan."""
+    if not origin_plan_id or not task_ids:
+        return
+    effective_repo = repo_path or getattr(ostk, "cwd", None) or str(_effective_repo_root())
+    for tid in task_ids:
+        norm = str(tid or "").strip().lstrip("→")
+        if norm:
+            try:
+                task_source_store.set_task_origin_plan(
+                    norm,
+                    origin_plan_id,
+                    repo_path=effective_repo,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "failed to persist origin_plan_id %s for task %s: %s",
+                    origin_plan_id,
+                    norm,
+                    exc,
+                )
 
 
 # Model used for acceptance-criteria drafting. Haiku produces the same
@@ -2786,10 +2839,15 @@ async def import_spec(body: SpeckitImport):
         except OstkError:
             pass
 
+    spec_target_path = promoted_path or draft_path
+    if created_task_ids:
+        origin_id = _resolve_origin_plan_id_for_spec(spec_target_path)
+        _record_tasks_origin_plan(created_task_ids, origin_id)
+
     trace_event("spec_imported", path=draft_path, format="speckit", task_count=len(tasks))
     return {
-        "id": promoted_path or draft_path,
-        "path": promoted_path or draft_path,
+        "id": spec_target_path,
+        "path": spec_target_path,
         "status": status,
         "task_ids": created_task_ids,
         "title": spec["title"],
@@ -3338,6 +3396,13 @@ async def decompose_spec_kernel(spec_path: str, body: DecomposeKernelBody):
     _validate_doc_path(spec_path)
     try:
         result = await ostk.doc_decompose(spec_path, auto=body.auto)
+        if isinstance(result, dict):
+            raw_ids = result.get("task_ids") or []
+            if isinstance(raw_ids, list) and raw_ids:
+                origin_id = _resolve_origin_plan_id_for_spec(spec_path)
+                _record_tasks_origin_plan(
+                    [str(tid) for tid in raw_ids if tid], origin_id
+                )
         return result
     except OstkError as e:
         if any(word in str(e).lower() for word in ("timed out", "unavailable", "connection")):
@@ -3654,6 +3719,8 @@ async def claim_spec(spec_path: str, body: _ClaimBody):
             str(abs_spec) if abs_spec.is_absolute() else spec_path,
             task_ids,
         )
+        origin_id = _resolve_origin_plan_id_for_spec(spec_path)
+        _record_tasks_origin_plan(task_ids, origin_id)
 
     _save_assignments()
 
@@ -4110,6 +4177,8 @@ async def _build_fallback_from_acceptance_criteria(
     # list_docs / spec_tasks calls see the link and do not double-create
     # on a second Build it click.
     if created_ids:
+        origin_id = _resolve_origin_plan_id_for_spec(spec_path, spec_text=text)
+        _record_tasks_origin_plan(created_ids, origin_id)
         try:
             ostk._write_tasks_to_frontmatter(spec_path, created_ids)
         except Exception:
@@ -4774,6 +4843,9 @@ async def build_spec(spec_path: str, model: Optional[str] = None, preview: bool 
         if spec_path not in _spec_claims:
             _spec_claims[spec_path] = []
         _spec_claims[spec_path].append(_build_claim)
+        if _build_task_ids:
+            _origin_id = _resolve_origin_plan_id_for_spec(spec_path, spec_text=spec_text)
+            _record_tasks_origin_plan(_build_task_ids, _origin_id)
     except Exception:
         logger.exception("build_spec: failed to record build claim for %s", spec_path)
 

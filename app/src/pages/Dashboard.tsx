@@ -16,6 +16,7 @@ import { Card, SkeletonLine } from '../components/ui';
 import { api } from '../lib/api';
 import { isDemoMode } from '../lib/demoMode';
 import { PROVIDER_NAMES, quietLabel, type LiveChat } from '../lib/liveChats';
+import { formatDisplayTitle } from '../components/ChatList';
 import { reportError } from '../lib/reportError';
 import { renderMarkdown } from '../lib/markdown';
 import {
@@ -246,24 +247,94 @@ interface CalendarEvent {
 const focusIcons = ['code', 'mail', 'smart_toy', 'target', 'bolt'];
 const focusIconBadgeClass = 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300';
 
-function pickMostRecentChat(chats: unknown): LiveChat | null {
-  if (!Array.isArray(chats) || chats.length === 0) return null;
-  const valid = chats.filter(
-    (c): c is LiveChat =>
-      Boolean(c) &&
-      typeof c === 'object' &&
-      (typeof (c as LiveChat).title === 'string' || typeof (c as LiveChat).id === 'string'),
-  );
-  if (valid.length === 0) return null;
-  const sorted = [...valid].sort((a, b) => {
-    const aAge = typeof a.age_seconds === 'number' && Number.isFinite(a.age_seconds) ? a.age_seconds : Number.POSITIVE_INFINITY;
-    const bAge = typeof b.age_seconds === 'number' && Number.isFinite(b.age_seconds) ? b.age_seconds : Number.POSITIVE_INFINITY;
-    if (aAge !== bAge) return aAge - bAge;
-    const aTime = a.last_active_at ? Date.parse(a.last_active_at) : 0;
-    const bTime = b.last_active_at ? Date.parse(b.last_active_at) : 0;
-    return bTime - aTime;
+interface NativeChatTabSummary {
+  id: string;
+  name?: string;
+  messages?: unknown[];
+  updatedAt?: string;
+  updated_at?: string;
+  archived?: boolean;
+}
+
+interface RecentPickupChat {
+  kind: 'live' | 'tab';
+  id: string;
+  source?: string;
+  title: string;
+  providerLabel: string;
+  state?: LiveChat['state'];
+  ageSeconds?: number;
+  sortMs: number;
+}
+
+function pickMostRecentConversation(
+  chats: unknown,
+  tabs: unknown,
+): RecentPickupChat | null {
+  const candidates: RecentPickupChat[] = [];
+
+  if (Array.isArray(chats)) {
+    for (const raw of chats) {
+      if (!raw || typeof raw !== 'object') continue;
+      const c = raw as LiveChat;
+      if (typeof c.id !== 'string' && typeof c.title !== 'string') continue;
+      const parsedMs = c.last_active_at ? Date.parse(c.last_active_at) : Number.NaN;
+      const ageSeconds =
+        typeof c.age_seconds === 'number' && Number.isFinite(c.age_seconds)
+          ? c.age_seconds
+          : undefined;
+      const sortMs = Number.isFinite(parsedMs)
+        ? parsedMs
+        : ageSeconds !== undefined
+          ? Date.now() - ageSeconds * 1000
+          : 0;
+      candidates.push({
+        kind: 'live',
+        id: c.id,
+        source: c.source,
+        title: c.title || '',
+        providerLabel: PROVIDER_NAMES[c.provider] || c.provider || 'Chat',
+        state: c.state,
+        ageSeconds,
+        sortMs,
+      });
+    }
+  }
+
+  if (Array.isArray(tabs)) {
+    for (const raw of tabs) {
+      if (!raw || typeof raw !== 'object') continue;
+      const tab = raw as NativeChatTabSummary;
+      if (typeof tab.id !== 'string' || !tab.id.trim() || tab.archived) continue;
+      const cleanedTitle = formatDisplayTitle(tab.name);
+      if (Array.isArray(tab.messages) && tab.messages.length === 0 && cleanedTitle === 'New chat') {
+        continue;
+      }
+      const rawTs = tab.updatedAt || tab.updated_at;
+      const parsedMs = rawTs ? Date.parse(rawTs) : Number.NaN;
+      const sortMs = Number.isFinite(parsedMs) ? parsedMs : 0;
+      const ageSeconds = Number.isFinite(parsedMs)
+        ? Math.max(0, Math.floor((Date.now() - parsedMs) / 1000))
+        : undefined;
+      candidates.push({
+        kind: 'tab',
+        id: tab.id,
+        title: tab.name || '',
+        providerLabel: 'yourOS',
+        ageSeconds,
+        sortMs,
+      });
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => {
+    if (b.sortMs !== a.sortMs) return b.sortMs - a.sortMs;
+    const aAge = a.ageSeconds ?? Number.POSITIVE_INFINITY;
+    const bAge = b.ageSeconds ?? Number.POSITIVE_INFINITY;
+    return aAge - bAge;
   });
-  return sorted[0] ?? null;
+  return candidates[0] ?? null;
 }
 
 // Calendar widget range. Drives the agenda/day/week selector on the
@@ -353,11 +424,19 @@ export default function Dashboard() {
   const [quickAddTaskOpen, setQuickAddTaskOpen] = useState(false);
   const [quickSpawnOpen, setQuickSpawnOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
-  const [wrapupMobileDetailsOpen, setWrapupMobileDetailsOpen] = useState(false);
-  const [recentChat, setRecentChat] = useState<LiveChat | null>(null);
+  const [expandedWrapupSection, setExpandedWrapupSection] = useState<
+    'closed' | 'carry_over' | 'agents' | 'commits' | null
+  >(null);
+  const [recentChat, setRecentChat] = useState<RecentPickupChat | null>(null);
 
   const toggleWrapupSection = (key: string) => {
     setWrapupExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const toggleExpandedWrapupSection = (
+    section: 'closed' | 'carry_over' | 'agents' | 'commits',
+  ) => {
+    setExpandedWrapupSection((prev) => (prev === section ? null : section));
   };
 
   const fetchData = useCallback(async () => {
@@ -662,17 +741,13 @@ export default function Dashboard() {
 
   useEffect(() => {
     let cancelled = false;
-    api.get<{ chats?: LiveChat[] }>('/sessions/chats')
-      .then((res) => {
-        if (cancelled || !mountedRef.current) return;
-        setRecentChat(pickMostRecentChat(res?.chats));
-      })
-      .catch(() => {
-        // Omit the card cleanly when recent chats are unavailable or unmocked.
-        if (!cancelled && mountedRef.current) {
-          setRecentChat(null);
-        }
-      });
+    Promise.all([
+      api.get<{ chats?: LiveChat[] }>('/sessions/chats').catch(() => null),
+      api.get<{ tabs?: NativeChatTabSummary[] }>('/chat/history').catch(() => null),
+    ]).then(([sessionsRes, historyRes]) => {
+      if (cancelled || !mountedRef.current) return;
+      setRecentChat(pickMostRecentConversation(sessionsRes?.chats, historyRes?.tabs));
+    });
     return () => {
       cancelled = true;
     };
@@ -911,11 +986,42 @@ export default function Dashboard() {
       const visibleAgents = agentsExpanded ? agentRunsList : agentRunsList.slice(0, WRAPUP_LIST_CAP);
       const visibleCommits = commitsExpanded ? commitsList : commitsList.slice(0, WRAPUP_LIST_CAP);
 
-      const hasDetailSections =
-        closedList.length > 0 ||
-        carryOverList.length > 0 ||
-        agentRunsList.length > 0 ||
-        commitsList.length > 0;
+      const wrapupStatTiles: Array<{
+        key: 'closed' | 'carry_over' | 'agents' | 'commits';
+        testId: string;
+        label: string;
+        count: number;
+        labelColorClass: string;
+      }> = [
+        {
+          key: 'closed',
+          testId: 'wrapup-stat-closed',
+          label: 'Closed',
+          count: closedTotal,
+          labelColorClass: 'text-emerald-700 dark:text-emerald-300',
+        },
+        {
+          key: 'carry_over',
+          testId: 'wrapup-stat-carryover',
+          label: 'Carry over',
+          count: carryOverList.length,
+          labelColorClass: 'text-amber-700 dark:text-amber-300',
+        },
+        {
+          key: 'agents',
+          testId: 'wrapup-stat-agents',
+          label: 'Agents',
+          count: agentRunsCount,
+          labelColorClass: 'text-indigo-700 dark:text-indigo-300',
+        },
+        {
+          key: 'commits',
+          testId: 'wrapup-stat-commits',
+          label: 'Commits',
+          count: commitsList.length,
+          labelColorClass: 'text-cyan-700 dark:text-cyan-300',
+        },
+      ];
 
       return (
         <div
@@ -935,82 +1041,65 @@ export default function Dashboard() {
                   </p>
                   {briefingModeTabs}
                 </div>
-                <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed mb-2.5 sm:mb-4">
+                <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed mb-2.5 sm:mb-3">
                   {summaryLine}
                 </p>
 
-                <div data-testid="wrapup-stats-bar" className="grid grid-cols-4 gap-1.5 sm:gap-2 mb-2.5 sm:mb-4">
-                  <div
-                    data-testid="wrapup-stat-closed"
-                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-2 py-1.5 sm:px-3 sm:py-2"
-                  >
-                    <p className="text-[10px] sm:text-[11px] font-medium text-emerald-700 dark:text-emerald-300 uppercase tracking-wide whitespace-nowrap">
-                      Closed
-                    </p>
-                    <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
-                      {closedTotal}
-                    </p>
-                  </div>
-                  <div
-                    data-testid="wrapup-stat-carryover"
-                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-2 py-1.5 sm:px-3 sm:py-2"
-                  >
-                    <p className="text-[10px] sm:text-[11px] font-medium text-amber-700 dark:text-amber-300 uppercase tracking-wide whitespace-nowrap">
-                      Carry over
-                    </p>
-                    <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
-                      {carryOverList.length}
-                    </p>
-                  </div>
-                  <div
-                    data-testid="wrapup-stat-agents"
-                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-2 py-1.5 sm:px-3 sm:py-2"
-                  >
-                    <p className="text-[10px] sm:text-[11px] font-medium text-indigo-700 dark:text-indigo-300 uppercase tracking-wide whitespace-nowrap">
-                      Agents
-                    </p>
-                    <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
-                      {agentRunsCount}
-                    </p>
-                  </div>
-                  <div
-                    data-testid="wrapup-stat-commits"
-                    className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-2 py-1.5 sm:px-3 sm:py-2"
-                  >
-                    <p className="text-[10px] sm:text-[11px] font-medium text-cyan-700 dark:text-cyan-300 uppercase tracking-wide whitespace-nowrap">
-                      Commits
-                    </p>
-                    <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
-                      {commitsList.length}
-                    </p>
-                  </div>
+                <div data-testid="wrapup-stats-bar" className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2">
+                  {wrapupStatTiles.map((tile) => {
+                    const isExpanded = expandedWrapupSection === tile.key;
+                    return (
+                      <button
+                        key={tile.key}
+                        type="button"
+                        data-testid={tile.testId}
+                        aria-expanded={isExpanded}
+                        onClick={() => toggleExpandedWrapupSection(tile.key)}
+                        className={`w-full text-left rounded-lg border px-2.5 py-1.5 sm:px-3 sm:py-2 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 ${
+                          isExpanded
+                            ? 'ring-1 ring-blue-500/40 bg-blue-500/10 dark:bg-blue-500/15 border-blue-500/40'
+                            : 'bg-white/60 dark:bg-slate-900/40 border-indigo-500/20 hover:bg-white/90 dark:hover:bg-slate-900/70 hover:border-indigo-500/40'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span
+                            className={`text-[10px] sm:text-[11px] font-medium uppercase tracking-wide whitespace-nowrap ${tile.labelColorClass}`}
+                          >
+                            {tile.label}
+                          </span>
+                          <Icon
+                            name={isExpanded ? 'expand_less' : 'expand_more'}
+                            size={14}
+                            className={`shrink-0 transition-colors ${
+                              isExpanded
+                                ? 'text-blue-600 dark:text-blue-400'
+                                : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          />
+                        </div>
+                        <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
+                          {tile.count}
+                        </p>
+                      </button>
+                    );
+                  })}
                 </div>
 
-                {hasDetailSections ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setWrapupMobileDetailsOpen((open) => !open)}
-                      data-testid="wrapup-mobile-details-toggle"
-                      className="sm:hidden mb-2 inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
-                    >
-                      <span>{wrapupMobileDetailsOpen ? 'Hide details' : 'Show details'}</span>
-                      <Icon name={wrapupMobileDetailsOpen ? 'expand_less' : 'expand_more'} size={16} />
-                    </button>
-                    <div className={`${wrapupMobileDetailsOpen ? 'grid' : 'hidden sm:grid'} grid-cols-1 md:grid-cols-2 gap-3`}>
-                    {closedList.length > 0 && (
-                      <div
-                        data-testid="wrapup-section-closed"
-                        className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 p-3"
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-2">
-                          <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300 uppercase tracking-wide">
-                            Closed today
-                          </span>
-                          <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded-full">
-                            {closedTotal}
-                          </span>
-                        </div>
+                {expandedWrapupSection === 'closed' && (
+                  <div
+                    data-testid="wrapup-section-closed"
+                    className="mt-3 rounded-lg bg-white/70 dark:bg-slate-900/50 border border-indigo-500/20 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300 uppercase tracking-wide">
+                        Closed today
+                      </span>
+                      <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded-full">
+                        {closedTotal}
+                      </span>
+                    </div>
+                    {closedList.length > 0 ? (
+                      <>
                         <ul className="space-y-1.5">
                           {visibleClosed.map((item, idx) => (
                             <li key={typeof item === 'string' ? `${item}-${idx}` : (item.id || idx)} className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300">
@@ -1029,22 +1118,32 @@ export default function Dashboard() {
                             {closedExpanded ? 'Show fewer' : `View all (${closedList.length})`}
                           </button>
                         )}
-                      </div>
+                      </>
+                    ) : (
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        {closedTotal > 0
+                          ? `${closedTotal} ${closedTotal === 1 ? 'task' : 'tasks'} closed today.`
+                          : 'No tasks closed today.'}
+                      </p>
                     )}
+                  </div>
+                )}
 
-                    {carryOverList.length > 0 && (
-                      <div
-                        data-testid="wrapup-section-carryover"
-                        className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 p-3"
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-2">
-                          <span className="text-xs font-medium text-amber-700 dark:text-amber-300 uppercase tracking-wide">
-                            Carrying over
-                          </span>
-                          <span className="text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-full">
-                            {carryOverList.length}
-                          </span>
-                        </div>
+                {expandedWrapupSection === 'carry_over' && (
+                  <div
+                    data-testid="wrapup-section-carryover"
+                    className="mt-3 rounded-lg bg-white/70 dark:bg-slate-900/50 border border-indigo-500/20 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="text-xs font-medium text-amber-700 dark:text-amber-300 uppercase tracking-wide">
+                        Carrying over
+                      </span>
+                      <span className="text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-full">
+                        {carryOverList.length}
+                      </span>
+                    </div>
+                    {carryOverList.length > 0 ? (
+                      <>
                         <ul className="space-y-1.5">
                           {visibleCarryOver.map((item, idx) => {
                             const priority = typeof item === 'object' ? item.priority : undefined;
@@ -1070,22 +1169,30 @@ export default function Dashboard() {
                             {carryOverExpanded ? 'Show fewer' : `View all (${carryOverList.length})`}
                           </button>
                         )}
-                      </div>
+                      </>
+                    ) : (
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        No tasks carrying over.
+                      </p>
                     )}
+                  </div>
+                )}
 
-                    {agentRunsList.length > 0 && (
-                      <div
-                        data-testid="wrapup-section-agents"
-                        className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 p-3"
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-2">
-                          <span className="text-xs font-medium text-indigo-700 dark:text-indigo-300 uppercase tracking-wide">
-                            Agents completed today
-                          </span>
-                          <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-500/15 px-2 py-0.5 rounded-full">
-                            {agentRunsCount}
-                          </span>
-                        </div>
+                {expandedWrapupSection === 'agents' && (
+                  <div
+                    data-testid="wrapup-section-agents"
+                    className="mt-3 rounded-lg bg-white/70 dark:bg-slate-900/50 border border-indigo-500/20 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="text-xs font-medium text-indigo-700 dark:text-indigo-300 uppercase tracking-wide">
+                        Agents completed today
+                      </span>
+                      <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-500/15 px-2 py-0.5 rounded-full">
+                        {agentRunsCount}
+                      </span>
+                    </div>
+                    {agentRunsList.length > 0 ? (
+                      <>
                         <ul className="space-y-1.5">
                           {visibleAgents.map((item, idx) => (
                             <li key={typeof item === 'string' ? `${item}-${idx}` : (item.id || idx)} className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300">
@@ -1104,22 +1211,32 @@ export default function Dashboard() {
                             {agentsExpanded ? 'Show fewer' : `View all (${agentRunsList.length})`}
                           </button>
                         )}
-                      </div>
+                      </>
+                    ) : (
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        {agentRunsCount > 0
+                          ? `${agentRunsCount} agent ${agentRunsCount === 1 ? 'run' : 'runs'} completed today.`
+                          : 'No agent runs today.'}
+                      </p>
                     )}
+                  </div>
+                )}
 
-                    {commitsList.length > 0 && (
-                      <div
-                        data-testid="wrapup-section-commits"
-                        className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 p-3"
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-2">
-                          <span className="text-xs font-medium text-cyan-700 dark:text-cyan-300 uppercase tracking-wide">
-                            Commits today
-                          </span>
-                          <span className="text-xs font-semibold text-cyan-700 dark:text-cyan-300 bg-cyan-500/15 px-2 py-0.5 rounded-full">
-                            {commitsList.length}
-                          </span>
-                        </div>
+                {expandedWrapupSection === 'commits' && (
+                  <div
+                    data-testid="wrapup-section-commits"
+                    className="mt-3 rounded-lg bg-white/70 dark:bg-slate-900/50 border border-indigo-500/20 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="text-xs font-medium text-cyan-700 dark:text-cyan-300 uppercase tracking-wide">
+                        Commits today
+                      </span>
+                      <span className="text-xs font-semibold text-cyan-700 dark:text-cyan-300 bg-cyan-500/15 px-2 py-0.5 rounded-full">
+                        {commitsList.length}
+                      </span>
+                    </div>
+                    {commitsList.length > 0 ? (
+                      <>
                         <ul className="space-y-1.5">
                           {visibleCommits.map((commit, idx) => (
                             <li key={`${commit.sha}-${idx}`} className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300">
@@ -1140,14 +1257,13 @@ export default function Dashboard() {
                             {commitsExpanded ? 'Show fewer' : `View all (${commitsList.length})`}
                           </button>
                         )}
-                      </div>
+                      </>
+                    ) : (
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        No commits today.
+                      </p>
                     )}
-                    </div>
-                  </>
-                ) : (
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
-                    Quiet day so far. Completed tasks, agent runs, and commits will show up here.
-                  </p>
+                  </div>
                 )}
 
                 {tomorrowEventTitle && (
@@ -1773,7 +1889,7 @@ export default function Dashboard() {
                 </p>
                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
                   <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                    {recentChat.title?.trim() || 'Recent conversation'}
+                    {recentChat.title?.trim() ? formatDisplayTitle(recentChat.title) : 'Recent conversation'}
                   </p>
                   <p
                     data-testid="pickup-last-chat-meta"
@@ -1784,11 +1900,11 @@ export default function Dashboard() {
                     )}
                     <span>
                       {[
-                        PROVIDER_NAMES[recentChat.provider] || recentChat.provider,
+                        recentChat.providerLabel,
                         recentChat.state === 'working'
                           ? 'Working now'
-                          : typeof recentChat.age_seconds === 'number'
-                            ? quietLabel(recentChat.age_seconds)
+                          : typeof recentChat.ageSeconds === 'number'
+                            ? quietLabel(recentChat.ageSeconds)
                             : '',
                       ]
                         .filter(Boolean)
@@ -1801,7 +1917,16 @@ export default function Dashboard() {
             <button
               type="button"
               data-testid="pickup-last-chat-btn"
-              onClick={() => navigate('/chat')}
+              onClick={() => {
+                if (recentChat.kind === 'tab') {
+                  navigate('/chat?tab=' + encodeURIComponent(recentChat.id));
+                } else {
+                  const liveKey = recentChat.source
+                    ? `${recentChat.source}:${recentChat.id}`
+                    : recentChat.id;
+                  navigate('/chat?live=' + encodeURIComponent(liveKey));
+                }
+              }}
               className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition-colors shrink-0"
             >
               Continue →

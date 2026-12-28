@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import Tasks from './Tasks'
 import Agents from './Agents'
@@ -55,7 +55,7 @@ describe('Tasks page plain-English explainer', () => {
     mockedApiPost.mockResolvedValue({})
   })
 
-  it('renders a plain-English explainer distinguishing shared cross-session tasks from temporary chat checklists', async () => {
+  it('renders a concise Tasks intro with an accessible ? help toggle revealing the full cross-session explainer', async () => {
     render(
       <MemoryRouter>
         <Tasks />
@@ -64,11 +64,24 @@ describe('Tasks page plain-English explainer', () => {
 
     const explainer = await screen.findByTestId('tasks-explainer')
     expect(explainer).toBeInTheDocument()
-    expect(explainer).toHaveTextContent(/shared project backlog across Claude, Gemini, and Codex/i)
-    expect(explainer).toHaveTextContent(/temporary checklists inside a single chat/i)
-    expect(explainer).toHaveTextContent(/stay saved between sessions/i)
-    expect(explainer).toHaveTextContent(/handed off to background agents/i)
+    expect(explainer).toHaveTextContent(/Shared backlog saved across sessions and background agents/i)
     expect(explainer.textContent).not.toContain('\u2014')
+
+    const helpToggle = screen.getByTestId('tasks-help-toggle')
+    expect(helpToggle).toHaveAttribute('aria-label', 'How tasks work')
+    expect(helpToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('tasks-help-details')).not.toBeInTheDocument()
+
+    fireEvent.click(helpToggle)
+
+    expect(helpToggle).toHaveAttribute('aria-expanded', 'true')
+    const details = screen.getByTestId('tasks-help-details')
+    expect(details).toBeInTheDocument()
+    expect(details).toHaveTextContent(/shared project backlog across Claude, Gemini, and Codex/i)
+    expect(details).toHaveTextContent(/temporary checklists inside a single chat/i)
+    expect(details).toHaveTextContent(/stay saved between sessions/i)
+    expect(details).toHaveTextContent(/handed off to background agents/i)
+    expect(details.textContent).not.toContain('\u2014')
   })
 })
 
@@ -88,40 +101,36 @@ describe('Agents page plain-English explainer and empty state', () => {
     mockedApiPost.mockResolvedValue({ ok: true })
   })
 
-  it('renders the Active Sessions heading without duplicating the top Agents banner', async () => {
+  it('renders the clean idle Agents state without duplicating the top Agents banner or empty Active Sessions heading', async () => {
     render(
       <MemoryRouter>
         <Agents />
       </MemoryRouter>
     )
 
-    expect(await screen.findByText('Active Sessions')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'No agents running' })).toBeInTheDocument()
+    expect(screen.queryByText('Active Sessions')).not.toBeInTheDocument()
     expect(screen.queryByTestId('agents-explainer')).not.toBeInTheDocument()
   })
 
-  it('replaces broken template copy with a 3-point When to use an agent guide and Start an agent CTA', async () => {
+  it('renders the clean idle empty state with plain-English description, secondary shortcuts, and Start an agent CTA', async () => {
     render(
       <MemoryRouter>
         <Agents />
       </MemoryRouter>
     )
 
-    await waitFor(() => {
-      expect(screen.getByTestId('empty-state')).toBeInTheDocument()
-    })
-
+    const emptyState = await screen.findByTestId('empty-state')
+    expect(emptyState).toBeInTheDocument()
     expect(screen.queryByText(/Click a template below/i)).not.toBeInTheDocument()
 
-    const guide = screen.getByTestId('agents-when-to-use')
-    expect(guide).toBeInTheDocument()
-    expect(guide).toHaveTextContent(/When to use an agent/i)
-    expect(guide).toHaveTextContent(/Use Chat/i)
-    expect(guide).toHaveTextContent(/brainstorm, ask questions, or talk through a plan together/i)
-    expect(guide).toHaveTextContent(/Start an Agent/i)
-    expect(guide).toHaveTextContent(/handled in the background/i)
-    expect(guide).toHaveTextContent(/Run several at once/i)
-    expect(guide).toHaveTextContent(/without their file edits colliding/i)
-    expect(guide.textContent).not.toContain('\u2014')
+    expect(emptyState).toHaveTextContent(/No agents running/i)
+    expect(emptyState).toHaveTextContent(
+      /Start a background agent to edit files, run tests, or finish a task while you work elsewhere/i
+    )
+    expect(emptyState.textContent).not.toContain('\u2014')
+    expect(screen.getByTestId('empty-state-choose-template')).toBeInTheDocument()
+    expect(screen.getByTestId('empty-state-browse-tasks')).toBeInTheDocument()
 
     const startBtn = screen.getByRole('button', { name: 'Start an agent' })
     expect(startBtn).toBeInTheDocument()

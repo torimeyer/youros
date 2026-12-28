@@ -1276,7 +1276,9 @@ export default function Settings() {
 
   useEffect(() => {
     const hash = location.hash || (typeof window !== 'undefined' ? window.location.hash : '');
-    if (!hash) return;
+    const search = location.search || (typeof window !== 'undefined' ? window.location.search : '');
+    const querySection = search ? new URLSearchParams(search).get('section') : null;
+    if (!hash && !querySection) return;
 
     let targetId: string | null = null;
     let suggestTimer: number | null = null;
@@ -1288,7 +1290,7 @@ export default function Settings() {
       memory: 'instructions',
       'section-phone-access': 'phone',
     };
-    const name = hash.replace(/^#/, '');
+    const name = hash ? hash.replace(/^#/, '') : (querySection ?? '');
     if (cardSections[name]) {
       setActiveSection(cardSections[name]);
       targetId = name === 'standing-instructions-suggest' ? 'standing-instructions' : name;
@@ -1319,7 +1321,7 @@ export default function Settings() {
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.hash]);
+  }, [location.hash, location.search]);
 
   const handleSetupSync = async () => {
     const url = syncRepoInput.trim();
@@ -1404,26 +1406,112 @@ export default function Settings() {
     {
       heading: 'Connections',
       items: [
-        { id: 'ai-accounts', label: 'AI accounts', icon: 'smart_toy' },
-        { id: 'import', label: 'Import', icon: 'download' },
-        { id: 'tools', label: 'Tools', icon: 'extension' },
-        { id: 'apps', label: 'Connected apps', icon: 'hub' },
-        { id: 'commands', label: 'Commands', icon: 'terminal' },
-        { id: 'sync', label: 'Sync', icon: 'sync' },
-        ...(instanceMode === 'team' ? [{ id: 'team', label: 'Team', icon: 'admin_panel_settings' }] : []),
+        {
+          id: 'ai-accounts',
+          label: 'AI accounts',
+          icon: 'smart_toy',
+          keywords: [
+            'AI Accounts', 'Claude', 'Anthropic', 'Gemini', 'Google', 'Codex', 'OpenAI', 'ChatGPT',
+            'API key', 'api keys', 'subscription', 'plan', 'model', 'default model', 'paid fallback', 'backend',
+          ],
+        },
+        {
+          id: 'import',
+          label: 'Import',
+          icon: 'download',
+          keywords: ['Import', 'AI tools', 'migrate', 'Claude Code', 'Cursor', 'Windsurf', 'Codex'],
+        },
+        {
+          id: 'tools',
+          label: 'Tools',
+          icon: 'extension',
+          keywords: ['Tools', 'MCP', 'Model Context Protocol', 'servers', 'plugins', 'extensions', 'webhooks', 'triggers', 'secret proxy'],
+        },
+        {
+          id: 'apps',
+          label: 'Connected apps',
+          icon: 'hub',
+          keywords: ['Connected apps', 'Google', 'Gmail', 'Calendar', 'Drive', 'Slack', 'GitHub', 'Jira', 'Confluence', 'Atlassian', 'integrations'],
+        },
+        {
+          id: 'commands',
+          label: 'Commands',
+          icon: 'terminal',
+          keywords: ['Commands', 'custom verbs', 'slash commands', 'shortcuts', 'macros'],
+        },
+        {
+          id: 'sync',
+          label: 'Sync',
+          icon: 'sync',
+          keywords: ['Sync', 'Git', 'repository', 'backup', 'cloud', 'spec sync', 'devices'],
+        },
+        ...(instanceMode === 'team'
+          ? [{
+              id: 'team',
+              label: 'Team',
+              icon: 'admin_panel_settings',
+              keywords: ['Team', 'Team Admin', 'organization', 'members', 'enterprise', 'users', 'roles'],
+            }]
+          : []),
       ],
     },
     {
       heading: 'Preferences',
       items: [
-        { id: 'instructions', label: 'AI instructions', icon: 'edit_note' },
-        { id: 'safety', label: 'Safety', icon: 'shield' },
-        { id: 'assistant', label: 'Assistant', icon: 'auto_awesome' },
-        { id: 'general', label: 'Files & projects', icon: 'folder' },
-        { id: 'appearance', label: 'Appearance', icon: 'palette' },
-        { id: 'notifications', label: 'Notifications', icon: 'notifications' },
-        { id: 'phone', label: 'Phone & iPad Access', icon: 'smartphone' },
-        ...(showAdvanced ? [{ id: 'advanced', label: 'Advanced', icon: 'tune' }] : []),
+        {
+          id: 'instructions',
+          label: 'AI instructions',
+          icon: 'edit_note',
+          keywords: ['AI Instructions', 'instructions', 'standing instructions', 'system prompt', 'memory', 'chat memory', 'remember', 'rules', 'context'],
+        },
+        {
+          id: 'safety',
+          label: 'Permissions & Safety',
+          icon: 'shield',
+          keywords: [
+            'Permissions & Safety', 'permissions', 'safety', 'security', 'Agent & Chat Permissions',
+            'autonomous', 'ask before edits', 'confirmation', 'guardrails', 'review gate',
+            'independent review', 'merge', 'visual preview', 'Playwright', 'auto-approve',
+          ],
+        },
+        {
+          id: 'assistant',
+          label: 'Assistant',
+          icon: 'auto_awesome',
+          keywords: ['Assistant', 'Assistant features', 'briefing', 'morning briefing', 'evening wrap-up', 'ADHD mode', 'focus', 'templates', 'receipts', 'delegation'],
+        },
+        {
+          id: 'general',
+          label: 'Files & projects',
+          icon: 'folder',
+          keywords: ['Files & projects', 'files', 'projects', 'workspace', 'folder', 'directory', 'OS name', 'work mode', 'keep awake', 'sleep', 'AC power'],
+        },
+        {
+          id: 'appearance',
+          label: 'Appearance',
+          icon: 'palette',
+          keywords: ['Appearance', 'theme', 'dark mode', 'light mode', 'color', 'accent color', 'font', 'typography', 'sidebar', 'sidebar features', 'greeting', 'display'],
+        },
+        {
+          id: 'notifications',
+          label: 'Notifications',
+          icon: 'notifications',
+          keywords: ['Notifications', 'alerts', 'push', 'quiet hours', 'do not disturb', 'mute', 'agent complete', 'approval needed'],
+        },
+        {
+          id: 'phone',
+          label: 'Phone & iPad Access',
+          icon: 'smartphone',
+          keywords: ['Phone & iPad Access', 'phone', 'iPad', 'mobile', 'iOS', 'remote', 'Tailscale', 'QR code', 'pair', 'bottom navigation', 'nav pins'],
+        },
+        ...(showAdvanced
+          ? [{
+              id: 'advanced',
+              label: 'Advanced',
+              icon: 'tune',
+              keywords: ['Advanced', 'Danger zone', 'delete all data', 'wipe', 'reset', 'enterprise'],
+            }]
+          : []),
       ],
     },
   ];
@@ -2690,6 +2778,14 @@ export default function Settings() {
         </SettingsGroup>
 
         <SettingsGroup id="safety" active={activeSection}>
+          <div className="flex items-center justify-between gap-3">
+            <h2
+              data-testid="settings-heading-safety"
+              className="text-lg font-semibold text-slate-900 dark:text-white"
+            >
+              Permissions &amp; Safety
+            </h2>
+          </div>
           {/* 2. Agent & Chat Permissions */}
           <div id="section-agent-permissions" className={prefCardClass} data-testid="agent-permissions-card">
             <div className="flex items-center justify-between gap-3 mb-1.5">

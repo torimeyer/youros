@@ -31,7 +31,7 @@ import {
 export { buildStream, groupByDay, bundleEntries } from "../lib/activityStream";
 
 const HOUSEKEEPING_PATTERN =
-  /(^|[\s._:/-])(reap_row|reap[\s._-]+row|reap|reaper|reap_stale|heartbeat|heartbeat_injected|housekeeping|gc|garbage[\s._-]*collect(?:ion)?|vacuum|prune|pruning|checkpoint|wal[\s._-]*checkpoint|compaction)($|[\s._:/-])/;
+  /(^|[\s._:/-])(reap_row|reap[\s._-]+row|reap|reaper|reap_stale|oae_verify|oae[\s._-]+verify|heartbeat|heartbeat_injected|housekeeping|gc|garbage[\s._-]*collect(?:ion)?|vacuum|prune|pruning|checkpoint|wal[\s._-]*checkpoint|compaction)($|[\s._:/-])/;
 
 const FRIENDLY_EVENT_TITLES: Record<string, string> = {
   reap_row: "Cleaned up expired record",
@@ -39,6 +39,7 @@ const FRIENDLY_EVENT_TITLES: Record<string, string> = {
   reap_stale: "Cleaned up stale background process",
   daemon_reap_stale: "Cleaned up stale background process",
   daemon_reap_row: "Cleaned up expired record",
+  oae_verify: "Verified signed activity record",
   heartbeat: "System health check",
   heartbeat_injected: "System health check",
   gc: "Freed unused storage",

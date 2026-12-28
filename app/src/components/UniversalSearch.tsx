@@ -8,6 +8,14 @@ import { formatRelative } from '../lib/time'
 import { AGENT_MARKETPLACE } from '../data/agentMarketplace'
 import { modKeyPrefix } from '../lib/platform'
 import { isNativeIos } from '../lib/serverOrigin'
+import {
+  loadRecentOpens,
+  recordRecentOpen,
+  clearRecentOpens,
+  type RecentOpenItem,
+  type RecentOpenInput,
+  type RecentOpenKind,
+} from '../lib/recentOpens'
 
 interface TaskResult {
   id: string
@@ -30,6 +38,27 @@ export interface UniversalSearchProps {
   onClose: () => void
 }
 
+type SearchCategory =
+  | 'all'
+  | 'pages'
+  | 'commands'
+  | 'tasks'
+  | 'plans'
+  | 'agents'
+  | 'files'
+  | 'recall'
+
+const CATEGORY_CHIPS: { id: SearchCategory; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'pages', label: 'Pages' },
+  { id: 'commands', label: 'Commands' },
+  { id: 'tasks', label: 'Tasks' },
+  { id: 'plans', label: 'Plans' },
+  { id: 'agents', label: 'Agents' },
+  { id: 'files', label: 'Files' },
+  { id: 'recall', label: 'Recall' },
+]
+
 const modKey = modKeyPrefix()
 
 const priorityColor = (p: string) => {
@@ -39,15 +68,48 @@ const priorityColor = (p: string) => {
   return 'text-blue-600 dark:text-blue-400'
 }
 
+const recentKindIcon = (kind: RecentOpenKind): string => {
+  switch (kind) {
+    case 'task':
+      return 'checklist'
+    case 'plan':
+      return 'description'
+    case 'agent':
+    case 'template':
+      return 'smart_toy'
+    case 'file':
+      return 'folder'
+    case 'conversation':
+      return 'record_voice_over'
+    default:
+      return 'history'
+  }
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
 function Highlight({ text, query }: { text: string; query: string }) {
-  if (!query) return <>{text}</>
-  const idx = text.toLowerCase().indexOf(query.toLowerCase())
-  if (idx === -1) return <>{text}</>
+  const trimmed = query.trim()
+  if (!trimmed) return <>{text}</>
+  const pattern = new RegExp(`(${escapeRegExp(trimmed)})`, 'gi')
+  const parts = text.split(pattern)
+  if (parts.length === 1) return <>{text}</>
   return (
     <>
-      {text.slice(0, idx)}
-      <strong className="font-bold">{text.slice(idx, idx + query.length)}</strong>
-      {text.slice(idx + query.length)}
+      {parts.map((part, i) =>
+        i % 2 === 1 ? (
+          <mark
+            key={i}
+            className="bg-amber-200/80 dark:bg-amber-500/30 text-inherit rounded-sm px-0.5 font-semibold"
+          >
+            {part}
+          </mark>
+        ) : (
+          <span key={i}>{part}</span>
+        )
+      )}
     </>
   )
 }
@@ -76,6 +138,20 @@ interface SearchNavItem {
   path: string
   keywords?: string[]
   enterpriseOnly?: boolean
+}
+
+interface SearchActionItem {
+  id: string
+  label: string
+  icon: string
+  shortcut: string
+  fn: () => void
+}
+
+interface SearchTemplateItem {
+  name: string
+  description: string
+  icon: string
 }
 
 const NAV_ITEMS: SearchNavItem[] = [
@@ -114,9 +190,30 @@ const specRoute = (spec: AnyItem) =>
 const conversationRoute = (c: ConversationResult) =>
   `/transcripts?session=${encodeURIComponent(c.session_id)}`
 
+type VisibleEntry =
+  | { kind: 'recent'; flatIndex: number; item: RecentOpenItem; activate: () => void }
+  | { kind: 'nav'; flatIndex: number; item: SearchNavItem; activate: () => void }
+  | { kind: 'action'; flatIndex: number; item: SearchActionItem; activate: () => void }
+  | { kind: 'template'; flatIndex: number; item: SearchTemplateItem; activate: () => void }
+  | { kind: 'agent'; flatIndex: number; item: AnyItem; index: number; activate: () => void }
+  | { kind: 'task'; flatIndex: number; item: TaskResult; activate: () => void }
+  | { kind: 'plan'; flatIndex: number; item: AnyItem; index: number; activate: () => void }
+  | { kind: 'file'; flatIndex: number; item: AnyItem; index: number; activate: () => void }
+  | { kind: 'recall'; flatIndex: number; item: ConversationResult; index: number; activate: () => void }
+
+interface VisibleSection {
+  id: string
+  testId: string
+  label: string
+  accent: string
+  entries: VisibleEntry[]
+}
+
 export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
   const [query, setQuery] = useState('')
+  const [activeCategory, setActiveCategory] = useState<SearchCategory>('all')
   const [selectedIndex, setSelectedIndex] = useState(0)
+  const [recentOpens, setRecentOpens] = useState<RecentOpenItem[]>(() => loadRecentOpens())
   const [tasksLoading, setTasksLoading] = useState(false)
   const [conversationsLoading, setConversationsLoading] = useState(false)
   const [tasksResults, setTasksResults] = useState<TaskResult[]>([])
@@ -136,6 +233,28 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
 
   const q = query.trim()
 
+  const openDestination = useCallback(
+    (recent: RecentOpenInput) => {
+      setRecentOpens(recordRecentOpen(recent))
+      navigate(recent.to)
+      onClose()
+    },
+    [navigate, onClose]
+  )
+
+  const selectCategory = useCallback((cat: SearchCategory) => {
+    setActiveCategory(cat)
+    setSelectedIndex(0)
+    inputRef.current?.focus()
+  }, [])
+
+  const handleClearRecent = useCallback(() => {
+    clearRecentOpens()
+    setRecentOpens([])
+    setSelectedIndex(0)
+    inputRef.current?.focus()
+  }, [])
+
   const filteredNav = useMemo(() => {
     const nativeIos = isNativeIos()
     const allowed = NAV_ITEMS.filter(
@@ -151,7 +270,7 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
     )
   }, [q, enterpriseEnabled])
 
-  const actions = useMemo(
+  const actions = useMemo<SearchActionItem[]>(
     () => [
       {
         id: 'toggle-chat',
@@ -182,10 +301,10 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
   // Agent templates that match the query (client-side, instant). Dedupe by
   // name because the same template can appear under several personas.
   const filteredTemplates = useMemo(() => {
-    if (!q) return [] as { name: string; description: string; icon: string }[]
+    if (!q) return [] as SearchTemplateItem[]
     const lower = q.toLowerCase()
     const seen = new Set<string>()
-    const out: { name: string; description: string; icon: string }[] = []
+    const out: SearchTemplateItem[] = []
     for (const cat of AGENT_MARKETPLACE) {
       for (const tpl of cat.templates) {
         const key = tpl.name.toLowerCase().trim()
@@ -212,15 +331,249 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
     [docsList, q]
   )
 
-  // Section offsets for flat keyboard navigation
-  const actionsOffset = filteredNav.length
-  const templatesOffset = actionsOffset + filteredActions.length
-  const agentsOffset = templatesOffset + filteredTemplates.length
-  const tasksOffset = agentsOffset + agentsResults.length
-  const specsOffset = tasksOffset + tasksResults.length
-  const docsOffset = specsOffset + specsResults.length
-  const conversationsOffset = docsOffset + docsResults.length
-  const totalItems = conversationsOffset + conversations.length
+  const showPages = activeCategory === 'all' || activeCategory === 'pages'
+  const showCommands = activeCategory === 'all' || activeCategory === 'commands'
+  const showAgents = activeCategory === 'all' || activeCategory === 'agents'
+  const showTasks = activeCategory === 'all' || activeCategory === 'tasks'
+  const showPlans = activeCategory === 'all' || activeCategory === 'plans'
+  const showFiles = activeCategory === 'all' || activeCategory === 'files'
+  const showRecall = activeCategory === 'all' || activeCategory === 'recall'
+
+  // Single source of truth for rendered rows, keyboard index, and Enter activation
+  const { visibleSections, flatItems } = useMemo(() => {
+    const sections: VisibleSection[] = []
+    const flat: VisibleEntry[] = []
+
+    const pushSection = (
+      id: string,
+      testId: string,
+      label: string,
+      accent: string,
+      entries: VisibleEntry[]
+    ) => {
+      if (entries.length === 0) return
+      sections.push({ id, testId, label, accent, entries })
+    }
+
+    if (!q && activeCategory === 'all' && recentOpens.length > 0) {
+      const entries: VisibleEntry[] = recentOpens.map((item) => {
+        const entry: VisibleEntry = {
+          kind: 'recent',
+          flatIndex: flat.length,
+          item,
+          activate: () =>
+            openDestination({
+              id: item.id,
+              kind: item.kind,
+              title: item.title,
+              to: item.to,
+              subtitle: item.subtitle,
+            }),
+        }
+        flat.push(entry)
+        return entry
+      })
+      pushSection('recent', 'section-recent', 'Recent', 'text-sky-600 dark:text-sky-400', entries)
+    }
+
+    if (showPages && filteredNav.length > 0) {
+      const entries: VisibleEntry[] = filteredNav.map((item) => {
+        const entry: VisibleEntry = {
+          kind: 'nav',
+          flatIndex: flat.length,
+          item,
+          activate: () =>
+            openDestination({
+              id: item.id,
+              kind: 'page',
+              title: item.label,
+              to: item.path,
+              subtitle: 'Page',
+            }),
+        }
+        flat.push(entry)
+        return entry
+      })
+      pushSection('navigate', 'section-navigate', 'Navigate', 'text-blue-600 dark:text-blue-400', entries)
+    }
+
+    if (showCommands && filteredActions.length > 0) {
+      const entries: VisibleEntry[] = filteredActions.map((item) => {
+        const entry: VisibleEntry = {
+          kind: 'action',
+          flatIndex: flat.length,
+          item,
+          activate: item.fn,
+        }
+        flat.push(entry)
+        return entry
+      })
+      pushSection('actions', 'section-actions', 'Actions', 'text-purple-600 dark:text-purple-400', entries)
+    }
+
+    if (showAgents && filteredTemplates.length > 0) {
+      const entries: VisibleEntry[] = filteredTemplates.map((item) => {
+        const slug = item.name.toLowerCase().replace(/\s+/g, '-')
+        const entry: VisibleEntry = {
+          kind: 'template',
+          flatIndex: flat.length,
+          item,
+          activate: () =>
+            openDestination({
+              id: slug,
+              kind: 'template',
+              title: item.name,
+              to: '/agents',
+              subtitle: 'Agent template',
+            }),
+        }
+        flat.push(entry)
+        return entry
+      })
+      pushSection('templates', 'section-templates', 'Agent Templates', 'text-green-600 dark:text-green-400', entries)
+    }
+
+    if (q && showAgents && agentsList !== null && agentsResults.length > 0) {
+      const entries: VisibleEntry[] = agentsResults.map((item, index) => {
+        const name = String(item.name ?? item.id ?? 'agent')
+        const entry: VisibleEntry = {
+          kind: 'agent',
+          flatIndex: flat.length,
+          item,
+          index,
+          activate: () =>
+            openDestination({
+              id: String(item.id ?? name),
+              kind: 'agent',
+              title: name,
+              to: '/agents',
+              subtitle: 'Agent',
+            }),
+        }
+        flat.push(entry)
+        return entry
+      })
+      pushSection('agents', 'section-agents', 'Agents', 'text-indigo-600 dark:text-indigo-400', entries)
+    }
+
+    if (q && showTasks && tasksResults.length > 0) {
+      const entries: VisibleEntry[] = tasksResults.map((item) => {
+        const entry: VisibleEntry = {
+          kind: 'task',
+          flatIndex: flat.length,
+          item,
+          activate: () =>
+            openDestination({
+              id: item.id,
+              kind: 'task',
+              title: item.title,
+              to: taskRoute(item),
+              subtitle: `${item.id.replace('→', '#')} · ${item.priority}`,
+            }),
+        }
+        flat.push(entry)
+        return entry
+      })
+      pushSection('tasks', 'section-tasks', 'Tasks', 'text-pink-600 dark:text-pink-400', entries)
+    }
+
+    if (q && showPlans && specsList !== null && specsResults.length > 0) {
+      const entries: VisibleEntry[] = specsResults.map((item, index) => {
+        const label = extractLabel(item)
+        const path = typeof item.path === 'string' && item.path ? item.path : undefined
+        const entry: VisibleEntry = {
+          kind: 'plan',
+          flatIndex: flat.length,
+          item,
+          index,
+          activate: () =>
+            openDestination({
+              id: path ?? String(item.id ?? label),
+              kind: 'plan',
+              title: label,
+              to: specRoute(item),
+              subtitle: path ?? 'Plan',
+            }),
+        }
+        flat.push(entry)
+        return entry
+      })
+      pushSection('specs', 'section-specs', 'Plans', 'text-amber-600 dark:text-amber-400', entries)
+    }
+
+    if (q && showFiles && docsList !== null && docsResults.length > 0) {
+      const entries: VisibleEntry[] = docsResults.map((item, index) => {
+        const label = extractLabel(item)
+        const path = typeof item.path === 'string' && item.path ? item.path : undefined
+        const entry: VisibleEntry = {
+          kind: 'file',
+          flatIndex: flat.length,
+          item,
+          index,
+          activate: () =>
+            openDestination({
+              id: path ?? String(item.id ?? label),
+              kind: 'file',
+              title: label,
+              to: '/projects',
+              subtitle: path ?? 'File',
+            }),
+        }
+        flat.push(entry)
+        return entry
+      })
+      pushSection('files', 'section-files', 'Files & Documents', 'text-teal-600 dark:text-teal-400', entries)
+    }
+
+    if (q && showRecall && conversations.length > 0) {
+      const entries: VisibleEntry[] = conversations.map((item, index) => {
+        const entry: VisibleEntry = {
+          kind: 'recall',
+          flatIndex: flat.length,
+          item,
+          index,
+          activate: () =>
+            openDestination({
+              id: item.session_id,
+              kind: 'conversation',
+              title: item.title,
+              to: conversationRoute(item),
+              subtitle: 'Conversation',
+            }),
+        }
+        flat.push(entry)
+        return entry
+      })
+      pushSection('recall', 'section-recall', 'Recall', 'text-emerald-600 dark:text-emerald-400', entries)
+    }
+
+    return { visibleSections: sections, flatItems: flat }
+  }, [
+    q,
+    activeCategory,
+    recentOpens,
+    showPages,
+    showCommands,
+    showAgents,
+    showTasks,
+    showPlans,
+    showFiles,
+    showRecall,
+    filteredNav,
+    filteredActions,
+    filteredTemplates,
+    agentsList,
+    agentsResults,
+    tasksResults,
+    specsList,
+    specsResults,
+    docsList,
+    docsResults,
+    conversations,
+    openDestination,
+  ])
+
+  const totalItems = flatItems.length
 
   // Tasks and conversations: ask on every pause in typing. Each section fills
   // in as soon as it is ready, and answers to an earlier query are dropped.
@@ -306,7 +659,9 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
   useEffect(() => {
     if (open) {
       setQuery('')
+      setActiveCategory('all')
       setSelectedIndex(0)
+      setRecentOpens(loadRecentOpens())
       setAgentsList(null)
       setSpecsList(null)
       setDocsList(null)
@@ -329,31 +684,8 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
   }, [selectedIndex])
 
   const executeSelected = useCallback(() => {
-    if (selectedIndex < actionsOffset) {
-      navigate(filteredNav[selectedIndex].path)
-      onClose()
-    } else if (selectedIndex < templatesOffset) {
-      filteredActions[selectedIndex - actionsOffset].fn()
-    } else if (selectedIndex < tasksOffset) {
-      navigate('/agents') // agent templates and running agents
-      onClose()
-    } else if (selectedIndex < specsOffset) {
-      navigate(taskRoute(tasksResults[selectedIndex - tasksOffset]))
-      onClose()
-    } else if (selectedIndex < docsOffset) {
-      navigate(specRoute(specsResults[selectedIndex - specsOffset]))
-      onClose()
-    } else if (selectedIndex < conversationsOffset) {
-      navigate('/projects')
-      onClose()
-    } else if (selectedIndex < totalItems) {
-      navigate(conversationRoute(conversations[selectedIndex - conversationsOffset]))
-      onClose()
-    }
-  }, [
-    selectedIndex, actionsOffset, templatesOffset, tasksOffset, specsOffset, docsOffset, conversationsOffset, totalItems,
-    filteredNav, filteredActions, tasksResults, specsResults, conversations, navigate, onClose,
-  ])
+    flatItems[selectedIndex]?.activate()
+  }, [flatItems, selectedIndex])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -381,12 +713,16 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
 
   if (!open) return null
 
-  const searching =
-    tasksLoading ||
-    conversationsLoading ||
-    agentsList === null ||
-    specsList === null ||
-    docsList === null
+  const searching = q !== '' && (
+    (showTasks && tasksLoading) ||
+    (showRecall && conversationsLoading) ||
+    (showAgents && agentsList === null) ||
+    (showPlans && specsList === null) ||
+    (showFiles && docsList === null)
+  )
+
+  const activeChipLabel =
+    CATEGORY_CHIPS.find((c) => c.id === activeCategory)?.label ?? 'All'
 
   const rowCls = (idx: number) =>
     `w-full flex items-center gap-3 px-4 py-2.5 text-sm transition-colors cursor-pointer ${
@@ -395,13 +731,19 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
         : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/50'
     }`
 
-  const sectionHeader = (label: string, accent: string, bordered = true) => (
+  const sectionHeader = (
+    label: string,
+    accent: string,
+    bordered = true,
+    rightAction?: React.ReactNode
+  ) => (
     <div
-      className={`px-4 py-1.5 text-[10px] font-bold uppercase tracking-widest ${accent}${
+      className={`px-4 py-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-widest ${accent}${
         bordered ? ' border-t border-slate-200 dark:border-slate-800/50 mt-1 pt-2' : ''
       }`}
     >
-      {label}
+      <span>{label}</span>
+      {rightAction}
     </div>
   )
 
@@ -414,6 +756,254 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
       {label}
     </div>
   )
+
+  const renderEntry = (entry: VisibleEntry) => {
+    const idx = entry.flatIndex
+    const sel = idx === selectedIndex
+
+    switch (entry.kind) {
+      case 'recent': {
+        const r = entry.item
+        return (
+          <button
+            key={`recent-${r.kind}-${r.id}`}
+            type="button"
+            data-us-item
+            onClick={entry.activate}
+            onMouseEnter={() => setSelectedIndex(idx)}
+            className={rowCls(idx)}
+            data-testid={`recent-item-${r.kind}-${r.id}`}
+          >
+            <Icon
+              name={recentKindIcon(r.kind)}
+              className={`text-lg shrink-0 ${sel ? 'text-sky-600 dark:text-sky-400' : 'text-sky-500/60'}`}
+            />
+            <span className="flex-1 min-w-0 text-left">
+              <span className="block truncate">{r.title}</span>
+              {r.subtitle && (
+                <span className="block truncate text-xs text-slate-500 dark:text-slate-400">
+                  {r.subtitle}
+                </span>
+              )}
+            </span>
+          </button>
+        )
+      }
+
+      case 'nav': {
+        const n = entry.item
+        return (
+          <button
+            key={n.id}
+            type="button"
+            data-us-item
+            onClick={entry.activate}
+            onMouseEnter={() => setSelectedIndex(idx)}
+            className={rowCls(idx)}
+            data-testid={`nav-item-${n.id}`}
+          >
+            <Icon name={n.icon} className={`text-lg ${sel ? 'text-blue-600 dark:text-blue-400' : 'text-blue-500/60'}`} />
+            <span className="flex-1 text-left">
+              <Highlight text={n.label} query={q} />
+            </span>
+          </button>
+        )
+      }
+
+      case 'action': {
+        const a = entry.item
+        return (
+          <button
+            key={a.id}
+            type="button"
+            data-us-item
+            onClick={entry.activate}
+            onMouseEnter={() => setSelectedIndex(idx)}
+            className={rowCls(idx)}
+            data-testid={`action-item-${a.id}`}
+          >
+            <Icon name={a.icon} className={`text-lg ${sel ? 'text-purple-600 dark:text-purple-400' : 'text-purple-500/60'}`} />
+            <span className="flex-1 text-left">
+              <Highlight text={a.label} query={q} />
+            </span>
+            <kbd className="text-[10px] font-mono text-slate-500 bg-slate-100 dark:bg-slate-800 rounded px-1.5 py-0.5 border border-slate-200 dark:border-slate-700">
+              {a.shortcut}
+            </kbd>
+          </button>
+        )
+      }
+
+      case 'template': {
+        const t = entry.item
+        return (
+          <button
+            key={t.name}
+            type="button"
+            data-us-item
+            onClick={entry.activate}
+            onMouseEnter={() => setSelectedIndex(idx)}
+            className={rowCls(idx)}
+            data-testid={`template-item-${t.name.toLowerCase().replace(/\s+/g, '-')}`}
+          >
+            <Icon name={t.icon} className={`text-lg shrink-0 ${sel ? 'text-green-600 dark:text-green-400' : 'text-green-500/60'}`} />
+            <span className="flex-1 min-w-0 text-left">
+              <span className="block truncate">
+                <Highlight text={t.name} query={q} />
+              </span>
+              {t.description && (
+                <span className="block truncate text-xs text-slate-500 dark:text-slate-400">
+                  <Highlight text={t.description} query={q} />
+                </span>
+              )}
+            </span>
+          </button>
+        )
+      }
+
+      case 'agent': {
+        const a = entry.item
+        const name = String(a.name ?? a.id ?? 'agent')
+        const status = String(a.status ?? '')
+        return (
+          <button
+            key={`${name}-${entry.index}`}
+            type="button"
+            data-us-item
+            onClick={entry.activate}
+            onMouseEnter={() => setSelectedIndex(idx)}
+            className={rowCls(idx)}
+            data-testid={`agent-item-${name.toLowerCase().replace(/\s+/g, '-')}`}
+          >
+            <Icon name="smart_toy" className={`text-lg ${sel ? 'text-indigo-600 dark:text-indigo-400' : 'text-indigo-500/60'}`} />
+            <span className="flex-1 text-left">
+              <Highlight text={name} query={q} />
+            </span>
+            {status && (
+              <span className="text-xs font-medium text-slate-500">{status}</span>
+            )}
+          </button>
+        )
+      }
+
+      case 'task': {
+        const t = entry.item
+        return (
+          <button
+            key={t.id}
+            type="button"
+            data-us-item
+            onClick={entry.activate}
+            onMouseEnter={() => setSelectedIndex(idx)}
+            className={rowCls(idx)}
+            data-testid={`task-item-${t.id}`}
+          >
+            <Icon name="checklist" className={`text-lg ${sel ? 'text-pink-600 dark:text-pink-400' : 'text-pink-500/60'}`} />
+            <span className="flex-1 min-w-0 text-left line-clamp-2">
+              <Highlight text={t.title} query={q} />
+            </span>
+            {t.status === 'closed' && (
+              <span className="text-xs text-slate-500">Closed</span>
+            )}
+            <span className="text-xs font-mono text-slate-500">{t.id.replace('→', '#')}</span>
+            <span className={`text-xs font-medium ${priorityColor(t.priority)}`}>
+              {t.priority}
+            </span>
+          </button>
+        )
+      }
+
+      case 'plan': {
+        const d = entry.item
+        const label = extractLabel(d)
+        const path = typeof d.path === 'string' && d.path ? d.path : ''
+        return (
+          <button
+            key={`spec-${entry.index}`}
+            type="button"
+            data-us-item
+            onClick={entry.activate}
+            onMouseEnter={() => setSelectedIndex(idx)}
+            className={rowCls(idx)}
+            data-testid={`spec-item-${entry.index}`}
+          >
+            <Icon name="description" className={`text-lg shrink-0 ${sel ? 'text-amber-600 dark:text-amber-400' : 'text-amber-500/60'}`} />
+            <span className="flex-1 min-w-0 text-left">
+              <span className="block truncate">
+                <Highlight text={label} query={q} />
+              </span>
+              {path && (
+                <span className="block truncate text-xs text-slate-500 dark:text-slate-400">
+                  <Highlight text={path} query={q} />
+                </span>
+              )}
+            </span>
+          </button>
+        )
+      }
+
+      case 'file': {
+        const f = entry.item
+        const label = extractLabel(f)
+        const subtitle = typeof f.path === 'string' && f.path
+          ? f.path
+          : typeof f.snippet === 'string' && f.snippet
+            ? f.snippet
+            : ''
+        return (
+          <button
+            key={`doc-${entry.index}`}
+            type="button"
+            data-us-item
+            onClick={entry.activate}
+            onMouseEnter={() => setSelectedIndex(idx)}
+            className={rowCls(idx)}
+            data-testid={`doc-item-${entry.index}`}
+          >
+            <Icon name="folder" className={`text-lg shrink-0 ${sel ? 'text-teal-600 dark:text-teal-400' : 'text-teal-500/60'}`} />
+            <span className="flex-1 min-w-0 text-left">
+              <span className="block truncate">
+                <Highlight text={label} query={q} />
+              </span>
+              {subtitle && (
+                <span className="block truncate text-xs text-slate-500 dark:text-slate-400">
+                  <Highlight text={subtitle} query={q} />
+                </span>
+              )}
+            </span>
+          </button>
+        )
+      }
+
+      case 'recall': {
+        const c = entry.item
+        return (
+          <button
+            key={c.session_id}
+            type="button"
+            data-us-item
+            onClick={entry.activate}
+            onMouseEnter={() => setSelectedIndex(idx)}
+            className={rowCls(idx)}
+            data-testid={`recall-item-${entry.index}`}
+          >
+            <Icon
+              name="record_voice_over"
+              className={`text-lg shrink-0 ${sel ? 'text-emerald-600 dark:text-emerald-400' : 'text-emerald-500/60'}`}
+            />
+            <span className="flex-1 min-w-0 text-left">
+              <span className="block truncate font-medium">
+                <Highlight text={c.title} query={q} />
+              </span>
+              <span className="block text-xs text-slate-500 mt-0.5 line-clamp-2">
+                <Highlight text={c.snippet} query={q} />
+              </span>
+            </span>
+            <span className="shrink-0 text-xs text-slate-500">{formatRelative(c.date)}</span>
+          </button>
+        )
+      }
+    }
+  }
 
   return (
     <div
@@ -444,276 +1034,88 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
           </kbd>
         </div>
 
+        {/* Category filter chips */}
+        <div
+          className="flex flex-wrap items-center gap-1.5 px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60"
+          role="group"
+          aria-label="Filter search results by category"
+          data-testid="search-filter-chips"
+        >
+          {CATEGORY_CHIPS.map((chip) => {
+            const active = activeCategory === chip.id
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => selectCategory(chip.id)}
+                data-testid={`filter-chip-${chip.id}`}
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-blue-600 text-white border-blue-600 dark:bg-blue-500 dark:border-blue-500'
+                    : 'bg-white dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {chip.label}
+              </button>
+            )
+          })}
+        </div>
+
         {/* Results */}
         <div ref={listRef} className="max-h-96 overflow-y-auto py-2" data-testid="universal-search-list">
-
-          {/* Navigate */}
-          {filteredNav.length > 0 && (
-            <div data-testid="section-navigate">
-              {sectionHeader('Navigate', 'text-blue-600 dark:text-blue-400', false)}
-              {filteredNav.map((n, i) => {
-                const idx = i
-                const sel = idx === selectedIndex
-                return (
+          {visibleSections.map((section, idx) => (
+            <div key={section.id} data-testid={section.testId}>
+              {sectionHeader(
+                section.label,
+                section.accent,
+                idx > 0,
+                section.id === 'recent' ? (
                   <button
-                    key={n.id}
-                    data-us-item
-                    onClick={() => { navigate(n.path); onClose() }}
-                    onMouseEnter={() => setSelectedIndex(idx)}
-                    className={rowCls(idx)}
-                    data-testid={`nav-item-${n.id}`}
+                    type="button"
+                    onClick={handleClearRecent}
+                    data-testid="clear-recent-btn"
+                    className="normal-case tracking-normal text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
                   >
-                    <Icon name={n.icon} className={`text-lg ${sel ? 'text-blue-600 dark:text-blue-400' : 'text-blue-500/60'}`} />
-                    <span className="flex-1 text-left">
-                      <Highlight text={n.label} query={q} />
-                    </span>
+                    Clear recent
                   </button>
-                )
-              })}
+                ) : undefined
+              )}
+              {section.entries.map((entry) => renderEntry(entry))}
             </div>
-          )}
+          ))}
 
-          {/* Actions */}
-          {filteredActions.length > 0 && (
-            <div data-testid="section-actions">
-              {sectionHeader('Actions', 'text-purple-600 dark:text-purple-400', filteredNav.length > 0)}
-              {filteredActions.map((a, i) => {
-                const idx = actionsOffset + i
-                const sel = idx === selectedIndex
-                return (
-                  <button
-                    key={a.id}
-                    data-us-item
-                    onClick={a.fn}
-                    onMouseEnter={() => setSelectedIndex(idx)}
-                    className={rowCls(idx)}
-                    data-testid={`action-item-${a.id}`}
-                  >
-                    <Icon name={a.icon} className={`text-lg ${sel ? 'text-purple-600 dark:text-purple-400' : 'text-purple-500/60'}`} />
-                    <span className="flex-1 text-left">
-                      <Highlight text={a.label} query={q} />
-                    </span>
-                    <kbd className="text-[10px] font-mono text-slate-500 bg-slate-100 dark:bg-slate-800 rounded px-1.5 py-0.5 border border-slate-200 dark:border-slate-700">
-                      {a.shortcut}
-                    </kbd>
-                  </button>
-                )
-              })}
+          {/* Loading spinners for active remote sections */}
+          {q && showAgents && agentsList === null && spinnerRow('Searching agents...', 'agents-loading')}
+          {q && showTasks && tasksLoading && tasksResults.length === 0 && spinnerRow('Searching tasks...', 'tasks-loading')}
+          {q && showPlans && specsList === null && spinnerRow('Searching plans...', 'specs-loading')}
+          {q && showFiles && docsList === null && spinnerRow('Searching files...', 'docs-loading')}
+          {q && showRecall && conversationsLoading && conversations.length === 0 && spinnerRow('Searching conversations...', 'recall-loading')}
+
+          {/* Filtered empty state with Clear filters button */}
+          {activeCategory !== 'all' && !searching && totalItems === 0 && (
+            <div className="px-4 py-6 text-center text-sm text-slate-500 dark:text-slate-400" data-testid="search-status">
+              <p>
+                {failed
+                  ? "Search couldn't load. Try again in a moment."
+                  : q
+                    ? `No ${activeChipLabel.toLowerCase()} results`
+                    : `Type to search ${activeChipLabel.toLowerCase()}.`}
+              </p>
+              <button
+                type="button"
+                onClick={() => selectCategory('all')}
+                data-testid="clear-filters-btn"
+                className="mt-2.5 inline-flex items-center px-3 py-1 rounded-md text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+              >
+                Clear filters
+              </button>
             </div>
-          )}
-
-          {/* Agent Templates */}
-          {filteredTemplates.length > 0 && (
-            <div data-testid="section-templates">
-              {sectionHeader('Agent Templates', 'text-green-600 dark:text-green-400', filteredNav.length > 0 || filteredActions.length > 0)}
-              {filteredTemplates.map((t, i) => {
-                const idx = templatesOffset + i
-                const sel = idx === selectedIndex
-                return (
-                  <button
-                    key={t.name}
-                    data-us-item
-                    onClick={() => { navigate('/agents'); onClose() }}
-                    onMouseEnter={() => setSelectedIndex(idx)}
-                    className={rowCls(idx)}
-                    data-testid={`template-item-${t.name.toLowerCase().replace(/\s+/g, '-')}`}
-                  >
-                    <Icon name={t.icon} className={`text-lg ${sel ? 'text-green-600 dark:text-green-400' : 'text-green-500/60'}`} />
-                    <span className="flex-1 text-left">
-                      <Highlight text={t.name} query={q} />
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          )}
-
-          {/* Running Agents */}
-          {q && (
-            agentsList === null
-              ? spinnerRow('Searching agents...', 'agents-loading')
-              : agentsResults.length > 0
-                ? (
-                  <div data-testid="section-agents">
-                    {sectionHeader('Agents', 'text-indigo-600 dark:text-indigo-400')}
-                    {agentsResults.map((a, i) => {
-                      const idx = agentsOffset + i
-                      const sel = idx === selectedIndex
-                      const name = String(a.name ?? a.id ?? 'agent')
-                      const status = String(a.status ?? '')
-                      return (
-                        <button
-                          key={`${name}-${i}`}
-                          data-us-item
-                          onClick={() => { navigate('/agents'); onClose() }}
-                          onMouseEnter={() => setSelectedIndex(idx)}
-                          className={rowCls(idx)}
-                          data-testid={`agent-item-${name.toLowerCase().replace(/\s+/g, '-')}`}
-                        >
-                          <Icon name="smart_toy" className={`text-lg ${sel ? 'text-indigo-600 dark:text-indigo-400' : 'text-indigo-500/60'}`} />
-                          <span className="flex-1 text-left">
-                            <Highlight text={name} query={q} />
-                          </span>
-                          {status && (
-                            <span className="text-xs font-medium text-slate-500">{status}</span>
-                          )}
-                        </button>
-                      )
-                    })}
-                  </div>
-                )
-                : null
-          )}
-
-          {/* Tasks */}
-          {q && (
-            tasksLoading && tasksResults.length === 0
-              ? spinnerRow('Searching tasks...', 'tasks-loading')
-              : tasksResults.length > 0
-                ? (
-                  <div data-testid="section-tasks">
-                    {sectionHeader('Tasks', 'text-pink-600 dark:text-pink-400')}
-                    {tasksResults.map((t, i) => {
-                      const idx = tasksOffset + i
-                      const sel = idx === selectedIndex
-                      return (
-                        <button
-                          key={t.id}
-                          data-us-item
-                          onClick={() => { navigate(taskRoute(t)); onClose() }}
-                          onMouseEnter={() => setSelectedIndex(idx)}
-                          className={rowCls(idx)}
-                          data-testid={`task-item-${t.id}`}
-                        >
-                          <Icon name="checklist" className={`text-lg ${sel ? 'text-pink-600 dark:text-pink-400' : 'text-pink-500/60'}`} />
-                          <span className="flex-1 min-w-0 text-left line-clamp-2">
-                            <Highlight text={t.title} query={q} />
-                          </span>
-                          {t.status === 'closed' && (
-                            <span className="text-xs text-slate-500">Closed</span>
-                          )}
-                          <span className="text-xs font-mono text-slate-500">{t.id.replace('→', '#')}</span>
-                          <span className={`text-xs font-medium ${priorityColor(t.priority)}`}>
-                            {t.priority}
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )
-                : null
-          )}
-
-          {/* Plans */}
-          {q && (
-            specsList === null
-              ? spinnerRow('Searching plans...', 'specs-loading')
-              : specsResults.length > 0
-                ? (
-                  <div data-testid="section-specs">
-                    {sectionHeader('Plans', 'text-amber-600 dark:text-amber-400')}
-                    {specsResults.map((d, i) => {
-                      const idx = specsOffset + i
-                      const sel = idx === selectedIndex
-                      const label = extractLabel(d)
-                      return (
-                        <button
-                          key={`spec-${i}`}
-                          data-us-item
-                          onClick={() => { navigate(specRoute(d)); onClose() }}
-                          onMouseEnter={() => setSelectedIndex(idx)}
-                          className={rowCls(idx)}
-                          data-testid={`spec-item-${i}`}
-                        >
-                          <Icon name="description" className={`text-lg ${sel ? 'text-amber-600 dark:text-amber-400' : 'text-amber-500/60'}`} />
-                          <span className="flex-1 text-left">
-                            <Highlight text={label} query={q} />
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )
-                : null
-          )}
-
-          {/* Files & Documents */}
-          {q && (
-            docsList === null
-              ? spinnerRow('Searching files...', 'docs-loading')
-              : docsResults.length > 0
-                ? (
-                  <div data-testid="section-files">
-                    {sectionHeader('Files & Documents', 'text-teal-600 dark:text-teal-400')}
-                    {docsResults.map((f, i) => {
-                      const idx = docsOffset + i
-                      const sel = idx === selectedIndex
-                      const label = extractLabel(f)
-                      return (
-                        <button
-                          key={`doc-${i}`}
-                          data-us-item
-                          onClick={() => { navigate('/projects'); onClose() }}
-                          onMouseEnter={() => setSelectedIndex(idx)}
-                          className={rowCls(idx)}
-                          data-testid={`doc-item-${i}`}
-                        >
-                          <Icon name="folder" className={`text-lg ${sel ? 'text-teal-600 dark:text-teal-400' : 'text-teal-500/60'}`} />
-                          <span className="flex-1 text-left">
-                            <Highlight text={label} query={q} />
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )
-                : null
-          )}
-
-          {/* Past conversations */}
-          {q && (
-            conversationsLoading && conversations.length === 0
-              ? spinnerRow('Searching conversations...', 'recall-loading')
-              : conversations.length > 0
-                ? (
-                  <div data-testid="section-recall">
-                    {sectionHeader('Recall', 'text-emerald-600 dark:text-emerald-400')}
-                    {conversations.map((c, i) => {
-                      const idx = conversationsOffset + i
-                      const sel = idx === selectedIndex
-                      return (
-                        <button
-                          key={c.session_id}
-                          data-us-item
-                          onClick={() => { navigate(conversationRoute(c)); onClose() }}
-                          onMouseEnter={() => setSelectedIndex(idx)}
-                          className={rowCls(idx)}
-                          data-testid={`recall-item-${i}`}
-                        >
-                          <Icon
-                            name="record_voice_over"
-                            className={`text-lg shrink-0 ${sel ? 'text-emerald-600 dark:text-emerald-400' : 'text-emerald-500/60'}`}
-                          />
-                          <span className="flex-1 min-w-0 text-left">
-                            <span className="block truncate font-medium">
-                              <Highlight text={c.title} query={q} />
-                            </span>
-                            <span className="block text-xs text-slate-500 mt-0.5 line-clamp-2">
-                              <Highlight text={c.snippet} query={q} />
-                            </span>
-                          </span>
-                          <span className="shrink-0 text-xs text-slate-500">{formatRelative(c.date)}</span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )
-                : null
           )}
 
           {/* Nothing found, or something could not be reached */}
-          {q && !searching && (totalItems === 0 || failed) && (
-            <div className="px-4 py-6 text-center text-sm text-slate-500" data-testid="search-status">
+          {activeCategory === 'all' && q && !searching && (totalItems === 0 || failed) && (
+            <div className="px-4 py-6 text-center text-sm text-slate-500 dark:text-slate-400" data-testid="search-status">
               {!failed
                 ? 'No results'
                 : totalItems === 0

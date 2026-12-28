@@ -76,7 +76,7 @@ function renderSettings(darkMode = false) {
       <Settings />
     </MemoryRouter>,
   )
-  fireEvent.click(screen.getByRole('button', { name: 'Safety' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Permissions & Safety' }))
   return result
 }
 

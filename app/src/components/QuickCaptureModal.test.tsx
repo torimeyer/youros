@@ -594,6 +594,174 @@ describe('QuickCaptureModal', () => {
       'Voice transcription could not reach speech service. Type your note below.',
     )
   })
+
+  it('displays editable date and time chips when a time is detected or Reminder is selected and commits edited date/time', async () => {
+    mockedApiPost.mockImplementation(async (path: string) => {
+      if (path === '/capture/classify') {
+        return {
+          kind: 'reminder',
+          text: 'Call Alex',
+          fire_at_utc: '2026-06-01T15:00:00.000Z',
+          fire_at_local: '2026-06-01T10:00:00-05:00',
+          has_time: true,
+        }
+      }
+      if (path === '/capture/commit') {
+        return { ok: true, kind: 'reminder', id: 'rem-44' }
+      }
+      return {}
+    })
+
+    render(<QuickCaptureModal open={true} onClose={vi.fn()} />)
+
+    // Before typing or choosing Reminder, date/time chips stay hidden
+    expect(screen.queryByTestId('quick-capture-datetime-chips')).not.toBeInTheDocument()
+
+    // Selecting Reminder immediately reveals the editable date/time chips
+    fireEvent.click(screen.getByTestId('capture-kind-reminder'))
+    expect(screen.getByTestId('quick-capture-datetime-chips')).toBeInTheDocument()
+
+    // Reset by clicking Task, then type a reminder with a detected time
+    fireEvent.click(screen.getByTestId('capture-kind-task'))
+    fireEvent.change(screen.getByTestId('quick-capture-input'), {
+      target: { value: 'Call Alex on June 1 at 10am' },
+    })
+
+    // Classifier detects a time, so date/time chips appear right below the input
+    await waitFor(() => {
+      expect(screen.getByTestId('quick-capture-datetime-chips')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('quick-capture-detected-badge')).toHaveTextContent(
+      'Suggested: Reminder',
+    )
+    const dateInput = screen.getByTestId('quick-capture-date-input') as HTMLInputElement
+    const timePicker = screen.getByTestId('quick-capture-time-picker') as HTMLInputElement
+    expect(dateInput.value).toBe('2026-06-01')
+    expect(timePicker.value).toBe('10:00')
+
+    // Switch to Reminder and edit the date and time chips before saving
+    fireEvent.click(screen.getByTestId('capture-kind-reminder'))
+    fireEvent.change(dateInput, { target: { value: '2026-06-02' } })
+    fireEvent.change(timePicker, { target: { value: '14:30' } })
+    expect(dateInput.value).toBe('2026-06-02')
+    expect(timePicker.value).toBe('14:30')
+
+    // Never commits while typing or editing chips
+    expect(
+      mockedApiPost.mock.calls.filter(([path]) => path === '/capture/commit'),
+    ).toHaveLength(0)
+
+    fireEvent.click(screen.getByTestId('quick-capture-save-btn'))
+
+    const expectedIso = new Date(2026, 5, 2, 14, 30, 0, 0).toISOString()
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/capture/commit',
+        expect.objectContaining({
+          kind: 'reminder',
+          fire_at_utc: expectedIso,
+        }),
+      )
+    })
+  })
+
+  it('preserves manual destination and date/time overrides as the user keeps typing and beats late classifier responses', async () => {
+    let resolveLateClassify: ((value: unknown) => void) | null = null
+    let classifyCall = 0
+
+    mockedApiPost.mockImplementation(async (path: string) => {
+      if (path === '/capture/classify') {
+        classifyCall += 1
+        if (classifyCall === 1) {
+          return {
+            kind: 'reminder',
+            text: 'Remind me to pay rent tomorrow at 9am',
+            fire_at_utc: '2026-06-01T14:00:00.000Z',
+            fire_at_local: '2026-06-01T09:00:00-05:00',
+            has_time: true,
+          }
+        }
+        return new Promise((resolve) => {
+          resolveLateClassify = resolve
+        })
+      }
+      if (path === '/capture/commit') {
+        return { ok: true, kind: 'reminder', id: 'rem-55' }
+      }
+      return {}
+    })
+
+    render(<QuickCaptureModal open={true} onClose={vi.fn()} />)
+
+    const input = screen.getByTestId('quick-capture-input')
+    fireEvent.change(input, {
+      target: { value: 'Remind me to pay rent tomorrow at 9am' },
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('capture-kind-reminder')).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+    })
+
+    // User manually overrides destination to Reminder and edits the date/time chips
+    fireEvent.click(screen.getByTestId('capture-kind-reminder'))
+    const dateInput = screen.getByTestId('quick-capture-date-input') as HTMLInputElement
+    const timePicker = screen.getByTestId('quick-capture-time-picker') as HTMLInputElement
+    fireEvent.change(dateInput, { target: { value: '2026-06-05' } })
+    fireEvent.change(timePicker, { target: { value: '16:15' } })
+
+    // User keeps typing, triggering a second classify call that arrives late with a different kind and time
+    fireEvent.change(input, {
+      target: { value: 'Remind me to pay rent tomorrow at 9am and verify receipt' },
+    })
+
+    await waitFor(() => {
+      expect(classifyCall).toBe(2)
+    })
+
+    act(() => {
+      resolveLateClassify?.({
+        kind: 'memory',
+        text: 'Pay rent and verify receipt',
+        fire_at_utc: '2026-06-10T12:00:00.000Z',
+        fire_at_local: '2026-06-10T07:00:00-05:00',
+        has_time: true,
+      })
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('quick-capture-detected-badge')).toHaveTextContent(
+        'Suggested: Memory',
+      )
+    })
+
+    // Manual destination and manual date/time must both survive the late classifier response
+    expect(screen.getByTestId('capture-kind-reminder')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(screen.getByTestId('capture-kind-memory')).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
+    expect(dateInput.value).toBe('2026-06-05')
+    expect(timePicker.value).toBe('16:15')
+
+    fireEvent.click(screen.getByTestId('quick-capture-save-btn'))
+
+    const expectedIso = new Date(2026, 5, 5, 16, 15, 0, 0).toISOString()
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/capture/commit',
+        expect.objectContaining({
+          kind: 'reminder',
+          fire_at_utc: expectedIso,
+        }),
+      )
+    })
+  })
 })
 
 describe('TopBar Quick Capture trigger and shortcut', () => {

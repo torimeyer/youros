@@ -587,9 +587,10 @@ export default function TopBar() {
           onClick={() => setQuickCaptureOpen(true)}
           aria-label="Quick capture"
           title={`Quick capture (${isMacOs() ? 'Cmd+' : 'Ctrl+'}Shift+K)`}
-          className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100/80 dark:bg-slate-800/80 hover:bg-blue-50 dark:hover:bg-blue-950/60 hover:text-blue-600 dark:hover:text-blue-400 border border-slate-200/80 dark:border-slate-700/80 transition-colors cursor-pointer"
+          className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100/80 dark:bg-slate-800/80 hover:bg-blue-50 dark:hover:bg-blue-950/60 hover:text-blue-600 dark:hover:text-blue-400 border border-slate-200/80 dark:border-slate-700/80 transition-colors cursor-pointer"
         >
           <Icon name="add" size={16} />
+          <span className="hidden sm:inline">Capture</span>
         </button>
         {!chatOpen && (
           <button

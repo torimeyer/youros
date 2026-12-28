@@ -681,9 +681,9 @@ def is_actionable_for_reply(email: dict) -> bool:
         if not from_name:
             from_name = from_raw.split("<", 1)[0].strip() or from_raw
 
-    # ---- Skip FIRST: automated / no-reply senders, transactional subjects,
-    # transactional/bulk domains, and List-Unsubscribe mail must NEVER be
-    # rescued by action phrases like "let me know" or "please confirm". ----
+    # ---- Skip FIRST: automated / no-reply senders, transactional/bulk
+    # domains, and List-Unsubscribe mail must NEVER be rescued by Re:,
+    # Fwd:, or action phrases like "let me know" or "please confirm". ----
     local_part = from_email.split("@", 1)[0] if "@" in from_email else from_email
     domain_part = from_email.split("@", 1)[1] if "@" in from_email else ""
     full_addr = from_email
@@ -693,11 +693,6 @@ def is_actionable_for_reply(email: dict) -> bool:
             return False
         # "notifications@", "receipts@", etc. are checked as local-part prefixes.
         if token.endswith("@") and local_part.startswith(token[:-1]):
-            return False
-
-    # ---- Skip: transactional subject patterns. ----
-    for pat in _TRANSACTIONAL_SUBJECT_PATTERNS:
-        if pat.search(subject):
             return False
 
     # ---- Skip: known transactional domain (or subdomain of one). ----
@@ -725,10 +720,19 @@ def is_actionable_for_reply(email: dict) -> bool:
             if k.lower() == "list-unsubscribe":
                 return False
 
-    # ---- KEEP signals (only after exclusion checks pass). ----
+    # ---- KEEP human replies/forwards from non-automated, non-bulk senders
+    # before checking transactional subject keywords (e.g. a friend replying
+    # "Re: Your order for Saturday"). ----
     for pat in _KEEP_SUBJECT_PATTERNS:
         if pat.search(subject):
             return True
+
+    # ---- Skip: transactional subject patterns (for non-reply messages). ----
+    for pat in _TRANSACTIONAL_SUBJECT_PATTERNS:
+        if pat.search(subject):
+            return False
+
+    # ---- KEEP signals (only after exclusion checks pass). ----
     if subject.rstrip().endswith("?"):
         return True
     haystack = f"{subject}\n{snippet}".lower()

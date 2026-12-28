@@ -911,6 +911,7 @@ export default function Tasks() {
         payload.description = trimmedDesc;
       }
       const res = await api.post<{ task_id?: string | null }>("/tasks", payload);
+      let linkFailed = false;
       const depRaw = modalDepTarget.trim();
       if (depRaw && res?.task_id) {
         const cleanTarget = depRaw.replace(/^#/, "");
@@ -919,10 +920,15 @@ export default function Tasks() {
           : tasks.some((t) => t.id === cleanTarget)
           ? cleanTarget
           : `→${cleanTarget.replace(/^0+/, "").padStart(3, "0")}`;
-        await api.post(`/tasks/${res.task_id}/link`, {
-          target: normalizedTarget,
-          relation: modalDepRelation,
-        });
+        try {
+          await api.post(`/tasks/${res.task_id}/link`, {
+            target: normalizedTarget,
+            relation: modalDepRelation,
+          });
+        } catch (linkErr) {
+          linkFailed = true;
+          reportError("Failed to link task dependency", linkErr);
+        }
       }
       setModalTitle("");
       setModalDescription("");
@@ -931,6 +937,10 @@ export default function Tasks() {
       setModalDepTarget("");
       setNewTaskModalOpen(false);
       await fetchTasks();
+      if (linkFailed) {
+        setBanner("Task created, but the dependency link could not be saved.");
+        setTimeout(() => setBanner(null), 5000);
+      }
     } catch (e) {
       reportError("Failed to create task", e);
       setBanner("Could not create the task. Please try again.");
@@ -1808,13 +1818,13 @@ export default function Tasks() {
     setSelectedStatuses(new Set());
   };
 
-  /** Render dependency pills showing what blocks/depends-on this task */
+  /** Render dependency pills styled as compact label pills alongside task labels */
   const renderDependencyPills = (task: Task) => {
     const blocks = task.blocks || [];
     const dependsOn = task.depends_on || [];
     if (blocks.length === 0 && dependsOn.length === 0) return null;
     return (
-      <div className="flex items-center flex-wrap gap-1.5 flex-shrink-0">
+      <>
         {dependsOn.map((depId) => {
           const dep = tasksById.get(depId);
           const refLabel = formatTaskNumber(depId);
@@ -1822,7 +1832,7 @@ export default function Tasks() {
             <span
               key={`dep-${depId}`}
               data-testid={`dep-blocked-by-${task.id}-${depId}`}
-              className="group/dep inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-[11px] font-medium bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/30 transition-colors"
+              className="group/pill inline-flex items-center gap-1 h-5 pl-2 pr-1 rounded-full text-[11px] leading-none font-medium bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/25 select-none transition-colors"
             >
               <button
                 type="button"
@@ -1830,14 +1840,13 @@ export default function Tasks() {
                   e.stopPropagation();
                   focusAndScrollToTask(depId);
                 }}
-                className="inline-flex items-center gap-1 hover:underline focus-visible:outline-none"
+                className="inline-flex items-center hover:underline focus-visible:outline-none cursor-pointer"
                 title={
                   dep
                     ? `Blocked by ${refLabel}: ${dep.title}. Click to view task.`
                     : `Blocked by ${refLabel}. Click to view task.`
                 }
               >
-                <Icon name="block" className="text-[10px]" />
                 <span>Blocked by {refLabel}</span>
               </button>
               <button
@@ -1848,9 +1857,9 @@ export default function Tasks() {
                   e.stopPropagation();
                   unlinkTask(task.id, "depends-on", depId);
                 }}
-                className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full opacity-55 hover:opacity-100 hover:bg-rose-500/20 transition-opacity"
+                className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full text-[11px] leading-none opacity-45 group-hover/pill:opacity-90 hover:bg-rose-500/20 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current transition-opacity"
               >
-                <Icon name="close" className="text-[10px]" />
+                <span aria-hidden="true">×</span>
               </button>
             </span>
           );
@@ -1862,7 +1871,7 @@ export default function Tasks() {
             <span
               key={`blk-${blockId}`}
               data-testid={`dep-blocks-${task.id}-${blockId}`}
-              className="group/dep inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 transition-colors"
+              className="group/pill inline-flex items-center gap-1 h-5 pl-2 pr-1 rounded-full text-[11px] leading-none font-medium bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25 select-none transition-colors"
             >
               <button
                 type="button"
@@ -1870,14 +1879,13 @@ export default function Tasks() {
                   e.stopPropagation();
                   focusAndScrollToTask(blockId);
                 }}
-                className="inline-flex items-center gap-1 hover:underline focus-visible:outline-none"
+                className="inline-flex items-center hover:underline focus-visible:outline-none cursor-pointer"
                 title={
                   blocked
                     ? `Blocks ${refLabel}: ${blocked.title}. Click to view task.`
                     : `Blocks ${refLabel}. Click to view task.`
                 }
               >
-                <Icon name="lock" className="text-[10px]" />
                 <span>Blocks {refLabel}</span>
               </button>
               <button
@@ -1888,25 +1896,26 @@ export default function Tasks() {
                   e.stopPropagation();
                   unlinkTask(task.id, "blocks", blockId);
                 }}
-                className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full opacity-55 hover:opacity-100 hover:bg-amber-500/20 transition-opacity"
+                className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full text-[11px] leading-none opacity-45 group-hover/pill:opacity-90 hover:bg-amber-500/20 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current transition-opacity"
               >
-                <Icon name="close" className="text-[10px]" />
+                <span aria-hidden="true">×</span>
               </button>
             </span>
           );
         })}
-      </div>
+      </>
     );
   };
 
-  /** Render label pills for a task in a consistent row below the title */
+  /** Render label pills and dependency pills together in a consistent row below the title */
   const renderTaskLabels = (task: Task) => {
     const taskLabelIds = task.label_ids || [];
     const autoLabelIds = new Set(task.auto_label_ids || []);
     const resolvedLabels = taskLabelIds
       .map((lid) => ({ lid, label: labelsById.get(lid) }))
       .filter((entry): entry is { lid: string; label: Label } => Boolean(entry.label));
-    if (resolvedLabels.length === 0) return null;
+    const hasDeps = (task.blocks?.length ?? 0) > 0 || (task.depends_on?.length ?? 0) > 0;
+    if (resolvedLabels.length === 0 && !hasDeps) return null;
     return (
       <div
         data-testid={`task-labels-row-${task.id}`}
@@ -1949,6 +1958,7 @@ export default function Tasks() {
             </span>
           );
         })}
+        {renderDependencyPills(task)}
       </div>
     );
   };
@@ -2331,9 +2341,8 @@ export default function Tasks() {
             {/* Quick add input */}
             <div className="flex items-center gap-2 sm:gap-2.5 mb-3 sm:mb-4">
               <div className="flex-1 relative flex items-center">
-                <span className="pointer-events-none absolute left-3 inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 dark:text-slate-500 select-none">
-                  <Icon name="bolt" className="text-xs" />
-                  <span className="hidden sm:inline">Quick add</span>
+                <span className="pointer-events-none absolute left-3 inline-flex items-center text-slate-400 dark:text-slate-500 select-none">
+                  <Icon name="bolt" className="text-base" />
                 </span>
                 <input
                   ref={inputRef}
@@ -2344,17 +2353,21 @@ export default function Tasks() {
                   onChange={(e) => setNewTaskTitle(e.target.value)}
                   onKeyDown={handleKeyDown}
                   placeholder="Quick add: type a title and press Enter..."
-                  className="w-full bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg pl-8 sm:pl-[88px] pr-3 py-2 text-sm text-slate-700 dark:text-slate-300 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-500/60 transition-colors"
+                  className="w-full bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg pl-9 pr-3 py-2 text-sm text-slate-700 dark:text-slate-300 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-500/60 transition-colors"
                 />
               </div>
               <button
                 onClick={addTask}
                 data-testid="quick-add-task-submit"
                 aria-label="Quick add task"
-                title="Quick add task"
-                className="w-10 h-10 sm:w-9 sm:h-9 flex items-center justify-center bg-blue-600 hover:bg-blue-500 rounded-lg text-white shrink-0 transition-colors"
+                title="Quick add task (Enter)"
+                className={`w-10 h-10 sm:w-9 sm:h-9 flex items-center justify-center rounded-lg shrink-0 transition-colors ${
+                  newTaskTitle.trim()
+                    ? "bg-blue-600 hover:bg-blue-500 text-white"
+                    : "bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200"
+                }`}
               >
-                <Icon name="add" className="text-lg" />
+                <Icon name="keyboard_return" className="text-base" />
               </button>
             </div>
 
@@ -2791,7 +2804,6 @@ export default function Tasks() {
                             {task.pillar}
                           </span>
                         )}
-                        {renderDependencyPills(task)}
                       {task.unblocks && task.unblocks > 0 && (
                         <span
                           className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"

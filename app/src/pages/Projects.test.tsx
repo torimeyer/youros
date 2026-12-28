@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import Projects from './Projects'
 import { useAppStore } from '../stores/app'
+import { getProjectPrefs } from '../lib/projectPrefs'
 
 vi.mock('../lib/api', () => ({
   api: {
@@ -73,6 +74,7 @@ function renderProjects() {
 describe('Projects page', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
     useAppStore.setState({ chatOpen: false, osName: 'yourOS', darkMode: true })
     mockedApiGet.mockResolvedValue(mockProjectsResponse)
   })
@@ -281,6 +283,49 @@ describe('Projects page', () => {
     // Non-matching search shows the filtered empty message
     fireEvent.change(searchInput, { target: { value: 'nonexistent-folder-xyz' } })
     expect(screen.getByTestId('projects-search-empty')).toBeInTheDocument()
+  })
+
+  it('supports Pin/Unpin and Rename display name / Reset name on workspace folder cards', async () => {
+    renderProjects()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('project-card-torios')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByTestId('project-card-torios'))
+
+    // Pin the folder
+    const pinBtn = screen.getByTestId('project-pin-torios')
+    expect(pinBtn).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(pinBtn)
+    expect(pinBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(getProjectPrefs().pinnedPaths).toEqual(['/home/user/torios'])
+
+    // Rename display name
+    fireEvent.click(screen.getByTestId('project-rename-torios'))
+    const input = screen.getByTestId('project-rename-input-torios')
+    fireEvent.change(input, { target: { value: 'Home Base' } })
+    fireEvent.click(screen.getByTestId('project-rename-save-torios'))
+
+    expect(screen.getByText('Home Base')).toBeInTheDocument()
+    expect(screen.getByText('Folder: torios')).toBeInTheDocument()
+    expect(getProjectPrefs().nicknames['/home/user/torios']).toBe('Home Base')
+
+    // Search finds it by custom nickname
+    const searchInput = screen.getByTestId('projects-search-input')
+    fireEvent.change(searchInput, { target: { value: 'Home Base' } })
+    expect(screen.getByText('Home Base')).toBeInTheDocument()
+    expect(screen.queryByText('api-server')).not.toBeInTheDocument()
+    fireEvent.change(searchInput, { target: { value: '' } })
+
+    // Saving blank whitespace restores original folder name
+    fireEvent.click(screen.getByTestId('project-rename-torios'))
+    fireEvent.change(screen.getByTestId('project-rename-input-torios'), { target: { value: '   ' } })
+    fireEvent.click(screen.getByTestId('project-rename-save-torios'))
+
+    expect(screen.queryByText('Home Base')).not.toBeInTheDocument()
+    expect(screen.getByText('torios')).toBeInTheDocument()
+    expect(getProjectPrefs().nicknames['/home/user/torios']).toBeUndefined()
   })
 })
 

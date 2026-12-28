@@ -70,7 +70,7 @@ import ReceiptsPill, { type ReceiptsStatus } from './ReceiptsPill'
 import { copyTextToClipboard } from '../lib/clipboard'
 import { createSlashCommands, filterCommands } from '../lib/slashCommands'
 import { ChatSessionsBar, type ChatSessionItem } from './ChatSessionsBar'
-import { ChatList } from './ChatList'
+import { ChatList, formatDisplayTitle } from './ChatList'
 import LiveChatView, { type AntigravityArtifact } from './LiveChatView'
 import { useLiveChats } from '../hooks/useLiveChats'
 import type { LiveChat, LiveChatMessage, Provider } from '../lib/liveChats'
@@ -631,8 +631,36 @@ function genId(): string {
 function deriveTabName(messages: Message[]): string {
   const firstUserMsg = messages.find(m => m.role === 'user' && m.content.trim())
   if (!firstUserMsg) return 'New Chat'
-  const text = firstUserMsg.content.trim()
-  return text.length > 24 ? text.slice(0, 24) + '...' : text
+  const cleaned = formatDisplayTitle(firstUserMsg.content)
+  if (!cleaned || cleaned === 'New chat') return 'New Chat'
+  return cleaned.length > 24 ? cleaned.slice(0, 24) + '...' : cleaned
+}
+
+/**
+ * Returns true when the latest assistant turn in a tab contains at least one
+ * tool approval request that has not been approved, denied, or followed up on
+ * by a subsequent user message.
+ */
+function tabHasUnresolvedApproval(
+  tab: ChatTab,
+  resolvedApprovalIds: ReadonlySet<string>,
+): boolean {
+  const messages = tab.messages
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (msg.role === 'user') {
+      return false
+    }
+    if (msg.role === 'assistant' && Array.isArray(msg.toolCalls)) {
+      for (const tc of msg.toolCalls) {
+        const req = parseApprovalRequest(tc.result)
+        if (req && !resolvedApprovalIds.has(req.approvalId)) {
+          return true
+        }
+      }
+    }
+  }
+  return false
 }
 
 /** Trim message text for a cross-model handoff and strip @model tags so
@@ -1166,6 +1194,95 @@ function ChatFileQueryBridge({
   }, [location.pathname, location.search, navigate, onOpenFile])
 
   return null
+}
+
+function ChatSelectionQueryBridge({
+  tabs,
+  historyHydrated,
+  externalChats,
+  onSelectTab,
+  onSelectExternalChat,
+}: {
+  tabs: ChatTab[]
+  historyHydrated: boolean
+  externalChats: LiveChat[]
+  onSelectTab: (tabId: string) => void
+  onSelectExternalChat: (key: string) => void
+}) {
+  const location = useLocation()
+  const appliedRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search)
+    const tabParam = params.get('tab')?.trim()
+    const liveParam = params.get('live')?.trim()
+
+    if (!tabParam && !liveParam) {
+      appliedRef.current = null
+      return
+    }
+
+    if (tabParam) {
+      const token = `${location.key}|${historyHydrated ? 'hydrated' : 'pre'}|tab:${tabParam}`
+      if (appliedRef.current === token) return
+      const match = tabs.find((t) => t.id === tabParam)
+      if (!match) return
+      appliedRef.current = token
+      onSelectTab(match.id)
+      return
+    }
+
+    if (liveParam) {
+      const token = `${location.key}|live:${liveParam}`
+      if (appliedRef.current === token) return
+      const match = externalChats.find(
+        (c) => c.key === liveParam || `${c.source}:${c.id}` === liveParam,
+      )
+      if (!match) return
+      appliedRef.current = token
+      onSelectExternalChat(match.key)
+    }
+  }, [
+    location.key,
+    location.search,
+    tabs,
+    historyHydrated,
+    externalChats,
+    onSelectTab,
+    onSelectExternalChat,
+  ])
+
+  return null
+}
+
+function ChatExpandButton({
+  activeExternalChat,
+  activeTabId,
+}: {
+  activeExternalChat: LiveChat | null
+  activeTabId: string
+}) {
+  const navigate = useNavigate()
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (activeExternalChat) {
+          navigate(`/chat?live=${encodeURIComponent(`${activeExternalChat.source}:${activeExternalChat.id}`)}`)
+        } else if (activeTabId) {
+          navigate(`/chat?tab=${encodeURIComponent(activeTabId)}`)
+        } else {
+          navigate('/chat')
+        }
+      }}
+      aria-label="Expand chat"
+      title="Expand to full Chat view"
+      data-testid="expand-chat-button"
+      className="hidden lg:inline-flex p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
+    >
+      <Icon name="open_in_full" className="text-base" />
+    </button>
+  )
 }
 
 export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
@@ -1918,6 +2035,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     enabled: panelVisible,
   })
   const [selectedExternalChatKey, setSelectedExternalChatKey] = useState<string | null>(null)
+  const [resolvedApprovalIds, setResolvedApprovalIds] = useState<Set<string>>(() => new Set())
   const [externalMessages, setExternalMessages] = useState<LiveChatMessage[]>([])
   const [modelLimits, setModelLimits] = useState<ModelLimitsResponse | null>(null)
   const modelLimitsFetchedAtRef = useRef<number>(0)
@@ -3968,6 +4086,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     [allSlashCommands, slashQuery],
   )
 
+  const handleSwitchTabRef = useRef<(tabId: string) => void>(() => {})
+  const selectTabFromQuery = useCallback((tabId: string) => {
+    handleSwitchTabRef.current(tabId)
+  }, [])
+  const selectExternalChatFromQuery = useCallback((key: string) => {
+    setSelectedExternalChatKey(key)
+  }, [])
+
   if (!fullPage && !chatOpen) return null
 
   const handlePaste = (e: React.ClipboardEvent) => {
@@ -4293,6 +4419,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // chat message so it retries the tool with the approval id (or stops). If a
   // turn is still running, sendMessage queues this until it finishes.
   const handleApprovalDecided = (decision: 'approve' | 'deny', request: ApprovalRequest) => {
+    setResolvedApprovalIds((prev) => {
+      if (prev.has(request.approvalId)) return prev
+      const next = new Set(prev)
+      next.add(request.approvalId)
+      return next
+    })
     if (decision === 'approve') {
       sendMessage(
         `I approved it in the app. Go ahead and call ${request.tool} again now with the same arguments and approval_id=${request.approvalId}.`,
@@ -4993,25 +5125,34 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const workingTab = tabs.find(t => Boolean(streamingByTab[t.id]) && !queuedByTab[t.id]) ?? null
   const workingSessionDisplayName = workingTab
-    ? (workingTab.name.trim() === 'New Chat' ? 'New chat' : workingTab.name.trim())
+    ? formatDisplayTitle(workingTab.name)
     : null
+
+  handleSwitchTabRef.current = handleSwitchTab
 
   const sessionItems: ChatSessionItem[] = tabs.map(tab => {
     const tabQueued = Boolean(queuedByTab[tab.id])
     const tabWorking = Boolean(streamingByTab[tab.id]) && !tabQueued
+    const tabNeedsApproval = !tabQueued && tabHasUnresolvedApproval(tab, resolvedApprovalIds)
     const lastModelMsg = [...tab.messages]
       .reverse()
       .find(m => m.role === 'assistant' && isChatModel(m.model))
     const provider = modelByTab[tab.id] ?? lastModelMsg?.model ?? null
     return {
       id: tab.id,
-      name: tab.name,
+      name: formatDisplayTitle(tab.name),
       archived: Boolean(tab.archived),
       messageCount: tab.messages.length,
       lastUpdatedAt: tab.updatedAt,
       provider,
-      status: tabQueued ? 'waiting' : tabWorking ? 'working' : 'idle',
-      waitingForName: tabQueued ? (workingTab?.name ?? null) : null,
+      status: tabQueued
+        ? 'waiting'
+        : tabNeedsApproval
+          ? 'needs_approval'
+          : tabWorking
+            ? 'working'
+            : 'idle',
+      waitingForName: tabQueued ? (workingTab ? formatDisplayTitle(workingTab.name) : null) : null,
     }
   })
 
@@ -5047,7 +5188,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       continueDraft.kind === 'prefill_draft'
         ? {
             id: newTabId,
-            name: selectedExternalChat.title.trim() || `${selectedExternalChat.app} chat`,
+            name: (() => {
+              const cleaned = formatDisplayTitle(selectedExternalChat.title)
+              return cleaned !== 'New chat' ? cleaned : `${selectedExternalChat.app} chat`
+            })(),
             messages: [],
             updatedAt: nowIso,
             continued_from: continueDraft.continued_from,
@@ -5127,6 +5271,15 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       }
     >
       {fullPage && inRouter && <ChatFileQueryBridge onOpenFile={openFileInWorkspace} />}
+      {fullPage && inRouter && (
+        <ChatSelectionQueryBridge
+          tabs={tabs}
+          historyHydrated={historyHydrated}
+          externalChats={externalChats}
+          onSelectTab={selectTabFromQuery}
+          onSelectExternalChat={selectExternalChatFromQuery}
+        />
+      )}
       {fullPage ? (
         <style>{`@media (min-width: 1024px) { [data-tour="chat"][data-chat-mode="full-page"] { ${
           sidebarPosition === 'right'
@@ -5199,6 +5352,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             >
               <Icon name="delete_sweep" />
             </button>
+            {!fullPage && inRouter && (
+              <ChatExpandButton
+                activeExternalChat={selectedExternalChat}
+                activeTabId={activeTabId}
+              />
+            )}
             {!fullPage && (
               <button
                 type="button"

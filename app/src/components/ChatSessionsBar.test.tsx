@@ -181,6 +181,7 @@ describe('ChatSessionsBar', () => {
     fireEvent.click(screen.getByTestId('session-switcher-trigger'))
 
     // Escape cancels rename and keeps the sheet open
+    fireEvent.click(screen.getByTestId('chat-row-menu-tab-2'))
     fireEvent.click(screen.getByTestId('rename-session-tab-2'))
     const cancelInput = screen.getByTestId('rename-input-tab-2')
     fireEvent.change(cancelInput, { target: { value: 'Discarded name' } })
@@ -190,6 +191,7 @@ describe('ChatSessionsBar', () => {
     expect(screen.getByTestId('chat-sessions-sheet')).toBeInTheDocument()
 
     // Enter commits rename
+    fireEvent.click(screen.getByTestId('chat-row-menu-tab-2'))
     fireEvent.click(screen.getByTestId('rename-session-tab-2'))
     const saveInput = screen.getByTestId('rename-input-tab-2')
     fireEvent.change(saveInput, { target: { value: 'Mountain trail plan' } })
@@ -242,6 +244,7 @@ describe('ChatSessionsBar', () => {
 
     fireEvent.click(screen.getByTestId('session-switcher-trigger'))
 
+    fireEvent.click(screen.getByTestId('chat-row-menu-tab-2'))
     fireEvent.click(screen.getByTestId('archive-session-tab-2'))
     expect(onArchiveSession).toHaveBeenCalledWith('tab-2', true)
 
@@ -253,8 +256,9 @@ describe('ChatSessionsBar', () => {
     const archivedRow = screen.getByTestId('tab-tab-archived')
     expect(archivedRow).toHaveTextContent('Old grocery list')
 
-    const restoreBtn = within(archivedRow).getByRole('button', {
-      name: /restore old grocery list/i,
+    fireEvent.click(within(archivedRow).getByTestId('chat-row-menu-tab-archived'))
+    const restoreBtn = within(archivedRow).getByRole('menuitem', {
+      name: /restore/i,
     })
     fireEvent.click(restoreBtn)
     expect(onArchiveSession).toHaveBeenCalledWith('tab-archived', false)
@@ -277,11 +281,13 @@ describe('ChatSessionsBar', () => {
     fireEvent.click(screen.getByTestId('session-switcher-trigger'))
 
     // Session with messageCount === 0 deletes immediately
+    fireEvent.click(screen.getByTestId('chat-row-menu-tab-1'))
     fireEvent.click(screen.getByTestId('close-tab-tab-1'))
     expect(onDeleteSession).toHaveBeenCalledWith('tab-1')
     expect(onDeleteSession).toHaveBeenCalledTimes(1)
 
     // Session with messageCount > 0 requires inline confirmation
+    fireEvent.click(screen.getByTestId('chat-row-menu-tab-2'))
     fireEvent.click(screen.getByTestId('close-tab-tab-2'))
     expect(onDeleteSession).toHaveBeenCalledTimes(1)
 
@@ -294,6 +300,7 @@ describe('ChatSessionsBar', () => {
     expect(onDeleteSession).toHaveBeenCalledTimes(1)
 
     // Confirm triggers delete
+    fireEvent.click(screen.getByTestId('chat-row-menu-tab-2'))
     fireEvent.click(screen.getByTestId('close-tab-tab-2'))
     fireEvent.click(screen.getByTestId('confirm-delete-session-tab-2'))
     expect(onDeleteSession).toHaveBeenCalledWith('tab-2')

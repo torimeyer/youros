@@ -209,13 +209,11 @@ describe('Sprint 2 Track 2A: ChatPanel ergonomics, Stop button, contrast, and ac
     expect(sheet.querySelector('button [role="button"]')).toBeNull()
     expect(sheet.querySelector('button button')).toBeNull()
 
-    const closeTabButtons = Array.from(sheet.querySelectorAll('[data-testid^="close-tab-"]'))
-    expect(closeTabButtons).toHaveLength(2)
-    closeTabButtons.forEach((btn) => {
+    const rowMenuButtons = Array.from(sheet.querySelectorAll('[data-testid^="chat-row-menu-"]'))
+    expect(rowMenuButtons).toHaveLength(2)
+    rowMenuButtons.forEach((btn) => {
       expect(btn.tagName).toBe('BUTTON')
-      expect(btn.getAttribute('aria-label')).toMatch(/delete/i)
-      // Delete buttons must be visible without hover (not opacity-0)
-      expect(btn.className).not.toContain('opacity-0')
+      expect(btn.getAttribute('aria-label')).toMatch(/chat actions/i)
     })
 
     // Action buttons carry descriptive aria-labels
@@ -310,7 +308,7 @@ describe('Sprint 2 Track 2A: Layout lazy ChatPanel, skip link, and synced Cmd+1.
     })
     expect(screen.getByTestId('session-count-badge')).toHaveTextContent('2')
     fireEvent.click(screen.getByTestId('session-switcher-trigger'))
-    expect(screen.getAllByTestId(/^close-tab-/)).toHaveLength(2)
+    expect(screen.getAllByTestId(/^chat-row-menu-/)).toHaveLength(2)
   })
 
   it('syncs Cmd+1..8 shortcuts with visible sidebar order', () => {

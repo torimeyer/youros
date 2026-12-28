@@ -555,7 +555,7 @@ describe('Sprint 2 Track B: Tasks row delete separation & Agents last-finished b
     useRunningAgentsStore.setState({ count: 0, agents: [], connected: false, lastUpdatedAt: null })
   })
 
-  it('separates Delete button from AI/action buttons with a divider and wraps long task titles', async () => {
+  it('keeps Delete separated inside the row overflow menu after a divider and wraps long task titles', async () => {
     const longTitle = 'A very long task title with a continuous segment superlongidentifierwithoutanyspaces1234567890'
     mockedApiGet.mockImplementation((url: string) => {
       if (url === '/tasks') {
@@ -587,16 +587,23 @@ describe('Sprint 2 Track B: Tasks row delete separation & Agents last-finished b
     expect(titleEl).toHaveAttribute('title', longTitle)
     expect(titleEl.className).toContain('break-words')
 
-    const autoLabelBtn = within(row).getByTestId('auto-label-btn-t-sep-1')
-    const deleteDivider = within(row).getByTestId('task-delete-divider-t-sep-1')
-    const deleteBtn = within(row).getByTestId('delete-task-btn-t-sep-1')
+    // Delete is not exposed directly on the resting task row
+    expect(within(row).queryByTestId('delete-task-btn-t-sep-1')).not.toBeInTheDocument()
 
-    // Delete button must come AFTER the divider, which comes AFTER the auto-label button
+    // Open the (...) row overflow menu and verify Delete sits after a divider below AI/action buttons
+    fireEvent.click(within(row).getByTestId('task-actions-btn-t-sep-1'))
+    const menu = within(row).getByTestId('task-actions-menu-t-sep-1')
+    const autoLabelBtn = within(menu).getByTestId('auto-label-btn-t-sep-1')
+    const deleteBtn = within(menu).getByTestId('delete-task-btn-t-sep-1')
+    const deleteDivider = deleteBtn.previousElementSibling as HTMLElement | null
+
+    expect(deleteDivider).not.toBeNull()
+    expect(deleteDivider!.className).toContain('border-t')
     expect(
-      autoLabelBtn.compareDocumentPosition(deleteDivider) & Node.DOCUMENT_POSITION_FOLLOWING
+      autoLabelBtn.compareDocumentPosition(deleteDivider!) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
     expect(
-      deleteDivider.compareDocumentPosition(deleteBtn) & Node.DOCUMENT_POSITION_FOLLOWING
+      deleteDivider!.compareDocumentPosition(deleteBtn) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
   })
 
@@ -657,7 +664,7 @@ describe('Sprint 2 Track B: Tasks row delete separation & Agents last-finished b
 
     await waitFor(() => {
       expect(screen.queryByTestId('background-agents-list')).not.toBeInTheDocument()
-      expect(screen.getByText('No agents running right now')).toBeInTheDocument()
+      expect(screen.getByText('No agents running')).toBeInTheDocument()
     })
   })
 

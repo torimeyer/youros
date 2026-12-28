@@ -1547,6 +1547,39 @@ def test_is_actionable_for_reply_keeps_human_action_phrase():
     assert bf.is_actionable_for_reply(msg) is True
 
 
+def test_is_actionable_for_reply_keeps_personal_re_with_order_word_but_blocks_noreply():
+    """A human Re: reply from a personal address mentioning 'your order'
+    must NOT be over-excluded by transactional subject keywords, while
+    automated/no-reply/transactional-domain messages remain excluded even
+    with 'Re:' or 'let me know'.
+    """
+    import services.briefing as bf
+
+    human_reply = {
+        "subject": "Re: Your order for Saturday",
+        "from_name": "Alex",
+        "from_email": "friend@gmail.com",
+        "snippet": "Sounds good, I can pick it up around noon.",
+    }
+    assert bf.is_actionable_for_reply(human_reply) is True
+
+    automated_order = {
+        "subject": "Order confirmed",
+        "from_name": "DoorDash",
+        "from_email": "no-reply@doordash.com",
+        "snippet": "Let me know if you need help with your delivery.",
+    }
+    assert bf.is_actionable_for_reply(automated_order) is False
+
+    automated_re_order = {
+        "subject": "Re: Order confirmed",
+        "from_name": "DoorDash",
+        "from_email": "no-reply@doordash.com",
+        "snippet": "Let me know if you need help with your delivery.",
+    }
+    assert bf.is_actionable_for_reply(automated_re_order) is False
+
+
 def test_is_actionable_for_reply_tolerates_old_from_string_shape():
     """Older callers pass a single "from" string. The helper must handle
     that and still extract the address for the no-reply check.

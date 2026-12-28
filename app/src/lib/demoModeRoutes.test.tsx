@@ -286,7 +286,7 @@ describe('Demo Mode route smoke test', () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
     expect(screen.getByText('Agents working on shared items')).toBeInTheDocument()
-    expect(screen.getByText('CHANGELOG.md (release-notes)')).toBeInTheDocument()
+    expect(screen.getByText('CHANGELOG.md (release notes)')).toBeInTheDocument()
     agentsView.unmount()
     useLocksStore.setState({ locks: [] })
 

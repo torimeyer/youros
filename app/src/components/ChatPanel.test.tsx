@@ -1379,6 +1379,7 @@ describe('ChatPanel', () => {
         render(<ChatPanel />)
         await screen.findByTestId('session-count-badge')
         fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+        fireEvent.click(await screen.findByTestId('chat-row-menu-gone'))
         fireEvent.click(await screen.findByTestId('close-tab-gone'))
         expect(screen.queryByText('Close me')).toBeNull()
         expect(api.delete).toHaveBeenCalledWith('/chat/history/tabs/gone')
@@ -4118,8 +4119,9 @@ describe('ChatPanel', () => {
           expect(screen.getByTestId('session-switcher-trigger')).toHaveTextContent('Old title')
         })
 
-        // Open switcher, start rename, enter new title, and submit with Enter
+        // Open switcher, open row menu, start rename, enter new title, and submit with Enter
         fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+        fireEvent.click(screen.getByTestId('chat-row-menu-tab-rename'))
         fireEvent.click(screen.getByTestId('rename-session-tab-rename'))
         const renameInput = screen.getByTestId('rename-input-tab-rename')
         fireEvent.change(renameInput, { target: { value: 'Weekly plan' } })
@@ -5145,6 +5147,224 @@ describe('ChatPanel', () => {
       await waitFor(() => {
         expect(screen.queryByTestId('chat-workspace-pane')).not.toBeInTheDocument()
       })
+    })
+  })
+
+  describe('Needs you approvals, /chat deep-link params, and clean header titles', () => {
+    it('places a tab with an unresolved tool approval in Needs you and removes it once approved', async () => {
+      const { api } = await import('../lib/api')
+      const getMock = vi.mocked(api.get)
+      const postMock = vi.mocked(api.post)
+      const originalGetImpl = getMock.getMockImplementation()
+      const originalPostImpl = postMock.getMockImplementation()
+
+      getMock.mockImplementation((path: string) => {
+        if (path === '/chat/history') {
+          return Promise.resolve({
+            active_tab_id: 'tab-approval',
+            tabs: [
+              {
+                id: 'tab-approval',
+                name: 'Deploy approval check',
+                updatedAt: '2026-12-28T10:00:00.000Z',
+                messages: [
+                  { id: 'u1', role: 'user', content: 'Run the deploy script' },
+                  {
+                    id: 'a1',
+                    role: 'assistant',
+                    content: 'Please approve this command before I run it.',
+                    model: 'claude',
+                    toolCalls: [
+                      {
+                        id: 'tc-apr-1',
+                        name: 'run_command',
+                        input: { command: 'npm run deploy' },
+                        result: '[approval_required tool=run_command approval_id=apr-live-1]',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          }) as never
+        }
+        if (path === '/sessions/chats') {
+          return Promise.resolve({ chats: [], unavailable: [] }) as never
+        }
+        if (path === '/usage/model-limits') {
+          return Promise.reject(new Error('404')) as never
+        }
+        if (originalGetImpl) return originalGetImpl(path)
+        return Promise.resolve({}) as never
+      })
+      postMock.mockResolvedValue({ ok: true } as never)
+
+      try {
+        render(<ChatPanel fullPage />)
+
+        const needsYouGroup = await screen.findByTestId('chat-group-needs-you')
+        expect(needsYouGroup).toHaveTextContent('Deploy approval check')
+
+        const approveButton = await screen.findByRole('button', { name: 'Approve' })
+        fireEvent.click(approveButton)
+
+        await waitFor(() => {
+          expect(screen.queryByTestId('chat-group-needs-you')).toBeNull()
+        })
+        expect(postMock).toHaveBeenCalledWith('/chat/tool-approvals/apr-live-1/approve')
+      } finally {
+        if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
+        if (originalPostImpl) postMock.mockImplementation(originalPostImpl)
+      }
+    })
+
+    it('selects the exact yourOS tab from /chat?tab=<id> and falls back cleanly on missing IDs', async () => {
+      const { api } = await import('../lib/api')
+      const getMock = vi.mocked(api.get)
+      const originalGetImpl = getMock.getMockImplementation()
+
+      getMock.mockImplementation((path: string) => {
+        if (path === '/chat/history') {
+          return Promise.resolve({
+            active_tab_id: 'tab-alpha',
+            tabs: [
+              {
+                id: 'tab-alpha',
+                name: 'Alpha chat',
+                updatedAt: '2026-12-28T10:00:00.000Z',
+                messages: [{ id: 'm-a', role: 'user', content: 'Alpha unique message' }],
+              },
+              {
+                id: 'tab-beta',
+                name: '<command-message>init</command-message> Beta launch plan',
+                updatedAt: '2026-12-28T10:05:00.000Z',
+                messages: [{ id: 'm-b', role: 'user', content: 'Beta unique message' }],
+              },
+            ],
+          }) as never
+        }
+        if (path === '/sessions/chats') {
+          return Promise.resolve({ chats: [], unavailable: [] }) as never
+        }
+        if (path === '/usage/model-limits') {
+          return Promise.reject(new Error('404')) as never
+        }
+        if (originalGetImpl) return originalGetImpl(path)
+        return Promise.resolve({}) as never
+      })
+
+      try {
+        const { unmount } = render(
+          <MemoryRouter initialEntries={['/chat?tab=tab-beta']}>
+            <ChatPanel fullPage />
+          </MemoryRouter>,
+        )
+
+        expect(await screen.findByText('Beta unique message')).toBeInTheDocument()
+        expect(screen.queryByText('Alpha unique message')).toBeNull()
+        const trigger = screen.getByTestId('session-switcher-trigger')
+        expect(trigger).toHaveTextContent('Beta launch plan')
+        expect(trigger.textContent).not.toContain('command-message')
+        unmount()
+
+        render(
+          <MemoryRouter initialEntries={['/chat?tab=deleted-tab-id']}>
+            <ChatPanel fullPage />
+          </MemoryRouter>,
+        )
+        expect(await screen.findByText('Alpha unique message')).toBeInTheDocument()
+      } finally {
+        if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
+      }
+    })
+
+    it('selects the exact external live chat from /chat?live=<source>:<id> and falls back cleanly on missing IDs', async () => {
+      const { api } = await import('../lib/api')
+      const getMock = vi.mocked(api.get)
+      const originalGetImpl = getMock.getMockImplementation()
+
+      const externalChats = [
+        {
+          key: 'claude:ext-1',
+          source: 'claude',
+          id: 'ext-1',
+          provider: 'claude',
+          app: 'Claude Code',
+          title: 'First outside chat',
+          project: 'torios',
+          last_active_at: '2026-12-28T10:00:00.000Z',
+          age_seconds: 30,
+          state: 'open',
+          background: false,
+        },
+        {
+          key: 'codex:ext-2',
+          source: 'codex',
+          id: 'ext-2',
+          provider: 'codex',
+          app: 'Codex',
+          title: 'Second outside chat',
+          project: 'torios',
+          last_active_at: '2026-12-28T10:02:00.000Z',
+          age_seconds: 10,
+          state: 'open',
+          background: false,
+        },
+      ]
+
+      getMock.mockImplementation((path: string) => {
+        if (path === '/chat/history') {
+          return Promise.resolve({
+            active_tab_id: 'tab-main',
+            tabs: [
+              {
+                id: 'tab-main',
+                name: 'Main chat',
+                updatedAt: '2026-12-28T10:00:00.000Z',
+                messages: [{ id: 'm-main', role: 'user', content: 'Main fallback message' }],
+              },
+            ],
+          }) as never
+        }
+        if (path === '/sessions/chats') {
+          return Promise.resolve({ chats: externalChats, unavailable: [] }) as never
+        }
+        if (path === '/sessions/chats/codex/ext-2') {
+          return Promise.resolve({
+            messages: [
+              { key: 'lm1', role: 'assistant', text: 'Codex live transcript content', steps: [], timestamp: '2026-12-28T10:02:00Z' },
+            ],
+            earlier: null,
+          }) as never
+        }
+        if (path === '/usage/model-limits') {
+          return Promise.reject(new Error('404')) as never
+        }
+        if (originalGetImpl) return originalGetImpl(path)
+        return Promise.resolve({}) as never
+      })
+
+      try {
+        const { unmount } = render(
+          <MemoryRouter initialEntries={['/chat?live=codex:ext-2']}>
+            <ChatPanel fullPage />
+          </MemoryRouter>,
+        )
+
+        expect(await screen.findByTestId('live-chat-view')).toBeInTheDocument()
+        expect(await screen.findByText('Codex live transcript content')).toBeInTheDocument()
+        unmount()
+
+        render(
+          <MemoryRouter initialEntries={['/chat?live=codex:missing-999']}>
+            <ChatPanel fullPage />
+          </MemoryRouter>,
+        )
+        expect(await screen.findByText('Main fallback message')).toBeInTheDocument()
+        expect(screen.queryByTestId('live-chat-view')).toBeNull()
+      } finally {
+        if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
+      }
     })
   })
 

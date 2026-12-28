@@ -106,7 +106,7 @@ describe('ChatPanel tabs', () => {
     expect(closeButtons.length).toBe(0)
   })
 
-  it('shows delete buttons for each session inside the switcher when multiple sessions exist', async () => {
+  it('shows row action menus with delete buttons inside the switcher when multiple sessions exist', async () => {
     const user = userEvent.setup()
     render(<ChatPanel />)
 
@@ -115,8 +115,10 @@ describe('ChatPanel tabs', () => {
     await user.click(screen.getByTestId('session-switcher-trigger'))
 
     const sheet = screen.getByTestId('chat-sessions-sheet')
-    const closeButtons = sheet.querySelectorAll('[data-testid^="close-tab-"]')
-    expect(closeButtons.length).toBe(2)
+    const menuButtons = sheet.querySelectorAll('[data-testid^="chat-row-menu-"]')
+    expect(menuButtons.length).toBe(2)
+    await user.click(menuButtons[0])
+    expect(sheet.querySelectorAll('[data-testid^="close-tab-"]').length).toBe(1)
   })
 
   it('deletes a session when its delete button is clicked', async () => {
@@ -128,16 +130,18 @@ describe('ChatPanel tabs', () => {
     await user.click(screen.getByTestId('session-switcher-trigger'))
 
     const sheet = screen.getByTestId('chat-sessions-sheet')
-    let closeButtons = sheet.querySelectorAll('[data-testid^="close-tab-"]')
-    expect(closeButtons.length).toBe(2)
+    let menuButtons = sheet.querySelectorAll('[data-testid^="chat-row-menu-"]')
+    expect(menuButtons.length).toBe(2)
 
-    // Delete the first (empty) session
-    await user.click(closeButtons[0])
+    // Delete the first (empty) session via its row menu
+    await user.click(menuButtons[0])
+    const deleteBtn = sheet.querySelector('[data-testid^="close-tab-"]') as HTMLElement
+    await user.click(deleteBtn)
 
     // Only one session remains, so count badge disappears
     expect(screen.queryByTestId('session-count-badge')).toBeNull()
-    closeButtons = sheet.querySelectorAll('[data-testid^="close-tab-"]')
-    expect(closeButtons.length).toBe(1)
+    menuButtons = sheet.querySelectorAll('[data-testid^="chat-row-menu-"]')
+    expect(menuButtons.length).toBe(1)
   })
 
   it('cannot delete the last remaining session', async () => {
@@ -145,10 +149,12 @@ describe('ChatPanel tabs', () => {
     render(<ChatPanel />)
     await user.click(screen.getByTestId('session-switcher-trigger'))
     const sheet = screen.getByTestId('chat-sessions-sheet')
-    const closeButtons = sheet.querySelectorAll('[data-testid^="close-tab-"]')
-    expect(closeButtons.length).toBe(1)
+    const menuButtons = sheet.querySelectorAll('[data-testid^="chat-row-menu-"]')
+    expect(menuButtons.length).toBe(1)
 
-    await user.click(closeButtons[0])
+    await user.click(menuButtons[0])
+    const deleteBtn = sheet.querySelector('[data-testid^="close-tab-"]') as HTMLElement
+    await user.click(deleteBtn)
     expect(sheet.querySelectorAll('[data-testid^="tab-"]').length).toBe(1)
   })
 

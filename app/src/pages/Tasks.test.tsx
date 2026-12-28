@@ -545,8 +545,7 @@ describe('Tasks page', () => {
     const input = screen.getByTestId('quick-add-task-input')
     fireEvent.change(input, { target: { value: 'New test task' } })
 
-    const addButtons = screen.getAllByText('add')
-    const addButton = addButtons[addButtons.length - 1].closest('button')!
+    const addButton = screen.getByTestId('quick-add-task-submit')
     fireEvent.click(addButton)
 
     await waitFor(() => {
@@ -565,7 +564,7 @@ describe('Tasks page', () => {
     fireEvent.change(input, { target: { value: 'New test task' } })
     expect(input.value).toBe('New test task')
 
-    const addButton = (() => { const btns = screen.getAllByText('add'); return btns[btns.length - 1].closest('button')!; })()
+    const addButton = screen.getByTestId('quick-add-task-submit')
     fireEvent.click(addButton)
 
     await waitFor(() => {
@@ -4382,6 +4381,40 @@ describe('Tasks page - quiet rows, priority styling, dependency badges, and over
         relation: 'depends-on',
       })
     })
+  })
+
+  it('closes the New Task modal and shows a non-duplicate warning when task creation succeeds but dependency linking fails', async () => {
+    mockedApiPost.mockImplementation(async (path: string) => {
+      if (path === '/tasks') return { task_id: '→3299' }
+      if (path === '/tasks/→3299/link') throw new Error('Link failed')
+      return {}
+    })
+
+    renderTasks()
+    await waitFor(() => {
+      expect(screen.getByTestId('new-task-btn')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByTestId('new-task-btn'))
+    expect(screen.getByTestId('new-task-modal')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId('new-task-modal-title-input'), {
+      target: { value: 'Ship partial failure guard' },
+    })
+    fireEvent.change(screen.getByTestId('new-task-modal-dep-target'), {
+      target: { value: '→3280' },
+    })
+    fireEvent.click(screen.getByTestId('new-task-modal-submit'))
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('new-task-modal')).not.toBeInTheDocument()
+    })
+    expect(
+      screen.getByText('Task created, but the dependency link could not be saved.')
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('Could not create the task. Please try again.')
+    ).not.toBeInTheDocument()
   })
 
   it('formatRestingTaskTitle and formatTaskNumber handle paths, URLs, and prefixes safely', () => {

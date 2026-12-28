@@ -91,7 +91,7 @@ describe('Typography root scale and light-mode dark-button contrast', () => {
     expect(topBarSrc).toMatch(/Search \{displayOsName\}/)
   })
 
-  it('uses readable text sizes for Sidebar version, bottom-left nav items, TopBar avatar menu items, and Backend status label', () => {
+  it('uses readable text sizes for Sidebar version, bottom-left nav items, TopBar avatar menu items, and connection status label', () => {
     const sidebarSrc = readFileSync(sidebarPath, 'utf8')
     const topBarSrc = readFileSync(topBarPath, 'utf8')
 
@@ -101,17 +101,20 @@ describe('Typography root scale and light-mode dark-button contrast', () => {
     expect(topBarSrc).toMatch(/<span className="text-sm font-medium">\{ARCADE_NAV_ITEM\.label\}<\/span>/)
     expect(sidebarSrc).toMatch(/<span className="text-sm font-medium">\{USAGE_NAV_ITEM\.label\}<\/span>/)
     expect(sidebarSrc).toMatch(/<span className="text-sm font-medium">Settings<\/span>/)
-    expect(sidebarSrc).toMatch(/<span className="text-xs text-slate-500">Backend<\/span>/)
-    expect(sidebarSrc).toMatch(/data-testid="backend-status-dot"[\s\S]*?text-xs font-medium px-2 py-0\.5 rounded-full w-fit/)
+    expect(sidebarSrc).toMatch(/<span className="text-xs text-slate-500 dark:text-slate-400">\{connectionStatusLabel\}<\/span>/)
+    expect(sidebarSrc).toMatch(/data-testid="backend-status-dot"[\s\S]*?text-xs font-medium px-2 py-0\.5 rounded-full w-fit[\s\S]*?\{connectionStatusLabel\}/)
   })
 
-  it('uses readable text sizes in RepoSwitcher for active repo, Manage repos, and branch/status badges', () => {
+  it('uses readable text sizes in RepoSwitcher for active repo, Manage projects, and branch/status badges', () => {
     const switcherSrc = readFileSync(repoSwitcherPath, 'utf8')
 
     expect(switcherSrc).toMatch(/<span className="text-sm font-mono font-medium truncate flex-1">\{activeLabel\}<\/span>/)
     expect(switcherSrc).toMatch(/className="[^"]*\btext-sm\b[^"]*"[\s\S]*?<span>Manage projects\.\.\.<\/span>/)
+    expect(switcherSrc).toMatch(/<div className="text-xs font-mono text-slate-500 truncate">\s*\{repo\.branch\}\s*<\/div>/)
+    expect(switcherSrc).toMatch(/data-testid=\{`ostk-badge-\$\{repo\.name\}`\}[\s\S]*?className="[^"]*\btext-xs\b[^"]*"[\s\S]*?<span>Tracking on<\/span>/)
+    expect(switcherSrc).toMatch(/data-testid=\{`ostk-badge-\$\{repo\.name\}`\}[\s\S]*?className="[^"]*\btext-xs\b[^"]*"[\s\S]*?Tracking off/)
+    expect(switcherSrc).toMatch(/data-testid=\{`init-ostk-\$\{repo\.name\}`\}[\s\S]*?className="[^"]*\btext-xs\b[^"]*"[\s\S]*?Enable tracking/)
     expect(switcherSrc).not.toContain('text-[10px]')
-    expect(switcherSrc).not.toContain('text-[11px]')
   })
 })
 

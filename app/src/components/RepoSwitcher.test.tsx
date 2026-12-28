@@ -4,6 +4,12 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import RepoSwitcher from './RepoSwitcher'
 import { useAppStore } from '../stores/app'
 import { hideProjectPath, unhideProjectPath } from '../lib/hiddenProjects'
+import {
+  getProjectPrefs,
+  recordRecentProject,
+  setProjectNickname,
+  toggleProjectPin,
+} from '../lib/projectPrefs'
 
 vi.mock('../lib/api', () => ({
   api: {
@@ -543,5 +549,189 @@ describe('RepoSwitcher', () => {
     await waitFor(() => {
       expect(within(listbox).getByText('beta-engine')).toBeInTheDocument()
     })
+  })
+
+  it('orders visible projects into Current, Favorites, Recent, and All projects without duplicates and Clear recent preserves pins', async () => {
+    // Current repo is also pinned and recent, fav-repo is both pinned and recent
+    toggleProjectPin('/Users/dev/claude/current-app')
+    toggleProjectPin('/Users/dev/claude/fav-app')
+    recordRecentProject('/Users/dev/claude/recent-app')
+    recordRecentProject('/Users/dev/claude/fav-app')
+    recordRecentProject('/Users/dev/claude/current-app')
+
+    mockedGet.mockResolvedValueOnce({
+      active_repo_path: '/Users/dev/claude/current-app',
+      repos: [
+        { name: 'current-app', path: '/Users/dev/claude/current-app', is_active: true, branch: 'main' },
+        { name: 'fav-app', path: '/Users/dev/claude/fav-app', is_active: false, branch: 'main' },
+        { name: 'recent-app', path: '/Users/dev/claude/recent-app', is_active: false, branch: 'dev' },
+        { name: 'other-app', path: '/Users/dev/claude/other-app', is_active: false, branch: 'main' },
+      ],
+    })
+
+    renderSwitcher()
+    fireEvent.click(screen.getByTestId('repo-switcher'))
+
+    const listbox = await screen.findByRole('listbox')
+    const currentSection = await within(listbox).findByTestId('repo-section-current')
+    const favoritesSection = within(listbox).getByTestId('repo-section-favorites')
+    const recentSection = within(listbox).getByTestId('repo-section-recent')
+    const allSection = within(listbox).getByTestId('repo-section-all')
+
+    expect(within(currentSection).getByText('current-app')).toBeInTheDocument()
+    expect(within(favoritesSection).getByText('fav-app')).toBeInTheDocument()
+    expect(within(recentSection).getByText('recent-app')).toBeInTheDocument()
+    expect(within(allSection).getByText('other-app')).toBeInTheDocument()
+
+    // Each project appears at most once across all sections
+    expect(within(listbox).getAllByRole('option')).toHaveLength(4)
+
+    // Clicking Clear in Recent clears recent projects without unpinning favorites
+    fireEvent.click(within(recentSection).getByTestId('clear-recent-projects'))
+
+    await waitFor(() => {
+      expect(within(listbox).queryByTestId('repo-section-recent')).not.toBeInTheDocument()
+    })
+    expect(getProjectPrefs().recentPaths).toEqual([])
+    expect(getProjectPrefs().pinnedPaths).toContain('/Users/dev/claude/fav-app')
+    expect(within(listbox).getByTestId('repo-section-favorites')).toBeInTheDocument()
+    expect(within(within(listbox).getByTestId('repo-section-all')).getByText('recent-app')).toBeInTheDocument()
+  })
+
+  it('toggles Pin/Unpin with the star button and moves projects between Favorites and All projects', async () => {
+    mockedGet.mockResolvedValueOnce({
+      active_repo_path: '/Users/dev/claude/torios',
+      repos: [
+        { name: 'torios', path: '/Users/dev/claude/torios', is_active: true, branch: 'main' },
+        { name: 'beta-engine', path: '/Users/dev/claude/beta-engine', is_active: false, branch: 'feat/v2' },
+      ],
+    })
+
+    renderSwitcher()
+    fireEvent.click(screen.getByTestId('repo-switcher'))
+
+    const listbox = await screen.findByRole('listbox')
+    expect(within(listbox).queryByTestId('repo-section-favorites')).not.toBeInTheDocument()
+
+    const pinBtn = await within(listbox).findByTestId('pin-repo-beta-engine')
+    expect(pinBtn).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(pinBtn)
+
+    await waitFor(() => {
+      const favSection = within(listbox).getByTestId('repo-section-favorites')
+      expect(within(favSection).getByText('beta-engine')).toBeInTheDocument()
+    })
+    expect(within(listbox).getByTestId('pin-repo-beta-engine')).toHaveAttribute('aria-pressed', 'true')
+    expect(getProjectPrefs().pinnedPaths).toEqual(['/Users/dev/claude/beta-engine'])
+
+    // Unpin moves it back out of Favorites
+    fireEvent.click(within(listbox).getByTestId('pin-repo-beta-engine'))
+    await waitFor(() => {
+      expect(within(listbox).queryByTestId('repo-section-favorites')).not.toBeInTheDocument()
+    })
+    expect(getProjectPrefs().pinnedPaths).toEqual([])
+  })
+
+  it('records recent projects only on successful switch (not on menu open or failed switch) and caps at 5', async () => {
+    mockedGet.mockResolvedValue({
+      active_repo_path: '/Users/dev/claude/repo-0',
+      repos: [
+        { name: 'repo-0', path: '/Users/dev/claude/repo-0', is_active: true, branch: 'main' },
+        { name: 'repo-1', path: '/Users/dev/claude/repo-1', is_active: false, branch: 'main' },
+        { name: 'repo-2', path: '/Users/dev/claude/repo-2', is_active: false, branch: 'main' },
+      ],
+    })
+
+    renderSwitcher()
+    fireEvent.click(screen.getByTestId('repo-switcher'))
+    await screen.findByText('repo-1')
+
+    // Merely opening the menu does not record any recent project
+    expect(getProjectPrefs().recentPaths).toEqual([])
+
+    // Failed switch does not record recent project
+    mockedPost.mockRejectedValueOnce(new Error('Switch failed'))
+    fireEvent.click(screen.getByText('repo-1'))
+    await waitFor(() => {
+      expect(mockedPost).toHaveBeenCalledWith('/projects/active-repo', {
+        path: '/Users/dev/claude/repo-1',
+      })
+    })
+    expect(getProjectPrefs().recentPaths).toEqual([])
+
+    // Successful switch records recent project
+    mockedPost.mockResolvedValueOnce({
+      active_repo_path: '/Users/dev/claude/repo-2',
+      name: 'repo-2',
+    })
+    fireEvent.click(screen.getByText('repo-2'))
+    await waitFor(() => {
+      expect(getProjectPrefs().recentPaths).toEqual(['/Users/dev/claude/repo-2'])
+    })
+
+    // Cap at 5 recent paths, most recent first
+    act(() => {
+      recordRecentProject('/Users/dev/claude/repo-3')
+      recordRecentProject('/Users/dev/claude/repo-4')
+      recordRecentProject('/Users/dev/claude/repo-5')
+      recordRecentProject('/Users/dev/claude/repo-6')
+      recordRecentProject('/Users/dev/claude/repo-7')
+    })
+    expect(getProjectPrefs().recentPaths).toEqual([
+      '/Users/dev/claude/repo-7',
+      '/Users/dev/claude/repo-6',
+      '/Users/dev/claude/repo-5',
+      '/Users/dev/claude/repo-4',
+      '/Users/dev/claude/repo-3',
+    ])
+  })
+
+  it('keeps independent nicknames and pins for identically named folders and searches by both nickname and folder name', async () => {
+    setProjectNickname('/Users/dev/work/app', 'Client Portal')
+    setProjectNickname('/Users/dev/personal/app', 'Weekend Game')
+    toggleProjectPin('/Users/dev/personal/app')
+
+    useAppStore.setState({ activeRepoPath: '/Users/dev/work/app' })
+
+    mockedGet.mockResolvedValueOnce({
+      active_repo_path: '/Users/dev/work/app',
+      repos: [
+        { name: 'app', path: '/Users/dev/work/app', is_active: true, branch: 'main' },
+        { name: 'app', path: '/Users/dev/personal/app', is_active: false, branch: 'dev' },
+        { name: 'utils', path: '/Users/dev/utils', is_active: false, branch: 'main' },
+      ],
+    })
+
+    renderSwitcher()
+    // Trigger shows custom nickname for the active project
+    expect(screen.getByTestId('repo-switcher').textContent).toContain('Client Portal')
+
+    fireEvent.click(screen.getByTestId('repo-switcher'))
+    const listbox = await screen.findByRole('listbox')
+
+    const currentSection = await within(listbox).findByTestId('repo-section-current')
+    const favSection = within(listbox).getByTestId('repo-section-favorites')
+
+    expect(within(currentSection).getByText('Client Portal')).toBeInTheDocument()
+    expect(within(currentSection).getByText('app')).toBeInTheDocument()
+    expect(within(favSection).getByText('Weekend Game')).toBeInTheDocument()
+    expect(within(favSection).getByText('app')).toBeInTheDocument()
+
+    // Search by nickname
+    const searchInput = within(listbox).getByTestId('repo-switcher-search')
+    fireEvent.change(searchInput, { target: { value: 'Weekend' } })
+    expect(within(listbox).getByText('Weekend Game')).toBeInTheDocument()
+    expect(within(listbox).queryByText('Client Portal')).not.toBeInTheDocument()
+    expect(within(listbox).queryByText('utils')).not.toBeInTheDocument()
+
+    // Search by real folder name matches both identically named folders
+    fireEvent.change(searchInput, { target: { value: 'app' } })
+    expect(within(listbox).getByText('Client Portal')).toBeInTheDocument()
+    expect(within(listbox).getByText('Weekend Game')).toBeInTheDocument()
+    expect(within(listbox).queryByText('utils')).not.toBeInTheDocument()
+
+    // Non-matching search shows empty message
+    fireEvent.change(searchInput, { target: { value: 'zzz-nothing' } })
+    expect(within(listbox).getByTestId('repo-switcher-search-empty')).toBeInTheDocument()
   })
 })

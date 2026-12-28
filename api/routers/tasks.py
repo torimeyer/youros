@@ -19,7 +19,7 @@ from services.ostk import ostk, OstkError
 from services.labels_store import labels_store, LABEL_COLORS
 from services.task_labels_store import task_labels_store
 from services.task_order_store import task_order_store
-from services.task_source_store import task_source_store
+from services.task_source_store import task_source_store, resolve_origin_plan_id
 from services.pillar_store import pillar_store
 from services.threads_store import threads_store
 from services.task_labeling import (
@@ -99,6 +99,7 @@ def _enrich_task(
     source_map: Optional[dict] = None,
     task_to_parent_session: Optional[dict] = None,
     task_session_map: Optional[dict] = None,
+    repo_path: Optional[str] = None,
 ) -> dict:
     """Add 'goal', 'label_ids', 'auto_label_ids', 'thread_id', and
     session-linked fields ('session_id', 'child_task_count') so the
@@ -188,14 +189,28 @@ def _enrich_task(
 
     # →2985: list-style callers load the source store once and pass it in;
     # get_source re-reads the whole JSON file on every call.
+    effective_repo = repo_path or getattr(ostk, "cwd", None)
     if source_map is not None:
         source_entry = source_map.get(task_id) or {}
+        if not isinstance(source_entry, dict):
+            source_entry = {}
         task["source"] = source_entry.get("source")
         task["source_ref"] = source_entry.get("source_ref")
+        task["origin_plan_id"] = resolve_origin_plan_id(
+            source_map, task_id, repo_path=effective_repo
+        )
     else:
         source_entry = task_source_store.get_source(task_id)
         task["source"] = source_entry["source"]
         task["source_ref"] = source_entry["source_ref"]
+        raw_origin = task_source_store.get_task_origin_plan(
+            task_id, repo_path=effective_repo
+        )
+        task["origin_plan_id"] = (
+            raw_origin.strip()
+            if isinstance(raw_origin, str) and raw_origin.strip()
+            else None
+        )
 
     # Strategic theme tag (spec S009 Track 0.2). None means untagged and
     # keeps the row behaving exactly as before pillars existed.
@@ -293,6 +308,7 @@ async def list_tasks(
                 source_map=source_map,
                 task_to_parent_session=task_to_parent_session,
                 task_session_map=task_session_map,
+                repo_path=getattr(ostk, "cwd", None),
             )
             for t in tasks
         ]
@@ -1031,12 +1047,15 @@ async def get_task(task_id: str):
     task_thread_map = threads_store.get_all_task_thread_map()
     session_pairs = session_task_map.all_session_task_pairs()
     children_counts = session_task_map.all_children_counts()
+    source_map = task_source_store.get_all()
     enriched = _enrich_task(
         task,
         all_assignments,
         task_thread_map,
         session_task_map_pairs=session_pairs,
         children_counts=children_counts,
+        source_map=source_map,
+        repo_path=getattr(ostk, "cwd", None),
     )
     _attach_plan_path(enriched)
     return enriched
@@ -1416,6 +1435,18 @@ async def create_task(body: TaskCreate, include_test_data: bool = False):
     if new_id and (body.source is not None or body.source_ref is not None):
         task_source_store.set_source(new_id, body.source, body.source_ref)
 
+    clean_origin_plan_id = (
+        body.origin_plan_id.strip()
+        if isinstance(body.origin_plan_id, str) and body.origin_plan_id.strip()
+        else None
+    )
+    if new_id and clean_origin_plan_id:
+        task_source_store.set_task_origin_plan(
+            new_id,
+            clean_origin_plan_id,
+            repo_path=target_repo_path or getattr(ostk, "cwd", None),
+        )
+
     if new_id and body.pillar:
         pillar_store.set("tasks", new_id, body.pillar)
 
@@ -1439,6 +1470,8 @@ async def create_task(body: TaskCreate, include_test_data: bool = False):
     resp_payload: dict = {"result": result, "task_id": new_id}
     if target_repo_path is not None:
         resp_payload["repo_path"] = target_repo_path
+    if clean_origin_plan_id is not None:
+        resp_payload["origin_plan_id"] = clean_origin_plan_id
     return resp_payload
 
 
@@ -1686,7 +1719,7 @@ async def delete_task(task_id: str):
     task_labels_store.remove_task(task_id)
     threads_store.remove_task_from_all_threads(task_id)
     task_order_store.remove_task(task_id)
-    task_source_store.remove_task(task_id)
+    task_source_store.remove_task(task_id, repo_path=getattr(ostk, "cwd", None))
     pillar_store.remove("tasks", task_id)
     trace_event("task_deleted", task_id=task_id, title=deleted_title)
     return {"result": result}

@@ -960,6 +960,9 @@ describe('isHousekeepingEvent', () => {
     expect(isHousekeepingEvent({ event: 'audit.prune', label: 'Prune', category: 'system' })).toBe(true)
     expect(isHousekeepingEvent({ event: 'wal.checkpoint', label: 'Checkpoint', category: 'system' })).toBe(true)
     expect(isHousekeepingEvent({ event: 'housekeeping.run', label: 'Housekeeping', category: 'system' })).toBe(true)
+    expect(isHousekeepingEvent({ event: 'oae_verify', label: 'Oae Verify', category: 'system' })).toBe(true)
+    expect(isHousekeepingEvent({ event: 'daemon.oae_verify', label: 'Oae Verify', category: 'system' })).toBe(true)
+    expect(isHousekeepingEvent({ event: '', label: 'Oae Verify', category: 'system' })).toBe(true)
   })
 
   it('does not treat user-facing events as housekeeping', () => {
@@ -1027,6 +1030,13 @@ describe('Activity page - housekeeping filter and overflow menu', () => {
         category: 'system',
         detail: 'db=audit.db',
       },
+      {
+        timestamp: '2026-06-01T11:45:00Z',
+        event: 'oae_verify',
+        label: 'Oae Verify',
+        category: 'system',
+        detail: 'sig=ok',
+      },
     ]
     mockedApiGet.mockResolvedValue({ events, count: events.length })
     const user = userEvent.setup()
@@ -1040,10 +1050,12 @@ describe('Activity page - housekeeping filter and overflow menu', () => {
     expect(screen.queryByText('Reap Row')).not.toBeInTheDocument()
     expect(screen.queryByText('Cleaned up expired record')).not.toBeInTheDocument()
     expect(screen.queryByText('Optimized local database')).not.toBeInTheDocument()
+    expect(screen.queryByText('Oae Verify')).not.toBeInTheDocument()
+    expect(screen.queryByText('Verified signed activity record')).not.toBeInTheDocument()
 
     // Toggle shows count of hidden maintenance events
     const toggleBtn = screen.getByTestId('toggle-system-events')
-    expect(toggleBtn).toHaveTextContent('Show system maintenance (2)')
+    expect(toggleBtn).toHaveTextContent('Show system maintenance (3)')
 
     // Clicking the toggle reveals them with friendly plain-English labels
     await user.click(toggleBtn)
@@ -1051,6 +1063,7 @@ describe('Activity page - housekeeping filter and overflow menu', () => {
       expect(screen.getByText('Cleaned up expired record')).toBeInTheDocument()
     })
     expect(screen.getByText('Optimized local database')).toBeInTheDocument()
+    expect(screen.getByText('Verified signed activity record')).toBeInTheDocument()
     expect(screen.getByTestId('toggle-system-events')).toHaveTextContent('Hide system maintenance')
 
     // Clicking again hides them
