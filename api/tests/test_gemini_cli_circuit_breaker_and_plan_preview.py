@@ -337,3 +337,16 @@ async def test_plan_completion_notification_points_to_chat_preview(client, tmp_p
         assert captured[0]["action_url"] == f"/chat?file={quote('transcripts/plan-123.md', safe='')}"
     finally:
         agents_mod.agent_metadata.pop("plan-123", None)
+
+
+def test_plan_spawn_keeps_isolation_none_when_review_gate_enabled():
+    from services.spawn_isolation import decide_isolation, ISOLATION_NONE
+
+    with patch("services.settings_store.is_review_gate_enabled", return_value=True):
+        result = decide_isolation(
+            agent_name="plan-3285",
+            prompt='Create a detailed plan for this task: "Fix login and add Codex option".',
+            explicit=ISOLATION_NONE,
+        )
+    assert result == ISOLATION_NONE
+
