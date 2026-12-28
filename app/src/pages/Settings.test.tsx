@@ -2610,5 +2610,248 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         vi.mocked(api.get).mockResolvedValue({})
       }
     })
+
+    it('hydrates and saves visual preview settings, validates loopback URL, and shows calm note when Playwright is unavailable', async () => {
+      vi.mocked(api.get).mockImplementation((path: string) => {
+        if (path === '/settings') {
+          return Promise.resolve({
+            review_gate_enabled: true,
+            review_gate_reviewer: 'codex',
+            review_gate_max_revisions: 2,
+            review_gate_visual_preview_enabled: false,
+            review_gate_preview_url: '',
+          })
+        }
+        if (path === '/review-gate/status') {
+          return Promise.resolve({ playwright_available: false })
+        }
+        return Promise.resolve({})
+      })
+
+      try {
+        renderSettings()
+        const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+        if (prefBtn) fireEvent.click(prefBtn)
+
+        const previewToggle = await screen.findByTestId('review-gate-visual-preview-toggle')
+        expect(previewToggle).toHaveAttribute('aria-checked', 'false')
+        fireEvent.click(previewToggle)
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { review_gate_visual_preview_enabled: true })
+
+        const urlInput = screen.getByTestId('review-gate-preview-url-input') as HTMLInputElement
+        expect(urlInput.className).toContain('text-base')
+
+        // Non-loopback URL is rejected inline without patching settings
+        mockedApiPatch.mockClear()
+        fireEvent.change(urlInput, { target: { value: 'https://example.com/app' } })
+        fireEvent.click(screen.getByTestId('review-gate-preview-url-save'))
+        expect(screen.getByTestId('review-gate-preview-url-error')).toHaveTextContent(/localhost|127\.0\.0\.1/i)
+        expect(mockedApiPatch).not.toHaveBeenCalled()
+
+        // Valid loopback URL saves cleanly
+        fireEvent.change(urlInput, { target: { value: 'http://127.0.0.1:5173' } })
+        fireEvent.click(screen.getByTestId('review-gate-preview-url-save'))
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { review_gate_preview_url: 'http://127.0.0.1:5173' })
+
+        await waitFor(() => {
+          expect(screen.getByTestId('review-gate-playwright-note')).toHaveTextContent(/Playwright/i)
+        })
+      } finally {
+        vi.mocked(api.get).mockResolvedValue({})
+      }
+    })
+  })
+
+  describe('Webhook triggers and scoped secret proxy panels in Preferences', () => {
+    it('mounts WebhookTriggersPanel and SecretProxyPanel on local Mac, hides them on real remote phone, and shows them in Demo Mode', async () => {
+      vi.mocked(api.get).mockImplementation((path: string) => {
+        if (path === '/webhooks') {
+          return Promise.resolve({
+            webhooks: [
+              {
+                id: 'wh-1',
+                name: 'CI failures',
+                source: 'github',
+                enabled: true,
+                event_filter: 'workflow_run',
+                conclusion_filter: 'failure',
+                action: 'create_task',
+                secret_preview: 'wh_***1234',
+                delivery_count: 2,
+              },
+            ],
+          })
+        }
+        if (path === '/secret-proxy/rules') {
+          return Promise.resolve({
+            rules: [
+              {
+                id: 'sp-1',
+                name: 'github-read',
+                secret_name: 'GITHUB_TOKEN',
+                allowed_hosts: ['api.github.com'],
+                allowed_methods: ['GET'],
+                inject_header: 'Authorization',
+                inject_prefix: 'Bearer ',
+                enabled: true,
+              },
+            ],
+          })
+        }
+        if (path === '/secrets') {
+          return Promise.resolve({
+            secrets: [
+              { name: 'GITHUB_TOKEN', available: true },
+              { name: 'SENTRY_AUTH_TOKEN', available: true },
+            ],
+          })
+        }
+        return Promise.resolve({})
+      })
+      vi.mocked(api.post).mockImplementation((path: string) => {
+        if (path === '/webhooks') {
+          return Promise.resolve({
+            webhook: {
+              id: 'wh-2',
+              name: 'PR checks',
+              source: 'github',
+              enabled: true,
+              event_filter: 'workflow_run',
+              conclusion_filter: 'failure',
+              action: 'create_task',
+            },
+            secret: 'demo-one-time-signing-value',
+          })
+        }
+        if (path === '/webhooks/wh-1/test') {
+          return Promise.resolve({
+            ok: true,
+            dry_run: true,
+            matched: true,
+            action: 'create_task',
+            preview_title: 'Investigate CI failure on main',
+          })
+        }
+        if (path === '/secret-proxy/rules') {
+          return Promise.resolve({
+            rule: {
+              id: 'sp-2',
+              name: 'sentry-issues',
+              secret_name: 'SENTRY_AUTH_TOKEN',
+              allowed_hosts: ['sentry.io'],
+              allowed_methods: ['GET'],
+              inject_header: 'Authorization',
+              inject_prefix: 'Bearer ',
+              enabled: true,
+            },
+          })
+        }
+        return Promise.resolve({})
+      })
+
+      try {
+        // 1. Local Mac: both panels visible in Preferences
+        const { unmount } = renderSettings()
+        const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+        if (prefBtn) fireEvent.click(prefBtn)
+
+        const webhookPanel = await screen.findByTestId('webhook-triggers-panel')
+        expect(webhookPanel).toHaveTextContent('CI failures')
+        expect(webhookPanel).toHaveTextContent(/local|Tailscale|tunnel/i)
+
+        // Create webhook -> sends X-YourOS-Confirm + confirm: true and reveals one-time secret
+        fireEvent.change(screen.getByTestId('webhook-name-input'), { target: { value: 'PR checks' } })
+        expect(screen.getByTestId('webhook-name-input').className).toContain('text-base')
+        fireEvent.click(screen.getByTestId('webhook-create-btn'))
+
+        await waitFor(() => {
+          expect(api.post).toHaveBeenCalledWith(
+            '/webhooks',
+            expect.objectContaining({
+              name: 'PR checks',
+              action: 'create_task',
+              confirm: true,
+            }),
+            { headers: { 'X-YourOS-Confirm': '1' } },
+          )
+        })
+        expect(await screen.findByTestId('webhook-created-secret')).toHaveTextContent('demo-one-time-signing-value')
+
+        // Dry-run test webhook
+        fireEvent.click(screen.getByTestId('webhook-test-wh-1'))
+        await waitFor(() => {
+          expect(api.post).toHaveBeenCalledWith('/webhooks/wh-1/test', {})
+        })
+        expect(await screen.findByTestId('webhook-test-result-wh-1')).toHaveTextContent('Investigate CI failure on main')
+
+        // Toggle webhook enabled
+        fireEvent.click(screen.getByTestId('webhook-toggle-wh-1'))
+        await waitFor(() => {
+          expect(api.patch).toHaveBeenCalledWith(
+            '/webhooks/wh-1',
+            { enabled: false, confirm: true },
+            { headers: { 'X-YourOS-Confirm': '1' } },
+          )
+        })
+
+        // Delete webhook
+        fireEvent.click(screen.getByTestId('webhook-delete-wh-1'))
+        await waitFor(() => {
+          expect(api.delete).toHaveBeenCalledWith('/webhooks/wh-1', {
+            headers: { 'X-YourOS-Confirm': '1' },
+          })
+        })
+
+        // Secret proxy panel
+        const proxyPanel = await screen.findByTestId('secret-proxy-panel')
+        expect(proxyPanel).toHaveTextContent(
+          'Keep API tokens out of agent prompts, transcripts, and tool responses. Agents call an allowlisted HTTPS rule by name instead of seeing the raw key.',
+        )
+        expect(proxyPanel).toHaveTextContent('github-read')
+
+        fireEvent.change(screen.getByTestId('secret-proxy-name-input'), { target: { value: 'sentry-issues' } })
+        expect(screen.getByTestId('secret-proxy-name-input').className).toContain('text-base')
+        fireEvent.change(screen.getByTestId('secret-proxy-secret-select'), { target: { value: 'SENTRY_AUTH_TOKEN' } })
+        fireEvent.change(screen.getByTestId('secret-proxy-hosts-input'), { target: { value: 'sentry.io' } })
+        fireEvent.click(screen.getByTestId('secret-proxy-create-btn'))
+
+        await waitFor(() => {
+          expect(api.post).toHaveBeenCalledWith(
+            '/secret-proxy/rules',
+            expect.objectContaining({
+              name: 'sentry-issues',
+              secret_name: 'SENTRY_AUTH_TOKEN',
+              allowed_hosts: ['sentry.io'],
+              confirm: true,
+            }),
+            { headers: { 'X-YourOS-Confirm': '1' } },
+          )
+        })
+        unmount()
+
+        // 2. Real remote phone: hidden
+        mockIsLikelyRemoteOrigin.mockReturnValue(true)
+        const remoteRender = renderSettings()
+        const remotePrefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+        if (remotePrefBtn) fireEvent.click(remotePrefBtn)
+        expect(screen.queryByTestId('webhook-triggers-panel')).not.toBeInTheDocument()
+        expect(screen.queryByTestId('secret-proxy-panel')).not.toBeInTheDocument()
+        remoteRender.unmount()
+
+        // 3. Demo Mode (even on remote origin): visible
+        enterDemoMode()
+        const demoRender = renderSettings()
+        const demoPrefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+        if (demoPrefBtn) fireEvent.click(demoPrefBtn)
+        expect(await screen.findByTestId('webhook-triggers-panel')).toBeInTheDocument()
+        expect(await screen.findByTestId('secret-proxy-panel')).toBeInTheDocument()
+        demoRender.unmount()
+      } finally {
+        exitDemoMode()
+        mockIsLikelyRemoteOrigin.mockReturnValue(false)
+        vi.mocked(api.get).mockResolvedValue({})
+        vi.mocked(api.post).mockResolvedValue({})
+      }
+    })
   })
 })

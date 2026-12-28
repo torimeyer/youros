@@ -186,7 +186,11 @@ _MAC_ONLY_PATH_PATTERNS = (
     re.compile(r"^/api/settings/data/?$"),
     re.compile(r"^/api/engine(?:/.*)?$"),
     re.compile(r"^/api/internal(?:/.*)?$"),
+    re.compile(r"^/api/secret-proxy(?:/.*)?$"),
+    re.compile(r"^/api/webhooks(?:/(?!ingest/)[^/]+(?:/test)?)?/?$"),
 )
+
+_WEBHOOK_INGEST_PATH_RE = re.compile(r"^/api/webhooks/ingest/[A-Za-z0-9_-]+/?$")
 
 _VIEW_GET_PATTERNS = (
     re.compile(r"^/api/health/?$"),
@@ -302,6 +306,8 @@ def is_unauthenticated_remote_route(method: str, path: str) -> bool:
         return False
     upper = method.upper()
     if upper == "POST" and path == "/api/remote-access/pair":
+        return True
+    if upper == "POST" and _WEBHOOK_INGEST_PATH_RE.match(path):
         return True
     if upper != "GET":
         return False

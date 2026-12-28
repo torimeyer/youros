@@ -390,6 +390,123 @@ def evaluate_review_output(
     return "approved", None, normalized_reqs, normalized_findings
 
 
+def confirm_requirement(
+    *,
+    repo_path: str | Path,
+    branch_name: str,
+    head_sha: str,
+    requirements_hash: str,
+    round_index: int,
+    requirement_id: str,
+    note: str,
+    actor: str = "local UI request",
+) -> dict:
+    """Record per-requirement human sign-off for a single 'cannot_tell' requirement.
+
+    Strictly pinned to (state == 'needs_you', round_index, head_sha, requirements_hash)
+    under _STORE_LOCK, and refuses rounds that still have any 'not_met' requirement
+    or blocking finding. Promotes the round and record to 'approved' once every
+    requirement is met or human-confirmed for this exact commit.
+    """
+    clean_note = (note or "").strip()
+    if not clean_note:
+        raise ValueError("Please enter a short note explaining how you verified this requirement.")
+
+    canon = canonical_repo_path(repo_path)
+    branch = (branch_name or "").strip()
+    with _STORE_LOCK:
+        rec = load_record(canon, branch)
+        if rec is None:
+            raise LookupError("No review record found for this branch.")
+        if rec.get("state") != "needs_you":
+            raise PermissionError(
+                f"Cannot confirm a requirement while review state is '{rec.get('state')}'."
+            )
+        rounds = rec.get("rounds") or []
+        if not rounds or round_index != len(rounds) - 1:
+            raise PermissionError("Review has moved to a newer round. Refresh before confirming.")
+
+        latest_round = rounds[-1]
+        if latest_round.get("head_sha") != head_sha:
+            raise PermissionError("Commit SHA does not match the latest reviewed commit.")
+        if latest_round.get("requirements_hash") != requirements_hash:
+            raise PermissionError("Requirements changed since this review round.")
+
+        current_branch_sha = _git_output(Path(canon), "rev-parse", "--verify", f"refs/heads/{branch}")
+        if not current_branch_sha or current_branch_sha != head_sha:
+            raise PermissionError("A newer commit was added to this branch. Run review again.")
+
+        reqs = latest_round.get("requirements") or []
+        findings = latest_round.get("findings") or []
+        if any(r.get("result") == "not_met" for r in reqs):
+            raise PermissionError(
+                "Cannot confirm individual items while another requirement is Not met."
+            )
+        if any(bool(f.get("blocking")) for f in findings):
+            raise PermissionError(
+                "Cannot confirm individual items while blocking findings remain."
+            )
+
+        target_req = None
+        for r in reqs:
+            if str(r.get("id")) == str(requirement_id):
+                target_req = r
+                break
+        if target_req is None:
+            raise LookupError(f"Requirement '{requirement_id}' was not found in this review round.")
+        if target_req.get("result") != "cannot_tell":
+            raise PermissionError(
+                f"Only 'Could not tell' requirements can be confirmed (got '{target_req.get('result')}')."
+            )
+
+        target_req["human_confirmation"] = {
+            "confirmed_by": (actor or "local UI request").strip(),
+            "confirmed_at": _now_iso(),
+            "note": clean_note,
+            "head_sha": head_sha,
+        }
+
+        all_satisfied = all(
+            r.get("result") == "met"
+            or (
+                r.get("result") == "cannot_tell"
+                and isinstance(r.get("human_confirmation"), dict)
+                and r["human_confirmation"].get("head_sha") == head_sha
+            )
+            for r in reqs
+        )
+        if all_satisfied:
+            latest_round["outcome"] = "approved"
+            latest_round["reason"] = None
+            rec["state"] = "approved"
+            rec["reason"] = None
+
+        return save_record(rec)
+
+
+def carry_forward_confirmations(
+    previous_rounds: list[dict],
+    new_requirements: list[dict],
+    head_sha: str,
+    requirements_hash: str,
+) -> list[dict]:
+    """Carry forward valid human confirmations on reruns of the exact same commit + requirements."""
+    if not previous_rounds:
+        return new_requirements
+    prev = previous_rounds[-1]
+    if prev.get("head_sha") != head_sha or prev.get("requirements_hash") != requirements_hash:
+        return new_requirements
+    prev_conf_by_id: dict[str, dict] = {}
+    for r in prev.get("requirements") or []:
+        hc = r.get("human_confirmation")
+        if isinstance(hc, dict) and hc.get("head_sha") == head_sha:
+            prev_conf_by_id[str(r.get("id"))] = hc
+    for r in new_requirements:
+        if r.get("result") == "cannot_tell" and str(r.get("id")) in prev_conf_by_id:
+            r["human_confirmation"] = prev_conf_by_id[str(r.get("id"))]
+    return new_requirements
+
+
 def record_override(
     *,
     repo_path: str | Path,
@@ -445,8 +562,11 @@ def _git_output(cwd: Path, *args: str) -> Optional[str]:
 
 
 def worktree_has_uncommitted_changes(worktree_path: Optional[Path]) -> bool:
-    if worktree_path is None or not worktree_path.exists():
+    if worktree_path is None:
         return False
+    if not worktree_path.exists():
+        # A recorded worktree that disappeared cannot be verified clean.
+        return True
     out = _git_output(worktree_path, "status", "--porcelain")
     if out is None:
         return True
@@ -466,16 +586,18 @@ def _main_touched_overlapping_files(
     merge_base_sha: str,
     head_sha: str,
     target_branch: str,
-) -> list[str]:
+) -> Optional[list[str]]:
     if not merge_base_sha or not head_sha:
         return []
     target_head = _git_output(repo_root, "rev-parse", "--verify", f"refs/heads/{target_branch}")
-    if not target_head or target_head == merge_base_sha:
+    if not target_head:
+        return None
+    if target_head == merge_base_sha:
         return []
     branch_files_raw = _git_output(repo_root, "diff", "--name-only", f"{merge_base_sha}..{head_sha}")
     main_files_raw = _git_output(repo_root, "diff", "--name-only", f"{merge_base_sha}..{target_head}")
     if branch_files_raw is None or main_files_raw is None:
-        return []
+        return None
     branch_files = {f.strip() for f in branch_files_raw.splitlines() if f.strip()}
     main_files = {f.strip() for f in main_files_raw.splitlines() if f.strip()}
     return sorted(branch_files & main_files)
@@ -589,6 +711,12 @@ def check_merge_allowed(
 
     merge_base_sha = str(latest_round.get("merge_base_sha") or "")
     overlapping = _main_touched_overlapping_files(repo, merge_base_sha, head_sha, target_branch)
+    if overlapping is None:
+        return MergeGateDecision(
+            allowed=False,
+            reason=f"Could not verify whether '{target_branch}' changed overlapping files since review.",
+            record=rec,
+        )
     if overlapping:
         preview = ", ".join(overlapping[:5])
         return MergeGateDecision(

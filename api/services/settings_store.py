@@ -205,6 +205,43 @@ DEFAULT_REVIEW_GATE_ENABLED = False
 DEFAULT_REVIEW_GATE_MAX_REVISIONS = 2
 MIN_REVIEW_GATE_MAX_REVISIONS = 0
 MAX_REVIEW_GATE_MAX_REVISIONS = 5
+DEFAULT_REVIEW_GATE_VISUAL_PREVIEW_ENABLED = False
+DEFAULT_REVIEW_GATE_PREVIEW_URL = ""
+_BLOCKED_PREVIEW_PORTS: frozenset[int] = frozenset({8000, 8010})
+
+
+def validate_review_gate_preview_url(value) -> str:
+    """Validate an optional loopback-only preview URL (rejects non-loopback and API ports)."""
+    from urllib.parse import urlparse
+
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("review_gate_preview_url must be a string URL")
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("review_gate_preview_url must start with http:// or https://")
+    if parsed.username or parsed.password:
+        raise ValueError("review_gate_preview_url must not contain credentials")
+    host = (parsed.hostname or "").strip().lower()
+    if host not in ("127.0.0.1", "localhost"):
+        raise ValueError("review_gate_preview_url must point to localhost or 127.0.0.1")
+    port = parsed.port
+    if port is None:
+        raise ValueError("review_gate_preview_url must include an explicit local port")
+    if port in _BLOCKED_PREVIEW_PORTS:
+        raise ValueError("review_gate_preview_url cannot point to yourOS API ports 8000 or 8010")
+    return cleaned
+
+
+def _normalize_review_gate_preview_url(value) -> str:
+    try:
+        return validate_review_gate_preview_url(value)
+    except ValueError:
+        return ""
 
 
 def _normalize_review_gate_enabled(value) -> bool:
@@ -379,6 +416,12 @@ class SettingsStore:
             data["review_gate_max_revisions"] = _normalize_review_gate_max_revisions(
                 data.get("review_gate_max_revisions")
             )
+            data["review_gate_visual_preview_enabled"] = _normalize_review_gate_enabled(
+                data.get("review_gate_visual_preview_enabled")
+            )
+            data["review_gate_preview_url"] = _normalize_review_gate_preview_url(
+                data.get("review_gate_preview_url")
+            )
             return data
 
     def save(self, data: dict):
@@ -456,6 +499,14 @@ class SettingsStore:
                 raw_en = patch_data["review_gate_enabled"]
                 if not isinstance(raw_en, bool):
                     raise ValueError("review_gate_enabled must be a boolean")
+            if "review_gate_visual_preview_enabled" in patch_data:
+                raw_vp = patch_data["review_gate_visual_preview_enabled"]
+                if not isinstance(raw_vp, bool):
+                    raise ValueError("review_gate_visual_preview_enabled must be a boolean")
+            if "review_gate_preview_url" in patch_data:
+                patch_data["review_gate_preview_url"] = validate_review_gate_preview_url(
+                    patch_data["review_gate_preview_url"]
+                )
             effective_enabled = patch_data.get(
                 "review_gate_enabled", current.get("review_gate_enabled", False)
             )
@@ -616,4 +667,10 @@ def get_review_gate_config(settings: Optional[dict] = None) -> dict:
         "enabled": is_review_gate_enabled(loaded),
         "reviewer": get_review_gate_reviewer(loaded),
         "max_revisions": get_review_gate_max_revisions(loaded),
+        "visual_preview_enabled": _normalize_review_gate_enabled(
+            loaded.get("review_gate_visual_preview_enabled", DEFAULT_REVIEW_GATE_VISUAL_PREVIEW_ENABLED)
+        ),
+        "preview_url": _normalize_review_gate_preview_url(
+            loaded.get("review_gate_preview_url", DEFAULT_REVIEW_GATE_PREVIEW_URL)
+        ),
     }

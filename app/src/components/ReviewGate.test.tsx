@@ -11,6 +11,7 @@ vi.mock('../lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/api')>()
   return {
     ...actual,
+    apiFetch: vi.fn(),
     api: {
       get: vi.fn(),
       post: vi.fn(),
@@ -35,10 +36,11 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 })
 
-import { api } from '../lib/api'
+import { api, apiFetch } from '../lib/api'
 
 const mockedApiGet = vi.mocked(api.get)
 const mockedApiPost = vi.mocked(api.post)
+const mockedApiFetch = vi.mocked(apiFetch)
 
 function makeRecord(overrides: Partial<ReviewRecord> = {}): ReviewRecord {
   return {
@@ -321,6 +323,291 @@ describe('ReviewGate', () => {
       expect(screen.getByTestId('review-gate-status')).toHaveTextContent('Merged')
     })
     expect(screen.queryByTestId('review-gate-merge-anyway-btn')).not.toBeInTheDocument()
+  })
+
+  it('expands inline diff hunk when clicking a finding or requirement location, supports Browse all changed files, and surfaces secret-paused notice', async () => {
+    const rec = makeRecord({ state: 'needs_you', reason: 'Blocking issue found.' })
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/agents/builder-42/review') {
+        return Promise.resolve(rec)
+      }
+      if (path === '/agents/builder-42/review/diff?file=app%2Fsrc%2Ffoo.tsx&line=44') {
+        return Promise.resolve({
+          head_sha: 'abc1234',
+          merge_base_sha: 'base000',
+          files: [
+            {
+              path: 'app/src/foo.tsx',
+              hunks: [
+                {
+                  header: '@@ -42,3 +42,4 @@',
+                  old_start: 42,
+                  new_start: 42,
+                  diff: '@@ -42,3 +42,4 @@\n const save = () => {\n-  return false\n+  return showError()\n }',
+                },
+              ],
+            },
+          ],
+        })
+      }
+      if (path === '/agents/builder-42/review/diff?file=app%2Fsrc%2Ffoo.test.ts&line=12') {
+        return Promise.resolve({
+          head_sha: 'abc1234',
+          merge_base_sha: 'base000',
+          files: [
+            {
+              path: 'app/src/foo.test.ts',
+              hunks: [
+                {
+                  header: '@@ -10,2 +10,3 @@',
+                  old_start: 10,
+                  new_start: 10,
+                  diff: '@@ -10,2 +10,3 @@\n+expect(ok).toBe(true)',
+                },
+              ],
+            },
+          ],
+        })
+      }
+      if (path === '/agents/builder-42/review/diff') {
+        return Promise.resolve({
+          head_sha: 'abc1234',
+          merge_base_sha: 'base000',
+          blocked_secret_files: ['.env.local'],
+          files: [
+            {
+              path: 'app/src/foo.tsx',
+              hunks: [
+                {
+                  header: '@@ -42,3 +42,4 @@',
+                  old_start: 42,
+                  new_start: 42,
+                  diff: '@@ -42,3 +42,4 @@\n+  return showError()',
+                },
+              ],
+            },
+          ],
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    render(<ReviewGate agentName="builder-42" />)
+
+    const findingToggle = await screen.findByTestId('review-gate-diff-toggle-finding-0')
+    fireEvent.click(findingToggle)
+
+    await waitFor(() => {
+      expect(mockedApiGet).toHaveBeenCalledWith(
+        '/agents/builder-42/review/diff?file=app%2Fsrc%2Ffoo.tsx&line=44',
+      )
+    })
+    const inlineDiffBox = await screen.findByTestId('review-gate-inline-diff')
+    expect(inlineDiffBox).toHaveTextContent('+  return showError()', { normalizeWhitespace: false })
+
+    // Verify light-mode readable diff styling (no dark-only bg-green-950 without dark: prefix)
+    const diffLines = inlineDiffBox.querySelectorAll('[data-testid="inline-diff"] > div')
+    const addedLine = Array.from(diffLines).find((el) => el.textContent?.includes('+  return showError()'))
+    expect(addedLine?.className).toContain('bg-green-100')
+    expect(addedLine?.className).toContain('dark:bg-green-950/60')
+
+    // Click requirement evidence file:line
+    const reqToggle = screen.getByTestId('review-gate-diff-toggle-req-req-1')
+    fireEvent.click(reqToggle)
+    await waitFor(() => {
+      expect(mockedApiGet).toHaveBeenCalledWith(
+        '/agents/builder-42/review/diff?file=app%2Fsrc%2Ffoo.test.ts&line=12',
+      )
+    })
+
+    // Browse all changed files + secret-paused notice
+    const allFilesBtn = screen.getByTestId('review-gate-all-files-btn')
+    fireEvent.click(allFilesBtn)
+    await waitFor(() => {
+      expect(mockedApiGet).toHaveBeenCalledWith('/agents/builder-42/review/diff')
+    })
+    expect(await screen.findByTestId('review-gate-diff-secret-warning')).toHaveTextContent(/possible secret/i)
+    expect(screen.getByTestId('review-gate-all-files')).toHaveTextContent('app/src/foo.tsx')
+  })
+
+  it('hides Confirm check when not_met or blocking findings exist, and lets user confirm cannot_tell when eligible', async () => {
+    // 1. Ineligible: has not_met + blocking finding
+    const blockedRecord = makeRecord({
+      state: 'needs_you',
+      reason: 'Blocking issues remain.',
+    })
+    mockedApiGet.mockResolvedValueOnce(blockedRecord)
+    const { rerender } = render(<ReviewGate agentName="builder-42" />)
+    await waitFor(() => {
+      expect(screen.getByTestId('review-gate-status')).toHaveTextContent('Needs you')
+    })
+    expect(screen.queryByTestId('review-gate-confirm-req-req-3')).not.toBeInTheDocument()
+
+    // 2. Eligible: state === needs_you, zero not_met, zero blocking findings
+    const eligibleRecord = makeRecord({
+      state: 'needs_you',
+      reason: 'One visual requirement needs your confirmation.',
+      rounds: [
+        {
+          head_sha: 'abc1234',
+          merge_base_sha: 'base000',
+          builder_agent: 'builder-42',
+          reviewer_runtime: 'codex',
+          requirements_hash: 'hash-visual-1',
+          requirements: [
+            {
+              id: 'req-1',
+              text: 'All tests pass',
+              result: 'met',
+              evidence: 'app/src/foo.test.ts:12',
+            },
+            {
+              id: 'req-3',
+              text: 'Mobile layout does not zoom',
+              result: 'cannot_tell',
+              evidence: 'app/src/foo.tsx:88',
+              human_confirmation: null,
+            },
+          ],
+          findings: [
+            {
+              blocking: false,
+              file: 'app/src/foo.tsx',
+              line: 88,
+              message: 'Double-check text size on iPhone.',
+            },
+          ],
+          outcome: 'needs_you',
+          reason: 'One visual requirement needs your confirmation.',
+        },
+      ],
+    })
+    const approvedAfterConfirm = makeRecord({
+      state: 'approved',
+      reason: null,
+      rounds: [
+        {
+          ...eligibleRecord.rounds[0],
+          outcome: 'approved',
+          reason: null,
+          requirements: [
+            eligibleRecord.rounds[0].requirements[0],
+            {
+              ...eligibleRecord.rounds[0].requirements[1],
+              human_confirmation: {
+                confirmed_by: 'local request',
+                confirmed_at: '2026-12-27T12:10:00Z',
+                note: 'Checked at 390px, no auto-zoom.',
+                head_sha: 'abc1234',
+              },
+            },
+          ],
+        },
+      ],
+    })
+
+    mockedApiGet.mockResolvedValueOnce(eligibleRecord)
+    mockedApiPost.mockResolvedValueOnce(approvedAfterConfirm)
+
+    rerender(<ReviewGate agentName="builder-42" refreshKey={1} />)
+
+    const confirmBtn = await screen.findByTestId('review-gate-confirm-req-req-3')
+    fireEvent.click(confirmBtn)
+
+    const noteInput = screen.getByTestId('review-gate-confirm-note-req-3')
+    expect(noteInput.className).toContain('text-base')
+    const submitBtn = screen.getByTestId('review-gate-confirm-submit-req-3')
+    expect(submitBtn).toBeDisabled()
+
+    fireEvent.change(noteInput, { target: { value: 'Checked at 390px, no auto-zoom.' } })
+    expect(submitBtn).not.toBeDisabled()
+    fireEvent.click(submitBtn)
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/agents/builder-42/review/confirm-requirement',
+        {
+          requirement_id: 'req-3',
+          note: 'Checked at 390px, no auto-zoom.',
+          head_sha: 'abc1234',
+          requirements_hash: 'hash-visual-1',
+          round_index: 0,
+          confirm: true,
+        },
+        {
+          headers: { 'X-YourOS-Confirm': '1' },
+        },
+      )
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('review-gate-status')).toHaveTextContent('Approved')
+    })
+    expect(screen.getByTestId('review-gate-confirmed-req-req-3')).toHaveTextContent('Confirmed by you')
+    expect(screen.getByTestId('review-gate-requirements')).toHaveTextContent('Checked at 390px, no auto-zoom.')
+  })
+
+  it('renders embedded data_url previews without network calls and loads server previews via apiFetch with object URL revocation', async () => {
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-preview-1')
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+    try {
+      const recordWithPreviews = makeRecord({
+        state: 'needs_you',
+        rounds: [
+          {
+            ...makeRecord().rounds[0],
+            previews: [
+              {
+                filename: 'desktop.png',
+                viewport: 'Desktop 1280x800',
+                commit_sha: 'abcdef1234567890',
+                verified_commit: true,
+                data_url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+              },
+              {
+                filename: 'mobile.png',
+                viewport: 'Mobile 390x844',
+                commit_sha: 'abcdef1234567890',
+                verified_commit: false,
+              },
+            ],
+          },
+        ],
+      })
+
+      mockedApiGet.mockResolvedValueOnce(recordWithPreviews)
+      mockedApiFetch.mockResolvedValueOnce(
+        new Response(new Blob(['fake-png'], { type: 'image/png' }), { status: 200 }),
+      )
+
+      const { unmount } = render(<ReviewGate agentName="builder-42" />)
+
+      const gallery = await screen.findByTestId('review-gate-previews')
+      expect(gallery).toHaveTextContent('Desktop 1280x800')
+      expect(gallery).toHaveTextContent('Reviewed commit')
+      expect(gallery).toHaveTextContent('Mobile 390x844')
+      expect(gallery).toHaveTextContent('Local preview server')
+
+      await waitFor(() => {
+        expect(mockedApiFetch).toHaveBeenCalledTimes(1)
+        expect(mockedApiFetch).toHaveBeenCalledWith(
+          '/api/agents/builder-42/review/screenshots/abcdef123456/mobile.png',
+        )
+      })
+      await waitFor(() => {
+        const imgs = gallery.querySelectorAll('img')
+        expect(imgs).toHaveLength(2)
+        expect(imgs[0].getAttribute('src')).toContain('data:image/png;base64,')
+        expect(imgs[1].getAttribute('src')).toBe('blob:mock-preview-1')
+      })
+
+      unmount()
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:mock-preview-1')
+    } finally {
+      createObjectUrlSpy.mockRestore()
+      revokeObjectUrlSpy.mockRestore()
+    }
   })
 })
 

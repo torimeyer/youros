@@ -319,6 +319,22 @@ def _validate_review_gate_fields(body: dict, current: dict) -> None:
                 detail="review_gate_enabled must be true or false",
             )
 
+    if "review_gate_visual_preview_enabled" in body:
+        if not isinstance(body["review_gate_visual_preview_enabled"], bool):
+            raise HTTPException(
+                status_code=400,
+                detail="review_gate_visual_preview_enabled must be true or false",
+            )
+
+    if "review_gate_preview_url" in body:
+        from services.settings_store import validate_review_gate_preview_url
+        try:
+            body["review_gate_preview_url"] = validate_review_gate_preview_url(
+                body["review_gate_preview_url"]
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     effective_enabled = body.get(
         "review_gate_enabled", bool(current.get("review_gate_enabled", False))
     )

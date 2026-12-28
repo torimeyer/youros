@@ -2,7 +2,16 @@ import type { AgentInfo } from './agentUtils'
 import type { ChatModel } from './chatModels'
 import type { Task } from './tasks'
 import type { Notification } from '../stores/notificationsStore'
+import type { ReviewDiffResponse, ReviewRecord } from '../components/ReviewGate'
+import type { WebhookRule } from '../components/WebhookTriggersPanel'
+import type { SecretProxyRule } from '../components/SecretProxyPanel'
 import { demoLiveChatPage, demoLiveChats } from './demoLiveChats'
+
+// Tiny valid 1x1 PNG data URLs embedded directly so Demo Mode never makes network image requests.
+const DEMO_PREVIEW_DESKTOP_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+const DEMO_PREVIEW_MOBILE_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
 export interface DemoToolApproval {
   id: string
@@ -71,6 +80,8 @@ interface DemoWorkspaceState {
   nextTaskSeq: number
   nextMemorySeq: number
   nextApprovalSeq: number
+  nextWebhookSeq: number
+  nextSecretRuleSeq: number
   briefingDismissed: boolean
   wrapupDismissed: boolean
   localSources: {
@@ -82,6 +93,10 @@ interface DemoWorkspaceState {
   settings: Record<string, unknown>
   tasks: Task[]
   agents: AgentInfo[]
+  reviews: Record<string, ReviewRecord>
+  reviewDiffs: Record<string, ReviewDiffResponse>
+  webhooks: WebhookRule[]
+  secretProxyRules: SecretProxyRule[]
   specs: DemoSpec[]
   memories: DemoMemoryItem[]
   removedMemories: DemoMemoryItem[]
@@ -118,6 +133,8 @@ function createInitialState(): DemoWorkspaceState {
     nextTaskSeq: 5,
     nextMemorySeq: 4,
     nextApprovalSeq: 2,
+    nextWebhookSeq: 3,
+    nextSecretRuleSeq: 2,
     briefingDismissed: false,
     wrapupDismissed: false,
     localSources: {
@@ -144,6 +161,11 @@ function createInitialState(): DemoWorkspaceState {
       briefing_enabled: true,
       briefing_wrapup_enabled: true,
       briefing_evening_time: '17:30',
+      review_gate_enabled: true,
+      review_gate_reviewer: 'codex',
+      review_gate_max_revisions: 2,
+      review_gate_visual_preview_enabled: true,
+      review_gate_preview_url: 'http://127.0.0.1:5173',
       demo_mode: true,
     },
     tasks: [
@@ -224,6 +246,180 @@ function createInitialState(): DemoWorkspaceState {
         task: 'Check outdated packages and summarize security updates',
         description: 'Check outdated packages and summarize security updates',
         actionable_doc: 'All production packages are up to date with zero critical advisories.',
+      },
+    ],
+    reviews: {
+      'release-notes-drafter': {
+        id: 'demo-review-1',
+        repo_path: '/demo/workspace',
+        branch_name: 'feat/weekly-release-summary',
+        task_id: 'demo-task-1',
+        spec_path: 'docs/spec/companion-sync.md',
+        state: 'needs_you',
+        reason: 'One visual requirement needs your confirmation before merging.',
+        revisions_used: 0,
+        max_revisions: 2,
+        reviewer_runtime: 'codex',
+        builder_runtime: 'claude',
+        same_provider: false,
+        rounds: [
+          {
+            head_sha: 'a1b2c3d4e5f67890',
+            merge_base_sha: '9988776655443322',
+            builder_agent: 'release-notes-drafter',
+            reviewer_runtime: 'codex',
+            requirements_hash: 'demo-req-hash-1',
+            requirements: [
+              {
+                id: 'req-1',
+                text: 'Release highlights group merged changes in plain language',
+                result: 'met',
+                evidence: 'app/src/pages/ReleaseNotes.tsx:24',
+              },
+              {
+                id: 'req-2',
+                text: 'Mobile header wraps cleanly at 390px without clipping',
+                result: 'cannot_tell',
+                evidence: 'app/src/pages/ReleaseNotes.tsx:48',
+                human_confirmation: null,
+              },
+            ],
+            findings: [
+              {
+                blocking: false,
+                file: 'app/src/pages/ReleaseNotes.tsx',
+                line: 48,
+                message: 'Double-check long release titles on narrow phone viewports.',
+              },
+            ],
+            outcome: 'needs_you',
+            reason: 'One visual requirement needs your confirmation before merging.',
+            created_at: '2026-04-16T14:04:00Z',
+            previews: [
+              {
+                filename: 'desktop-release-notes.png',
+                viewport: 'Desktop 1280x800',
+                url: 'http://127.0.0.1:5173/release-notes',
+                commit_sha: 'a1b2c3d4e5f67890',
+                captured_at: '2026-04-16T14:03:30Z',
+                verified_commit: true,
+                data_url: DEMO_PREVIEW_DESKTOP_PNG,
+              },
+              {
+                filename: 'mobile-release-notes.png',
+                viewport: 'Mobile 390x844',
+                url: 'http://127.0.0.1:5173/release-notes',
+                commit_sha: 'a1b2c3d4e5f67890',
+                captured_at: '2026-04-16T14:03:32Z',
+                verified_commit: true,
+                data_url: DEMO_PREVIEW_MOBILE_PNG,
+              },
+            ],
+            preview_status: 'captured',
+          },
+        ],
+        override: null,
+        updated_at: '2026-04-16T14:04:00Z',
+      },
+    },
+    reviewDiffs: {
+      'release-notes-drafter': {
+        head_sha: 'a1b2c3d4e5f67890',
+        merge_base_sha: '9988776655443322',
+        blocked_secret_files: [],
+        truncated: false,
+        files: [
+          {
+            path: 'app/src/pages/ReleaseNotes.tsx',
+            truncated: false,
+            hunks: [
+              {
+                header: '@@ -20,6 +20,10 @@ export function ReleaseNotesHeader()',
+                old_start: 20,
+                new_start: 20,
+                diff: [
+                  '@@ -20,6 +20,10 @@ export function ReleaseNotesHeader()',
+                  '   return (',
+                  '-    <header className="flex items-center gap-4">',
+                  '+    <header className="flex flex-wrap items-center gap-3">',
+                  '       <h1 className="text-lg font-semibold">Weekly Release Highlights</h1>',
+                  '+      <p className="text-sm text-slate-500">Plain-language summary of merged updates</p>',
+                  '     </header>',
+                  '   )',
+                ].join('\n'),
+              },
+              {
+                header: '@@ -45,4 +49,6 @@ export function ReleaseNotesList()',
+                old_start: 45,
+                new_start: 49,
+                diff: [
+                  '@@ -45,4 +49,6 @@ export function ReleaseNotesList()',
+                  '   return (',
+                  '-    <div className="truncate text-base">{title}</div>',
+                  '+    <div className="break-words text-base leading-snug">{title}</div>',
+                  '   )',
+                ].join('\n'),
+              },
+            ],
+          },
+          {
+            path: 'CHANGELOG.md',
+            truncated: false,
+            hunks: [
+              {
+                header: '@@ -1,2 +1,6 @@',
+                old_start: 1,
+                new_start: 1,
+                diff: [
+                  '@@ -1,2 +1,6 @@',
+                  ' # Changelog',
+                  '+',
+                  '+## Unreleased',
+                  '+- Grouped weekly merged changes into plain-language highlights.',
+                ].join('\n'),
+              },
+            ],
+          },
+        ],
+      },
+    },
+    webhooks: [
+      {
+        id: 'demo-wh-1',
+        name: 'GitHub CI failures',
+        source: 'github',
+        enabled: true,
+        event_filter: 'workflow_run',
+        conclusion_filter: 'failure',
+        action: 'create_task',
+        secret_preview: 'demo***a1b2',
+        delivery_count: 3,
+        created_at: '2026-04-15T09:00:00Z',
+      },
+      {
+        id: 'demo-wh-2',
+        name: 'PR review follow-ups',
+        source: 'github',
+        enabled: true,
+        event_filter: 'pull_request_review_comment',
+        conclusion_filter: null,
+        action: 'create_task',
+        secret_preview: 'demo***c3d4',
+        delivery_count: 1,
+        created_at: '2026-04-16T11:20:00Z',
+      },
+    ],
+    secretProxyRules: [
+      {
+        id: 'demo-sp-1',
+        name: 'github-read',
+        secret_name: 'GITHUB_TOKEN',
+        allowed_hosts: ['api.github.com'],
+        allowed_methods: ['GET'],
+        inject_header: 'Authorization',
+        inject_prefix: 'Bearer ',
+        enabled: true,
+        created_at: '2026-04-14T16:00:00Z',
       },
     ],
     specs: [
@@ -624,6 +820,243 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
     agent.status = 'cancelled'
     return jsonResponse(agent)
   }
+
+  // Review Gate (/api/review-gate/status and /api/agents/:name/review*)
+  if (pathname === '/review-gate/status') {
+    return jsonResponse({
+      enabled: Boolean(state.settings.review_gate_enabled ?? true),
+      reviewer: state.settings.review_gate_reviewer ?? 'codex',
+      max_revisions: Number(state.settings.review_gate_max_revisions ?? 2),
+      visual_preview_enabled: Boolean(state.settings.review_gate_visual_preview_enabled ?? true),
+      preview_url: String(state.settings.review_gate_preview_url ?? 'http://127.0.0.1:5173'),
+      playwright_available: true,
+    })
+  }
+  const agentReviewDiffMatch = /^\/agents\/([^/]+)\/review\/diff$/.exec(pathname)
+  if (agentReviewDiffMatch && method === 'GET') {
+    const name = decodeURIComponent(agentReviewDiffMatch[1])
+    const baseDiff = state.reviewDiffs[name]
+    if (!baseDiff) {
+      return jsonResponse({
+        head_sha: '',
+        merge_base_sha: '',
+        blocked_secret_files: [],
+        files: [],
+        truncated: false,
+      })
+    }
+    const requestedFile = searchParams.get('file')
+    if (requestedFile) {
+      return jsonResponse({
+        ...baseDiff,
+        files: baseDiff.files.filter((f) => f.path === requestedFile),
+      })
+    }
+    return jsonResponse(baseDiff)
+  }
+  const agentReviewConfirmMatch = /^\/agents\/([^/]+)\/review\/confirm-requirement$/.exec(pathname)
+  if (agentReviewConfirmMatch && method === 'POST') {
+    const name = decodeURIComponent(agentReviewConfirmMatch[1])
+    const rec = state.reviews[name]
+    if (!rec || rec.rounds.length === 0) {
+      return jsonResponse({ detail: 'Review record not found' }, 404)
+    }
+    const reqId = typeof body.requirement_id === 'string' ? body.requirement_id : ''
+    const note = typeof body.note === 'string' ? body.note.trim() : ''
+    if (!reqId || !note) {
+      return jsonResponse({ detail: 'Requirement ID and note are required' }, 400)
+    }
+    const latestIdx = rec.rounds.length - 1
+    const latest = rec.rounds[latestIdx]
+    const updatedReqs = latest.requirements.map((req) =>
+      req.id === reqId && req.result === 'cannot_tell'
+        ? {
+            ...req,
+            human_confirmation: {
+              confirmed_by: 'Demo user',
+              confirmed_at: new Date().toISOString(),
+              note,
+              head_sha: latest.head_sha,
+            },
+          }
+        : req,
+    )
+    const allClear =
+      updatedReqs.every(
+        (r) =>
+          r.result === 'met' ||
+          (r.result === 'cannot_tell' && r.human_confirmation?.head_sha === latest.head_sha),
+      ) && !latest.findings.some((f) => f.blocking)
+    const nextRound = {
+      ...latest,
+      requirements: updatedReqs,
+      outcome: allClear ? ('approved' as const) : latest.outcome,
+      reason: allClear ? null : latest.reason,
+    }
+    const nextRec: ReviewRecord = {
+      ...rec,
+      state: allClear ? 'approved' : rec.state,
+      reason: allClear ? null : rec.reason,
+      rounds: [...rec.rounds.slice(0, latestIdx), nextRound],
+      updated_at: new Date().toISOString(),
+    }
+    state.reviews[name] = nextRec
+    return jsonResponse(nextRec)
+  }
+  const agentReviewOverrideMatch = /^\/agents\/([^/]+)\/review\/override$/.exec(pathname)
+  if (agentReviewOverrideMatch && method === 'POST') {
+    const name = decodeURIComponent(agentReviewOverrideMatch[1])
+    const rec = state.reviews[name]
+    if (!rec) return jsonResponse({ detail: 'Review record not found' }, 404)
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : ''
+    if (!reason) return jsonResponse({ detail: 'Override reason is required' }, 400)
+    const headSha = rec.rounds.length > 0 ? rec.rounds[rec.rounds.length - 1].head_sha : ''
+    const nextRec: ReviewRecord = {
+      ...rec,
+      override: {
+        head_sha: headSha,
+        reason,
+        actor: 'Demo user',
+        created_at: new Date().toISOString(),
+      },
+      updated_at: new Date().toISOString(),
+    }
+    state.reviews[name] = nextRec
+    return jsonResponse(nextRec)
+  }
+  const agentReviewMatch = /^\/agents\/([^/]+)\/review$/.exec(pathname)
+  if (agentReviewMatch) {
+    const name = decodeURIComponent(agentReviewMatch[1])
+    const rec = state.reviews[name] ?? null
+    if (method === 'POST') {
+      if (!rec) return jsonResponse({ detail: 'Review record not found' }, 404)
+      const nextRec: ReviewRecord = {
+        ...rec,
+        updated_at: new Date().toISOString(),
+      }
+      state.reviews[name] = nextRec
+      return jsonResponse(nextRec)
+    }
+    return jsonResponse(rec)
+  }
+
+  // Webhooks (/api/webhooks*)
+  if (pathname === '/webhooks' && method === 'GET') {
+    return jsonResponse({ webhooks: state.webhooks })
+  }
+  if (pathname === '/webhooks' && method === 'POST') {
+    const id = `demo-wh-${state.nextWebhookSeq++}`
+    const created: WebhookRule = {
+      id,
+      name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Demo trigger',
+      source: body.source === 'generic' ? 'generic' : 'github',
+      enabled: body.enabled !== false,
+      event_filter:
+        typeof body.event_filter === 'string' && body.event_filter.trim()
+          ? body.event_filter.trim()
+          : '*',
+      conclusion_filter:
+        typeof body.conclusion_filter === 'string' && body.conclusion_filter.trim()
+          ? body.conclusion_filter.trim()
+          : null,
+      action: body.action === 'create_task_and_spawn' ? 'create_task_and_spawn' : 'create_task',
+      allowed_authors: Array.isArray(body.allowed_authors) ? body.allowed_authors.map(String) : [],
+      secret_preview: 'demo***9999',
+      delivery_count: 0,
+      created_at: new Date().toISOString(),
+    }
+    state.webhooks = [created, ...state.webhooks]
+    return jsonResponse({
+      webhook: created,
+      secret: `demo-signing-secret-${id}`,
+    })
+  }
+  const webhookTestMatch = /^\/webhooks\/([^/]+)\/test$/.exec(pathname)
+  if (webhookTestMatch && method === 'POST') {
+    const id = decodeURIComponent(webhookTestMatch[1])
+    const rule = state.webhooks.find((w) => w.id === id)
+    if (!rule) return jsonResponse({ detail: 'Webhook trigger not found' }, 404)
+    return jsonResponse({
+      ok: true,
+      dry_run: true,
+      matched: true,
+      action: rule.action,
+      preview_title: `[Dry run] ${rule.name}: sample ${rule.event_filter} event`,
+      message: 'Dry-run matched cleanly. No task or agent was started.',
+    })
+  }
+  const webhookItemMatch = /^\/webhooks\/([^/]+)$/.exec(pathname)
+  if (webhookItemMatch) {
+    const id = decodeURIComponent(webhookItemMatch[1])
+    const idx = state.webhooks.findIndex((w) => w.id === id)
+    if (idx === -1) return jsonResponse({ detail: 'Webhook trigger not found' }, 404)
+    if (method === 'PATCH') {
+      const target = state.webhooks[idx]
+      state.webhooks[idx] = {
+        ...target,
+        ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+        ...(typeof body.name === 'string' ? { name: body.name } : {}),
+        ...(typeof body.event_filter === 'string' ? { event_filter: body.event_filter } : {}),
+      }
+      return jsonResponse(state.webhooks[idx])
+    }
+    if (method === 'DELETE') {
+      state.webhooks.splice(idx, 1)
+      return jsonResponse({ deleted: true, id })
+    }
+    return jsonResponse(state.webhooks[idx])
+  }
+
+  // Scoped secret proxy rules (/api/secret-proxy/rules*)
+  if (pathname === '/secret-proxy/rules' && method === 'GET') {
+    return jsonResponse({ rules: state.secretProxyRules })
+  }
+  if (pathname === '/secret-proxy/rules' && method === 'POST') {
+    const id = `demo-sp-${state.nextSecretRuleSeq++}`
+    const created: SecretProxyRule = {
+      id,
+      name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : `rule-${id}`,
+      secret_name:
+        typeof body.secret_name === 'string' && body.secret_name.trim()
+          ? body.secret_name.trim()
+          : 'GITHUB_TOKEN',
+      allowed_hosts: Array.isArray(body.allowed_hosts)
+        ? body.allowed_hosts.map(String)
+        : ['api.github.com'],
+      allowed_methods: Array.isArray(body.allowed_methods)
+        ? body.allowed_methods.map(String)
+        : ['GET'],
+      inject_header:
+        typeof body.inject_header === 'string' && body.inject_header.trim()
+          ? body.inject_header.trim()
+          : 'Authorization',
+      inject_prefix: typeof body.inject_prefix === 'string' ? body.inject_prefix : 'Bearer ',
+      enabled: body.enabled !== false,
+      created_at: new Date().toISOString(),
+    }
+    state.secretProxyRules = [created, ...state.secretProxyRules]
+    return jsonResponse({ rule: created })
+  }
+  const secretProxyItemMatch = /^\/secret-proxy\/rules\/([^/]+)$/.exec(pathname)
+  if (secretProxyItemMatch) {
+    const id = decodeURIComponent(secretProxyItemMatch[1])
+    const idx = state.secretProxyRules.findIndex((r) => r.id === id)
+    if (idx === -1) return jsonResponse({ detail: 'Secret proxy rule not found' }, 404)
+    if (method === 'PATCH') {
+      const target = state.secretProxyRules[idx]
+      state.secretProxyRules[idx] = {
+        ...target,
+        ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+        ...(typeof body.name === 'string' ? { name: body.name } : {}),
+      }
+      return jsonResponse(state.secretProxyRules[idx])
+    }
+    if (method === 'DELETE') {
+      state.secretProxyRules.splice(idx, 1)
+      return jsonResponse({ deleted: true, id })
+    }
+    return jsonResponse(state.secretProxyRules[idx])
+  }
   const agentDeleteMatch = /^\/agents\/([^/]+)$/.exec(pathname)
   if (agentDeleteMatch && method === 'DELETE') {
     const name = decodeURIComponent(agentDeleteMatch[1])
@@ -943,7 +1376,13 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
   }
   if (pathname === '/secrets' || pathname.startsWith('/secrets/')) {
     if (method === 'GET') {
-      return jsonResponse({ keys: [], secrets: [] })
+      return jsonResponse({
+        keys: ['GITHUB_TOKEN', 'SENTRY_AUTH_TOKEN'],
+        secrets: [
+          { name: 'GITHUB_TOKEN', available: true },
+          { name: 'SENTRY_AUTH_TOKEN', available: true },
+        ],
+      })
     }
     return jsonResponse({ ok: true, demo: true })
   }

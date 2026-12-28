@@ -93,6 +93,14 @@
     },
     {
       "@type": "Question",
+      "name": "How does yourOS review and protect agent work?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Before you merge an agent's changes, you can turn on an independent pre-merge review from another AI, inspect inline line-by-line diffs, confirm each requirement visually, and capture optional local preview screenshots that stay on your computer. You can also trigger local tasks from signed webhooks and keep raw API tokens out of agent prompts with the scoped secret proxy."
+      }
+    },
+    {
+      "@type": "Question",
       "name": "Where is my data kept?",
       "acceptedAnswer": {
         "@type": "Answer",
@@ -238,7 +246,7 @@
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>Why it exists</h2>
-      <p>Once you run more than one AI agent, it gets hard to see who is doing what, and it is easy to end up explaining the same plan again. yourOS keeps the plan, the tasks, and every agent in one place.</p>
+      <p>Once you run more than one AI agent, it gets hard to see who is doing what, and it is easy to end up explaining the same plan again. yourOS keeps the plan, the tasks, and every agent in one place, and gives you pre-merge checks like inline line-by-line diffs, optional independent AI review, local UI preview screenshots, signed webhook triggers, and a scoped secret proxy.</p>
     </div>
   </section>
 
@@ -257,6 +265,8 @@
       <p>No. Claude uses your Claude Code sign-in, Gemini uses your Google plan through Antigravity, and Codex uses your ChatGPT plan. You can add an Anthropic or Gemini API key instead if you prefer.</p>
       <h3>Does it work with Google AI Pro or Ultra?</h3>
       <p>Yes, through Antigravity, the program Google moved those plans to in June 2026. Install it and sign in once, and yourOS finds it.</p>
+      <h3>How does yourOS review and protect agent work?</h3>
+      <p>Before you merge an agent's changes, you can turn on an independent pre-merge review from another AI, inspect inline line-by-line diffs, confirm each requirement visually, and capture optional local preview screenshots that stay on your computer. You can also trigger local tasks from signed webhooks and keep raw API tokens out of agent prompts with the scoped secret proxy.</p>
       <h3>Where is my data kept?</h3>
       <p>In a folder on your computer called .youros, in your home folder. Chats are sent to the AI provider you choose. The privacy page lists every connection the app makes.</p>
       <h3>Does yourOS track me?</h3>

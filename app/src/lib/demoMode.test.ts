@@ -323,7 +323,13 @@ describe('Demo Mode (strictly in-memory)', () => {
       '/api/my-setup/export?format=json',
       '/api/my-setup/export?format=markdown',
       '/api/setup',
+      '/api/secrets',
       '/api/secrets/key-status',
+      '/api/review-gate/status',
+      '/api/agents/release-notes-drafter/review',
+      '/api/agents/release-notes-drafter/review/diff',
+      '/api/webhooks',
+      '/api/secret-proxy/rules',
       '/api/briefing',
       '/api/briefing/wrapup',
       '/api/usage',
@@ -462,5 +468,131 @@ describe('Demo Mode (strictly in-memory)', () => {
     getSpy.mockRestore()
     setSpy.mockRestore()
     remSpy.mockRestore()
+  })
+
+  it('supports interactive Demo Mode review gate, inline diff, visual preview data URLs, webhooks, and scoped secret proxy rules', async () => {
+    enterDemoMode()
+
+    const status = await (await handleDemoApiFetch('/api/review-gate/status')).json()
+    expect(status.enabled).toBe(true)
+    expect(status.playwright_available).toBe(true)
+
+    const review = await (await handleDemoApiFetch('/api/agents/release-notes-drafter/review')).json()
+    expect(review.state).toBe('needs_you')
+    expect(review.rounds[0].requirements.some((r: { result: string }) => r.result === 'cannot_tell')).toBe(true)
+    expect(review.rounds[0].previews.length).toBeGreaterThanOrEqual(2)
+    for (const preview of review.rounds[0].previews) {
+      expect(String(preview.data_url)).toMatch(/^data:image\/png;base64,/)
+    }
+
+    const diff = await (
+      await handleDemoApiFetch('/api/agents/release-notes-drafter/review/diff')
+    ).json()
+    expect(Array.isArray(diff.files)).toBe(true)
+    expect(diff.files.length).toBeGreaterThan(0)
+    expect(diff.files[0].hunks.length).toBeGreaterThan(0)
+
+    const cannotTellReq = review.rounds[0].requirements.find(
+      (r: { result: string }) => r.result === 'cannot_tell',
+    )
+    const confirmRes = await handleDemoApiFetch(
+      '/api/agents/release-notes-drafter/review/confirm-requirement',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requirement_id: cannotTellReq.id,
+          note: 'Checked mobile screenshot at 390px.',
+          head_sha: review.rounds[0].head_sha,
+          requirements_hash: review.rounds[0].requirements_hash,
+          round_index: 0,
+          confirm: true,
+        }),
+      },
+    )
+    expect(confirmRes.status).toBe(200)
+    const confirmedReview = await confirmRes.json()
+    expect(confirmedReview.state).toBe('approved')
+
+    // Webhooks CRUD + dry-run test
+    const webhooksInitial = await (await handleDemoApiFetch('/api/webhooks')).json()
+    expect(Array.isArray(webhooksInitial.webhooks)).toBe(true)
+    expect(webhooksInitial.webhooks.length).toBeGreaterThan(0)
+
+    const createdWh = await (
+      await handleDemoApiFetch('/api/webhooks', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Release alert',
+          source: 'github',
+          event_filter: 'workflow_run',
+          conclusion_filter: 'failure',
+          action: 'create_task',
+          confirm: true,
+        }),
+      })
+    ).json()
+    expect(createdWh.webhook.name).toBe('Release alert')
+    expect(typeof createdWh.secret).toBe('string')
+    expect(createdWh.secret.length).toBeGreaterThan(8)
+
+    const testWh = await (
+      await handleDemoApiFetch(`/api/webhooks/${createdWh.webhook.id}/test`, { method: 'POST' })
+    ).json()
+    expect(testWh.dry_run).toBe(true)
+    expect(testWh.ok).toBe(true)
+
+    const toggledWh = await (
+      await handleDemoApiFetch(`/api/webhooks/${createdWh.webhook.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled: false, confirm: true }),
+      })
+    ).json()
+    expect(toggledWh.enabled).toBe(false)
+
+    const deletedWh = await handleDemoApiFetch(`/api/webhooks/${createdWh.webhook.id}`, {
+      method: 'DELETE',
+    })
+    expect(deletedWh.status).toBe(200)
+
+    // Scoped secret proxy rules CRUD + /api/secrets names-only list
+    const secretsList = await (await handleDemoApiFetch('/api/secrets')).json()
+    expect(secretsList.secrets.map((s: { name: string }) => s.name)).toEqual(
+      expect.arrayContaining(['GITHUB_TOKEN', 'SENTRY_AUTH_TOKEN']),
+    )
+
+    const rulesInitial = await (await handleDemoApiFetch('/api/secret-proxy/rules')).json()
+    expect(Array.isArray(rulesInitial.rules)).toBe(true)
+    expect(rulesInitial.rules.length).toBeGreaterThan(0)
+
+    const createdRule = await (
+      await handleDemoApiFetch('/api/secret-proxy/rules', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'sentry-read',
+          secret_name: 'SENTRY_AUTH_TOKEN',
+          allowed_hosts: ['sentry.io'],
+          allowed_methods: ['GET'],
+          inject_header: 'Authorization',
+          inject_prefix: 'Bearer ',
+          confirm: true,
+        }),
+      })
+    ).json()
+    expect(createdRule.rule.name).toBe('sentry-read')
+
+    const toggledRule = await (
+      await handleDemoApiFetch(`/api/secret-proxy/rules/${createdRule.rule.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled: false, confirm: true }),
+      })
+    ).json()
+    expect(toggledRule.enabled).toBe(false)
+
+    const deletedRule = await handleDemoApiFetch(`/api/secret-proxy/rules/${createdRule.rule.id}`, {
+      method: 'DELETE',
+    })
+    expect(deletedRule.status).toBe(200)
+
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 })

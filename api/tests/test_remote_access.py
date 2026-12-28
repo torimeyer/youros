@@ -854,6 +854,11 @@ def test_control_permission_full_app_access_except_mac_only_blocklist():
         ("POST", "/api/internal/reload-state"),
         ("POST", "/api/internal/promote-standby"),
         ("DELETE", "/api/settings/data"),
+        ("GET", "/api/secret-proxy/rules"),
+        ("POST", "/api/secret-proxy/request"),
+        ("GET", "/api/webhooks"),
+        ("POST", "/api/webhooks"),
+        ("POST", "/api/webhooks/wh_demo/test"),
     ):
         resp = remote_client.request(method, path, headers=csrf)
         assert resp.status_code == 403, f"control must still deny Mac-only {method} {path}"

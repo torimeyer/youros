@@ -92,6 +92,8 @@ from routers import capture as capture_router
 from routers import nudges as nudges_router
 from routers import remote_access as remote_access_router
 from routers import agent_reviews as agent_reviews_router
+from routers import webhooks as webhooks_router
+from routers import secret_proxy as secret_proxy_router
 from services.settings_store import is_enterprise_enabled, is_team_mode_enabled
 
 
@@ -525,6 +527,8 @@ _STANDBY_BLOCKED_SPAWN_PATTERNS = (
     _re.compile(r"^/api/agents/[^/]+/recover/?$"),
     _re.compile(r"^/api/specs/.+/build/?$"),
     _re.compile(r"^/api/workflows/[^/]+/run/?$"),
+    _re.compile(r"^/api/webhooks/ingest/[^/]+/?$"),
+    _re.compile(r"^/api/webhooks/[^/]+/test/?$"),
 )
 
 _STANDBY_SPAWN_BLOCKED_BODY = (
@@ -753,6 +757,8 @@ app.include_router(rules_router.router, prefix="/api")
 app.include_router(intel_router.router, prefix="/api")
 app.include_router(agents.router, prefix="/api")
 app.include_router(agent_reviews_router.router, prefix="/api")
+app.include_router(webhooks_router.router, prefix="/api")
+app.include_router(secret_proxy_router.router, prefix="/api")
 app.include_router(chat.router)
 app.include_router(tool_approvals_router.router, prefix="/api")
 app.include_router(status.router, prefix="/api")

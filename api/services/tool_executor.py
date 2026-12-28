@@ -48,6 +48,7 @@ _MUTATING_TOOLS: frozenset[str] = frozenset({
     "chat_schedule_wakeup",
     "chat_monitor",
     "delegate_to_model",
+    "secret_proxy_request",
 })
 
 # Per-turn ContextVars populated while a chat provider runs tools so
@@ -98,6 +99,8 @@ _SECRET_EXACT_FILENAMES = frozenset({
     "vapid_keys.json",
     "push_subscriptions.json",
     "signing.key",
+    "webhooks.json",
+    "secret_proxy_rules.json",
 })
 _SECRET_SUFFIXES = (".key", ".pem")
 
@@ -1105,6 +1108,45 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": ["target", "task"],
         },
     },
+    {
+        "name": "secret_proxy_request",
+        "description": (
+            "Send an authenticated HTTPS request through a user-configured blind-use secret proxy rule. "
+            "The proxy injects the keychain credential on the host side and scrubs any secret material from "
+            "the response before returning it. Only allowlisted hosts, path prefixes, and methods succeed."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "rule_name": {
+                    "type": "string",
+                    "description": "Name of the configured secret proxy rule (provide rule_name or rule_id).",
+                },
+                "rule_id": {
+                    "type": "string",
+                    "description": "ID of the configured secret proxy rule (provide rule_name or rule_id).",
+                },
+                "method": {
+                    "type": "string",
+                    "description": "HTTP method allowed by the rule (GET, POST, PUT, PATCH, or DELETE).",
+                    "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"],
+                },
+                "url": {
+                    "type": "string",
+                    "description": "Full https:// URL matching the rule's allowed host and path prefix.",
+                },
+                "headers": {
+                    "type": "object",
+                    "description": "Optional allowlisted request headers (accept, content-type, user-agent, x-github-api-version, if-none-match).",
+                },
+                "body": {
+                    "type": "string",
+                    "description": "Optional request body string for POST, PUT, or PATCH requests.",
+                },
+            },
+            "required": ["method", "url"],
+        },
+    },
 ]
 
 
@@ -1276,6 +1318,15 @@ async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
                 context=str(input_data.get("context") or ""),
                 reason=str(input_data.get("reason") or ""),
                 approval_id=str(input_data.get("approval_id") or ""),
+            )
+        elif name == "secret_proxy_request":
+            return await _secret_proxy_request(
+                rule_name=input_data.get("rule_name"),
+                rule_id=input_data.get("rule_id"),
+                method=str(input_data.get("method") or "GET"),
+                url=str(input_data.get("url") or ""),
+                headers=input_data.get("headers"),
+                body=input_data.get("body"),
             )
         else:
             return f"Unknown tool: {name}"
@@ -2959,3 +3010,31 @@ async def _delegate_to_model(
         return f"Delegated model error: {'; '.join(proxy_ws.errors)}"
     final_output = (proxy_ws.text or result_text or "").strip()
     return final_output or f"{normalized_target.capitalize()} returned an empty response."
+
+
+async def _secret_proxy_request(
+    *,
+    method: str,
+    url: str,
+    rule_name: Optional[str] = None,
+    rule_id: Optional[str] = None,
+    headers: Optional[dict[str, Any]] = None,
+    body: Optional[str] = None,
+) -> str:
+    """Invoke a configured blind-use secret proxy rule and return scrubbed JSON."""
+    from services.secret_proxy import execute_blind_proxy_request
+
+    clean_headers: Optional[dict[str, str]] = None
+    if isinstance(headers, dict):
+        clean_headers = {str(k): str(v) for k, v in headers.items() if v is not None}
+
+    result = await execute_blind_proxy_request(
+        rule_id=str(rule_id) if rule_id else None,
+        rule_name=str(rule_name) if rule_name else None,
+        method=method,
+        url=url,
+        headers=clean_headers,
+        body=str(body) if body is not None else None,
+    )
+    return json.dumps(result, ensure_ascii=False)
+

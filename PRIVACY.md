@@ -20,7 +20,10 @@ All user data is stored in `~/.youros/` (owner-only `0700` directory; credential
 | `~/.youros/atlassian.json` | Atlassian site URL and email |
 | `~/.youros/specs/` | Your spec files |
 | `~/.youros/drafts/` | Draft documents |
-| `~/.youros/reviews/` | Local pre-merge review records for optional independent code review (checked requirements, findings, outcomes, and recorded overrides; never sent anywhere) |
+| `~/.youros/reviews/` | Local pre-merge review records for optional independent code review (checked requirements, findings, outcomes, recorded overrides, and optional local UI preview screenshots). Records stay on disk; on later revision rounds, only structured prior findings (file, line, and message) are included for the reviewer |
+| `~/.youros/webhooks.json` | Webhook trigger definitions and per-trigger HMAC-SHA256 signing secrets (owner-only `0600`) |
+| `~/.youros/secret_proxy_rules.json` | Scoped secret proxy allowlist rules mapping keychain credentials to explicit HTTPS hosts (owner-only `0600`) |
+| `~/.youros/logs/secret-proxy.jsonl` | Local audit log of scoped secret proxy requests (timestamps, rule, target host, and status; never raw token values) |
 | `~/.youros/cache/conversations.db` | Search index of what was said in your saved Claude Code conversations (owner-only `0600`; built from `~/.claude/projects/`, never sent anywhere, and safe to delete because it rebuilds itself) |
 | `~/.youros/upgrade_cache.json` | Cached version-check result (1-hour TTL) |
 | `~/.youros/remote_devices.json` | Paired phone device records and hashed session identifiers (owner-only `0600`) |
@@ -58,7 +61,19 @@ yourOS stores your conversations in the local chat history in `~/.youros/`. The 
 
 ### Independent code review (optional)
 
-Independent code review before merge is off by default. When you turn it on in Settings, yourOS runs your chosen reviewer provider (OpenAI for Codex, Anthropic for Claude, or Google for Gemini) against a temporary read-only folder containing the git diff, structured requirements, sanitized test results, and tracked files at the reviewed commit. Chat transcripts, handoff notes, commit messages, and `.ostk/` files are excluded. Before anything is sent to the reviewer provider, local secret scanning checks the diff, requirements, test results, and every file in the review folder, and stops the review immediately if a possible secret is detected.
+Independent code review before merge is off by default. When you turn it on in Settings, yourOS runs your chosen reviewer provider (OpenAI for Codex, Anthropic for Claude, or Google for Gemini) against a temporary read-only folder containing the git diff, structured requirements, sanitized test results, and tracked files at the reviewed commit. Chat transcripts, handoff notes, commit messages, and `.ostk/` files are excluded. Review records stay on disk under `~/.youros/reviews/`; on later revision rounds, only structured prior findings (file, line, and message) are included for the reviewer. Before anything is sent to the reviewer provider, local secret scanning checks the diff, requirements, test results, and every file in the review folder, and stops the review immediately if a possible secret is detected.
+
+### Optional local UI preview screenshots
+
+When you enable local UI preview capture for pre-merge review, yourOS uses a local headless browser restricted to the loopback preview origin you configure (blocking external requests and yourOS API routes). Preview screenshots are stored strictly locally under `~/.youros/reviews/` and are never sent to external AI providers.
+
+### Webhook triggers
+
+Incoming webhook triggers are off until you create one. Each trigger requires a per-trigger HMAC-SHA256 signature on incoming deliveries (`~/.youros/webhooks.json`, `0600`). Webhooks work for local tools on your computer or through tunnels and private networks you explicitly configure, and default to creating tasks rather than running agents automatically.
+
+### Scoped secret proxy
+
+The optional scoped secret proxy (`~/.youros/secret_proxy_rules.json`, `0600`, audited locally in `~/.youros/logs/secret-proxy.jsonl`) keeps raw API tokens out of agent prompts, transcripts, environment variables, and HTTP responses. It injects keychain headers only on requests to explicitly allowlisted HTTPS hosts on port 443 with redirects disabled. It is a workflow guardrail to prevent accidental token leakage, not OS-level container isolation.
 
 ### Web search in chat
 
@@ -162,6 +177,8 @@ yourOS backend (localhost:8000; Host-header validated against DNS rebinding)
      +---> api.github.com/repos/os-tack/ostk.ai (automatic startup upgrade check, hourly cache)
      |
      +---> web pages you ask chat to read
+     |
+     +---> allowlisted HTTPS hosts on port 443 via scoped secret proxy (redirects disabled; only when explicitly configured)
      |
      +---> your own git location (only if you set up settings sync)
      |

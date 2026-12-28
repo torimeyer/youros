@@ -266,6 +266,139 @@ def _compute_clean_diff(repo_root: Path, merge_base_sha: str, head_sha: str) -> 
     return proc.stdout.decode("utf-8", errors="replace")
 
 
+_DIFF_FILE_HEADER_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
+_DIFF_HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def get_clean_diff_hunks(
+    *,
+    repo_root: Path,
+    merge_base_sha: str,
+    head_sha: str,
+    file_path: Optional[str] = None,
+    target_line: Optional[int] = None,
+    max_chars: int = 24_000,
+) -> dict:
+    """Return clean, secret-checked, per-file unified diff hunks for inline UI review.
+
+    Scans and redacts the FULL diff BEFORE splitting into files/hunks or truncating
+    so multiline secrets (such as PEM private keys) can never slip past a split.
+    """
+    from services.secret_scanner import redact_secrets, scan_text
+
+    raw_diff = _compute_clean_diff(repo_root, merge_base_sha, head_sha)
+    secret_findings = scan_text(raw_diff, source_name="change.diff")
+    if secret_findings:
+        return {
+            "head_sha": head_sha,
+            "merge_base_sha": merge_base_sha,
+            "blocked_secret_files": ["change.diff"],
+            "files": [],
+            "truncated": False,
+        }
+
+    safe_diff = redact_secrets(raw_diff)
+    parsed_files: list[dict] = []
+    current_file: Optional[dict] = None
+    current_hunk: Optional[dict] = None
+
+    for line in safe_diff.splitlines():
+        m_file = _DIFF_FILE_HEADER_RE.match(line)
+        if m_file:
+            current_file = {
+                "path": m_file.group(2),
+                "hunks": [],
+                "truncated": False,
+            }
+            parsed_files.append(current_file)
+            current_hunk = None
+            continue
+        if current_file is None:
+            continue
+        m_hunk = _DIFF_HUNK_HEADER_RE.match(line)
+        if m_hunk:
+            old_start = int(m_hunk.group(1))
+            old_count = int(m_hunk.group(2) or "1")
+            new_start = int(m_hunk.group(3))
+            new_count = int(m_hunk.group(4) or "1")
+            current_hunk = {
+                "header": line,
+                "old_start": old_start,
+                "old_end": old_start + max(old_count - 1, 0),
+                "new_start": new_start,
+                "new_end": new_start + max(new_count - 1, 0),
+                "lines": [line],
+            }
+            current_file["hunks"].append(current_hunk)
+            continue
+        if current_hunk is not None:
+            current_hunk["lines"].append(line)
+
+    norm_filter = (file_path or "").strip().lstrip("./")
+    if norm_filter:
+        parsed_files = [f for f in parsed_files if f["path"].lstrip("./") == norm_filter]
+
+    out_files: list[dict] = []
+    used_chars = 0
+    overall_truncated = False
+
+    for f in parsed_files:
+        hunks = f["hunks"]
+        if norm_filter and target_line is not None and hunks:
+            matching = [
+                h for h in hunks
+                if h["new_start"] <= target_line <= max(h["new_end"], h["new_start"])
+                or h["old_start"] <= target_line <= max(h["old_end"], h["old_start"])
+            ]
+            if matching:
+                hunks = matching
+            else:
+                hunks = [min(hunks, key=lambda h: abs(h["new_start"] - target_line))]
+
+        out_hunks: list[dict] = []
+        file_truncated = False
+        for h in hunks:
+            hunk_text = "\n".join(h["lines"])
+            remaining = max_chars - used_chars
+            if remaining <= 0:
+                file_truncated = True
+                overall_truncated = True
+                break
+            if len(hunk_text) > remaining:
+                hunk_text = hunk_text[:remaining] + "\n... (truncated)"
+                file_truncated = True
+                overall_truncated = True
+            used_chars += len(hunk_text)
+            out_hunks.append(
+                {
+                    "header": h["header"],
+                    "old_start": h["old_start"],
+                    "new_start": h["new_start"],
+                    "diff": hunk_text,
+                }
+            )
+            if overall_truncated:
+                break
+
+        out_files.append(
+            {
+                "path": f["path"],
+                "hunks": out_hunks,
+                "truncated": file_truncated,
+            }
+        )
+        if overall_truncated:
+            break
+
+    return {
+        "head_sha": head_sha,
+        "merge_base_sha": merge_base_sha,
+        "blocked_secret_files": [],
+        "files": out_files,
+        "truncated": overall_truncated,
+    }
+
+
 def _relative_finding_path(raw_path: str, review_dir: Path) -> str:
     """Normalize a secret finding path to a clean path relative to review_dir."""
     candidate = Path(raw_path)

@@ -9,7 +9,7 @@ Website: [getyouros.com](https://getyouros.com) · [Install guide](https://getyo
 Claude Code, Codex, and Antigravity can each remember things and run agents, but each keeps its own history. yourOS gives **Claude**, **Gemini** (via Antigravity, Gemini CLI, or API), and **Codex** a persistent local workspace powered by [ostk](https://ostk.ai):
 
 - **Specs, tasks, and memory that carry across sessions:** Turn rough ideas into structured specs, break specs into dependency-linked tasks, and pick up at the next task after a restart.
-- **Supervise background agents in one place:** Run parallel Claude Code background agents, with separate git worktrees for jobs that edit files (to reduce branch collisions), continue a job with Gemini through Gemini CLI, watch live progress, review permissions, and inspect commit and test receipts before merging.
+- **Supervise background agents in one place:** Run parallel Claude Code background agents, with separate git worktrees for jobs that edit files (to reduce branch collisions), continue a job with Gemini through Gemini CLI, watch live progress, review permissions, and inspect inline line-by-line diffs, commit and test receipts, optional local UI preview screenshots, and an independent second opinion from another AI before merging.
 - **Subscription-first with no surprise charges:** Runs your own installed CLIs and connected accounts (Claude Code, Gemini via [Antigravity](https://antigravity.google/download) or Gemini CLI, and optional Codex CLI via Sign in with ChatGPT). API keys are optional and never used as a silent fallback unless you turn that on in Settings.
 - **Switch models mid-conversation:** Start with Claude, ask Gemini or Codex for a second opinion, and switch back. Each model receives your recent messages.
 - **Bring in plans from other tools:** Copy a short rule from **Settings** into Claude Code, Codex, or Antigravity, and it can save approved plans to yourOS. To let an outside tool report finished checks, use **Copy agent handoff** on the saved plan.
@@ -193,6 +193,8 @@ Opening yourOS for the first time launches a three-step setup wizard:
 - **Specs:** Draft specs, promote approved designs, and decompose specs directly into dependency-ordered tasks.
 - **Tasks:** Priorities (`P0` to `P3`), labels, dependency graphs (`blocks` / `needs`), pre-flight context briefings, duplicate health checks, and attributed git commits.
 - **Agents:** Run parallel Claude Code background agents, with separate git worktrees for jobs that edit files, continue a job with Gemini, monitor live progress, delegate tasks, and edit `Agentfile` recipes.
+- **Pre-merge Review Gate & Visual Sign-off:** Run an optional independent code review from another AI before merging, inspect inline line-by-line diff hunks, confirm each requirement visually, and capture optional local-only UI preview screenshots from your loopback dev server.
+- **Webhook Triggers & Scoped Secret Proxy:** Trigger local tasks from signed HMAC-SHA256 webhooks (defaulting to creating tasks rather than running agents automatically) and keep raw API tokens out of agent prompts, transcripts, and env vars using an allowlisted HTTPS secret proxy.
 - **Agent & Chat Permissions:** Parallel background work runs with an autonomous default so agents can complete multi-step tasks without blocking, with an option in **Settings > Agent & Chat Permissions** to ask before commands or edits. Built-in shell and email tools in chat always ask for a one-time confirmation before running.
 - **Ideas:** Fast thought capture with automatic topic clustering and one-click promotion into tasks.
 - **Activity & Safe Undo:** Chronological history of agent runs, commits, specs, and task milestones, plus Safe Activity Undo to preview a secret-redacted diff and cleanly revert supported agent commits or chat file edits (refuses to run if you have uncommitted edits or merge commits, and aborts automatically on conflicts).
@@ -263,9 +265,9 @@ Run `scripts/youros-doctor.sh` for an automated health check with exact fix comm
 
 ## Roadmap & Status
 
-- **Available today:** Chat with Claude, Gemini, or Codex, reuse chat rules and connect tools, find past conversations with Recall, turn specs into tasks, run Claude Code agents in parallel, and track usage and costs.
-- **Next up:** Install the Mac app, check progress from the menu bar, run yourOS on Windows, review changes line by line before merging, and resume work after a usage limit resets.
-- **Later:** Ideas under consideration include Codex background tasks, a second opinion from another AI, local models, shared project decisions across agents, scheduled reviews, and approvals from your phone.
+- **Available today:** Chat with Claude, Gemini, or Codex, reuse chat rules and connect tools, find past conversations with Recall, turn specs into tasks, run Claude Code agents in parallel, review changes line by line before merging with an independent second opinion from another AI and optional local preview screenshots, trigger tasks from signed webhooks, keep tokens out of agent prompts with a scoped secret proxy, and track usage and costs.
+- **Next up:** Install the Mac app, check progress from the menu bar, run yourOS on Windows, and resume work after a usage limit resets.
+- **Later:** Ideas under consideration include Codex background tasks, local models, shared project decisions across agents, scheduled reviews, and approvals from your phone.
 
 View the live roadmap at [getyouros.com/roadmap](https://getyouros.com/roadmap).
 

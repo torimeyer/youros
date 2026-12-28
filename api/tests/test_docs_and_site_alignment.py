@@ -27,6 +27,7 @@ INDEX_HTML_PATH = SITE_DIR / "index.html"
 INSTALL_HTML_PATH = SITE_DIR / "install.html"
 PRIVACY_HTML_PATH = SITE_DIR / "privacy.html"
 ROADMAP_HTML_PATH = SITE_DIR / "roadmap.html"
+LLMS_TXT_PATH = SITE_DIR / "llms.txt"
 
 ASSIGNED_DOC_AND_SITE_FILES = (
     README_PATH,
@@ -188,6 +189,16 @@ def test_privacy_docs_and_page_are_factual_and_synced(path: Path) -> None:
         lower,
     ), f"{path.name} must not falsely claim local tokens are encrypted at rest"
 
+    # Webhooks, scoped secret proxy, and local-only UI preview screenshots.
+    assert "webhooks.json" in lower
+    assert "hmac-sha256" in lower
+    assert "secret_proxy_rules.json" in lower
+    assert "secret-proxy.jsonl" in lower
+    assert "443" in text and "redirect" in lower
+    assert "preview screenshot" in lower and "loopback" in lower
+    assert "prior findings" in lower
+    assert "recorded overrides; never sent anywhere" not in lower
+
 
 # ---------------------------------------------------------------------------
 # 3. marketing/getyouros/roadmap.html alignment
@@ -197,9 +208,23 @@ def test_privacy_docs_and_page_are_factual_and_synced(path: Path) -> None:
 def _check_milestones(sections: list[str]) -> None:
     today, upcoming, later = sections
     for section, terms in [
-        (today, ("claude code", "gemini", "codex", "recall", "tasks", "usage")),
-        (upcoming, ("mac", "windows", "line by line", "usage limit")),
-        (later, ("phone", "local models", "second opinion", "project decisions")),
+        (
+            today,
+            (
+                "claude code",
+                "gemini",
+                "codex",
+                "recall",
+                "tasks",
+                "usage",
+                "line by line",
+                "second opinion",
+                "webhook",
+                "secret proxy",
+            ),
+        ),
+        (upcoming, ("mac", "windows", "usage limit")),
+        (later, ("phone", "local models", "project decisions")),
     ]:
         for term in terms:
             assert term in section, term
@@ -261,7 +286,7 @@ def test_marketing_install_lists_requirements_and_optional_codex() -> None:
 
 @pytest.mark.parametrize(
     "path",
-    [README_PATH, PRIVACY_MD_PATH, *sorted(SITE_DIR.glob("*.html"))],
+    [README_PATH, PRIVACY_MD_PATH, LLMS_TXT_PATH, *sorted(SITE_DIR.glob("*.html"))],
     ids=lambda p: str(p.relative_to(REPO_ROOT)),
 )
 def test_zero_em_dashes_in_docs_and_marketing_pages(path: Path) -> None:
@@ -335,7 +360,6 @@ def test_marketing_html_structure_and_local_links_are_valid(html_path: Path) -> 
 # 6. What yourOS adds: main message and claims the app must be able to back up
 # ---------------------------------------------------------------------------
 
-LLMS_TXT_PATH = SITE_DIR / "llms.txt"
 COMPARE_HTML_PATH = SITE_DIR / "youros-vs-claude-code.html"
 HANDOFF_MODAL_PATH = REPO_ROOT / "app" / "src" / "components" / "HandoffRuntimeModal.tsx"
 
@@ -403,3 +427,26 @@ def test_screenshots_are_plain_images_without_zoom() -> None:
         lower = _read_lower(SITE_DIR / name)
         for word in ("lightbox", "tap image to zoom", "showcase-zoom", "zoom-in"):
             assert word not in lower, f"{name}: {word}"
+
+
+def test_marketing_pages_and_llms_reflect_review_webhooks_and_secret_proxy() -> None:
+    index_lower = _read_lower(INDEX_HTML_PATH)
+    for term in ("independent", "diff", "preview screenshot", "webhook", "secret proxy"):
+        assert term in index_lower, f"index.html missing {term}"
+
+    llms_lower = _read_lower(LLMS_TXT_PATH)
+    for term in ("independent", "diff", "preview screenshot", "webhook", "secret proxy"):
+        assert term in llms_lower, f"llms.txt missing {term}"
+
+    compare_lower = _read_lower(COMPARE_HTML_PATH)
+    assert "independent review before merge" in compare_lower
+    assert "webhook" in compare_lower and "secret proxy" in compare_lower
+
+    about_lower = _read_lower(SITE_DIR / "about.html")
+    assert "last checked december 27, 2026." in about_lower
+    assert "secret proxy" in about_lower and "webhook" in about_lower
+
+    parallel_lower = _read_lower(SITE_DIR / "parallel-claude-code-agents.html")
+    assert "last checked december 27, 2026." in parallel_lower
+    assert "secret proxy" in parallel_lower and "webhook" in parallel_lower
+

@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The yourOS roadmap | yourOS</title>
-<meta name="description" content="Today you can turn a plan into tasks and put several AI agents to work. Next, we’re making it easier to get started and check their work.">
+<meta name="description" content="Today you can plan tasks, run agents in parallel, and review diffs with another AI. Next, we are shipping desktop apps and auto-resume.">
 <link rel="canonical" href="https://getyouros.com/roadmap">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta property="og:title" content="The yourOS roadmap | yourOS">
-<meta property="og:description" content="Today you can turn a plan into tasks and put several AI agents to work. Next, we’re making it easier to get started and check their work.">
+<meta property="og:description" content="Today you can plan tasks, run agents in parallel, and review diffs with another AI. Next, we are shipping desktop apps and auto-resume.">
 <meta property="og:url" content="https://getyouros.com/roadmap">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://getyouros.com/assets/share-card.png">
@@ -110,7 +110,7 @@
     <div class="container">
       <span class="section-eyebrow">Product Roadmap</span>
       <h1>The yourOS roadmap</h1>
-      <p>Today you can turn a plan into tasks and put several AI agents to work. Next, we’re making it easier to get started and check their work.</p>
+      <p>Today you can plan tasks, put several AI agents to work, and review changes with another AI before merging. Next, we are shipping desktop apps and auto-resume.</p>
     </div>
   </section>
 
@@ -120,7 +120,7 @@
         <article class="roadmap-card y1">
           <span class="roadmap-badge">Released</span>
           <h2>Available today</h2>
-          <p class="roadmap-theme">From a rough idea to working code</p>
+          <p class="roadmap-theme">From a rough idea to reviewed code</p>
 
           <h3 class="roadmap-group-label">Plan your work</h3>
           <ul class="roadmap-list">
@@ -136,10 +136,14 @@
             <li><span class="roadmap-dot" aria-hidden="true"></span><span>Run several Claude Code agents at once and follow each task as it progresses.</span></li>
             <li><span class="roadmap-dot" aria-hidden="true"></span><span>Continue a background job with Claude or Gemini.</span></li>
             <li><span class="roadmap-dot" aria-hidden="true"></span><span>Choose when agents need permission to run commands or edit files.</span></li>
+            <li><span class="roadmap-dot" aria-hidden="true"></span><span>Review each file line by line before you merge, confirm requirements visually, and capture optional local preview screenshots.</span></li>
+            <li><span class="roadmap-dot" aria-hidden="true"></span><span>Get an independent second opinion from another AI before merging, using your original spec and test results.</span></li>
             <li><span class="roadmap-dot" aria-hidden="true"></span><span>Check test results before merging and undo supported edits from Activity.</span></li>
           </ul>
-          <h3 class="roadmap-group-label">Keep track of your work</h3>
+          <h3 class="roadmap-group-label">Automate and protect</h3>
           <ul class="roadmap-list">
+            <li><span class="roadmap-dot" aria-hidden="true"></span><span>Create signed webhook triggers that turn incoming events into local tasks.</span></li>
+            <li><span class="roadmap-dot" aria-hidden="true"></span><span>Keep raw API tokens out of agent prompts with a scoped secret proxy for allowlisted HTTPS hosts.</span></li>
             <li><span class="roadmap-dot" aria-hidden="true"></span><span>Keep plans, tasks, and chat history on your computer.</span></li>
             <li><span class="roadmap-dot" aria-hidden="true"></span><span>See usage and costs by model and agent run.</span></li>
             <li><span class="roadmap-dot" aria-hidden="true"></span><span>Bring Jira, Slack, and Confluence into your workspace with Work mode.</span></li>
@@ -148,7 +152,7 @@
 
         <article class="roadmap-card y2">
           <span class="roadmap-badge">Next up</span>
-          <h2>Desktop apps and review</h2>
+          <h2>Desktop apps and auto-resume</h2>
           <p class="roadmap-theme">Our priorities for the next releases</p>
 
           <h3 class="roadmap-group-label">Get started on Mac and Windows</h3>
@@ -156,10 +160,6 @@
             <li><span class="roadmap-dot" aria-hidden="true"></span><span>Download and open the Mac app without using Terminal.</span></li>
             <li><span class="roadmap-dot" aria-hidden="true"></span><span>Check agent progress from the Mac menu bar while you work in another app.</span></li>
             <li><span class="roadmap-dot" aria-hidden="true"></span><span>Run yourOS directly on Windows.</span></li>
-          </ul>
-          <h3 class="roadmap-group-label">Review before you merge</h3>
-          <ul class="roadmap-list">
-            <li><span class="roadmap-dot" aria-hidden="true"></span><span>Review each file line by line to see what the agent added or removed before you merge.</span></li>
           </ul>
           <h3 class="roadmap-group-label">Pick up where you left off</h3>
           <ul class="roadmap-list">
@@ -175,7 +175,6 @@
           <h3 class="roadmap-group-label">Choose the AI for each job</h3>
           <ul class="roadmap-list">
             <li><span class="roadmap-dot" aria-hidden="true"></span><span>Assign background tasks to Codex.</span></li>
-            <li><span class="roadmap-dot" aria-hidden="true"></span><span>Get a second opinion from another AI on the same changes, using your original spec.</span></li>
             <li><span class="roadmap-dot" aria-hidden="true"></span><span>Run local models on your own computer.</span></li>
           </ul>
           <h3 class="roadmap-group-label">Build on past work</h3>

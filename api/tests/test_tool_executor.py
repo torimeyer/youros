@@ -83,6 +83,7 @@ class TestToolDefinitions:
             "search_contacts",
             "search_drive",
             "delegate_to_model",
+            "secret_proxy_request",
         }
         assert expected == names
 

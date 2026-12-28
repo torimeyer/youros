@@ -10,19 +10,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, Header, HTTPException, Query, Response
 from pydantic import BaseModel
 
 from services.event_bus import AGENT_COMPLETED, bus as event_bus
 from services.remote_access import is_remote_request, remote_device_id
 from services.review_gate import (
     canonical_repo_path,
+    carry_forward_confirmations,
     compute_requirements_hash,
+    confirm_requirement,
     create_or_load_record,
     extract_requirements_for_review,
     load_record,
@@ -58,6 +61,15 @@ class _ReviewRunRequest(BaseModel):
 
 class _ReviewOverrideRequest(BaseModel):
     reason: str
+
+
+class _ConfirmRequirementRequest(BaseModel):
+    requirement_id: str
+    note: str
+    head_sha: str
+    requirements_hash: str
+    round_index: int
+    confirm: bool = False
 
 
 def _get_review_semaphore() -> asyncio.Semaphore:
@@ -373,28 +385,79 @@ async def run_review_for_agent(
     if rec.get("state") == "merged":
         return rec
 
+    carried_reqs = carry_forward_confirmations(
+        rec.get("rounds") or [],
+        list(run_result.requirements),
+        head_sha,
+        req_hash,
+    )
+    effective_outcome = run_result.outcome
+    effective_reason = run_result.reason
+    if (
+        effective_outcome == "needs_you"
+        and carried_reqs
+        and not any(f.get("blocking") for f in run_result.findings)
+        and all(
+            r.get("result") == "met"
+            or (
+                r.get("result") == "cannot_tell"
+                and isinstance(r.get("human_confirmation"), dict)
+                and r["human_confirmation"].get("head_sha") == head_sha
+            )
+            for r in carried_reqs
+        )
+    ):
+        effective_outcome = "approved"
+        effective_reason = None
+
+    previews: list[dict] = []
+    preview_status: Optional[str] = None
+    rg_cfg = get_review_gate_config()
+    if rg_cfg.get("visual_preview_enabled"):
+        try:
+            from services.review_preview import capture_review_previews
+
+            changed_raw = await asyncio.to_thread(
+                _git_stdout, repo_root, "diff", "--name-only", f"{merge_base_sha}..{head_sha}"
+            )
+            changed_list = [c.strip() for c in (changed_raw or "").splitlines() if c.strip()]
+            previews, preview_status = await asyncio.to_thread(
+                capture_review_previews,
+                repo_path=repo_root,
+                branch_name=branch_name,
+                head_sha=head_sha,
+                worktree_path=wt_path,
+                preview_url=str(rg_cfg.get("preview_url") or ""),
+                changed_files=changed_list,
+            )
+        except Exception as exc:
+            logger.warning("review_gate.preview_capture_error err=%s", exc)
+            preview_status = "failed"
+
     round_entry = {
         "head_sha": head_sha,
         "merge_base_sha": merge_base_sha,
         "builder_agent": canonical,
         "reviewer_runtime": reviewer_runtime,
         "requirements_hash": req_hash,
-        "requirements": run_result.requirements,
+        "requirements": carried_reqs,
         "findings": run_result.findings,
-        "outcome": run_result.outcome,
-        "reason": run_result.reason,
+        "outcome": effective_outcome,
+        "reason": effective_reason,
+        "previews": previews,
+        "preview_status": preview_status,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     rec.setdefault("rounds", []).append(round_entry)
 
-    if run_result.outcome == "approved":
+    if effective_outcome == "approved":
         rec["state"] = "approved"
         rec["reason"] = None
         save_record(rec)
         await _publish_review_event(canonical, rec)
         return rec
 
-    if run_result.outcome == "changes_needed":
+    if effective_outcome == "changes_needed":
         max_rev = get_review_gate_max_revisions()
         used = int(rec.get("revisions_used") or 0)
         if used < max_rev:
@@ -577,7 +640,11 @@ async def _missed_completion_sweep_loop() -> None:
 
 @router.get("/review-gate/status")
 async def get_review_gate_status_endpoint():
-    return get_review_gate_config()
+    from services.review_preview import is_playwright_available
+
+    cfg = get_review_gate_config()
+    cfg["playwright_available"] = is_playwright_available()
+    return cfg
 
 
 @router.get("/agents/{name}/review")
@@ -594,6 +661,129 @@ async def get_agent_review_endpoint(name: str):
         return None
     repo_root = resolve_target_repo(meta.get("repo_path"))
     return load_record(repo_root, branch_name)
+
+
+@router.get("/agents/{name}/review/diff")
+async def get_agent_review_diff_endpoint(
+    name: str,
+    file: Optional[str] = Query(default=None),
+    line: Optional[int] = Query(default=None, ge=1),
+):
+    from services.review_runner import get_clean_diff_hunks
+    from services.spawn_pipeline import _determine_target_branch
+
+    canonical, meta, repo_root, branch_name, _wt_path = _resolve_agent_branch_context(name)
+    rec = load_record(repo_root, branch_name)
+    rounds = (rec or {}).get("rounds") or []
+    if rounds:
+        latest = rounds[-1]
+        head_sha = str(latest.get("head_sha") or "")
+        merge_base_sha = str(latest.get("merge_base_sha") or "")
+    else:
+        head_sha = await asyncio.to_thread(
+            _git_stdout, repo_root, "rev-parse", "--verify", f"refs/heads/{branch_name}"
+        ) or ""
+        target_branch = _determine_target_branch(repo_root, branch_name, meta.get("target_branch"))
+        merge_base_sha = (
+            await asyncio.to_thread(_git_stdout, repo_root, "merge-base", target_branch, head_sha)
+            or str(meta.get("base_sha") or "")
+        )
+
+    if not head_sha or not merge_base_sha:
+        raise HTTPException(
+            status_code=404,
+            detail="Could not resolve commits for this branch diff.",
+        )
+
+    return await asyncio.to_thread(
+        get_clean_diff_hunks,
+        repo_root=repo_root,
+        merge_base_sha=merge_base_sha,
+        head_sha=head_sha,
+        file_path=file,
+        target_line=line,
+    )
+
+
+@router.post("/agents/{name}/review/confirm-requirement")
+async def confirm_agent_review_requirement_endpoint(
+    name: str,
+    body: _ConfirmRequirementRequest,
+    x_youros_confirm: Optional[str] = Header(default=None, alias="X-YourOS-Confirm"),
+):
+    if x_youros_confirm != "1" or not body.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit confirmation (X-YourOS-Confirm: 1 and confirm=true) is required.",
+        )
+    canonical, _meta, repo_root, branch_name, _wt_path = _resolve_agent_branch_context(name)
+
+    actor = "local UI request"
+    if is_remote_request():
+        dev_id = remote_device_id()
+        actor = f"paired device ({dev_id})" if dev_id else "paired device"
+
+    try:
+        updated = await asyncio.to_thread(
+            confirm_requirement,
+            repo_path=repo_root,
+            branch_name=branch_name,
+            head_sha=body.head_sha,
+            requirements_hash=body.requirements_hash,
+            round_index=body.round_index,
+            requirement_id=body.requirement_id,
+            note=body.note,
+            actor=actor,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    await _publish_review_event(canonical, updated)
+    return updated
+
+
+@router.get("/agents/{name}/review/screenshots/{commit_prefix}/{filename}")
+async def get_agent_review_screenshot_endpoint(
+    name: str,
+    commit_prefix: str,
+    filename: str,
+):
+    from services.review_preview import resolve_registered_screenshot_path
+
+    _canonical, _meta, repo_root, branch_name, _wt_path = _resolve_agent_branch_context(name)
+    rec = load_record(repo_root, branch_name)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Review record not found.")
+
+    resolved = resolve_registered_screenshot_path(
+        record=rec,
+        commit_prefix=commit_prefix,
+        filename=filename,
+    )
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="Preview screenshot not found.")
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(resolved), flags)
+        with os.fdopen(fd, "rb") as fh:
+            data = fh.read(10 * 1024 * 1024)
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="Preview screenshot could not be read.") from exc
+
+    return Response(
+        content=data,
+        media_type="image/png",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @router.post("/agents/{name}/review")

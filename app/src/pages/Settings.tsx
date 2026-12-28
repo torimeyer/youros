@@ -5,6 +5,8 @@ import { useState, useEffect, useRef } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import GuardrailsPanel from '../components/GuardrailsPanel';
 import SpecSyncSettingsCard from '../components/SpecSyncSettingsCard';
+import WebhookTriggersPanel from '../components/WebhookTriggersPanel';
+import SecretProxyPanel from '../components/SecretProxyPanel';
 import { useAppStore, PROVIDER_TO_MODEL, DEFAULT_MOBILE_NAV_PINS, type AccentColor } from '../stores/app';
 import { ALL_MOBILE_NAV_ITEMS } from '../components/MobileBottomNav';
 import Icon from '../components/Icon';
@@ -163,6 +165,8 @@ interface SettingsData {
   review_gate_enabled?: boolean;
   review_gate_reviewer?: ReviewGateReviewer | null;
   review_gate_max_revisions?: number;
+  review_gate_visual_preview_enabled?: boolean;
+  review_gate_preview_url?: string;
   [key: string]: unknown;
 }
 
@@ -266,6 +270,10 @@ export default function Settings() {
   const [reviewGateEnabled, setReviewGateEnabled] = useState(false);
   const [reviewGateReviewer, setReviewGateReviewer] = useState<ReviewGateReviewer | null>(null);
   const [reviewGateMaxRevisions, setReviewGateMaxRevisions] = useState(2);
+  const [reviewGateVisualPreviewEnabled, setReviewGateVisualPreviewEnabled] = useState(false);
+  const [reviewGatePreviewUrl, setReviewGatePreviewUrl] = useState('');
+  const [reviewGatePreviewUrlError, setReviewGatePreviewUrlError] = useState<string | null>(null);
+  const [reviewGatePlaywrightAvailable, setReviewGatePlaywrightAvailable] = useState<boolean | null>(null);
   const [memoryContent, setMemoryContent] = useState('');
   const [savedMemoryContent, setSavedMemoryContent] = useState('');
   const [memorySaveStatus, setMemorySaveStatus] = useState<string | null>(null);
@@ -510,6 +518,12 @@ export default function Settings() {
         ) {
           setReviewGateMaxRevisions(data.review_gate_max_revisions);
         }
+        if (data.review_gate_visual_preview_enabled !== undefined) {
+          setReviewGateVisualPreviewEnabled(Boolean(data.review_gate_visual_preview_enabled));
+        }
+        if (typeof data.review_gate_preview_url === 'string') {
+          setReviewGatePreviewUrl(data.review_gate_preview_url);
+        }
         if (typeof (data as any).standing_instructions === 'string') {
           setStandingInstructions((data as any).standing_instructions);
           setSavedStandingInstructions((data as any).standing_instructions);
@@ -637,6 +651,13 @@ export default function Settings() {
         setSyncConfigured(data.configured ?? false);
         setSyncRepoUrl(data.remote_url ?? null);
         setSyncLastSynced(data.last_synced ?? null);
+      })
+      .catch(() => {});
+    api.get<{ playwright_available?: boolean }>('/review-gate/status')
+      .then((data) => {
+        if (typeof data?.playwright_available === 'boolean') {
+          setReviewGatePlaywrightAvailable(data.playwright_available);
+        }
       })
       .catch(() => {});
     // Check push subscription state
@@ -1065,6 +1086,33 @@ export default function Settings() {
     const clamped = Math.max(0, Math.min(5, Math.round(value)));
     setReviewGateMaxRevisions(clamped);
     api.patch('/settings', { review_gate_max_revisions: clamped }).catch(notifySettingsSaveError);
+  };
+
+  const handleReviewGateVisualPreviewToggle = () => {
+    const next = !reviewGateVisualPreviewEnabled;
+    setReviewGateVisualPreviewEnabled(next);
+    api.patch('/settings', { review_gate_visual_preview_enabled: next }).catch(notifySettingsSaveError);
+  };
+
+  const handleReviewGatePreviewUrlSave = () => {
+    const trimmed = reviewGatePreviewUrl.trim();
+    if (trimmed) {
+      let valid = false;
+      try {
+        const parsed = new URL(trimmed);
+        valid =
+          (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+          (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+      } catch {
+        valid = false;
+      }
+      if (!valid) {
+        setReviewGatePreviewUrlError('Use a local address starting with http://127.0.0.1 or http://localhost.');
+        return;
+      }
+    }
+    setReviewGatePreviewUrlError(null);
+    api.patch('/settings', { review_gate_preview_url: trimmed }).catch(notifySettingsSaveError);
   };
 
   const handleAdhdToggle = () => {
@@ -3142,6 +3190,77 @@ export default function Settings() {
                 </select>
               </div>
 
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm text-slate-700 dark:text-slate-300">
+                      Capture local UI screenshots during review
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Saves desktop and mobile previews on your Mac when a review changes UI files. Screenshots stay local and are never sent to external AI providers.
+                    </p>
+                  </div>
+                  <Toggle
+                    checked={reviewGateVisualPreviewEnabled}
+                    onChange={handleReviewGateVisualPreviewToggle}
+                    testId="review-gate-visual-preview-toggle"
+                    label="Capture local UI screenshots during review"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="review-gate-preview-url"
+                    className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-1 block"
+                  >
+                    Local preview URL (optional)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="review-gate-preview-url"
+                      data-testid="review-gate-preview-url-input"
+                      type="text"
+                      value={reviewGatePreviewUrl}
+                      onChange={(e) => {
+                        setReviewGatePreviewUrl(e.target.value);
+                        if (reviewGatePreviewUrlError) setReviewGatePreviewUrlError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleReviewGatePreviewUrlSave();
+                      }}
+                      placeholder="http://127.0.0.1:5173"
+                      className="flex-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-base text-slate-900 dark:text-white font-mono focus:outline-none focus:border-blue-500 transition-colors"
+                    />
+                    <button
+                      type="button"
+                      data-testid="review-gate-preview-url-save"
+                      onClick={handleReviewGatePreviewUrlSave}
+                      className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors shrink-0"
+                    >
+                      Save
+                    </button>
+                  </div>
+                  {reviewGatePreviewUrlError && (
+                    <p
+                      role="alert"
+                      data-testid="review-gate-preview-url-error"
+                      className="mt-1 text-xs text-rose-600 dark:text-rose-400"
+                    >
+                      {reviewGatePreviewUrlError}
+                    </p>
+                  )}
+                </div>
+
+                {reviewGatePlaywrightAvailable === false && (
+                  <p
+                    data-testid="review-gate-playwright-note"
+                    className="text-xs text-slate-500 dark:text-slate-400"
+                  >
+                    Local Playwright browser capture is not available right now. Code reviews still run normally without screenshots.
+                  </p>
+                )}
+              </div>
+
               <p
                 data-testid="review-gate-provider-disclosure"
                 className="text-xs text-slate-500 dark:text-slate-400 pt-2.5 border-t border-slate-200 dark:border-slate-800 leading-relaxed"
@@ -3230,6 +3349,14 @@ export default function Settings() {
             <div id="section-phone-access">
               <PhoneAccessSettings />
             </div>
+          )}
+
+          {/* Webhook triggers & scoped secret proxy (Mac and Demo Mode only) */}
+          {(!isRemotePhone || demoModeActive) && (
+            <>
+              <WebhookTriggersPanel />
+              <SecretProxyPanel />
+            </>
           )}
 
           {/* This device / Disconnect this device (remote phone & native iOS) */}
