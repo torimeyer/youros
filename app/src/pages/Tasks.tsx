@@ -2706,7 +2706,7 @@ export default function Tasks() {
                             className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
                           >
                             <Icon name="description" className="text-sm text-purple-600 dark:text-purple-400" />
-                            Plan
+                            Plan with an agent
                           </button>
                           <button
                             onClick={() => handleSpawnWithGate(task.id, "quick")}
@@ -2746,18 +2746,16 @@ export default function Tasks() {
                               className="absolute right-full top-0 mr-2 w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-50 p-4 text-xs text-slate-700 dark:text-slate-300 space-y-2"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <div className="font-semibold text-slate-900 dark:text-slate-100 text-sm">What does this do?</div>
-                              <p>Comprehensive build spawns an agent that works the way you would want it to:</p>
+                              <div className="font-semibold text-slate-900 dark:text-slate-100 text-sm">Quick vs Comprehensive build</div>
+                              <p><strong>Quick build</strong> jumps straight into making the change for small, straightforward tasks.</p>
+                              <p><strong>Comprehensive build</strong> runs the full workflow before reporting done:</p>
                               <ol className="list-decimal list-inside space-y-0.5">
-                                <li>Loads workspace context.</li>
-                                <li>Reads the task and plans the approach.</li>
+                                <li>Reads your project context and plans the change.</li>
                                 <li>Builds the solution.</li>
-                                <li>Writes tests.</li>
-                                <li>Runs the tests and fixes anything red.</li>
-                                <li>Runs pytest and tsc to catch regressions.</li>
-                                <li>Only reports done when everything is green.</li>
+                                <li>Writes and runs tests, fixing anything that fails.</li>
+                                <li>Runs your project checks to catch regressions.</li>
+                                <li>Only reports done when everything passes.</li>
                               </ol>
-                              <p>Use "Comprehensive build" when you want it done right.</p>
                             </div>
                           )}
                           {task.status !== 'in_progress' && (

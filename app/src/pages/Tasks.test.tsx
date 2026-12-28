@@ -1731,7 +1731,7 @@ describe('Tasks page', () => {
     it('plan mode sends locks:["*"] and isolation:"none" (read-only opt-out)', async () => {
       await openFirstActionMenu()
 
-      fireEvent.click(screen.getByText('Plan'))
+      fireEvent.click(screen.getByText('Plan with an agent'))
 
       await waitFor(() => {
         expect(mockedApiPost).toHaveBeenCalledWith(
@@ -1823,9 +1823,9 @@ describe('Tasks page', () => {
       // The popover dialog appears with the plain-language copy.
       const dialog = await screen.findByRole('dialog', { name: 'What does this do?' })
       expect(dialog).toBeInTheDocument()
-      expect(dialog).toHaveTextContent('Reads the task and plans the approach')
-      expect(dialog).toHaveTextContent('Runs pytest and tsc to catch regressions')
-      expect(dialog).toHaveTextContent('Only reports done when everything is green')
+      expect(dialog).toHaveTextContent('Reads your project context and plans the change')
+      expect(dialog).toHaveTextContent('Runs your project checks to catch regressions')
+      expect(dialog).toHaveTextContent('Only reports done when everything passes')
 
       // Escape closes it.
       fireEvent.keyDown(document, { key: 'Escape' })
