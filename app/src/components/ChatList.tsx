@@ -452,7 +452,7 @@ export function ChatList({
                   }}
                   className="flex w-full items-start gap-1.5 text-left"
                 >
-                  <span className="break-words text-sm font-medium leading-snug text-slate-900 dark:text-white">
+                  <span className="min-w-0 break-words [overflow-wrap:anywhere] text-sm font-medium leading-snug text-slate-900 dark:text-white">
                     {displayTitle}
                   </span>
                   {isActive && !isArchivedRow && (
@@ -614,8 +614,8 @@ export function ChatList({
             aria-hidden="true"
           />
           <div className="min-w-0 flex-1">
-            <div className="flex items-start gap-1.5">
-              <span className="break-words text-sm font-medium leading-snug text-slate-900 dark:text-white">
+            <div className="flex items-start gap-1.5 min-w-0">
+              <span className="min-w-0 break-words [overflow-wrap:anywhere] text-sm font-medium leading-snug text-slate-900 dark:text-white">
                 {chat.title}
               </span>
               {isActive && (
@@ -699,7 +699,7 @@ export function ChatList({
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-2 space-y-2">
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-2 space-y-2">
         {externalUnavailable.length > 0 && (
           <p className="px-2 text-xs text-amber-700 dark:text-amber-300">
             Could not read chats from {externalUnavailable.join(' and ')}. The others still show.
