@@ -193,7 +193,7 @@ class Settings(BaseModel):
     # tighten this for faster feedback or loosen it for long-running specs.
     spec_build_deadline_s: int = 600
     default_provider: str = "claude"  # "claude" | "gemini"
-    gemini_default_provider_migrated: bool = False
+    gemini_default_provider_migrated: bool = True
     # ADHD mode configuration. Stored here so GET /settings always returns it
     # and the Settings page toggle can hydrate correctly on fresh installs.
     # The dedicated /adhd/config endpoints read and write this field directly.
@@ -339,6 +339,10 @@ class AgentSpawn(BaseModel):
     # `ostk run` so no process is actually spawned. Safe for integration
     # tests and smoke checks.
     dry_run: bool = False
+    # Genuine read-only mode (for example, planning agents that inspect code
+    # without editing files). When True, Review Gate keeps isolation="none"
+    # and the spawned subagent runs with read-only tool permissions.
+    read_only: bool = False
 
 
 class AgentNudge(BaseModel):

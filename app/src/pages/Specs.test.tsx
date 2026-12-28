@@ -3682,16 +3682,7 @@ describe('Specs cross-session delivery sync and receipt polish', () => {
 })
 
 describe('Unified Plans view', () => {
-  const mockUnifiedPlans = [
-    {
-      filename: 'plan-fix-login.md',
-      path: 'transcripts/plan-fix-login.md',
-      title: 'Fix login redirect loop',
-      modified_at: '2026-04-12T10:00:00Z',
-      plan_type: 'task_plan',
-      body: '## Steps\n- Inspect auth middleware\n- Add regression test',
-      already_tracked_spec_id: null,
-    },
+  const mockLocalPlans = [
     {
       filename: '2026-04-12-plans-view.md',
       path: '/workspace/repo/plans/2026-04-12-plans-view.md',
@@ -3703,13 +3694,25 @@ describe('Unified Plans view', () => {
     },
   ]
 
+  const mockTaskPlans = [
+    {
+      filename: 'plan-fix-login.md',
+      path: 'transcripts/plan-fix-login.md',
+      title: 'Fix login redirect loop',
+      modified_at: '2026-04-12T10:00:00Z',
+      plan_type: 'task_plan',
+      body: '## Steps\n- Inspect auth middleware\n- Add regression test',
+      already_tracked_spec_id: null,
+    },
+  ]
+
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/specs') return Promise.resolve(mockDocsResponse)
       if (path === '/specs/plans?include_all=true') {
-        return Promise.resolve({ plans: mockUnifiedPlans })
+        return Promise.resolve({ plans: mockLocalPlans, task_plans: mockTaskPlans })
       }
       if (path === '/specs/templates') return Promise.resolve({ templates: [] })
       if (path.includes('/tasks')) return Promise.resolve({ tasks: [] })

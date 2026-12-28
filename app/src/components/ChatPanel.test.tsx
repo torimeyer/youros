@@ -4904,6 +4904,33 @@ describe('ChatPanel', () => {
         expect(screen.queryByTestId('chat-workspace-pane')).not.toBeInTheDocument()
       })
     })
+
+    it('renders the mobile Workspace overlay on compact viewports and closes cleanly back to chat', async () => {
+      const prevWidth = window.innerWidth
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 })
+
+      try {
+        render(
+          <MemoryRouter initialEntries={['/chat?file=transcripts%2Fplan-42.md']}>
+            <ChatPanel fullPage />
+          </MemoryRouter>,
+        )
+
+        const overlay = await screen.findByTestId('chat-workspace-mobile-overlay')
+        expect(overlay).toBeInTheDocument()
+        expect(overlay).toHaveClass('lg:hidden', 'fixed', 'inset-0', 'z-50')
+        expect(screen.getByTestId('chat-workspace-pane')).toBeInTheDocument()
+        expect(screen.getByTestId('workspace-tab-file:transcripts/plan-42.md')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByTestId('chat-workspace-close'))
+        await waitFor(() => {
+          expect(screen.queryByTestId('chat-workspace-mobile-overlay')).not.toBeInTheDocument()
+          expect(screen.queryByTestId('chat-workspace-pane')).not.toBeInTheDocument()
+        })
+      } finally {
+        Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: prevWidth })
+      }
+    })
   })
 
 })

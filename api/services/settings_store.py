@@ -103,19 +103,27 @@ def _migrate_gemini_default_provider(data: dict) -> tuple[dict, bool]:
     """One-shot migration healing stale invisible default_provider='gemini'.
 
     Older installs could leave ``default_provider`` stuck on ``"gemini"`` even
-    when the user never opted into the local Gemini CLI pathway. When the
-    migration flag has not been set yet, switch ``default_provider`` back to
-    ``"claude"`` unless ``gemini_pathway == "gemini_cli"`` or
-    ``use_gemini_cli`` is explicitly enabled.
+    when the user never opted into Google or Gemini. Only runs on pre-migration
+    files that lack ``gemini_default_provider_migrated``, and preserves
+    ``default_provider == "gemini"`` whenever the user is actively using Google
+    or Gemini (``provider == "Google"``, a Gemini ``default_model``,
+    ``gemini_pathway == "gemini_cli"``, or ``use_gemini_cli`` enabled).
     """
-    if data.get("gemini_default_provider_migrated") is True:
+    if "gemini_default_provider_migrated" in data:
         return data, False
 
-    if (
-        str(data.get("default_provider") or "").strip().lower() == "gemini"
-        and str(data.get("gemini_pathway", "auto") or "auto").strip().lower() != "gemini_cli"
-        and not data.get("use_gemini_cli")
-    ):
+    default_provider = str(data.get("default_provider") or "").strip().lower()
+    provider_name = str(data.get("provider") or "").strip().lower()
+    default_model = str(data.get("default_model") or "").strip().lower()
+    gemini_pathway = str(data.get("gemini_pathway", "auto") or "auto").strip().lower()
+    actively_using_google = (
+        provider_name == "google"
+        or "gemini" in default_model
+        or gemini_pathway == "gemini_cli"
+        or bool(data.get("use_gemini_cli"))
+    )
+
+    if default_provider == "gemini" and not actively_using_google:
         data["default_provider"] = "claude"
 
     data["gemini_default_provider_migrated"] = True

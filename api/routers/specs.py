@@ -1818,38 +1818,67 @@ def _tracked_plan_spec_ids() -> dict[str, str]:
     return tracked
 
 
-_PLAN_BODY_MAX_CHARS = 20_000
+_PLAN_BODY_MAX_CHARS = 4_000
+_LOCAL_PLANS_DEFAULT_LIMIT = 30
+_LOCAL_PLANS_INCLUDE_ALL_LIMIT = 200
 
 
-def _scan_plan_dir(
+def _collect_plan_candidates(
     plans_dir: Path,
     *,
     plan_type: str,
     repo_name: Optional[str],
-    tracked: dict[str, str],
     seen_resolved: set[str],
-    include_body: bool,
-) -> list[tuple[float, dict]]:
-    """Scan a single plans directory for markdown plan files."""
-    if not plans_dir.is_dir():
+) -> list[tuple[float, Path, Path, str, str, Optional[str]]]:
+    """Collect metadata-only plan candidates from a single directory without reading contents.
+
+    Skips any markdown file whose resolved target escapes ``plans_dir`` (symlink containment).
+    """
+    try:
+        if not plans_dir.is_dir():
+            return []
+        resolved_dir = plans_dir.resolve()
+    except OSError:
         return []
-    entries: list[tuple[float, dict]] = []
+
+    candidates: list[tuple[float, Path, Path, str, str, Optional[str]]] = []
     for md in plans_dir.glob("*.md"):
-        if not md.is_file():
-            continue
         try:
-            stat = md.stat()
-            resolved_str = str(md.resolve())
+            resolved_md = md.resolve()
+            if not resolved_md.is_relative_to(resolved_dir):
+                continue
+            if not resolved_md.is_file():
+                continue
+            resolved_str = str(resolved_md)
             if resolved_str in seen_resolved:
                 continue
-            text = md.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+            stat = resolved_md.stat()
+        except (OSError, ValueError):
             continue
         seen_resolved.add(resolved_str)
+        candidates.append(
+            (stat.st_mtime, md, resolved_md, resolved_str, plan_type, repo_name)
+        )
+    return candidates
+
+
+def _hydrate_plan_candidates(
+    candidates: list[tuple[float, Path, Path, str, str, Optional[str]]],
+    *,
+    tracked: dict[str, str],
+    include_body: bool,
+) -> list[dict]:
+    """Read markdown contents only for the selected top-N plan candidates."""
+    items: list[dict] = []
+    for mtime, md, resolved_md, resolved_str, plan_type, repo_name in candidates:
+        try:
+            text = resolved_md.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
         fallback_title = md.stem.replace("-", " ").replace("_", " ").strip() or md.stem
         title = _extract_markdown_title(text, fallback_title)
         modified_at = (
-            datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
+            datetime.fromtimestamp(mtime, tz=timezone.utc)
             .isoformat()
             .replace("+00:00", "Z")
         )
@@ -1864,8 +1893,8 @@ def _scan_plan_dir(
             item["plan_type"] = plan_type
             item["repo_name"] = repo_name
             item["body"] = text[:_PLAN_BODY_MAX_CHARS]
-        entries.append((stat.st_mtime, item))
-    return entries
+        items.append(item)
+    return items
 
 
 def _read_task_plan_body(rel_path: str, fallback_body: str) -> tuple[str, Optional[float]]:
@@ -1893,22 +1922,33 @@ async def list_spec_plans(include_all: bool = False):
     plans/*.md (deduplicated by resolved path), and non-orphan task plans
     from transcripts/plan-*.md.
     """
-    plans_dir = youros_home() / "plans"
+    resolved_home = youros_home().expanduser().resolve()
+    raw_plans_dir = resolved_home / "plans"
+    try:
+        plans_dir = raw_plans_dir.resolve()
+        saved_dir_contained = plans_dir.is_relative_to(resolved_home)
+    except OSError:
+        plans_dir = raw_plans_dir
+        saved_dir_contained = False
+
     if not include_all:
-        if not plans_dir.is_dir():
+        if not saved_dir_contained or not plans_dir.is_dir():
             return {"plans": []}
         tracked = _tracked_plan_spec_ids()
         seen_resolved: set[str] = set()
-        entries = _scan_plan_dir(
+        candidates = _collect_plan_candidates(
             plans_dir,
             plan_type="saved_plan",
             repo_name=None,
-            tracked=tracked,
             seen_resolved=seen_resolved,
+        )
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        plans = _hydrate_plan_candidates(
+            candidates[:_LOCAL_PLANS_DEFAULT_LIMIT],
+            tracked=tracked,
             include_body=False,
         )
-        entries.sort(key=lambda item: item[0], reverse=True)
-        return {"plans": [item[1] for item in entries[:30]]}
+        return {"plans": plans}
 
     from routers import projects as projects_router
 
@@ -1920,6 +1960,8 @@ async def list_spec_plans(include_all: bool = False):
             resolved_root = repo_root.expanduser().resolve()
             candidate_plans = (resolved_root / "plans").resolve()
         except OSError:
+            return
+        if not candidate_plans.is_relative_to(resolved_root):
             return
         key = str(candidate_plans)
         if key in seen_repo_plan_dirs:
@@ -1953,35 +1995,42 @@ async def list_spec_plans(include_all: bool = False):
             if isinstance(wt, str) and wt.strip():
                 _add_repo_plan_dir(Path(wt.strip()), rname)
 
-    def _collect_local_plans_sync() -> list[dict]:
+    def _collect_local_plans_sync() -> tuple[list[dict], int, int]:
         tracked = _tracked_plan_spec_ids()
         seen_resolved: set[str] = set()
-        entries: list[tuple[float, dict]] = []
-        entries.extend(
-            _scan_plan_dir(
-                plans_dir,
-                plan_type="saved_plan",
-                repo_name=None,
-                tracked=tracked,
-                seen_resolved=seen_resolved,
-                include_body=True,
+        candidates: list[tuple[float, Path, Path, str, str, Optional[str]]] = []
+        if saved_dir_contained:
+            candidates.extend(
+                _collect_plan_candidates(
+                    plans_dir,
+                    plan_type="saved_plan",
+                    repo_name=None,
+                    seen_resolved=seen_resolved,
+                )
             )
-        )
         for repo_plans_dir, repo_name in repo_dirs:
-            entries.extend(
-                _scan_plan_dir(
+            candidates.extend(
+                _collect_plan_candidates(
                     repo_plans_dir,
                     plan_type="repo_plan",
                     repo_name=repo_name,
-                    tracked=tracked,
                     seen_resolved=seen_resolved,
-                    include_body=True,
                 )
             )
-        entries.sort(key=lambda item: item[0], reverse=True)
-        return [item[1] for item in entries[:200]]
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        total_local = len(candidates)
+        selected = candidates[:_LOCAL_PLANS_INCLUDE_ALL_LIMIT]
+        truncated_count = max(0, total_local - len(selected))
+        hydrated = _hydrate_plan_candidates(
+            selected,
+            tracked=tracked,
+            include_body=True,
+        )
+        return hydrated, total_local, truncated_count
 
-    plans = await asyncio.to_thread(_collect_local_plans_sync)
+    plans, total_local_plans, truncated_count = await asyncio.to_thread(
+        _collect_local_plans_sync
+    )
 
     try:
         docs = await ostk.list_docs()
@@ -2046,7 +2095,12 @@ async def list_spec_plans(include_all: bool = False):
         return [item[1] for item in task_entries]
 
     task_plans = await asyncio.to_thread(_collect_task_plans_sync)
-    return {"plans": plans, "task_plans": task_plans}
+    return {
+        "plans": plans,
+        "task_plans": task_plans,
+        "total_local_plans": total_local_plans,
+        "truncated_count": truncated_count,
+    }
 
 
 @router.post("/specs/from-plan")
@@ -2067,20 +2121,41 @@ async def create_spec_from_plan(body: SpecFromPlanRequest):
     if raw_plan_path:
         if "\x00" in raw_plan_path:
             raise HTTPException(status_code=400, detail="Invalid plan_path.")
+        if ".." in Path(raw_plan_path).parts:
+            raise HTTPException(
+                status_code=403,
+                detail="Path traversal is not allowed in plan_path.",
+            )
         try:
             resolved_plan = Path(raw_plan_path).expanduser().resolve()
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=f"Invalid plan_path: {exc}") from exc
 
-        allowed_plan_dirs: list[Path] = [(youros_home() / "plans").resolve()]
+        allowed_plan_dirs: list[Path] = []
+        try:
+            resolved_home = youros_home().expanduser().resolve()
+            saved_plans_dir = (resolved_home / "plans").resolve()
+            if saved_plans_dir.is_relative_to(resolved_home):
+                allowed_plan_dirs.append(saved_plans_dir)
+        except OSError:
+            pass
+
         from routers import projects as projects_router
+
+        def _add_allowed_repo_plans(repo_root: Path) -> None:
+            try:
+                resolved_root = repo_root.expanduser().resolve()
+                candidate_plans = (resolved_root / "plans").resolve()
+            except OSError:
+                return
+            if not candidate_plans.is_relative_to(resolved_root):
+                return
+            allowed_plan_dirs.append(candidate_plans)
 
         try:
             active_repo = projects_router.get_active_repo_path()
             if active_repo:
-                allowed_plan_dirs.append(
-                    (Path(active_repo).expanduser().resolve() / "plans").resolve()
-                )
+                _add_allowed_repo_plans(Path(active_repo))
         except Exception:
             pass
 
@@ -2094,23 +2169,13 @@ async def create_spec_from_plan(body: SpecFromPlanRequest):
             for key in ("canonical_repo_path", "path"):
                 rval = repo.get(key)
                 if isinstance(rval, str) and rval.strip():
-                    try:
-                        allowed_plan_dirs.append(
-                            (Path(rval.strip()).expanduser().resolve() / "plans").resolve()
-                        )
-                    except OSError:
-                        pass
+                    _add_allowed_repo_plans(Path(rval.strip()))
             for wt in repo.get("worktrees") or []:
                 if isinstance(wt, str) and wt.strip():
-                    try:
-                        allowed_plan_dirs.append(
-                            (Path(wt.strip()).expanduser().resolve() / "plans").resolve()
-                        )
-                    except OSError:
-                        pass
+                    _add_allowed_repo_plans(Path(wt.strip()))
 
         in_allowed = any(
-            resolved_plan.is_relative_to(allowed_dir)
+            resolved_plan != allowed_dir and resolved_plan.is_relative_to(allowed_dir)
             for allowed_dir in allowed_plan_dirs
         )
         if not in_allowed:

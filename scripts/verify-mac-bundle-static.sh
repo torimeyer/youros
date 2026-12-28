@@ -111,7 +111,7 @@ codesign --verify --deep --strict "$APP_BUNDLE"
 echo "CODESIGN_VERIFY: PASS (deep strict)"
 
 # 3. Signature metadata (Authority, TeamIdentifier, Identifier)
-CODESIGN_INFO="$(codesign -dv "$APP_BUNDLE" 2>&1 || true)"
+CODESIGN_INFO="$(codesign -dvvv "$APP_BUNDLE" 2>&1 || true)"
 echo "$CODESIGN_INFO" | grep -E '^(Identifier|Format|Signature|Authority|TeamIdentifier|Timestamp)=' || true
 
 OUTER_TEAM_ID="$(printf '%s\n' "$CODESIGN_INFO" | awk -F= '/^TeamIdentifier=/{print $2; exit}')"

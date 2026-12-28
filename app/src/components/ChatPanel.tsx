@@ -1238,6 +1238,16 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   })
   const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceFileTab[]>([])
   const [workspaceActiveTabId, setWorkspaceActiveTabId] = useState<string>('steps')
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  )
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const handleViewportResize = () => setViewportWidth(window.innerWidth)
+    window.addEventListener('resize', handleViewportResize)
+    return () => window.removeEventListener('resize', handleViewportResize)
+  }, [])
+  const isCompactViewport = viewportWidth < 1024
 
   const toggleWorkspacePane = useCallback(() => {
     setWorkspaceOpen((prev) => {
@@ -5873,8 +5883,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         <div ref={messagesEndRef} />
       </div>
 
-      {(historyHydrated || plans[activeTabId]) && !(fullPage && workspaceOpen) && (
-        <LiveTaskPlan key={activeTabId} kind="chat" owner={activeTabId} live={isStreaming} frame={plans[activeTabId]} />
+      {(historyHydrated || plans[activeTabId]) && !(fullPage && workspaceOpen && !isCompactViewport) && (
+        <div className={fullPage && workspaceOpen ? 'lg:hidden' : undefined}>
+          <LiveTaskPlan key={activeTabId} kind="chat" owner={activeTabId} live={isStreaming} frame={plans[activeTabId]} />
+        </div>
       )}
       </div>
       </div>
@@ -6347,36 +6359,81 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           )}
         </div>
         {fullPage && workspaceOpen && (
-          <div className="hidden lg:flex min-h-0 shrink-0">
-            <ChatWorkspacePane
-              open={workspaceOpen}
-              onClose={() => {
-                setWorkspaceOpen(false)
-                safeChatLsSet('myos-chat-workspace-open', 'false')
+          isCompactViewport ? (
+            <div
+              data-testid="chat-workspace-mobile-overlay"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Workspace preview"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setWorkspaceOpen(false)
+                  safeChatLsSet('myos-chat-workspace-open', 'false')
+                }
               }}
-              width={workspaceWidth}
-              minWidth={WORKSPACE_MIN_WIDTH}
-              maxWidth={WORKSPACE_MAX_WIDTH}
-              onResizeWidth={handleWorkspaceWidthChange}
-              onResetWidth={() => handleWorkspaceWidthChange(WORKSPACE_DEFAULT_WIDTH)}
-              hasSteps={Boolean(plans[activeTabId])}
-              stepsNode={
-                (historyHydrated || plans[activeTabId]) ? (
-                  <LiveTaskPlan
-                    key={activeTabId}
-                    kind="chat"
-                    owner={activeTabId}
-                    live={isStreaming}
-                    frame={plans[activeTabId]}
-                  />
-                ) : null
-              }
-              tabs={workspaceTabs}
-              activeTabId={workspaceActiveTabId}
-              onSelectTab={setWorkspaceActiveTabId}
-              onCloseTab={handleCloseWorkspaceTab}
-            />
-          </div>
+              className="lg:hidden fixed inset-0 z-50 flex min-h-0 bg-slate-50 dark:bg-slate-900"
+            >
+              <ChatWorkspacePane
+                open={workspaceOpen}
+                onClose={() => {
+                  setWorkspaceOpen(false)
+                  safeChatLsSet('myos-chat-workspace-open', 'false')
+                }}
+                width={Math.max(280, viewportWidth - 6)}
+                minWidth={WORKSPACE_MIN_WIDTH}
+                maxWidth={WORKSPACE_MAX_WIDTH}
+                onResizeWidth={handleWorkspaceWidthChange}
+                onResetWidth={() => handleWorkspaceWidthChange(WORKSPACE_DEFAULT_WIDTH)}
+                hasSteps={Boolean(plans[activeTabId])}
+                stepsNode={
+                  (historyHydrated || plans[activeTabId]) ? (
+                    <LiveTaskPlan
+                      key={activeTabId}
+                      kind="chat"
+                      owner={activeTabId}
+                      live={isStreaming}
+                      frame={plans[activeTabId]}
+                    />
+                  ) : null
+                }
+                tabs={workspaceTabs}
+                activeTabId={workspaceActiveTabId}
+                onSelectTab={setWorkspaceActiveTabId}
+                onCloseTab={handleCloseWorkspaceTab}
+              />
+            </div>
+          ) : (
+            <div className="hidden lg:flex min-h-0 shrink-0">
+              <ChatWorkspacePane
+                open={workspaceOpen}
+                onClose={() => {
+                  setWorkspaceOpen(false)
+                  safeChatLsSet('myos-chat-workspace-open', 'false')
+                }}
+                width={workspaceWidth}
+                minWidth={WORKSPACE_MIN_WIDTH}
+                maxWidth={WORKSPACE_MAX_WIDTH}
+                onResizeWidth={handleWorkspaceWidthChange}
+                onResetWidth={() => handleWorkspaceWidthChange(WORKSPACE_DEFAULT_WIDTH)}
+                hasSteps={Boolean(plans[activeTabId])}
+                stepsNode={
+                  (historyHydrated || plans[activeTabId]) ? (
+                    <LiveTaskPlan
+                      key={activeTabId}
+                      kind="chat"
+                      owner={activeTabId}
+                      live={isStreaming}
+                      frame={plans[activeTabId]}
+                    />
+                  ) : null
+                }
+                tabs={workspaceTabs}
+                activeTabId={workspaceActiveTabId}
+                onSelectTab={setWorkspaceActiveTabId}
+                onCloseTab={handleCloseWorkspaceTab}
+              />
+            </div>
+          )
         )}
       </div>
       <ConfirmModal {...confirmProps} />

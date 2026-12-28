@@ -87,32 +87,87 @@ async def test_preview_text_truncation_at_512kb(client, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_preview_allowed_extra_roots(client, tmp_path):
+async def test_preview_allowed_extra_roots(client, tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from routers import projects as projects_router
+
     workspace = tmp_path / "ws"
     home_dir = tmp_path / "home"
     youros_dir = home_dir / ".youros"
+    youros_plans = youros_dir / "plans"
+    youros_specs = youros_dir / "specs"
+    youros_research = youros_dir / "research"
+    youros_journal = youros_dir / "journal"
     claude_dir = home_dir / ".claude"
     brain_dir = home_dir / ".gemini" / "antigravity" / "brain" / "conv-1"
     codex_dir = home_dir / ".codex"
     desktop_dir = home_dir / "Desktop"
-    for d in (workspace, youros_dir, claude_dir, brain_dir, codex_dir, desktop_dir):
-        d.mkdir(parents=True)
+    other_repo = tmp_path / "other-repo"
+    other_repo_plans = other_repo / "plans"
+    evil_repo = tmp_path / "evil-repo"
+    outside_plans = tmp_path / "outside_plans"
 
-    files = [
-        youros_dir / "plan.md",
+    for d in (
+        workspace,
+        youros_plans,
+        youros_specs,
+        youros_research,
+        youros_journal,
+        claude_dir,
+        brain_dir,
+        codex_dir,
+        desktop_dir,
+        other_repo_plans,
+        evil_repo,
+        outside_plans,
+    ):
+        d.mkdir(parents=True)
+    (evil_repo / "plans").symlink_to(outside_plans)
+
+    allowed_files = [
+        youros_plans / "plan.md",
+        youros_specs / "spec.md",
+        youros_research / "notes.md",
         claude_dir / "note.md",
         brain_dir / "artifact.markdown",
         codex_dir / "summary.txt",
-        desktop_dir / "demo.png",
+        other_repo_plans / "repo-plan.md",
     ]
-    for f in files:
+    blocked_files = [
+        youros_dir / "root-note.md",
+        youros_journal / "private.md",
+        desktop_dir / "demo.png",
+        outside_plans / "leaked.md",
+    ]
+    for f in allowed_files + blocked_files:
         f.write_bytes(b"sample")
+
+    monkeypatch.setattr(
+        projects_router,
+        "list_git_repos",
+        AsyncMock(
+            return_value={
+                "repos": [
+                    {"name": "other-repo", "path": str(other_repo), "canonical_repo_path": str(other_repo)},
+                    {"name": "evil-repo", "path": str(evil_repo), "canonical_repo_path": str(evil_repo)},
+                ]
+            }
+        ),
+    )
 
     p1, p2, p3 = _patch_roots(workspace, home_dir, youros_dir)
     with p1, p2, p3:
-        for f in files:
+        for f in allowed_files:
             resp = await client.get("/api/chat/preview", params={"path": str(f)})
             assert resp.status_code == 200, f"Expected 200 for {f}, got {resp.status_code}: {resp.text}"
+        for f in blocked_files:
+            resp = await client.get("/api/chat/preview", params={"path": str(f)})
+            assert resp.status_code == 403, f"Expected 403 for {f}, got {resp.status_code}: {resp.text}"
+        # Symlinked plans/ folder escaping evil_repo must also be rejected
+        resp_evil = await client.get(
+            "/api/chat/preview", params={"path": str(evil_repo / "plans" / "leaked.md")}
+        )
+        assert resp_evil.status_code == 403
 
 
 @pytest.mark.asyncio

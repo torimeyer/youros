@@ -93,18 +93,22 @@ def _get_workspace_root() -> Path:
         return Path(os.getcwd())
 
 
-def _allowed_roots() -> list[Path]:
+def _allowed_roots(extra_roots: list[Path] | None = None) -> list[Path]:
     """Return the strict list of resolved directories permitted for preview."""
     home = Path.home()
+    yh = youros_home()
     candidates = [
         _get_workspace_root(),
-        youros_home(),
         get_transcripts_dir(),
+        yh / "plans",
+        yh / "specs",
+        yh / "research",
         home / ".claude",
         home / ".gemini" / "antigravity" / "brain",
         home / ".codex",
-        home / "Desktop",
     ]
+    if extra_roots:
+        candidates.extend(extra_roots)
     roots: list[Path] = []
     for candidate in candidates:
         try:
@@ -112,6 +116,44 @@ def _allowed_roots() -> list[Path]:
         except OSError:
             continue
     return roots
+
+
+async def _authorized_repo_plan_dirs() -> list[Path]:
+    """Return validated ``plans/`` directories for all authorized local repositories."""
+    from routers import projects as projects_router
+
+    plan_dirs: list[Path] = []
+    seen: set[str] = set()
+
+    def _add_repo_root(repo_root: Path) -> None:
+        try:
+            resolved_root = repo_root.expanduser().resolve()
+            plans_dir = (resolved_root / "plans").resolve()
+        except OSError:
+            return
+        if not plans_dir.is_relative_to(resolved_root):
+            return
+        key = str(plans_dir)
+        if key not in seen:
+            seen.add(key)
+            plan_dirs.append(plans_dir)
+
+    try:
+        repos_resp = await projects_router.list_git_repos()
+    except Exception:
+        repos_resp = {}
+    discovered = repos_resp.get("repos", []) if isinstance(repos_resp, dict) else []
+    for repo in discovered:
+        if not isinstance(repo, dict):
+            continue
+        for key in ("canonical_repo_path", "path"):
+            rval = repo.get(key)
+            if isinstance(rval, str) and rval.strip():
+                _add_repo_root(Path(rval.strip()))
+        for wt in repo.get("worktrees") or []:
+            if isinstance(wt, str) and wt.strip():
+                _add_repo_root(Path(wt.strip()))
+    return plan_dirs
 
 
 def _is_secret_filename(path: Path) -> bool:
@@ -152,7 +194,12 @@ def _normalize_input_path(raw_path: str) -> str:
     return cleaned
 
 
-def _resolve_preview_path(raw_path: str, *, binary_only: bool = False) -> Path:
+def _resolve_preview_path(
+    raw_path: str,
+    *,
+    binary_only: bool = False,
+    extra_allowed_roots: list[Path] | None = None,
+) -> Path:
     """Validate and resolve a local file path for chat preview endpoints."""
     _require_local_or_control()
 
@@ -176,7 +223,7 @@ def _resolve_preview_path(raw_path: str, *, binary_only: bool = False) -> Path:
                 resolved = transcripts_candidate
 
     # 1. Strict allowlist check (after symlink resolution).
-    allowed = _allowed_roots()
+    allowed = _allowed_roots(extra_roots=extra_allowed_roots)
     if not any(resolved.is_relative_to(root) for root in allowed):
         raise HTTPException(
             status_code=403,
@@ -208,6 +255,30 @@ def _resolve_preview_path(raw_path: str, *, binary_only: bool = False) -> Path:
     return resolved
 
 
+async def _resolve_preview_path_with_repo_plans(
+    raw_path: str,
+    *,
+    binary_only: bool = False,
+) -> Path:
+    """Resolve a preview path against static roots first, then authorized repo plans/."""
+    try:
+        return _resolve_preview_path(raw_path, binary_only=binary_only)
+    except HTTPException as exc:
+        if exc.status_code != 403 or exc.detail != "Path is outside allowed preview directories.":
+            raise
+    repo_plan_dirs = await _authorized_repo_plan_dirs()
+    if not repo_plan_dirs:
+        raise HTTPException(
+            status_code=403,
+            detail="Path is outside allowed preview directories.",
+        )
+    return _resolve_preview_path(
+        raw_path,
+        binary_only=binary_only,
+        extra_allowed_roots=repo_plan_dirs,
+    )
+
+
 def _read_text_capped(path: Path) -> tuple[str, bool]:
     """Read up to MAX_TEXT_PREVIEW_BYTES of UTF-8 text from ``path``."""
     try:
@@ -225,7 +296,7 @@ def _read_text_capped(path: Path) -> tuple[str, bool]:
 @router.get("/chat/preview")
 async def chat_preview(path: str = Query(..., description="Local file path or file:// URI")):
     """Return preview content for markdown/text or metadata for image/video/PDF files."""
-    resolved = _resolve_preview_path(path, binary_only=False)
+    resolved = await _resolve_preview_path_with_repo_plans(path, binary_only=False)
     ext = resolved.suffix.lower()
 
     if ext in _TEXT_KINDS:
@@ -251,7 +322,7 @@ async def chat_preview(path: str = Query(..., description="Local file path or fi
 @router.get("/chat/preview/raw")
 async def chat_preview_raw(path: str = Query(..., description="Local binary file path or file:// URI")):
     """Stream an allowlisted image, video, or PDF file with Range support."""
-    resolved = _resolve_preview_path(path, binary_only=True)
+    resolved = await _resolve_preview_path_with_repo_plans(path, binary_only=True)
     ext = resolved.suffix.lower()
     _kind, mime = _BINARY_TYPES[ext]
 

@@ -201,7 +201,7 @@ _VIEW_GET_PATTERNS = (
     re.compile(r"^/api/dashboard(?:/.*)?$"),
     re.compile(r"^/api/tasks(?:/[^/]+)?/?$"),
     re.compile(r"^/api/agents(?:/[^/]+)?/?$"),
-    re.compile(r"^/api/specs(?:/[^/]+)?/?$"),
+    re.compile(r"^/api/specs(?:/(?!plans/?$)[^/]+)?/?$"),
     re.compile(r"^/api/chat/history(?:/.*)?$"),
     re.compile(r"^/api/chat/models/?$"),
     re.compile(r"^/api/notifications/?$"),

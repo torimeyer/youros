@@ -1169,6 +1169,7 @@ export default function Tasks() {
         task_id: string;
         locks: string[];
         isolation?: string;
+        read_only?: boolean;
       } = {
         name: "",
         prompt: "",
@@ -1184,6 +1185,7 @@ export default function Tasks() {
         bannerLabel = "Plan";
         body.locks = ["*"];
         body.isolation = "none";
+        body.read_only = true;
       } else if (mode === "comprehensive") {
         prompt = `Implement this task: "${task.title}". Follow the comprehensive build pattern. Plan the approach, build the solution, write tests, run them, and only report done when everything is green.`;
         namePrefix = "implement";

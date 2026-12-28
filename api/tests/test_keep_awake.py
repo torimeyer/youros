@@ -205,6 +205,142 @@ def test_linux_systemd_inhibit_on_ac_and_battery():
     assert mgr.status()["enabled"] is True
     assert mgr.status()["active"] is False
 
+    mgr.stop()
+
+
+def test_windows_ac_power_polling_thread_tracks_plug_unplug():
+    import time
+    from services.keep_awake import (
+        ES_CONTINUOUS,
+        ES_SYSTEM_REQUIRED,
+        KeepAwakeManager,
+    )
+
+    calls: list[int] = []
+    ac_online = {"val": True}
+
+    mgr = KeepAwakeManager(
+        system_fn=lambda: "Windows",
+        win_set_state_fn=lambda flags: (calls.append(flags), 1)[1],
+        win_ac_power_fn=lambda: ac_online["val"],
+        poll_interval_s=0.02,
+    )
+
+    try:
+        mgr.sync(True)
+        assert mgr.status()["active"] is True
+        assert mgr._monitor_thread is not None and mgr._monitor_thread.is_alive()
+
+        # Unplug without calling sync() again -> polling thread releases assertion.
+        ac_online["val"] = False
+        deadline = time.monotonic() + 1.0
+        while mgr.status()["active"] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert mgr.status()["active"] is False
+        assert calls[-1] == ES_CONTINUOUS
+
+        # Plug back in without calling sync() again -> polling thread re-acquires.
+        ac_online["val"] = True
+        deadline = time.monotonic() + 1.0
+        while not mgr.status()["active"] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert mgr.status()["active"] is True
+        assert calls[-1] == (ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+    finally:
+        thread = mgr._monitor_thread
+        mgr.stop()
+        if thread is not None:
+            assert not thread.is_alive()
+
+
+def test_linux_ac_power_polling_thread_and_process_group_cleanup():
+    import signal
+    import time
+    from services.keep_awake import KeepAwakeManager
+
+    popen_kwargs_list: list[dict] = []
+    procs: list[MagicMock] = []
+    ac_online = {"val": True}
+
+    def fake_popen(cmd, **kwargs):
+        popen_kwargs_list.append(dict(kwargs))
+        p = _make_fake_proc(poll_value=None)
+        p.pid = 42000 + len(procs)
+        procs.append(p)
+        return p
+
+    killpg_calls: list[tuple[int, int]] = []
+
+    def fake_killpg(pgid: int, sig: int) -> None:
+        killpg_calls.append((pgid, sig))
+
+    mgr = KeepAwakeManager(
+        system_fn=lambda: "Linux",
+        which_fn=lambda name: "/usr/bin/systemd-inhibit" if name == "systemd-inhibit" else None,
+        popen_fn=fake_popen,
+        linux_ac_power_fn=lambda: ac_online["val"],
+        poll_interval_s=0.02,
+    )
+
+    with (
+        patch("os.killpg", side_effect=fake_killpg),
+        patch("os.getpgid", side_effect=lambda pid: pid),
+    ):
+        try:
+            mgr.sync(True)
+            assert len(procs) == 1
+            assert popen_kwargs_list[0].get("start_new_session") is True
+            assert mgr.status()["active"] is True
+
+            # Unplug -> polling thread terminates full process group.
+            ac_online["val"] = False
+            deadline = time.monotonic() + 1.0
+            while mgr.status()["active"] and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert mgr.status()["active"] is False
+            assert (42000, signal.SIGTERM) in killpg_calls
+
+            # Plug back in -> polling thread re-spawns systemd-inhibit.
+            ac_online["val"] = True
+            deadline = time.monotonic() + 1.0
+            while not mgr.status()["active"] and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert len(procs) == 2
+            assert mgr.status()["active"] is True
+        finally:
+            thread = mgr._monitor_thread
+            mgr.stop()
+            if thread is not None:
+                assert not thread.is_alive()
+            assert (42001, signal.SIGTERM) in killpg_calls
+
+
+def test_linux_process_group_sigkill_on_timeout():
+    import signal
+    from services.keep_awake import KeepAwakeManager
+
+    proc = _make_fake_proc(poll_value=None)
+    proc.pid = 43000
+    proc.wait.side_effect = [subprocess.TimeoutExpired(cmd="systemd-inhibit", timeout=2.0), 0]
+
+    killpg_calls: list[tuple[int, int]] = []
+    mgr = KeepAwakeManager(
+        system_fn=lambda: "Linux",
+        which_fn=lambda name: "/usr/bin/systemd-inhibit" if name == "systemd-inhibit" else None,
+        popen_fn=lambda cmd, **kwargs: proc,
+        linux_ac_power_fn=lambda: True,
+        poll_interval_s=10.0,
+    )
+
+    with (
+        patch("os.killpg", side_effect=lambda pgid, sig: killpg_calls.append((pgid, sig))),
+        patch("os.getpgid", side_effect=lambda pid: pid),
+    ):
+        mgr.sync(True)
+        mgr.stop()
+
+    assert killpg_calls == [(43000, signal.SIGTERM), (43000, signal.SIGKILL)]
+
 
 def test_linux_unsupported_when_systemd_inhibit_missing():
     from services.keep_awake import KeepAwakeManager

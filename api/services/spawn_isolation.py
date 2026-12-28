@@ -150,12 +150,16 @@ def decide_isolation(
     prompt: Optional[str] = None,
     explicit: Optional[str] = None,
     agent_name: Optional[str] = None,
+    read_only: bool = False,
 ) -> str:
     """Pick the isolation level for a claude-code subagent spawn.
 
     Rules:
       1. If ``explicit`` is any non-empty string (including ``"none"``),
-         return it unchanged. Explicit caller choice always wins.
+         return it unchanged, EXCEPT when Review Gate is enabled and
+         ``explicit == "none"`` with ``read_only=False`` and a code-edit verb
+         is present (upgraded to ``"worktree"``). Only genuine read-only spawns
+         (``read_only=True``) skip the Review Gate worktree upgrade.
       2. If the description or prompt contains any code-edit verb, return
          ``"worktree"``.
       3. Otherwise return ``"none"`` (main worktree).
@@ -165,27 +169,19 @@ def decide_isolation(
     """
     if explicit:
         explicit_norm = explicit.strip().lower()
-        if explicit_norm == ISOLATION_NONE:
-            # Read-only planning agents (plan-<id>) quote the task title in
-            # their prompt, which routinely contains edit verbs ("create",
-            # "fix", "add", "update"). Never upgrade an explicit read-only
-            # plan spawn to a code-editing worktree.
-            is_plan_spawn = bool(
-                agent_name and re.match(r"^plan-\d+$", agent_name.strip())
-            )
-            if not is_plan_spawn:
-                try:
-                    from services.settings_store import is_review_gate_enabled as _is_rg_en
-                    if _is_rg_en():
-                        tokens = _tokenize(description or "") | _tokenize(prompt or "")
-                        if tokens & CODE_EDIT_VERBS:
-                            logger.info(
-                                "spawn.isolation.review_gate_upgrade agent=%s forced=worktree",
-                                agent_name or "?",
-                            )
-                            return ISOLATION_WORKTREE
-                except Exception:
-                    pass
+        if explicit_norm == ISOLATION_NONE and not read_only:
+            try:
+                from services.settings_store import is_review_gate_enabled as _is_rg_en
+                if _is_rg_en():
+                    tokens = _tokenize(description or "") | _tokenize(prompt or "")
+                    if tokens & CODE_EDIT_VERBS:
+                        logger.info(
+                            "spawn.isolation.review_gate_upgrade agent=%s forced=worktree",
+                            agent_name or "?",
+                        )
+                        return ISOLATION_WORKTREE
+            except Exception:
+                pass
         logger.info(
             "spawn.isolation.explicit agent=%s isolation=%s",
             agent_name or "?",

@@ -271,15 +271,21 @@ public struct LaunchdController: Sendable {
     public let profile: RuntimeProfile
     public let runner: any CommandRunning
     public let lockTimeoutSeconds: TimeInterval
+    public let stopUnloadTimeoutSeconds: TimeInterval
+    public let stopUnloadPollIntervalSeconds: TimeInterval
 
     public init(
         profile: RuntimeProfile,
         runner: any CommandRunning = ProcessCommandRunner(),
-        lockTimeoutSeconds: TimeInterval = 10.0
+        lockTimeoutSeconds: TimeInterval = 10.0,
+        stopUnloadTimeoutSeconds: TimeInterval = 8.0,
+        stopUnloadPollIntervalSeconds: TimeInterval = 0.2
     ) {
         self.profile = profile
         self.runner = runner
         self.lockTimeoutSeconds = lockTimeoutSeconds
+        self.stopUnloadTimeoutSeconds = stopUnloadTimeoutSeconds
+        self.stopUnloadPollIntervalSeconds = stopUnloadPollIntervalSeconds
     }
 
     public func validateProfileLabels() throws {
@@ -341,6 +347,31 @@ public struct LaunchdController: Sendable {
         let target = "gui/\(uid)/\(label)"
         let result = try await runner.run([Self.launchctlBinary, "print", target])
         return result.exitCode == 0
+    }
+
+    public func waitForServiceUnload(
+        label: String,
+        uid: uid_t = Darwin.getuid(),
+        timeoutSeconds: TimeInterval? = nil,
+        pollIntervalSeconds: TimeInterval? = nil
+    ) async throws {
+        let effectiveTimeout = max(0, timeoutSeconds ?? stopUnloadTimeoutSeconds)
+        let effectivePoll = max(0.001, pollIntervalSeconds ?? stopUnloadPollIntervalSeconds)
+        let deadline = Date().addingTimeInterval(effectiveTimeout)
+
+        while true {
+            let loaded = try await isServiceLoaded(label: label, uid: uid)
+            if !loaded {
+                return
+            }
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 {
+                throw LaunchdError.postStopVerificationFailed(label: label)
+            }
+            let sleepSeconds = min(effectivePoll, remaining)
+            let sleepNanoseconds = UInt64(max(1_000_000, sleepSeconds * 1_000_000_000))
+            try await Task.sleep(nanoseconds: sleepNanoseconds)
+        }
     }
 
     public func startEngine(
@@ -429,15 +460,8 @@ public struct LaunchdController: Sendable {
                 )
             }
 
-            let watchdogStillLoaded = try await isServiceLoaded(label: profile.watchdogLabel, uid: uid)
-            if watchdogStillLoaded {
-                throw LaunchdError.postStopVerificationFailed(label: profile.watchdogLabel)
-            }
-
-            let backendStillLoaded = try await isServiceLoaded(label: profile.backendLabel, uid: uid)
-            if backendStillLoaded {
-                throw LaunchdError.postStopVerificationFailed(label: profile.backendLabel)
-            }
+            try await waitForServiceUnload(label: profile.watchdogLabel, uid: uid)
+            try await waitForServiceUnload(label: profile.backendLabel, uid: uid)
         }
     }
 

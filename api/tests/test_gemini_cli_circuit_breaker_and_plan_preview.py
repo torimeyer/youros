@@ -173,6 +173,7 @@ async def test_ai_backend_skips_gemini_cli_once_tripped_and_trips_on_error():
         patch("services.gemini_cli_provider._find_gemini_binary", return_value="/usr/local/bin/gemini"),
         patch("services.gemini_cli_provider._gemini_signed_in", return_value=True),
         patch("services.ai_backend._complete_gemini_cli_readonly", new=cli_mock),
+        patch("services.claude_code_provider.is_claude_code_available", new=AsyncMock(return_value=False)),
         patch("services.chat_providers._resolve_api_key", new=AsyncMock(return_value="")),
     ):
         with pytest.raises(RuntimeError, match="No AI provider connected"):
@@ -340,13 +341,27 @@ async def test_plan_completion_notification_points_to_chat_preview(client, tmp_p
 
 
 def test_plan_spawn_keeps_isolation_none_when_review_gate_enabled():
-    from services.spawn_isolation import decide_isolation, ISOLATION_NONE
+    from services.spawn_isolation import decide_isolation, ISOLATION_NONE, ISOLATION_WORKTREE
 
     with patch("services.settings_store.is_review_gate_enabled", return_value=True):
-        result = decide_isolation(
-            agent_name="plan-3285",
-            prompt='Create a detailed plan for this task: "Fix login and add Codex option".',
-            explicit=ISOLATION_NONE,
+        # An explicit read_only=True plan spawn stays at isolation="none".
+        assert (
+            decide_isolation(
+                agent_name="plan-3285",
+                prompt='Create a detailed plan for this task: "Fix login and add Codex option".',
+                explicit=ISOLATION_NONE,
+                read_only=True,
+            )
+            == ISOLATION_NONE
         )
-    assert result == ISOLATION_NONE
+        # Name alone without read_only=True must still be upgraded to worktree.
+        assert (
+            decide_isolation(
+                agent_name="plan-3285",
+                prompt='Create a detailed plan for this task: "Fix login and add Codex option".',
+                explicit=ISOLATION_NONE,
+                read_only=False,
+            )
+            == ISOLATION_WORKTREE
+        )
 

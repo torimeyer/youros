@@ -139,6 +139,7 @@ function getPlanCategory(plan: PlanCandidate): "task_plan" | "local_plan" {
 
 interface SpecPlansResponse {
   plans?: PlanCandidate[];
+  task_plans?: PlanCandidate[];
 }
 
 function getRepoBasename(repoPath?: string): string {
@@ -948,7 +949,14 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const fetchPlans = async () => {
     try {
       const data = await api.get<SpecPlansResponse>("/specs/plans?include_all=true");
-      setExternalPlans(Array.isArray(data?.plans) ? data.plans : []);
+      const regularPlans = Array.isArray(data?.plans) ? data.plans : [];
+      const taskPlans = Array.isArray(data?.task_plans)
+        ? data.task_plans.map((p) => ({
+            ...p,
+            plan_type: p.plan_type || "task_plan",
+          }))
+        : [];
+      setExternalPlans([...regularPlans, ...taskPlans]);
     } catch {
       setExternalPlans([]);
     }

@@ -207,6 +207,78 @@ final class LaunchdAndTrampolineTests: XCTestCase {
         XCTAssertFalse(watchdogLoadedAfterStop)
     }
 
+    func testStopEnginePollsUntilAsyncBootoutUnloadsAndThrowsIfTimeoutExpires() async throws {
+        // Case 1: launchctl bootout returns 0 immediately, then launchctl print returns 0 twice
+        // before reporting exit 113 (unloaded) on the third poll.
+        let asyncRunner = MockCommandRunner()
+        asyncRunner.loadedLabels = [profile.backendLabel]
+        var backendPrintPolls = 0
+        asyncRunner.customHandler = { [profile] arguments in
+            guard let profile, arguments.count >= 3, arguments[1] == "print" else {
+                return nil
+            }
+            let target = arguments[2]
+            if target.hasSuffix("/\(profile.backendLabel)") {
+                backendPrintPolls += 1
+                if backendPrintPolls <= 2 {
+                    return CommandExecutionResult(
+                        command: arguments,
+                        exitCode: 0,
+                        stdout: "state = exiting"
+                    )
+                }
+                return CommandExecutionResult(
+                    command: arguments,
+                    exitCode: 113,
+                    stderr: "Could not find service"
+                )
+            }
+            return nil
+        }
+
+        let fastController = LaunchdController(
+            profile: profile,
+            runner: asyncRunner,
+            stopUnloadTimeoutSeconds: 0.5,
+            stopUnloadPollIntervalSeconds: 0.005
+        )
+        try await fastController.stopEngine(uid: 501)
+        XCTAssertEqual(backendPrintPolls, 3)
+
+        // Case 2: launchctl print keeps returning exit 0 past the timeout -> throws postStopVerificationFailed.
+        let stuckRunner = MockCommandRunner()
+        stuckRunner.loadedLabels = [profile.backendLabel]
+        var stuckPolls = 0
+        stuckRunner.customHandler = { [profile] arguments in
+            guard let profile, arguments.count >= 3, arguments[1] == "print" else {
+                return nil
+            }
+            if arguments[2].hasSuffix("/\(profile.backendLabel)") {
+                stuckPolls += 1
+                return CommandExecutionResult(
+                    command: arguments,
+                    exitCode: 0,
+                    stdout: "state = running"
+                )
+            }
+            return nil
+        }
+
+        let shortTimeoutController = LaunchdController(
+            profile: profile,
+            runner: stuckRunner,
+            stopUnloadTimeoutSeconds: 0.03,
+            stopUnloadPollIntervalSeconds: 0.005
+        )
+        do {
+            try await shortTimeoutController.stopEngine(uid: 501)
+            XCTFail("Expected stopEngine to throw postStopVerificationFailed when service stays loaded")
+        } catch let error as LaunchdError {
+            XCTAssertEqual(error, .postStopVerificationFailed(label: profile.backendLabel))
+        }
+        XCTAssertGreaterThanOrEqual(stuckPolls, 2)
+    }
+
     func testTrampolineRejectsMountedDMGAndTrashAndGeneratesIsolatedScriptsWithoutMdfind() throws {
         let installer = TrampolineInstaller(profile: profile)
 

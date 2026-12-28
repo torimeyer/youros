@@ -428,20 +428,26 @@ describe('Sprint 1 UX fixes - Plain language copy (no hardcoded torios / needles
         <GuidedTour onComplete={vi.fn()} />
       </MemoryRouter>
     )
-    // Step 1 -> Step 2 (Tasks)
+    // Step 1 (Dashboard) -> 2 (Chat) -> 3 (Plans) -> 4 (Tasks)
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
     expect(screen.getByRole('heading', { name: 'Tasks' })).toBeInTheDocument()
     expect(screen.getByText(/Add tasks, set priorities/i)).toBeInTheDocument()
+    expect(screen.queryByText(/needles/i)).not.toBeInTheDocument()
 
-    // Step 2 -> 3 -> 4 -> 5 (Agents)
+    // Step 4 -> 5 (Agents)
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
-    expect(screen.getByText(/work on tasks for you/i)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Agents' })).toBeInTheDocument()
+    expect(screen.getByText(/work on tasks/i)).toBeInTheDocument()
+    expect(screen.queryByText(/needles/i)).not.toBeInTheDocument()
 
-    // Step 5 -> 6 (Search)
+    // Step 5 -> 6 (AI Accounts and Phone) -> 7 (Search)
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
-    expect(screen.getByText(/across all your tasks/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.getByRole('heading', { name: 'Search' })).toBeInTheDocument()
+    expect(screen.getByText(/chats, specs, tasks, and pages/i)).toBeInTheDocument()
+    expect(screen.queryByText(/needles/i)).not.toBeInTheDocument()
   })
 })
 

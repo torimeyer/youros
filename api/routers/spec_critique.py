@@ -270,11 +270,12 @@ async def _run_optional_live_critique(
             out, err = await _communicate_or_kill(proc, timeout=20.0)
             out_text = out.decode("utf-8", errors="replace").strip() if out else ""
             err_text = err.decode("utf-8", errors="replace").strip() if err else ""
-            combined_err = f"{out_text}\n{err_text}".strip()
-            if is_gemini_cli_unsupported_error(combined_err):
-                mark_gemini_cli_unsupported(combined_err)
-                return GEMINI_CLI_UNSUPPORTED_MESSAGE
-            if proc.returncode == 0 and out_text:
+            if proc.returncode != 0:
+                combined_err = f"{out_text}\n{err_text}".strip()
+                if is_gemini_cli_unsupported_error(combined_err):
+                    mark_gemini_cli_unsupported(combined_err)
+                    return GEMINI_CLI_UNSUPPORTED_MESSAGE
+            elif out_text:
                 return out_text[:1500]
         elif runtime == "codex":
             from services import codex_provider

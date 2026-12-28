@@ -389,6 +389,42 @@ async def _draft_claude_readonly(
     raise RuntimeError("No AI provider connected: AI account not connected.")
 
 
+async def _try_claude_fallback_when_gemini_unsupported(
+    prompt: str,
+    system: str,
+    max_tokens: int,
+    allow_paid_fallback: bool,
+) -> Optional[str]:
+    """Fall back to Claude when Gemini CLI is marked unsupported and Claude is ready."""
+    from services import claude_code_provider
+    from services.chat_providers import _resolve_api_key
+    from services.settings_store import settings_store
+
+    pref = str(settings_store.get("chat_backend_preference", "auto") or "auto").strip().lower()
+    pathway = str(settings_store.get("claude_pathway", "auto") or "auto").strip().lower()
+
+    claude_ready = False
+    if pref == "anthropic_api" or pathway == "api_key":
+        claude_ready = bool(await _resolve_api_key("anthropic_api_key"))
+    elif pref == "claude_code" or pathway == "claude_plan":
+        claude_ready = await claude_code_provider.is_claude_code_available()
+    else:
+        if await claude_code_provider.is_claude_code_available():
+            claude_ready = True
+        elif allow_paid_fallback or not bool(settings_store.get("claude_plan_seen", False)):
+            claude_ready = bool(await _resolve_api_key("anthropic_api_key"))
+
+    if not claude_ready:
+        return None
+
+    return await _draft_claude_readonly(
+        prompt=prompt,
+        system=system,
+        max_tokens=max_tokens,
+        allow_paid_fallback=allow_paid_fallback,
+    )
+
+
 async def _draft_gemini_readonly(
     prompt: str,
     system: str,
@@ -430,6 +466,11 @@ async def _draft_gemini_readonly(
 
     if pathway == "gemini_cli":
         if gemini_cli_provider.is_gemini_cli_marked_unsupported():
+            fallback = await _try_claude_fallback_when_gemini_unsupported(
+                prompt, system, max_tokens, allow_paid_fallback
+            )
+            if fallback is not None:
+                return fallback
             raise RuntimeError(gemini_cli_provider.GEMINI_CLI_UNSUPPORTED_MESSAGE)
         gemini_bin = gemini_cli_provider._find_gemini_binary()
         if not gemini_bin or not gemini_cli_provider._gemini_signed_in():
@@ -437,13 +478,18 @@ async def _draft_gemini_readonly(
         text = await _complete_gemini_cli_readonly(gemini_bin, prompt, system, chosen_model)
         if not text:
             if gemini_cli_provider.is_gemini_cli_marked_unsupported():
+                fallback = await _try_claude_fallback_when_gemini_unsupported(
+                    prompt, system, max_tokens, allow_paid_fallback
+                )
+                if fallback is not None:
+                    return fallback
                 raise RuntimeError(gemini_cli_provider.GEMINI_CLI_UNSUPPORTED_MESSAGE)
             raise RuntimeError(
                 "Your Gemini CLI subscription could not respond or reached its limit, and paid API fallback is off."
             )
         return text
 
-    # auto: 1) Antigravity Google plan, 2) signed-in Gemini CLI, 3) API key (respecting allow_paid_fallback).
+    # auto: 1) Antigravity Google plan, 2) signed-in Gemini CLI, 3) Claude fallback if Gemini CLI unsupported, 4) API key.
     ag_status = await antigravity_provider.status()
     if ag_status == "ready":
         try:
@@ -469,12 +515,25 @@ async def _draft_gemini_readonly(
         text = await _complete_gemini_cli_readonly(gemini_bin, prompt, system, chosen_model)
         if text:
             return text
-        if not allow_paid_fallback:
-            if gemini_cli_provider.is_gemini_cli_marked_unsupported():
+        if gemini_cli_provider.is_gemini_cli_marked_unsupported():
+            fallback = await _try_claude_fallback_when_gemini_unsupported(
+                prompt, system, max_tokens, allow_paid_fallback
+            )
+            if fallback is not None:
+                return fallback
+            if not allow_paid_fallback:
                 raise RuntimeError(gemini_cli_provider.GEMINI_CLI_UNSUPPORTED_MESSAGE)
+        elif not allow_paid_fallback:
             raise RuntimeError(
                 "Your Gemini subscription could not respond or reached its limit, and paid API fallback is off."
             )
+
+    if gemini_cli_provider.is_gemini_cli_marked_unsupported():
+        fallback = await _try_claude_fallback_when_gemini_unsupported(
+            prompt, system, max_tokens, allow_paid_fallback
+        )
+        if fallback is not None:
+            return fallback
 
     if bool(settings_store.get("gemini_plan_seen", False)) and not allow_paid_fallback:
         raise RuntimeError(

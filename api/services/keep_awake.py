@@ -18,6 +18,7 @@ import logging
 import os
 import platform
 import shutil
+import signal
 import subprocess
 import threading
 from pathlib import Path
@@ -31,6 +32,7 @@ ES_SYSTEM_REQUIRED = 0x00000001
 _MAC_CAFFEINATE_FALLBACK = "/usr/bin/caffeinate"
 _LINUX_POWER_SUPPLY_DIR = Path("/sys/class/power_supply")
 _LINUX_INHIBIT_WHY = "Keep yourOS reachable from paired phone while plugged in"
+_DEFAULT_AC_POLL_INTERVAL_S = 30.0
 
 
 def _linux_on_ac_power(power_supply_dir: Path = _LINUX_POWER_SUPPLY_DIR) -> bool:
@@ -94,6 +96,7 @@ class KeepAwakeManager:
         linux_ac_power_fn: Callable[[], bool] = _linux_on_ac_power,
         win_ac_power_fn: Callable[[], bool] = _windows_on_ac_power,
         win_set_state_fn: Callable[[int], int] = _windows_set_execution_state,
+        poll_interval_s: float = _DEFAULT_AC_POLL_INTERVAL_S,
     ) -> None:
         self._lock = threading.Lock()
         self._system_fn = system_fn
@@ -103,10 +106,13 @@ class KeepAwakeManager:
         self._linux_ac_power_fn = linux_ac_power_fn
         self._win_ac_power_fn = win_ac_power_fn
         self._win_set_state_fn = win_set_state_fn
+        self._poll_interval_s = max(0.01, float(poll_interval_s))
 
         self._enabled: bool = False
         self._proc: Optional[subprocess.Popen] = None
         self._win_active: bool = False
+        self._monitor_stop: Optional[threading.Event] = None
+        self._monitor_thread: Optional[threading.Thread] = None
 
     def _resolve_binary(self) -> Optional[str]:
         sys_name = self._system_fn()
@@ -139,16 +145,51 @@ class KeepAwakeManager:
             return
         if proc.poll() is not None:
             return
+        use_pgid = False
+        pgid: Optional[int] = None
+        if self._system_fn() == "Linux" and hasattr(os, "killpg"):
+            raw_pid = getattr(proc, "pid", None)
+            if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0:
+                try:
+                    resolved_pgid = os.getpgid(raw_pid) if hasattr(os, "getpgid") else raw_pid
+                except OSError:
+                    resolved_pgid = raw_pid
+                own_pgrp = os.getpgrp() if hasattr(os, "getpgrp") else None
+                if resolved_pgid > 0 and resolved_pgid != own_pgrp:
+                    pgid = resolved_pgid
+                    use_pgid = True
+
         try:
-            proc.terminate()
-            try:
-                proc.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            if use_pgid and pgid is not None:
+                try:
+                    os.killpg(pgid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                except OSError:
+                    proc.terminate()
                 try:
                     proc.wait(timeout=2.0)
-                except Exception:
-                    pass
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(pgid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    except OSError:
+                        proc.kill()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
+            else:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
         except Exception as exc:
             logger.debug("KeepAwakeManager failed to stop child process cleanly: %s", exc)
 
@@ -161,66 +202,107 @@ class KeepAwakeManager:
             logger.debug("KeepAwakeManager failed to clear Windows execution state: %s", exc)
         self._win_active = False
 
+    def _apply_locked(self, sys_name: str) -> None:
+        if sys_name == "Darwin":
+            binary = self._resolve_binary()
+            if not binary or self._proc_running():
+                return
+            self._proc = self._popen_fn(
+                [binary, "-s", "-w", str(os.getpid())],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+
+        if sys_name == "Windows":
+            on_ac = bool(self._win_ac_power_fn())
+            if on_ac:
+                if not self._win_active:
+                    self._win_set_state_fn(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+                    self._win_active = True
+            else:
+                self._release_windows_locked()
+            return
+
+        if sys_name == "Linux":
+            binary = self._resolve_binary()
+            if not binary:
+                return
+            on_ac = bool(self._linux_ac_power_fn())
+            if on_ac:
+                if not self._proc_running():
+                    self._proc = self._popen_fn(
+                        [
+                            binary,
+                            "--what=sleep",
+                            "--who=yourOS",
+                            f"--why={_LINUX_INHIBIT_WHY}",
+                            "--mode=block",
+                            "sleep",
+                            "infinity",
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+            else:
+                self._terminate_proc_locked()
+
+    def _start_monitor_locked(self) -> None:
+        if self._monitor_thread is not None and self._monitor_thread.is_alive():
+            return
+        stop_event = threading.Event()
+        self._monitor_stop = stop_event
+        thread = threading.Thread(
+            target=self._monitor_loop,
+            args=(stop_event,),
+            name="keep-awake-ac-monitor",
+            daemon=True,
+        )
+        self._monitor_thread = thread
+        thread.start()
+
+    def _monitor_loop(self, stop_event: threading.Event) -> None:
+        while not stop_event.wait(self._poll_interval_s):
+            with self._lock:
+                if not self._enabled or stop_event.is_set():
+                    return
+                try:
+                    self._apply_locked(self._system_fn())
+                except Exception as exc:
+                    logger.debug("KeepAwakeManager AC power poll failed: %s", exc)
+
     def sync(self, enabled: bool) -> dict:
         """Synchronize the OS keep-awake assertion with the desired enabled state."""
         desired = bool(enabled)
+        monitor_to_join: Optional[threading.Thread] = None
         with self._lock:
             self._enabled = desired
             sys_name = self._system_fn()
 
             if not desired:
+                if self._monitor_stop is not None:
+                    self._monitor_stop.set()
+                    self._monitor_stop = None
+                monitor_to_join = self._monitor_thread
+                self._monitor_thread = None
                 self._terminate_proc_locked()
                 self._release_windows_locked()
-                return self._status_locked()
+                result = self._status_locked()
+            else:
+                self._apply_locked(sys_name)
+                if sys_name in ("Windows", "Linux") and self._is_supported():
+                    self._start_monitor_locked()
+                result = self._status_locked()
 
-            if sys_name == "Darwin":
-                binary = self._resolve_binary()
-                if not binary:
-                    return self._status_locked()
-                if self._proc_running():
-                    return self._status_locked()
-                self._proc = self._popen_fn(
-                    [binary, "-s", "-w", str(os.getpid())],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                return self._status_locked()
+        if (
+            monitor_to_join is not None
+            and monitor_to_join is not threading.current_thread()
+            and monitor_to_join.is_alive()
+        ):
+            monitor_to_join.join(timeout=2.0)
 
-            if sys_name == "Windows":
-                on_ac = bool(self._win_ac_power_fn())
-                if on_ac:
-                    if not self._win_active:
-                        self._win_set_state_fn(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
-                        self._win_active = True
-                else:
-                    self._release_windows_locked()
-                return self._status_locked()
-
-            if sys_name == "Linux":
-                binary = self._resolve_binary()
-                if not binary:
-                    return self._status_locked()
-                on_ac = bool(self._linux_ac_power_fn())
-                if on_ac:
-                    if not self._proc_running():
-                        self._proc = self._popen_fn(
-                            [
-                                binary,
-                                "--what=sleep",
-                                "--who=yourOS",
-                                f"--why={_LINUX_INHIBIT_WHY}",
-                                "--mode=block",
-                                "sleep",
-                                "infinity",
-                            ],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                        )
-                else:
-                    self._terminate_proc_locked()
-                return self._status_locked()
-
-            return self._status_locked()
+        return result
 
     def stop(self) -> None:
         """Release any active assertion and mark disabled."""

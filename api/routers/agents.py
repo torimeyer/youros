@@ -5933,6 +5933,8 @@ MODEL_MAP = {
 def _build_claude_print_spawn_cmd(
     model: str,
     perm_mode: str,
+    *,
+    read_only: bool = False,
 ) -> list[str]:
     """Build the headless Claude Code 2.1.323 worker argv for ``--print`` spawns.
 
@@ -5945,14 +5947,20 @@ def _build_claude_print_spawn_cmd(
         fall back to Sonnet instead of aborting the worker. Omitted when
         ``model`` is already Sonnet or Haiku because Claude CLI rejects
         ``--fallback-model`` equal to ``--model``.
+      - When ``read_only`` is True, forces ``--permission-mode plan`` and
+        ``--disallowedTools Edit,Write,NotebookEdit`` so the subagent cannot
+        edit workspace files.
     """
+    effective_perm_mode = "plan" if read_only else perm_mode
     cmd = [
         CLAUDE_BIN, "--print",
         "--model", model,
         "--output-format", "stream-json", "--verbose",
-        "--permission-mode", perm_mode,
+        "--permission-mode", effective_perm_mode,
         "--forward-subagent-text",
     ]
+    if read_only:
+        cmd.extend(["--disallowedTools", "Edit,Write,NotebookEdit"])
 
     model_lower = (model or "").strip().lower()
     if ("opus" in model_lower or "fable" in model_lower) and model_lower != "sonnet":
@@ -6645,6 +6653,7 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
                     prompt=body.prompt,
                     explicit=body.isolation,
                     agent_name=body.name,
+                    read_only=bool(body.read_only),
                 )
                 _ostk_locks_ok, _ostk_locks_err = _ostk_validate_locks(
                     isolation=body.isolation or "none",
@@ -6682,6 +6691,8 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
                 # It was already listed in env_passthrough here but nothing
                 # ever set it, so the passthrough forwarded nothing.
                 _ostk_env: dict = {"YOUROS_AGENT_NAME": body.name}
+                if body.read_only:
+                    _ostk_env["YOUROS_READ_ONLY"] = "1"
                 try:
                     if body.isolation == "worktree" and not _ostk_dry_run:
                         (
@@ -6813,6 +6824,8 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
         body.task_id = req.extra.get("task_id")
         body.needle_id = req.extra.get("needle_id")
         body.locks = req.extra.get("locks")
+        if "read_only" in req.extra:
+            body.read_only = bool(req.extra.get("read_only"))
         
         legacy_result = await _legacy_bespoke_spawn(body, request, response, _brief_warning)
         _meta_row = agent_metadata.get(legacy_result.get("name", req.name)) or {}
@@ -6845,6 +6858,7 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
             "needle_id": body.needle_id,
             "locks": body.locks,
             "source": body.source,
+            "read_only": bool(body.read_only),
         }
     )
     provider = default_provider(spawn_fn=_native_spawn_internals)
@@ -7284,6 +7298,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
         prompt=body.prompt,
         explicit=body.isolation,
         agent_name=body.name,
+        read_only=bool(body.read_only),
     )
 
     # When the expected worktree branch already has unmerged commits from a
@@ -7672,6 +7687,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
     cmd = _build_claude_print_spawn_cmd(
         model=model,
         perm_mode=_perm_mode,
+        read_only=bool(body.read_only),
     )
 
     try:

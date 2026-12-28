@@ -45,13 +45,13 @@ const MOCK_HEARTBEAT = new Date(Date.now() - 15_000).toISOString()
 
 describe('HandoffRuntimeModal', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
-  it('auto-selects Gemini 3.1 Pro when currentModel is Claude and posts to /agents/{name}/handoff-runtime', async () => {
+  it('auto-selects Codex GPT-6.3-Astra when currentModel is Claude and posts to /agents/{name}/handoff-runtime', async () => {
     const onClose = vi.fn()
     const onHandedOff = vi.fn()
-    mockedApiPost.mockResolvedValueOnce({ ok: true, spawned_agent: 'builder-gemini' })
+    mockedApiPost.mockResolvedValueOnce({ ok: true, spawned_agent: 'builder-codex' })
 
     render(
       <HandoffRuntimeModal
@@ -67,8 +67,8 @@ describe('HandoffRuntimeModal', () => {
     expect(screen.getByTestId('handoff-runtime-modal')).toBeInTheDocument()
     const runtimeSelect = screen.getByTestId('handoff-runtime-select') as HTMLSelectElement
     const modelSelect = screen.getByTestId('handoff-model-select') as HTMLSelectElement
-    expect(runtimeSelect.value).toBe('gemini')
-    expect(modelSelect.value).toBe('gemini-3.1-pro')
+    expect(runtimeSelect.value).toBe('codex')
+    expect(modelSelect.value).toBe('gpt-6.3-astra')
 
     fireEvent.change(screen.getByTestId('handoff-transition-note'), {
       target: { value: 'Hit Anthropic 429 rate limit during test suite' },
@@ -77,13 +77,13 @@ describe('HandoffRuntimeModal', () => {
 
     await waitFor(() => {
       expect(mockedApiPost).toHaveBeenCalledWith('/agents/builder-claude/handoff-runtime', {
-        target_runtime: 'gemini',
-        target_model: 'gemini-3.1-pro',
+        target_runtime: 'codex',
+        target_model: 'gpt-6.3-astra',
         task_id: '3096',
         transition_note: 'Hit Anthropic 429 rate limit during test suite',
       })
     })
-    expect(onHandedOff).toHaveBeenCalledWith({ ok: true, spawned_agent: 'builder-gemini' })
+    expect(onHandedOff).toHaveBeenCalledWith({ ok: true, spawned_agent: 'builder-codex' })
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
@@ -230,8 +230,8 @@ describe('Agents page Continue with another AI + ReceiptPanel integration', () =
     fireEvent.click(screen.getByTestId('confirm-handoff-btn'))
     await waitFor(() => {
       expect(mockedApiPost).toHaveBeenCalledWith('/agents/worker-active/handoff-runtime', {
-        target_runtime: 'gemini',
-        target_model: 'gemini-3.1-pro',
+        target_runtime: 'codex',
+        target_model: 'gpt-6.3-astra',
         task_id: '3096',
         transition_note: '',
       })
@@ -352,15 +352,15 @@ describe('Tasks page Continue with another AI integration', () => {
     expect(screen.getByTestId('handoff-runtime-modal')).toBeInTheDocument()
 
     fireEvent.change(screen.getByTestId('handoff-transition-note'), {
-      target: { value: 'Hand off task to Gemini 3.1 Pro' },
+      target: { value: 'Hand off task to Codex GPT-6.3-Astra' },
     })
     fireEvent.click(screen.getByTestId('confirm-handoff-btn'))
 
     await waitFor(() => {
       expect(mockedApiPost).toHaveBeenCalledWith('/tasks/3096/handoff-runtime', {
-        target_runtime: 'gemini',
-        target_model: 'gemini-3.1-pro',
-        transition_note: 'Hand off task to Gemini 3.1 Pro',
+        target_runtime: 'codex',
+        target_model: 'gpt-6.3-astra',
+        transition_note: 'Hand off task to Codex GPT-6.3-Astra',
       })
     })
   })

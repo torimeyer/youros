@@ -405,6 +405,9 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
 
         req = self._coerce_request(request, fields)
 
+        if is_gemini_cli_marked_unsupported():
+            raise SpawnNotSupportedError(GEMINI_CLI_UNSUPPORTED_MESSAGE)
+
         gemini_bin = _find_gemini_binary()
         if not gemini_bin:
             raise SpawnNotSupportedError(
@@ -776,6 +779,9 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
         from services.runtime_provider import resolve_skill_agentfile
         from services.agentfile_parser import parse_agentfile
 
+        if is_gemini_cli_marked_unsupported():
+            raise SpawnNotSupportedError(GEMINI_CLI_UNSUPPORTED_MESSAGE)
+
         logger = logging.getLogger(__name__)
         sid = skill_id.lstrip("/").strip()
 
@@ -788,10 +794,6 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
 
         config = parse_agentfile(recipe_path)
         prompt = config.prompt or ""
-
-        if is_gemini_cli_marked_unsupported():
-            logger.warning("skills.run: %s", GEMINI_CLI_UNSUPPORTED_MESSAGE)
-            return
 
         gemini_bin = _find_gemini_binary()
         if not gemini_bin:
