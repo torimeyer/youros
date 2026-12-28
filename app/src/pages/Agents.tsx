@@ -6,6 +6,7 @@ import Icon from "../components/Icon";
 import TemplateCard from "../components/TemplateCard";
 import { AgentChatThread } from "../components/AgentChatThread";
 import ConfirmModal from "../components/ConfirmModal";
+import LiveChats from "../components/LiveChats";
 import { useConfirm } from "../hooks/useConfirm";
 import { useNowTick } from "../hooks/useNowTick";
 import { api, ApiError, ApiTimeoutError } from "../lib/api";
@@ -2074,6 +2075,10 @@ export default function Agents() {
   const navigate = useNavigate();
   // Ref so fetchAgents can read the current tab without a stale closure.
   const activeTabRef = useRef(initialResolvedTab);
+  const liveChatOpenRef = useRef(false);
+  const handleLiveChatOpen = useCallback((open: boolean) => {
+    liveChatOpenRef.current = open;
+  }, []);
   const setActiveTabWithRef = (tab: string) => {
     activeTabRef.current = tab;
     setActiveTab(tab);
@@ -2693,7 +2698,8 @@ export default function Agents() {
             tryBrowserNotification(agent.name, newStatus);
             // Auto-switch from Active to Recent so the row moves without
             // requiring a manual tab click or page reload.
-            if (activeTabRef.current === "Active" &&
+            // Not while a chat is open: switching tabs would close it.
+            if (activeTabRef.current === "Active" && !liveChatOpenRef.current &&
                 !newAgents.some(a => isUserSpawnedAgent(a) && isAgentActive(a) && resolveAgentGhostState(a, Date.now()) !== "ghost")) {
               setActiveTabWithRef("Recent");
             }
@@ -3909,10 +3915,14 @@ export default function Agents() {
             )}
 
             {/* Active Sessions */}
-            <div className="flex items-center justify-between gap-4 mb-4">
-              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
-                Active Sessions
-              </h2>
+            <h2 className="mb-4 text-lg font-semibold text-slate-900 dark:text-white">
+              Active Sessions
+            </h2>
+            <ConflictsStrip conflicts={coordinationConflicts} />
+            {!agentFilterParam && <LiveChats onOpenChange={handleLiveChatOpen} />}
+            <TodayDigestPanel digest={todayDigest} />
+            <div className="mb-3 flex items-center justify-between gap-4">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Background agents</h3>
               {!agentFilterParam && (() => {
                 const runningCount = activeRows.length
                 return (
@@ -3930,8 +3940,6 @@ export default function Agents() {
               })()}
             </div>
             {cancelError && <p className="mb-3 text-sm text-red-600 dark:text-red-400" role="alert">{cancelError}</p>}
-            <ConflictsStrip conflicts={coordinationConflicts} />
-            <TodayDigestPanel digest={todayDigest} />
             {!agentsLoaded ? (
               <div
                 data-testid="active-agents-loading"

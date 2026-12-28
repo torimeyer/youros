@@ -2,6 +2,7 @@ import type { AgentInfo } from './agentUtils'
 import type { ChatModel } from './chatModels'
 import type { Task } from './tasks'
 import type { Notification } from '../stores/notificationsStore'
+import { demoLiveChatPage, demoLiveChats } from './demoLiveChats'
 
 export interface DemoToolApproval {
   id: string
@@ -542,6 +543,13 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
   }
 
   // Agents
+  if (pathname === '/sessions/chats') {
+    return jsonResponse(demoLiveChats())
+  }
+  if (pathname.startsWith('/sessions/chats/')) {
+    const page = demoLiveChatPage(decodeURIComponent(pathname.split('/').pop() ?? ''))
+    return page ? jsonResponse(page) : jsonResponse({ detail: 'Chat not found' }, 404)
+  }
   if (pathname === '/agents' && method === 'GET') {
     return jsonResponse({ agents: state.agents })
   }
