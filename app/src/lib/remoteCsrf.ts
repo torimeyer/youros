@@ -597,15 +597,11 @@ export async function fetchRemoteSession(timeoutMs = 10000): Promise<RemoteSessi
     }
     const isRemote = isNativeIos() || Boolean(raw.is_remote ?? raw.remote)
     const isAuthenticated = Boolean(raw.authenticated ?? raw.paired)
-    const incompatible: ProtocolIncompatibility = isRemote
+    // Only the installed iPhone app can fall out of step. In a browser the Mac
+    // serves these screens itself, so they always match it.
+    const incompatible: ProtocolIncompatibility = isNativeIos()
       ? evaluateProtocolCompatibility(raw.native_protocol_version, raw.min_ios_version)
-      : (typeof raw.native_protocol_version === 'number' &&
-            raw.native_protocol_version > IOS_PROTOCOL_VERSION) ||
-          (typeof raw.min_ios_version === 'string' &&
-            raw.min_ios_version.trim().length > 0 &&
-            isVersionOlder(IOS_APP_VERSION, raw.min_ios_version))
-        ? 'app_outdated'
-        : null
+      : null
 
     const data: RemoteSessionState = {
       ...raw,

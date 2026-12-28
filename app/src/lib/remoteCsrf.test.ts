@@ -169,6 +169,22 @@ describe('remoteCsrf protocol negotiation and capabilities', () => {
     expect(session?.incompatible).toBe('app_outdated')
   })
 
+  it.each([
+    ['no version', {}],
+    ['a newer version', { native_protocol_version: IOS_PROTOCOL_VERSION + 1, min_ios_version: '9.0.0' }],
+  ])('never asks for an update in the browser, where the Mac serves the matching screens (%s)', async (_name, versions) => {
+    capMock.isNativePlatform = false
+    global.fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ is_remote: true, authenticated: false, enabled: true, ...versions }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    ) as unknown as typeof fetch
+
+    const session = await fetchRemoteSession()
+    expect(session).toMatchObject({ is_remote: true, authenticated: false, incompatible: null })
+  })
+
   it('fetchMacCapabilities distinguishes ok, unreachable, disabled, mac_outdated, and app_outdated', async () => {
     const fetchMock = vi.fn()
     global.fetch = fetchMock as unknown as typeof fetch
