@@ -90,6 +90,10 @@ if [ -d "$APP_BUNDLE/Contents/Resources/runtime" ] || [ "$MODE" = "public-releas
       MISSING_ENGINE_FILES=1
     fi
   done
+  if [ ! -x "$APP_BUNDLE/Contents/MacOS/yourOS-background" ]; then
+    echo "ERROR: Missing from the app: Contents/MacOS/yourOS-background" >&2
+    MISSING_ENGINE_FILES=1
+  fi
   APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || true)"
   ENGINE_VERSION="$(cat "$APP_BUNDLE/Contents/Resources/assets/VERSION" 2>/dev/null || true)"
   if [ "$ENGINE_VERSION" != "$APP_VERSION" ]; then

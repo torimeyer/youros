@@ -356,6 +356,9 @@ if [ -z "$BUILT_SWIFT_BIN" ] || [ ! -f "$BUILT_SWIFT_BIN" ]; then
   exit 1
 fi
 
+xcrun clang -Os -Wall -Werror -arch arm64 -mmacosx-version-min=14.0 \
+  -o "$MACOS_DIR/yourOS-background" "$REPO_ROOT/macos/Helper/background.c"
+
 cp "$BUILT_SWIFT_BIN" "$MACOS_DIR/yourOS"
 chmod 755 "$MACOS_DIR/yourOS"
 

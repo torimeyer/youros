@@ -239,7 +239,8 @@ final class LaunchdAndTrampolineTests: XCTestCase {
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: receipts.runEngineScriptURL.path))
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: receipts.runWatchdogScriptURL.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: receipts.backendPlistURL.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: receipts.watchdogPlistURL.path))
+        // One background item, so people see one notice from macOS, not two.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: profile.watchdogPlistURL.path))
 
         let runEngineText = try String(contentsOf: receipts.runEngineScriptURL, encoding: .utf8)
         let runWatchdogText = try String(contentsOf: receipts.runWatchdogScriptURL, encoding: .utf8)
@@ -282,6 +283,30 @@ final class LaunchdAndTrampolineTests: XCTestCase {
             PropertyListSerialization.propertyList(from: backendPlistData, format: nil) as? [String: Any]
         )
         XCTAssertEqual(parsedPlist["Label"] as? String, "com.youros.dev.backend")
+        XCTAssertEqual(parsedPlist["AssociatedBundleIdentifiers"] as? [String], [profile.bundleIdentifier])
+        XCTAssertEqual(parsedPlist["ProgramArguments"] as? [String], [receipts.runEngineScriptURL.path])
+        XCTAssertTrue(runEngineText.contains(receipts.runWatchdogScriptURL.path))
+
+        // With the signed helper in the app, macOS names the item after yourOS.
+        let helper = validAppURL.appendingPathComponent("Contents/MacOS/yourOS-background")
+        try Data().write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        try installer.installTrampoline(bundleURL: validAppURL, version: "0.3.1")
+        let namedPlist = try XCTUnwrap(
+            PropertyListSerialization.propertyList(
+                from: Data(contentsOf: receipts.backendPlistURL), format: nil
+            ) as? [String: Any]
+        )
+        XCTAssertEqual(
+            namedPlist["ProgramArguments"] as? [String],
+            [helper.path, receipts.runEngineScriptURL.path]
+        )
+
+        // Opening the app again must not rewrite the file, or macOS repeats the notice.
+        let before = try FileManager.default.attributesOfItem(atPath: receipts.backendPlistURL.path)[.systemFileNumber] as? Int
+        try installer.installTrampoline(bundleURL: validAppURL, version: "0.3.1")
+        let after = try FileManager.default.attributesOfItem(atPath: receipts.backendPlistURL.path)[.systemFileNumber] as? Int
+        XCTAssertEqual(before, after)
     }
 
     func testGeneratedRunEngineScriptExecutesStubPythonAndRejectsMountedVolumesAtRuntime() async throws {
@@ -345,16 +370,16 @@ final class LaunchdAndTrampolineTests: XCTestCase {
         XCTAssertNotNil(backup.backedUpBackendPlistPath)
         XCTAssertNil(backup.backedUpWatchdogPlistPath)
 
-        // Overwrite with Mac trampoline plists (creates both backend and watchdog plists).
+        // Overwrite with Mac trampoline plists (one background item).
         let fakeApp = tempDir.appendingPathComponent("yourOS.app", isDirectory: true)
         try installer.installTrampoline(bundleURL: fakeApp, version: "0.2.0")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: profile.watchdogPlistURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: profile.watchdogPlistURL.path))
         XCTAssertNotEqual(
             try String(contentsOf: profile.backendPlistURL, encoding: .utf8),
             terminalBackendContent
         )
 
-        // Restore Terminal plists: restores original backend plist and removes Mac watchdog plist.
+        // Restore Terminal plists: restores original backend plist.
         try installer.restoreTerminalPlists()
         XCTAssertEqual(
             try String(contentsOf: profile.backendPlistURL, encoding: .utf8),
