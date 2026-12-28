@@ -110,6 +110,11 @@ class LoopbackGuardMiddleware:
             await self.app(scope, receive, send)
             return
 
+        # Remote listener (:8010) delegates auth to RemoteDeviceAuthMiddleware.
+        if scope.get("youros_listener") == "remote":
+            await self.app(scope, receive, send)
+            return
+
         # Explicit opt-out for intentional non-loopback exposure.
         if _is_truthy(os.environ.get("ALLOW_NON_LOOPBACK")):
             await self.app(scope, receive, send)

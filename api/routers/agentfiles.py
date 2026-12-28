@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from config import AGENTS_DIR, PROJECT_ROOT
 import services.ostk as _ostk_mod
 from services.agentfile_parser import agentfile_to_form, form_to_agentfile, unescape_quoted
+from services.app_paths import get_agents_bundle_dir
 from services.ostk import OstkError, ostk
 from services.youros_paths import youros_home
 
@@ -339,7 +340,7 @@ async def validate_agentfile(name: str):
     effective_root = _ostk_mod.get_effective_root()
 
     search_dirs: list[Path] = []
-    default_agents_dir = PROJECT_ROOT / "agents"
+    default_agents_dir = get_agents_bundle_dir()
     if AGENTS_DIR != default_agents_dir:
         search_dirs.append(AGENTS_DIR)
     search_dirs.append(effective_root / "agents")

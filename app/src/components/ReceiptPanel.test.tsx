@@ -188,4 +188,90 @@ describe('ReceiptPanel', () => {
       document.documentElement.removeAttribute('data-theme')
     }
   })
+
+  it('shows verbatim 409 detail message when merge-and-reap is blocked by review gate', async () => {
+    mockedApiPost.mockRejectedValueOnce(
+      Object.assign(new Error('Review has not approved the latest commit yet.'), { status: 409 })
+    )
+
+    render(
+      <ReceiptPanel
+        taskId="→42"
+        agentName="builder-42"
+        receipt={verifiedReceipt}
+      />
+    )
+
+    fireEvent.click(screen.getByTestId('receipt-merge-reap-btn'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-action-feedback')).toHaveTextContent(
+        'Review has not approved the latest commit yet.'
+      )
+    })
+  })
+
+  it('disables Merge button while review gate is reviewing or needs_you and unlocks it after override', async () => {
+    mockedApiGet.mockResolvedValueOnce({
+      id: 'rev-42',
+      repo_path: '/tmp/repo',
+      branch_name: 'feat/w1-git-receipts',
+      task_id: '42',
+      spec_path: null,
+      state: 'needs_you',
+      reason: 'Blocking issue found.',
+      revisions_used: 2,
+      max_revisions: 2,
+      reviewer_runtime: 'codex',
+      builder_runtime: 'claude',
+      same_provider: false,
+      rounds: [],
+      override: null,
+    })
+    mockedApiPost.mockResolvedValueOnce({
+      id: 'rev-42',
+      repo_path: '/tmp/repo',
+      branch_name: 'feat/w1-git-receipts',
+      task_id: '42',
+      spec_path: null,
+      state: 'needs_you',
+      reason: 'Blocking issue found.',
+      revisions_used: 2,
+      max_revisions: 2,
+      reviewer_runtime: 'codex',
+      builder_runtime: 'claude',
+      same_provider: false,
+      rounds: [],
+      override: {
+        head_sha: 'a1b2c3d4',
+        reason: 'Checked manually',
+        actor: 'user',
+      },
+    })
+
+    render(
+      <ReceiptPanel
+        taskId="→42"
+        agentName="builder-42"
+        receipt={verifiedReceipt}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('review-gate-status')).toHaveTextContent('Needs you')
+    })
+    expect(screen.getByTestId('receipt-merge-reap-btn')).toBeDisabled()
+
+    // Merge anyway inside ReviewGate records override and unlocks Merge button
+    fireEvent.click(screen.getByTestId('review-gate-merge-anyway-btn'))
+    fireEvent.change(screen.getByTestId('review-gate-override-reason'), {
+      target: { value: 'Checked manually' },
+    })
+    fireEvent.click(screen.getByTestId('review-gate-override-submit'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('review-gate-override')).toHaveTextContent('Override recorded')
+    })
+    expect(screen.getByTestId('receipt-merge-reap-btn')).not.toBeDisabled()
+  })
 })

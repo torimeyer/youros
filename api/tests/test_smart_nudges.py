@@ -729,3 +729,84 @@ async def test_nudges_orphaned_cluster_uses_tag_in_title(isolated_env):
     cluster = next(n for n in nudges if n["payload"].get("type") == "orphaned_cluster")
     assert cluster["title"] == 'Link related tasks ("growth")'
     assert cluster["payload"]["task_title"] == "Audit signup funnel"
+
+
+@pytest.mark.asyncio
+async def test_patterns_has_no_personal_stopword_and_isolates_obs_dir_via_youros_home(
+    tmp_path, monkeypatch
+):
+    import routers.patterns as patterns_router
+
+    assert "tori" not in patterns_router._TOPIC_STOPWORDS
+
+    # Reset _OBS_DIR to its default sentinel so YOUROS_HOME resolution runs
+    monkeypatch.setattr(patterns_router, "_OBS_DIR", patterns_router._DEFAULT_LEGACY_OBS_DIR)
+    isolated_home = tmp_path / "isolated-youros-home"
+    isolated_obs = isolated_home / "observations"
+    isolated_obs.mkdir(parents=True)
+    (isolated_obs / "blockers.md").write_text(
+        '- 2026-06-03T10:00:00Z blocker:recurring topic="redis-socket" phrase="redis socket disconnected"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("YOUROS_HOME", str(isolated_home))
+
+    data = await patterns_router.get_clusters()
+    clusters = data["clusters"]
+    assert len(clusters) == 1
+    assert clusters[0]["topic"] == "redis-socket" or "redis" in clusters[0]["topic"]
+
+
+@pytest.mark.asyncio
+async def test_nudges_apply_agent_returns_redirect_url_and_blocker_creates_p1_task(
+    isolated_env,
+):
+    obs_dir = isolated_env["obs_dir"]
+    (obs_dir / "blockers.md").write_text(
+        '- 2026-06-01T10:00:00Z blocker:recurring topic="sqlite-lock" phrase="sqlite database locked during sync"\n'
+        '- 2026-06-02T10:00:00Z blocker:recurring topic="sqlite-lock" phrase="sqlite database locked during sync"\n',
+        encoding="utf-8",
+    )
+    isolated_env["proven"].write_text(
+        json.dumps([
+            {
+                "template_name": "PR Reviewer",
+                "template_id": "tmpl-pr-99",
+                "model": "sonnet",
+                "budget": 2.0,
+                "success_rate": 0.95,
+                "spawn_count": 4,
+                "promoted_at": "2026-06-01T00:00:00Z",
+            },
+        ]),
+        encoding="utf-8",
+    )
+
+    fake_add_task = AsyncMock(return_value="created task ->912")
+    nudges_app = _build_nudges_app()
+    transport = ASGITransport(app=nudges_app)
+    with patch(
+        "services.task_suggestions.ostk.list_tasks",
+        new=AsyncMock(return_value=[]),
+    ), patch(
+        "routers.nudges.ostk.add_task",
+        new=fake_add_task,
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/api/nudges")
+            nudges = resp.json()["nudges"]
+            blocker_nudge = next(n for n in nudges if n["source"] == "patterns")
+            agent_nudge = next(n for n in nudges if n["source"] == "agent_patterns")
+
+            agent_apply = await client.post(f"/api/nudges/{agent_nudge['id']}/apply")
+            assert agent_apply.status_code == 200
+            agent_body = agent_apply.json()
+            assert agent_body["redirect_url"] == "/agents?template=tmpl-pr-99"
+
+            blocker_apply = await client.post(f"/api/nudges/{blocker_nudge['id']}/apply")
+            assert blocker_apply.status_code == 200
+            blocker_body = blocker_apply.json()
+            assert blocker_body["ok"] is True
+            fake_add_task.assert_called_once()
+            call_args, call_kwargs = fake_add_task.call_args
+            assert "Recurring blocker" in call_args[0] or "sqlite" in call_args[0].lower()
+            assert call_kwargs.get("priority") == "P1"

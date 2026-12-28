@@ -78,7 +78,10 @@ describe('MemoryToast — forgot', () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId('memory-undo-button'))
     })
-    expect(vi.mocked(fetch)).toHaveBeenCalledWith('/api/memory/user/undo-remove', { method: 'POST' })
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+      '/api/memory/user/undo-remove',
+      expect.objectContaining({ method: 'POST' }),
+    )
   })
 
   it('auto-dismisses after 3 seconds', async () => {

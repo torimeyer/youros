@@ -33,6 +33,7 @@ from services.event_bus import (
 )
 from services.grants_events import GrantsEventBus
 from services import process_control
+from services.app_paths import get_transcripts_dir
 from services.cli_paths import prepare_subprocess_argv
 from services.platform_helpers import create_dir_link
 from services.youros_paths import encode_claude_project_slug, youros_home
@@ -194,15 +195,29 @@ def _set_agent_status(name: str, new_status: str, **extra_fields) -> None:
             meta["summary"] = _pending_summary
     _fire_delta(name, new_status)
     if new_status in _TERMINAL_STATUSES:
-        # Reset any in_progress needle(s) this agent held back to open, so a task
-        # never sticks at in_progress after its agent dies without closing it
-        # (→2039). Skips needles still claimed by another live agent.
-        nid = meta.get("needle_id")
-        if nid:
-            _fire_release_needle_if_orphaned(nid)
-        for _extra_nid in meta.get("needle_ids") or []:
-            if _extra_nid:
-                _fire_release_needle_if_orphaned(_extra_nid)
+        # When the review gate is on, keep a completed worktree agent's task held
+        # in review instead of releasing it back to open for another agent to claim.
+        _hold_in_review = False
+        if new_status == "completed" and (
+            meta.get("isolation") == "worktree"
+            or meta.get("branch_name")
+            or meta.get("worktree_branch")
+        ):
+            try:
+                from services.settings_store import is_review_gate_enabled as _rg_en
+                _hold_in_review = _rg_en()
+            except Exception:
+                _hold_in_review = False
+        if not _hold_in_review:
+            # Reset any in_progress needle(s) this agent held back to open, so a task
+            # never sticks at in_progress after its agent dies without closing it
+            # (→2039). Skips needles still claimed by another live agent.
+            nid = meta.get("needle_id")
+            if nid:
+                _fire_release_needle_if_orphaned(nid)
+            for _extra_nid in meta.get("needle_ids") or []:
+                if _extra_nid:
+                    _fire_release_needle_if_orphaned(_extra_nid)
         # →2612: the agent is finished — unlock its worktree so the
         # cleanup reaper can triage it (absorbed → removed, unique →
         # parked) instead of refusing it forever as locked.
@@ -577,7 +592,7 @@ def _is_long_poll_parked(name: str) -> bool:
     return _nudge_parked_count.get(name, 0) > 0
 
 
-from config import AGENTS_DIR, OSTK_DIR
+from config import AGENTS_DIR, OSTK_DIR, get_local_api_base_url
 from services.kernel_fleet import read_kernel_fleet as _read_kernel_fleet
 
 # Persistent file tracking agent state across server restarts
@@ -964,12 +979,13 @@ def build_spec_claim_block(spec_id: str, agent_name: str) -> str:
     """
     if not spec_id:
         return ""
+    api_base = get_local_api_base_url()
     return (
         "## Spec claim (run before starting implementation)\n\n"
         f"You are implementing a spec at: {spec_id}\n\n"
         "Before writing any code, run this command exactly once:\n\n"
         "```\n"
-        f"curl -sSk -X POST https://127.0.0.1:8000/api/specs/{spec_id}/claim"
+        f"curl -sSk -X POST {api_base}/api/specs/{spec_id}/claim"
         " -H 'Content-Type: application/json'"
         f" -d '{{\"source\":\"agent\",\"agent\":\"{agent_name}\"}}'\n"
         "```\n\n"
@@ -1008,7 +1024,7 @@ def agent_mailbox_instruction_short(agent_name: str, model: str = "sonnet") -> s
     the leading bootstrap line leaked into transcript titles.
     """
     slow = MAILBOX_SLOW_POLL_SECONDS
-    base = "https://127.0.0.1:8000/api/agents"
+    base = f"{get_local_api_base_url()}/api/agents"
     # Terse mailbox protocol. Every curl target the tests lock in is
     # preserved. Prose is stripped to the bare contract so the model
     # reads it in one glance. The user is referenced so the "human on the
@@ -1182,7 +1198,7 @@ def agent_mailbox_instruction(
         "### Step 0: Register immediately\n"
         "Before doing ANY work, register yourself so the user can see you "
         "in the Agents page:\n"
-        f"   `curl -sSk -X POST https://127.0.0.1:8000/api/agents/register "
+        f"   `curl -sSk -X POST {get_local_api_base_url()}/api/agents/register "
         "-H 'Content-Type: application/json' "
         f"-d '{{\"name\": \"{agent_name}\", \"model\": \"{model}\", \"task\": \"<one line description of your task>\", \"source\": \"claude-code\"}}'`\n\n"
         "### CRITICAL ENV NOTE\n\n"
@@ -1198,7 +1214,7 @@ def agent_mailbox_instruction(
         "count. You MUST actively ping the heartbeat before and after every "
         "long-running tool call:\n"
         f"   `curl --connect-timeout 3 -m 5 -sSk -X POST "
-        f"https://127.0.0.1:8000/api/agents/{agent_name}/heartbeat "
+        f"{get_local_api_base_url()}/api/agents/{agent_name}/heartbeat "
         "-H 'Content-Type: application/json' "
         "-d '{\"step\": \"<what you are doing now>\"}'`\n\n"
         f"### Mailbox checking (adaptive: {fast}s to {slow}s)\n\n"
@@ -1228,7 +1244,7 @@ def agent_mailbox_instruction(
         f"room to return. On timeout just loop and reconnect.\n\n"
         f"1. On each cycle, call:\n"
         f"   `curl --connect-timeout 3 -m {NUDGE_LONG_POLL_MAX_SECONDS + 5} -sSk "
-        f"\"https://127.0.0.1:8000/api/agents/{agent_name}/nudges?wait={NUDGE_LONG_POLL_MAX_SECONDS}&since=<latest_ts_you_saw>\"`\n"
+        f"\"{get_local_api_base_url()}/api/agents/{agent_name}/nudges?wait={NUDGE_LONG_POLL_MAX_SECONDS}&since=<latest_ts_you_saw>\"`\n"
         "2. Compare the timestamps to the last batch you handled. Any "
         "nudge with a newer timestamp is a NEW message from the user.\n"
         "3. Treat each new nudge as an additional instruction added to "
@@ -1248,7 +1264,7 @@ def agent_mailbox_instruction(
         "you genuinely do not know, say that plainly in a full sentence.\n"
         "   d. Post the answer via /reply BEFORE resuming work:\n"
         f"   `curl --connect-timeout 3 -m 5 -sSk -X POST "
-        f"https://127.0.0.1:8000/api/agents/{agent_name}/reply"
+        f"{get_local_api_base_url()}/api/agents/{agent_name}/reply"
         " -H 'Content-Type: application/json' -d '{\"message\": \"<your answer>\"}'`\n"
         "   Post another /reply when the work the nudge asked about is done.\n"
         "   Never wait for a response from the user after posting. Resume "
@@ -1276,7 +1292,7 @@ def agent_mailbox_instruction(
         "Use these primitives to share state, signal progress, and leave a trail.\n\n"
         "**Handoff summary** (write before /complete so a recovery agent can pick up):\n"
         f"   `curl --connect-timeout 3 -m 5 -sSk -X POST "
-        f"https://127.0.0.1:8000/api/agents/{agent_name}/handoff "
+        f"{get_local_api_base_url()}/api/agents/{agent_name}/handoff "
         "-H 'Content-Type: application/json' -d '{\"summary\": \"<one paragraph of context>\"}'`\n"
         "   The handoff must carry receipts and pointers, not just narrative: "
         "the commit hashes you got from git log yourself, the verbatim test "
@@ -1288,11 +1304,11 @@ def agent_mailbox_instruction(
         "- Pin (keep in context): `mcp__ostk__context_pin(name='<page>')`\n\n"
         "**Arrive** (signal a meaningful milestone to the orchestrator):\n"
         f"   `curl --connect-timeout 3 -m 5 -sSk -X POST "
-        f"https://127.0.0.1:8000/api/agents/{agent_name}/arrive "
+        f"{get_local_api_base_url()}/api/agents/{agent_name}/arrive "
         "-H 'Content-Type: application/json' -d '{\"milestone\": \"<what you just finished>\"}'`\n\n"
         "**Note** (record a key decision or finding):\n"
         f"   `curl --connect-timeout 3 -m 5 -sSk -X POST "
-        f"https://127.0.0.1:8000/api/agents/{agent_name}/note "
+        f"{get_local_api_base_url()}/api/agents/{agent_name}/note "
         "-H 'Content-Type: application/json' -d '{\"content\": \"<your note>\"}'`\n\n"
         "### Stay in scope (mandatory)\n\n"
         "Do ONLY the task described in your brief. Do NOT build new features, "
@@ -1310,7 +1326,7 @@ def agent_mailbox_instruction(
         "active. This is not optional. Do this as the very last step, "
         "after any final reply:\n"
         f"   `curl --connect-timeout 3 -m 5 -sSk -X POST "
-        f"https://127.0.0.1:8000/api/agents/{agent_name}/complete"
+        f"{get_local_api_base_url()}/api/agents/{agent_name}/complete"
         " -H 'Content-Type: application/json' -d '{\"summary\": \"<one line summary + receipts>\"}'`\n"
         "Without this call the agent row stays in the running state "
         "forever even though you exited.\n"
@@ -1324,7 +1340,7 @@ def agent_mailbox_instruction(
         "tells you to chain tasks may you pull the next available "
         "task instead of stopping:\n"
         "   `curl --connect-timeout 3 -m 5 -sSk -X POST "
-        "https://127.0.0.1:8000/api/tasks/pull`\n"
+        f"{get_local_api_base_url()}/api/tasks/pull`\n"
         "If the response has `claimed: true`, work on that task next. "
         f"If `claimed: false`, no tasks are available. POST /api/agents/{agent_name}/complete and exit.\n\n"
         "Atlassian (Jira and Confluence) is connected through yourOS. "
@@ -1952,10 +1968,9 @@ def _close_orphan_plan_transcript(name: str) -> bool:
     if not _re.match(r"^plan-\d+$", name):
         return False
     try:
-        from pathlib import Path as _Path
         from config import PROJECT_ROOT as _root
         from services.ostk import ostk as _ostk
-        t_path = _Path(_root) / "transcripts" / f"{name}.md"
+        t_path = get_transcripts_dir(Path(_root)) / f"{name}.md"
         if not t_path.exists():
             return False
         text = t_path.read_text(errors="replace")
@@ -2985,7 +3000,13 @@ def _autocomplete_exited_subagents() -> bool:
                     # from liveness (dead PID + idle transcript); a crashed
                     # agent looks identical to a finished one, so without
                     # landing evidence the task stays open.
-                    if _sweep_close_verified(meta):
+                    from services.settings_store import is_review_gate_enabled as _rg_en_a
+                    _rg_hold_a = _rg_en_a() and bool(
+                        meta.get("isolation") == "worktree"
+                        or meta.get("branch_name")
+                        or meta.get("worktree_branch")
+                    )
+                    if not _rg_hold_a and _sweep_close_verified(meta):
                         _nid = meta.get("needle_id")
                         _extra_nids = list(meta.get("needle_ids") or [])
                         if _nid:
@@ -2994,6 +3015,11 @@ def _autocomplete_exited_subagents() -> bool:
                             _s = str(_extra)
                             if _s not in _pending_needle_closes:
                                 _pending_needle_closes.append(_s)
+                    elif _rg_hold_a:
+                        logger.info(
+                            "sweep.task_close_deferred name=%s reason=review_gate_enabled",
+                            name,
+                        )
                     elif meta.get("needle_id") or meta.get("needle_ids"):
                         logger.info(
                             "sweep.task_close_skipped name=%s reason=no_verified_work (→2620)",
@@ -3063,7 +3089,13 @@ def _autocomplete_exited_subagents() -> bool:
             # verified success (→2620). Path B is even weaker inference than
             # Path A (no transcript at all, just a stale heartbeat); a task
             # must never close on it without landing evidence.
-            if _sweep_close_verified(meta):
+            from services.settings_store import is_review_gate_enabled as _rg_en_b
+            _rg_hold_b = _rg_en_b() and bool(
+                meta.get("isolation") == "worktree"
+                or meta.get("branch_name")
+                or meta.get("worktree_branch")
+            )
+            if not _rg_hold_b and _sweep_close_verified(meta):
                 _nid = meta.get("needle_id")
                 _extra_nids = list(meta.get("needle_ids") or [])
                 if _nid:
@@ -3072,6 +3104,11 @@ def _autocomplete_exited_subagents() -> bool:
                     _s = str(_extra)
                     if _s not in _pending_needle_closes:
                         _pending_needle_closes.append(_s)
+            elif _rg_hold_b:
+                logger.info(
+                    "sweep.task_close_deferred name=%s reason=review_gate_enabled",
+                    name,
+                )
             elif meta.get("needle_id") or meta.get("needle_ids"):
                 logger.info(
                     "sweep.task_close_skipped name=%s reason=no_verified_work (→2620)",
@@ -3970,7 +4007,7 @@ def _resolve_transcript_source_uncached(name: str, skip_transcript_path: bool = 
     # live JSONL always wins over a stale .md from a prior run, and a legacy
     # .md still wins when nothing else exists.
     legacy_md: Optional[Path] = None
-    md = PROJECT_ROOT / "transcripts" / f"{name}.md"
+    md = get_transcripts_dir(PROJECT_ROOT) / f"{name}.md"
     if md.exists() and md.stat().st_size > 0:
         if _is_stub_markdown(md):
             stub_md = md
@@ -5180,7 +5217,7 @@ async def _compute_agents_snapshot_async(run_autocomplete: bool = True) -> dict:
         if agent.get("status") in ("spawned", "running"):
             if not daemon_running or agent["name"] not in daemon_agent_names:
                 if agent["name"] not in active_agents:
-                    transcript = PROJECT_ROOT / "transcripts" / f"{agent['name']}.md"
+                    transcript = get_transcripts_dir(PROJECT_ROOT) / f"{agent['name']}.md"
                     # →2985: exists()/stat() are sync disk calls inside the
                     # 500 ms hot loop; run them in the executor.
                     if await loop.run_in_executor(None, _transcript_nonempty, transcript):
@@ -5378,8 +5415,8 @@ async def _compute_agents_snapshot_async(run_autocomplete: bool = True) -> dict:
                 "status": "running",
             }
         else:
-            transcript = PROJECT_ROOT / "transcripts" / f"{name}.md"
-            # →2985: same executor dispatch as the audit-agents pass above.
+            transcript = get_transcripts_dir(PROJECT_ROOT) / f"{name}.md"
+            # ->2985: same executor dispatch as the audit-agents pass above.
             if await loop.run_in_executor(None, _transcript_nonempty, transcript):
                 agents_map[name] = {
                     "name": name,
@@ -7437,7 +7474,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             logger.warning("spawn.build_queue_check_failed name=%s err=%s", body.name, _bq_exc)
             # Fail-open: on queue error, proceed with normal spawn.
 
-    transcript_path = PROJECT_ROOT / "transcripts" / f"{body.name}.md"
+    transcript_path = get_transcripts_dir(PROJECT_ROOT) / f"{body.name}.md"
     transcript_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Prepend past memory context so the agent picks up where it left off.
@@ -7480,7 +7517,9 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
     except OSError:
         logger.warning("Could not prepare agent checklist", exc_info=True)
     if _demo_mode_active():
-        mailbox_block += _DEMO_BUILD_RULE
+        from services.settings_store import is_review_gate_enabled as _is_rg_demo
+        if not _is_rg_demo():
+            mailbox_block += _DEMO_BUILD_RULE
     if prompt_with_memory:
         prompt_with_memory = mailbox_block + "\n\n---\n\n" + prompt_with_memory
     else:
@@ -9859,9 +9898,15 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
     # The PostToolUse complete-agent.sh hook handles this for native Agent-tool spawns
     # (source="claude-code"), but the bridge blocks those calls (exit 2) so PostToolUse
     # never fires — leaving worktree commits stranded until manual cherry-pick. (→999)
-    _am_branch = existing_meta.get("worktree_branch")
+    from services.settings_store import is_review_gate_enabled as _is_rg_enabled
+    _rg_enabled = _is_rg_enabled()
+    _am_branch = existing_meta.get("worktree_branch") or existing_meta.get("branch_name")
+    _is_worktree_agent = bool(
+        existing_meta.get("isolation") == "worktree" or _am_branch
+    )
     if (
-        existing_meta.get("isolation") == "worktree"
+        not _rg_enabled
+        and existing_meta.get("isolation") == "worktree"
         and _am_branch
         and existing_meta.get("source") != "claude-code"
     ):
@@ -9921,42 +9966,49 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
     _set_agent_status(name, "completed")
 
     # Auto-close the needle(s) associated with this agent on completion (→2042).
-    # The auto-merge block above closes the needle only for non-claude-code
-    # worktree agents when the ff-merge succeeds. All other agents (especially
-    # source="claude-code" subagents, the most common case) have no close path,
-    # leaving tasks stuck open/in_progress until the next server restart.
-    # close_task is idempotent — a double-close from the merge path is safe.
-    _cn_meta = agent_metadata.get(name) or existing_meta
-    _cn_nid = _cn_meta.get("needle_id")
-    _cn_extra = list(_cn_meta.get("needle_ids") or [])
-    _cn_all: list[str] = []
-    if _cn_nid:
-        _cn_all.append(str(_cn_nid))
-    for _n in _cn_extra:
-        if str(_n) not in _cn_all:
-            _cn_all.append(str(_n))
-    if _cn_all:
-        for _n in _cn_all:
-            try:
-                _arrow_n = f"→{_n.lstrip('→')}"
-                await ostk.close_task(_arrow_n, closed_reason="completed")
-            except Exception:
-                pass  # best-effort; never block completion
+    # When the independent review gate is enabled for a worktree agent, defer
+    # closing both regular tasks and spec builder tasks until the work merges.
+    if not (_rg_enabled and _is_worktree_agent):
+        _cn_meta = agent_metadata.get(name) or existing_meta
+        _cn_nid = _cn_meta.get("needle_id")
+        _cn_extra = list(_cn_meta.get("needle_ids") or [])
+        _cn_all: list[str] = []
+        if _cn_nid:
+            _cn_all.append(str(_cn_nid))
+        for _n in _cn_extra:
+            if str(_n) not in _cn_all:
+                _cn_all.append(str(_n))
+        if _cn_all:
+            for _n in _cn_all:
+                try:
+                    _arrow_n = f"→{_n.lstrip('→')}"
+                    await ostk.close_task(_arrow_n, closed_reason="completed")
+                except Exception:
+                    pass  # best-effort; never block completion
 
-    # Auto-close the spec builder task if this agent was spawned from a
-    # Build it click. The spec_build prompt tells the agent to edit
-    # files directly and NOT run `ostk work close` itself, so /complete
-    # is the only signal we get. Without this, builder tasks stay open
-    # forever and the spec never advances past in-progress. Imported
-    # lazily to avoid a cross-router circular import at module load.
-    try:
-        from routers.specs import close_spec_builder_task
-        await close_spec_builder_task(name)
-    except Exception:
-        logger.exception(
-            "mark_agent_complete: spec builder auto-close failed for %s",
-            name,
-        )
+        # Auto-close the spec builder task if this agent was spawned from a
+        # Build it click. The spec_build prompt tells the agent to edit
+        # files directly and NOT run `ostk work close` itself, so /complete
+        # is the only signal we get. Without this, builder tasks stay open
+        # forever and the spec never advances past in-progress. Imported
+        # lazily to avoid a cross-router circular import at module load.
+        try:
+            from routers.specs import close_spec_builder_task
+            await close_spec_builder_task(name)
+        except Exception:
+            logger.exception(
+                "mark_agent_complete: spec builder auto-close failed for %s",
+                name,
+            )
+    else:
+        try:
+            from routers.agent_reviews import schedule_review_for_agent
+            schedule_review_for_agent(name)
+        except Exception:
+            logger.exception(
+                "mark_agent_complete: failed to schedule independent review for %s",
+                name,
+            )
 
     # Log to audit so the audit_agents() helper also reflects completion
     _emit_audit_event("agent.completed", {"name": name})
@@ -9988,7 +10040,7 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
     # ``_resolve_transcript_source`` would otherwise return and View
     # Transcript would show "completed (registered externally)" forever.
     from config import PROJECT_ROOT
-    transcript = PROJECT_ROOT / "transcripts" / f"{name}.md"
+    transcript = get_transcripts_dir(PROJECT_ROOT) / f"{name}.md"
     transcript.parent.mkdir(parents=True, exist_ok=True)
     # Chat-attribution gate: a cancelled 0-token agent must not leave a
     # stub that reads "completed" on disk. Downstream the inline chat
@@ -10475,7 +10527,7 @@ async def cancel_agent(
         try:
             import re as _re
             from config import PROJECT_ROOT
-            _t_path = PROJECT_ROOT / "transcripts" / f"{name}.md"
+            _t_path = get_transcripts_dir(PROJECT_ROOT) / f"{name}.md"
             _wt_branch = meta.get("worktree_branch") or ""
             if not _transcript_has_real_content(_t_path) and not _worktree_branch_has_commits(_wt_branch):
                 if _re.match(r"^plan-\d+$", name):
@@ -10591,7 +10643,7 @@ async def cancel_all_agents():
             for name in cancelled_names:
                 meta_row = agent_metadata.get(name, {})
                 if _terminated_without_work(meta_row):
-                    _t_path = PROJECT_ROOT / "transcripts" / f"{name}.md"
+                    _t_path = get_transcripts_dir(PROJECT_ROOT) / f"{name}.md"
                     _wt_branch = meta_row.get("worktree_branch") or ""
                     if (not _transcript_has_real_content(_t_path)
                             and not _worktree_branch_has_commits(_wt_branch)):
@@ -10879,7 +10931,7 @@ def _build_stdin_envelope(name: str, message: str, kind: str) -> str:
     nudge keeps the user's raw text so the inline UI renders the
     original message without leak through.
     """
-    base_url = "https://127.0.0.1:8000/api/agents"
+    base_url = f"{get_local_api_base_url()}/api/agents"
     reply_curl = (
         f"curl --connect-timeout 3 -m 5 -sSk -X POST "
         f"{base_url}/{name}/reply -H 'Content-Type: application/json' "

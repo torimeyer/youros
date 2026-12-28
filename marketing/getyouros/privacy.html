@@ -15,8 +15,8 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <meta name="theme-color" content="#020617">
-<link rel="stylesheet" href="/styles.css">
-<script src="/site.js" defer></script>
+<link rel="stylesheet" href="/styles.css?v=4">
+<script src="/site.js?v=4" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -110,7 +110,7 @@
     <div class="container container-narrow">
       <span class="section-eyebrow">Privacy Architecture</span>
       <h1>Privacy: what stays on your laptop and what leaves</h1>
-      <p>yourOS is a local-first workspace that runs on your own computer with no hosted yourOS server, no yourOS account, and zero telemetry. AI requests go only to the providers you connect. This page lists every connection the app makes.</p>
+      <p>yourOS is a local-first workspace that runs on your own computer with no yourOS account, no cloud data storage, and zero telemetry. AI requests go only to the providers you connect. Optional iOS push notifications use a minimal stateless push relay (<code>push.getyouros.com</code>) that forwards only fixed generic event codes (never chat text, task titles, or private content). This page lists every connection the app makes.</p>
     </div>
   </section>
 
@@ -141,11 +141,11 @@
             </tr>
             <tr>
               <td><code>~/.youros/chatgpt_sign_in.json</code></td>
-              <td>ChatGPT OAuth tokens for Codex chat (owner-only <code>0600</code>; yourOS keeps its own sign-in and never reads Codex CLI's credentials)</td>
+              <td>ChatGPT OAuth tokens for Codex (owner-only <code>0600</code>; yourOS keeps its own sign-in. Setup checks whether a Codex CLI sign-in file exists, but does not use its credentials)</td>
             </tr>
             <tr>
               <td><code>~/.youros/codex-home/</code></td>
-              <td>Isolated <code>CODEX_HOME</code> folder (<code>0700</code>) used when running Codex chat with tools disabled</td>
+              <td>Isolated <code>CODEX_HOME</code> folder (<code>0700</code>) used when running Codex chat (Codex's own OS shell, file, and browser tools remain disabled; guarded actions run through yourOS's approval-gated tool executor)</td>
             </tr>
             <tr>
               <td><code>~/.youros/github_token.json</code></td>
@@ -174,6 +174,22 @@
             <tr>
               <td><code>~/.youros/drafts/</code></td>
               <td>Draft documents</td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/reviews/</code></td>
+              <td>Local pre-merge review records for optional independent code review (checked requirements, findings, outcomes, recorded overrides, and optional local UI preview screenshots). Records stay on disk; on later revision rounds, only structured prior findings (file, line, and message) are included for the reviewer</td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/webhooks.json</code></td>
+              <td>Webhook trigger definitions and per-trigger HMAC-SHA256 signing secrets (owner-only <code>0600</code>)</td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/secret_proxy_rules.json</code></td>
+              <td>Scoped secret proxy allowlist rules mapping keychain credentials to explicit HTTPS hosts (owner-only <code>0600</code>)</td>
+            </tr>
+            <tr>
+              <td><code>~/.youros/logs/secret-proxy.jsonl</code></td>
+              <td>Local audit log of scoped secret proxy requests (timestamps, rule, target host, and status; never raw token values)</td>
             </tr>
             <tr>
               <td><code>~/.youros/plans/</code></td>
@@ -207,7 +223,7 @@
       <h3>Local security boundaries</h3>
       <ul>
         <li><strong>Host-header protection:</strong> the local backend validates the HTTP <code>Host</code> header on every HTTP request and WebSocket handshake to block cross-origin DNS rebinding requests against <code>localhost</code>.</li>
-        <li><strong>Separate git worktrees:</strong> parallel background agents run in separate git worktrees to prevent branch collisions. Git worktrees keep branches and working directories separate; they are a git isolation mechanism, not OS-level containment.</li>
+        <li><strong>Separate git worktrees:</strong> parallel background agents that edit files run in separate git worktrees to prevent branch collisions. Git worktrees keep branches and working directories separate; they are a git isolation mechanism, not OS-level containment.</li>
       </ul>
     </div>
   </section>
@@ -220,15 +236,27 @@
       <p>When you send a message, the text goes only to whichever model provider you picked in Settings:</p>
       <ul>
         <li><strong>Claude via Claude Code (default):</strong> message goes to the local Claude Code process, which uses your existing Claude subscription. No API key is stored by yourOS.</li>
-        <li><strong>Gemini via Antigravity:</strong> message goes to Google's own Antigravity program on your computer, which uses your existing Google plan. yourOS never reads its sign-in. In chat, it runs with every tool turned off, so it cannot open files, run commands, or browse.</li>
-        <li><strong>Gemini via Gemini CLI:</strong> message goes to the local Gemini CLI process using your existing Google login. No API key is stored by yourOS.</li>
-        <li><strong>Codex via Codex CLI / ChatGPT plan:</strong> sent only when you choose Codex in chat. yourOS passes your chat messages (and the active repository context attached to chat) to your locally installed <code>codex</code> CLI (<code>codex app-server</code>) talking to OpenAI (<code>https://api.openai.com/v1</code>, Responses API), authenticated with your ChatGPT plan OAuth token (<code>~/.youros/chatgpt_sign_in.json</code>, <code>0600</code>, <code>chatgpt.tokens.use.direct</code> scope) via OpenAI's documented OAuth flow (<code>auth.openai.com</code>) using a random installation ID. Codex runs in an isolated <code>0700</code> settings folder (<code>~/.youros/codex-home/</code>) in <code>read-only</code> sandbox mode with <code>approvalPolicy: "never"</code>, ephemeral threads, and command, file, plugin, and browser tools disabled. Codex is chat-only today; parallel background agents run on Claude Code.</li>
+        <li><strong>Gemini via Antigravity:</strong> message goes to Google's own Antigravity program on your computer, which uses your existing Google plan. yourOS never reads its sign-in. In chat, Antigravity remains read-only with every tool turned off, so it cannot open files, run commands, or browse.</li>
+        <li><strong>Gemini via Gemini CLI:</strong> message goes to the local Gemini CLI process using your existing Google login. No API key is stored by yourOS. Tool execution follows your workspace policy and stays read-only in Plan mode or sealed/locked workspaces.</li>
+        <li><strong>Codex via Codex CLI / ChatGPT plan:</strong> sent only when you choose Codex (or approve cross-model delegation to Codex). yourOS passes your chat messages (and the active repository context attached to chat) to your locally installed <code>codex</code> CLI (<code>codex app-server</code>) talking to OpenAI (<code>https://api.openai.com/v1</code>, Responses API), authenticated with your ChatGPT plan OAuth token (<code>~/.youros/chatgpt_sign_in.json</code>, <code>0600</code>, <code>chatgpt.tokens.use.direct</code> scope) via OpenAI's documented OAuth flow (<code>auth.openai.com</code>) using a random installation ID. In chat, Codex runs in an isolated <code>0700</code> settings folder (<code>~/.youros/codex-home/</code>) in <code>read-only</code> sandbox mode with <code>approvalPolicy: "never"</code>, ephemeral threads, and Codex's own OS shell, file, plugin, and browser tools disabled; on tool-enabled turns (and never in Plan mode, sealed/locked workspaces, or read-only broadcasts), allowlisted actions route through yourOS's guarded tool executor with one-time in-app approval gates. If a background agent runs on Codex, it works in a separate git worktree.</li>
         <li><strong>Anthropic API key:</strong> message goes to <code>api.anthropic.com</code> using the key you pasted.</li>
-        <li><strong>Gemini API key or OAuth:</strong> message goes to Google's Gemini API.</li>
+        <li><strong>Gemini API key or OAuth:</strong> message goes to Google's Gemini API, with guarded tool execution routed through yourOS's tool executor and approval gates on tool-enabled turns (disabled in Plan mode and sealed/locked workspaces).</li>
       </ul>
-      <p>When you switch models in a chat, the new model receives the conversation so far, including what the other model said. yourOS tells you this the first time.</p>
-      <p>yourOS stores your conversations only in the local chat history in <code>~/.youros/</code>. Claude Code, Antigravity, Gemini CLI, and Codex also keep their own history on your computer and with their companies. Deleting a chat in yourOS does not delete those copies.</p>
+      <p>When you switch models in a chat, the new model receives your recent messages (up to 20, within a size limit), including what the other model said. yourOS tells you this the first time. Cross-model delegation (asking another AI provider to help via <code>delegate_to_model</code>) requires one-time in-app approval before sending context to a different provider, unless you explicitly turn on automatic cross-model delegation in Settings.</p>
+      <p>yourOS stores your conversations in the local chat history in <code>~/.youros/</code>. The browser or iOS Companion app also keeps a short local cache of recent chat messages on the device for fast reload (scoped per Mac and cleared when you disconnect or switch Macs). Claude Code, Antigravity, Gemini CLI, and Codex also keep their own history on your computer and with their companies. Active Sessions reads the chats those apps used in the last day so you can open them in yourOS. It only reads them, keeps no copy, and sends them nowhere, except to your own phone if you paired it with full control. Deleting a chat in yourOS does not delete those copies.</p>
       <p>If your plan cannot answer, yourOS says so and stops. It uses an API key instead only if you turn that on in Settings.</p>
+
+      <h3>Independent code review (optional)</h3>
+      <p>Independent code review before merge is off by default. When you turn it on in Settings, yourOS runs your chosen reviewer provider (OpenAI for Codex, Anthropic for Claude, or Google for Gemini) against a temporary read-only folder containing the git diff, structured requirements, sanitized test results, and tracked files at the reviewed commit. Chat transcripts, handoff notes, commit messages, and <code>.ostk/</code> files are excluded. Review records stay on disk under <code>~/.youros/reviews/</code>; on later revision rounds, only structured prior findings (file, line, and message) are included for the reviewer. Before anything is sent to the reviewer provider, local secret scanning checks the diff, requirements, test results, and every file in the review folder, and stops the review immediately if a possible secret is detected.</p>
+
+      <h3>Optional local UI preview screenshots</h3>
+      <p>When you enable local UI preview capture for pre-merge review, yourOS uses a local headless browser restricted to the loopback preview origin you configure (blocking external requests and yourOS API routes). Preview screenshots are stored strictly locally under <code>~/.youros/reviews/</code> and are never sent to external AI providers.</p>
+
+      <h3>Webhook triggers</h3>
+      <p>Incoming webhook triggers are off until you create one. Each trigger requires a per-trigger HMAC-SHA256 signature on incoming deliveries (<code>~/.youros/webhooks.json</code>, <code>0600</code>). Webhooks work for local tools on your computer or through tunnels and private networks you explicitly configure, and default to creating tasks rather than running agents automatically.</p>
+
+      <h3>Scoped secret proxy</h3>
+      <p>The optional scoped secret proxy (<code>~/.youros/secret_proxy_rules.json</code>, <code>0600</code>, audited locally in <code>~/.youros/logs/secret-proxy.jsonl</code>) keeps raw API tokens out of agent prompts, transcripts, environment variables, and HTTP responses. It injects keychain headers only on requests to explicitly allowlisted HTTPS hosts on port 443 with redirects disabled. It is a workflow guardrail to prevent accidental token leakage, not OS-level container isolation.</p>
 
       <h3>Web search in chat</h3>
       <p>When chat runs a web search tool call, yourOS sends the search query to DuckDuckGo (<code>https://html.duckduckgo.com/html/</code>). No API key or account token is sent with the query, and this only happens when chat actively runs a web search.</p>
@@ -257,6 +285,10 @@
 
       <h3>Automatic startup upgrade check</h3>
       <p>On backend startup (and when you open the Settings upgrade panel), yourOS checks <code>api.github.com/repos/os-tack/ostk.ai/releases/latest</code> and git remote tags to see if a newer version of ostk or yourOS is available. The result is cached in <code>~/.youros/upgrade_cache.json</code> for one hour, with zero personal data or installation details sent outbound in that request.</p>
+
+      <h3>Optional iOS Companion &amp; push notifications</h3>
+      <p>When you pair the optional iOS Companion app (<code>com.getyouros.companion</code>) with your Mac, the iPhone connects directly to your Mac's private HTTPS remote address over your own private network and stores its pairing session credential in the iOS Keychain (<code>WhenUnlockedThisDeviceOnly</code>). Your Mac never sends chat messages, tasks, specs, or repo data to any yourOS server.</p>
+      <p>If you opt in to iOS push notifications, the iPhone registers its Apple Push Notification service (APNs) token with a minimal stateless push relay (<code>push.getyouros.com</code>, verified with Apple DeviceCheck) to receive a device-bound relay credential. When your Mac triggers a notification, it strips all private details locally and sends only a fixed generic event code (<code>approval_needed</code>, <code>agent_done</code>, <code>agent_error</code>, <code>agent_attention</code>, or <code>test</code>) to the relay, which forwards a generic alert to Apple APNs without storing messages or logging tokens. Revoking or disconnecting a phone removes its session and push registrations immediately.</p>
 
       <h3>UI fonts and icons</h3>
       <p>The app bundles its text font (Inter) and icon font (Material Symbols Outlined) locally. Startup makes zero requests to Google Fonts (<code>fonts.googleapis.com</code> or <code>fonts.gstatic.com</code>).</p>
@@ -300,7 +332,7 @@ yourOS frontend (localhost:8000, or localhost:3010 in dev)
      v
 yourOS backend (localhost:8000; Host-header validated against DNS rebinding)
      |
-     +---&gt; model provider API (chat text only, when you send a message)
+     +---&gt; model provider API (chat text when you send a message, plus optional code review when enabled)
      |       Claude: Anthropic (via local Claude Code CLI or API key)
      |       Gemini: Google (via Antigravity, Gemini CLI, OAuth, or API key)
      |       Codex:  OpenAI (api.openai.com via local Codex CLI + ChatGPT plan, when you pick Codex)
@@ -319,7 +351,11 @@ yourOS backend (localhost:8000; Host-header validated against DNS rebinding)
      |
      +---&gt; web pages you ask chat to read
      |
+     +---&gt; allowlisted HTTPS hosts on port 443 via scoped secret proxy (redirects disabled; only when explicitly configured)
+     |
      +---&gt; your own git location (only if you set up settings sync)
+     |
+     +---&gt; push.getyouros.com -&gt; Apple APNs (only if iOS push notifications are enabled; fixed generic event codes only, zero message text)
      |
      x    (nowhere else)
 

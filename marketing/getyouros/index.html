@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>yourOS: a local workspace for Claude Code and AI agents</title>
-<meta name="description" content="A free, open source local workspace for Claude Code. Keep plans, tasks, and agents on your own computer, and switch between Claude, Gemini, and Codex mid-conversation.">
+<meta name="description" content="A free, open source workspace for Claude, Gemini, and Codex. Keep your plans, tasks, and saved memory on your own computer, whichever AI you use.">
 <link rel="canonical" href="https://getyouros.com/">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta name="theme-color" content="#020617">
 <meta property="og:title" content="yourOS: close the terminal, keep the plan">
-<meta property="og:description" content="A free, open source local workspace for Claude Code. Keep plans, tasks, and agents on your own computer, and switch between Claude, Gemini, and Codex mid-conversation.">
+<meta property="og:description" content="A free, open source workspace for Claude, Gemini, and Codex. Keep your plans, tasks, and saved memory on your own computer, whichever AI you use.">
 <meta property="og:url" content="https://getyouros.com/">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://getyouros.com/assets/share-card.png">
@@ -19,8 +19,8 @@
 <meta property="og:image:alt" content="yourOS: close the terminal, keep the plan">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
-<link rel="stylesheet" href="/styles.css">
-<script src="/site.js" defer></script>
+<link rel="stylesheet" href="/styles.css?v=4">
+<script src="/site.js?v=4" defer></script>
 </head>
 <body>
 
@@ -95,7 +95,7 @@
     <div class="container">
       <div class="hero-badge">
         <span class="hero-badge-dot" aria-hidden="true"></span>
-        Open source · macOS and Linux · Built on ostk
+        <span>Open source · macOS and Linux · Built on <a href="https://ostk.ai/" target="_blank" rel="noopener noreferrer">ostk</a></span>
       </div>
 
       <h1 class="hero-title">An OS that <span class="hero-title-gradient">works the way you do</span>.</h1>
@@ -103,7 +103,7 @@
       <p class="hero-tagline">Close the terminal. Keep the plan.</p>
 
       <p class="hero-lead">
-        yourOS keeps your plans, tasks, memory, and agents together on your own computer. Switch between Claude, Gemini, and Codex mid-conversation without starting over (Codex is chat today; parallel background agents run on Claude Code).
+        yourOS saves your plans, tasks, and memory on your own computer, whichever AI you use. Switch between Claude, Gemini, and Codex in the middle of a chat, using the plans you already pay for.
       </p>
 
       <div class="hero-actions">
@@ -156,7 +156,7 @@ cd ~/youros
         <div class="tab-panel" role="tabpanel" id="panel-home" aria-labelledby="tab-home">
           <div class="showcase-frame">
             <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/home-phone-v2.webp" width="860" height="1120">
+              <source media="(max-width: 767px)" srcset="/assets/app/home-phone-v3.webp" width="860" height="1120">
               <img src="/assets/app/home-v2.webp" width="1920" height="1080" loading="eager" alt="yourOS home screen with a morning summary, top priority task, upcoming agenda, and multi-AI chat open beside it.">
             </picture>
           </div>
@@ -166,7 +166,7 @@ cd ~/youros
         <div class="tab-panel" role="tabpanel" id="panel-specs" aria-labelledby="tab-specs" hidden>
           <div class="showcase-frame">
             <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/specs-phone-v2.webp" width="860" height="1120">
+              <source media="(max-width: 767px)" srcset="/assets/app/specs-phone-v3.webp" width="860" height="1120">
               <img src="/assets/app/specs-v2.webp" width="1920" height="1080" decoding="async" alt="yourOS Specs screen showing the Checkout Discount Codes spec with acceptance criteria and cross-model critique.">
             </picture>
           </div>
@@ -176,7 +176,7 @@ cd ~/youros
         <div class="tab-panel" role="tabpanel" id="panel-tasks" aria-labelledby="tab-tasks" hidden>
           <div class="showcase-frame">
             <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/tasks-phone-v2.webp" width="860" height="1120">
+              <source media="(max-width: 767px)" srcset="/assets/app/tasks-phone-v3.webp" width="860" height="1120">
               <img src="/assets/app/tasks-v2.webp" width="1920" height="1080" decoding="async" alt="yourOS Tasks screen with dependency-linked tasks targeted to frontend and backend repos.">
             </picture>
           </div>
@@ -186,31 +186,19 @@ cd ~/youros
         <div class="tab-panel" role="tabpanel" id="panel-agents" aria-labelledby="tab-agents" hidden>
           <div class="showcase-frame">
             <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/agents-phone-v2.webp" width="860" height="1120">
+              <source media="(max-width: 767px)" srcset="/assets/app/agents-phone-v3.webp" width="860" height="1120">
               <img src="/assets/app/agents-v2.webp" width="1920" height="1080" decoding="async" alt="yourOS Agents screen showing Active, Recent, Templates, and Teams tabs, running workers, a live task.md checklist, and Continue with another AI buttons.">
             </picture>
           </div>
           <p class="showcase-caption">See every background agent under Active, Recent, Templates, and Teams, track live <code>task.md</code> checklists, or continue work with another AI.</p>
         </div>
       </div>
-      <p class="showcase-note">Real screens from the app, filled with sample work.</p>
 
       <figure class="tour">
         <video controls muted playsinline preload="none" poster="/assets/app/home-v2.webp" width="1280" height="720" aria-label="A 30 second silent captioned tour of yourOS">
           <source src="/assets/demo/youros-tour-v2.mp4" type="video/mp4">
         </video>
-        <figcaption class="showcase-note">30-second captioned preview (no sound).</figcaption>
       </figure>
-
-      <details class="tour" style="margin-top: 1.5rem;">
-        <summary class="btn btn-secondary" style="display: inline-flex; cursor: pointer; list-style: none;">Watch full demo (1:45, with narration)</summary>
-        <figure style="margin-top: 1rem;">
-          <video controls playsinline preload="none" poster="/assets/app/specs-v2.webp" width="1280" height="720" aria-label="Full 1 minute 45 second narrated demo of yourOS">
-            <source src="/assets/demo/youros-demo-v1.mp4" type="video/mp4">
-          </video>
-          <figcaption class="showcase-note">Full 1:45 narrated walkthrough with captions: Claude, Gemini, and Codex in one thread, structured specs, parallel agents, test receipts, and safe Undo.</figcaption>
-        </figure>
-      </details>
     </div>
   </section>
 
@@ -219,7 +207,7 @@ cd ~/youros
       <div class="section-header">
         <span class="section-eyebrow">Why yourOS</span>
         <h2 class="section-title" id="why-title">Your work outlives the chat window</h2>
-        <p class="section-subtitle">Claude Code can reopen an old conversation. What gets lost is everything around it: which plan you agreed on, what is left, and which agent is doing what.</p>
+        <p class="section-subtitle">Claude, Gemini, and Codex can each remember things and run agents. But each keeps its own history. yourOS gives them one shared place for plans, tasks, and progress.</p>
       </div>
 
       <div class="grid-3">
@@ -236,8 +224,8 @@ cd ~/youros
               <path d="M16.24 7.76l2.83-2.83"/>
             </svg>
           </div>
-          <h3>Context that survives restarts</h3>
-          <p>Plans, tasks, and notes are saved on your own drive, not buried in one conversation. Restart your computer and pick up at the next task.</p>
+          <h3>One plan, whichever AI you use</h3>
+          <p>Change AIs in the same chat and the next one gets your recent messages and saved preferences. Your plans and tasks are still there after a restart.</p>
         </article>
 
         <article class="card card-accent">
@@ -250,7 +238,7 @@ cd ~/youros
             </svg>
           </div>
           <h3>See every agent in one place</h3>
-          <p>Parallel background agents run on Claude Code in separate git worktrees to prevent branch collisions. Watch progress, review permissions, and check commit and test receipts before merging.</p>
+          <p>Run parallel background agents with Claude Code. Jobs that edit files get separate git worktrees, which are separate copies of your project. Follow each checklist, inspect inline line-by-line diffs, get an independent AI review, and check test results before you combine the work.</p>
         </article>
 
         <article class="card card-accent">
@@ -261,8 +249,8 @@ cd ~/youros
               <line x1="15" y1="12" x2="3" y2="12"/>
             </svg>
           </div>
-          <h3>Use the plans you already pay for</h3>
-          <p>yourOS runs your installed Claude Code, Gemini (Antigravity or CLI), and optional Codex (ChatGPT plan) sign-ins with no separate bill from us. Optional Anthropic or Gemini API keys are never used as a silent fallback.</p>
+          <h3>Keep using your other tools</h3>
+          <p>Already planning in Claude Code, Codex, or Antigravity? Copy a short rule from Settings into that tool, and it can save approved plans to yourOS, ready to turn into tasks.</p>
         </article>
       </div>
     </div>
@@ -271,35 +259,99 @@ cd ~/youros
   <section class="section" id="features" aria-labelledby="features-title">
     <div class="container">
       <div class="section-header">
-        <span class="section-eyebrow">What is inside</span>
-        <h2 class="section-title" id="features-title">Built for how you actually ship</h2>
-        <p class="section-subtitle">Your AI tools are powerful individually. yourOS gives them a shared local workspace to plan, collaborate, execute, and verify work without losing context.</p>
+        <span class="section-eyebrow">Inside yourOS</span>
+        <h2 class="section-title" id="features-title">From first idea to final review</h2>
+        <p class="section-subtitle">Keep your conversations, plans, and agents together in one local workspace.</p>
       </div>
 
       <div class="grid-features">
-        <article class="feature-card">
-          <h3>One conversation. Multiple AIs.</h3>
-          <p>Switch between Claude, Gemini, and Codex inside a chat tab while retaining conversation context, plus read-only repo structure and secret-filtered source excerpts.</p>
+        <article class="feature-card feature-chat">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path class="bubble" d="M44 15h63a9 9 0 0 1 9 9v21a9 9 0 0 1-9 9H62L48 64V54h-4a9 9 0 0 1-9-9V24a9 9 0 0 1 9-9Z"/>
+              <path d="M51 29h45M51 38h23"/>
+              <path class="focus" d="M94 36h61a9 9 0 0 1 9 9v18a9 9 0 0 1-9 9h-4v10l-14-10H94a9 9 0 0 1-9-9V45a9 9 0 0 1 9-9Z"/>
+              <path class="dots" d="M110 54h.1m14 0h.1m14 0h.1"/>
+            </svg>
+          </div>
+          <h3>One chat, three AIs</h3>
+          <p>Switch between Claude, Gemini, and Codex mid-conversation, or ask all your connected AIs the same question and compare their answers.</p>
         </article>
-        <article class="feature-card">
-          <h3>From idea to execution</h3>
-          <p>Turn rough thoughts into structured specs with 8 templates and clear acceptance criteria, then link dependencies and target tasks to specific repos.</p>
+        <article class="feature-card feature-plan">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="41" y="17" width="47" height="60" rx="7"/>
+              <path d="M53 32h22M53 42h16M53 52h10M88 47h17m-5-5 5 5-5 5"/>
+              <rect class="focus" x="118" y="10" width="51" height="22" rx="6"/>
+              <path d="m125 21 3 3 6-7m6 4h20"/>
+              <rect x="118" y="37" width="51" height="22" rx="6"/>
+              <rect x="118" y="64" width="51" height="22" rx="6"/>
+              <path d="M128 48h3m9 0h20m-32 27h3m9 0h14"/>
+            </svg>
+          </div>
+          <h3>Turn an idea into a plan</h3>
+          <p>Choose from eight spec templates, define what success looks like, and see which tasks need to happen first.</p>
         </article>
-        <article class="feature-card">
-          <h3>Parallel agents</h3>
-          <p>Run Claude Code background agents in isolated git worktrees with live checklists, or use <strong>Continue with another AI</strong> on Agents to hand work off with a note.</p>
+        <article class="feature-card feature-parallel">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M49 48h19q8 0 8-8V25q0-8 8-8h16M68 48h32M68 48q8 0 8 8v15q0 8 8 8h16"/>
+              <circle class="focus" cx="36" cy="48" r="14"/>
+              <path d="m31 43 5 5-5 5m8 0h4"/>
+              <rect x="100" y="7" width="77" height="20" rx="7"/>
+              <path d="M111 17h43" stroke-width="5"/>
+              <path d="M111 17h54" opacity=".2" stroke-width="5"/>
+              <rect x="100" y="38" width="77" height="20" rx="7"/>
+              <path d="M111 48h24" stroke-width="5"/>
+              <path d="M111 48h54" opacity=".2" stroke-width="5"/>
+              <rect x="100" y="69" width="77" height="20" rx="7"/>
+              <path d="M111 79h34" stroke-width="5"/>
+              <path d="M111 79h54" opacity=".2" stroke-width="5"/>
+            </svg>
+          </div>
+          <h3>Run agents in parallel</h3>
+          <p>Give Claude Code agents separate tasks and follow their live checklists while you work on something else. Want a different approach? Start a follow-up with Gemini CLI.</p>
         </article>
-        <article class="feature-card">
-          <h3>Stay in control</h3>
-          <p>Choose your permission defaults, inspect commit and test receipts before merging, and undo supported agent commits and chat file edits with a secret-redacted diff preview.</p>
+        <article class="feature-card feature-control">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M24 48h152" stroke-dasharray="3 6"/>
+              <circle cx="32" cy="48" r="7"/>
+              <circle cx="168" cy="48" r="7"/>
+              <path class="focus" d="M100 10q14 11 32 12v22q0 26-32 40-32-14-32-40V22q18-1 32-12Z"/>
+              <path d="m86 46 10 10 19-21" stroke-width="4"/>
+            </svg>
+          </div>
+          <h3>Choose what to approve</h3>
+          <p>Set agent permissions, run an independent AI review before merge, inspect inline line-by-line diffs with per-requirement visual confirmation and optional local preview screenshots, and preview supported edits before you undo them.</p>
         </article>
-        <article class="feature-card">
-          <h3>Never lose your place</h3>
-          <p>Search saved AI sessions in Recall, start with Morning Briefings and Quick Capture, and keep your workspace state across restarts.</p>
+        <article class="feature-card feature-recall">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="58" y="12" width="98" height="48" rx="8"/>
+              <rect x="48" y="22" width="98" height="48" rx="8"/>
+              <rect x="38" y="32" width="98" height="48" rx="8"/>
+              <path d="M52 47h42M52 56h30M52 65h38"/>
+              <circle class="focus" cx="130" cy="55" r="21"/>
+              <path d="m145 70 16 15" stroke-width="5"/>
+            </svg>
+          </div>
+          <h3>Pick up where you left off</h3>
+          <p>Find a past conversation with Recall or start your day with a Morning Briefing on work in progress.</p>
         </article>
-        <article class="feature-card">
+        <article class="feature-card feature-tools">
+          <div class="feature-art" aria-hidden="true">
+            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M57 48h86" stroke-dasharray="3 5"/>
+              <rect x="16" y="30" width="38" height="36" rx="10"/>
+              <rect x="146" y="30" width="38" height="36" rx="10"/>
+              <path d="m31 42-6 6 6 6m8-12 6 6-6 6m118 1v-5m8 5V40m8 15V45"/>
+              <rect class="focus" x="75" y="23" width="50" height="50" rx="14"/>
+              <path d="M93 40v-7m14 7v-7m-19 8h24m-22 0v7a10 10 0 0 0 20 0v-7m-10 17v6"/>
+            </svg>
+          </div>
           <h3>Bring your own tools</h3>
-          <p>Use your existing AI accounts, write shared Custom Chat Rules once across providers, import existing AI tool configs, and connect hosted tools like Vercel and PostHog without local server setup.</p>
+          <p>Reuse chat rules across providers, trigger tasks from signed webhooks, keep API tokens out of agent prompts with a scoped secret proxy, and connect tools like Vercel and PostHog.</p>
         </article>
       </div>
     </div>
@@ -359,7 +411,7 @@ cd ~/youros
         <div class="banner-copy">
           <span class="section-eyebrow">Privacy by design</span>
           <h2 id="privacy-title">Your data lives in <code>~/.youros/</code> on your machine</h2>
-          <p>Your settings, chat history, specs, drafts, and local task state live outside the app folder in owner-only permissions (<code>0700</code>/<code>0600</code>), so pulling updates never touches your data. There is no hosted yourOS server, zero telemetry, and zero login wall. Localhost requests are protected by Host-header validation against DNS rebinding, fonts and icons are bundled locally (zero Google Fonts requests), and the privacy page lists every connection the app makes.</p>
+          <p>When you chat, your messages and the saved details that go with them are sent to the AI you choose. Your settings, chat history, specs, drafts, and local task state live outside the app folder in owner-only permissions (<code>0700</code>/<code>0600</code>), so pulling updates never touches your data. There is no hosted yourOS server, zero telemetry, and zero login wall. Localhost requests are protected by Host-header validation against DNS rebinding, fonts and icons are bundled locally (zero Google Fonts requests), and the privacy page lists every connection the app makes.</p>
         </div>
         <a class="btn btn-secondary btn-lg" href="/privacy">Read how privacy works</a>
       </div>
@@ -376,7 +428,7 @@ cd ~/youros
         <a class="feature-card guide-card" href="/claude-code-memory"><h3>Keep context between Claude Code sessions</h3></a>
         <a class="feature-card guide-card" href="/parallel-claude-code-agents"><h3>Run several Claude Code agents at once</h3></a>
         <a class="feature-card guide-card" href="/claude-and-gemini-together"><h3>Use Claude and Gemini in one workspace</h3></a>
-        <a class="feature-card guide-card" href="/youros-vs-claude-code"><h3>yourOS compared with Claude Code alone</h3></a>
+        <a class="feature-card guide-card" href="/youros-vs-claude-code"><h3>yourOS compared with Claude Code, Codex, and Antigravity</h3></a>
       </div>
     </div>
   </section>
@@ -400,7 +452,7 @@ cd ~/youros
   <div class="container footer-inner">
     <div class="footer-brand">
       <span class="footer-domain">getyouros.com</span>
-      <p class="footer-note">Built on ostk. Local-first and open source.</p>
+      <p class="footer-note">Built on <a href="https://ostk.ai/" target="_blank" rel="noopener noreferrer">ostk</a>. Local-first and open source.</p>
     </div>
     <nav class="footer-links" aria-label="Footer">
       <a href="/install">Install</a>
@@ -452,7 +504,15 @@ cd ~/youros
     "price": "0",
     "priceCurrency": "USD"
   },
-  "description": "A free, open source local workspace for Claude Code. Keep plans, tasks, and agents on your own computer, and switch between Claude, Gemini, and Codex mid-conversation."
+  "description": "A free, open source workspace for Claude, Gemini, and Codex. Keep your plans, tasks, saved memory, independent pre-merge review, webhook triggers, and scoped secret proxy on your own computer, whichever AI you use.",
+  "featureList": [
+    "Multi-model chat across Claude, Gemini, and Codex using existing subscriptions or optional API keys",
+    "Structured specs, dependency-linked tasks, and local Recall search",
+    "Parallel Claude Code background agents in separate git worktrees",
+    "Optional independent AI code review before merge with inline line-by-line diff review, per-requirement visual confirmation, and local-only UI preview screenshots",
+    "HMAC-SHA256 signed webhook triggers that default to creating local tasks",
+    "Scoped secret proxy for allowlisted HTTPS hosts on port 443"
+  ]
 }
 </script>
 <script type="application/ld+json">
@@ -474,18 +534,6 @@ cd ~/youros
   "uploadDate": "2026-12-25T00:00:00Z",
   "contentUrl": "https://getyouros.com/assets/demo/youros-tour-v2.mp4",
   "duration": "PT30S"
-}
-</script>
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "VideoObject",
-  "name": "yourOS full narrated demo",
-  "description": "A 1 minute 45 second narrated walkthrough of yourOS covering multi-AI chat, structured specs, parallel Claude Code worktree agents, test receipts, safe Undo, and Recall.",
-  "thumbnailUrl": "https://getyouros.com/assets/app/specs-v2.webp",
-  "uploadDate": "2026-12-25T00:00:00Z",
-  "contentUrl": "https://getyouros.com/assets/demo/youros-demo-v1.mp4",
-  "duration": "PT1M45S"
 }
 </script>
 

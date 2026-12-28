@@ -76,3 +76,10 @@ docs/fix/*-plan.md
 # Relevance reviews of the private backlog (local only)
 docs/research/spec-relevance-*.md
 docs/research/task-relevance-review-*.md
+
+# iOS Companion build outputs and local Apple Team signing config (never commit)
+app/dist-ios/
+ios/App/LocalSigning.xcconfig
+ios/DerivedData/
+ios/App/App/public/
+

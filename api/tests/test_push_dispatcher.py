@@ -23,19 +23,8 @@ def _make_isolated_push_service(tmp_path: Path):
         def get_vapid_keys(self) -> dict:
             return {"public": "test-pub-key", "private": "test-priv-key"}
 
-        def _load_subscriptions(self) -> list[dict]:
-            f = tmp_path / "push_subscriptions.json"
-            if not f.exists():
-                return []
-            try:
-                data = json.loads(f.read_text())
-                return data if isinstance(data, list) else []
-            except (json.JSONDecodeError, OSError):
-                return []
-
-        def _save_subscriptions(self, subs: list[dict]) -> None:
-            tmp_path.mkdir(parents=True, exist_ok=True)
-            (tmp_path / "push_subscriptions.json").write_text(json.dumps(subs, indent=2))
+        def _subscriptions_path(self) -> Path:
+            return tmp_path / "push_subscriptions.json"
 
     return IsolatedPushService()
 
@@ -476,5 +465,292 @@ def test_urgent_notification_types_mark_push_urgent_during_quiet_hours(tmp_path)
     assert by_tag["approval_needed"] is True
     assert by_tag["agent_failed"] is True
     assert by_tag["agent_complete"] is False
+
+
+# ---------------------------------------------------------------------------
+# Phase E: Generic lock-screen preview & balanced urgent/quiet-hours helpers
+# ---------------------------------------------------------------------------
+
+
+def test_generic_preview_flag_defaults_true_and_respects_override_and_settings(tmp_path):
+    """send_to_all and dispatch_to_all include genericPreview=True by default and allow opt-out."""
+    svc = _make_isolated_push_service(tmp_path)
+    svc.add_subscription({
+        "endpoint": "https://push.example.com/preview",
+        "keys": {"p256dh": "a", "auth": "b"},
+        "device_id": "dev-1",
+    })
+
+    captured_payloads: list[dict] = []
+    captured_subs: list[dict] = []
+
+    def fake_webpush(subscription_info, data, **kwargs):
+        captured_subs.append(subscription_info)
+        captured_payloads.append(json.loads(data))
+
+    fake_pywebpush = MagicMock(webpush=fake_webpush, WebPushException=Exception)
+
+    with patch.dict("sys.modules", {"pywebpush": fake_pywebpush}), patch(
+        "services.remote_access.remote_access_service.is_device_push_eligible",
+        side_effect=lambda dev_id: dev_id == "dev-1",
+    ):
+        # Default: genericPreview is True while title/body remain backward-compatible.
+        assert svc.send_to_all(title="Secret", body="Private command", settings={}) == 1
+        # Explicit generic_preview=False opts into detailed preview.
+        assert svc.send_to_all(title="Detailed", body="Shown on lock screen", generic_preview=False) == 1
+        # Settings preview_mode="detailed" also opts into detailed preview.
+        assert svc.send_to_all(
+            title="ModeDetailed",
+            body="Detailed via setting",
+            settings={"preview_mode": "detailed"},
+        ) == 1
+        # dispatch_to_all forwards generic_preview=True cleanly.
+        fut = svc.dispatch_to_all(
+            title="Async",
+            body="Private async",
+            tag="async",
+            generic_preview=True,
+            respect_quiet_hours=False,
+        )
+        assert fut is not None
+        assert fut.result(timeout=2.0) == 1
+
+    assert len(captured_payloads) == 4
+    assert captured_payloads[0]["genericPreview"] is True
+    assert captured_payloads[0]["title"] == "Secret"
+    assert captured_payloads[0]["body"] == "Private command"
+
+    assert captured_payloads[1]["genericPreview"] is False
+    assert captured_payloads[2]["genericPreview"] is False
+    assert captured_payloads[3]["genericPreview"] is True
+
+    # Per-device metadata is not leaked into pywebpush subscription_info.
+    assert "device_id" not in captured_subs[0]
+    assert captured_subs[0]["endpoint"] == "https://push.example.com/preview"
+
+
+def test_balanced_notification_helpers_quiet_hours_behavior(tmp_path):
+    """Urgent helpers bypass quiet hours; notify_agent_completed respects quiet hours."""
+    svc = _make_isolated_push_service(tmp_path)
+    svc.add_subscription({"endpoint": "https://push.example.com/balanced", "keys": {}})
+
+    sent_payloads: list[dict] = []
+
+    def fake_webpush(subscription_info, data, **kwargs):
+        sent_payloads.append(json.loads(data))
+
+    fake_pywebpush = MagicMock(webpush=fake_webpush, WebPushException=Exception)
+    qh_settings = {
+        "quiet_hours_enabled": True,
+        "quiet_hours_start": "22:00",
+        "quiet_hours_end": "07:00",
+    }
+    late_night = datetime(2026, 5, 1, 23, 30)
+    daytime = datetime(2026, 5, 1, 14, 0)
+
+    with patch.dict("sys.modules", {"pywebpush": fake_pywebpush}):
+        # 1. Approval required: urgent & immediate during quiet hours by default.
+        fut_approval = svc.notify_approval_required(
+            "Run deploy script",
+            "appr-123",
+            now=late_night,
+            settings=qh_settings,
+        )
+        assert fut_approval is not None
+        assert fut_approval.result(timeout=2.0) == 1
+
+        # Approval required with explicit respect_quiet_hours=True is suppressed at night.
+        fut_approval_qh = svc.notify_approval_required(
+            "Low priority approval",
+            "appr-124",
+            respect_quiet_hours=True,
+            now=late_night,
+            settings=qh_settings,
+        )
+        assert fut_approval_qh is None
+
+        # 2. Agent question: urgent & immediate during quiet hours.
+        fut_question = svc.notify_agent_question(
+            "Planner",
+            url="/agents/planner",
+            now=late_night,
+            settings=qh_settings,
+        )
+        assert fut_question is not None
+        assert fut_question.result(timeout=2.0) == 1
+
+        # 3. Agent failed: urgent & immediate during quiet hours.
+        fut_failed = svc.notify_agent_failed(
+            "Builder",
+            url="/agents/builder",
+            now=late_night,
+            settings=qh_settings,
+        )
+        assert fut_failed is not None
+        assert fut_failed.result(timeout=2.0) == 1
+
+        # 4. Agent completed: non-urgent & respects quiet hours (suppressed at night).
+        fut_completed_night = svc.notify_agent_completed(
+            "Researcher",
+            url="/agents/researcher",
+            now=late_night,
+            settings=qh_settings,
+        )
+        assert fut_completed_night is None
+
+        # Agent completed delivers normally outside quiet hours.
+        fut_completed_day = svc.notify_agent_completed(
+            "Researcher",
+            url="/agents/researcher",
+            now=daytime,
+            settings=qh_settings,
+        )
+        assert fut_completed_day is not None
+        assert fut_completed_day.result(timeout=2.0) == 1
+
+    assert len(sent_payloads) == 4
+    assert sent_payloads[0]["url"] == "/"
+    assert sent_payloads[0]["tag"] == "approval:appr-123"
+    assert sent_payloads[0]["genericPreview"] is True
+
+    assert sent_payloads[1]["tag"] == "agent_question"
+    assert sent_payloads[1]["url"] == "/agents/planner"
+
+    assert sent_payloads[2]["tag"] == "agent_failed"
+    assert sent_payloads[2]["url"] == "/agents/builder"
+
+    assert sent_payloads[3]["tag"] == "agent_completed"
+    assert sent_payloads[3]["url"] == "/agents/researcher"
+
+
+def test_module_level_notification_helpers_delegate_to_push_service():
+    """Module-level helpers forward calls to push_service."""
+    import services.push as push_mod
+
+    with patch.object(push_mod, "push_service") as mock_svc:
+        push_mod.notify_approval_required("Deploy", "a-1", respect_quiet_hours=True)
+        push_mod.notify_agent_question("Scout", url="/agents/1")
+        push_mod.notify_agent_failed("Runner", url="/agents/2")
+        push_mod.notify_agent_completed("Writer", url="/agents/3")
+
+    mock_svc.notify_approval_required.assert_called_once_with(
+        "Deploy",
+        "a-1",
+        respect_quiet_hours=True,
+        generic_preview=None,
+        now=None,
+        settings=None,
+    )
+    mock_svc.notify_agent_question.assert_called_once_with(
+        "Scout",
+        url="/agents/1",
+        generic_preview=None,
+        now=None,
+        settings=None,
+    )
+    mock_svc.notify_agent_failed.assert_called_once_with(
+        "Runner",
+        url="/agents/2",
+        generic_preview=None,
+        now=None,
+        settings=None,
+    )
+    mock_svc.notify_agent_completed.assert_called_once_with(
+        "Writer",
+        url="/agents/3",
+        generic_preview=None,
+        now=None,
+        settings=None,
+    )
+
+
+def test_dispatch_to_all_apns_honors_dedup_quiet_hours_and_urgent_with_zero_browser_subs(
+    tmp_path,
+):
+    """dispatch_to_all applies 5s dedup, quiet hours, and urgent bypass to APNs-only users."""
+    import httpx
+    import services.push as push_mod
+
+    svc = _make_isolated_push_service(tmp_path)
+    svc.register_apns("99" * 32, "relay-disp", environment="production", device_id="dev-ios")
+
+    calls: list[dict] = []
+
+    class _FakeResp:
+        status_code = 200
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            calls.append(dict(json or {}))
+            return _FakeResp()
+
+    with patch.object(push_mod, "is_in_quiet_hours", return_value=False), patch.object(
+        httpx, "Client", _FakeClient
+    ), patch(
+        "services.remote_access.remote_access_service.is_device_push_eligible",
+        side_effect=lambda dev_id: dev_id == "dev-ios",
+    ):
+        fut1 = svc.dispatch_to_all(title="Done", body="Task A", tag="agent_completed")
+        assert fut1 is not None
+        assert fut1.result(timeout=2.0) == 1
+
+        # Immediate duplicate non-urgent push is deduplicated
+        fut2 = svc.dispatch_to_all(title="Done", body="Task A", tag="agent_completed")
+        assert fut2 is None
+
+        # Urgent push bypasses dedup
+        fut3 = svc.dispatch_to_all(
+            title="Done", body="Task A", tag="approval:1", urgent=True
+        )
+        assert fut3 is not None
+        assert fut3.result(timeout=2.0) == 1
+
+    assert [c["event_type"] for c in calls] == ["agent_done", "approval_needed"]
+
+
+def test_webpush_410_cleanup_does_not_resurrect_concurrently_revoked_device(tmp_path):
+    """410 cleanup reloads under lock and removes ONLY dead endpoints without resurrecting revoked devices."""
+    svc = _make_isolated_push_service(tmp_path)
+    svc.add_subscription({"endpoint": "https://push.example.com/dead-410", "keys": {}})
+    svc.add_subscription({
+        "endpoint": "https://push.example.com/concurrent-revoked",
+        "keys": {},
+        "device_id": "dev-revoked-midflight",
+    })
+
+    class FakeWebPushException(Exception):
+        def __init__(self, status_code: int):
+            super().__init__(f"HTTP {status_code}")
+            self.response = MagicMock(status_code=status_code)
+
+    def fake_webpush(subscription_info, **kwargs):
+        ep = subscription_info["endpoint"]
+        if ep.endswith("dead-410"):
+            # Simulate concurrent device revocation and a new subscription arriving mid-delivery.
+            svc.remove_subscriptions_for_device("dev-revoked-midflight")
+            svc.add_subscription({"endpoint": "https://push.example.com/added-midflight", "keys": {}})
+            raise FakeWebPushException(410)
+
+    fake_pywebpush = MagicMock(webpush=fake_webpush, WebPushException=FakeWebPushException)
+
+    with patch.dict("sys.modules", {"pywebpush": fake_pywebpush}), patch(
+        "services.remote_access.remote_access_service.is_device_push_eligible",
+        return_value=True,
+    ):
+        svc.send_to_all(title="Cleanup", body="Race test")
+
+    remaining = [s["endpoint"] for s in svc.list_subscriptions()]
+    assert "https://push.example.com/dead-410" not in remaining
+    assert "https://push.example.com/concurrent-revoked" not in remaining
+    assert remaining == ["https://push.example.com/added-midflight"]
 
 

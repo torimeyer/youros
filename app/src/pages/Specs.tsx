@@ -21,7 +21,10 @@ import { SpecDriveSync } from "../components/SpecDriveSync";
 import SpecWizard from "../components/SpecWizard";
 import ReceiptPanel from "../components/ReceiptPanel";
 import { copyTextSafely, encodeDocUrlPath } from "../lib/platform";
+import { normalizeReviewRecord, type ReviewRecord } from "../components/ReviewGate";
 import SpecDeliveryPanel from "../components/SpecDeliveryPanel";
+import { downloadAuthenticatedExport } from "../components/ExportButton";
+import { isDemoMode } from "../lib/demoMode";
 
 // --- Data types ---
 
@@ -41,7 +44,19 @@ interface LinkedTask {
   title: string;
   status: "open" | "closed";
   assigned_agent?: string | null;
+  agent_status?: string | null;
+  review_state?: string | null;
 }
+
+const BUILDER_READY_FOR_RECEIPT_STATUSES = new Set([
+  "completed",
+  "done",
+  "reviewing",
+  "revising",
+  "approved",
+  "needs_you",
+  "merged",
+]);
 
 interface Spec {
   path: string;
@@ -568,6 +583,7 @@ const SPECS_ONBOARDING_KEY = "specs-onboarding-dismissed";
 const SPECS_CACHE_KEY = 'myos.specsCache.v1'
 
 function readSpecsCache(): Spec[] {
+  if (isDemoMode()) return []
   try {
     if (typeof window === 'undefined' || !window.localStorage) return []
     const raw = window.localStorage.getItem(SPECS_CACHE_KEY)
@@ -578,6 +594,7 @@ function readSpecsCache(): Spec[] {
 }
 
 function writeSpecsCache(docs: Spec[]): void {
+  if (isDemoMode()) return
   try {
     if (typeof window === 'undefined' || !window.localStorage) return
     window.localStorage.setItem(SPECS_CACHE_KEY, JSON.stringify(docs))
@@ -653,6 +670,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const [loading, setLoading] = useState(false);
   const [expandedPath, setExpandedPath] = useState<string | null>(null);
   const [linkedTasks, setLinkedTasks] = useState<Record<string, LinkedTask[]>>({});
+  const [specAgentReviews, setSpecAgentReviews] = useState<Record<string, ReviewRecord | null>>({});
   const [claimsMap, setClaimsMap] = useState<Record<string, SpecClaim[]>>({});
   const [buildingSpec, setBuildingSpec] = useState<string | null>(null);
   const [promotingPath, setPromotingPath] = useState<string | null>(null);
@@ -1351,6 +1369,45 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
       }
     }
   };
+
+  // Probe review records for assigned builder agents on the currently expanded
+  // in-progress spec so ReceiptPanel (and ReviewGate) can mount once a builder
+  // finishes or enters independent review even before its task closes.
+  useEffect(() => {
+    if (!expandedPath) return;
+    const tasksForExpanded = linkedTasks[expandedPath] || [];
+    const agentNames = Array.from(
+      new Set(
+        tasksForExpanded
+          .filter((t) => t.status === "open" && t.assigned_agent)
+          .map((t) => t.assigned_agent as string)
+      )
+    );
+    if (agentNames.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      agentNames.map(async (name) => {
+        try {
+          const res = await api.get<unknown>(`/agents/${encodeURIComponent(name)}/review`);
+          const normalized = normalizeReviewRecord(res);
+          if (!cancelled) {
+            setSpecAgentReviews((prev) =>
+              prev[name] === normalized ? prev : { ...prev, [name]: normalized }
+            );
+          }
+        } catch {
+          if (!cancelled) {
+            setSpecAgentReviews((prev) =>
+              prev[name] === null ? prev : { ...prev, [name]: null }
+            );
+          }
+        }
+      })
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [expandedPath, linkedTasks]);
 
   // Parse acceptance criteria from body if backend does not provide them
   const getAcceptanceCriteria = (doc: Spec): AcceptanceCriterion[] => {
@@ -2055,9 +2112,10 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                       )}
 
                       {/* Cryptographic receipt verification for linked spec tasks.
-                          Only shown once the spec is complete or at least one linked task
-                          has closed, avoiding premature Missing Proof alarms while agents
-                          are still actively starting or building. */}
+                          Shown once the spec is complete, a linked task has closed, or
+                          a builder agent has finished or entered independent review,
+                          avoiding premature Missing Proof alarms while agents are still
+                          actively starting or building. */}
                       {(() => {
                         const hasClosedTask =
                           tasks.some((t) => t.status === "closed") ||
@@ -2065,10 +2123,29 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                         const hasOpenTasks =
                           tasks.some((t) => t.status === "open") ||
                           (doc.task_summary?.open ?? 0) > 0;
+                        const builderReadyTask = tasks.find((t) => {
+                          const agentStatus = (t.agent_status ?? "").trim().toLowerCase();
+                          const reviewState = (t.review_state ?? "").trim().toLowerCase();
+                          const hasReviewRecord = Boolean(
+                            t.assigned_agent && specAgentReviews[t.assigned_agent]
+                          );
+                          return (
+                            hasReviewRecord ||
+                            BUILDER_READY_FOR_RECEIPT_STATUSES.has(agentStatus) ||
+                            BUILDER_READY_FOR_RECEIPT_STATUSES.has(reviewState)
+                          );
+                        });
+                        const hasCompletedOrReviewingBuilder = Boolean(builderReadyTask);
                         const receiptTask =
-                          tasks.find((t) => t.status === "closed") ?? tasks[0];
+                          tasks.find((t) => t.status === "closed") ??
+                          builderReadyTask ??
+                          tasks[0];
 
-                        if (doc.status === "complete" || hasClosedTask) {
+                        if (
+                          doc.status === "complete" ||
+                          hasClosedTask ||
+                          hasCompletedOrReviewingBuilder
+                        ) {
                           return (
                             <ReceiptPanel
                               taskId={receiptTask?.id ?? doc.task_ids?.[0]}
@@ -2279,7 +2356,13 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    window.open(`/api/specs/${doc.path}/export?format=speckit`);
+                                    const fallbackName = `${doc.spec_id || doc.filename || "spec"}.yaml`;
+                                    void downloadAuthenticatedExport(
+                                      `/api/specs/${doc.path}/export?format=speckit`,
+                                      fallbackName
+                                    ).catch((err) => {
+                                      reportError("Failed to export spec YAML", err);
+                                    });
                                   }}
                                   className="border border-slate-600 text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 text-xs font-medium px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
                                   data-testid="export-spec-button"

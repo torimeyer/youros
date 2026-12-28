@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react'
 import Icon from './Icon'
 import { api } from '../lib/api'
+import { isNativeIos, resolveApiUrl } from '../lib/serverOrigin'
+import { openExternalUrl } from '../lib/nativeBridge'
 
 interface AtlassianStatus {
   connected: boolean
@@ -124,7 +126,12 @@ export default function AtlassianConnect({
           <button
             onClick={() => {
               const p = new URLSearchParams({ return_to: authReturnTo })
-              window.location.href = `/api/atlassian/auth?${p.toString()}`
+              const authPath = `/api/atlassian/auth?${p.toString()}`
+              if (isNativeIos()) {
+                void openExternalUrl(resolveApiUrl(authPath))
+              } else {
+                window.location.href = authPath
+              }
             }}
             className="w-full py-3 bg-blue-600 hover:bg-blue-500 rounded-xl font-medium transition-colors text-white"
             data-testid={`${testIdPrefix}-oauth-connect`}
@@ -188,6 +195,12 @@ export default function AtlassianConnect({
             href="https://id.atlassian.com/manage-profile/security/api-tokens"
             target="_blank"
             rel="noreferrer"
+            onClick={(e) => {
+              if (isNativeIos()) {
+                e.preventDefault()
+                void openExternalUrl('https://id.atlassian.com/manage-profile/security/api-tokens')
+              }
+            }}
             className="text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300"
           >
             id.atlassian.com
@@ -218,7 +231,12 @@ export default function AtlassianConnect({
             const p = new URLSearchParams({ return_to: '/settings' })
             if (status?.jira_site) p.set('jira_site', status.jira_site)
             if (status?.confluence_site && status.confluence_site !== status.jira_site) p.set('confluence_site', status.confluence_site)
-            window.location.href = `/api/atlassian/auth?${p.toString()}`
+            const authPath = `/api/atlassian/auth?${p.toString()}`
+            if (isNativeIos()) {
+              void openExternalUrl(resolveApiUrl(authPath))
+            } else {
+              window.location.href = authPath
+            }
           }}
           data-testid="atlassian-reconnect-btn"
           className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded-lg text-sm font-medium text-white transition-colors"
@@ -272,7 +290,12 @@ export default function AtlassianConnect({
               const p = new URLSearchParams({ return_to: authReturnTo })
               if (status?.jira_site) p.set('jira_site', status.jira_site)
               if (status?.confluence_site && status.confluence_site !== status.jira_site) p.set('confluence_site', status.confluence_site)
-              window.location.href = `/api/atlassian/auth?${p.toString()}`
+              const authPath = `/api/atlassian/auth?${p.toString()}`
+              if (isNativeIos()) {
+                void openExternalUrl(resolveApiUrl(authPath))
+              } else {
+                window.location.href = authPath
+              }
             }}
             className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-sm font-medium text-white transition-colors"
             data-testid="atlassian-oauth-btn"
@@ -343,6 +366,12 @@ export default function AtlassianConnect({
             href="https://id.atlassian.com/manage-profile/security/api-tokens"
             target="_blank"
             rel="noreferrer"
+            onClick={(e) => {
+              if (isNativeIos()) {
+                e.preventDefault()
+                void openExternalUrl('https://id.atlassian.com/manage-profile/security/api-tokens')
+              }
+            }}
             className="text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 underline"
           >
             Get a token at id.atlassian.com

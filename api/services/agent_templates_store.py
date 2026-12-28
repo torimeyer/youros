@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from services.app_paths import get_agents_bundle_dir
 from services.atomic_io import atomic_write_json, atomic_write_text
 from services.youros_paths import youros_home
 
@@ -45,15 +46,7 @@ TEMPLATE_DESCRIPTIONS_PATH = youros_home() / "template_descriptions.json"
 # Built-ins stay in agents/<stem>.agent (unchanged).
 # Marketplace seeds go to agents/marketplace/<stem>.agent (inside repo, tracked).
 # Custom agentfiles go to ~/.youros/agents/custom/<stem>.agent (outside repo).
-try:
-    from services.app_paths import get_agents_bundle_dir
-    ROOT_AGENTS_DIR = get_agents_bundle_dir()
-except Exception:
-    try:
-        from config import PROJECT_ROOT
-        ROOT_AGENTS_DIR = PROJECT_ROOT / "agents"
-    except Exception:
-        ROOT_AGENTS_DIR = Path(__file__).resolve().parent.parent.parent / "agents"
+ROOT_AGENTS_DIR = get_agents_bundle_dir()
 MARKETPLACE_AGENTS_DIR = ROOT_AGENTS_DIR / "marketplace"
 
 # Marketplace templates whose agentfile is hand-written in agents/<stem>.agent.
@@ -184,11 +177,7 @@ def _load_agentfile_capabilities(source: str, name: str) -> Optional[dict]:
     stem = _name_to_stem(name)
 
     if source == "builtin":
-        try:
-            from services.app_paths import get_agents_bundle_dir
-            builtin_dir = get_agents_bundle_dir()
-        except Exception:
-            builtin_dir = Path(__file__).resolve().parent.parent.parent / "agents"
+        builtin_dir = get_agents_bundle_dir()
         path = builtin_dir / f"{stem}.agent"
     elif source == "marketplace":
         if stem in ROOT_AGENTFILE_STEMS:

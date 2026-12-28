@@ -3,11 +3,14 @@
  * These verify that settings changes propagate correctly across components.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { render, screen, within, fireEvent, waitFor } from '@testing-library/react'
+import { MemoryRouter, useNavigate } from 'react-router-dom'
 import { useAppStore } from '../stores/app'
 import { Layout } from '../components/Layout'
 import { Sidebar } from '../components/Sidebar'
+import Settings from './Settings'
+import { api } from '../lib/api'
+import { setRemoteSessionActive } from '../lib/remoteCsrf'
 
 // Mock child components for Layout tests
 vi.mock('../components/ChatPanel', () => ({
@@ -260,5 +263,105 @@ describe('Settings integration: OS name in Sidebar', () => {
     useAppStore.setState({ osName: 'MyCustomOS' })
     renderSidebar()
     expect(screen.getByText('MyCustomOS')).toBeInTheDocument()
+  })
+})
+
+function SettingsHashDriver() {
+  const navigate = useNavigate()
+  return (
+    <>
+      <button type="button" data-testid="go-phone-access" onClick={() => navigate('/settings#section-phone-access')}>
+        Go phone access
+      </button>
+      <button type="button" data-testid="go-memory" onClick={() => navigate('/settings#memory')}>
+        Go memory
+      </button>
+      <Settings />
+    </>
+  )
+}
+
+describe('Settings integration: hash navigation and cross-model delegation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.location.hash = ''
+    vi.mocked(api.get).mockImplementation((path: string) => {
+      if (path === '/settings') {
+        return Promise.resolve({ allow_auto_cross_model_delegation: false })
+      }
+      if (path === '/memory') return Promise.resolve({ content: '- Prefers plain language' })
+      return Promise.resolve({})
+    })
+    vi.mocked(api.patch).mockResolvedValue({})
+  })
+
+  it('switches to Preferences tab on #memory and #section-phone-access including dynamic hash changes', async () => {
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <SettingsHashDriver />
+      </MemoryRouter>,
+    )
+
+    // Starts on Connections tab so Preferences grid is hidden.
+    expect(screen.getByTestId('preferences-masonry-grid').className).toContain('hidden')
+
+    fireEvent.click(screen.getByTestId('go-phone-access'))
+    await waitFor(() => {
+      expect(screen.getByTestId('preferences-masonry-grid').className).not.toContain('hidden')
+    })
+
+    // Switch back to Connections manually, then navigate to #memory dynamically.
+    const connectionsBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Connections')
+    if (connectionsBtn) fireEvent.click(connectionsBtn)
+    expect(screen.getByTestId('preferences-masonry-grid').className).toContain('hidden')
+
+    fireEvent.click(screen.getByTestId('go-memory'))
+    await waitFor(() => {
+      expect(screen.getByTestId('preferences-masonry-grid').className).not.toContain('hidden')
+    })
+  })
+
+  it('persists allow_auto_cross_model_delegation toggle via PATCH /settings', async () => {
+    render(
+      <MemoryRouter initialEntries={['/settings#memory']}>
+        <Settings />
+      </MemoryRouter>,
+    )
+
+    const toggle = await screen.findByTestId('cross-model-delegation-toggle')
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    expect(vi.mocked(api.patch)).toHaveBeenCalledWith('/settings', {
+      allow_auto_cross_model_delegation: true,
+    })
+  })
+
+  it('hides Mac-only Phone Access and Delete All Data in remote sessions while keeping them on local Mac', () => {
+    setRemoteSessionActive(false)
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/settings#memory']}>
+        <Settings />
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('phone-access-settings')).toBeInTheDocument()
+    expect(screen.getByTestId('delete-all-data-button')).toBeInTheDocument()
+    expect(screen.queryByTestId('remote-disconnect-card')).not.toBeInTheDocument()
+    unmount()
+
+    setRemoteSessionActive(true)
+    try {
+      render(
+        <MemoryRouter initialEntries={['/settings#memory']}>
+          <Settings />
+        </MemoryRouter>,
+      )
+      expect(screen.queryByTestId('phone-access-settings')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('delete-all-data-button')).not.toBeInTheDocument()
+      expect(screen.getByTestId('remote-disconnect-card')).toBeInTheDocument()
+    } finally {
+      setRemoteSessionActive(false)
+    }
   })
 })

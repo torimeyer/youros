@@ -1,4 +1,52 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+
+const capMock = vi.hoisted(() => ({
+  isNativePlatform: false,
+  keychainStore: new Map<string, string>(),
+  appStateListeners: [] as Array<(state: { isActive: boolean }) => void>,
+}))
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => capMock.isNativePlatform,
+  },
+  registerPlugin: (name: string) => {
+    if (name === 'Keychain') {
+      return {
+        get: async ({ key }: { key: string }) => ({
+          value: capMock.keychainStore.get(key) ?? null,
+        }),
+        set: async ({ key, value }: { key: string; value: string }) => {
+          capMock.keychainStore.set(key, value)
+        },
+        delete: async ({ key }: { key: string }) => {
+          capMock.keychainStore.delete(key)
+        },
+      }
+    }
+    return {}
+  },
+}))
+
+vi.mock('@capacitor/app', () => ({
+  App: {
+    addListener: async (
+      eventName: string,
+      cb: (state: { isActive: boolean }) => void,
+    ) => {
+      if (eventName === 'appStateChange') {
+        capMock.appStateListeners.push(cb)
+      }
+      return {
+        remove: async () => {
+          const idx = capMock.appStateListeners.indexOf(cb)
+          if (idx >= 0) capMock.appStateListeners.splice(idx, 1)
+        },
+      }
+    },
+  },
+}))
+
 import { render, renderHook, act, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 
@@ -17,8 +65,10 @@ vi.mock('../lib/api', async (importOriginal) => {
 })
 
 import { api } from '../lib/api'
-import { useRunningAgentsFeed, EVENTS_STREAM_PATH } from './useRunningAgentsFeed'
+import { useRunningAgentsFeed, EVENTS_STREAM_PATH, NATIVE_POLL_MS } from './useRunningAgentsFeed'
 import { useRunningAgentsStore } from '../stores/runningAgents'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
+import { resetNativeAuthForTests, saveNativePairing } from '../lib/serverOrigin'
 import Agents from '../pages/Agents'
 
 if (typeof window !== 'undefined' && !window.matchMedia) {
@@ -623,5 +673,118 @@ describe('Agents page reconnecting indicator (→3109)', () => {
       expect(indicator).toBeInTheDocument()
       expect(indicator.textContent).toContain('Reconnecting...')
     })
+  })
+})
+
+describe('useRunningAgentsFeed native iOS 10s polling and Demo Mode', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    exitDemoMode()
+    resetNativeAuthForTests()
+    capMock.isNativePlatform = false
+    capMock.keychainStore.clear()
+    capMock.appStateListeners.length = 0
+    FakeEventSource.instances = []
+    ;(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource
+    resetStore()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    exitDemoMode()
+    resetNativeAuthForTests()
+    capMock.isNativePlatform = false
+    capMock.keychainStore.clear()
+    capMock.appStateListeners.length = 0
+    delete (globalThis as { EventSource?: unknown }).EventSource
+    vi.restoreAllMocks()
+  })
+
+  it('skips EventSource on native iOS, fetches immediately, polls every 10s via apiFetch, and refetches onAppResume', async () => {
+    capMock.isNativePlatform = true
+    await saveNativePairing('https://mac-a.tail123.ts.net', 'tok-agents-1')
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ agents: [{ name: 'ios-worker', status: 'running' }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    const { unmount } = renderHook(() => useRunningAgentsFeed())
+
+    // Wait for initial mount fetch
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    // Zero EventSource instances on native iOS!
+    expect(FakeEventSource.instances).toHaveLength(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://mac-a.tail123.ts.net/api/agents?user_spawned_only=true',
+      expect.objectContaining({
+        credentials: 'omit',
+        redirect: 'error',
+        headers: expect.objectContaining({ Authorization: 'Bearer tok-agents-1' }),
+      }),
+    )
+    expect(useRunningAgentsStore.getState().count).toBe(1)
+    expect(useRunningAgentsStore.getState().connected).toBe(true)
+
+    // Advances 10s -> second poll
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          agents: [
+            { name: 'ios-worker', status: 'running' },
+            { name: 'ios-worker-2', status: 'running' },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(NATIVE_POLL_MS)
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(useRunningAgentsStore.getState().count).toBe(2)
+
+    // App resumes from background -> immediate refetch
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ agents: [{ name: 'ios-worker-2', status: 'running' }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+    await act(async () => {
+      for (const listener of capMock.appStateListeners) {
+        listener({ isActive: true })
+      }
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(useRunningAgentsStore.getState().count).toBe(1)
+
+    unmount()
+  })
+
+  it('skips EventSource in Demo Mode and returns demo agents with zero network calls', async () => {
+    enterDemoMode()
+    const fetchMock = vi.fn()
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    const { unmount } = renderHook(() => useRunningAgentsFeed())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(FakeEventSource.instances).toHaveLength(0)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(useRunningAgentsStore.getState().connected).toBe(true)
+    expect(useRunningAgentsStore.getState().count).toBeGreaterThanOrEqual(1)
+
+    unmount()
   })
 })

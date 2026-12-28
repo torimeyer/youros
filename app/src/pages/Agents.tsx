@@ -6,9 +6,13 @@ import Icon from "../components/Icon";
 import TemplateCard from "../components/TemplateCard";
 import { AgentChatThread } from "../components/AgentChatThread";
 import ConfirmModal from "../components/ConfirmModal";
+import LiveChats from "../components/LiveChats";
 import { useConfirm } from "../hooks/useConfirm";
 import { useNowTick } from "../hooks/useNowTick";
 import { api, ApiError, ApiTimeoutError } from "../lib/api";
+import { apiFetch } from "../lib/remoteCsrf";
+import { isDemoMode, useDemoMode } from "../lib/demoMode";
+import { isNativeIos } from "../lib/serverOrigin";
 import { onAgentsChange, addDismissed, isDismissed, clearDismissed } from "../lib/sidebarBus";
 import { useRunningAgentsStore } from "../stores/runningAgents";
 import { useGrantsStore } from "../stores/grantsStore";
@@ -30,6 +34,11 @@ import { RecentAgentActions } from "../components/RecentAgentActions";
 import { isChatAgent, useChatFilter, ChatFilterChip } from "../components/AgentsFilter";
 import { VirtualList } from "../components/VirtualList";
 import ReceiptPanel, { type ReceiptData } from "../components/ReceiptPanel";
+import ReviewGate, {
+  getReviewBadgeStyle,
+  getReviewPillLabel,
+  type ReviewRecord,
+} from "../components/ReviewGate";
 import { LiveTaskPlan } from "../components/TodoListPanel";
 import HandoffRuntimeModal from "../components/HandoffRuntimeModal";
 import { copyTextSafely, pathBasename } from "../lib/platform";
@@ -936,6 +945,7 @@ const RECENT_SHOW_CANCELLED_KEY = "myos.recentShowCancelled.v1";
 const RECENT_SHOW_E2E_KEY = "myos.recentShowE2e.v1";
 
 function readShowCancelledPref(): boolean {
+  if (isDemoMode()) return false;
   try {
     if (typeof window === "undefined" || !window.localStorage) return false;
     return window.localStorage.getItem(RECENT_SHOW_CANCELLED_KEY) === "1";
@@ -945,6 +955,7 @@ function readShowCancelledPref(): boolean {
 }
 
 function writeShowCancelledPref(show: boolean) {
+  if (isDemoMode()) return;
   try {
     if (typeof window === "undefined" || !window.localStorage) return;
     if (show) {
@@ -958,6 +969,7 @@ function writeShowCancelledPref(show: boolean) {
 }
 
 function readShowE2ePref(): boolean {
+  if (isDemoMode()) return false;
   try {
     if (typeof window === "undefined" || !window.localStorage) return false;
     return window.localStorage.getItem(RECENT_SHOW_E2E_KEY) === "1";
@@ -967,6 +979,7 @@ function readShowE2ePref(): boolean {
 }
 
 function writeShowE2ePref(show: boolean) {
+  if (isDemoMode()) return;
   try {
     if (typeof window === "undefined" || !window.localStorage) return;
     if (show) {
@@ -987,6 +1000,7 @@ function writeShowE2ePref(show: boolean) {
 const ACTIVE_EXPANDED_KEY = "myos.agents.activeExpanded.v1";
 
 function readActiveExpandedMap(): Record<string, boolean> {
+  if (isDemoMode()) return {};
   try {
     if (typeof window === "undefined" || !window.sessionStorage) return {};
     const raw = window.sessionStorage.getItem(ACTIVE_EXPANDED_KEY);
@@ -1006,6 +1020,7 @@ function readActiveExpandedMap(): Record<string, boolean> {
 }
 
 function writeActiveExpandedMap(map: Record<string, boolean>) {
+  if (isDemoMode()) return;
   try {
     if (typeof window === "undefined" || !window.sessionStorage) return;
     // Drop false entries so the blob does not grow forever.
@@ -1020,6 +1035,7 @@ function writeActiveExpandedMap(map: Record<string, boolean>) {
 }
 
 function readAgentsCache(): AgentInfo[] {
+  if (isDemoMode()) return [];
   try {
     if (typeof window === "undefined" || !window.localStorage) return [];
     const raw = window.localStorage.getItem(AGENTS_CACHE_KEY);
@@ -1032,6 +1048,7 @@ function readAgentsCache(): AgentInfo[] {
 }
 
 function writeAgentsCache(agents: AgentInfo[]) {
+  if (isDemoMode()) return;
   try {
     if (typeof window === "undefined" || !window.localStorage) return;
     window.localStorage.setItem(AGENTS_CACHE_KEY, JSON.stringify(agents));
@@ -1043,6 +1060,7 @@ function writeAgentsCache(agents: AgentInfo[]) {
 // Generic reader for template list caches. Returns [] on any error so
 // a corrupt cache never blocks the page.
 function readTemplatesCache<T>(key: string): T[] {
+  if (isDemoMode()) return [];
   try {
     if (typeof window === "undefined" || !window.localStorage) return [];
     const raw = window.localStorage.getItem(key);
@@ -1055,6 +1073,7 @@ function readTemplatesCache<T>(key: string): T[] {
 }
 
 function writeTemplatesCache<T>(key: string, list: T[]): void {
+  if (isDemoMode()) return;
   try {
     if (typeof window === "undefined" || !window.localStorage) return;
     window.localStorage.setItem(key, JSON.stringify(list));
@@ -2073,6 +2092,10 @@ export default function Agents() {
   const navigate = useNavigate();
   // Ref so fetchAgents can read the current tab without a stale closure.
   const activeTabRef = useRef(initialResolvedTab);
+  const liveChatOpenRef = useRef(false);
+  const handleLiveChatOpen = useCallback((open: boolean) => {
+    liveChatOpenRef.current = open;
+  }, []);
   const setActiveTabWithRef = (tab: string) => {
     activeTabRef.current = tab;
     setActiveTab(tab);
@@ -2299,6 +2322,15 @@ export default function Agents() {
     currentModel?: string;
     stillRunning?: boolean;
   } | null>(null);
+  const [agentReviews, setAgentReviews] = useState<Record<string, ReviewRecord | null>>({});
+  const [receiptVisibleMap, setReceiptVisibleMap] = useState<Record<string, boolean>>({});
+  const [reviewRefreshKey, setReviewRefreshKey] = useState(0);
+  const handleAgentReviewChange = useCallback((name: string, next: ReviewRecord | null) => {
+    setAgentReviews((prev) => (prev[name] === next ? prev : { ...prev, [name]: next }));
+  }, []);
+  const handleReceiptVisibilityChange = useCallback((name: string, visible: boolean) => {
+    setReceiptVisibleMap((prev) => (prev[name] === visible ? prev : { ...prev, [name]: visible }));
+  }, []);
   const [agentRoadmaps, setAgentRoadmaps] = useState<Record<string, RoadmapQuarter[]>>({});
   const [roadmapFilePath, setRoadmapFilePath] = useState<string>('');
   // Active Sessions cards start collapsed so the list is scannable at a
@@ -2692,7 +2724,8 @@ export default function Agents() {
             tryBrowserNotification(agent.name, newStatus);
             // Auto-switch from Active to Recent so the row moves without
             // requiring a manual tab click or page reload.
-            if (activeTabRef.current === "Active" &&
+            // Not while a chat is open: switching tabs would close it.
+            if (activeTabRef.current === "Active" && !liveChatOpenRef.current &&
                 !newAgents.some(a => isUserSpawnedAgent(a) && isAgentActive(a) && resolveAgentGhostState(a, Date.now()) !== "ghost")) {
               setActiveTabWithRef("Recent");
             }
@@ -3212,6 +3245,26 @@ export default function Agents() {
     }
   };
 
+  const demoMode = useDemoMode();
+  const prevDemoModeRef = useRef(demoMode);
+  useEffect(() => {
+    if (prevDemoModeRef.current === demoMode) return;
+    prevDemoModeRef.current = demoMode;
+    setAllAgents(readAgentsCache().filter((a) => a.name !== 'daemon'));
+    void fetchAgents({ force: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [demoMode]);
+
+  useEffect(() => {
+    const handleSessionSwitch = () => {
+      setAllAgents([]);
+      void fetchAgents({ force: true });
+    };
+    window.addEventListener("youros-session-switch", handleSessionSwitch);
+    return () => window.removeEventListener("youros-session-switch", handleSessionSwitch);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     fetchAgents({ force: true });
     fetchTemplates();
@@ -3446,8 +3499,55 @@ export default function Agents() {
   useEffect(() => {
     const unsubscribe = onAgentsChange(() => {
       fetchAgents();
+      setReviewRefreshKey((k) => k + 1);
     });
     return () => unsubscribe();
+  }, []);
+
+  // Refresh agent rows and mounted review panels immediately when an
+  // agent.review_* SSE event arrives on the consolidated event stream.
+  useEffect(() => {
+    if (isDemoMode() || isNativeIos() || typeof EventSource === "undefined") return;
+    let es: EventSource | null = null;
+
+    const closeStream = () => {
+      if (es !== null) {
+        es.close();
+        es = null;
+      }
+    };
+
+    const openStream = () => {
+      if (es !== null) return;
+      const next = new EventSource("/api/events");
+      es = next;
+      next.onmessage = (event) => {
+        try {
+          const frame = JSON.parse(event.data) as { type?: string };
+          if (typeof frame.type === "string" && frame.type.startsWith("agent.review_")) {
+            fetchAgents();
+            setReviewRefreshKey((k) => k + 1);
+          }
+        } catch {
+          // Ignore keepalives and non-JSON frames.
+        }
+      };
+    };
+
+    const onPageHide = () => closeStream();
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) openStream();
+    };
+
+    openStream();
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
+
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
+      closeStream();
+    };
   }, []);
 
   const handleSpawn = async (name: string, prompt?: string, model?: string, budget?: number, tokenLimit?: number | null, template?: string, isolation?: string) => {
@@ -3888,10 +3988,14 @@ export default function Agents() {
             )}
 
             {/* Active Sessions */}
-            <div className="flex items-center justify-between gap-4 mb-4">
-              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
-                Active Sessions
-              </h2>
+            <h2 className="mb-4 text-lg font-semibold text-slate-900 dark:text-white">
+              Active Sessions
+            </h2>
+            <ConflictsStrip conflicts={coordinationConflicts} />
+            {!agentFilterParam && <LiveChats onOpenChange={handleLiveChatOpen} />}
+            <TodayDigestPanel digest={todayDigest} />
+            <div className="mb-3 flex items-center justify-between gap-4">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Background agents</h3>
               {!agentFilterParam && (() => {
                 const runningCount = activeRows.length
                 return (
@@ -3909,8 +4013,6 @@ export default function Agents() {
               })()}
             </div>
             {cancelError && <p className="mb-3 text-sm text-red-600 dark:text-red-400" role="alert">{cancelError}</p>}
-            <ConflictsStrip conflicts={coordinationConflicts} />
-            <TodayDigestPanel digest={todayDigest} />
             {!agentsLoaded ? (
               <div
                 data-testid="active-agents-loading"
@@ -3982,9 +4084,9 @@ export default function Agents() {
                     padding="md"
                   >
                     <div className={`flex flex-wrap items-center justify-between gap-3 min-w-0${isActiveExpanded ? " mb-3" : ""}`}>
-                      <div className="flex items-center gap-3 flex-wrap min-w-0 flex-1 basis-72">
+                      <div className="flex items-center gap-x-3 gap-y-2 flex-wrap min-w-0 flex-1 basis-72">
                         <span
-                          className="flex flex-col min-w-0"
+                          className="flex flex-col min-w-0 w-full sm:w-auto"
                           title={agentTitleParts(agent).secondary ? `${agentTitleParts(agent).primary} (${agent.name})` : agentTitleParts(agent).primary}
                         >
                           <span className="text-slate-900 dark:text-white font-semibold leading-tight line-clamp-2 break-words">{agentTitleParts(agent).primary}</span>
@@ -4263,14 +4365,39 @@ export default function Agents() {
                               </div>
                             </div>
                           )}
+                          {agentReviews[agent.name] && (
+                            <div className="mt-2 flex items-center gap-2">
+                              <span
+                                data-testid={`agent-review-pill-${agent.name}`}
+                                className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${getReviewBadgeStyle(agentReviews[agent.name]!.state)}`}
+                              >
+                                {getReviewPillLabel(agentReviews[agent.name]!)}
+                              </span>
+                            </div>
+                          )}
                           <ReceiptPanel
                             agentName={agent.name}
                             taskId={resolveAgentTaskId(agent)}
                             receipt={resolveAgentReceipt(agent)}
+                            reviewRefreshKey={reviewRefreshKey}
+                            onReviewStateChange={(rec) => handleAgentReviewChange(agent.name, rec)}
+                            onReceiptVisibilityChange={(visible) => handleReceiptVisibilityChange(agent.name, visible)}
                             onActionComplete={() => {
                               fetchAgents();
                             }}
                           />
+                          {!resolveAgentReceipt(agent) && !receiptVisibleMap[agent.name] && (
+                            <div className="mt-3">
+                              <ReviewGate
+                                agentName={agent.name}
+                                refreshKey={reviewRefreshKey}
+                                onReviewStateChange={(rec) => handleAgentReviewChange(agent.name, rec)}
+                                onOverrideRecorded={() => {
+                                  fetchAgents();
+                                }}
+                              />
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex items-center justify-between mt-4">
@@ -4462,12 +4589,12 @@ export default function Agents() {
                         className={`bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-3${showInactive && isInactive ? " opacity-50" : ""}`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-                          <div className="flex items-center gap-3 min-w-0 flex-1 basis-64">
+                          <div className="flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1.5 min-w-0 flex-1 basis-64">
                             <span
-                              className="flex flex-col min-w-0"
+                              className="flex flex-col min-w-0 w-full sm:w-auto"
                               title={agentTitleParts(agent).secondary ? `${agentTitleParts(agent).primary} (${agent.name})` : agent.name}
                             >
-                              <span className="text-slate-900 dark:text-white font-medium leading-tight truncate">{agentTitleParts(agent).primary}</span>
+                              <span className="text-slate-900 dark:text-white font-medium leading-tight line-clamp-2 break-words sm:line-clamp-1">{agentTitleParts(agent).primary}</span>
                               {agentTitleParts(agent).secondary && (
                                 <span className="text-slate-600 dark:text-slate-400 text-xs leading-tight truncate">{agentTitleParts(agent).secondary}</span>
                               )}
@@ -4648,7 +4775,7 @@ export default function Agents() {
                                     }
                                     let context = '';
                                     try {
-                                      const data = await fetch(`/api/agents/${encodeURIComponent(agent.name)}/transcript`).then(r => r.json());
+                                      const data = await apiFetch(`/api/agents/${encodeURIComponent(agent.name)}/transcript`).then(r => r.json());
                                       if (!data.empty && data.content) context = data.content;
                                     } catch { /* proceed without transcript */ }
                                     const agentName = action.label.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') + '-' + Date.now();
@@ -4670,7 +4797,7 @@ export default function Agents() {
                               const pick = async (google: boolean) => {
                                 let context = '';
                                 try {
-                                  const data = await fetch(`/api/agents/${encodeURIComponent(agent.name)}/transcript`).then(r => r.json());
+                                  const data = await apiFetch(`/api/agents/${encodeURIComponent(agent.name)}/transcript`).then(r => r.json());
                                   if (!data.empty && data.content) context = data.content;
                                 } catch { /* proceed without transcript */ }
                                 const agentName = pickerAction.label.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') + '-' + Date.now();
@@ -4734,14 +4861,39 @@ export default function Agents() {
                                 </div>
                               </div>
                             )}
+                            {agentReviews[agent.name] && (
+                              <div className="mt-2 flex items-center gap-2">
+                                <span
+                                  data-testid={`agent-review-pill-${agent.name}`}
+                                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${getReviewBadgeStyle(agentReviews[agent.name]!.state)}`}
+                                >
+                                  {getReviewPillLabel(agentReviews[agent.name]!)}
+                                </span>
+                              </div>
+                            )}
                             <ReceiptPanel
                               agentName={agent.name}
                               taskId={resolveAgentTaskId(agent)}
                               receipt={resolveAgentReceipt(agent)}
+                              reviewRefreshKey={reviewRefreshKey}
+                              onReviewStateChange={(rec) => handleAgentReviewChange(agent.name, rec)}
+                              onReceiptVisibilityChange={(visible) => handleReceiptVisibilityChange(agent.name, visible)}
                               onActionComplete={() => {
                                 fetchAgents();
                               }}
                             />
+                            {!resolveAgentReceipt(agent) && !receiptVisibleMap[agent.name] && (
+                              <div className="mt-3">
+                                <ReviewGate
+                                  agentName={agent.name}
+                                  refreshKey={reviewRefreshKey}
+                                  onReviewStateChange={(rec) => handleAgentReviewChange(agent.name, rec)}
+                                  onOverrideRecorded={() => {
+                                    fetchAgents();
+                                  }}
+                                />
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>

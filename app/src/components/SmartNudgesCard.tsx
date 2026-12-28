@@ -1,6 +1,17 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useInRouterContext, useNavigate } from 'react-router-dom'
 import Icon from './Icon'
 import { Card } from './ui'
+import { apiFetch, remoteCsrfHeaders } from '../lib/remoteCsrf'
+
+function RouterRedirect({ to, onDone }: { to: string; onDone: () => void }) {
+  const navigate = useNavigate()
+  useEffect(() => {
+    navigate(to)
+    onDone()
+  }, [navigate, onDone, to])
+  return null
+}
 
 export interface SmartNudge {
   id: string
@@ -42,6 +53,9 @@ export default function SmartNudgesCard() {
   const [nudges, setNudges] = useState<SmartNudge[]>([])
   const [collapsed, setCollapsed] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
+  const [pendingRedirect, setPendingRedirect] = useState<string | null>(null)
+  const inRouter = useInRouterContext()
+  const clearPendingRedirect = useCallback(() => setPendingRedirect(null), [])
   const mountedRef = useRef(true)
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -50,8 +64,9 @@ export default function SmartNudgesCard() {
     let cancelled = false
 
     if (typeof fetch === 'function') {
+      const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
       Promise.resolve()
-        .then(() => fetch('/api/nudges', { credentials: 'same-origin' }))
+        .then(() => doFetch('/api/nudges', { credentials: 'same-origin' }))
         .then((res) => {
           if (!res || !res.ok) return null
           return res.json()
@@ -107,21 +122,33 @@ export default function SmartNudgesCard() {
     removeNudge(nudge.id)
     showFeedback(`Applied: ${nudge.title}`)
     if (typeof fetch !== 'function') return
+    const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
     Promise.resolve()
       .then(() =>
-        fetch(`/api/nudges/${encodeURIComponent(nudge.id)}/apply`, {
+        doFetch(`/api/nudges/${encodeURIComponent(nudge.id)}/apply`, {
           method: 'POST',
           credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...remoteCsrfHeaders() },
           body: JSON.stringify({}),
         }),
       )
       .then((res) => (res && res.ok ? res.json().catch(() => null) : null))
       .then((body) => {
         if (!mountedRef.current || !body || typeof body !== 'object') return
-        const msg = (body as { message?: unknown }).message
+        const record = body as { result?: unknown; message?: unknown; redirect_url?: unknown }
+        const msg = typeof record.result === 'string' && record.result.trim().length > 0
+          ? record.result
+          : record.message
         if (typeof msg === 'string' && msg.trim().length > 0) {
           showFeedback(msg.trim())
+        }
+        if (typeof record.redirect_url === 'string' && record.redirect_url.startsWith('/')) {
+          if (inRouter) {
+            setPendingRedirect(record.redirect_url)
+          } else if (typeof window !== 'undefined') {
+            window.history.pushState({}, '', record.redirect_url)
+            window.dispatchEvent(new PopStateEvent('popstate'))
+          }
         }
       })
       .catch(() => {
@@ -133,12 +160,13 @@ export default function SmartNudgesCard() {
     removeNudge(nudge.id)
     clearFeedback()
     if (typeof fetch !== 'function') return
+    const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
     Promise.resolve()
       .then(() =>
-        fetch(`/api/nudges/${encodeURIComponent(nudge.id)}/snooze`, {
+        doFetch(`/api/nudges/${encodeURIComponent(nudge.id)}/snooze`, {
           method: 'POST',
           credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...remoteCsrfHeaders() },
           body: JSON.stringify({ hours: 24 }),
         }),
       )
@@ -151,12 +179,13 @@ export default function SmartNudgesCard() {
     removeNudge(nudge.id)
     clearFeedback()
     if (typeof fetch !== 'function') return
+    const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
     Promise.resolve()
       .then(() =>
-        fetch(`/api/nudges/${encodeURIComponent(nudge.id)}/dismiss`, {
+        doFetch(`/api/nudges/${encodeURIComponent(nudge.id)}/dismiss`, {
           method: 'POST',
           credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...remoteCsrfHeaders() },
           body: JSON.stringify({}),
         }),
       )
@@ -167,12 +196,15 @@ export default function SmartNudgesCard() {
 
   const visibleNudges = nudges.slice(0, MAX_VISIBLE_NUDGES)
 
-  if (visibleNudges.length === 0 && !feedback) {
+  if (visibleNudges.length === 0 && !feedback && !pendingRedirect) {
     return null
   }
 
   return (
     <div data-testid="smart-nudges-card" className="mb-6">
+      {inRouter && pendingRedirect && (
+        <RouterRedirect to={pendingRedirect} onDone={clearPendingRedirect} />
+      )}
       <Card
         padding="sm"
         className="p-4 sm:p-5 bg-white/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800"

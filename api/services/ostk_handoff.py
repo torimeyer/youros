@@ -90,7 +90,7 @@ def _mint_handoff_agent_name(
     target_runtime: str,
 ) -> str:
     if source_agent:
-        base = re.sub(r"-to-(?:gemini|claude)(?:-\d+)?$", "", source_agent)
+        base = re.sub(r"-to-(?:gemini|claude|codex)(?:-\d+)?$", "", source_agent)
         stem = f"{base}-to-{target_runtime}"
     elif task_num:
         stem = f"task-{task_num}-{target_runtime}"
@@ -577,9 +577,9 @@ async def execute_runtime_handoff(
     import routers.agents as agents_mod
 
     norm_runtime = str(target_runtime or "").strip().lower()
-    if norm_runtime not in {"gemini", "claude"}:
+    if norm_runtime not in {"gemini", "claude", "codex"}:
         raise ValueError(
-            f"Unsupported target_runtime {target_runtime!r}; expected 'gemini' or 'claude'."
+            f"Unsupported target_runtime {target_runtime!r}; expected 'gemini', 'claude', or 'codex'."
         )
 
     effective_context_pages = _normalize_context_pages(context_pages)
@@ -703,11 +703,14 @@ async def execute_runtime_handoff(
             f"- {subject}" for subject in unfinished
         )[:8000]
 
-    default_model_for_runtime = (
-        target_model.strip()
-        if (target_model and target_model.strip())
-        else ("gemini-3.1-pro" if norm_runtime == "gemini" else "claude-sonnet-4-6")
-    )
+    if target_model and target_model.strip():
+        default_model_for_runtime = target_model.strip()
+    elif norm_runtime == "gemini":
+        default_model_for_runtime = "gemini-3.1-pro"
+    elif norm_runtime == "codex":
+        default_model_for_runtime = "codex"
+    else:
+        default_model_for_runtime = "claude-sonnet-4-6"
 
     spawn_req = SpawnRequest(
         name=new_agent_name,
@@ -733,6 +736,10 @@ async def execute_runtime_handoff(
         from services.gemini_cli_provider import GeminiCliRuntimeProvider
 
         spawn_res = await GeminiCliRuntimeProvider().spawn_subagent(spawn_req)
+    elif norm_runtime == "codex":
+        from services.codex_provider import CodexRuntimeProvider
+
+        spawn_res = await CodexRuntimeProvider().spawn_subagent(spawn_req)
     else:
         from services.claude_code_provider import ClaudeCodeRuntimeProvider
 

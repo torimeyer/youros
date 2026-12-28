@@ -2,12 +2,12 @@
 
 Verifies that README.md, PRIVACY.md, and marketing/getyouros/*.html stay 100%
 factual against the live codebase:
-- Multi-model support (Claude, Gemini via Antigravity or CLI, Codex chat-only)
+- Multi-model chat (Claude, Gemini via Antigravity or CLI, and Codex), with background agents on Claude Code and Gemini CLI
 - Subscription-first behavior, Agent & Chat Permissions, and licensing
 - Privacy & security accuracy (0700/0600 permissions, Host-header protection,
   separate git worktrees without false sandbox claims, zero Google Fonts,
   no false "encrypted tokens" claims)
-- Current roadmap (shipped, next Mac .dmg + Tailscale mobile companion, later)
+- Customer-facing roadmap and matching README milestones
 - Zero em-dashes, zero personal branding, valid HTML structure and local links
 """
 
@@ -27,6 +27,7 @@ INDEX_HTML_PATH = SITE_DIR / "index.html"
 INSTALL_HTML_PATH = SITE_DIR / "install.html"
 PRIVACY_HTML_PATH = SITE_DIR / "privacy.html"
 ROADMAP_HTML_PATH = SITE_DIR / "roadmap.html"
+LLMS_TXT_PATH = SITE_DIR / "llms.txt"
 
 ASSIGNED_DOC_AND_SITE_FILES = (
     README_PATH,
@@ -114,15 +115,18 @@ def test_readme_aligns_providers_permissions_license_and_roadmap() -> None:
     text = README_PATH.read_text(encoding="utf-8")
     lower = text.lower()
 
-    # Multi-model chat: Claude, Gemini (Antigravity or CLI), Codex (chat-only;
-    # parallel background agents run on Claude Code).
+    # Multi-model chat: Claude, Gemini (Antigravity or CLI), and Codex all
+    # support guarded chat execution. Background agents run on Claude Code,
+    # and Gemini CLI can continue a job (see section 6).
     assert "claude" in lower
     assert "gemini" in lower
     assert "antigravity" in lower
     assert "gemini cli" in lower
     assert "codex" in lower
-    assert "chat-only" in lower or "chat today" in lower or "chat only" in lower
-    assert "background agents run on claude code" in lower
+    assert "chat-only" not in lower
+    assert "chat today" not in lower
+    assert "guarded" in lower
+    assert "background agents" in lower and "git worktrees" in lower
 
     # Subscription-first, optional API keys, never silent fallback.
     assert "silent fallback" in lower or "never used as a silent fallback" in lower or "never used by surprise" in lower
@@ -138,10 +142,8 @@ def test_readme_aligns_providers_permissions_license_and_roadmap() -> None:
     assert "mit" in lower
     assert "ostk" in lower and "separate" in lower and "license" in lower
 
-    # Upcoming roadmap summary: native Mac .dmg app and private Tailscale mobile companion.
-    assert ".dmg" in lower
-    assert "tailscale" in lower
-    assert "companion" in lower
+    summary = lower.split("## roadmap & status", 1)[1].split("\n## ", 1)[0]
+    _check_milestones(re.findall(r"^- \*\*(.+)$", summary, re.MULTILINE))
 
 
 # ---------------------------------------------------------------------------
@@ -187,39 +189,56 @@ def test_privacy_docs_and_page_are_factual_and_synced(path: Path) -> None:
         lower,
     ), f"{path.name} must not falsely claim local tokens are encrypted at rest"
 
+    # Webhooks, scoped secret proxy, and local-only UI preview screenshots.
+    assert "webhooks.json" in lower
+    assert "hmac-sha256" in lower
+    assert "secret_proxy_rules.json" in lower
+    assert "secret-proxy.jsonl" in lower
+    assert "443" in text and "redirect" in lower
+    assert "preview screenshot" in lower and "loopback" in lower
+    assert "prior findings" in lower
+    assert "recorded overrides; never sent anywhere" not in lower
+
 
 # ---------------------------------------------------------------------------
 # 3. marketing/getyouros/roadmap.html alignment
 # ---------------------------------------------------------------------------
 
 
+def _check_milestones(sections: list[str]) -> None:
+    today, upcoming, later = sections
+    for section, terms in [
+        (
+            today,
+            (
+                "claude code",
+                "gemini",
+                "codex",
+                "recall",
+                "tasks",
+                "usage",
+                "line by line",
+                "second opinion",
+                "webhook",
+                "secret proxy",
+            ),
+        ),
+        (upcoming, ("mac", "windows", "usage limit")),
+        (later, ("phone", "local models", "project decisions")),
+    ]:
+        for term in terms:
+            assert term in section, term
+    assert "phone" not in today + upcoming
+    for term in ("host-header", "self-hosted", "4-bucket", "bundled python",
+                 "multi-device chat sync", "tailscale", "team mode"):
+        assert term not in "".join(sections), term
+
+
 def test_roadmap_reflects_shipped_next_and_later_reality() -> None:
     lower = _read_lower(ROADMAP_HTML_PATH)
-
-    # Shipped / Available today
-    assert "claude" in lower
-    assert "gemini" in lower
-    assert "codex" in lower
-    assert "4-bucket" in lower or "four-bucket" in lower
-    assert "self-hosted" in lower or "bundled locally" in lower
-    assert "host-header" in lower or "host header" in lower
-    assert "multi-device chat sync" in lower
-
-    # Next up: native Mac app (.dmg) + private iPhone & iPad companion over Tailscale
-    assert ".dmg" in lower
-    assert "menu-bar" in lower or "menu bar" in lower
-    assert "bundled python" in lower
-    assert "guided onboarding" in lower
-    assert "iphone" in lower and "ipad" in lower
-    assert "tailscale" in lower
-    assert "pairing" in lower
-    assert "push notifications" in lower
-    assert "remote approvals" in lower
-
-    # Later: cross-provider agent handoff + local OpenAI-compatible endpoints
-    assert "cross-provider" in lower and "handoff" in lower
-    assert "ollama" in lower and "lm studio" in lower
-    assert "openai-compatible" in lower
+    cards = re.findall(r'<article class="roadmap-card [^"]+">(.*?)</article>', lower, re.S)
+    assert re.findall(r'class="roadmap-badge">([^<]+)', lower) == ["released", "next up", "later"]
+    _check_milestones(cards)
 
 
 # ---------------------------------------------------------------------------
@@ -233,7 +252,11 @@ def test_marketing_index_aligns_providers_and_honest_claims() -> None:
     assert "claude" in lower
     assert "gemini" in lower
     assert "codex" in lower
-    assert "background agents run on claude code" in lower or "parallel background agents run on claude code" in lower
+    assert "codex is chat today" not in lower
+    assert "parallel background agents" in lower
+    assert "separate git worktrees" in lower
+    assert 'href="https://ostk.ai/"' in lower
+    assert "30-second captioned preview (no sound)." not in lower
 
     # No exaggerated install time or misleading security claims.
     assert "1-minute install" not in lower
@@ -263,7 +286,7 @@ def test_marketing_install_lists_requirements_and_optional_codex() -> None:
 
 @pytest.mark.parametrize(
     "path",
-    [README_PATH, PRIVACY_MD_PATH, *sorted(SITE_DIR.glob("*.html"))],
+    [README_PATH, PRIVACY_MD_PATH, LLMS_TXT_PATH, *sorted(SITE_DIR.glob("*.html"))],
     ids=lambda p: str(p.relative_to(REPO_ROOT)),
 )
 def test_zero_em_dashes_in_docs_and_marketing_pages(path: Path) -> None:
@@ -331,3 +354,99 @@ def test_marketing_html_structure_and_local_links_are_valid(html_path: Path) -> 
             broken_links.append(target)
 
     assert broken_links == [], f"{html_path.name} has broken local links: {broken_links}"
+
+
+# ---------------------------------------------------------------------------
+# 6. What yourOS adds: main message and claims the app must be able to back up
+# ---------------------------------------------------------------------------
+
+COMPARE_HTML_PATH = SITE_DIR / "youros-vs-claude-code.html"
+HANDOFF_MODAL_PATH = REPO_ROOT / "app" / "src" / "components" / "HandoffRuntimeModal.tsx"
+
+_PRODUCT_CLAIM_FILES = (
+    README_PATH,
+    PRIVACY_MD_PATH,
+    LLMS_TXT_PATH,
+    *sorted(SITE_DIR.glob("*.html")),
+)
+
+
+def _file_id(path: Path) -> str:
+    return str(path.relative_to(REPO_ROOT))
+
+
+def test_homepage_leads_with_what_youros_adds() -> None:
+    lower = _read_lower(INDEX_HTML_PATH)
+    hero = lower.split('class="hero-lead"', 1)[1].split("</p>", 1)[0]
+    assert "whichever ai you use" in hero
+    assert "on your own computer" in hero
+
+
+@pytest.mark.parametrize("path", _PRODUCT_CLAIM_FILES, ids=_file_id)
+def test_site_does_not_overpromise_shared_chat_or_exclusivity(path: Path) -> None:
+    """Chat sends a trimmed recent history, so never promise the whole conversation."""
+    lower = _read_lower(path)
+    for phrase in ("conversation so far", "without losing context", "only possible with youros"):
+        assert phrase not in lower, f"{path.name}: {phrase}"
+
+
+@pytest.mark.parametrize("path", _PRODUCT_CLAIM_FILES, ids=_file_id)
+def test_codex_background_agents_not_promised_before_the_app_offers_them(path: Path) -> None:
+    if '<option value="codex">' in HANDOFF_MODAL_PATH.read_text(encoding="utf-8"):
+        pytest.skip("The app now offers Codex for background work, so the site may say so.")
+    lower = _read_lower(path)
+    if path == ROADMAP_HTML_PATH:
+        lower = lower.split("later</span>", 1)[0]  # Later is where future plans belong.
+    for pattern in (
+        r"codex background agents",
+        r"\b(?:run|start|launch|assign|spawn|dispatch)\b[^.<\n]{0,60}\bbackground\b[^.<\n]{0,40}\b(?:with|on|to) codex",
+        r"gemini,? (?:and|or) codex (?:background )?agents",
+        r"agents(?![^.<\n]{0,60}\bnot\b)[^.<\n]{0,60}gemini,? (?:and|or) codex",
+        r"\bcodex agents\b",
+        r"worker</strong> \(on claude, gemini, or codex\)",
+        r"codex:[^\n]*parallel background agents",
+        r"all three support[^.\n]*background agents",
+    ):
+        assert not re.search(pattern, lower), f"{path.name}: {pattern}"
+
+
+def test_comparison_page_covers_every_tool_with_official_sources() -> None:
+    lower = _read_lower(COMPARE_HTML_PATH)
+    for name in ("claude code", "codex", "antigravity", "youros"):
+        assert f'<th scope="col">{name}</th>' in lower, name
+    validator = _StrictHtmlValidator()  # Reads real links, not comments.
+    validator.feed(COMPARE_HTML_PATH.read_text(encoding="utf-8"))
+    links = [target for attr, target in validator.links if attr == "href"]
+    for source in ("https://code.claude.com/docs/", "https://learn.chatgpt.com/docs/",
+                   "https://antigravity.google/docs/"):
+        assert any(link.startswith(source) for link in links), source
+
+
+def test_screenshots_are_plain_images_without_zoom() -> None:
+    for name in ("site.js", "styles.css", "index.html"):
+        lower = _read_lower(SITE_DIR / name)
+        for word in ("lightbox", "tap image to zoom", "showcase-zoom", "zoom-in"):
+            assert word not in lower, f"{name}: {word}"
+
+
+def test_marketing_pages_and_llms_reflect_review_webhooks_and_secret_proxy() -> None:
+    index_lower = _read_lower(INDEX_HTML_PATH)
+    for term in ("independent", "diff", "preview screenshot", "webhook", "secret proxy"):
+        assert term in index_lower, f"index.html missing {term}"
+
+    llms_lower = _read_lower(LLMS_TXT_PATH)
+    for term in ("independent", "diff", "preview screenshot", "webhook", "secret proxy"):
+        assert term in llms_lower, f"llms.txt missing {term}"
+
+    compare_lower = _read_lower(COMPARE_HTML_PATH)
+    assert "independent review before merge" in compare_lower
+    assert "webhook" in compare_lower and "secret proxy" in compare_lower
+
+    about_lower = _read_lower(SITE_DIR / "about.html")
+    assert "last checked december 27, 2026." in about_lower
+    assert "secret proxy" in about_lower and "webhook" in about_lower
+
+    parallel_lower = _read_lower(SITE_DIR / "parallel-claude-code-agents.html")
+    assert "last checked december 27, 2026." in parallel_lower
+    assert "secret proxy" in parallel_lower and "webhook" in parallel_lower
+

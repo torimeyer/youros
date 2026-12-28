@@ -1,9 +1,70 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, act } from '@testing-library/react'
+import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
 import { api } from './lib/api'
 import { useAppStore } from './stores/app'
 import { useGrantsStore } from './stores/grantsStore'
 import { useLocksStore } from './stores/locksStore'
+import { enterDemoMode, exitDemoMode } from './lib/demoMode'
+
+const mockIsNativeIos = vi.hoisted(() => vi.fn(() => false))
+const mockHydrateNativeAuth = vi.hoisted(() =>
+  vi.fn(async () => ({ origin: null as string | null, token: null as string | null })),
+)
+const mockFetchRemoteSession = vi.hoisted(() => vi.fn())
+const mockApiFetch = vi.hoisted(() => vi.fn())
+const mockRegisterNativeApnsPush = vi.hoisted(() =>
+  vi.fn(async () => ({ ok: true })),
+)
+const mockUnregisterNativeApnsPush = vi.hoisted(() => vi.fn(async () => {}))
+const mockIsNativePushOptedOut = vi.hoisted(() => vi.fn(async () => false))
+const mockClearAllRemoteClientState = vi.hoisted(() => vi.fn(async () => {}))
+
+vi.mock('./lib/serverOrigin', async () => {
+  const actual = await vi.importActual<typeof import('./lib/serverOrigin')>('./lib/serverOrigin')
+  return {
+    ...actual,
+    isNativeIos: () => mockIsNativeIos(),
+    hydrateNativeAuth: () => mockHydrateNativeAuth(),
+  }
+})
+
+vi.mock('./lib/remoteCsrf', async () => {
+  const actual = await vi.importActual<typeof import('./lib/remoteCsrf')>('./lib/remoteCsrf')
+  return {
+    ...actual,
+    fetchRemoteSession: (...args: unknown[]) =>
+      mockFetchRemoteSession.getMockImplementation()
+        ? mockFetchRemoteSession(...args)
+        : actual.fetchRemoteSession(...(args as [number?])),
+    apiFetch: (...args: unknown[]) =>
+      mockApiFetch.getMockImplementation()
+        ? mockApiFetch(...args)
+        : actual.apiFetch(...(args as [string, RequestInit?])),
+  }
+})
+
+vi.mock('./lib/nativeBridge', async () => {
+  const actual = await vi.importActual<typeof import('./lib/nativeBridge')>('./lib/nativeBridge')
+  return {
+    ...actual,
+    registerNativeApnsPush: (opts: Parameters<typeof actual.registerNativeApnsPush>[0]) =>
+      mockRegisterNativeApnsPush(opts),
+    unregisterNativeApnsPush: (fn: Parameters<typeof actual.unregisterNativeApnsPush>[0]) =>
+      mockUnregisterNativeApnsPush(fn),
+    isNativePushOptedOut: () => mockIsNativePushOptedOut(),
+  }
+})
+
+vi.mock('./lib/remoteSessionCleanup', async () => {
+  const actual = await vi.importActual<typeof import('./lib/remoteSessionCleanup')>(
+    './lib/remoteSessionCleanup',
+  )
+  return {
+    ...actual,
+    clearAllRemoteClientState: () => mockClearAllRemoteClientState(),
+    clearRemoteSessionData: () => mockClearAllRemoteClientState(),
+  }
+})
 
 vi.mock('./lib/api', () => ({
   api: {
@@ -270,5 +331,419 @@ describe('App live grants and locks feeds (→3191)', () => {
 
     expect(useGrantsStore.getState().grants.map((g) => g.id)).toEqual(['g1'])
     expect(useLocksStore.getState().locks.map((l) => l.name)).toEqual(['app/src/x.ts'])
+  })
+})
+
+describe('App native iOS boot, compatibility, Demo Mode, expiry notice, and APNs push', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    exitDemoMode()
+    mockIsNativeIos.mockReturnValue(false)
+    mockHydrateNativeAuth.mockResolvedValue({ origin: null, token: null })
+    mockFetchRemoteSession.mockReset()
+    mockApiFetch.mockReset()
+    mockRegisterNativeApnsPush.mockResolvedValue({ ok: true })
+    mockUnregisterNativeApnsPush.mockResolvedValue(undefined)
+    mockIsNativePushOptedOut.mockResolvedValue(false)
+    mockClearAllRemoteClientState.mockResolvedValue(undefined)
+    localStorage.clear()
+    useAppStore.setState({
+      hydrated: true,
+      onboarded: true,
+      enterpriseEnabled: false,
+      chatOpen: false,
+    } as never)
+  })
+
+  afterEach(() => {
+    exitDemoMode()
+    mockFetchRemoteSession.mockReset()
+    mockApiFetch.mockReset()
+    window.history.pushState({}, '', '/')
+  })
+
+  it('calls hydrateNativeAuth() BEFORE fetchRemoteSession() on native iOS boot and routes straight to RemotePairingScreen when unconfigured', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    const callOrder: string[] = []
+    mockHydrateNativeAuth.mockImplementation(async () => {
+      callOrder.push('hydrateNativeAuth')
+      return { origin: null, token: null }
+    })
+    mockFetchRemoteSession.mockImplementation(async () => {
+      callOrder.push('fetchRemoteSession')
+      return {
+        is_remote: true,
+        remote: true,
+        authenticated: false,
+        paired: false,
+        enabled: true,
+        unconfigured: true,
+      }
+    })
+
+    render(<App />)
+
+    expect(await screen.findByTestId('remote-pairing-screen')).toBeInTheDocument()
+    expect(screen.queryByTestId('remote-connecting-screen')).not.toBeInTheDocument()
+    expect(callOrder).toEqual(['hydrateNativeAuth', 'fetchRemoteSession'])
+  })
+
+  it('shows Switch Mac and Try Demo Mode buttons on connection_error screen and dispatches youros-session-switch on Switch Mac', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockFetchRemoteSession.mockResolvedValue({
+      is_remote: true,
+      remote: true,
+      authenticated: false,
+      paired: false,
+      enabled: true,
+      connection_error: true,
+    })
+
+    const switchListener = vi.fn()
+    window.addEventListener('youros-session-switch', switchListener)
+
+    try {
+      render(<App />)
+
+      expect(await screen.findByTestId('remote-connecting-screen')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Switch Mac' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Try Demo Mode' })).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Switch Mac' }))
+
+      expect(await screen.findByTestId('remote-pairing-screen')).toBeInTheDocument()
+      expect(mockClearAllRemoteClientState).toHaveBeenCalledTimes(1)
+      expect(switchListener).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('youros-session-switch', switchListener)
+    }
+  })
+
+  it('shows plain-English incompatibility screens for mac_outdated and app_outdated', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockFetchRemoteSession.mockResolvedValue({
+      is_remote: true,
+      remote: true,
+      authenticated: true,
+      paired: true,
+      enabled: true,
+      incompatible: 'mac_outdated',
+    })
+
+    const { unmount } = render(<App />)
+    const macScreen = await screen.findByTestId('remote-incompatible-screen')
+    expect(macScreen).toHaveTextContent('Update yourOS on your Mac')
+    expect(screen.getByRole('button', { name: 'Switch Mac' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try Demo Mode' })).toBeInTheDocument()
+    unmount()
+
+    mockFetchRemoteSession.mockResolvedValue({
+      is_remote: true,
+      remote: true,
+      authenticated: true,
+      paired: true,
+      enabled: true,
+      incompatible: 'app_outdated',
+    })
+
+    render(<App />)
+    const appScreen = await screen.findByTestId('remote-incompatible-screen')
+    expect(appScreen).toHaveTextContent('Update this app')
+    expect(appScreen).toHaveTextContent(/App Store/i)
+  })
+
+  it('shows a gentle dismissible pairing expiry notice when expires_at is within 3 days', async () => {
+    const twoDaysFromNow = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString()
+    mockFetchRemoteSession.mockResolvedValue({
+      is_remote: true,
+      remote: true,
+      authenticated: true,
+      paired: true,
+      enabled: true,
+      permission: 'control',
+      device_id: 'dev-expiring',
+      expires_at: twoDaysFromNow,
+      incompatible: null,
+    })
+
+    render(<App />)
+
+    const notice = await screen.findByTestId('pairing-expiry-notice')
+    expect(notice).toHaveTextContent(/expires/i)
+
+    fireEvent.click(screen.getByRole('button', { name: /dismiss/i }))
+    expect(screen.queryByTestId('pairing-expiry-notice')).not.toBeInTheDocument()
+  })
+
+  it('mounts DemoModeBanner when entering Demo Mode and returns to Pairing on Pair your Mac', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockFetchRemoteSession.mockImplementation(async () => ({
+      is_remote: true,
+      remote: true,
+      authenticated: false,
+      paired: false,
+      enabled: true,
+      unconfigured: true,
+    }))
+
+    const switchListener = vi.fn()
+    window.addEventListener('youros-session-switch', switchListener)
+
+    try {
+      render(<App />)
+      expect(await screen.findByTestId('remote-pairing-screen')).toBeInTheDocument()
+
+      act(() => {
+        enterDemoMode()
+      })
+
+      expect(await screen.findByTestId('demo-mode-banner')).toBeInTheDocument()
+      expect(await screen.findByTestId('page-dashboard')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId('demo-mode-pair-button'))
+
+      expect(await screen.findByTestId('remote-pairing-screen')).toBeInTheDocument()
+      expect(screen.queryByTestId('demo-mode-banner')).not.toBeInTheDocument()
+      expect(switchListener).toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('youros-session-switch', switchListener)
+    }
+  })
+
+  it('registers native APNs push when paired as control or interact on native iOS, and opens chat on notification tap', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockApiFetch.mockResolvedValue(new Response(JSON.stringify({ result: 'ok' }), { status: 200 }))
+    mockFetchRemoteSession.mockResolvedValue({
+      is_remote: true,
+      remote: true,
+      authenticated: true,
+      paired: true,
+      enabled: true,
+      permission: 'interact',
+      device_id: 'dev-ios-push',
+      incompatible: null,
+    })
+
+    render(<App />)
+    expect(await screen.findByTestId('page-dashboard')).toBeInTheDocument()
+
+    await waitFor(() => {
+      expect(mockRegisterNativeApnsPush).toHaveBeenCalledTimes(1)
+    })
+
+    const opts = mockRegisterNativeApnsPush.mock.calls[0][0] as {
+      registerWithMac: (payload: { apns_token: string; relay_token: string; environment: 'sandbox' | 'production' }) => Promise<void>
+      onNotificationTap?: (eventType: string) => void
+    }
+
+    await opts.registerWithMac({
+      apns_token: 'abc123',
+      relay_token: 'relay-xyz',
+      environment: 'production',
+    })
+    expect(mockApiFetch).toHaveBeenCalledWith(
+      '/api/push/register-apns',
+      expect.objectContaining({
+        method: 'POST',
+      }),
+    )
+
+    act(() => {
+      opts.onNotificationTap?.('approval_needed')
+    })
+    expect(useAppStore.getState().chatOpen).toBe(true)
+  })
+
+  it('does not register native APNs push when paired as view-only on native iOS', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockFetchRemoteSession.mockResolvedValue({
+      is_remote: true,
+      remote: true,
+      authenticated: true,
+      paired: true,
+      enabled: true,
+      permission: 'view',
+      device_id: 'dev-ios-view',
+      incompatible: null,
+    })
+
+    render(<App />)
+    expect(await screen.findByTestId('page-dashboard')).toBeInTheDocument()
+    await Promise.resolve()
+    expect(mockRegisterNativeApnsPush).not.toHaveBeenCalled()
+  })
+
+  it('renders DemoModeBanner and pairing-expiry-notice as fixed z-[70] overlays above TopBar and ChatPanel', async () => {
+    const twoDaysFromNow = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString()
+    mockFetchRemoteSession.mockResolvedValue({
+      is_remote: true,
+      remote: true,
+      authenticated: true,
+      paired: true,
+      enabled: true,
+      permission: 'control',
+      device_id: 'dev-overlay',
+      expires_at: twoDaysFromNow,
+      incompatible: null,
+    })
+
+    const { unmount } = render(<App />)
+    const expiryBanner = await screen.findByTestId('pairing-expiry-notice')
+    expect(expiryBanner.className).toContain('fixed')
+    expect(expiryBanner.className).toContain('z-[70]')
+    expect(screen.getByRole('button', { name: /dismiss/i })).toHaveTextContent('×')
+    unmount()
+
+    act(() => {
+      enterDemoMode()
+    })
+    render(<App />)
+    const demoBanner = await screen.findByTestId('demo-mode-banner')
+    expect(demoBanner.className).toContain('fixed')
+    expect(demoBanner.className).toContain('z-[70]')
+    expect(screen.getByTestId('demo-mode-pair-button')).toBeInTheDocument()
+  })
+
+  it('shows Keychain recovery screen when hydrateNativeAuth throws or returns keychainError instead of stalling on Loading', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    useAppStore.setState({ hydrated: false, onboarded: false } as never)
+    mockHydrateNativeAuth.mockRejectedValueOnce(new Error('errSecInteractionNotAllowed'))
+
+    const { unmount } = render(<App />)
+    const screenEl = await screen.findByTestId('keychain-error-screen')
+    expect(screenEl).toHaveTextContent('Could not read your saved Mac connection')
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Pair a Mac' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try Demo Mode' })).toBeInTheDocument()
+
+    // Clicking Pair a Mac recovers cleanly to RemotePairingScreen
+    fireEvent.click(screen.getByRole('button', { name: 'Pair a Mac' }))
+    expect(await screen.findByTestId('remote-pairing-screen')).toBeInTheDocument()
+    unmount()
+
+    // Also handles keychainError field returned from hydrateNativeAuth()
+    mockHydrateNativeAuth.mockResolvedValueOnce({
+      origin: null,
+      token: null,
+      keychainError: 'Keychain locked',
+    } as never)
+    render(<App />)
+    expect(await screen.findByTestId('keychain-error-screen')).toHaveTextContent(
+      'Could not read your saved Mac connection',
+    )
+  })
+
+  it('does NOT auto-open mobile ChatPanel when booting with view-only permission', async () => {
+    const prevWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 })
+    try {
+      mockIsNativeIos.mockReturnValue(true)
+      mockFetchRemoteSession.mockResolvedValue({
+        is_remote: true,
+        remote: true,
+        authenticated: true,
+        paired: true,
+        enabled: true,
+        permission: 'view',
+        device_id: 'dev-view-mobile',
+        incompatible: null,
+      })
+
+      render(<App />)
+      expect(await screen.findByTestId('page-dashboard')).toBeInTheDocument()
+      expect(useAppStore.getState().chatOpen).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: prevWidth })
+    }
+  })
+
+  it('calls POST /api/remote-access/logout, unregisters APNs, and clears per-Mac chat caches on Switch Mac', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockApiFetch.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    localStorage.setItem('myos-chat-messages', JSON.stringify([{ id: '1', role: 'user', content: 'old' }]))
+    localStorage.setItem(
+      'myos-chat-messages:https://mac-a.tail1234.ts.net',
+      JSON.stringify({ origin: 'https://mac-a.tail1234.ts.net', messages: [{ id: '2', role: 'user', content: 'mac A secret' }] }),
+    )
+    mockFetchRemoteSession.mockResolvedValue({
+      is_remote: true,
+      remote: true,
+      authenticated: false,
+      paired: false,
+      enabled: true,
+      connection_error: true,
+    })
+
+    render(<App />)
+    expect(await screen.findByTestId('remote-connecting-screen')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch Mac' }))
+
+    expect(await screen.findByTestId('remote-pairing-screen')).toBeInTheDocument()
+    expect(mockUnregisterNativeApnsPush).toHaveBeenCalledTimes(1)
+    expect(mockApiFetch).toHaveBeenCalledWith(
+      '/api/remote-access/logout',
+      expect.objectContaining({ method: 'POST' }),
+    )
+    expect(localStorage.getItem('myos-chat-messages')).toBeNull()
+    expect(localStorage.getItem('myos-chat-messages:https://mac-a.tail1234.ts.net')).toBeNull()
+    expect(mockClearAllRemoteClientState).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips auto-registering APNs push on boot when isNativePushOptedOut() is true', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockIsNativePushOptedOut.mockResolvedValue(true)
+    mockFetchRemoteSession.mockResolvedValue({
+      is_remote: true,
+      remote: true,
+      authenticated: true,
+      paired: true,
+      enabled: true,
+      permission: 'control',
+      device_id: 'dev-opted-out',
+      incompatible: null,
+    })
+
+    render(<App />)
+    expect(await screen.findByTestId('page-dashboard')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(mockIsNativePushOptedOut).toHaveBeenCalled()
+    })
+    expect(mockRegisterNativeApnsPush).not.toHaveBeenCalled()
+  })
+
+  it('clears cached per-Mac chat history when expired session returns to Pairing or leaving Demo Mode', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    localStorage.setItem(
+      'myos-chat-messages:https://mac-a.tail1234.ts.net',
+      JSON.stringify({ origin: 'https://mac-a.tail1234.ts.net', messages: [{ id: '1', role: 'user', content: 'Mac A' }] }),
+    )
+    mockFetchRemoteSession.mockResolvedValue({
+      is_remote: true,
+      remote: true,
+      authenticated: false,
+      paired: false,
+      enabled: true,
+    })
+
+    const { unmount } = render(<App />)
+    expect(await screen.findByTestId('remote-pairing-screen')).toBeInTheDocument()
+    expect(localStorage.getItem('myos-chat-messages:https://mac-a.tail1234.ts.net')).toBeNull()
+    unmount()
+
+    // Leaving Demo Mode for Pairing also clears any stale chat cache
+    localStorage.setItem(
+      'myos-chat-messages:https://mac-b.tail5678.ts.net',
+      JSON.stringify({ origin: 'https://mac-b.tail5678.ts.net', messages: [{ id: '2', role: 'user', content: 'Mac B' }] }),
+    )
+    act(() => {
+      enterDemoMode()
+    })
+    render(<App />)
+    expect(await screen.findByTestId('demo-mode-banner')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('demo-mode-pair-button'))
+    expect(await screen.findByTestId('remote-pairing-screen')).toBeInTheDocument()
+    expect(localStorage.getItem('myos-chat-messages:https://mac-b.tail5678.ts.net')).toBeNull()
   })
 })

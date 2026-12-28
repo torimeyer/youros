@@ -3,21 +3,19 @@
  *
  * Handles two things:
  * 1. Push notifications: listens for push events and shows native OS notifications
- * 2. Offline mode: caches the app shell and recent API data so the app works offline
+ * 2. App shell caching: caches static application assets only (never /api/* data)
  *
  * Caching strategy:
- * - Navigation requests (HTML): network-first. This ensures the browser always
- *   gets the latest index.html after a deploy or restart. Falls back to cache
- *   when offline.
- * - Static assets (JS/CSS/images): cache-first. Vite hashes filenames, so a
- *   new deploy produces new URLs. Stale entries are harmless and get cleaned
- *   up on the next service worker activate.
- * - API GET requests: network-first with cache fallback for offline use.
+ * - API requests (/api/*): network-only, never persisted in Cache Storage so
+ *   sensitive remote session data is never left behind on a shared or mobile device.
+ * - Navigation requests (HTML): network-first. Ensures the browser always gets
+ *   the latest index.html after a deploy or restart, falling back to cache offline.
+ * - Static assets (JS/CSS/images/fonts): cache-first. Vite hashes filenames, so
+ *   a new deploy produces new URLs and stale entries are cleaned up on activate.
  */
 
-// Cache names. Bump the version suffix to bust stale caches on deploy.
-var SHELL_CACHE = 'myos-shell-v2';
-var DATA_CACHE = 'myos-data-v1';
+// Cache name. Bump the version suffix to bust stale caches on deploy.
+var SHELL_CACHE = 'myos-shell-v3';
 
 // App shell files to cache on install.
 var SHELL_FILES = [
@@ -25,15 +23,7 @@ var SHELL_FILES = [
   '/index.html',
 ];
 
-// API paths whose GET responses we cache for offline use.
-var CACHEABLE_API_PATHS = [
-  '/api/tasks',
-  '/api/dashboard',
-  '/api/notifications',
-  '/api/notifications/unread/count',
-  '/api/agents',
-  '/api/health',
-];
+var GENERIC_LOCKSCREEN_BODY = 'You have a new update in yourOS';
 
 // ---------------------------------------------------------------
 // Install: pre-cache the app shell
@@ -49,10 +39,10 @@ self.addEventListener('install', function (event) {
 });
 
 // ---------------------------------------------------------------
-// Activate: clean up old caches
+// Activate: clean up old caches (including any legacy API data caches)
 // ---------------------------------------------------------------
 self.addEventListener('activate', function (event) {
-  var currentCaches = [SHELL_CACHE, DATA_CACHE];
+  var currentCaches = [SHELL_CACHE];
   event.waitUntil(
     caches.keys().then(function (names) {
       return Promise.all(
@@ -69,30 +59,27 @@ self.addEventListener('activate', function (event) {
 });
 
 // ---------------------------------------------------------------
-// Fetch: network-first for navigation, cache-first for assets,
-//        network-first for API
+// Fetch: network-only for /api/*, network-first for navigation,
+//        cache-first for static assets
 // ---------------------------------------------------------------
 self.addEventListener('fetch', function (event) {
   var url = new URL(event.request.url);
 
-  // Only handle same-origin requests
+  // Only handle same-origin GET requests
   if (url.origin !== self.location.origin) return;
+  if (event.request.method !== 'GET') return;
 
   // Skip WebSocket upgrade requests
   if (event.request.headers.get('Upgrade') === 'websocket') return;
 
-  // API requests: network-first with cache fallback
+  // Never cache /api/* responses in Cache Storage
   if (url.pathname.startsWith('/api/')) {
-    if (event.request.method === 'GET' && isCacheableApiPath(url.pathname)) {
-      event.respondWith(networkFirstThenCache(event.request));
-    }
     return;
   }
 
   // Navigation requests (HTML pages): ALWAYS network-first.
-  // This is the key fix. Without this, after a deploy or restart the
-  // browser would serve the old cached index.html which references old
-  // JS/CSS bundle URLs, so no code changes would appear until hard refresh.
+  // Without this, after a deploy or restart the browser would serve
+  // the old cached index.html referencing stale JS/CSS bundle URLs.
   if (event.request.mode === 'navigate') {
     event.respondWith(networkFirstThenCache(event.request));
     return;
@@ -102,13 +89,6 @@ self.addEventListener('fetch', function (event) {
   // Vite content-hashes filenames, so new deploys produce new URLs.
   event.respondWith(cacheFirstThenNetwork(event.request));
 });
-
-function isCacheableApiPath(pathname) {
-  for (var i = 0; i < CACHEABLE_API_PATHS.length; i++) {
-    if (pathname === CACHEABLE_API_PATHS[i]) return true;
-  }
-  return false;
-}
 
 function cacheFirstThenNetwork(request) {
   return caches.match(request).then(function (cached) {
@@ -122,8 +102,6 @@ function cacheFirstThenNetwork(request) {
       }
       return response;
     }).catch(function () {
-      // If both cache and network fail for a navigation request,
-      // serve the cached index.html (SPA fallback)
       if (request.mode === 'navigate') {
         return caches.match('/index.html');
       }
@@ -136,9 +114,7 @@ function networkFirstThenCache(request) {
   return fetch(request).then(function (response) {
     if (response.ok) {
       var clone = response.clone();
-      // Use the right cache bucket depending on the request type
-      var bucket = request.url.indexOf('/api/') !== -1 ? DATA_CACHE : SHELL_CACHE;
-      caches.open(bucket).then(function (cache) {
+      caches.open(SHELL_CACHE).then(function (cache) {
         cache.put(request, clone);
       });
     }
@@ -158,11 +134,18 @@ function networkFirstThenCache(request) {
       if (request.mode === 'navigate') {
         return caches.match('/index.html');
       }
-      return new Response(
-        JSON.stringify({ error: 'offline', detail: 'No cached data available' }),
-        { status: 503, headers: { 'Content-Type': 'application/json' } }
-      );
+      return new Response('Offline', { status: 503, statusText: 'Offline' });
     });
+  });
+}
+
+function clearAllCaches() {
+  return caches.keys().then(function (names) {
+    return Promise.all(
+      names.map(function (name) {
+        return caches.delete(name);
+      })
+    );
   });
 }
 
@@ -180,15 +163,17 @@ self.addEventListener('push', function (event) {
     }
   }
 
+  var notificationBody = data.genericPreview === true
+    ? GENERIC_LOCKSCREEN_BODY
+    : data.body;
+
   var options = {
-    body: data.body,
-    icon: '/favicon.svg',
-    badge: '/favicon.svg',
+    body: notificationBody,
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
     tag: data.tag || 'youros',
     renotify: false,
-    // Keep web push unobtrusive: no audible alert and no re-alert on repeat
-    // pushes. The in-app toast already surfaces the event visually.
-    silent: true,
+    silent: data.silent === true,
     data: { url: data.url || '/' },
   };
 
@@ -225,17 +210,21 @@ self.addEventListener('notificationclick', function (event) {
 // Message: allow the main thread to communicate with the SW
 // ---------------------------------------------------------------
 self.addEventListener('message', function (event) {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
+  if (!event.data) return;
+
+  if (event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+    return;
   }
-  if (event.data && event.data.type === 'CACHE_URLS') {
-    var urls = event.data.urls || [];
-    caches.open(DATA_CACHE).then(function (cache) {
-      urls.forEach(function (url) {
-        fetch(url).then(function (resp) {
-          if (resp.ok) cache.put(url, resp);
-        }).catch(function () {});
-      });
+
+  if (event.data.type === 'CLEAR_REMOTE_SESSION') {
+    var cleanup = clearAllCaches().then(function () {
+      if (event.ports && event.ports[0]) {
+        event.ports[0].postMessage({ ok: true });
+      }
     });
+    if (typeof event.waitUntil === 'function') {
+      event.waitUntil(cleanup);
+    }
   }
 });

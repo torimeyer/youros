@@ -326,7 +326,7 @@ describe('Sprint 1 UX fixes - Mobile chat default, TopBar geometry, ChatPanel do
     const header = document.querySelector('header') as HTMLElement
     expect(header.style.left).toBe('0px')
     expect(header.style.right).toBe('0px')
-    expect(header.className).toContain('pl-16')
+    expect(header.className).toContain('pl-[max(4rem,calc(1rem+env(safe-area-inset-left,0px)))]')
   })
 
   it('ChatPanel docks on the left when sidebarPosition is right, has aria-label on close button, and says tasks by default', () => {

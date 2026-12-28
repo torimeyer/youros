@@ -7,6 +7,10 @@ import {
   ACTIVE_HEARTBEAT_FRESHNESS_MS,
 } from '../lib/agentUtils'
 import { api } from '../lib/api'
+import { apiFetch } from '../lib/remoteCsrf'
+import { isDemoMode } from '../lib/demoMode'
+import { isNativeIos } from '../lib/serverOrigin'
+import { onAppResume } from '../lib/nativeBridge'
 
 function isDocumentHidden(): boolean {
   return typeof document !== 'undefined' && Boolean(document.hidden)
@@ -46,6 +50,7 @@ export function isLiveFeedAgent(agent: RunningAgent, now: number = Date.now()): 
 
 const FALLBACK_DELAY_MS = 3000
 const FALLBACK_POLL_MS = 2000
+export const NATIVE_POLL_MS = 10_000
 // A burst of agent events (spawn wave, sweep) collapses into one refetch.
 const REFETCH_COALESCE_MS = 200
 
@@ -81,10 +86,20 @@ export function useRunningAgentsFeed() {
   // itself comes from the REST endpoint on every agent event.
   const refetchSnapshot = useCallback(async () => {
     const seq = ++reqSeqRef.current
+    const useDirectApiFetch = isNativeIos() || isDemoMode()
     try {
-      const data = await api.get<{ agents?: RunningAgent[] } | RunningAgent[]>(
-        '/agents?user_spawned_only=true',
-      )
+      let data: { agents?: RunningAgent[] } | RunningAgent[]
+      if (useDirectApiFetch) {
+        const res = await apiFetch('/api/agents?user_spawned_only=true')
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`)
+        }
+        data = (await res.json()) as { agents?: RunningAgent[] } | RunningAgent[]
+      } else {
+        data = await api.get<{ agents?: RunningAgent[] } | RunningAgent[]>(
+          '/agents?user_spawned_only=true',
+        )
+      }
       if (!mountedRef.current || seq < lastAppliedSeqRef.current) return
       const list: RunningAgent[] | null = Array.isArray(data)
         ? data
@@ -97,6 +112,9 @@ export function useRunningAgentsFeed() {
       }
       lastAppliedSeqRef.current = seq
       setPollFailed(false)
+      if (useDirectApiFetch) {
+        setIsConnected(true)
+      }
       // Compare with the actual store (which also receives optimistic spawns).
       // Its setter preserves references on identical snapshots.
       const now = Date.now()
@@ -120,8 +138,38 @@ export function useRunningAgentsFeed() {
     }, REFETCH_COALESCE_MS)
   }, [refetchSnapshot])
 
-  // Subscribe to the consolidated event stream (SSE).
+  // Subscribe to the consolidated event stream (SSE) on web, or use 10s
+  // polling via apiFetch on native iOS and local fixtures in Demo Mode.
   useEffect(() => {
+    if (isDemoMode()) {
+      void refetchSnapshot()
+      return () => {
+        if (refetchTimerRef.current !== null) {
+          clearTimeout(refetchTimerRef.current)
+          refetchTimerRef.current = null
+        }
+      }
+    }
+
+    if (isNativeIos()) {
+      void refetchSnapshot()
+      const timer = setInterval(() => {
+        if (isDocumentHidden()) return
+        void refetchSnapshot()
+      }, NATIVE_POLL_MS)
+      const offResume = onAppResume(() => {
+        void refetchSnapshot()
+      })
+      return () => {
+        clearInterval(timer)
+        offResume()
+        if (refetchTimerRef.current !== null) {
+          clearTimeout(refetchTimerRef.current)
+          refetchTimerRef.current = null
+        }
+      }
+    }
+
     if (typeof EventSource === 'undefined') {
       // No SSE in this environment (jsdom, very old browsers): the REST
       // fallback below keeps the panel populated.
@@ -234,8 +282,8 @@ export function useRunningAgentsFeed() {
       }
     }
 
-    if (isHealthy) {
-      // Stream connected and latest snapshot succeeded: stop fallback polling
+    if (isHealthy || isNativeIos() || isDemoMode()) {
+      // Stream connected (or native iOS / Demo Mode manages its own fetch cadence): stop fallback polling
       stopFallbackPolling()
       return
     }

@@ -96,7 +96,10 @@ describe('MySetup', () => {
     fireEvent.click(downloadBtn)
 
     await waitFor(() => {
-      expect(global.fetch).toHaveBeenCalledWith('/api/my-setup/export?format=json')
+      expect(global.fetch).toHaveBeenCalledWith(
+        '/api/my-setup/export?format=json',
+        expect.objectContaining({ method: 'GET' }),
+      )
     })
   })
 

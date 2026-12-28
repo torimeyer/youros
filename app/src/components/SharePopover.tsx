@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import Icon from './Icon';
 import { api } from '../lib/api';
+import { getServerOrigin } from '../lib/serverOrigin';
 
 interface ShareResponse {
   token: string;
@@ -40,8 +41,10 @@ export default function SharePopover({ shareType, contentIds, title, onClose }: 
         });
         if (!cancelled) {
           // The server now returns a relative path like "/share/xyz".
-          // Prepend the frontend origin so the copied URL actually works.
-          const path = res.url.startsWith('http') ? res.url : `${window.location.origin}${res.url}`;
+          // Prepend the paired Mac origin on native iOS (or window.location.origin on web)
+          // so the copied URL never starts with capacitor://localhost.
+          const baseOrigin = getServerOrigin() || window.location.origin;
+          const path = res.url.startsWith('http') ? res.url : `${baseOrigin}${res.url}`;
           setUrl(path);
           setToken(res.token);
         }

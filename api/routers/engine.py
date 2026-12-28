@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel
 
 from services.engine_ownership import (
     ENGINE_API_SCHEMA_VERSION,
     build_current_identity,
+    compute_challenge_hmac,
     evaluate_adoption,
     get_rollback_plan,
     get_uptime_seconds,
@@ -30,6 +31,12 @@ class AdoptCheckRequest(BaseModel):
     caller_protocol: Optional[str] = None
 
 
+class VerifyChallengeRequest(BaseModel):
+    """Challenge nonce payload used to cryptographically verify engine ownership."""
+
+    nonce: Optional[str] = None
+
+
 @router.get("/identity")
 async def get_engine_identity() -> dict[str, Any]:
     """Return the verified identity of this running yourOS engine."""
@@ -39,6 +46,39 @@ async def get_engine_identity() -> dict[str, Any]:
         **identity,
         "uptime_seconds": get_uptime_seconds(),
         "owner_record_present": owner_record is not None,
+    }
+
+
+@router.post("/verify-challenge")
+async def post_verify_challenge(
+    body: Optional[VerifyChallengeRequest] = Body(default=None),
+) -> dict[str, Any]:
+    """Prove possession of the 0600 engine_auth_secret via HMAC-SHA256."""
+    raw_nonce = body.nonce if body is not None else None
+    if not isinstance(raw_nonce, str):
+        raise HTTPException(
+            status_code=400,
+            detail="A valid challenge nonce (16 to 128 URL-safe ASCII characters) is required.",
+        )
+
+    identity = build_current_identity()
+    try:
+        hmac_digest = compute_challenge_hmac(
+            raw_nonce,
+            identity["instance_id"],
+            identity["port"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "service": identity["service"],
+        "instance_id": identity["instance_id"],
+        "pid": identity["pid"],
+        "port": identity["port"],
+        "protocol": identity["protocol"],
+        "api_schema_version": identity["api_schema_version"],
+        "hmac_sha256": hmac_digest,
     }
 
 

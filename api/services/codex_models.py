@@ -9,6 +9,7 @@ on clean machines or CI where no Codex cache exists.
 from __future__ import annotations
 
 import json
+import os
 import tomllib
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -52,7 +53,32 @@ _NON_CHAT_PREFIXES: tuple[str, ...] = (
 
 
 def _resolve_codex_dir(codex_dir: Optional[Path] = None) -> Path:
-    return Path(codex_dir) if codex_dir is not None else (Path.home() / ".codex")
+    """Return the Codex folder whose model list matches what chat really runs.
+
+    Order: an explicit folder, then a non-blank ``CODEX_HOME``, then the
+    private ``youros_home()/codex-home`` folder that ``codex_provider`` hands
+    to Codex (when it holds a cache or config). A development profile with
+    ``YOUROS_HOME`` set always stays inside that private folder so it never
+    reads the person's real ``~/.codex``. Otherwise fall back to ``~/.codex``.
+    """
+    if codex_dir is not None:
+        return Path(codex_dir)
+    env_home = (os.environ.get("CODEX_HOME") or "").strip()
+    if env_home:
+        if env_home == "~":
+            return Path.home()
+        if env_home.startswith("~/"):
+            return Path.home() / env_home[2:]
+        return Path(env_home)
+    from services.youros_paths import youros_home
+
+    private_home = youros_home() / "codex-home"
+    if (private_home / "models_cache.json").is_file() or (private_home / "config.toml").is_file():
+        return private_home
+    profile = (os.environ.get("YOUROS_RUNTIME_PROFILE") or "").strip().lower()
+    if profile == "development" and (os.environ.get("YOUROS_HOME") or "").strip():
+        return private_home
+    return Path.home() / ".codex"
 
 
 def _is_chat_capable(entry: Any) -> bool:

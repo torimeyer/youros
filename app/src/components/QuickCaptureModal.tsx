@@ -11,14 +11,16 @@ export interface CaptureClassifyResponse {
   text?: string
   title?: string
   clean_text?: string
-  priority?: TaskPriority
-  section?: string
+  priority?: TaskPriority | null
+  section?: string | null
   fire_at_utc?: string | null
+  fire_at_local?: string | null
   time_label?: string | null
   has_time?: boolean
   repo_path?: string | null
   repo_name?: string | null
-  confidence?: number
+  confidence?: number | 'high' | 'medium' | string
+  redacted_secrets?: boolean
   reason?: string
 }
 
@@ -29,6 +31,14 @@ export interface CaptureCommitResponse {
   message?: string
 }
 
+export interface QuickCaptureInitialContext {
+  url?: string
+  appName?: string
+  windowTitle?: string
+  repoPath?: string
+  repoName?: string
+}
+
 export interface QuickCaptureModalProps {
   open: boolean
   onClose: () => void
@@ -36,6 +46,7 @@ export interface QuickCaptureModalProps {
   initialUrl?: string
   initialAppName?: string
   initialRepo?: string
+  initialContext?: QuickCaptureInitialContext
   onSaved?: (result: CaptureCommitResponse) => void
 }
 
@@ -70,6 +81,17 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return typeof ctor === 'function' ? (ctor as SpeechRecognitionCtor) : null
 }
 
+function getBrowserTimeZone(): string | undefined {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
+  } catch {
+    return undefined
+  }
+}
+
+const LOCAL_ISO_WALL_CLOCK_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:[+-]\d{2}:?\d{2})?$/
+
 function formatReminderPreview(isoUtc?: string | null): string {
   if (!isoUtc) return ''
   const parsed = new Date(isoUtc)
@@ -84,6 +106,34 @@ function formatReminderPreview(isoUtc?: string | null): string {
   } catch {
     return isoUtc
   }
+}
+
+function formatLocalReminderPreview(rawLocal?: string | null): string {
+  const trimmed = (rawLocal ?? '').trim()
+  if (!trimmed) return ''
+  const wallMatch = LOCAL_ISO_WALL_CLOCK_RE.exec(trimmed)
+  if (wallMatch) {
+    const year = Number(wallMatch[1])
+    const month = Number(wallMatch[2])
+    const day = Number(wallMatch[3])
+    const hour = Number(wallMatch[4])
+    const minute = Number(wallMatch[5])
+    const utcWall = new Date(Date.UTC(year, month - 1, day, hour, minute))
+    if (!Number.isNaN(utcWall.getTime())) {
+      try {
+        return utcWall.toLocaleString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+          timeZone: 'UTC',
+        })
+      } catch {
+        return trimmed
+      }
+    }
+  }
+  return formatReminderPreview(trimmed)
 }
 
 function normalizeKind(raw: unknown): CaptureKind | null {
@@ -114,8 +164,15 @@ export default function QuickCaptureModal({
   initialUrl = '',
   initialAppName = '',
   initialRepo = '',
+  initialContext,
   onSaved,
 }: QuickCaptureModalProps) {
+  const contextUrl = (initialUrl || initialContext?.url || '').trim()
+  const contextAppName = (initialAppName || initialContext?.appName || '').trim()
+  const contextWindowTitle = (initialContext?.windowTitle || '').trim()
+  const contextRepoPath = (initialContext?.repoPath || initialRepo || '').trim()
+  const contextRepoName = (initialContext?.repoName || '').trim()
+
   const [text, setText] = useState(initialText)
   const [kind, setKind] = useState<CaptureKind>('task')
   const [suggestedKind, setSuggestedKind] = useState<CaptureKind | null>(null)
@@ -123,8 +180,9 @@ export default function QuickCaptureModal({
   const [memorySection, setMemorySection] = useState<MemorySection>('Preferences')
   const [reminderTimeNote, setReminderTimeNote] = useState('')
   const [fireAtUtc, setFireAtUtc] = useState<string | null>(null)
-  const [repoPath, setRepoPath] = useState(initialRepo)
-  const [repoName, setRepoName] = useState('')
+  const [selectedRepoPath, setSelectedRepoPath] = useState(contextRepoPath)
+  const [inferredRepoPath, setInferredRepoPath] = useState('')
+  const [repoName, setRepoName] = useState(contextRepoName)
   const [isListening, setIsListening] = useState(false)
   const [interimPreview, setInterimPreview] = useState('')
   const [classifying, setClassifying] = useState(false)
@@ -137,6 +195,7 @@ export default function QuickCaptureModal({
   const speechRecRef = useRef<SpeechRecognition | null>(null)
   const baseTextRef = useRef('')
   const latestTextRef = useRef(initialText)
+  const selectedRepoPathRef = useRef(contextRepoPath)
   const userOverrodeKindRef = useRef(false)
   const userEditedPriorityRef = useRef(false)
   const userEditedSectionRef = useRef(false)
@@ -186,9 +245,12 @@ export default function QuickCaptureModal({
       setClassifying(true)
       try {
         const payload: Record<string, string> = { text: trimmed }
-        if (initialUrl.trim()) payload.url = initialUrl.trim()
-        if (initialAppName.trim()) payload.app_name = initialAppName.trim()
-        const activeRepo = (repoPath || initialRepo).trim()
+        const tz = getBrowserTimeZone()
+        if (tz) payload.time_zone = tz
+        if (contextUrl) payload.url = contextUrl
+        if (contextAppName) payload.app_name = contextAppName
+        if (contextWindowTitle) payload.window_title = contextWindowTitle
+        const activeRepo = (selectedRepoPathRef.current || contextRepoPath).trim()
         if (activeRepo) payload.repo_path = activeRepo
 
         const res = await api.post<CaptureClassifyResponse>(
@@ -212,22 +274,33 @@ export default function QuickCaptureModal({
         if (res.section && !userEditedSectionRef.current) {
           setMemorySection(normalizeSection(res.section))
         }
-        if (typeof res.fire_at_utc === 'string' && res.fire_at_utc) {
-          setFireAtUtc(res.fire_at_utc)
-          if (!userEditedTimeRef.current) {
-            setReminderTimeNote(
-              res.time_label || formatReminderPreview(res.fire_at_utc),
-            )
+        const nextFireUtc =
+          typeof res.fire_at_utc === 'string' && res.fire_at_utc.trim()
+            ? res.fire_at_utc.trim()
+            : null
+        setFireAtUtc(nextFireUtc)
+        if (!userEditedTimeRef.current) {
+          if (typeof res.time_label === 'string' && res.time_label.trim()) {
+            setReminderTimeNote(res.time_label.trim())
+          } else if (
+            typeof res.fire_at_local === 'string' &&
+            res.fire_at_local.trim()
+          ) {
+            setReminderTimeNote(formatLocalReminderPreview(res.fire_at_local))
+          } else if (nextFireUtc) {
+            setReminderTimeNote(formatReminderPreview(nextFireUtc))
+          } else {
+            setReminderTimeNote('')
           }
-        } else if (res.time_label && !userEditedTimeRef.current) {
-          setReminderTimeNote(res.time_label)
         }
-        if (res.repo_path && !repoPath) {
-          setRepoPath(res.repo_path)
-        }
-        if (res.repo_name) {
-          setRepoName(res.repo_name)
-        }
+        setInferredRepoPath(
+          typeof res.repo_path === 'string' ? res.repo_path.trim() : '',
+        )
+        setRepoName(
+          typeof res.repo_name === 'string' && res.repo_name.trim()
+            ? res.repo_name.trim()
+            : contextRepoName,
+        )
       } catch {
         // Keep manual selection usable if classifier endpoint is unavailable
       } finally {
@@ -236,7 +309,13 @@ export default function QuickCaptureModal({
         }
       }
     },
-    [initialUrl, initialAppName, initialRepo, repoPath],
+    [
+      contextUrl,
+      contextAppName,
+      contextWindowTitle,
+      contextRepoPath,
+      contextRepoName,
+    ],
   )
 
   // Reset modal state whenever opened
@@ -255,8 +334,10 @@ export default function QuickCaptureModal({
     setMemorySection('Preferences')
     setReminderTimeNote('')
     setFireAtUtc(null)
-    setRepoPath(initialRepo ?? '')
-    setRepoName('')
+    setSelectedRepoPath(contextRepoPath)
+    selectedRepoPathRef.current = contextRepoPath
+    setInferredRepoPath('')
+    setRepoName(contextRepoName)
     setIsListening(false)
     setInterimPreview('')
     setError('')
@@ -279,7 +360,15 @@ export default function QuickCaptureModal({
     return () => {
       window.clearTimeout(focusTimer)
     }
-  }, [open, initialText, initialRepo, clearDebounce, stopSpeechEngine, classifyText])
+  }, [
+    open,
+    initialText,
+    contextRepoPath,
+    contextRepoName,
+    clearDebounce,
+    stopSpeechEngine,
+    classifyText,
+  ])
 
   // Cleanup on unmount
   useEffect(() => {
@@ -387,10 +476,27 @@ export default function QuickCaptureModal({
       }
     }
 
-    recognition.onerror = () => {
+    recognition.onerror = (event: Event) => {
+      const errCode = (event as { error?: string })?.error
       speechRecRef.current = null
       setIsListening(false)
       setInterimPreview('')
+      if (!errCode || errCode === 'aborted' || errCode === 'no-speech') {
+        return
+      }
+      if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+        setError(
+          'Microphone access is blocked. Allow microphone access or type your note below.',
+        )
+      } else if (errCode === 'audio-capture') {
+        setError('No microphone was detected. Type your note below.')
+      } else if (errCode === 'network') {
+        setError(
+          'Voice transcription could not reach speech service. Type your note below.',
+        )
+      } else {
+        setError('Voice input is unavailable right now. Type your note below.')
+      }
     }
 
     speechRecRef.current = recognition
@@ -473,9 +579,20 @@ export default function QuickCaptureModal({
         kind,
         text: trimmed,
       }
+      const tz = getBrowserTimeZone()
+      if (tz) {
+        payload.time_zone = tz
+      }
+      const commitRepo = (
+        selectedRepoPath ||
+        inferredRepoPath ||
+        contextRepoPath
+      ).trim()
+      if (commitRepo) {
+        payload.repo_path = commitRepo
+      }
       if (kind === 'task') {
         payload.priority = priority
-        if (repoPath.trim()) payload.repo_path = repoPath.trim()
       } else if (kind === 'reminder') {
         if (fireAtUtc && !userEditedTimeRef.current) {
           payload.fire_at_utc = fireAtUtc
@@ -492,13 +609,14 @@ export default function QuickCaptureModal({
       } else if (kind === 'memory') {
         payload.section = memorySection
       }
-      if (initialUrl.trim()) {
-        payload.url = initialUrl.trim()
-        payload.source_ref = initialUrl.trim()
-      } else if (initialAppName.trim()) {
-        payload.source_ref = initialAppName.trim()
+      if (contextUrl) {
+        payload.url = contextUrl
+        payload.source_ref = contextUrl
+      } else if (contextAppName) {
+        payload.source_ref = contextAppName
       }
-      if (initialAppName.trim()) payload.app_name = initialAppName.trim()
+      if (contextAppName) payload.app_name = contextAppName
+      if (contextWindowTitle) payload.window_title = contextWindowTitle
 
       const res = await api.post<CaptureCommitResponse>('/capture/commit', payload)
       setSavedKind(kind)
@@ -523,6 +641,10 @@ export default function QuickCaptureModal({
     setMemorySection('Preferences')
     setReminderTimeNote('')
     setFireAtUtc(null)
+    setSelectedRepoPath(contextRepoPath)
+    selectedRepoPathRef.current = contextRepoPath
+    setInferredRepoPath('')
+    setRepoName(contextRepoName)
     setError('')
     setSavedKind(null)
     userOverrodeKindRef.current = false
@@ -548,8 +670,10 @@ export default function QuickCaptureModal({
 
   if (!open) return null
 
+  const displayRepoLabel =
+    repoName.trim() || selectedRepoPath.trim() || inferredRepoPath.trim()
   const hasContext = Boolean(
-    initialAppName.trim() || initialUrl.trim() || repoPath.trim() || repoName.trim(),
+    contextAppName || contextUrl || displayRepoLabel,
   )
 
   return (
@@ -691,22 +815,22 @@ export default function QuickCaptureModal({
 
               {hasContext && (
                 <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-                  {initialAppName.trim() && (
+                  {contextAppName && (
                     <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
                       <Icon name="apps" size={14} />
-                      <span>{initialAppName.trim()}</span>
+                      <span>{contextAppName}</span>
                     </span>
                   )}
-                  {(repoName.trim() || repoPath.trim()) && (
+                  {displayRepoLabel && (
                     <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
                       <Icon name="folder" size={14} />
-                      <span>{repoName.trim() || repoPath.trim()}</span>
+                      <span>{displayRepoLabel}</span>
                     </span>
                   )}
-                  {initialUrl.trim() && (
+                  {contextUrl && (
                     <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 max-w-full truncate">
                       <Icon name="link" size={14} />
-                      <span className="truncate">{initialUrl.trim()}</span>
+                      <span className="truncate">{contextUrl}</span>
                     </span>
                   )}
                 </div>

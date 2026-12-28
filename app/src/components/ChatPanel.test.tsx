@@ -3,6 +3,9 @@ import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
 import { ChatPanel } from './ChatPanel'
 import { useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
+import * as serverOrigin from '../lib/serverOrigin'
+import * as nativeBridge from '../lib/nativeBridge'
 
 // Mock the api module so chat history hydration does not hit fetch.
 // We resolve with an empty payload so the component falls back to its
@@ -1349,6 +1352,7 @@ describe('ChatPanel', () => {
         expect(await screen.findByText('Saved plan')).toBeVisible()
         expect(screen.getAllByText('One saved reply')).toHaveLength(1)
         expect(get.mock.calls.filter(([url]) => url.startsWith('/task-plan/chat'))).toHaveLength(1)
+        fireEvent.click(screen.getByTestId('session-switcher-trigger'))
         fireEvent.click(screen.getByText('Separate'))
         expect(screen.queryByText('Saved plan')).toBeNull()
       } finally {
@@ -1372,6 +1376,8 @@ describe('ChatPanel', () => {
       vi.mocked(api.delete).mockRejectedValueOnce(new Error('offline'))
       try {
         render(<ChatPanel />)
+        await screen.findByTestId('session-count-badge')
+        fireEvent.click(screen.getByTestId('session-switcher-trigger'))
         fireEvent.click(await screen.findByTestId('close-tab-gone'))
         expect(screen.queryByText('Close me')).toBeNull()
         expect(api.delete).toHaveBeenCalledWith('/chat/history/tabs/gone')
@@ -1800,12 +1806,14 @@ describe('ChatPanel', () => {
     it('multi-ai status pill clears when switching to an existing tab', async () => {
       const { rerender } = render(<ChatPanel />)
 
-      // Open a second tab first so there are two tabs in the bar.
+      // Open a second session first so there are two sessions in the switcher.
       fireEvent.click(screen.getByTestId('new-tab-button'))
 
-      // Switch back to the first tab (index 0).
-      const tabs = screen.getAllByTestId(/^tab-/)
-      fireEvent.click(tabs[0])
+      // Switch back to the first session (index 0).
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      const firstSheet = screen.getByTestId('chat-sessions-sheet')
+      const firstRows = Array.from(firstSheet.querySelectorAll('[data-testid^="tab-"]'))
+      fireEvent.click(firstRows[0])
 
       // Drive a multi-AI conversation on tab 0.
       mockLastMessage = {
@@ -1820,8 +1828,11 @@ describe('ChatPanel', () => {
       rerender(<ChatPanel />)
       expect(screen.getByTestId('multi-ai-status-pill')).toBeTruthy()
 
-      // Switch to the second tab — pill must vanish.
-      fireEvent.click(tabs[1])
+      // Switch to the second session: pill must vanish.
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      const secondSheet = screen.getByTestId('chat-sessions-sheet')
+      const secondRows = Array.from(secondSheet.querySelectorAll('[data-testid^="tab-"]'))
+      fireEvent.click(secondRows[1])
       await waitFor(() => {
         expect(screen.queryByTestId('multi-ai-status-pill')).toBeNull()
       })
@@ -3976,6 +3987,650 @@ describe('ChatPanel', () => {
       fireEvent.change(searchInput, { target: { value: '' } })
       expect(screen.queryByRole('status')).toBeNull()
       expect(screen.getByText('Type to search for GIFs')).toBeTruthy()
+    })
+  })
+
+  describe('persistent connection, per-session state, queued watchdog, and rename', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('keeps WebSocket connected when chatOpen becomes false and preserves tokens received while hidden', async () => {
+      const { rerender } = render(<ChatPanel />)
+
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'Work in background' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      const sentPayload = mockSend.mock.calls.find(c => c[0]?.messages)?.[0]
+      expect(sentPayload?.tab_id).toBeTruthy()
+
+      mockDisconnect.mockClear()
+
+      // Hide chat panel (switching to Tasks or Agents on mobile)
+      act(() => {
+        useAppStore.setState({ chatOpen: false })
+      })
+      rerender(<ChatPanel />)
+
+      expect(screen.queryByTestId('chat-input')).toBeNull()
+      expect(mockDisconnect).not.toHaveBeenCalled()
+
+      // Tokens arrive while hidden
+      mockLastMessage = { type: 'token', data: 'Completed while hidden.', tab_id: sentPayload.tab_id } as unknown as { type: string; data?: unknown }
+      rerender(<ChatPanel />)
+      mockLastMessage = { type: 'done', tab_id: sentPayload.tab_id } as unknown as { type: string; data?: unknown }
+      rerender(<ChatPanel />)
+
+      // Return to Chat: completed reply is immediately visible
+      act(() => {
+        useAppStore.setState({ chatOpen: true })
+      })
+      rerender(<ChatPanel />)
+
+      expect(screen.getByText('Completed while hidden.')).toBeTruthy()
+    })
+
+    it('preserves unsent composer draft per session when switching away and back', () => {
+      render(<ChatPanel />)
+
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'Unsent draft for session one' } })
+      expect(input).toHaveValue('Unsent draft for session one')
+
+      // Create second session: composer is cleared for the new session
+      fireEvent.click(screen.getByTestId('new-tab-button'))
+      expect(screen.getByTestId('chat-input')).toHaveValue('')
+
+      fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'Draft two' } })
+      expect(screen.getByTestId('chat-input')).toHaveValue('Draft two')
+
+      // Switch back to session one: original draft is restored
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      const sheetOne = screen.getByTestId('chat-sessions-sheet')
+      const rows = Array.from(sheetOne.querySelectorAll('[data-testid^="tab-"]'))
+      fireEvent.click(rows[0])
+      expect(screen.getByTestId('chat-input')).toHaveValue('Unsent draft for session one')
+
+      // Switch back to session two: second draft is also preserved
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      const sheetTwo = screen.getByTestId('chat-sessions-sheet')
+      const rowsAgain = Array.from(sheetTwo.querySelectorAll('[data-testid^="tab-"]'))
+      fireEvent.click(rowsAgain[1])
+      expect(screen.getByTestId('chat-input')).toHaveValue('Draft two')
+    })
+
+    it('marks session B as queued while session A is working and does not fire the 10s disconnect watchdog', () => {
+      vi.useFakeTimers()
+      const { rerender } = render(<ChatPanel />)
+
+      // Start streaming in session A
+      const inputA = screen.getByTestId('chat-input')
+      fireEvent.change(inputA, { target: { value: 'Session A task' } })
+      fireEvent.keyDown(inputA, { key: 'Enter' })
+
+      const sentA = mockSend.mock.calls.find(c => c[0]?.messages)?.[0]
+      expect(sentA?.tab_id).toBeTruthy()
+
+      // Acknowledge server event on A so A itself is actively streaming
+      mockLastMessage = { type: 'thinking', tab_id: sentA.tab_id } as unknown as { type: string; data?: unknown }
+      rerender(<ChatPanel />)
+
+      // Open session B and send a message while A is still working
+      fireEvent.click(screen.getByTestId('new-tab-button'))
+      const inputB = screen.getByTestId('chat-input')
+      fireEvent.change(inputB, { target: { value: 'Session B follow-up' } })
+      fireEvent.keyDown(inputB, { key: 'Enter' })
+      rerender(<ChatPanel />)
+
+      // Session B shows "Waiting for <session A name>"
+      const indicator = screen.getByTestId('queued-session-indicator')
+      expect(indicator.textContent).toContain('Waiting for Session A task')
+
+      // Advance past the 10-second watchdog: must NOT disconnect or show timeout error
+      mockDisconnect.mockClear()
+      act(() => {
+        vi.advanceTimersByTime(15_000)
+      })
+      rerender(<ChatPanel />)
+
+      expect(mockDisconnect).not.toHaveBeenCalled()
+      expect(screen.queryByText(/No response after 10 seconds/i)).toBeNull()
+      expect(screen.getByTestId('queued-session-indicator')).toBeTruthy()
+    })
+
+    it('renames a session and persists the new title to history save', async () => {
+      const { api } = await import('../lib/api')
+      const get = vi.mocked(api.get)
+      const original = get.getMockImplementation()!
+      get.mockImplementation(async (path) =>
+        path === '/chat/history'
+          ? {
+              active_tab_id: 'tab-rename',
+              tabs: [{ id: 'tab-rename', name: 'Old title', messages: [] }],
+            }
+          : {},
+      )
+      try {
+        render(<ChatPanel />)
+        await waitFor(() => {
+          expect(screen.getByTestId('session-switcher-trigger')).toHaveTextContent('Old title')
+        })
+
+        // Open switcher, start rename, enter new title, and submit with Enter
+        fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+        fireEvent.click(screen.getByTestId('rename-session-tab-rename'))
+        const renameInput = screen.getByTestId('rename-input-tab-rename')
+        fireEvent.change(renameInput, { target: { value: 'Weekly plan' } })
+        fireEvent.keyDown(renameInput, { key: 'Enter' })
+
+        expect(screen.getByTestId('session-switcher-trigger')).toHaveTextContent('Weekly plan')
+
+        await waitFor(
+          () => {
+            const putCall = vi.mocked(api.put).mock.calls
+              .filter(([p]) => p === '/chat/history')
+              .at(-1)
+            expect(putCall?.[1]).toMatchObject({
+              tabs: expect.arrayContaining([
+                expect.objectContaining({ id: 'tab-rename', name: 'Weekly plan' }),
+              ]),
+            })
+          },
+          { timeout: 2000 },
+        )
+      } finally {
+        get.mockImplementation(original)
+      }
+    })
+  })
+
+  describe('Transparent execution badges, per-step actor chips, per-tab backend, and mobile ergonomics', () => {
+    it('renders execution-provider-badge and per-step actor + Delegated chips from tool_use and execution_provider events', () => {
+      const { rerender } = render(<ChatPanel />)
+
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'inspect repo and delegate check' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      // Server sends normalized model_label with mixed case provider
+      mockLastMessage = {
+        type: 'model_label',
+        data: 'Codex',
+        provider: 'Codex',
+        model_id: 'gpt-6.3-astra',
+        model_label: 'GPT-6.3-Astra',
+      } as unknown as { type: string; data?: unknown }
+      rerender(<ChatPanel />)
+
+      // Primary Codex tool step
+      mockLastMessage = {
+        type: 'tool_use',
+        data: {
+          id: 'step-1',
+          tool: 'read_file',
+          input: { path: 'README.md' },
+          actor: 'codex',
+        },
+      }
+      rerender(<ChatPanel />)
+
+      // Delegated step executed by Claude on behalf of Codex
+      mockLastMessage = {
+        type: 'tool_use',
+        data: {
+          id: 'step-2',
+          tool: 'delegate_to_model',
+          input: { target: 'claude', task: 'verify security boundary' },
+          actor: 'claude',
+          delegated_by: 'codex',
+        },
+      }
+      rerender(<ChatPanel />)
+
+      // Live execution_provider frame
+      mockLastMessage = {
+        type: 'execution_provider',
+        data: { actor: 'gemini', delegated_by: 'codex', label: 'Gemini' },
+      }
+      rerender(<ChatPanel />)
+
+      mockLastMessage = { type: 'token', data: 'All checks passed.' }
+      rerender(<ChatPanel />)
+
+      mockLastMessage = { type: 'done' }
+      rerender(<ChatPanel />)
+
+      // Execution provider badge lists unique providers in order
+      const badge = screen.getByTestId('execution-provider-badge')
+      expect(badge).toHaveTextContent('Actions: Codex, Claude, Gemini')
+
+      // Expand tool calls and verify actor chips + Delegated tag
+      fireEvent.click(document.querySelector('[data-testid^="tool-calls-toggle-"]')!)
+      const actors = screen.getAllByTestId('tool-call-actor')
+      expect(actors.map(a => a.textContent)).toEqual(['Codex', 'Claude'])
+      const delegated = screen.getAllByTestId('tool-call-delegated')
+      expect(delegated).toHaveLength(1)
+      expect(delegated[0]).toHaveTextContent('Delegated')
+
+      // Friendly label for delegate_to_model
+      const pills = screen.getAllByTestId('tool-call-pill')
+      expect(pills[1].textContent).toContain('Delegate to model')
+    })
+
+    it('tracks backend_active per tab and handles background-tab tool_use and backend_active frames', () => {
+      const { rerender } = render(<ChatPanel />)
+
+      // Send in Tab A to get its tab_id
+      const inputA = screen.getByTestId('chat-input')
+      fireEvent.change(inputA, { target: { value: 'tab A work' } })
+      fireEvent.keyDown(inputA, { key: 'Enter' })
+      const sentA = mockSend.mock.calls.find(c => c[0]?.messages)?.[0]
+      const tabAId = sentA.tab_id as string
+
+      // Receive backend_active on Tab A
+      mockLastMessage = {
+        type: 'backend_active',
+        tab_id: tabAId,
+        data: { name: 'codex', label: 'Powered by Codex' },
+      } as unknown as { type: string; data?: unknown }
+      rerender(<ChatPanel />)
+      expect(screen.getByTestId('chat-backend-indicator')).toHaveTextContent('Powered by Codex')
+
+      // Switch to new Tab B: indicator is hidden until Tab B gets its own backend_active
+      fireEvent.click(screen.getByTestId('new-tab-button'))
+      expect(screen.queryByTestId('chat-backend-indicator')).toBeNull()
+
+      // Background WS frames arrive for Tab A while Tab B is active
+      mockLastMessage = {
+        type: 'tool_use',
+        tab_id: tabAId,
+        data: { id: 'bg-1', tool: 'read_file', input: { path: 'app.ts' }, actor: 'codex' },
+      } as unknown as { type: string; data?: unknown }
+      rerender(<ChatPanel />)
+
+      mockLastMessage = {
+        type: 'backend_active',
+        tab_id: tabAId,
+        data: { name: 'claude_code', label: 'Powered by your Claude subscription' },
+      } as unknown as { type: string; data?: unknown }
+      rerender(<ChatPanel />)
+
+      // Tab B still has no backend indicator
+      expect(screen.queryByTestId('chat-backend-indicator')).toBeNull()
+
+      // Switch back to Tab A: both updated backend label and background tool_use are present
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      const sheet = screen.getByTestId('chat-sessions-sheet')
+      const rows = Array.from(sheet.querySelectorAll('[data-testid^="tab-"]'))
+      fireEvent.click(rows[0])
+
+      expect(screen.getByTestId('chat-backend-indicator')).toHaveTextContent('Powered by your Claude subscription')
+      expect(screen.getByTestId('execution-provider-badge')).toHaveTextContent('Actions: Codex')
+    })
+
+    it('uses WCAG AA contrast classes on model labels and timestamps and 16px mobile composer text', () => {
+      localStorage.setItem(
+        'myos-chat-messages',
+        JSON.stringify([
+          {
+            id: 'wcag-1',
+            role: 'assistant',
+            content: 'Hello!',
+            model: 'claude',
+            model_id: 'claude-sonnet-5-5',
+            model_label: 'Sonnet 5.5',
+            timestamp: '2026-12-26T18:00:00.000Z',
+          },
+        ]),
+      )
+
+      render(<ChatPanel />)
+
+      const labelEl = screen.getByTestId('msg-model-label-wcag-1')
+      expect(labelEl.className).toContain('text-slate-600')
+      expect(labelEl.className).toContain('dark:text-slate-300')
+
+      const tsEl = screen.getByTestId('msg-timestamp-wcag-1')
+      expect(tsEl.className).toContain('text-slate-500')
+      expect(tsEl.className).toContain('dark:text-slate-400')
+
+      const composer = screen.getByTestId('chat-input')
+      expect(composer.className).toContain('text-[16px]')
+      expect(composer.className).toContain('lg:text-sm')
+    })
+  })
+
+  describe('Native iOS layout, keyboard, voice, AI consent, and Demo Mode chat', () => {
+    afterEach(() => {
+      exitDemoMode()
+      vi.restoreAllMocks()
+      document.documentElement.style.removeProperty('--keyboard-height')
+    })
+
+    it('preserves top safe-area inset on iPad (native iOS) and hides Web Speech mic button', () => {
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
+      Object.defineProperty(window, 'SpeechRecognition', {
+        configurable: true,
+        writable: true,
+        value: vi.fn(),
+      })
+
+      try {
+        render(<ChatPanel />)
+        const header = screen.getByTestId('chat-header-bar')
+        expect(header.className).toContain('pt-[env(safe-area-inset-top,0px)]')
+        expect(header.className).not.toContain('lg:pt-0')
+        expect(screen.queryByRole('button', { name: 'Voice input' })).toBeNull()
+      } finally {
+        delete (window as unknown as Record<string, unknown>).SpeechRecognition
+      }
+    })
+
+    it('adjusts chat bottom to var(--keyboard-height, 0px) on iPad (>=1024px) when native keyboard opens and reverts on hide', () => {
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      const prevWidth = window.innerWidth
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1180 })
+
+      let emitHeight: ((height: number) => void) | null = null
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation((cb) => {
+        emitHeight = cb
+        return () => {
+          document.documentElement.style.removeProperty('--keyboard-height')
+        }
+      })
+
+      try {
+        const { unmount } = render(<ChatPanel />)
+        const panel = document.querySelector('[data-tour="chat"]') as HTMLElement
+        expect(panel.className).toContain('lg:h-dvh')
+        expect(panel.style.bottom).toBe('')
+
+        act(() => {
+          document.documentElement.style.setProperty('--keyboard-height', '312px')
+          emitHeight?.(312)
+        })
+        expect(panel.className).toContain('bottom-[var(--keyboard-height,0px)]')
+        expect(panel.className).not.toContain('lg:h-dvh')
+        expect(panel.style.bottom).toBe('var(--keyboard-height, 0px)')
+
+        act(() => {
+          document.documentElement.style.removeProperty('--keyboard-height')
+          emitHeight?.(0)
+        })
+        expect(panel.className).toContain('lg:h-dvh')
+        expect(panel.style.bottom).toBe('')
+
+        unmount()
+        expect(document.documentElement.style.getPropertyValue('--keyboard-height')).toBe('')
+      } finally {
+        Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: prevWidth })
+      }
+    })
+
+    it('requires provider-specific AI consent on native iOS for Anthropic, OpenAI, and Google separately', () => {
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
+      useAppStore.setState({ defaultChatModel: 'claude', sideBySideEnabled: false })
+
+      const { rerender } = render(<ChatPanel />)
+      const input = screen.getByTestId('chat-input')
+
+      // 1. First Claude message pauses for Anthropic consent
+      fireEvent.change(input, { target: { value: 'Hello Claude' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      const claudePrompt = screen.getByTestId('ai-provider-consent-prompt')
+      expect(claudePrompt).toHaveTextContent('Anthropic')
+      expect(claudePrompt).toHaveTextContent('Claude')
+      expect(mockSend).not.toHaveBeenCalled()
+
+      // Cancel dismisses prompt without sending
+      fireEvent.click(screen.getByTestId('ai-consent-cancel'))
+      expect(screen.queryByTestId('ai-provider-consent-prompt')).toBeNull()
+      expect(mockSend).not.toHaveBeenCalled()
+
+      // Sending again prompts for Anthropic; Continue consents ONLY to Anthropic and sends
+      fireEvent.keyDown(input, { key: 'Enter' })
+      fireEvent.click(screen.getByTestId('ai-consent-continue'))
+      expect(screen.queryByTestId('ai-provider-consent-prompt')).toBeNull()
+      expect(localStorage.getItem('youros_ai_consent_anthropic')).toBe('1')
+      expect(localStorage.getItem('youros_ai_consent_openai')).toBeNull()
+      expect(localStorage.getItem('youros_ai_consent_google')).toBeNull()
+      expect(mockSend).toHaveBeenCalledTimes(1)
+
+      // Finish turn 1 so next message sends immediately
+      mockLastMessage = { type: 'done' }
+      rerender(<ChatPanel />)
+
+      // 2. Second Claude message sends without re-prompting
+      fireEvent.change(input, { target: { value: 'Second Claude message' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(screen.queryByTestId('ai-provider-consent-prompt')).toBeNull()
+      expect(mockSend).toHaveBeenCalledTimes(2)
+
+      mockLastMessage = { type: 'done' }
+      rerender(<ChatPanel />)
+
+      // 3. Switching to Codex MUST still prompt for OpenAI (Anthropic consent does not carry over)
+      act(() => {
+        useAppStore.setState({ defaultChatModel: 'codex' })
+      })
+      fireEvent.change(input, { target: { value: 'Hello Codex' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      const codexPrompt = screen.getByTestId('ai-provider-consent-prompt')
+      expect(codexPrompt).toHaveTextContent('OpenAI')
+      expect(codexPrompt).toHaveTextContent('Codex')
+      expect(mockSend).toHaveBeenCalledTimes(2)
+
+      fireEvent.click(screen.getByTestId('ai-consent-continue'))
+      expect(localStorage.getItem('youros_ai_consent_openai')).toBe('1')
+      expect(localStorage.getItem('youros_ai_consent_google')).toBeNull()
+      expect(mockSend).toHaveBeenCalledTimes(3)
+
+      mockLastMessage = { type: 'done' }
+      rerender(<ChatPanel />)
+
+      // 4. Switching to Gemini MUST still prompt for Google
+      act(() => {
+        useAppStore.setState({ defaultChatModel: 'gemini' })
+      })
+      fireEvent.change(input, { target: { value: 'Hello Gemini' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      const geminiPrompt = screen.getByTestId('ai-provider-consent-prompt')
+      expect(geminiPrompt).toHaveTextContent('Google')
+      expect(geminiPrompt).toHaveTextContent('Gemini')
+      expect(mockSend).toHaveBeenCalledTimes(3)
+
+      fireEvent.click(screen.getByTestId('ai-consent-continue'))
+      expect(localStorage.getItem('youros_ai_consent_google')).toBe('1')
+      expect(mockSend).toHaveBeenCalledTimes(4)
+    })
+
+    it('keeps AI consent strictly in-memory in Demo Mode without touching localStorage', () => {
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
+      enterDemoMode()
+      const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+
+      render(<ChatPanel />)
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'Summarize my workspace' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      expect(screen.getByTestId('ai-provider-consent-prompt')).toHaveTextContent('Anthropic')
+      fireEvent.click(screen.getByTestId('ai-consent-continue'))
+      expect(screen.queryByTestId('ai-provider-consent-prompt')).toBeNull()
+      expect(setItemSpy).not.toHaveBeenCalled()
+    })
+
+    it('streams realistic tool calls and interactive approval card in Demo Mode with zero WebSocket traffic', async () => {
+      vi.useFakeTimers()
+      enterDemoMode()
+      useAppStore.setState({ defaultChatModel: 'codex' })
+
+      render(<ChatPanel />)
+      expect(mockConnect).not.toHaveBeenCalled()
+
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'Please run the test suite now' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      expect(mockSend).not.toHaveBeenCalled()
+
+      await act(async () => {
+        vi.advanceTimersByTime(500)
+      })
+
+      expect(screen.getByText(/paused for your approval/i)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /approve/i })).toBeInTheDocument()
+      expect(mockConnect).not.toHaveBeenCalled()
+      expect(mockSend).not.toHaveBeenCalled()
+    })
+
+    it('still triggers consent for the selected provider when text contains an email address like sam@example.com', () => {
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
+      useAppStore.setState({ defaultChatModel: 'claude', sideBySideEnabled: false })
+
+      render(<ChatPanel />)
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'Email sam@example.com about launch' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      const prompt = screen.getByTestId('ai-provider-consent-prompt')
+      expect(prompt).toHaveTextContent('Anthropic')
+      expect(prompt).toHaveTextContent('Claude')
+      expect(mockSend).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByTestId('ai-consent-continue'))
+      expect(mockSend).toHaveBeenCalledTimes(1)
+    })
+
+    it('requires consent for BOTH Anthropic and Google on multi-model debate messages like @claude and @gemini', () => {
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
+      useAppStore.setState({ defaultChatModel: 'claude', sideBySideEnabled: false })
+
+      render(<ChatPanel />)
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'Have @claude and @gemini debate this' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      const prompt = screen.getByTestId('ai-provider-consent-prompt')
+      expect(prompt).toHaveTextContent('Anthropic')
+      expect(prompt).toHaveTextContent('Google')
+      expect(mockSend).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByTestId('ai-consent-continue'))
+      expect(localStorage.getItem('youros_ai_consent_anthropic')).toBe('1')
+      expect(localStorage.getItem('youros_ai_consent_google')).toBe('1')
+      expect(mockSend).toHaveBeenCalledTimes(1)
+    })
+
+    it('triggers AI provider consent before sending a GIF when unconsented on native iOS', async () => {
+      const originalFetch = globalThis.fetch
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
+      useAppStore.setState({ defaultChatModel: 'claude', sideBySideEnabled: false })
+      globalThis.fetch = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify([
+            {
+              id: 'gif-1',
+              url: 'https://gif.example/party.gif',
+              preview: 'https://gif.example/party-preview.gif',
+              title: 'Party Parrot',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ) as unknown as typeof fetch
+
+      try {
+        render(<ChatPanel />)
+        fireEvent.click(screen.getByLabelText('Search GIFs'))
+        const searchInput = screen.getByPlaceholderText('Search GIFs...')
+        fireEvent.change(searchInput, { target: { value: 'party' } })
+
+        const gifImg = await screen.findByAltText('Party Parrot')
+        fireEvent.click(gifImg)
+
+        const prompt = screen.getByTestId('ai-provider-consent-prompt')
+        expect(prompt).toHaveTextContent('Anthropic')
+        expect(mockSend).not.toHaveBeenCalled()
+
+        fireEvent.click(screen.getByTestId('ai-consent-continue'))
+        expect(localStorage.getItem('youros_ai_consent_anthropic')).toBe('1')
+        expect(mockSend).toHaveBeenCalledTimes(1)
+        expect(mockSend).toHaveBeenCalledWith(
+          expect.objectContaining({
+            messages: expect.arrayContaining([
+              expect.objectContaining({ content: '[gif:https://gif.example/party.gif]' }),
+            ]),
+          }),
+        )
+      } finally {
+        globalThis.fetch = originalFetch
+      }
+    })
+
+    it('isolates cached chat messages per Mac origin and never auto-uploads Mac A messages to Mac B when initial history fetch fails', async () => {
+      vi.useFakeTimers()
+      const { api } = await import('../lib/api')
+      const getMock = vi.mocked(api.get)
+      const putMock = vi.mocked(api.put)
+      const originalGetImpl = getMock.getMockImplementation()
+
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
+      const originSpy = vi.spyOn(serverOrigin, 'getServerOrigin')
+
+      // Seed Mac A cached chat messages and legacy un-scoped cache
+      localStorage.setItem(
+        'myos-chat-messages:https://mac-a.tail1234.ts.net',
+        JSON.stringify({
+          origin: 'https://mac-a.tail1234.ts.net',
+          messages: [{ id: 'mac-a-1', role: 'user', content: 'MAC_A_PRIVATE_SECRET' }],
+        }),
+      )
+      localStorage.setItem(
+        'myos-chat-messages',
+        JSON.stringify([{ id: 'legacy-1', role: 'user', content: 'LEGACY_SECRET' }]),
+      )
+
+      // Now connect to Mac B where initial /chat/history fetch fails
+      originSpy.mockReturnValue('https://mac-b.tail5678.ts.net')
+      getMock.mockImplementation(async (path: string) => {
+        if (path === '/chat/history') {
+          throw new Error('Mac B temporarily unreachable')
+        }
+        return {}
+      })
+      putMock.mockClear()
+
+      try {
+        render(<ChatPanel />)
+
+        // Neither Mac A's messages nor legacy messages appear on Mac B
+        expect(screen.queryByText('MAC_A_PRIVATE_SECRET')).toBeNull()
+        expect(screen.queryByText('LEGACY_SECRET')).toBeNull()
+
+        // Wait well past the 500ms history save debounce
+        await act(async () => {
+          vi.advanceTimersByTime(1500)
+        })
+
+        // Failed initial /chat/history fetch must NEVER auto-PUT cached messages to Mac B
+        const historyPuts = putMock.mock.calls.filter(([path]) => path === '/chat/history')
+        expect(historyPuts).toHaveLength(0)
+      } finally {
+        vi.useRealTimers()
+        if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
+      }
     })
   })
 

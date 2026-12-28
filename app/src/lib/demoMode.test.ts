@@ -1,0 +1,598 @@
+import { createElement } from 'react'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { render, screen, fireEvent } from '@testing-library/react'
+import {
+  isDemoMode,
+  enterDemoMode,
+  exitDemoMode,
+  resetDemoState,
+  subscribeDemoMode,
+  demoStorageGuard,
+} from './demoMode'
+import {
+  handleDemoApiFetch,
+  createDemoChatTurn,
+} from './demoFixtures'
+import { DemoModeBanner } from '../components/DemoModeBanner'
+import { parseMemoryItems } from '../components/MemoryDrawer'
+import { parseApprovalRequest } from '../components/ToolApprovalCard'
+import { loadCachedUsage, saveCachedUsage, removeOldUsageCaches } from '../pages/usage/usageCache'
+
+function snapshotLocalStorage(): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (let i = 0; i < window.localStorage.length; i += 1) {
+    const key = window.localStorage.key(i)
+    if (key !== null) {
+      out[key] = window.localStorage.getItem(key) ?? ''
+    }
+  }
+  return out
+}
+
+describe('Demo Mode (strictly in-memory)', () => {
+  let fetchSpy: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    window.localStorage.setItem('sentinel-user-pref', '{"theme":"dark"}')
+    exitDemoMode()
+    fetchSpy = vi.spyOn(window, 'fetch').mockImplementation(() => {
+      throw new Error('window.fetch must never be called in Demo Mode')
+    })
+  })
+
+  afterEach(() => {
+    exitDemoMode()
+    vi.useRealTimers()
+    fetchSpy.mockRestore()
+  })
+
+  it('tracks enter, exit, and subscribers in memory without touching localStorage or fetch', () => {
+    const beforeStorage = JSON.stringify(snapshotLocalStorage())
+    const seen: boolean[] = []
+    const unsub = subscribeDemoMode((active) => seen.push(active))
+
+    expect(isDemoMode()).toBe(false)
+    enterDemoMode()
+    expect(isDemoMode()).toBe(true)
+    exitDemoMode()
+    expect(isDemoMode()).toBe(false)
+    unsub()
+
+    expect(seen).toEqual([true, false])
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(JSON.stringify(snapshotLocalStorage())).toBe(beforeStorage)
+  })
+
+  it('supports full interactive lifecycle with zero fetch calls and byte-for-byte unchanged localStorage', async () => {
+    const beforeStorage = JSON.stringify(snapshotLocalStorage())
+
+    // 1. Enter Demo Mode
+    enterDemoMode()
+    expect(isDemoMode()).toBe(true)
+
+    // 2. Check health, session, settings, dashboard, agents, specs, notifications, time
+    const healthRes = await handleDemoApiFetch('/api/health')
+    expect(healthRes.status).toBe(200)
+    expect((await healthRes.json()).status).toBe('ok')
+
+    const sessionRes = await handleDemoApiFetch('/api/remote-access/session')
+    expect((await sessionRes.json()).authenticated).toBe(true)
+
+    const settingsRes = await handleDemoApiFetch('/api/settings')
+    const settings = await settingsRes.json()
+    expect(settings.onboarded).toBe(true)
+
+    const dashRes = await handleDemoApiFetch('/api/dashboard')
+    const dash = await dashRes.json()
+    expect(dash.counts.open).toBeGreaterThan(0)
+
+    const agentsRes = await handleDemoApiFetch('/api/agents')
+    const agentsBody = await agentsRes.json()
+    expect(Array.isArray(agentsBody.agents)).toBe(true)
+    expect(agentsBody.agents.length).toBeGreaterThanOrEqual(2)
+
+    const specsRes = await handleDemoApiFetch('/api/specs')
+    const specsBody = await specsRes.json()
+    expect(Array.isArray(specsBody.docs)).toBe(true)
+    expect(specsBody.docs.length).toBe(2)
+
+    const notifsRes = await handleDemoApiFetch('/api/notifications')
+    const notifs = await notifsRes.json()
+    expect(Array.isArray(notifs)).toBe(true)
+    expect(notifs.length).toBeGreaterThan(0)
+
+    const timeRes = await handleDemoApiFetch('/api/time/estimate/chat')
+    expect(typeof (await timeRes.json()).estimate_sec).toBe('number')
+
+    // 3. Create, complete, reopen, and delete a task in memory
+    const tasksBefore = (await (await handleDemoApiFetch('/api/tasks')).json()).tasks
+    const createdRes = await handleDemoApiFetch('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'Review companion release checklist', priority: 'P1' }),
+    })
+    expect(createdRes.status).toBe(200)
+    const createdTask = await createdRes.json()
+    expect(createdTask.title).toBe('Review companion release checklist')
+    expect(createdTask.status).toBe('open')
+
+    const closeRes = await handleDemoApiFetch(`/api/tasks/${createdTask.id}/close?source=user`, {
+      method: 'POST',
+    })
+    expect((await closeRes.json()).status).toBe('closed')
+
+    const reopenRes = await handleDemoApiFetch(`/api/tasks/${createdTask.id}/reopen`, {
+      method: 'POST',
+    })
+    expect((await reopenRes.json()).status).toBe('open')
+
+    const delRes = await handleDemoApiFetch(`/api/tasks/${createdTask.id}`, {
+      method: 'DELETE',
+    })
+    expect(delRes.status).toBe(200)
+    const tasksAfter = (await (await handleDemoApiFetch('/api/tasks')).json()).tasks
+    expect(tasksAfter.length).toBe(tasksBefore.length)
+
+    // 4. Approve the interactive pending tool approval card
+    const approvalsRes = await handleDemoApiFetch('/api/chat/tool-approvals')
+    const approvalsBody = await approvalsRes.json()
+    expect(approvalsBody.approvals.length).toBe(1)
+    const approvalId = approvalsBody.approvals[0].id
+    expect(approvalsBody.approvals[0].status).toBe('pending')
+
+    // Also verify chat history embeds the parseable approval marker for ToolApprovalCard
+    const historyBody = await (await handleDemoApiFetch('/api/chat/history')).json()
+    const historyToolResult = historyBody.tabs[0].messages
+      .flatMap((m: { toolCalls?: Array<{ result?: string }> }) => m.toolCalls ?? [])
+      .map((tc: { result?: string }) => parseApprovalRequest(tc.result))
+      .find(Boolean)
+    expect(historyToolResult?.approvalId).toBe(approvalId)
+
+    const approveRes = await handleDemoApiFetch(`/api/chat/tool-approvals/${approvalId}/approve`, {
+      method: 'POST',
+    })
+    expect(approveRes.status).toBe(200)
+    expect((await approveRes.json()).status).toBe('approved')
+
+    // Re-approving an already decided approval returns 409
+    const duplicateApprove = await handleDemoApiFetch(
+      `/api/chat/tool-approvals/${approvalId}/approve`,
+      { method: 'POST' },
+    )
+    expect(duplicateApprove.status).toBe(409)
+
+    // 5. Add, forget, and restore a memory fact
+    const memInitial = await (await handleDemoApiFetch('/api/memory')).json()
+    const parsedInitial = parseMemoryItems(memInitial.content)
+    expect(parsedInitial.length).toBeGreaterThanOrEqual(2)
+
+    await handleDemoApiFetch('/api/memory/bullet', {
+      method: 'POST',
+      body: JSON.stringify({ section: 'Facts', text: 'Ship release notes on Tuesdays' }),
+    })
+    const memAfterAdd = parseMemoryItems((await (await handleDemoApiFetch('/api/memory')).json()).content)
+    expect(memAfterAdd.some((item) => item.text === 'Ship release notes on Tuesdays')).toBe(true)
+
+    const addedItem = memAfterAdd.find((item) => item.text === 'Ship release notes on Tuesdays')!
+    await handleDemoApiFetch('/api/memory/user/remove-bullet', {
+      method: 'POST',
+      body: JSON.stringify({ bullet_text: addedItem.text, line_index: addedItem.lineIndex }),
+    })
+    const memAfterForget = parseMemoryItems((await (await handleDemoApiFetch('/api/memory')).json()).content)
+    expect(memAfterForget.some((item) => item.text === 'Ship release notes on Tuesdays')).toBe(false)
+
+    await handleDemoApiFetch('/api/memory/restore', { method: 'POST' })
+    const memAfterRestore = parseMemoryItems((await (await handleDemoApiFetch('/api/memory')).json()).content)
+    expect(memAfterRestore.some((item) => item.text === 'Ship release notes on Tuesdays')).toBe(true)
+
+    // 6. Check chat models shape
+    const modelsBody = await (await handleDemoApiFetch('/api/chat/models')).json()
+    expect(modelsBody.models.map((m: { key: string }) => m.key)).toEqual(['claude', 'codex', 'gemini'])
+
+    // 7. Run a streamed demo chat turn (including approval prompt when asking to run a command)
+    vi.useFakeTimers()
+    const events: Array<Record<string, unknown>> = []
+    const cancel = createDemoChatTurn('Please run the test suite', 'claude-sonnet', (ev) => {
+      events.push(ev)
+    })
+    vi.runAllTimers()
+    cancel()
+
+    const eventTypes = events.map((e) => e.type)
+    expect(eventTypes).toContain('thinking')
+    expect(eventTypes).toContain('model_label')
+    expect(eventTypes).toContain('tool_use')
+    expect(eventTypes).toContain('tool_result')
+    expect(eventTypes).toContain('token')
+    expect(eventTypes[eventTypes.length - 1]).toBe('done')
+
+    const toolResultEv = events.find((e) => e.type === 'tool_result')
+    const toolResultData = toolResultEv?.data as { result?: string } | undefined
+    expect(parseApprovalRequest(toolResultData?.result)).not.toBeNull()
+
+    // 8. Exit and re-enter Demo Mode: state resets cleanly
+    exitDemoMode()
+    expect(isDemoMode()).toBe(false)
+    enterDemoMode()
+    const approvalsReset = await (await handleDemoApiFetch('/api/chat/tool-approvals')).json()
+    expect(approvalsReset.approvals[0].status).toBe('pending')
+
+    // Zero fetch calls and zero localStorage mutations throughout!
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(JSON.stringify(snapshotLocalStorage())).toBe(beforeStorage)
+  })
+
+  it('renders DemoModeBanner and exits Demo Mode when Pair your Mac is clicked', () => {
+    const beforeStorage = JSON.stringify(snapshotLocalStorage())
+    const onPairMac = vi.fn()
+    enterDemoMode()
+
+    render(createElement(DemoModeBanner, { onPairMac }))
+    const banner = screen.getByTestId('demo-mode-banner')
+    expect(banner).toHaveTextContent('Demo Mode')
+    expect(banner.className).toContain('top-[calc(env(safe-area-inset-top,0px)+0.35rem)]')
+    expect(banner.className).toContain('rounded-full')
+
+    fireEvent.click(screen.getByTestId('demo-mode-pair-button'))
+    expect(isDemoMode()).toBe(false)
+    expect(onPairMac).toHaveBeenCalledTimes(1)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(JSON.stringify(snapshotLocalStorage())).toBe(beforeStorage)
+  })
+
+  it('supports denying approvals, cancelling streamed chat turns, and switching demo models', async () => {
+    const beforeStorage = JSON.stringify(snapshotLocalStorage())
+    enterDemoMode()
+
+    // Deny the initial pending approval
+    const denyRes = await handleDemoApiFetch('/api/chat/tool-approvals/demo-approval-1/deny', {
+      method: 'POST',
+    })
+    expect(denyRes.status).toBe(200)
+    expect((await denyRes.json()).status).toBe('denied')
+
+    // Stream a regular turn with Codex and Gemini 2.5 Pro
+    vi.useFakeTimers()
+    const codexEvents: Array<Record<string, unknown>> = []
+    createDemoChatTurn('Summarize open tasks', 'codex', (ev) => codexEvents.push(ev))
+    vi.runAllTimers()
+    expect(codexEvents.find((e) => e.type === 'model_label')?.provider).toBe('codex')
+    expect(codexEvents[codexEvents.length - 1]?.type).toBe('done')
+
+    // Cancelling immediately suppresses all further events
+    const cancelledEvents: Array<Record<string, unknown>> = []
+    const cancel = createDemoChatTurn('Check status', 'gemini-2.5-pro', (ev) =>
+      cancelledEvents.push(ev),
+    )
+    cancel()
+    vi.runAllTimers()
+    expect(cancelledEvents).toHaveLength(0)
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(JSON.stringify(snapshotLocalStorage())).toBe(beforeStorage)
+  })
+
+  it('never leaks pre-seeded private localStorage data and never reads or writes localStorage in Demo Mode', async () => {
+    window.localStorage.setItem(
+      'myos-tasks-cache',
+      JSON.stringify([{ id: 'priv-1', title: 'PRIVATE_TASK_SECRET' }]),
+    )
+    window.localStorage.setItem(
+      'myos-agents-cache',
+      JSON.stringify([{ name: 'PRIVATE_AGENT_SECRET', status: 'running' }]),
+    )
+    window.localStorage.setItem(
+      'myos-chat-messages',
+      JSON.stringify([{ id: 'priv-m', role: 'user', content: 'PRIVATE_CHAT_SECRET' }]),
+    )
+    const beforeStorage = JSON.stringify(snapshotLocalStorage())
+
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem')
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+    const removeItemSpy = vi.spyOn(Storage.prototype, 'removeItem')
+    const clearSpy = vi.spyOn(Storage.prototype, 'clear')
+
+    enterDemoMode()
+    expect(demoStorageGuard.isBlocked()).toBe(true)
+    expect(demoStorageGuard.readLocalStorage('myos-tasks-cache')).toBeNull()
+    expect(demoStorageGuard.writeLocalStorage('demo-write-attempt', 'blocked')).toBe(false)
+    expect(demoStorageGuard.removeLocalStorage('myos-tasks-cache')).toBe(false)
+
+    const endpoints = [
+      '/api/health',
+      '/api/remote-access/session',
+      '/api/settings',
+      '/api/dashboard',
+      '/api/dashboard/compounds',
+      '/api/coordination/dashboard',
+      '/api/tasks',
+      '/api/agents',
+      '/api/specs',
+      '/api/chat/history',
+      '/api/chat/models',
+      '/api/chat/memory',
+      '/api/memory',
+      '/api/memory/count',
+      '/api/notifications',
+      '/api/chat/tool-approvals',
+      '/api/time/estimate/chat',
+      '/api/sessions/coordination',
+      '/api/sessions/digest',
+      '/api/locks',
+      '/api/my-setup/summary',
+      '/api/my-setup/export?format=json',
+      '/api/my-setup/export?format=markdown',
+      '/api/setup',
+      '/api/secrets',
+      '/api/secrets/key-status',
+      '/api/review-gate/status',
+      '/api/agents/release-notes-drafter/review',
+      '/api/agents/release-notes-drafter/review/diff',
+      '/api/webhooks',
+      '/api/secret-proxy/rules',
+      '/api/briefing',
+      '/api/briefing/wrapup',
+      '/api/usage',
+      '/api/costs?period=week&scope=all',
+      '/api/costs/savings?period=week',
+      '/api/costs/kernel-cache?period=week',
+      '/api/backlog',
+      '/api/calendar/auth/status',
+      '/api/calendar/events?days=14',
+    ]
+
+    const payloads: string[] = []
+    for (const endpoint of endpoints) {
+      const res = await handleDemoApiFetch(endpoint)
+      expect(res.status).toBe(200)
+      payloads.push(await res.text())
+    }
+
+    vi.useFakeTimers()
+    const chatEvents: Array<Record<string, unknown>> = []
+    createDemoChatTurn('Show me all my tasks and chats', 'claude-sonnet', (ev) =>
+      chatEvents.push(ev),
+    )
+    vi.runAllTimers()
+    payloads.push(JSON.stringify(chatEvents))
+
+    const combined = payloads.join('\n')
+    expect(combined).not.toContain('PRIVATE_TASK_SECRET')
+    expect(combined).not.toContain('PRIVATE_AGENT_SECRET')
+    expect(combined).not.toContain('PRIVATE_CHAT_SECRET')
+
+    // Assert zero localStorage reads/writes WHILE Demo Mode is active
+    // (exiting Demo Mode intentionally re-hydrates the user's real preferences from storage).
+    expect(getItemSpy).not.toHaveBeenCalled()
+    expect(setItemSpy).not.toHaveBeenCalled()
+    expect(removeItemSpy).not.toHaveBeenCalled()
+    expect(clearSpy).not.toHaveBeenCalled()
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    resetDemoState()
+    exitDemoMode()
+    expect(demoStorageGuard.isBlocked()).toBe(false)
+
+    // Exiting Demo Mode must never mutate or overwrite pre-seeded storage
+    expect(setItemSpy).not.toHaveBeenCalled()
+    expect(removeItemSpy).not.toHaveBeenCalled()
+    expect(clearSpy).not.toHaveBeenCalled()
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    getItemSpy.mockRestore()
+    setItemSpy.mockRestore()
+    removeItemSpy.mockRestore()
+    clearSpy.mockRestore()
+    expect(JSON.stringify(snapshotLocalStorage())).toBe(beforeStorage)
+  })
+
+  it('serves complete realistic shapes for /api/sessions*, /api/locks*, /api/my-setup*, /api/briefing*, /api/usage*, /api/costs*, and /api/backlog*', async () => {
+    enterDemoMode()
+
+    // Sessions coordination + digest (exact shapes expected by Sessions.tsx and TodayDigestPanel.tsx)
+    const coord = await (await handleDemoApiFetch('/api/sessions/coordination')).json()
+    expect(Array.isArray(coord.sessions)).toBe(true)
+    expect(coord.sessions.length).toBeGreaterThan(0)
+    expect(Array.isArray(coord.locks)).toBe(true)
+    expect(Array.isArray(coord.events)).toBe(true)
+    expect(Array.isArray(coord.conflicts)).toBe(true)
+
+    const digest = await (await handleDemoApiFetch('/api/sessions/digest')).json()
+    expect(Array.isArray(digest.sessions)).toBe(true)
+    expect(Array.isArray(digest.closed_tasks_today)).toBe(true)
+    expect(typeof digest.generated_at).toBe('string')
+
+    // Locks
+    const locks = await (await handleDemoApiFetch('/api/locks')).json()
+    expect(Array.isArray(locks.locks)).toBe(true)
+    expect(locks.locks.length).toBeGreaterThan(0)
+
+    // My Setup summary + markdown/json exports (exact shapes expected by MySetup.tsx)
+    const setupSummary = await (await handleDemoApiFetch('/api/my-setup/summary')).json()
+    expect(typeof setupSummary.provider).toBe('string')
+    expect(typeof setupSummary.model).toBe('string')
+    expect(Array.isArray(setupSummary.connected_tools)).toBe(true)
+    expect(typeof setupSummary.connected_tools_count).toBe('number')
+    expect(Array.isArray(setupSummary.top_skills)).toBe(true)
+    expect(typeof setupSummary.agents_created).toBe('number')
+    expect(typeof setupSummary.agentfiles_count).toBe('number')
+
+    const exportMdRes = await handleDemoApiFetch('/api/my-setup/export?format=markdown')
+    expect(exportMdRes.status).toBe(200)
+    expect(await exportMdRes.text()).toContain('# My AI Setup')
+
+    // Briefing + wrapup + dismiss/undismiss
+    const briefing = await (await handleDemoApiFetch('/api/briefing')).json()
+    expect(briefing.show).toBe(true)
+    expect(typeof briefing.briefing).toBe('string')
+
+    await handleDemoApiFetch('/api/briefing/dismiss', { method: 'POST' })
+    expect((await (await handleDemoApiFetch('/api/briefing')).json()).show).toBe(false)
+
+    await handleDemoApiFetch('/api/briefing/undismiss', { method: 'POST' })
+    expect((await (await handleDemoApiFetch('/api/briefing')).json()).show).toBe(true)
+
+    const wrapup = await (await handleDemoApiFetch('/api/briefing/wrapup')).json()
+    expect(Array.isArray(wrapup.closed_today)).toBe(true)
+    expect(Array.isArray(wrapup.carry_over_tasks)).toBe(true)
+
+    // Usage + costs + backlog + secrets
+    const usage = await (await handleDemoApiFetch('/api/usage')).json()
+    expect(usage.claude.connection_state).toBe('ready')
+    expect(usage.gemini.connection_state).toBe('ready')
+    expect(usage.codex.connection_state).toBe('ready')
+
+    const costs = await (await handleDemoApiFetch('/api/costs?period=week&scope=all')).json()
+    expect(Array.isArray(costs.by_model)).toBe(true)
+    expect(Array.isArray(costs.by_date)).toBe(true)
+    expect(Array.isArray(costs.by_type)).toBe(true)
+    expect(Array.isArray(costs.agents)).toBe(true)
+
+    const backlog = await (await handleDemoApiFetch('/api/backlog')).json()
+    expect(Array.isArray(backlog.docs)).toBe(true)
+    expect(Array.isArray(backlog.tasks)).toBe(true)
+
+    const secrets = await (await handleDemoApiFetch('/api/secrets/key-status')).json()
+    expect(typeof secrets.anthropic).toBe('boolean')
+
+    // usageCache must not touch localStorage in Demo Mode
+    const getSpy = vi.spyOn(Storage.prototype, 'getItem')
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem')
+    const remSpy = vi.spyOn(Storage.prototype, 'removeItem')
+    expect(loadCachedUsage('week', 'all')).toBeNull()
+    saveCachedUsage('week', 'all', costs)
+    removeOldUsageCaches()
+    expect(getSpy).not.toHaveBeenCalled()
+    expect(setSpy).not.toHaveBeenCalled()
+    expect(remSpy).not.toHaveBeenCalled()
+    getSpy.mockRestore()
+    setSpy.mockRestore()
+    remSpy.mockRestore()
+  })
+
+  it('supports interactive Demo Mode review gate, inline diff, visual preview data URLs, webhooks, and scoped secret proxy rules', async () => {
+    enterDemoMode()
+
+    const status = await (await handleDemoApiFetch('/api/review-gate/status')).json()
+    expect(status.enabled).toBe(true)
+    expect(status.playwright_available).toBe(true)
+
+    const review = await (await handleDemoApiFetch('/api/agents/release-notes-drafter/review')).json()
+    expect(review.state).toBe('needs_you')
+    expect(review.rounds[0].requirements.some((r: { result: string }) => r.result === 'cannot_tell')).toBe(true)
+    expect(review.rounds[0].previews.length).toBeGreaterThanOrEqual(2)
+    for (const preview of review.rounds[0].previews) {
+      expect(String(preview.data_url)).toMatch(/^data:image\/png;base64,/)
+    }
+
+    const diff = await (
+      await handleDemoApiFetch('/api/agents/release-notes-drafter/review/diff')
+    ).json()
+    expect(Array.isArray(diff.files)).toBe(true)
+    expect(diff.files.length).toBeGreaterThan(0)
+    expect(diff.files[0].hunks.length).toBeGreaterThan(0)
+
+    const cannotTellReq = review.rounds[0].requirements.find(
+      (r: { result: string }) => r.result === 'cannot_tell',
+    )
+    const confirmRes = await handleDemoApiFetch(
+      '/api/agents/release-notes-drafter/review/confirm-requirement',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requirement_id: cannotTellReq.id,
+          note: 'Checked mobile screenshot at 390px.',
+          head_sha: review.rounds[0].head_sha,
+          requirements_hash: review.rounds[0].requirements_hash,
+          round_index: 0,
+          confirm: true,
+        }),
+      },
+    )
+    expect(confirmRes.status).toBe(200)
+    const confirmedReview = await confirmRes.json()
+    expect(confirmedReview.state).toBe('approved')
+
+    // Webhooks CRUD + dry-run test
+    const webhooksInitial = await (await handleDemoApiFetch('/api/webhooks')).json()
+    expect(Array.isArray(webhooksInitial.webhooks)).toBe(true)
+    expect(webhooksInitial.webhooks.length).toBeGreaterThan(0)
+
+    const createdWh = await (
+      await handleDemoApiFetch('/api/webhooks', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Release alert',
+          source: 'github',
+          event_filter: 'workflow_run',
+          conclusion_filter: 'failure',
+          action: 'create_task',
+          confirm: true,
+        }),
+      })
+    ).json()
+    expect(createdWh.webhook.name).toBe('Release alert')
+    expect(typeof createdWh.secret).toBe('string')
+    expect(createdWh.secret.length).toBeGreaterThan(8)
+
+    const testWh = await (
+      await handleDemoApiFetch(`/api/webhooks/${createdWh.webhook.id}/test`, { method: 'POST' })
+    ).json()
+    expect(testWh.dry_run).toBe(true)
+    expect(testWh.ok).toBe(true)
+
+    const toggledWh = await (
+      await handleDemoApiFetch(`/api/webhooks/${createdWh.webhook.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled: false, confirm: true }),
+      })
+    ).json()
+    expect(toggledWh.enabled).toBe(false)
+
+    const deletedWh = await handleDemoApiFetch(`/api/webhooks/${createdWh.webhook.id}`, {
+      method: 'DELETE',
+    })
+    expect(deletedWh.status).toBe(200)
+
+    // Scoped secret proxy rules CRUD + /api/secrets names-only list
+    const secretsList = await (await handleDemoApiFetch('/api/secrets')).json()
+    expect(secretsList.secrets.map((s: { name: string }) => s.name)).toEqual(
+      expect.arrayContaining(['GITHUB_TOKEN', 'SENTRY_AUTH_TOKEN']),
+    )
+
+    const rulesInitial = await (await handleDemoApiFetch('/api/secret-proxy/rules')).json()
+    expect(Array.isArray(rulesInitial.rules)).toBe(true)
+    expect(rulesInitial.rules.length).toBeGreaterThan(0)
+
+    const createdRule = await (
+      await handleDemoApiFetch('/api/secret-proxy/rules', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'sentry-read',
+          secret_name: 'SENTRY_AUTH_TOKEN',
+          allowed_hosts: ['sentry.io'],
+          allowed_methods: ['GET'],
+          inject_header: 'Authorization',
+          inject_prefix: 'Bearer ',
+          confirm: true,
+        }),
+      })
+    ).json()
+    expect(createdRule.rule.name).toBe('sentry-read')
+
+    const toggledRule = await (
+      await handleDemoApiFetch(`/api/secret-proxy/rules/${createdRule.rule.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled: false, confirm: true }),
+      })
+    ).json()
+    expect(toggledRule.enabled).toBe(false)
+
+    const deletedRule = await handleDemoApiFetch(`/api/secret-proxy/rules/${createdRule.rule.id}`, {
+      method: 'DELETE',
+    })
+    expect(deletedRule.status).toBe(200)
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+})

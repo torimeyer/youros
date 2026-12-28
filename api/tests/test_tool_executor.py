@@ -82,6 +82,8 @@ class TestToolDefinitions:
             "search_github",
             "search_contacts",
             "search_drive",
+            "delegate_to_model",
+            "secret_proxy_request",
         }
         assert expected == names
 
@@ -1152,3 +1154,265 @@ class TestSemanticSearch:
             result = await execute_tool("semantic_search", {"query": "greet", "scope": "code"})
 
         assert "ostk result" in result
+
+
+# ---- Isolation policy enforcement & delegate_to_model ----
+
+
+class TestIsolationPolicyEnforcement:
+    def test_mutating_tools_set_covers_write_and_delegation_tools(self):
+        from services.tool_executor import _MUTATING_TOOLS
+
+        for must_be_mutating in (
+            "write_file",
+            "edit_file",
+            "run_command",
+            "git_commit",
+            "spawn_agent",
+            "delegate_to_model",
+            "send_email",
+            "delete_emails",
+            "create_task",
+            "close_task",
+            "create_calendar_event",
+            "upload_to_drive",
+            "chat_schedule_wakeup",
+            "chat_monitor",
+        ):
+            assert must_be_mutating in _MUTATING_TOOLS
+
+        for must_be_readonly in (
+            "read_file",
+            "list_directory",
+            "search_files",
+            "list_tasks",
+            "git_status",
+            "git_diff",
+            "check_agents",
+            "semantic_search",
+        ):
+            assert must_be_readonly not in _MUTATING_TOOLS
+
+    @pytest.mark.parametrize("level", ["sealed", "locked"])
+    @pytest.mark.asyncio
+    async def test_execute_tool_blocks_mutating_tools_under_sealed_or_locked(
+        self, level, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("config.PROJECT_ROOT", tmp_path)
+        monkeypatch.setattr("services.tool_executor.WORKSPACE", tmp_path)
+        target_file = tmp_path / "note.txt"
+        target_file.write_text("original")
+
+        with patch("services.policy_enforcement.get_isolation_level", return_value=level):
+            write_res = await execute_tool(
+                "write_file", {"path": str(target_file), "content": "mutated"}
+            )
+            cmd_res = await execute_tool("run_command", {"command": "ls"})
+            del_res = await execute_tool(
+                "delegate_to_model", {"target": "gemini", "task": "summarize"}
+            )
+            read_res = await execute_tool("read_file", {"path": str(target_file)})
+
+        assert "blocked" in write_res.lower()
+        assert "blocked" in cmd_res.lower()
+        assert "blocked" in del_res.lower()
+        assert target_file.read_text() == "original"
+        assert "original" in read_res
+
+    @pytest.mark.parametrize("level", ["sealed", "locked"])
+    def test_get_allowed_tool_definitions_strips_mutating_tools_when_sealed(self, level):
+        from services.chat_providers import ChatService
+        from services.tool_executor import _MUTATING_TOOLS
+
+        svc = ChatService()
+        with patch("services.policy_enforcement.get_isolation_level", return_value=level), patch.object(
+            ChatService, "_connected_integrations", return_value={"gmail", "google_calendar", "google_drive"}
+        ):
+            allowed = svc._get_allowed_tool_definitions()
+
+        allowed_names = {t["name"] for t in allowed}
+        assert allowed_names.isdisjoint(_MUTATING_TOOLS)
+        assert {"read_file", "list_directory", "search_files", "git_status"}.issubset(allowed_names)
+
+
+class TestDelegateToModel:
+    @pytest.mark.asyncio
+    async def test_rejects_when_remote_tools_disallowed(self):
+        with patch("services.remote_access.remote_tools_allowed", return_value=False):
+            with pytest.raises(PermissionError, match="disabled"):
+                await execute_tool("delegate_to_model", {"target": "gemini", "task": "help"})
+
+    @pytest.mark.asyncio
+    async def test_rejects_nested_delegation(self):
+        from services.tool_executor import tool_turn_context
+
+        with patch("services.policy_enforcement.get_isolation_level", return_value="open"):
+            with tool_turn_context(provider="claude", depth=1):
+                res = await execute_tool(
+                    "delegate_to_model", {"target": "gemini", "task": "check logs"}
+                )
+        assert "Delegation cannot be nested further" in res
+
+    @pytest.mark.asyncio
+    async def test_rejects_self_delegation(self):
+        from services.tool_executor import tool_turn_context
+
+        with patch("services.policy_enforcement.get_isolation_level", return_value="open"):
+            with tool_turn_context(provider="codex", depth=0):
+                res = await execute_tool(
+                    "delegate_to_model", {"target": "codex", "task": "edit file"}
+                )
+        assert "already running as that model" in res
+
+    @pytest.mark.asyncio
+    async def test_requires_approval_unless_auto_enabled(self):
+        from services import tool_approvals
+        from services.tool_executor import tool_turn_context
+
+        tool_approvals._reset_for_tests()
+        parent_ws = MagicMock(send_json=AsyncMock())
+
+        async def _fake_gemini(msgs, ws, **kwargs):
+            await ws.send_json({"type": "token", "data": "Gemini answer"})
+            await ws.send_json({"type": "done"})
+            return "Gemini answer"
+
+        with (
+            patch("services.policy_enforcement.get_isolation_level", return_value="open"),
+            patch("services.settings_store.settings_store.get", side_effect=lambda k, d=None: False if k == "allow_auto_cross_model_delegation" else d),
+            patch("services.chat_providers.chat_service.stream_gemini", side_effect=_fake_gemini) as mock_gem,
+        ):
+            with tool_turn_context(websocket=parent_ws, tab_id="tab-1", provider="codex", depth=0):
+                preview = await execute_tool(
+                    "delegate_to_model",
+                    {"target": "gemini", "task": "Review the layout spec"},
+                )
+                assert "Approval required" in preview
+                assert "approval_id:" in preview
+                mock_gem.assert_not_called()
+
+                # Extract approval_id from preview
+                aid = next(
+                    line.split("approval_id:", 1)[1].strip()
+                    for line in preview.splitlines()
+                    if line.startswith("approval_id:")
+                )
+                # Calling before approving in app must fail
+                unapproved = await execute_tool(
+                    "delegate_to_model",
+                    {"target": "gemini", "task": "Review the layout spec", "approval_id": aid},
+                )
+                assert "not approved" in unapproved.lower()
+                mock_gem.assert_not_called()
+
+                # Approve in app, then call with approval_id
+                assert tool_approvals.approve(aid) is True
+                ok = await execute_tool(
+                    "delegate_to_model",
+                    {"target": "gemini", "task": "Review the layout spec", "approval_id": aid},
+                )
+                assert ok == "Gemini answer"
+                mock_gem.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_delegation_isolates_session_suppresses_terminal_and_tags_tool_events(self):
+        from services import chat_revision
+        from services.tool_executor import current_provider, delegation_depth, tool_turn_context
+
+        parent_frames: list[dict] = []
+
+        class _ParentWS:
+            async def send_json(self, data: dict) -> None:
+                parent_frames.append(data)
+
+        observed_inside: dict = {}
+
+        async def _fake_claude(msgs, ws, **kwargs):
+            observed_inside["tab_id"] = kwargs.get("tab_id")
+            observed_inside["current_chat"] = chat_revision.current_chat.get()
+            observed_inside["depth"] = delegation_depth.get()
+            observed_inside["provider"] = current_provider.get()
+            await ws.send_json({"type": "backend_active", "data": {"name": "claude_code"}})
+            await ws.send_json({"type": "model_label", "data": "Claude"})
+            await ws.send_json({
+                "type": "tool_use",
+                "data": {"id": "t1", "tool": "read_file", "input": {"path": "README.md"}},
+            })
+            await ws.send_json({
+                "type": "tool_result",
+                "data": {"id": "t1", "tool": "read_file", "result": "ok"},
+            })
+            await ws.send_json({"type": "token", "data": "Child reply text"})
+            await ws.send_json({"type": "done"})
+            return "Child reply text"
+
+        orig_chat = [{"role": "user", "content": "parent history"}]
+        tok = chat_revision.current_chat.set(orig_chat)
+        try:
+            with (
+                patch("services.policy_enforcement.get_isolation_level", return_value="open"),
+                patch("services.settings_store.settings_store.get", side_effect=lambda k, d=None: True if k == "allow_auto_cross_model_delegation" else d),
+                patch("services.chat_providers.chat_service.agent_anthropic", side_effect=_fake_claude),
+            ):
+                with tool_turn_context(websocket=_ParentWS(), tab_id="tab-parent", provider="codex", depth=0):
+                    result = await execute_tool(
+                        "delegate_to_model",
+                        {"target": "claude", "task": "Inspect README.md"},
+                    )
+            assert chat_revision.current_chat.get() == orig_chat
+        finally:
+            chat_revision.current_chat.reset(tok)
+
+        assert result == "Child reply text"
+        assert observed_inside == {
+            "tab_id": "",
+            "current_chat": None,
+            "depth": 1,
+            "provider": "claude",
+        }
+        frame_types = [f["type"] for f in parent_frames]
+        assert "done" not in frame_types
+        assert "model_label" not in frame_types
+        assert "backend_active" not in frame_types
+        assert "token" not in frame_types
+        assert frame_types[0] == "execution_provider"
+        assert parent_frames[0]["data"] == {
+            "actor": "claude",
+            "delegated_by": "codex",
+            "label": "Delegated to Claude",
+        }
+        tu = next(f for f in parent_frames if f["type"] == "tool_use")
+        tr = next(f for f in parent_frames if f["type"] == "tool_result")
+        assert tu["data"]["actor"] == "claude"
+        assert tu["data"]["delegated_by"] == "codex"
+        assert tr["data"]["actor"] == "claude"
+        assert tr["data"]["delegated_by"] == "codex"
+
+    @pytest.mark.asyncio
+    async def test_delegation_captures_child_error_without_terminating_parent(self):
+        from services.tool_executor import tool_turn_context
+
+        parent_frames: list[dict] = []
+
+        class _ParentWS:
+            async def send_json(self, data: dict) -> None:
+                parent_frames.append(data)
+
+        async def _failing_codex(msgs, ws, **kwargs):
+            await ws.send_json({"type": "error", "data": "Codex quota exceeded"})
+            return ""
+
+        with (
+            patch("services.policy_enforcement.get_isolation_level", return_value="open"),
+            patch("services.settings_store.settings_store.get", side_effect=lambda k, d=None: True if k == "allow_auto_cross_model_delegation" else d),
+            patch("services.chat_providers.chat_service.stream_codex", side_effect=_failing_codex),
+        ):
+            with tool_turn_context(websocket=_ParentWS(), tab_id="tab-parent", provider="claude", depth=0):
+                result = await execute_tool(
+                    "delegate_to_model",
+                    {"target": "codex", "task": "Run review"},
+                )
+
+        assert result == "Delegated model error: Codex quota exceeded"
+        assert not any(f["type"] == "error" for f in parent_frames)
+        assert not any(f["type"] == "done" for f in parent_frames)

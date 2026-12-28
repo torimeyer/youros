@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import PageShell from "../components/PageShell";
+import LiveChats from "../components/LiveChats";
 import { api } from "../lib/api";
 import { LoadingState, ErrorBanner, PageHeader, PageExplainer } from "../components/ui";
 import { TodayDigestPanel, type DigestData } from "./TodayDigestPanel";
@@ -11,6 +12,7 @@ interface SessionRow {
   name: string;
   label?: string;
   type: string;
+  external?: boolean;
   started_at: string | null;
   last_active_at: string;
   status: "active" | "idle";
@@ -112,14 +114,20 @@ function ConflictsStrip({ conflicts }: { conflicts: ConflictRow[] }) {
   );
 }
 
+// Claude, Codex, and Gemini chats have their own clickable list above, so
+// leave out the plain rows that describe the same chats a second time.
+function isAiChat(s: SessionRow): boolean {
+  return Boolean(s.external) || /^(claude-code|gemini-cli|codex)-/.test(s.id);
+}
+
 function SessionsColumn({ sessions }: { sessions: SessionRow[] }) {
   return (
     <div data-testid="sessions-column" className="flex flex-col gap-2">
       <h2 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-2">
-        Active sessions
+        Background agents
       </h2>
       {sessions.length === 0 ? (
-        <p className="text-sm text-slate-500">No sessions right now.</p>
+        <p className="text-sm text-slate-500">No background agents right now.</p>
       ) : (
         sessions.map((s) => (
           <div
@@ -311,10 +319,11 @@ export default function Sessions() {
           <ErrorBanner message={error} />
         ) : data ? (
           <>
+            <LiveChats />
             <TodayDigestPanel digest={digest} />
             <ConflictsStrip conflicts={data.conflicts || []} />
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              <SessionsColumn sessions={data.sessions} />
+              <SessionsColumn sessions={data.sessions.filter((s) => !isAiChat(s))} />
               <LocksColumn locks={data.locks} />
               <EventsColumn events={data.events} />
             </div>

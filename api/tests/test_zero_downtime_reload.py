@@ -851,6 +851,8 @@ async def test_standby_middleware_blocks_spawns_and_allows_normal_requests(tmp_p
             "/api/agents/worker-alpha/recover",
             "/api/specs/docs/spec/example.md/build",
             "/api/workflows/wf-123/run",
+            "/api/webhooks/ingest/wh_demo",
+            "/api/webhooks/wh_demo/test",
         ):
             res = await c.post(path, json={})
             assert res.status_code == 503, f"Expected 503 on {path} in standby, got {res.status_code}"

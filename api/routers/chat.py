@@ -31,6 +31,7 @@ from config import PROJECT_ROOT
 from services.chat_context_provider import context_provider
 from services.ostk import ostk
 from services.platform_helpers import strftime_portable
+from services.remote_access import remote_tools_allowed
 from services.settings_store import settings_store
 from services.youros_paths import youros_home
 
@@ -819,6 +820,90 @@ def _resolve_ws_model_id(raw, provider: str) -> Optional[str]:
     return None
 
 
+def _resolve_model_display_label(provider: str, model_id: Optional[str]) -> str:
+    """Resolve a plain-language display label for (provider, model_id)."""
+    clean_id = model_id.strip() if isinstance(model_id, str) else ""
+    if not clean_id:
+        return ""
+    prov = (provider or "").strip().lower()
+    try:
+        if prov == "claude":
+            from services.anthropic_models import ANTHROPIC_MODELS
+
+            for item in ANTHROPIC_MODELS:
+                if item.get("id") == clean_id and item.get("label"):
+                    return str(item["label"])
+        elif prov == "gemini":
+            from services import antigravity_provider
+            from services.gemini_models import GEMINI_MODELS
+
+            for item in GEMINI_MODELS:
+                if item.get("id") == clean_id and item.get("label"):
+                    return str(item["label"])
+            if clean_id == getattr(antigravity_provider, "DEFAULT_MODEL", ""):
+                return "Gemini Hydrogen (Google plan)"
+        elif prov == "codex":
+            from services.codex_models import FALLBACK_CODEX_MODELS, list_codex_models
+
+            for item in list_codex_models():
+                if item.get("id") == clean_id and item.get("label"):
+                    return str(item["label"])
+            for item in FALLBACK_CODEX_MODELS:
+                if item.get("id") == clean_id and item.get("label"):
+                    return str(item["label"])
+    except Exception:
+        pass
+    return clean_id
+
+
+class _PlanCaptureWS:
+    """WebSocket proxy that buffers plan text and suppresses the provider's done frame."""
+
+    def __init__(self, inner: WebSocket) -> None:
+        self._inner = inner
+        self.collected_tokens: list[str] = []
+        self.had_error: bool = False
+
+    @property
+    def text(self) -> str:
+        return "".join(self.collected_tokens)
+
+    async def send_json(self, data: dict) -> None:
+        if not isinstance(data, dict):
+            return
+        msg_type = data.get("type")
+        if msg_type == "done":
+            return
+        if msg_type in ("token", "text"):
+            chunk = data.get("data")
+            if isinstance(chunk, str):
+                self.collected_tokens.append(chunk)
+            return
+        if msg_type == "error":
+            self.had_error = True
+        await self._inner.send_json(data)
+
+
+def _append_plan_mode_instruction(messages: list[dict]) -> list[dict]:
+    """Return a shallow copy of messages with plan-mode instructions appended to the last user turn."""
+    plan_note = (
+        "\n\n[Plan mode is ON for this turn. Write your full step-by-step plan inside "
+        "<plan>...</plan> tags. Do not call any tools or take any actions. "
+        "Stop after </plan> so the user can approve, cancel, or revise the plan first.]"
+    )
+    out = [dict(m) for m in messages]
+    for idx in range(len(out) - 1, -1, -1):
+        if out[idx].get("role") == "user":
+            content = out[idx].get("content", "")
+            if isinstance(content, str):
+                out[idx]["content"] = content + plan_note
+            elif isinstance(content, list):
+                out[idx]["content"] = list(content) + [{"type": "text", "text": plan_note}]
+            return out
+    out.append({"role": "user", "content": plan_note.strip()})
+    return out
+
+
 async def call_model(
     provider: str,
     messages: list[dict],
@@ -833,8 +918,20 @@ async def call_model(
     model_id: Optional[str] = None,
 ):
     """Call a single model and stream the response, returning the full text."""
+    # Remote devices below "control" permission are strictly text-only (no Mac tools).
+    if not remote_tools_allowed():
+        use_tools = False
+        plan_mode = False
+
     if label:
-        await websocket.send_json({"type": "model_label", "data": label})
+        _display_label = _resolve_model_display_label(provider, model_id)
+        await websocket.send_json({
+            "type": "model_label",
+            "data": label,
+            "provider": provider.lower(),
+            "model_id": model_id or "",
+            "model_label": _display_label,
+        })
 
     # Register this chat turn as an agent so it appears in the Agents
     # page and Activity feed regardless of which provider answered.
@@ -881,6 +978,10 @@ async def call_model(
     except Exception:
         pass
 
+    # Keep the original untransformed messages for plan_mode_store so resume
+    # applies cross-model transforms cleanly once.
+    original_messages = list(messages)
+
     # Rewrite cross-model assistant turns so this provider only sees its own
     # prior responses as role:assistant. Other models' turns become user-role
     # context with a [ModelName]: prefix, enabling cross-model references in
@@ -894,6 +995,99 @@ async def call_model(
         if os.environ.get("YOUROS_MOCK_LLM"):
             # Deterministic mock for CI smoke / clean-profile runs (no creds).
             full_text = await chat_service.stream_mock(messages, websocket, tab_id=tab_id)
+        elif plan_mode and provider in ("claude", "codex", "gemini"):
+            from services.plan_mode_store import extract_plan, is_trivial, plan_mode_store
+
+            if not is_trivial(last_user):
+                plan_messages = _append_plan_mode_instruction(messages)
+                plan_ws = _PlanCaptureWS(websocket)
+                if provider == "claude":
+                    _plan_kwargs: dict = {"tab_id": tab_id, "claude_tier": claude_tier}
+                    if _accepts_kwarg(chat_service.stream_anthropic, "disable_tools"):
+                        _plan_kwargs["disable_tools"] = True
+                    if model_id is not None and _accepts_kwarg(chat_service.stream_anthropic, "model_id"):
+                        _plan_kwargs["model_id"] = model_id
+                    if claude_pathway is not None and _accepts_kwarg(chat_service.stream_anthropic, "claude_pathway"):
+                        _plan_kwargs["claude_pathway"] = claude_pathway
+                    raw_plan_reply = await chat_service.stream_anthropic(plan_messages, plan_ws, **_plan_kwargs)  # type: ignore[arg-type]
+                elif provider == "gemini":
+                    _plan_kwargs = {"tab_id": tab_id}
+                    if gemini_pathway is not None and _accepts_kwarg(chat_service.stream_gemini, "gemini_pathway"):
+                        _plan_kwargs["gemini_pathway"] = gemini_pathway
+                    if model_id is not None and _accepts_kwarg(chat_service.stream_gemini, "model_id"):
+                        _plan_kwargs["model_id"] = model_id
+                    if _accepts_kwarg(chat_service.stream_gemini, "use_tools"):
+                        _plan_kwargs["use_tools"] = False
+                    if _accepts_kwarg(chat_service.stream_gemini, "plan_mode"):
+                        _plan_kwargs["plan_mode"] = True
+                    raw_plan_reply = await chat_service.stream_gemini(plan_messages, plan_ws, **_plan_kwargs)  # type: ignore[arg-type]
+                else:
+                    _plan_kwargs = {"tab_id": tab_id}
+                    if model_id is not None and _accepts_kwarg(chat_service.stream_codex, "model_id"):
+                        _plan_kwargs["model_id"] = model_id
+                    if _accepts_kwarg(chat_service.stream_codex, "use_tools"):
+                        _plan_kwargs["use_tools"] = False
+                    if _accepts_kwarg(chat_service.stream_codex, "plan_mode"):
+                        _plan_kwargs["plan_mode"] = True
+                    raw_plan_reply = await chat_service.stream_codex(plan_messages, plan_ws, **_plan_kwargs)  # type: ignore[arg-type]
+
+                if plan_ws.had_error:
+                    return ""
+
+                raw_plan_text = plan_ws.text or raw_plan_reply or ""
+                plan_text = extract_plan(raw_plan_text) or raw_plan_text.strip()
+                plan_id = str(uuid.uuid4())
+                plan_mode_store.store(
+                    plan_id=plan_id,
+                    messages=original_messages,
+                    tab_id=tab_id,
+                    model=provider,
+                )
+                await websocket.send_json({
+                    "type": "plan_banner",
+                    "data": {"id": plan_id, "plan": plan_text},
+                })
+                await websocket.send_json({"type": "done"})
+                return ""
+
+            # Trivial message while plan_mode=True: run normally without pausing.
+            if provider == "claude":
+                if use_tools:
+                    _claude_kwargs = {"tab_id": tab_id, "plan_mode": False, "claude_tier": claude_tier}
+                    if model_id is not None and _accepts_kwarg(chat_service.agent_anthropic, "model_id"):
+                        _claude_kwargs["model_id"] = model_id
+                    if claude_pathway is not None and _accepts_kwarg(chat_service.agent_anthropic, "claude_pathway"):
+                        _claude_kwargs["claude_pathway"] = claude_pathway
+                    full_text = await chat_service.agent_anthropic(messages, websocket, **_claude_kwargs)
+                else:
+                    _claude_kwargs = {"tab_id": tab_id, "claude_tier": claude_tier}
+                    if _accepts_kwarg(chat_service.stream_anthropic, "disable_tools"):
+                        _claude_kwargs["disable_tools"] = True
+                    if model_id is not None and _accepts_kwarg(chat_service.stream_anthropic, "model_id"):
+                        _claude_kwargs["model_id"] = model_id
+                    if claude_pathway is not None and _accepts_kwarg(chat_service.stream_anthropic, "claude_pathway"):
+                        _claude_kwargs["claude_pathway"] = claude_pathway
+                    full_text = await chat_service.stream_anthropic(messages, websocket, **_claude_kwargs)
+            elif provider == "gemini":
+                _gemini_kwargs: dict = {"tab_id": tab_id}
+                if gemini_pathway is not None and _accepts_kwarg(chat_service.stream_gemini, "gemini_pathway"):
+                    _gemini_kwargs["gemini_pathway"] = gemini_pathway
+                if model_id is not None and _accepts_kwarg(chat_service.stream_gemini, "model_id"):
+                    _gemini_kwargs["model_id"] = model_id
+                if _accepts_kwarg(chat_service.stream_gemini, "use_tools"):
+                    _gemini_kwargs["use_tools"] = use_tools
+                if _accepts_kwarg(chat_service.stream_gemini, "plan_mode"):
+                    _gemini_kwargs["plan_mode"] = False
+                full_text = await chat_service.stream_gemini(messages, websocket, **_gemini_kwargs)
+            else:
+                _codex_kwargs: dict = {"tab_id": tab_id}
+                if model_id is not None and _accepts_kwarg(chat_service.stream_codex, "model_id"):
+                    _codex_kwargs["model_id"] = model_id
+                if _accepts_kwarg(chat_service.stream_codex, "use_tools"):
+                    _codex_kwargs["use_tools"] = use_tools
+                if _accepts_kwarg(chat_service.stream_codex, "plan_mode"):
+                    _codex_kwargs["plan_mode"] = False
+                full_text = await chat_service.stream_codex(messages, websocket, **_codex_kwargs)
         elif provider == "claude":
             if use_tools:
                 _claude_kwargs = {"tab_id": tab_id, "plan_mode": plan_mode, "claude_tier": claude_tier}
@@ -917,11 +1111,19 @@ async def call_model(
                 _gemini_kwargs["gemini_pathway"] = gemini_pathway
             if model_id is not None and _accepts_kwarg(chat_service.stream_gemini, "model_id"):
                 _gemini_kwargs["model_id"] = model_id
+            if _accepts_kwarg(chat_service.stream_gemini, "use_tools"):
+                _gemini_kwargs["use_tools"] = use_tools
+            if _accepts_kwarg(chat_service.stream_gemini, "plan_mode"):
+                _gemini_kwargs["plan_mode"] = plan_mode
             full_text = await chat_service.stream_gemini(messages, websocket, **_gemini_kwargs)
         elif provider == "codex":
             _codex_kwargs: dict = {"tab_id": tab_id}
             if model_id is not None and _accepts_kwarg(chat_service.stream_codex, "model_id"):
                 _codex_kwargs["model_id"] = model_id
+            if _accepts_kwarg(chat_service.stream_codex, "use_tools"):
+                _codex_kwargs["use_tools"] = use_tools
+            if _accepts_kwarg(chat_service.stream_codex, "plan_mode"):
+                _codex_kwargs["plan_mode"] = plan_mode
             full_text = await chat_service.stream_codex(messages, websocket, **_codex_kwargs)
         else:
             await websocket.send_json({"type": "error", "data": f"Unknown model: {provider}"})
@@ -1336,6 +1538,21 @@ _MCP_INFO_TEXT = (
 )
 
 
+_CONTROL_ONLY_SLASH_COMMANDS = frozenset(
+    {
+        "/commit",
+        "/build-spec",
+        "/saa",
+        "/diagnose",
+        "/fix",
+        "/deploy",
+        "/ship",
+        "/implement",
+        "/build",
+    }
+)
+
+
 async def _handle_slash_command(text: str, websocket: WebSocket, tab_id: str = "") -> bool:
     """Intercept messages starting with ``/`` and run the matching command.
 
@@ -1348,6 +1565,15 @@ async def _handle_slash_command(text: str, websocket: WebSocket, tab_id: str = "
     parts = text.strip().split(None, 1)
     command = parts[0].lower()
     args = parts[1] if len(parts) > 1 else ""
+
+    if command in _CONTROL_ONLY_SLASH_COMMANDS and not remote_tools_allowed():
+        result = (
+            f"The {command} command requires Full control on this device. "
+            "Change this device to Full control in Settings on your Mac to run Mac commands."
+        )
+        await websocket.send_json({"type": "text", "data": result})
+        await websocket.send_json({"type": "done"})
+        return True
 
     result = ""
 
@@ -1414,10 +1640,11 @@ async def _handle_slash_command(text: str, websocket: WebSocket, tab_id: str = "
             try:
                 import os as _os
                 from pathlib import Path as _Path
+                from config import get_active_repo_path
                 from routers.specs import _ClaimBody, claim_spec
 
                 _user_specs = _Path(_os.environ.get("MYOS_USER_SPECS_DIR", str(youros_home() / "specs")))
-                _project_root = _Path(__file__).resolve().parents[2]
+                _project_root = get_active_repo_path()
                 _resolved: Optional[str] = None
 
                 for _candidate in [
@@ -1568,10 +1795,18 @@ class _TerminalTrackingWS:
         # Capture streamed assistant text server-side so completed or partial
         # replies persist even if the client disconnects or cancels mid-turn.
         self.collected_tokens: list[str] = []
+        # Distinct provider keys observed running tools or delegated steps in this turn.
+        self.execution_providers: list[str] = []
 
     @property
     def collected_text(self) -> str:
         return "".join(self.collected_tokens)
+
+    def _record_execution_provider(self, actor: object) -> None:
+        if isinstance(actor, str) and actor.strip():
+            norm = actor.strip().lower()
+            if norm not in self.execution_providers:
+                self.execution_providers.append(norm)
 
     async def send_json(self, data: dict) -> None:
         if self._plan and isinstance(data, dict):
@@ -1587,10 +1822,20 @@ class _TerminalTrackingWS:
         is_terminal = (
             isinstance(data, dict) and data.get("type") in _TERMINAL_FRAME_TYPES
         )
-        if isinstance(data, dict) and data.get("type") in ("token", "text"):
-            chunk = data.get("data")
-            if isinstance(chunk, str) and chunk:
-                self.collected_tokens.append(chunk)
+        if isinstance(data, dict):
+            msg_type = data.get("type")
+            if msg_type in ("token", "text"):
+                chunk = data.get("data")
+                if isinstance(chunk, str) and chunk:
+                    self.collected_tokens.append(chunk)
+            elif msg_type == "tool_use":
+                inner = data.get("data")
+                actor = inner.get("actor") if isinstance(inner, dict) else data.get("actor")
+                self._record_execution_provider(actor)
+            elif msg_type == "execution_provider":
+                inner = data.get("data")
+                if isinstance(inner, dict):
+                    self._record_execution_provider(inner.get("actor"))
         if isinstance(data, dict) and self._tab_id and "tab_id" not in data:
             data = {**data, "tab_id": self._tab_id}
         # Send first, then flip terminal_sent. The previous order flipped
@@ -1682,6 +1927,8 @@ async def _handle_pr_review(text: str, websocket: WebSocket) -> bool:
     Returns False if no PR URL is found, so the message falls through to the
     normal AI routing path.
     """
+    if not remote_tools_allowed():
+        return False
     m = _GITHUB_PR_URL_RE.search(text)
     if not m:
         return False
@@ -1740,6 +1987,8 @@ async def _handle_remind_me(text: str, websocket: WebSocket, tab_id: str = "", d
     Asks for clarification when no time can be parsed (AC6/AC13).
     Includes the delivery channel in the confirmation message (AC12).
     """
+    if not remote_tools_allowed():
+        return False
     import re as _re
     _REMIND_PATTERN = _re.compile(
         r"\bremind\s+me\s+to\b|\btext\s+me\b",
@@ -2015,16 +2264,28 @@ async def chat_websocket(websocket: WebSocket):
                         {"role": "user", "content": "Plan approved. Please proceed."}
                     ]
                     _resume_tab = _pending.get("tab_id", tab_id if "tab_id" in dir() else "")
+                    _target_model = str(_pending.get("model") or "claude").strip().lower() or "claude"
+                    _target_model_id = _resolve_ws_model_id(None, _target_model)
                     _tracked = _TerminalTrackingWS(websocket, tab_id=_resume_tab)
+                    _confirm_kwargs = {
+                        "label": _target_model.capitalize(),
+                        "use_tools": True,
+                        "tab_id": _resume_tab,
+                        "plan_mode": False,
+                    }
+                    if _target_model_id is not None and _accepts_kwarg(call_model, "model_id"):
+                        _confirm_kwargs["model_id"] = _target_model_id
+                    if _accepts_kwarg(call_model, "gemini_pathway"):
+                        _confirm_kwargs["gemini_pathway"] = _resolve_ws_gemini_pathway(None)
+                    if _accepts_kwarg(call_model, "claude_pathway"):
+                        _confirm_kwargs["claude_pathway"] = _resolve_ws_claude_pathway(None)
                     try:
                         await _run_cancellable_turn(
                             call_model(
-                                "claude",
+                                _target_model,
                                 _resume_messages,
                                 _tracked,
-                                use_tools=True,
-                                tab_id=_resume_tab,
-                                plan_mode=False,
+                                **_confirm_kwargs,
                             ),
                             _tracked,
                             _resume_tab,
@@ -2039,16 +2300,28 @@ async def chat_websocket(websocket: WebSocket):
                         {"role": "user", "content": _comment or "Please revise the plan."}
                     ]
                     _revise_tab = _pending.get("tab_id", "")
+                    _target_model = str(_pending.get("model") or "claude").strip().lower() or "claude"
+                    _target_model_id = _resolve_ws_model_id(None, _target_model)
                     _tracked = _TerminalTrackingWS(websocket, tab_id=_revise_tab)
+                    _revise_kwargs = {
+                        "label": _target_model.capitalize(),
+                        "use_tools": True,
+                        "tab_id": _revise_tab,
+                        "plan_mode": True,
+                    }
+                    if _target_model_id is not None and _accepts_kwarg(call_model, "model_id"):
+                        _revise_kwargs["model_id"] = _target_model_id
+                    if _accepts_kwarg(call_model, "gemini_pathway"):
+                        _revise_kwargs["gemini_pathway"] = _resolve_ws_gemini_pathway(None)
+                    if _accepts_kwarg(call_model, "claude_pathway"):
+                        _revise_kwargs["claude_pathway"] = _resolve_ws_claude_pathway(None)
                     try:
                         await _run_cancellable_turn(
                             call_model(
-                                "claude",
+                                _target_model,
                                 _revise_messages,
                                 _tracked,
-                                use_tools=True,
-                                tab_id=_revise_tab,
-                                plan_mode=True,
+                                **_revise_kwargs,
                             ),
                             _tracked,
                             _revise_tab,
@@ -2082,15 +2355,17 @@ async def chat_websocket(websocket: WebSocket):
                 if handled:
                     continue
 
+            tools_allowed = remote_tools_allowed()
+
             # --- Remind-me: intercept "remind me to X at TIME" ---
-            if isinstance(last_text, str):
+            if tools_allowed and isinstance(last_text, str):
                 _remind_tab = data.get("tab_id", "")
                 _remind_handled = await _handle_remind_me(last_text.strip(), websocket, tab_id=_remind_tab, data=data)
                 if _remind_handled:
                     continue
 
             # --- PR review: detect a GitHub PR URL and trigger a structured review ---
-            if isinstance(last_text, str):
+            if tools_allowed and isinstance(last_text, str):
                 _pr_handled = await _handle_pr_review(last_text.strip(), websocket)
                 if _pr_handled:
                     continue
@@ -2111,35 +2386,27 @@ async def chat_websocket(websocket: WebSocket):
             # Fires before model routing so the bullet lands in the file
             # before the model assembles its system prompt for this turn.
             # The message is still forwarded to the model unchanged.
-            if isinstance(last_text, str):
+            if tools_allowed and isinstance(last_text, str):
                 await _handle_memory_trigger(last_text.strip(), websocket)
 
-            # Clear the 30s dead-backend timer BEFORE any blocking work.
-            # build_baseline_context (ostk.list_tasks) and image transforms can
-            # stall for seconds when the task list is large (e.g. after a roadmap
-            # build that created many tasks). Sending backend_active here means
-            # the timer is cleared regardless of which provider path follows,
-            # including the roadmap path that previously bypassed agent_anthropic
-            # and stream_anthropic's own backend_active sends.
-            # Extract tab_id early so the backend_active event is tagged with
-            # the correct tab. Without this, multi-tab setups receive a
-            # tab-less backend_active that bypasses the frontend filter.
+            # Extract tab_id early so streaming keepalives and backend_active
+            # events are tagged with the correct tab.
             tab_id = data.get("tab_id", "")
-            try:
-                _early_backend = await _resolve_chat_backend()
-                await _send_backend_active(websocket, _early_backend, tab_id=tab_id)
-            except Exception:
-                pass
 
-            use_tools = data.get("tools", False)
-            # SAA/diagnose/fix commands require spawn_agent, which only exists
-            # in agent_anthropic (the use_tools=True path). Auto-upgrade so the
-            # model can actually call spawn_agent instead of just talking about it.
-            if not use_tools and isinstance(last_text, str):
-                _ltext = last_text.strip().lower()
-                if any(_ltext.startswith(v + " ") or _ltext == v for v in ("saa", "diagnose", "fix")):
-                    use_tools = True
-            plan_mode = bool(data.get("plan_mode", False))
+            if not tools_allowed:
+                # Remote devices without "control" permission are strictly text-only.
+                use_tools = False
+                plan_mode = False
+            else:
+                use_tools = data.get("tools", False)
+                # SAA/diagnose/fix commands require spawn_agent, which only exists
+                # in agent_anthropic (the use_tools=True path). Auto-upgrade so the
+                # model can actually call spawn_agent instead of just talking about it.
+                if not use_tools and isinstance(last_text, str):
+                    _ltext = last_text.strip().lower()
+                    if any(_ltext.startswith(v + " ") or _ltext == v for v in ("saa", "diagnose", "fix")):
+                        use_tools = True
+                plan_mode = bool(data.get("plan_mode", False))
             mentioned_models = parse_mentions(last_text)
             had_explicit_mention = bool(mentioned_models)
 
@@ -2165,7 +2432,7 @@ async def chat_websocket(websocket: WebSocket):
             # the user is chatting with in the UI (the dropdown
             # selection sent as fallback_model). Example: user is
             # "Talking to Claude" and types "chat with @gemini about
-            # songs" → mentioned_models becomes [gemini, claude] so
+            # songs" -> mentioned_models becomes [gemini, claude] so
             # orchestration alternates both models for three rounds.
             if (
                 isinstance(last_text, str)
@@ -2215,8 +2482,51 @@ async def chat_websocket(websocket: WebSocket):
                 if inferred and inferred not in mentioned_models:
                     mentioned_models = [*mentioned_models, inferred]
 
+            # Clear the 30s dead-backend timer BEFORE any blocking context work
+            # (build_baseline_context / image transforms) while only emitting
+            # Claude's backend_active when Claude is actually the routed provider,
+            # so Codex and Gemini turns never flash Claude's label.
+            _early_multi_ai = (
+                len(mentioned_models) >= 2
+                and is_conversation(last_text)
+                and not side_by_side_flag
+            )
+            _early_broadcast = (collective or side_by_side_flag) and not _early_multi_ai
+            _early_provider = mentioned_models[0] if mentioned_models else "claude"
+            try:
+                if _early_multi_ai or _early_broadcast:
+                    await _send_backend_active(websocket, "multi_model", tab_id=tab_id)
+                elif _early_provider == "claude":
+                    _early_backend = await _resolve_chat_backend()
+                    await _send_backend_active(websocket, _early_backend, tab_id=tab_id)
+                elif _early_provider == "codex":
+                    await _send_backend_active(websocket, "codex", tab_id=tab_id)
+                else:
+                    hb_frame: dict = {"type": "heartbeat"}
+                    if tab_id:
+                        hb_frame["tab_id"] = tab_id
+                    await websocket.send_json(hb_frame)
+            except Exception:
+                pass
+
             claude_tier = data.get("claude_tier", "")
             raw_model_id = data.get("model_id")
+            # The picker's model_id belongs to the provider the composer is
+            # talking to (the payload ``model``). Every other provider that
+            # answers this turn (an @mention, a broadcast, or an AI-to-AI
+            # chat) uses its own saved model instead, so a Claude model id is
+            # never sent to Gemini or Codex.
+            payload_provider = MODEL_ALIASES.get(fallback_model.lower(), fallback_model.lower())
+
+            def _model_id_for(provider: str) -> Optional[str]:
+                own_raw = raw_model_id if provider == payload_provider else None
+                return _resolve_ws_model_id(own_raw, provider)
+
+            provider_model_ids: dict[str, str] = {}
+            for _p in dict.fromkeys([*ALL_MODELS, *mentioned_models]):
+                _mid = _model_id_for(_p)
+                if _mid is not None:
+                    provider_model_ids[_p] = _mid
             claude_pathway = _resolve_ws_claude_pathway(data.get("claude_pathway"))
             gemini_pathway = _resolve_ws_gemini_pathway(data.get("gemini_pathway"))
             # Programs that keep their own session compare against the chat as
@@ -2348,6 +2658,8 @@ async def chat_websocket(websocket: WebSocket):
             tracked_ws = _TerminalTrackingWS(websocket, tab_id=tab_id)
             turn_state: dict = {
                 "model": mentioned_models[0] if mentioned_models else fallback_model,
+                "model_id": "",
+                "model_label": "",
                 "reply_text": "",
                 "turn_id": None,
                 "persisted": False,
@@ -2377,6 +2689,12 @@ async def chat_websocket(websocket: WebSocket):
                     assistant_msg["message_id"] = client_assistant_msg_id.strip()
                 if turn_state.get("turn_id"):
                     assistant_msg["turn_id"] = turn_state["turn_id"]
+                if turn_state.get("model_id"):
+                    assistant_msg["model_id"] = turn_state["model_id"]
+                if turn_state.get("model_label"):
+                    assistant_msg["model_label"] = turn_state["model_label"]
+                if tracked_ws.execution_providers:
+                    assistant_msg["execution_providers"] = list(tracked_ws.execution_providers)
                 if cancelled:
                     assistant_msg["cancelled"] = True
                 try:
@@ -2434,6 +2752,8 @@ async def chat_websocket(websocket: WebSocket):
                             _multi_kwargs["gemini_pathway"] = gemini_pathway
                         if _accepts_kwarg(stream_multi_ai_conversation, "claude_pathway"):
                             _multi_kwargs["claude_pathway"] = claude_pathway
+                        if provider_model_ids and _accepts_kwarg(stream_multi_ai_conversation, "model_ids"):
+                            _multi_kwargs["model_ids"] = provider_model_ids
                         await stream_multi_ai_conversation(**_multi_kwargs)
                 elif trigger_broadcast:
                     # Broadcast (All pill or "everyone"/"you guys") is a
@@ -2460,6 +2780,8 @@ async def chat_websocket(websocket: WebSocket):
                         _broadcast_kwargs["gemini_pathway"] = gemini_pathway
                     if _accepts_kwarg(stream_group_broadcast, "claude_pathway"):
                         _broadcast_kwargs["claude_pathway"] = claude_pathway
+                    if provider_model_ids and _accepts_kwarg(stream_group_broadcast, "model_ids"):
+                        _broadcast_kwargs["model_ids"] = provider_model_ids
                     await stream_group_broadcast(**_broadcast_kwargs)
                 else:
                     # Single model call (even if @mentioned)
@@ -2488,14 +2810,22 @@ async def chat_websocket(websocket: WebSocket):
                                 )
                         except Exception:
                             pass
-                    label = model.capitalize() if len(mentioned_models) > 0 else ""
+                    # Always label which model is responding so single-model chats
+                    # show the provider name, not "Assistant".
+                    label = model.capitalize()
                     try:
+                        from config import get_active_repo_path
                         from services.turn_audit_store import turn_audit_store as _turn_audit_store
-                        _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+                        _REPO_ROOT = get_active_repo_path()
                         _turn_id = _turn_audit_store.begin_turn(tab_id=tab_id, repo_root=_REPO_ROOT)
                     except Exception:
                         _turn_id = None
-                    resolved_model_id = _resolve_ws_model_id(raw_model_id, model)
+                    resolved_model_id = _model_id_for(model)
+                    resolved_display_label = _resolve_model_display_label(model, resolved_model_id)
+                    turn_state["model"] = model
+                    turn_state["model_id"] = resolved_model_id or ""
+                    turn_state["model_label"] = resolved_display_label or ""
+                    turn_state["turn_id"] = _turn_id
                     _call_kwargs = {
                         "label": label,
                         "use_tools": use_tools,
@@ -2516,8 +2846,9 @@ async def chat_websocket(websocket: WebSocket):
                     _persist_server_turn(cancelled=False)
                     if _turn_id:
                         try:
+                            from config import get_active_repo_path
                             from services.turn_audit_store import turn_audit_store as _turn_audit_store
-                            _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+                            _REPO_ROOT = get_active_repo_path()
                             _turn_audit_store.end_turn(_turn_id, repo_root=_REPO_ROOT)
                             _fc = _turn_audit_store.get_file_changes(_turn_id)
                             if _fc:

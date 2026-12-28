@@ -245,6 +245,18 @@ class HostGuardMiddleware:
         self._cached_env_hosts = frozenset(parsed_hosts)
         return self._cached_env_hosts
 
+    def _remote_tailscale_host(self) -> str | None:
+        try:
+            from services.remote_access import remote_access_service
+
+            cfg = remote_access_service.get_config()
+            raw = str(cfg.get("tailscale_host") or "").strip()
+        except Exception:
+            return None
+        if not raw:
+            return None
+        return _normalize_configured_host(raw)
+
     def is_allowed_scope(self, scope: dict[str, Any]) -> bool:
         """Return True if the ASGI scope carries an allowed Host header."""
         host_values = _host_headers(scope)
@@ -258,6 +270,10 @@ class HostGuardMiddleware:
             return True
         if hostname in self._env_allowed_hosts():
             return True
+        if scope.get("youros_listener") == "remote":
+            remote_host = self._remote_tailscale_host()
+            if remote_host and hostname == remote_host:
+                return True
         if hostname == _TESTSERVER_HOST:
             return _running_under_pytest() or _is_in_process_asgi_testserver(scope)
         if hostname in _PYTEST_ONLY_HOSTS:

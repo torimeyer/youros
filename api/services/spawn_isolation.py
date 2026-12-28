@@ -165,6 +165,19 @@ def decide_isolation(
     """
     if explicit:
         explicit_norm = explicit.strip().lower()
+        if explicit_norm == ISOLATION_NONE:
+            try:
+                from services.settings_store import is_review_gate_enabled as _is_rg_en
+                if _is_rg_en():
+                    tokens = _tokenize(description or "") | _tokenize(prompt or "")
+                    if tokens & CODE_EDIT_VERBS:
+                        logger.info(
+                            "spawn.isolation.review_gate_upgrade agent=%s forced=worktree",
+                            agent_name or "?",
+                        )
+                        return ISOLATION_WORKTREE
+            except Exception:
+                pass
         logger.info(
             "spawn.isolation.explicit agent=%s isolation=%s",
             agent_name or "?",

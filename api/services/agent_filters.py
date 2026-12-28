@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from typing import Any, Mapping
 
 
-_INFERRED_NAME_RE = re.compile(r"^(claude-code-|gemini-cli-mcp-client-)(p?[0-9a-f0-9]+)")
+_INFERRED_NAME_RE = re.compile(r"^(claude-code-|gemini-cli-mcp-client-|codex-mcp-client-)(p?[0-9a-f]+)")
 
 _GHOST_HEARTBEAT_THRESHOLD_S = 120.0
 

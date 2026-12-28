@@ -161,9 +161,12 @@ async def team_dashboard(request: Request):
     # Get active agents
     active_agents = []
     try:
-        from config import PROJECT_ROOT
+        from services.app_paths import get_agents_bundle_dir
+        from services.youros_paths import youros_home
 
-        agent_meta_path = PROJECT_ROOT / "agents" / "agent_metadata.json"
+        user_meta_path = youros_home() / "agent_metadata.json"
+        bundled_meta_path = get_agents_bundle_dir() / "agent_metadata.json"
+        agent_meta_path = user_meta_path if user_meta_path.exists() else bundled_meta_path
         if agent_meta_path.exists():
             meta = json.loads(agent_meta_path.read_text())
             for name, info in meta.items():

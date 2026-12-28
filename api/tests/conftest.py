@@ -891,6 +891,18 @@ def _isolate_external_data_sources():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_live_chats(tmp_path_factory):
+    """Never read this computer's real Claude, Codex, or Gemini chats in tests."""
+    from services import live_chats
+
+    empty_home = tmp_path_factory.mktemp("live-chats-home")
+    live_chats.reset_cache()
+    with patch.object(live_chats, "_home", return_value=empty_home):
+        yield
+    live_chats.reset_cache()
+
+
+@pytest.fixture(autouse=True)
 def _reset_api_key_cache():
     """Clear the module-level API key cache before and after each test.
 

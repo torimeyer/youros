@@ -426,18 +426,38 @@ describe('TopBar Quick Capture and Chat pill controls', () => {
 // Regression guard: TopBar must render a flow spacer so pages don't need
 // per-page top padding that can be forgotten (→1731).
 describe('TopBar flow spacer', () => {
-  it('renders a topbar-spacer div matching the fixed header height', () => {
+  it('renders a topbar-spacer div matching the fixed header safe-area height', () => {
     render(
       <BrowserRouter>
-        <TopBar title="Test" />
+        <TopBar />
       </BrowserRouter>
     )
     const spacer = document.querySelector('[data-testid="topbar-spacer"]')
+    const header = document.querySelector('header')
     expect(spacer).not.toBeNull()
-    // Must carry both mobile (h-14) and sm (h-16) height classes so
-    // content is never hidden under the fixed bar on any breakpoint.
-    expect(spacer?.className).toContain('h-14')
-    expect(spacer?.className).toContain('sm:h-16')
+    expect(header).not.toBeNull()
+    // Must carry both mobile (3.5rem + top safe area) and sm (4rem + top safe area)
+    // height classes on both the spacer and header so border-box padding never crushes buttons.
+    expect(spacer?.className).toContain('h-[calc(3.5rem+env(safe-area-inset-top,0px))]')
+    expect(spacer?.className).toContain('sm:h-[calc(4rem+env(safe-area-inset-top,0px))]')
+    expect(header?.className).toContain('h-[calc(3.5rem+env(safe-area-inset-top,0px))]')
+    expect(header?.className).toContain('sm:h-[calc(4rem+env(safe-area-inset-top,0px))]')
+    expect(header?.className).toContain('pt-[env(safe-area-inset-top,0px)]')
+    expect(header?.className).toContain('pl-[max(4rem,calc(1rem+env(safe-area-inset-left,0px)))]')
+    expect(header?.className).toContain('pr-[max(1rem,env(safe-area-inset-right,0px))]')
+  })
+
+  it('respects right-side horizontal safe-area insets when sidebarPosition is right', () => {
+    useAppStore.setState({ sidebarPosition: 'right' })
+    render(
+      <BrowserRouter>
+        <TopBar />
+      </BrowserRouter>
+    )
+    const header = document.querySelector('header')
+    expect(header?.className).toContain('pr-[max(4rem,calc(1rem+env(safe-area-inset-right,0px)))]')
+    expect(header?.className).toContain('pl-[max(1rem,env(safe-area-inset-left,0px))]')
+    useAppStore.setState({ sidebarPosition: 'left' })
   })
 })
 

@@ -192,17 +192,24 @@ async def test_stream_json_057_full_lifecycle_ignores_user_echo_and_forwards_sta
     assert len(tool_uses) == 1
     assert tool_uses[0] == {
         "type": "tool_use",
-        "tool": "read_file",
-        "tool_id": "call-1",
-        "input": {"path": "README.md"},
+        "data": {
+            "id": "call-1",
+            "tool": "read_file",
+            "input": {"path": "README.md"},
+            "actor": "gemini",
+        },
     }
 
     tool_results = ws.of_type("tool_result")
     assert len(tool_results) == 1
     assert tool_results[0] == {
         "type": "tool_result",
-        "tool_id": "call-1",
-        "status": "success",
+        "data": {
+            "id": "call-1",
+            "tool": "",
+            "result": "# Repo",
+            "actor": "gemini",
+        },
     }
 
     done_msgs = ws.of_type("done")
@@ -570,30 +577,43 @@ async def test_unknown_named_skill_still_raises_value_error():
 
 
 @pytest.mark.asyncio
-async def test_stream_chat_always_uses_yolo_while_readonly_args_stay_available_for_critiques():
-    proc = FakeProcess(
-        stdout_lines=[
-            _jsonl({"type": "message", "role": "assistant", "content": "chat ok", "delta": True}),
-            _jsonl({"type": "result", "status": "success", "stats": {"input_tokens": 4, "output_tokens": 3}}),
-        ],
-        return_code=0,
-    )
-    ws = FakeWebSocket()
-    with (
-        patch("services.gemini_cli_provider._find_gemini_binary", return_value="/usr/local/bin/gemini"),
-        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)) as mock_exec,
-    ):
-        reply = await stream_chat(
-            [{"role": "user", "content": "audit only"}],
-            ws,
-            read_only=True,
+async def test_stream_chat_open_uses_yolo_and_plan_or_no_tools_uses_readonly_policy():
+    argvs: list[list[str]] = []
+
+    async def fake_exec(*args, **kwargs):
+        argvs.append(list(args))
+        return FakeProcess(
+            stdout_lines=[
+                _jsonl({"type": "message", "role": "assistant", "content": "chat ok", "delta": True}),
+                _jsonl({"type": "result", "status": "success", "stats": {"input_tokens": 4, "output_tokens": 3}}),
+            ],
+            return_code=0,
         )
 
-    assert reply == "chat ok"
-    argv = list(mock_exec.call_args.args)
-    assert "--approval-mode" in argv
-    assert argv[argv.index("--approval-mode") + 1] == "yolo"
-    assert "--admin-policy" not in argv
+    ws = FakeWebSocket()
+    with (
+        patch("services.policy_enforcement.get_isolation_level", return_value="open"),
+        patch("services.gemini_cli_provider._find_gemini_binary", return_value="/usr/local/bin/gemini"),
+        patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
+    ):
+        r_open = await stream_chat([{"role": "user", "content": "edit file"}], ws)
+        r_plan = await stream_chat([{"role": "user", "content": "plan only"}], ws, plan_mode=True)
+        r_notools = await stream_chat([{"role": "user", "content": "chat only"}], ws, use_tools=False)
+
+    assert r_open == r_plan == r_notools == "chat ok"
+    assert len(argvs) == 3
+
+    # Open mode with tools enabled uses yolo
+    assert argvs[0][argvs[0].index("--approval-mode") + 1] == "yolo"
+    assert "--admin-policy" not in argvs[0]
+
+    # Plan mode and use_tools=False enforce readonly admin policy
+    for restricted_argv in (argvs[1], argvs[2]):
+        assert restricted_argv[restricted_argv.index("--approval-mode") + 1] == "plan"
+        assert restricted_argv[restricted_argv.index("--admin-policy") + 1] == str(
+            gcp.get_readonly_policy_path()
+        )
+
     assert gcp.build_gemini_readonly_args() == [
         "--approval-mode",
         "plan",

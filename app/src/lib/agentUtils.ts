@@ -36,7 +36,7 @@ export function isSystemMaintenanceAgent(name: string): boolean {
  * log or session-start hook.
  */
 export function isMainSession(agent: { name: string; description?: string; source?: string; task?: string }): boolean {
-  const isInferred = /^(claude-code-|gemini-cli-mcp-client-)[0-9a-f0-9]+/.test(agent.name)
+  const isInferred = /^(claude-code-|gemini-cli-mcp-client-|codex-mcp-client-)p?[0-9a-f]+/.test(agent.name)
   if (!isInferred) return false
   // The audit-log watcher or session hook stamps every main process with this prefix
   const desc = agent.description || ""

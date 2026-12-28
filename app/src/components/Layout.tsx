@@ -11,6 +11,17 @@ import { useAdhdMode } from '../hooks/useAdhdMode'
 import { useAppStore } from '../stores/app'
 import AdhdCheckin from './AdhdCheckin'
 import { Footer } from './Footer'
+import { MobileBottomNav } from './MobileBottomNav'
+import { PendingApprovalsBanner } from './PendingApprovalsBanner'
+import { MacAvailabilityBanner, type MacAvailabilityStatus } from './MacAvailabilityBanner'
+import {
+  apiFetch,
+  clearRemoteCsrfToken,
+  isRemoteSessionActive,
+  REMOTE_REVOKED_EVENT,
+  type RemoteSessionState,
+} from '../lib/remoteCsrf'
+import { clearRemoteSessionData } from '../lib/remoteSessionCleanup'
 
 const ChatPanel = lazy(() =>
   import('./ChatPanel').then((m) => ({ default: m.ChatPanel }))
@@ -83,6 +94,129 @@ export function Layout() {
     mql.addEventListener('change', handler)
     return () => mql.removeEventListener('change', handler)
   }, [])
+
+  const [macStatus, setMacStatus] = useState<MacAvailabilityStatus>(() =>
+    typeof navigator !== 'undefined' && navigator.onLine === false
+      ? 'tailscale_disconnected'
+      : 'online',
+  )
+  const [lastSeenAt, setLastSeenAt] = useState<string | null>(null)
+
+  const checkMacAvailability = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setMacStatus('tailscale_disconnected')
+      return
+    }
+    setMacStatus('reconnecting')
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    const timer = controller ? setTimeout(() => controller.abort(), 5000) : null
+    try {
+      const res = await apiFetch('/api/remote-access/session', {
+        method: 'GET',
+        credentials: 'include',
+        signal: controller?.signal,
+      })
+      if (res.status === 401) {
+        setMacStatus('revoked')
+        if (isRemoteSessionActive()) {
+          void clearRemoteSessionData()
+          clearRemoteCsrfToken()
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent(REMOTE_REVOKED_EVENT, {
+                detail: {
+                  message:
+                    'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your Mac.',
+                },
+              }),
+            )
+          }
+        }
+        return
+      }
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        setMacStatus('backend_stopped')
+        return
+      }
+      if (!res.ok) {
+        setMacStatus('mac_asleep')
+        return
+      }
+      const data = (await res.json().catch(() => null)) as RemoteSessionState | null
+      if (data?.is_remote && (!data.authenticated || data.enabled === false)) {
+        setMacStatus('revoked')
+        if (isRemoteSessionActive()) {
+          void clearRemoteSessionData()
+          clearRemoteCsrfToken()
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent(REMOTE_REVOKED_EVENT, {
+                detail: {
+                  message:
+                    data.enabled === false
+                      ? 'Phone access was turned off on your Mac.'
+                      : 'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your Mac.',
+                },
+              }),
+            )
+          }
+        }
+        return
+      }
+      setMacStatus('online')
+      setLastSeenAt(new Date().toISOString())
+    } catch {
+      setMacStatus(
+        typeof navigator !== 'undefined' && navigator.onLine === false
+          ? 'tailscale_disconnected'
+          : 'mac_asleep',
+      )
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer)
+      }
+    }
+  }, [])
+
+  const handleReturnToPairing = useCallback(() => {
+    clearRemoteCsrfToken()
+    void clearRemoteSessionData()
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(REMOTE_REVOKED_EVENT))
+    }
+    navigate('/pair')
+  }, [navigate])
+
+  useEffect(() => {
+    const handleOffline = () => {
+      setMacStatus('tailscale_disconnected')
+    }
+    const handleOnline = () => {
+      void checkMacAvailability()
+    }
+    const handleRevoked = () => {
+      setMacStatus('revoked')
+    }
+    window.addEventListener('offline', handleOffline)
+    window.addEventListener('online', handleOnline)
+    window.addEventListener(REMOTE_REVOKED_EVENT, handleRevoked)
+    return () => {
+      window.removeEventListener('offline', handleOffline)
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener(REMOTE_REVOKED_EVENT, handleRevoked)
+    }
+  }, [checkMacAvailability])
+
+  // Periodic health check while a remote companion session is active so
+  // sleep/disconnect/revoke states surface promptly on phones.
+  useEffect(() => {
+    if (!isRemoteSessionActive()) return
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void checkMacAvailability()
+    }, 5000)
+    return () => clearInterval(interval)
+  }, [checkMacAvailability])
 
   const closeCommandPalette = useCallback(() => setCommandPaletteOpen(false), [setCommandPaletteOpen])
 
@@ -206,19 +340,36 @@ export function Layout() {
       <main
         id="main-content"
         data-testid="main-content"
-        className={`min-h-dvh min-w-0 overflow-x-hidden flex flex-col ${isResizing || isSidebarResizing ? '' : 'transition-[margin] duration-200'}`}
+        className={`min-h-dvh min-w-0 overflow-x-hidden flex flex-col pb-[calc(4rem+env(safe-area-inset-bottom,0px))] lg:pb-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] lg:pl-0 lg:pr-0 ${isResizing || isSidebarResizing ? '' : 'transition-[margin] duration-200'}`}
         style={{
           ...(isDesktop ? (sidebarPosition === 'right' ? { marginRight: sidebarWidth } : { marginLeft: sidebarWidth }) : {}),
           ...(chatOpen && isDesktop ? (sidebarPosition === 'right' ? { marginLeft: chatWidth } : { marginRight: chatWidth }) : {}),
         }}
       >
         <div className="flex-1">
+          <div
+            data-testid="layout-banners"
+            className={
+              !isDesktop && chatOpen
+                ? 'fixed top-[calc(env(safe-area-inset-top,0px)+3.25rem)] left-0 right-0 z-[55] px-3 space-y-2 empty:hidden pointer-events-auto'
+                : 'px-4 pt-3 space-y-2 empty:hidden'
+            }
+          >
+            <MacAvailabilityBanner
+              status={macStatus}
+              lastSeenAt={lastSeenAt}
+              onRetry={() => void checkMacAvailability()}
+              onReturnToPairing={handleReturnToPairing}
+            />
+            <PendingApprovalsBanner />
+          </div>
           <Outlet />
         </div>
         <div className="sticky bottom-0 bg-white/95 dark:bg-slate-950/95 backdrop-blur">
           <Footer />
         </div>
       </main>
+      <MobileBottomNav />
     </div>
   )
 }

@@ -1,0 +1,30 @@
+name = "youros-apns-relay"
+main = "src/index.ts"
+compatibility_date = "2026-04-01"
+workers_dev = false
+
+# Custom domain route (uncomment once the getyouros.com zone is active in Cloudflare):
+# [[routes]]
+# pattern = "push.getyouros.com"
+# custom_domain = true
+
+# Observability and tracing are intentionally DISABLED because Apple's APNs URL path
+# (/3/device/<apns_token>) contains the device push token and tracing must never record it.
+[observability]
+enabled = false
+
+[observability.traces]
+enabled = false
+
+[vars]
+# Allowed iOS companion app bundle identifier.
+APNS_BUNDLE_ID = "com.getyouros.companion"
+# Production default: "devicecheck" validates every /v1/register call against Apple DeviceCheck
+# (validate_device_token). Use "dev" ONLY in local simulator development.
+APP_ATTEST_MODE = "devicecheck"
+
+# Required Wrangler secrets (provision via `wrangler secret put <NAME>`, never commit):
+# - APNS_KEY_P8: Apple APNs/DeviceCheck AuthKey_*.p8 private key (PKCS8 PEM)
+# - APNS_KEY_ID: 10-character Apple Key ID
+# - APNS_TEAM_ID: 10-character Apple Developer Team ID
+# - RELAY_SIGNING_SECRET: High-entropy random secret (32+ bytes) used to HMAC-SHA256 sign relay tokens

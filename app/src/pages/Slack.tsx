@@ -4,6 +4,8 @@ import Icon from '../components/Icon'
 import PageShell from '../components/PageShell'
 import { ConnectCard, LoadingState, EmptyState } from '../components/ui'
 import { api } from '../lib/api'
+import { isNativeIos } from '../lib/serverOrigin'
+import { openExternalUrl } from '../lib/nativeBridge'
 import SlackReplyComposer from '../components/SlackReplyComposer'
 import { notifyInboxChange } from '../lib/sidebarBus'
 
@@ -203,7 +205,11 @@ export default function Slack() {
     setConnectError(null)
     try {
       const res = await api.get<{ url: string }>('/slack/auth')
-      window.location.href = res.url
+      if (isNativeIos()) {
+        await openExternalUrl(res.url)
+      } else {
+        window.location.href = res.url
+      }
     } catch {
       setConnectError('Could not start the Slack connection. Make sure Slack is configured in your .env file (SLACK_CLIENT_ID and SLACK_CLIENT_SECRET).')
     }
@@ -411,7 +417,18 @@ export default function Slack() {
                   </button>
                   <p className="text-slate-500 text-xs">
                     Create a Slack app at{' '}
-                    <a href="https://api.slack.com/apps" target="_blank" rel="noreferrer" className="text-purple-600 dark:text-purple-400 hover:text-purple-700 dark:hover:text-purple-300">
+                    <a
+                      href="https://api.slack.com/apps"
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(e) => {
+                        if (isNativeIos()) {
+                          e.preventDefault()
+                          void openExternalUrl('https://api.slack.com/apps')
+                        }
+                      }}
+                      className="text-purple-600 dark:text-purple-400 hover:text-purple-700 dark:hover:text-purple-300"
+                    >
                       api.slack.com/apps
                     </a>
                   </p>

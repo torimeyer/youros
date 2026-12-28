@@ -25,6 +25,7 @@ import LabelsView from "../components/LabelsView";
 import HealthCheckView from "../components/HealthCheckView";
 import type { Label } from "../components/LabelsView";
 import { api } from "../lib/api";
+import { isDemoMode, useDemoMode } from "../lib/demoMode";
 import { reportError } from '../lib/reportError';
 import { onTasksChange } from "../lib/sidebarBus";
 import TasksAuditModal from "../components/TasksAuditModal";
@@ -259,6 +260,7 @@ export function getFirstSentence(text: string): string {
 const TASKS_CACHE_KEY = "myos.tasksCache.v1";
 
 function readTasksCache(): Task[] {
+  if (isDemoMode()) return [];
   try {
     if (typeof window === "undefined" || !window.localStorage) return [];
     const raw = window.localStorage.getItem(TASKS_CACHE_KEY);
@@ -271,6 +273,7 @@ function readTasksCache(): Task[] {
 }
 
 function writeTasksCache(tasks: Task[]) {
+  if (isDemoMode()) return;
   try {
     if (typeof window === "undefined" || !window.localStorage) return;
     window.localStorage.setItem(TASKS_CACHE_KEY, JSON.stringify(tasks));
@@ -545,6 +548,28 @@ export default function Tasks() {
       setNotesSaved(false);
     }
   }, [selectedTaskId, tasks, fetchBriefing, fetchTrace, fetchLinkedContext]);
+
+  const demoMode = useDemoMode();
+  const prevDemoModeRef = useRef(demoMode);
+  useEffect(() => {
+    if (prevDemoModeRef.current === demoMode) return;
+    prevDemoModeRef.current = demoMode;
+    setTasks(readTasksCache());
+    setSelectedTaskId(null);
+    setLabels([]);
+    void fetchTasks();
+  }, [demoMode, fetchTasks]);
+
+  useEffect(() => {
+    const handleSessionSwitch = () => {
+      setTasks([]);
+      setSelectedTaskId(null);
+      setLabels([]);
+      void fetchTasks();
+    };
+    window.addEventListener("youros-session-switch", handleSessionSwitch);
+    return () => window.removeEventListener("youros-session-switch", handleSessionSwitch);
+  }, [fetchTasks]);
 
   useEffect(() => {
     fetchTasks();
@@ -2431,7 +2456,7 @@ export default function Tasks() {
                       (runningAgentTaskIds.has(task.id) && task.status !== "closed")
                         ? "ring-1 ring-blue-400/60 "
                         : ""
-                    }bg-white/60 dark:bg-slate-900/60 border rounded-lg px-4 py-3 flex items-center gap-3 cursor-pointer transition-colors ${
+                    }bg-white/60 dark:bg-slate-900/60 border rounded-lg px-4 py-3 flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-2 cursor-pointer transition-colors ${
                       selectedTaskId === task.id
                         ? "border-blue-500/60 bg-blue-500/5"
                         : "border-slate-200 dark:border-slate-800 hover:border-slate-200 dark:hover:border-slate-700"
@@ -2468,7 +2493,7 @@ export default function Tasks() {
                     >
                       #{task.id}
                     </span>
-                    <div className="flex-1 min-w-0">
+                    <div className="flex-1 min-w-[200px] sm:min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         {editingTaskId === task.id ? (
                           <textarea

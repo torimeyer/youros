@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.youros.mac-backend.plist.template
+  Rendered by the native macOS app shell into ~/Library/LaunchAgents/<label>.plist.
+  Placeholders: __LABEL__ __APP_SUPPORT_DIR__ __YOUROS_HOME__ __PORT__ __HEALTH_URL__
+
+  launchd supervises the standalone yourOS engine via the Application Support
+  trampoline (run-engine.sh), keeping the .app bundle strictly read-only.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>__LABEL__</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>__APP_SUPPORT_DIR__/run-engine.sh</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>__APP_SUPPORT_DIR__</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>MYOS_ENV</key>
+        <string>production</string>
+        <key>YOUROS_BUNDLE_MODE</key>
+        <string>1</string>
+        <key>YOUROS_INSTALL_METHOD</key>
+        <string>mac_app</string>
+        <key>YOUROS_HOME</key>
+        <string>__YOUROS_HOME__</string>
+        <key>PORT</key>
+        <string>__PORT__</string>
+        <key>YOUROS_PORT</key>
+        <string>__PORT__</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>ThrottleInterval</key>
+    <integer>2</integer>
+
+    <key>StandardOutPath</key>
+    <string>__YOUROS_HOME__/logs/backend.out</string>
+
+    <key>StandardErrorPath</key>
+    <string>__YOUROS_HOME__/logs/backend.err</string>
+</dict>
+</plist>

@@ -127,7 +127,7 @@ describe('Sprint 2 Track B: Settings consolidation, visibility, labels, and sele
     expect(screen.getByTestId('ai-accounts-card')).toHaveTextContent(/Key available/i)
   })
 
-  it('has distinct headings with no duplicate AI behavior h2', () => {
+  it('has a single unified AI Instructions h2 with no separate AI behavior or Memory h2', () => {
     render(
       <MemoryRouter>
         <Settings />
@@ -135,8 +135,10 @@ describe('Sprint 2 Track B: Settings consolidation, visibility, labels, and sele
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Preferences' }))
-    const aiBehaviorHeadings = screen.getAllByRole('heading', { name: 'AI behavior' })
-    expect(aiBehaviorHeadings).toHaveLength(1)
+    const aiInstructionsHeadings = screen.getAllByRole('heading', { name: 'AI Instructions' })
+    expect(aiInstructionsHeadings).toHaveLength(1)
+    expect(screen.queryByRole('heading', { name: 'AI behavior' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Memory' })).not.toBeInTheDocument()
   })
 
   it('shows the Memory editor inside Preferences (not unconditionally hidden)', async () => {

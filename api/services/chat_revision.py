@@ -23,7 +23,7 @@ from typing import Any, Optional
 # Set once per turn; tasks started for that turn inherit it.
 current_chat: ContextVar[Optional[list[dict]]] = ContextVar("current_chat", default=None)
 
-DEFAULT_MAX_TABS = 10
+DEFAULT_MAX_TABS = 25
 
 
 def fingerprint(messages: list[dict]) -> str:
@@ -252,6 +252,8 @@ def normalize_tab(tab: dict[str, Any], *, default_ts: str = "") -> dict[str, Any
         alt = out.get("title")
         out["name"] = alt.strip() if isinstance(alt, str) and alt.strip() else "New Chat"
 
+    out["archived"] = bool(out.get("archived", False))
+
     raw_deleted = out.get("deleted_message_ids")
     if raw_deleted is None:
         raw_deleted = out.get("deletedMessageIds")
@@ -382,6 +384,8 @@ def _merge_single_tab(
     incoming_tab: dict[str, Any],
     *,
     now_iso: str,
+    incoming_archived_explicit: bool = True,
+    incoming_revision_explicit: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """Merge an incoming tab into an existing tab. Returns (merged_tab, changed)."""
     merged_deleted_msgs = merge_tombstones(
@@ -396,26 +400,40 @@ def _merge_single_tab(
 
     merged = copy.deepcopy(existing_tab)
     for k, v in incoming_tab.items():
-        if k in ("id", "messages", "deleted_message_ids", "revision", "name", "updatedAt", "updated_at"):
+        if k in ("id", "messages", "deleted_message_ids", "revision", "name", "archived", "updatedAt", "updated_at"):
             continue
         if v is not None:
             merged[k] = copy.deepcopy(v)
 
-    # Merge tab name without clobbering a real title with a generic placeholder.
+    ex_rev = int(existing_tab.get("revision") or 0)
+    in_rev = int(incoming_tab.get("revision") or 0)
+
+    # Merge archived flag: newer revision wins; on tie (or omitted revision),
+    # honor an explicit incoming boolean while preserving existing state otherwise.
+    ex_archived = bool(existing_tab.get("archived", False))
+    in_archived = bool(incoming_tab.get("archived", False))
+    if incoming_revision_explicit:
+        if in_rev >= ex_rev:
+            merged["archived"] = in_archived if incoming_archived_explicit else ex_archived
+        else:
+            merged["archived"] = ex_archived
+    else:
+        merged["archived"] = in_archived if incoming_archived_explicit else ex_archived
+
+    # Merge tab name without clobbering a real title with a generic placeholder
+    # or letting an older-revision snapshot overwrite a newer rename.
     ex_name = str(existing_tab.get("name") or "").strip()
     in_name = str(incoming_tab.get("name") or "").strip()
     if in_name and in_name != ex_name:
         if not ex_name or ex_name == "New Chat":
             merged["name"] = in_name
-        elif in_name != "New Chat":
+        elif in_name != "New Chat" and (not incoming_revision_explicit or in_rev >= ex_rev):
             merged["name"] = in_name
 
     merged["messages"] = merged_messages
     merged["deleted_message_ids"] = merged_deleted_msgs
 
     changed = _tab_semantic_snapshot(merged) != _tab_semantic_snapshot(existing_tab)
-    ex_rev = int(existing_tab.get("revision") or 0)
-    in_rev = int(incoming_tab.get("revision") or 0)
     if changed:
         merged["revision"] = max(ex_rev, in_rev) + 1
         ex_updated = _tab_updated_iso(existing_tab)
@@ -489,17 +507,29 @@ def merge_chat_history(
 
     in_tabs_norm: list[dict[str, Any]] = []
     in_by_id: dict[str, dict[str, Any]] = {}
+    in_meta_by_id: dict[str, tuple[bool, bool]] = {}
     for raw_t in raw_in_tabs:
         if not isinstance(raw_t, dict):
             continue
+        has_archived = "archived" in raw_t and raw_t.get("archived") is not None
+        has_rev = "revision" in raw_t and raw_t.get("revision") is not None
         t = normalize_tab(raw_t, default_ts=now_iso)
         if t["id"] in deleted_tab_ids:
             continue
         if t["id"] in in_by_id:
-            merged_dup, _ = _merge_single_tab(in_by_id[t["id"]], t, now_iso=now_iso)
+            merged_dup, _ = _merge_single_tab(
+                in_by_id[t["id"]],
+                t,
+                now_iso=now_iso,
+                incoming_archived_explicit=has_archived,
+                incoming_revision_explicit=has_rev,
+            )
             in_by_id[t["id"]] = merged_dup
+            prev_arch, prev_rev = in_meta_by_id[t["id"]]
+            in_meta_by_id[t["id"]] = (prev_arch or has_archived, prev_rev or has_rev)
         else:
             in_by_id[t["id"]] = t
+            in_meta_by_id[t["id"]] = (has_archived, has_rev)
             in_tabs_norm.append(t)
 
     merged_tabs: list[dict[str, Any]] = []
@@ -509,7 +539,14 @@ def merge_chat_history(
     for ex_tab in ex_tabs_norm:
         tid = ex_tab["id"]
         if tid in in_by_id:
-            merged_tab, changed = _merge_single_tab(ex_tab, in_by_id[tid], now_iso=now_iso)
+            has_archived, has_rev = in_meta_by_id[tid]
+            merged_tab, changed = _merge_single_tab(
+                ex_tab,
+                in_by_id[tid],
+                now_iso=now_iso,
+                incoming_archived_explicit=has_archived,
+                incoming_revision_explicit=has_rev,
+            )
             if changed:
                 any_tab_changed = True
             merged_tabs.append(merged_tab)

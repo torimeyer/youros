@@ -382,7 +382,7 @@ if _ab_journey_guard "Journey 2"; then
 
 # --- Navigate to Tasks ---
 ab open "${FRONTEND_URL}/tasks" > /dev/null 2>&1
-if wait_for_content "What needs to be done"; then
+if wait_for_content "What needs to be done|New task title|New Task"; then
     phase_pass "Tasks page renders content"
 else
     phase_fail "Tasks page appears blank"
@@ -532,14 +532,14 @@ elif ensure_no_onboarding_wizard "Journey 4"; then
         # If chat started open, close it first so clicking open exercises the toggle cleanly.
         ab eval "(() => {
           const closeFirst = document.querySelector('button[aria-label=\"Close chat\"]');
-          if (closeFirst && !document.querySelector('[data-testid=\"topbar-toggle-chat-btn\"], button[title*=\"Chat\"]')) {
+          if (closeFirst && !document.querySelector('[data-testid=\"topbar-toggle-chat-btn\"]')) {
             closeFirst.click();
           }
         })()" > /dev/null 2>&1
         ab wait 500 > /dev/null 2>&1
 
         ab eval "(() => {
-          const openBtn = document.querySelector('[data-testid=\"topbar-toggle-chat-btn\"], button[title*=\"Chat\"], button[aria-label=\"Close chat\"]');
+          const openBtn = document.querySelector('[data-testid=\"topbar-toggle-chat-btn\"], button[title*=\"Open Chat\"]');
           if (openBtn) openBtn.click();
         })()" > /dev/null 2>&1
         ab wait 2000 > /dev/null 2>&1

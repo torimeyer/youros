@@ -100,17 +100,121 @@ class TestStreamChat:
     async def test_stream_chat_uses_yolo_approval_mode(self, gemini_binary):
         proc = FakeProcess(stdout_lines=[_token_line("ok")])
         ws = FakeWebSocket()
-        with patch(
-            "asyncio.create_subprocess_exec",
-            new=AsyncMock(return_value=proc),
-        ) as mock_exec:
+        with (
+            patch("services.policy_enforcement.get_isolation_level", return_value="open"),
+            patch(
+                "asyncio.create_subprocess_exec",
+                new=AsyncMock(return_value=proc),
+            ) as mock_exec,
+        ):
             await stream_chat([{"role": "user", "content": "hi"}], ws)
-            
-            # Check that --approval-mode yolo was passed
+
+            # Check that --approval-mode yolo was passed in open mode
             args, _ = mock_exec.call_args
             assert "--approval-mode" in args
             idx = args.index("--approval-mode")
             assert args[idx + 1] == "yolo"
+            assert "--admin-policy" not in args
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "kwargs,isolation",
+        [
+            ({"use_tools": False}, "open"),
+            ({"plan_mode": True}, "open"),
+            ({}, "sealed"),
+            ({}, "locked"),
+        ],
+    )
+    async def test_stream_chat_enforces_readonly_policy_when_restricted(
+        self, gemini_binary, kwargs, isolation
+    ):
+        from services.gemini_cli_provider import get_readonly_policy_path
+
+        proc = FakeProcess(stdout_lines=[_token_line("ok")])
+        ws = FakeWebSocket()
+        with (
+            patch("services.policy_enforcement.get_isolation_level", return_value=isolation),
+            patch(
+                "asyncio.create_subprocess_exec",
+                new=AsyncMock(return_value=proc),
+            ) as mock_exec,
+        ):
+            await stream_chat([{"role": "user", "content": "hi"}], ws, **kwargs)
+
+        args, _ = mock_exec.call_args
+        assert "--approval-mode" in args
+        assert args[args.index("--approval-mode") + 1] == "plan"
+        assert "--admin-policy" in args
+        assert args[args.index("--admin-policy") + 1] == str(get_readonly_policy_path())
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("isolation", ["supervised", "governed"])
+    async def test_stream_chat_uses_default_approval_mode_for_supervised_or_governed(
+        self, gemini_binary, isolation
+    ):
+        proc = FakeProcess(stdout_lines=[_token_line("ok")])
+        ws = FakeWebSocket()
+        with (
+            patch("services.policy_enforcement.get_isolation_level", return_value=isolation),
+            patch(
+                "asyncio.create_subprocess_exec",
+                new=AsyncMock(return_value=proc),
+            ) as mock_exec,
+        ):
+            await stream_chat([{"role": "user", "content": "hi"}], ws)
+
+        args, _ = mock_exec.call_args
+        assert "--approval-mode" in args
+        assert args[args.index("--approval-mode") + 1] == "default"
+        assert "--admin-policy" not in args
+
+    @pytest.mark.asyncio
+    async def test_stream_chat_emits_canonical_wrapped_tool_frames(self, gemini_binary):
+        lines = [
+            (json.dumps({
+                "type": "tool_use",
+                "tool_id": "t-1",
+                "tool_name": "read_file",
+                "parameters": {"path": "README.md"},
+            }) + "\n").encode(),
+            (json.dumps({
+                "type": "tool_result",
+                "tool_id": "t-1",
+                "tool_name": "read_file",
+                "output": "file body",
+                "status": "success",
+            }) + "\n").encode(),
+            _token_line("done"),
+        ]
+        proc = FakeProcess(stdout_lines=lines)
+        ws = FakeWebSocket()
+        with patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)):
+            result = await stream_chat([{"role": "user", "content": "hi"}], ws)
+
+        assert result == "done"
+        assert ws.of_type("tool_use") == [
+            {
+                "type": "tool_use",
+                "data": {
+                    "id": "t-1",
+                    "tool": "read_file",
+                    "input": {"path": "README.md"},
+                    "actor": "gemini",
+                },
+            }
+        ]
+        assert ws.of_type("tool_result") == [
+            {
+                "type": "tool_result",
+                "data": {
+                    "id": "t-1",
+                    "tool": "read_file",
+                    "result": "file body",
+                    "actor": "gemini",
+                },
+            }
+        ]
 
     @pytest.mark.asyncio
     async def test_stream_chat_raises_on_empty_response(self, gemini_binary):

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import Icon from "./Icon";
+import { apiFetch } from "../lib/remoteCsrf";
+import { isNativeIos } from "../lib/serverOrigin";
 
 export type ExportFormat = "markdown" | "csv";
 export type ExportButtonVariant = "menu-item" | "button";
@@ -24,6 +26,74 @@ const FORMAT_EXT: Record<ExportFormat, string> = {
   markdown: "md",
   csv: "csv",
 };
+
+function extractFilenameFromDisposition(header: string | null): string | null {
+  if (!header) return null;
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;\r\n]+)/i.exec(header);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim());
+    } catch {
+      return utf8Match[1].trim();
+    }
+  }
+  const plainMatch = /filename\s*=\s*"?([^";\r\n]+)"?/i.exec(header);
+  return plainMatch?.[1]?.trim() || null;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = objectUrl;
+    a.rel = "noopener";
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function downloadAuthenticatedExport(
+  url: string,
+  fallbackFilename: string
+): Promise<{ ok: boolean; filename: string; shared?: boolean; cancelled?: boolean }> {
+  const doFetch = typeof apiFetch === "function" ? apiFetch : fetch;
+  const res = await doFetch(url, { method: "GET" });
+  if (!res || !res.ok) {
+    return { ok: false, filename: fallbackFilename };
+  }
+  const blob = await res.blob();
+  const headerName =
+    res.headers && typeof res.headers.get === "function"
+      ? extractFilenameFromDisposition(res.headers.get("Content-Disposition"))
+      : null;
+  const filename = headerName || fallbackFilename;
+
+  if (isNativeIos() && typeof navigator !== "undefined" && typeof navigator.share === "function") {
+    try {
+      const file = new File([blob], filename, {
+        type: blob.type || "application/octet-stream",
+      });
+      const canShare =
+        typeof navigator.canShare === "function" ? navigator.canShare({ files: [file] }) : true;
+      if (canShare) {
+        await navigator.share({ files: [file], title: filename });
+        return { ok: true, filename, shared: true };
+      }
+    } catch (err) {
+      if (err && typeof err === "object" && (err as { name?: unknown }).name === "AbortError") {
+        return { ok: true, filename, cancelled: true };
+      }
+      // Fall through to blob download if share sheet fails for another reason.
+    }
+  }
+
+  triggerBlobDownload(blob, filename);
+  return { ok: true, filename };
+}
 
 export default function ExportButton({
   buildUrl,
@@ -52,21 +122,24 @@ export default function ExportButton({
     return () => clearTimeout(t);
   }, [confirmation]);
 
-  const triggerDownload = (format: ExportFormat) => {
+  const triggerDownload = async (format: ExportFormat) => {
     const url = buildUrl(format);
-    // Create a temporary anchor and click it. The backend's
-    // Content-Disposition header tells the browser to save it.
-    const a = document.createElement("a");
-    a.href = url;
-    a.rel = "noopener";
-    // Hint a default filename. The server's header will override this
-    // when present, but it gives a sensible fallback.
-    a.download = `${contentLabel}.${FORMAT_EXT[format]}`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    const fallbackFilename = `${contentLabel}.${FORMAT_EXT[format]}`;
     setOpen(false);
-    setConfirmation(`Downloaded ${contentLabel}.${FORMAT_EXT[format]}`);
+    try {
+      const result = await downloadAuthenticatedExport(url, fallbackFilename);
+      if (!result.ok) {
+        setConfirmation("Export failed. Please try again.");
+        return;
+      }
+      if (!result.cancelled) {
+        setConfirmation(
+          result.shared ? `Shared ${result.filename}` : `Downloaded ${result.filename}`
+        );
+      }
+    } catch {
+      setConfirmation("Export failed. Please try again.");
+    }
   };
 
   const isButton = variant === "button";

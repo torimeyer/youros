@@ -43,6 +43,9 @@ SECRET_FILE_NAMES: tuple[str, ...] = (
     "enterprise.json",
     "vapid_keys.json",
     "push_subscriptions.json",
+    "remote_devices.json",
+    "webhooks.json",
+    "secret_proxy_rules.json",
 )
 
 

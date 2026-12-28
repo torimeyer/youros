@@ -13,6 +13,7 @@ File format (JSON at ~/.youros/chat_history.json):
         {
           "id": "abc-123",
           "name": "First chat",
+          "archived": false,
           "revision": 2,
           "deleted_message_ids": {},
           "messages": [
@@ -76,6 +77,61 @@ def _message_has_content(msg: Any) -> bool:
     if isinstance(content, list):
         return len(content) > 0
     return False
+
+
+def _normalize_message_model_metadata(msg: dict[str, Any]) -> dict[str, Any]:
+    """Normalize and preserve model_id, model_label, and execution_providers on a message."""
+    raw_model_id = msg.get("model_id")
+    if raw_model_id is None:
+        raw_model_id = msg.get("modelId")
+    msg.pop("modelId", None)
+    if isinstance(raw_model_id, str) and raw_model_id.strip():
+        msg["model_id"] = raw_model_id.strip()
+    elif "model_id" in msg and not (isinstance(msg["model_id"], str) and msg["model_id"].strip()):
+        msg.pop("model_id", None)
+
+    raw_model_label = msg.get("model_label")
+    if raw_model_label is None:
+        raw_model_label = msg.get("modelLabel")
+    msg.pop("modelLabel", None)
+    if isinstance(raw_model_label, str) and raw_model_label.strip():
+        msg["model_label"] = raw_model_label.strip()
+    elif "model_label" in msg and not (isinstance(msg["model_label"], str) and msg["model_label"].strip()):
+        msg.pop("model_label", None)
+
+    raw_exec = msg.get("execution_providers")
+    if raw_exec is None:
+        raw_exec = msg.get("executionProviders")
+    msg.pop("executionProviders", None)
+    if isinstance(raw_exec, list):
+        cleaned_exec = list(
+            dict.fromkeys(
+                item.strip().lower()
+                for item in raw_exec
+                if isinstance(item, str) and item.strip()
+            )
+        )
+        if cleaned_exec:
+            msg["execution_providers"] = cleaned_exec
+        else:
+            msg.pop("execution_providers", None)
+    elif "execution_providers" in msg:
+        msg.pop("execution_providers", None)
+    return msg
+
+
+def _normalize_payload_metadata(data: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow copy of history payload with message model metadata normalized."""
+    if not isinstance(data, dict) or not isinstance(data.get("tabs"), list):
+        return data
+    out = copy.deepcopy(data)
+    for tab in out.get("tabs", []):
+        if not isinstance(tab, dict) or not isinstance(tab.get("messages"), list):
+            continue
+        for msg in tab["messages"]:
+            if isinstance(msg, dict):
+                _normalize_message_model_metadata(msg)
+    return out
 
 
 def _bump_iso_one_ms(iso_ts: str) -> str:
@@ -144,6 +200,9 @@ class ChatHistoryStore:
                 norm = normalize_tab(raw_t)
                 if norm["id"] in deleted_tabs:
                     continue
+                for msg in norm.get("messages", []):
+                    if isinstance(msg, dict):
+                        _normalize_message_model_metadata(msg)
                 tabs.append(norm)
 
         active = data.get("active_tab_id")
@@ -173,7 +232,8 @@ class ChatHistoryStore:
     def save(self, data: dict[str, Any], *, max_tabs: int = DEFAULT_MAX_TABS) -> dict[str, Any]:
         with self._lock:
             existing = self._read_normalized_unlocked()
-            merged = merge_chat_history(existing, data, max_tabs=max_tabs)
+            normalized_in = _normalize_payload_metadata(data)
+            merged = merge_chat_history(existing, normalized_in, max_tabs=max_tabs)
             payload = _format_state(merged)
             atomic_write_json(self._path, payload)
             return payload
@@ -255,6 +315,7 @@ class ChatHistoryStore:
             a_copy["server_saved"] = True
             if model and not a_copy.get("model"):
                 a_copy["model"] = model
+            _normalize_message_model_metadata(a_copy)
             explicit_aid = ""
             for key in ("message_id", "id"):
                 val = a_copy.get(key)
@@ -284,6 +345,7 @@ class ChatHistoryStore:
             tab_patch: dict[str, Any] = {
                 "id": effective_tab_id,
                 "name": resolved_name,
+                "archived": bool(existing_tab.get("archived", False)) if existing_tab else False,
                 "updatedAt": a_copy["timestamp"],
                 "messages": turn_messages,
             }
@@ -344,6 +406,7 @@ class ChatHistoryStore:
             tab_patch = {
                 "id": tid,
                 "name": existing_tab.get("name", "New Chat"),
+                "archived": bool(existing_tab.get("archived", False)),
                 "messages": [],
                 "deleted_message_ids": {mid: ts},
             }

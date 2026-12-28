@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor, within, act } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom'
 import Settings from './Settings'
 import { useAppStore } from '../stores/app'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
 
 // Mock the api module
 vi.mock('../lib/api', () => ({
@@ -23,6 +24,72 @@ vi.mock('../lib/pushNotifications', () => ({
   subscribe: vi.fn().mockResolvedValue({ ok: false, reason: 'error' }),
   unsubscribe: vi.fn().mockResolvedValue(false),
 }))
+
+const {
+  mockIsNativeIos,
+  mockIsLikelyRemoteOrigin,
+  mockApiFetch,
+  mockRegisterNativeApnsPush,
+  mockUnregisterNativeApnsPush,
+  mockIsNativePushOptedOut,
+  mockSetNativePushOptedOut,
+  mockKeychainGet,
+  mockClearAllRemoteClientState,
+} = vi.hoisted(() => ({
+  mockIsNativeIos: vi.fn(() => false),
+  mockIsLikelyRemoteOrigin: vi.fn(() => false),
+  mockApiFetch: vi.fn(),
+  mockRegisterNativeApnsPush: vi.fn(async () => ({ ok: true })),
+  mockUnregisterNativeApnsPush: vi.fn(async () => {}),
+  mockIsNativePushOptedOut: vi.fn(async () => false),
+  mockSetNativePushOptedOut: vi.fn(async () => {}),
+  mockKeychainGet: vi.fn(async () => null as string | null),
+  mockClearAllRemoteClientState: vi.fn(async () => {}),
+}))
+
+vi.mock('../lib/serverOrigin', async () => {
+  const actual = await vi.importActual<typeof import('../lib/serverOrigin')>('../lib/serverOrigin')
+  return {
+    ...actual,
+    isNativeIos: () => mockIsNativeIos(),
+  }
+})
+
+vi.mock('../lib/remoteCsrf', async () => {
+  const actual = await vi.importActual<typeof import('../lib/remoteCsrf')>('../lib/remoteCsrf')
+  return {
+    ...actual,
+    isLikelyRemoteOrigin: () => mockIsLikelyRemoteOrigin(),
+    apiFetch: (...args: unknown[]) =>
+      mockApiFetch.getMockImplementation()
+        ? mockApiFetch(...args)
+        : actual.apiFetch(...(args as [string, RequestInit?])),
+  }
+})
+
+vi.mock('../lib/nativeBridge', async () => {
+  const actual = await vi.importActual<typeof import('../lib/nativeBridge')>('../lib/nativeBridge')
+  return {
+    ...actual,
+    registerNativeApnsPush: (opts: Parameters<typeof actual.registerNativeApnsPush>[0]) =>
+      mockRegisterNativeApnsPush(opts),
+    unregisterNativeApnsPush: (fn: Parameters<typeof actual.unregisterNativeApnsPush>[0]) =>
+      mockUnregisterNativeApnsPush(fn),
+    isNativePushOptedOut: () => mockIsNativePushOptedOut(),
+    setNativePushOptedOut: (optedOut: boolean) => mockSetNativePushOptedOut(optedOut),
+    keychainGet: (key: string) => mockKeychainGet(key),
+  }
+})
+
+vi.mock('../lib/remoteSessionCleanup', async () => {
+  const actual = await vi.importActual<typeof import('../lib/remoteSessionCleanup')>(
+    '../lib/remoteSessionCleanup',
+  )
+  return {
+    ...actual,
+    clearAllRemoteClientState: () => mockClearAllRemoteClientState(),
+  }
+})
 
 // Mock notification store so Settings handler error toasts are observable (→2777 CHANGE 2).
 // The mock must be CALLABLE: TopBar (rendered inside Settings) uses it as a
@@ -1050,22 +1117,42 @@ describe('Settings - Enter key submit', () => {
   })
 
   describe('Standing instructions', () => {
-    it('renders the Standing instructions section with a textarea and Save button', () => {
+    it('renders the unified AI Instructions card combining Standing instructions and Saved memory', () => {
       renderSettings()
       const section = screen.getByTestId('standing-instructions-section')
       expect(section).toBeInTheDocument()
-      // The standing-instructions content was merged into the "AI behavior" card
-      // during the Settings reorg; the heading now reads "AI behavior". Scope the
-      // lookup to the section because a hidden legacy copy also carries the text.
-      expect(within(section).getByText('AI behavior')).toBeInTheDocument()
-      expect(screen.getByTestId('standing-instructions-textarea')).toBeInTheDocument()
-      expect(screen.getByTestId('standing-instructions-save')).toBeInTheDocument()
+      expect(within(section).getByRole('heading', { name: 'AI Instructions' })).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'AI behavior' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Memory' })).not.toBeInTheDocument()
+      expect(within(section).getByTestId('standing-instructions-textarea')).toBeInTheDocument()
+      expect(within(section).getByTestId('standing-instructions-save')).toBeInTheDocument()
+      expect(within(section).getByTestId('settings-rules-link')).toBeInTheDocument()
+      expect(within(section).getByTestId('memory-editor')).toBeInTheDocument()
+      expect(within(section).getByTestId('memory-save-button')).toBeInTheDocument()
+      expect(within(section).getByTestId('chat-memory-toggle')).toBeInTheDocument()
+      expect(section.querySelector('#memory')).not.toBeNull()
     })
 
     it('uses the standing-instructions id so the Usage page link can deep-link to it', () => {
       renderSettings()
       const section = screen.getByTestId('standing-instructions-section')
       expect(section.id).toBe('standing-instructions')
+    })
+
+    it('opens the Preferences tab so standing-instructions is visible when URL hash is #standing-instructions', () => {
+      const previousHash = window.location.hash
+      window.location.hash = '#standing-instructions'
+      try {
+        renderSettings()
+        const section = screen.getByTestId('standing-instructions-section')
+        let node: HTMLElement | null = section
+        while (node) {
+          expect(node.className).not.toContain('hidden')
+          node = node.parentElement
+        }
+      } finally {
+        window.location.hash = previousHash
+      }
     })
 
     it('saves standing_instructions via PATCH when the Save button is clicked', async () => {
@@ -1544,6 +1631,24 @@ describe('Settings page: Push notifications toggle', () => {
       switchToPreferences()
       expect(screen.queryByRole('heading', { name: 'Shortcuts' })).not.toBeInTheDocument()
       expect(screen.queryByText('Add shortcut')).not.toBeInTheDocument()
+    })
+
+    it('the Compact Mode toggle (Normal / Compact) is gone from Appearance', () => {
+      renderSettings()
+      switchToPreferences()
+      expect(screen.queryByText('Compact Mode')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Normal' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Compact' })).not.toBeInTheDocument()
+    })
+
+    it('Preferences uses two independent vertical stacks and a 2-column Sidebar Features list', () => {
+      renderSettings()
+      switchToPreferences()
+      const prefsGrid = screen.getByTestId('preferences-masonry-grid')
+      expect(prefsGrid).toBeInTheDocument()
+      expect(prefsGrid.children.length).toBe(2)
+      const sidebarSection = screen.getByTestId('sidebar-features-section')
+      expect(sidebarSection.innerHTML).toContain('sm:grid-cols-2')
     })
   })
 })
@@ -2159,5 +2264,594 @@ describe('Settings: paid use is opt-in', () => {
   it('shows a saved choice', async () => {
     const toggle = await renderWith({ allow_paid_fallback: true })
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'))
+  })
+})
+
+describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS push', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockIsNativeIos.mockReturnValue(false)
+    mockIsLikelyRemoteOrigin.mockReturnValue(false)
+    mockApiFetch.mockReset()
+    mockRegisterNativeApnsPush.mockResolvedValue({ ok: true })
+    mockUnregisterNativeApnsPush.mockResolvedValue(undefined)
+    mockIsNativePushOptedOut.mockResolvedValue(false)
+    mockSetNativePushOptedOut.mockResolvedValue(undefined)
+    mockKeychainGet.mockResolvedValue(null)
+    mockClearAllRemoteClientState.mockResolvedValue(undefined)
+    exitDemoMode()
+    vi.mocked(api.get).mockImplementation((path: string) => {
+      if (path === '/secrets/key-status') {
+        return Promise.resolve({ google_oauth_available: true, google_connected: false })
+      }
+      if (path === '/chatgpt/status') {
+        return Promise.resolve({ state: 'needs_sign_in' })
+      }
+      return Promise.resolve({})
+    })
+  })
+
+  it('hides PhoneAccessSettings and Delete all data, replaces Mac OAuth buttons with Connect on your Mac, and runs safe Disconnect on remote phone', async () => {
+    mockIsLikelyRemoteOrigin.mockReturnValue(true)
+    mockApiFetch.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+
+    const switchListener = vi.fn()
+    window.addEventListener('youros-session-switch', switchListener)
+
+    try {
+      renderSettings()
+
+      // Codex tab replaces ChatGPT plan OAuth with Connect on your Mac
+      fireEvent.click(screen.getByTestId('provider-tab-codex'))
+      expect(screen.getByTestId('codex-remote-connect-note')).toHaveTextContent('Connect on your Mac')
+      expect(screen.queryByRole('button', { name: 'Continue with ChatGPT' })).not.toBeInTheDocument()
+
+      // Connected Apps -> Google replaces Connect Google with Connect on your Mac
+      fireEvent.click(screen.getByTestId('pill-google'))
+      expect(await screen.findByTestId('google-remote-connect-note')).toHaveTextContent('Connect on your Mac')
+      expect(screen.queryByTestId('google-connect-btn')).not.toBeInTheDocument()
+
+      // Preferences tab hides PhoneAccessSettings and Delete all data, shows Disconnect card
+      const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+      if (prefBtn) fireEvent.click(prefBtn)
+
+      expect(screen.queryByTestId('phone-access-settings')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('delete-all-data-button')).not.toBeInTheDocument()
+      expect(screen.getByTestId('remote-disconnect-card')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId('disconnect-device-button'))
+
+      await waitFor(() => {
+        expect(mockClearAllRemoteClientState).toHaveBeenCalledTimes(1)
+        expect(switchListener).toHaveBeenCalledTimes(1)
+      })
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        '/api/remote-access/logout',
+        expect.objectContaining({ method: 'POST' }),
+      )
+      expect(api.delete).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('youros-session-switch', switchListener)
+    }
+  })
+
+  it('shows device-neutral This device disconnect (with APNs unregister) and iOS Push Notifications toggle with opt-out persistence on native iOS', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockIsLikelyRemoteOrigin.mockReturnValue(true)
+    mockKeychainGet.mockResolvedValue(null)
+    mockApiFetch.mockImplementation(async (url: string) => {
+      if (url === '/api/remote-access/session') {
+        return new Response(JSON.stringify({ is_remote: true, authenticated: true, permission: 'control' }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ result: 'ok' }), { status: 200 })
+    })
+
+    const switchListener = vi.fn()
+    window.addEventListener('youros-session-switch', switchListener)
+
+    try {
+      renderSettings()
+      const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+      if (prefBtn) fireEvent.click(prefBtn)
+
+      expect(screen.queryByTestId('phone-access-settings')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('delete-all-data-button')).not.toBeInTheDocument()
+      const disconnectCard = screen.getByTestId('remote-disconnect-card')
+      expect(disconnectCard).toHaveTextContent('This device')
+      expect(disconnectCard).not.toHaveTextContent('This iPhone')
+
+      const iosPushToggle = await screen.findByTestId('ios-push-toggle')
+      expect(iosPushToggle).toHaveAttribute('aria-checked', 'false')
+      expect(screen.getByTestId('ios-push-pwa-note')).toHaveTextContent(/Home Screen web app/i)
+
+      // Turn iOS Push ON
+      fireEvent.click(iosPushToggle)
+      await waitFor(() => {
+        expect(mockRegisterNativeApnsPush).toHaveBeenCalledTimes(1)
+        expect(mockSetNativePushOptedOut).toHaveBeenCalledWith(false)
+        expect(iosPushToggle).toHaveAttribute('aria-checked', 'true')
+      })
+
+      // Turn iOS Push OFF
+      fireEvent.click(iosPushToggle)
+      await waitFor(() => {
+        expect(mockUnregisterNativeApnsPush).toHaveBeenCalledTimes(1)
+        expect(mockSetNativePushOptedOut).toHaveBeenCalledWith(true)
+        expect(iosPushToggle).toHaveAttribute('aria-checked', 'false')
+      })
+
+      // Disconnect device unregisters APNs, calls logout, clears state, dispatches session switch
+      fireEvent.click(screen.getByTestId('disconnect-device-button'))
+      await waitFor(() => {
+        expect(mockUnregisterNativeApnsPush).toHaveBeenCalledTimes(2)
+        expect(mockClearAllRemoteClientState).toHaveBeenCalledTimes(1)
+        expect(switchListener).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      window.removeEventListener('youros-session-switch', switchListener)
+    }
+  })
+
+  it('guards Demo Mode preference writes so localStorage is never overwritten in Demo Mode', async () => {
+    localStorage.setItem('myos-accent-color', 'pink')
+    localStorage.setItem('myos-os-name', 'PrivateMacOS')
+    localStorage.setItem('myos-dark-mode', 'false')
+    localStorage.setItem('myos-default-chat-model', 'gemini')
+
+    enterDemoMode()
+    vi.mocked(api.get).mockImplementation((path: string) => {
+      if (path === '/settings') {
+        return Promise.resolve({
+          accent_color: 'blue',
+          os_name: 'Demo Workspace',
+          dark_mode: true,
+          default_model: '@claude',
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    try {
+      renderSettings()
+      await waitFor(() => {
+        expect(api.get).toHaveBeenCalledWith('/settings')
+      })
+      expect(localStorage.getItem('myos-accent-color')).toBe('pink')
+      expect(localStorage.getItem('myos-os-name')).toBe('PrivateMacOS')
+      expect(localStorage.getItem('myos-dark-mode')).toBe('false')
+      expect(localStorage.getItem('myos-default-chat-model')).toBe('gemini')
+    } finally {
+      exitDemoMode()
+    }
+  })
+
+  it('hides iOS Push Notifications toggle for view-only devices', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockIsLikelyRemoteOrigin.mockReturnValue(true)
+    mockApiFetch.mockImplementation(async (url: string) => {
+      if (url === '/api/remote-access/session') {
+        return new Response(
+          JSON.stringify({ is_remote: true, authenticated: true, permission: 'view' }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+
+    renderSettings()
+    const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+    if (prefBtn) fireEvent.click(prefBtn)
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('ios-push-notifications-row')).not.toBeInTheDocument()
+    })
+  })
+
+  it('keeps iOS Push toggle ON and shows an error when Mac rejects unregister', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockIsLikelyRemoteOrigin.mockReturnValue(true)
+    mockKeychainGet.mockResolvedValue('apns-token-123')
+    mockApiFetch.mockImplementation(async (url: string) => {
+      if (url === '/api/remote-access/session') {
+        return new Response(
+          JSON.stringify({ is_remote: true, authenticated: true, permission: 'control' }),
+          { status: 200 },
+        )
+      }
+      if (url === '/api/push/unregister-apns') {
+        return new Response(JSON.stringify({ detail: 'Mac error' }), { status: 500 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    mockUnregisterNativeApnsPush.mockImplementation(async (unregisterWithMac) => {
+      await unregisterWithMac('apns-token-123')
+    })
+
+    renderSettings()
+    const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+    if (prefBtn) fireEvent.click(prefBtn)
+
+    const toggle = await screen.findByTestId('ios-push-toggle')
+    await waitFor(() => {
+      expect(toggle).toHaveAttribute('aria-checked', 'true')
+    })
+
+    fireEvent.click(toggle)
+
+    expect(await screen.findByTestId('ios-push-help-message')).toHaveTextContent(
+      /Could not turn off iOS notifications/i,
+    )
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    expect(mockSetNativePushOptedOut).not.toHaveBeenCalled()
+  })
+
+  it('still disconnects locally and shows a warning when Mac is unreachable during logout', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockIsLikelyRemoteOrigin.mockReturnValue(true)
+    mockApiFetch.mockImplementation(async (url: string) => {
+      if (url === '/api/remote-access/logout') {
+        throw new Error('Network unreachable')
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+
+    const switchEvents: CustomEvent[] = []
+    const switchListener = (e: Event) => switchEvents.push(e as CustomEvent)
+    window.addEventListener('youros-session-switch', switchListener)
+
+    try {
+      renderSettings()
+      const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+      if (prefBtn) fireEvent.click(prefBtn)
+
+      fireEvent.click(screen.getByTestId('disconnect-device-button'))
+
+      await waitFor(() => {
+        expect(mockClearAllRemoteClientState).toHaveBeenCalledTimes(1)
+        expect(switchEvents).toHaveLength(1)
+      })
+
+      const expectedWarning =
+        'Disconnected on this device. Your Mac could not be reached, so revoke this device in yourOS Settings on your Mac when it wakes up.'
+      expect(screen.getByTestId('disconnect-device-warning')).toHaveTextContent(expectedWarning)
+      expect(switchEvents[0].detail).toEqual({
+        reason: 'disconnect',
+        warning: expectedWarning,
+      })
+    } finally {
+      window.removeEventListener('youros-session-switch', switchListener)
+    }
+  })
+
+  describe('Independent review before merge settings', () => {
+    it('hydrates review gate fields, disables toggle until a reviewer is selected, and patches settings on changes', async () => {
+      vi.mocked(api.get).mockImplementation((path: string) => {
+        if (path === '/settings') {
+          return Promise.resolve({
+            review_gate_enabled: false,
+            review_gate_reviewer: null,
+            review_gate_max_revisions: 2,
+          })
+        }
+        return Promise.resolve({})
+      })
+
+      try {
+        renderSettings()
+        const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+        if (prefBtn) fireEvent.click(prefBtn)
+
+        const card = await screen.findByTestId('review-gate-settings-card')
+        expect(card).toHaveTextContent('Independent review before merge')
+
+        const toggle = screen.getByTestId('review-gate-enabled-toggle')
+        expect(toggle).toHaveAttribute('aria-checked', 'false')
+        expect(toggle).toBeDisabled()
+
+        // Gemini option includes paid API key or eligible Workspace account note
+        expect(screen.getByTestId('review-gate-reviewer-gemini')).toHaveTextContent(
+          'Gemini (requires paid API key or eligible Workspace account)'
+        )
+
+        // Pick Codex -> patches reviewer and shows OpenAI disclosure
+        fireEvent.click(screen.getByTestId('review-gate-reviewer-codex'))
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { review_gate_reviewer: 'codex' })
+        expect(screen.getByTestId('review-gate-provider-disclosure')).toHaveTextContent(/OpenAI/)
+
+        // Now toggle is enabled and patches review_gate_enabled
+        expect(toggle).not.toBeDisabled()
+        fireEvent.click(toggle)
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { review_gate_enabled: true })
+        expect(toggle).toHaveAttribute('aria-checked', 'true')
+
+        // Switch reviewer to Claude -> Anthropic disclosure
+        fireEvent.click(screen.getByTestId('review-gate-reviewer-claude'))
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { review_gate_reviewer: 'claude' })
+        expect(screen.getByTestId('review-gate-provider-disclosure')).toHaveTextContent(/Anthropic/)
+
+        // Switch reviewer to Gemini -> Google disclosure
+        fireEvent.click(screen.getByTestId('review-gate-reviewer-gemini'))
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { review_gate_reviewer: 'gemini' })
+        expect(screen.getByTestId('review-gate-provider-disclosure')).toHaveTextContent(/Google/)
+
+        // Change max revisions -> patches review_gate_max_revisions
+        const select = screen.getByTestId('review-gate-max-revisions-select') as HTMLSelectElement
+        expect(select.value).toBe('2')
+        fireEvent.change(select, { target: { value: '4' } })
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { review_gate_max_revisions: 4 })
+      } finally {
+        vi.mocked(api.get).mockResolvedValue({})
+      }
+    })
+
+    it('hydrates enabled state, reviewer, and max revisions from GET /settings', async () => {
+      vi.mocked(api.get).mockImplementation((path: string) => {
+        if (path === '/settings') {
+          return Promise.resolve({
+            review_gate_enabled: true,
+            review_gate_reviewer: 'codex',
+            review_gate_max_revisions: 3,
+          })
+        }
+        return Promise.resolve({})
+      })
+
+      try {
+        renderSettings()
+        const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+        if (prefBtn) fireEvent.click(prefBtn)
+
+        await waitFor(() => {
+          expect(screen.getByTestId('review-gate-enabled-toggle')).toHaveAttribute('aria-checked', 'true')
+        })
+        expect((screen.getByTestId('review-gate-max-revisions-select') as HTMLSelectElement).value).toBe('3')
+        expect(screen.getByTestId('review-gate-provider-disclosure')).toHaveTextContent(/OpenAI/)
+      } finally {
+        vi.mocked(api.get).mockResolvedValue({})
+      }
+    })
+
+    it('hydrates and saves visual preview settings, validates loopback URL, and shows calm note when Playwright is unavailable', async () => {
+      vi.mocked(api.get).mockImplementation((path: string) => {
+        if (path === '/settings') {
+          return Promise.resolve({
+            review_gate_enabled: true,
+            review_gate_reviewer: 'codex',
+            review_gate_max_revisions: 2,
+            review_gate_visual_preview_enabled: false,
+            review_gate_preview_url: '',
+          })
+        }
+        if (path === '/review-gate/status') {
+          return Promise.resolve({ playwright_available: false })
+        }
+        return Promise.resolve({})
+      })
+
+      try {
+        renderSettings()
+        const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+        if (prefBtn) fireEvent.click(prefBtn)
+
+        const previewToggle = await screen.findByTestId('review-gate-visual-preview-toggle')
+        expect(previewToggle).toHaveAttribute('aria-checked', 'false')
+        fireEvent.click(previewToggle)
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { review_gate_visual_preview_enabled: true })
+
+        const urlInput = screen.getByTestId('review-gate-preview-url-input') as HTMLInputElement
+        expect(urlInput.className).toContain('text-base')
+
+        // Non-loopback URL is rejected inline without patching settings
+        mockedApiPatch.mockClear()
+        fireEvent.change(urlInput, { target: { value: 'https://example.com/app' } })
+        fireEvent.click(screen.getByTestId('review-gate-preview-url-save'))
+        expect(screen.getByTestId('review-gate-preview-url-error')).toHaveTextContent(/localhost|127\.0\.0\.1/i)
+        expect(mockedApiPatch).not.toHaveBeenCalled()
+
+        // Valid loopback URL saves cleanly
+        fireEvent.change(urlInput, { target: { value: 'http://127.0.0.1:5173' } })
+        fireEvent.click(screen.getByTestId('review-gate-preview-url-save'))
+        expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { review_gate_preview_url: 'http://127.0.0.1:5173' })
+
+        await waitFor(() => {
+          expect(screen.getByTestId('review-gate-playwright-note')).toHaveTextContent(/Playwright/i)
+        })
+      } finally {
+        vi.mocked(api.get).mockResolvedValue({})
+      }
+    })
+  })
+
+  describe('Webhook triggers and scoped secret proxy panels in Preferences', () => {
+    it('mounts WebhookTriggersPanel and SecretProxyPanel on local Mac, hides them on real remote phone, and shows them in Demo Mode', async () => {
+      vi.mocked(api.get).mockImplementation((path: string) => {
+        if (path === '/webhooks') {
+          return Promise.resolve({
+            webhooks: [
+              {
+                id: 'wh-1',
+                name: 'CI failures',
+                source: 'github',
+                enabled: true,
+                event_filter: 'workflow_run',
+                conclusion_filter: 'failure',
+                action: 'create_task',
+                secret_preview: 'wh_***1234',
+                delivery_count: 2,
+              },
+            ],
+          })
+        }
+        if (path === '/secret-proxy/rules') {
+          return Promise.resolve({
+            rules: [
+              {
+                id: 'sp-1',
+                name: 'github-read',
+                secret_name: 'GITHUB_TOKEN',
+                allowed_hosts: ['api.github.com'],
+                allowed_methods: ['GET'],
+                inject_header: 'Authorization',
+                inject_prefix: 'Bearer ',
+                enabled: true,
+              },
+            ],
+          })
+        }
+        if (path === '/secrets') {
+          return Promise.resolve({
+            secrets: [
+              { name: 'GITHUB_TOKEN', available: true },
+              { name: 'SENTRY_AUTH_TOKEN', available: true },
+            ],
+          })
+        }
+        return Promise.resolve({})
+      })
+      vi.mocked(api.post).mockImplementation((path: string) => {
+        if (path === '/webhooks') {
+          return Promise.resolve({
+            webhook: {
+              id: 'wh-2',
+              name: 'PR checks',
+              source: 'github',
+              enabled: true,
+              event_filter: 'workflow_run',
+              conclusion_filter: 'failure',
+              action: 'create_task',
+            },
+            secret: 'demo-one-time-signing-value',
+          })
+        }
+        if (path === '/webhooks/wh-1/test') {
+          return Promise.resolve({
+            ok: true,
+            dry_run: true,
+            matched: true,
+            action: 'create_task',
+            preview_title: 'Investigate CI failure on main',
+          })
+        }
+        if (path === '/secret-proxy/rules') {
+          return Promise.resolve({
+            rule: {
+              id: 'sp-2',
+              name: 'sentry-issues',
+              secret_name: 'SENTRY_AUTH_TOKEN',
+              allowed_hosts: ['sentry.io'],
+              allowed_methods: ['GET'],
+              inject_header: 'Authorization',
+              inject_prefix: 'Bearer ',
+              enabled: true,
+            },
+          })
+        }
+        return Promise.resolve({})
+      })
+
+      try {
+        // 1. Local Mac: both panels visible in Preferences
+        const { unmount } = renderSettings()
+        const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+        if (prefBtn) fireEvent.click(prefBtn)
+
+        const webhookPanel = await screen.findByTestId('webhook-triggers-panel')
+        expect(webhookPanel).toHaveTextContent('CI failures')
+        expect(webhookPanel).toHaveTextContent(/local|Tailscale|tunnel/i)
+
+        // Create webhook -> sends X-YourOS-Confirm + confirm: true and reveals one-time secret
+        fireEvent.change(screen.getByTestId('webhook-name-input'), { target: { value: 'PR checks' } })
+        expect(screen.getByTestId('webhook-name-input').className).toContain('text-base')
+        fireEvent.click(screen.getByTestId('webhook-create-btn'))
+
+        await waitFor(() => {
+          expect(api.post).toHaveBeenCalledWith(
+            '/webhooks',
+            expect.objectContaining({
+              name: 'PR checks',
+              action: 'create_task',
+              confirm: true,
+            }),
+            { headers: { 'X-YourOS-Confirm': '1' } },
+          )
+        })
+        expect(await screen.findByTestId('webhook-created-secret')).toHaveTextContent('demo-one-time-signing-value')
+
+        // Dry-run test webhook
+        fireEvent.click(screen.getByTestId('webhook-test-wh-1'))
+        await waitFor(() => {
+          expect(api.post).toHaveBeenCalledWith('/webhooks/wh-1/test', {})
+        })
+        expect(await screen.findByTestId('webhook-test-result-wh-1')).toHaveTextContent('Investigate CI failure on main')
+
+        // Toggle webhook enabled
+        fireEvent.click(screen.getByTestId('webhook-toggle-wh-1'))
+        await waitFor(() => {
+          expect(api.patch).toHaveBeenCalledWith(
+            '/webhooks/wh-1',
+            { enabled: false, confirm: true },
+            { headers: { 'X-YourOS-Confirm': '1' } },
+          )
+        })
+
+        // Delete webhook
+        fireEvent.click(screen.getByTestId('webhook-delete-wh-1'))
+        await waitFor(() => {
+          expect(api.delete).toHaveBeenCalledWith('/webhooks/wh-1', {
+            headers: { 'X-YourOS-Confirm': '1' },
+          })
+        })
+
+        // Secret proxy panel
+        const proxyPanel = await screen.findByTestId('secret-proxy-panel')
+        expect(proxyPanel).toHaveTextContent(
+          'Keep API tokens out of agent prompts, transcripts, and tool responses. Agents call an allowlisted HTTPS rule by name instead of seeing the raw key.',
+        )
+        expect(proxyPanel).toHaveTextContent('github-read')
+
+        fireEvent.change(screen.getByTestId('secret-proxy-name-input'), { target: { value: 'sentry-issues' } })
+        expect(screen.getByTestId('secret-proxy-name-input').className).toContain('text-base')
+        fireEvent.change(screen.getByTestId('secret-proxy-secret-select'), { target: { value: 'SENTRY_AUTH_TOKEN' } })
+        fireEvent.change(screen.getByTestId('secret-proxy-hosts-input'), { target: { value: 'sentry.io' } })
+        fireEvent.click(screen.getByTestId('secret-proxy-create-btn'))
+
+        await waitFor(() => {
+          expect(api.post).toHaveBeenCalledWith(
+            '/secret-proxy/rules',
+            expect.objectContaining({
+              name: 'sentry-issues',
+              secret_name: 'SENTRY_AUTH_TOKEN',
+              allowed_hosts: ['sentry.io'],
+              confirm: true,
+            }),
+            { headers: { 'X-YourOS-Confirm': '1' } },
+          )
+        })
+        unmount()
+
+        // 2. Real remote phone: hidden
+        mockIsLikelyRemoteOrigin.mockReturnValue(true)
+        const remoteRender = renderSettings()
+        const remotePrefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+        if (remotePrefBtn) fireEvent.click(remotePrefBtn)
+        expect(screen.queryByTestId('webhook-triggers-panel')).not.toBeInTheDocument()
+        expect(screen.queryByTestId('secret-proxy-panel')).not.toBeInTheDocument()
+        remoteRender.unmount()
+
+        // 3. Demo Mode (even on remote origin): visible
+        enterDemoMode()
+        const demoRender = renderSettings()
+        const demoPrefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+        if (demoPrefBtn) fireEvent.click(demoPrefBtn)
+        expect(await screen.findByTestId('webhook-triggers-panel')).toBeInTheDocument()
+        expect(await screen.findByTestId('secret-proxy-panel')).toBeInTheDocument()
+        demoRender.unmount()
+      } finally {
+        exitDemoMode()
+        mockIsLikelyRemoteOrigin.mockReturnValue(false)
+        vi.mocked(api.get).mockResolvedValue({})
+        vi.mocked(api.post).mockResolvedValue({})
+      }
+    })
   })
 })

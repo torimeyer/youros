@@ -6,16 +6,17 @@ Website: [getyouros.com](https://getyouros.com) · [Install guide](https://getyo
 
 ## Why yourOS if you already use Claude Code?
 
-Terminal coding tools do great work inside a single window, then lose the broader picture the moment that session closes. yourOS gives **Claude**, **Gemini** (via Antigravity or Gemini CLI), and **Codex** (chat-only; parallel background agents run on Claude Code) a persistent local workspace powered by [ostk](https://ostk.ai):
+Claude Code, Codex, and Antigravity can each remember things and run agents, but each keeps its own history. yourOS gives **Claude**, **Gemini** (via Antigravity, Gemini CLI, or API), and **Codex** a persistent local workspace powered by [ostk](https://ostk.ai):
 
-- **Specs, tasks, and memory that carry across sessions:** Turn rough ideas into structured specs, break specs into dependency-linked tasks, and keep full context across restarts.
-- **Supervise background agents in one place:** Dispatch Claude Code background agents in separate git worktrees (to prevent branch collisions), watch live progress, review permissions, and inspect commit and test receipts before merging.
+- **Specs, tasks, and memory that carry across sessions:** Turn rough ideas into structured specs, break specs into dependency-linked tasks, and pick up at the next task after a restart.
+- **Supervise background agents in one place:** Run parallel Claude Code background agents, with separate git worktrees for jobs that edit files (to reduce branch collisions), continue a job with Gemini through Gemini CLI, watch live progress, review permissions, and inspect inline line-by-line diffs, commit and test receipts, optional local UI preview screenshots, and an independent second opinion from another AI before merging.
 - **Subscription-first with no surprise charges:** Runs your own installed CLIs and connected accounts (Claude Code, Gemini via [Antigravity](https://antigravity.google/download) or Gemini CLI, and optional Codex CLI via Sign in with ChatGPT). API keys are optional and never used as a silent fallback unless you turn that on in Settings.
-- **Switch models mid-conversation:** Start with Claude, ask Gemini or Codex for a second opinion, and switch back. Each model receives the conversation so far.
+- **Switch models mid-conversation:** Start with Claude, ask Gemini or Codex for a second opinion, and switch back. Each model receives your recent messages.
+- **Bring in plans from other tools:** Copy a short rule from **Settings** into Claude Code, Codex, or Antigravity, and it can save approved plans to yourOS. To let an outside tool report finished checks, use **Copy agent handoff** on the saved plan.
 
 ## How it works
 
-yourOS runs entirely on your computer with no hosted yourOS server, no cloud account, and zero telemetry. You open it in your browser at `https://localhost:8000` (`http://localhost:8000` on Windows; protected by Host-header validation to block cross-origin DNS rebinding requests on localhost).
+yourOS runs on your own computer with no cloud account, no cloud data storage, and zero telemetry. You open it in your browser at `https://localhost:8000` (`http://localhost:8000` on Windows; protected by Host-header validation to block cross-origin DNS rebinding requests on localhost). Optional iOS push notifications use a minimal stateless push relay (`push.getyouros.com`) that forwards only fixed generic event codes with zero chat text or private details.
 
 All of your personal data (settings, chat history, specs, drafts, and local task state) lives in `~/.youros/` (owner-only `0700` directory with `0600` credential files; on Windows, `%USERPROFILE%\.youros` with a Windows access list instead), outside the repository directory. Pulling updates never touches your data. Nothing leaves your machine except messages sent to the AI provider you selected and requests to external tools you explicitly connect and enable. See [PRIVACY.md](PRIVACY.md) for the full breakdown.
 
@@ -122,6 +123,22 @@ When you spawn Claude Code subagents, yourOS can register them on its **Agents**
 
 All three options point at `~/.youros/hooks/register-agent.sh`, which `install.sh` stages automatically.
 
+### Building the native macOS desktop app locally (Apple Silicon, developer preview)
+
+Public notarized `.dmg` downloads are not live yet while clean-Mac VM verification and release sign-off gates are in progress, so `./install.sh` remains the recommended way to install today. Contributors on Apple Silicon (`arm64`) running macOS 14 or newer with Xcode (or the Swift 5.10+ command line toolchain), Node 18+, and [`uv`](https://docs.astral.sh/uv/) can assemble and test the standalone `.app` and `.dmg` locally:
+
+```bash
+# Isolated development build (com.getyouros.desktop.dev on port 18765;
+# stores state under ~/Library/Application Support/yourOS-Dev/ and never
+# touches a live ~/.youros/ workspace or port 8000)
+bash scripts/build-mac-app.sh --mode dev --skip-dmg --out /tmp/youros-mac-dev
+
+# Internal QA .app + .dmg package (reusing an existing assembled runtime for fast iteration)
+bash scripts/build-mac-app.sh --mode internal --out /tmp/youros-mac-internal
+```
+
+`scripts/build-mac-app.sh` compiles `app/dist` and the native Swift shell, bundles a relocatable Python 3.13 runtime without Homebrew dynamic library links, enforces a secret-file exclusion check, and signs every embedded Mach-O binary under Hardened Runtime. Public release builds (`--mode public-release`) enforce hard release gates requiring explicit `ostk` redistribution approval, a `Developer ID Application` certificate, and Apple notarization.
+
 ## Start, Stop, Update, and Uninstall
 
 ### Start
@@ -220,10 +237,12 @@ Opening yourOS for the first time launches a three-step setup wizard:
 ## What's Inside
 
 - **Dashboard:** Smart focus card, daily summary, session diff ("What Changed"), and quick launch actions.
-- **Chat:** Multi-tab chat across Claude, Gemini (Antigravity or CLI), and Codex (chat-only; parallel background agents run on Claude Code), streaming tool execution, file and image attachments, and quick task creation.
+- **Chat:** Multi-tab chat across Claude, Gemini (Antigravity, Gemini CLI, or API), and Codex with guarded tool execution, file and image attachments, and quick task creation.
 - **Specs:** Draft specs, promote approved designs, and decompose specs directly into dependency-ordered tasks.
 - **Tasks:** Priorities (`P0` to `P3`), labels, dependency graphs (`blocks` / `needs`), pre-flight context briefings, duplicate health checks, and attributed git commits.
-- **Agents:** Spawn Claude Code background agents in separate git worktrees to prevent branch collisions, monitor live progress, delegate tasks, and edit `Agentfile` recipes.
+- **Agents:** Run parallel Claude Code background agents, with separate git worktrees for jobs that edit files, continue a job with Gemini, monitor live progress, delegate tasks, and edit `Agentfile` recipes.
+- **Pre-merge Review Gate & Visual Sign-off:** Run an optional independent code review from another AI before merging, inspect inline line-by-line diff hunks, confirm each requirement visually, and capture optional local-only UI preview screenshots from your loopback dev server.
+- **Webhook Triggers & Scoped Secret Proxy:** Trigger local tasks from signed HMAC-SHA256 webhooks (defaulting to creating tasks rather than running agents automatically) and keep raw API tokens out of agent prompts, transcripts, and env vars using an allowlisted HTTPS secret proxy.
 - **Agent & Chat Permissions:** Parallel background work runs with an autonomous default so agents can complete multi-step tasks without blocking, with an option in **Settings > Agent & Chat Permissions** to ask before commands or edits. Built-in shell and email tools in chat always ask for a one-time confirmation before running.
 - **Ideas:** Fast thought capture with automatic topic clustering and one-click promotion into tasks.
 - **Activity & Safe Undo:** Chronological history of agent runs, commits, specs, and task milestones, plus Safe Activity Undo to preview a secret-redacted diff and cleanly revert supported agent commits or chat file edits (refuses to run if you have uncommitted edits or merge commits, and aborts automatically on conflicts).
@@ -268,7 +287,7 @@ Some browsers keep a few of these, such as `Ctrl+N`, for themselves.
 
 ## Connecting AI Providers and Integrations
 
-- **Claude Code, Gemini, and Codex (subscription-first, no API key required):** yourOS runs your own installed CLIs and connected accounts: Claude Code (`@anthropic-ai/claude-code`), Gemini via [Antigravity](https://antigravity.google/download) or Gemini CLI (with a Gemini Code Assist license), and optional Codex CLI via Sign in with ChatGPT (chat-only; parallel background agents run on Claude Code). yourOS detects active CLI sessions automatically during setup and in **Settings**.
+- **Claude Code, Gemini, and Codex (subscription-first, no API key required):** yourOS runs your own installed CLIs and connected accounts: Claude Code (`@anthropic-ai/claude-code`), Gemini via [Antigravity](https://antigravity.google/download) or Gemini CLI (with a Gemini Code Assist license), and optional Codex CLI via Sign in with ChatGPT. All three support guarded chat execution (Antigravity remains read-only in chat). Background agents run on Claude Code, and you can continue a job with Gemini if Gemini CLI is installed. yourOS detects active CLI sessions automatically during setup and in **Settings**.
 - **API Keys (optional, never a silent fallback):** You can paste an Anthropic API key or Gemini API key directly in **Settings** (or copy `api/.env.example` to `api/.env`). API keys are optional and are never used as a silent fallback if your subscription cannot answer unless you explicitly opt in under Settings.
 - **Google Cloud / Vertex AI:** If you have `gcloud auth application-default login` configured locally, Gemini calls can authenticate through Application Default Credentials without a separate API key.
 - **Google OAuth (optional):** To sign in with your own Google OAuth client, create a Web Application OAuth 2.0 Client ID in [Google Cloud Console](https://console.cloud.google.com/apis/credentials), add `http://localhost:8000/api/auth/google/callback` as an authorized redirect URI, and add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` to `api/.env` (see `api/.env.example`) or upload credentials in **Settings**.
@@ -298,9 +317,9 @@ Run `scripts/youros-doctor.sh` (on Windows, `youros-doctor`) for an automated he
 
 ## Roadmap & Status
 
-- **Available today:** Multi-provider chat across Claude, Gemini (Antigravity or CLI), and Codex (chat-only; parallel background agents run on Claude Code), honest 4-bucket usage and billing display, self-hosted local fonts, Host-header protection, and multi-device chat sync foundation.
-- **Next up:** A downloadable native **Mac app (`.dmg`)** with menu-bar status, bundled Python runtime, and guided onboarding, plus a **private iPhone and iPad companion** over Tailscale with per-device pairing, push notifications, and remote approvals.
-- **Later:** Cross-provider agent handoff and local OpenAI-compatible endpoints (Ollama and LM Studio).
+- **Available today:** Chat with Claude, Gemini, or Codex, reuse chat rules and connect tools, find past conversations with Recall, turn specs into tasks, run Claude Code agents in parallel, review changes line by line before merging with an independent second opinion from another AI and optional local preview screenshots, trigger tasks from signed webhooks, keep tokens out of agent prompts with a scoped secret proxy, and track usage and costs.
+- **Next up:** Install the Mac app, check progress from the menu bar, run yourOS on Windows, and resume work after a usage limit resets.
+- **Later:** Ideas under consideration include Codex background tasks, local models, shared project decisions across agents, scheduled reviews, and approvals from your phone.
 
 View the live roadmap at [getyouros.com/roadmap](https://getyouros.com/roadmap).
 

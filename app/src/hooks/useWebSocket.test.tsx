@@ -1,7 +1,57 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+
+const capMock = vi.hoisted(() => ({
+  isNativePlatform: false,
+  keychainStore: new Map<string, string>(),
+  appStateListeners: [] as Array<(state: { isActive: boolean }) => void>,
+}))
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => capMock.isNativePlatform,
+  },
+  registerPlugin: (name: string) => {
+    if (name === 'Keychain') {
+      return {
+        get: async ({ key }: { key: string }) => ({
+          value: capMock.keychainStore.get(key) ?? null,
+        }),
+        set: async ({ key, value }: { key: string; value: string }) => {
+          capMock.keychainStore.set(key, value)
+        },
+        delete: async ({ key }: { key: string }) => {
+          capMock.keychainStore.delete(key)
+        },
+      }
+    }
+    return {}
+  },
+}))
+
+vi.mock('@capacitor/app', () => ({
+  App: {
+    addListener: async (
+      eventName: string,
+      cb: (state: { isActive: boolean }) => void,
+    ) => {
+      if (eventName === 'appStateChange') {
+        capMock.appStateListeners.push(cb)
+      }
+      return {
+        remove: async () => {
+          const idx = capMock.appStateListeners.indexOf(cb)
+          if (idx >= 0) capMock.appStateListeners.splice(idx, 1)
+        },
+      }
+    },
+  },
+}))
+
 import { renderHook, render, act } from '@testing-library/react'
 import { useRef } from 'react'
 import { useWebSocket, RECONNECT_MAX_ATTEMPTS } from './useWebSocket'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
+import { resetNativeAuthForTests, saveNativePairing } from '../lib/serverOrigin'
 
 // A tiny in-memory WebSocket that lets tests drive the server side.
 // Captures listeners so the test can fire onopen, onmessage, onclose, etc.
@@ -399,9 +449,11 @@ describe('useWebSocket send queue and reconnect backoff', () => {
       }
     }
 
-    // After the cap is reached the error message must tell the user to refresh.
+    // After the cap is reached the error message must explain that connection is paused.
     expect(result.current.lastMessage?.type).toBe('error')
-    expect(String(result.current.lastMessage?.data || '')).toMatch(/refresh/i)
+    expect(String(result.current.lastMessage?.data || '')).toBe(
+      'Connection paused. Tap Reconnect or reopen the app.',
+    )
   })
 
   it('does NOT schedule another reconnect after RECONNECT_MAX_ATTEMPTS is reached', () => {
@@ -528,5 +580,153 @@ describe('useWebSocket heartbeat frames', () => {
 
     expect(result.current.lastMessage?.type).toBe('error')
     expect(String(result.current.lastMessage?.data || '')).toMatch(/connection dropped/i)
+  })
+})
+
+describe('useWebSocket native iOS tickets, Demo Mode, and foreground resume', () => {
+  beforeEach(() => {
+    exitDemoMode()
+    resetNativeAuthForTests()
+    capMock.isNativePlatform = false
+    capMock.keychainStore.clear()
+    capMock.appStateListeners.length = 0
+    FakeWebSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+  })
+
+  afterEach(() => {
+    exitDemoMode()
+    resetNativeAuthForTests()
+    capMock.isNativePlatform = false
+    capMock.keychainStore.clear()
+    capMock.appStateListeners.length = 0
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('does not open a real WebSocket or fetch a ticket while Demo Mode is active', () => {
+    enterDemoMode()
+    const fetchMock = vi.fn()
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    const { result } = renderHook(() => useWebSocket('/api/ws/chat', true))
+    act(() => result.current.connect())
+    act(() => result.current.send({ messages: [{ role: 'user', content: 'hi' }] }))
+
+    expect(FakeWebSocket.instances).toHaveLength(0)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(result.current.isConnected).toBe(false)
+  })
+
+  it('deduplicates rapid chat sends on native iOS into 1 ws-ticket fetch and 1 socket', async () => {
+    capMock.isNativePlatform = true
+    await saveNativePairing('https://mac-a.tail123.ts.net', 'tok-chat-1')
+
+    let resolveTicket!: (res: Response) => void
+    const fetchMock = vi.fn().mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveTicket = resolve
+        }),
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    const { result } = renderHook(() => useWebSocket('/api/ws/chat'))
+
+    // Rapid back-to-back sends before any socket or ticket has resolved
+    act(() => {
+      result.current.send({ seq: 1 })
+      result.current.send({ seq: 2 })
+    })
+
+    // Only ONE ws-ticket request must be in flight
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://mac-a.tail123.ts.net/api/remote-access/ws-ticket',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'omit',
+        redirect: 'error',
+        headers: expect.objectContaining({ Authorization: 'Bearer tok-chat-1' }),
+      }),
+    )
+
+    resolveTicket(
+      new Response(JSON.stringify({ ticket: 'chat-tkt-1', expires_in: 30 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+
+    await vi.waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(1)
+    })
+
+    const ws = FakeWebSocket.instances[0]
+    expect(ws.url).toBe('wss://mac-a.tail123.ts.net/api/ws/chat?ticket=chat-tkt-1')
+    act(() => ws.triggerOpen())
+    expect(ws.sent).toHaveLength(2)
+    expect(JSON.parse(ws.sent[0])).toEqual({ seq: 1 })
+    expect(JSON.parse(ws.sent[1])).toEqual({ seq: 2 })
+  })
+
+  it('resets reconnect attempts and reconnects automatically onAppResume after max reconnects', async () => {
+    vi.useFakeTimers()
+    capMock.isNativePlatform = true
+    await saveNativePairing('https://mac-a.tail123.ts.net', 'tok-resume-1')
+
+    let ticketCount = 0
+    const fetchMock = vi.fn().mockImplementation(() => {
+      ticketCount += 1
+      return Promise.resolve(
+        new Response(JSON.stringify({ ticket: `tkt-${ticketCount}` }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    const { result } = renderHook(() => useWebSocket('/api/ws/chat', true))
+
+    // Wait for initial ticket + socket and fail RECONNECT_MAX_ATTEMPTS times
+    for (let i = 0; i < RECONNECT_MAX_ATTEMPTS; i++) {
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1]
+      ws.readyState = FakeWebSocket.CONNECTING
+      act(() => {
+        ws.onerror?.({})
+        ws.readyState = FakeWebSocket.CLOSED
+        ws.triggerClose()
+      })
+      if (i < RECONNECT_MAX_ATTEMPTS - 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20_000)
+        })
+      }
+    }
+
+    expect(result.current.lastMessage?.data).toBe(
+      'Connection paused. Tap Reconnect or reopen the app.',
+    )
+    const countBeforeResume = FakeWebSocket.instances.length
+
+    // Return to foreground: onAppResume resets reconnect count and reconnects!
+    await act(async () => {
+      for (const listener of capMock.appStateListeners) {
+        listener({ isActive: true })
+      }
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(FakeWebSocket.instances.length).toBe(countBeforeResume + 1)
+    const resumedWs = FakeWebSocket.instances[FakeWebSocket.instances.length - 1]
+    resumedWs.readyState = FakeWebSocket.OPEN
+    act(() => resumedWs.triggerOpen())
+    expect(result.current.isConnected).toBe(true)
   })
 })

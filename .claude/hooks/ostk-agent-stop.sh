@@ -128,6 +128,23 @@ if [ -n "$_SA_BRANCH" ] && [ -n "$_SA_GIT_COMMON" ]; then
                             >> "$_SA_DEBT_LOG" 2>/dev/null || true
                         echo "ostk-agent-stop: SKIP auto-merge of $_SA_BRANCH (AGENT_AUTO_MERGE_ENABLED not set; merge manually after verification)" >&2
                     else
+                    # Guard 1b (review gate): query server gate status; fail closed if gate is on or server is unreachable.
+                    _SA_GATE_OFF=0
+                    _SA_RG_RESP=""
+                    for _SA_RG_BASE in "${API_BASE:-}" "https://127.0.0.1:${PORT:-8000}" "http://127.0.0.1:${PORT:-8000}"; do
+                        [ -z "$_SA_RG_BASE" ] && continue
+                        _SA_RG_RESP=$(curl -sSkf --connect-timeout 2 -m 4 "${_SA_RG_BASE}/api/review-gate/status" 2>/dev/null || true)
+                        [ -n "$_SA_RG_RESP" ] && break
+                    done
+                    if [ -n "$_SA_RG_RESP" ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if isinstance(d,dict) and d.get("enabled") is False else 1)' "$_SA_RG_RESP" 2>/dev/null; then
+                        _SA_GATE_OFF=1
+                    fi
+                    if [ "$_SA_GATE_OFF" -ne 1 ]; then
+                        printf '%s\tSKIP-REVIEW-GATE\t%s\t%s\n' \
+                            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_SA_BRANCH" "${AGENT_NAME:-unknown}" \
+                            >> "$_SA_DEBT_LOG" 2>/dev/null || true
+                        echo "ostk-agent-stop: SKIP auto-merge of $_SA_BRANCH (review gate is on or server unreachable; leaving branch in place)" >&2
+                    else
                     # Guard 2 (→2466 dirty check): refuse merge when worktree has
                     # uncommitted tracked changes OR untracked new files — an agent
                     # that writes a report but exits before committing must not lose
@@ -174,6 +191,7 @@ if [ -n "$_SA_BRANCH" ] && [ -n "$_SA_GIT_COMMON" ]; then
                         echo "ostk-agent-stop: ATTN: ${AGENT_NAME:-unknown} finished on $_SA_BRANCH — not fast-forward, parked (needs manual merge)" >&2
                     fi
                     fi  # end dirty check else
+                    fi  # end review gate else
                     fi  # end opt-in else
                 else
                     printf '%s\tATTN-BRANCH-NOT-FOUND\t%s\t%s\n' \

@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel, field_validator
 from services import ostk_context_pages, recent_deletes
+from services.app_paths import get_app_assets_dir, is_bundled_app
 from services.atomic_io import atomic_write_text
 from services.youros_paths import youros_home
 
@@ -17,6 +18,7 @@ _VERB_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]*$")
 
 _VERBS_LOCK = threading.RLock()
 _INITIAL_VERBS_FILE = youros_home() / "custom_verbs.jsonl"
+_DEFAULT_VERBS_FILE = _INITIAL_VERBS_FILE
 _VERBS_FILE: Path = _INITIAL_VERBS_FILE
 _LEGACY_VERBS_FILE: Path | None = None
 _migrated_verb_pairs: set[tuple[str, str]] = set()
@@ -108,8 +110,15 @@ def _ensure_legacy_verbs_merged(target: Path) -> None:
 def _read_verbs() -> list[dict]:
     with _VERBS_LOCK:
         target = _verbs_file()
-        _ensure_legacy_verbs_merged(target)
-        return _parse_verbs_jsonl(target)
+        if not is_bundled_app():
+            _ensure_legacy_verbs_merged(target)
+        if target.exists():
+            return _parse_verbs_jsonl(target)
+        if _VERBS_FILE == _INITIAL_VERBS_FILE and is_bundled_app():
+            bundled_seed = get_app_assets_dir() / "config" / "custom_verbs.jsonl"
+            if bundled_seed.is_file():
+                return _parse_verbs_jsonl(bundled_seed)
+        return []
 
 
 def _write_verbs(verbs: list[dict]) -> None:
@@ -131,6 +140,7 @@ class VerbCreate(BaseModel):
 
 
 @router.post("/ostk/language/verb")
+@router.post("/ostk/verbs")
 def register_verb(body: VerbCreate):
     with _VERBS_LOCK:
         verbs = _read_verbs()
@@ -140,6 +150,7 @@ def register_verb(body: VerbCreate):
 
 
 @router.get("/ostk/language/verbs")
+@router.get("/ostk/verbs")
 def list_verbs():
     return {"verbs": _read_verbs()}
 

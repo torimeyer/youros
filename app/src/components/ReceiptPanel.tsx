@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { api } from '../lib/api'
+import ReviewGate, { isReviewMergeBlocked, type ReviewRecord } from './ReviewGate'
 
 export interface ReceiptCommit {
   sha: string
@@ -33,7 +34,20 @@ export interface ReceiptPanelProps {
   taskId?: string
   agentName?: string
   receipt?: ReceiptData | null
+  reviewRefreshKey?: number
+  onReviewStateChange?: (record: ReviewRecord | null) => void
+  onReceiptVisibilityChange?: (visible: boolean) => void
   onActionComplete?: () => void
+}
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err && typeof err === 'object' && 'message' in err) {
+    const msg = (err as { message?: unknown }).message
+    if (typeof msg === 'string' && msg.trim()) {
+      return msg
+    }
+  }
+  return fallback
 }
 
 function normalizeReceiptPayload(raw: unknown): ReceiptData | null {
@@ -60,6 +74,9 @@ export function ReceiptPanel({
   taskId,
   agentName,
   receipt: preloadedReceipt,
+  reviewRefreshKey = 0,
+  onReviewStateChange,
+  onReceiptVisibilityChange,
   onActionComplete,
 }: ReceiptPanelProps) {
   const [fetchedReceipt, setFetchedReceipt] = useState<ReceiptData | null>(null)
@@ -67,6 +84,12 @@ export function ReceiptPanel({
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const [pinKey, setPinKey] = useState('')
   const [pinValue, setPinValue] = useState('')
+  const [reviewRecord, setReviewRecord] = useState<ReviewRecord | null>(null)
+
+  const onReviewStateChangeRef = useRef(onReviewStateChange)
+  onReviewStateChangeRef.current = onReviewStateChange
+  const onReceiptVisibilityChangeRef = useRef(onReceiptVisibilityChange)
+  onReceiptVisibilityChangeRef.current = onReceiptVisibilityChange
 
   const loadReceipt = useCallback(async () => {
     if (!taskId || preloadedReceipt != null) return
@@ -109,12 +132,28 @@ export function ReceiptPanel({
 
   const activeReceipt =
     preloadedReceipt != null ? normalizeReceiptPayload(preloadedReceipt) : fetchedReceipt
+  const effectiveAgentName = activeReceipt
+    ? agentName || activeReceipt.agent_name || undefined
+    : undefined
+
+  useEffect(() => {
+    onReceiptVisibilityChangeRef.current?.(Boolean(activeReceipt))
+  }, [activeReceipt])
+
+  useEffect(() => {
+    setReviewRecord(null)
+  }, [effectiveAgentName])
+
+  const handleReviewStateChange = useCallback((next: ReviewRecord | null) => {
+    setReviewRecord(next)
+    onReviewStateChangeRef.current?.(next)
+  }, [])
 
   if (!activeReceipt) {
     return <div data-testid="receipt-panel" className="hidden" />
   }
 
-  const effectiveAgentName = agentName || activeReceipt.agent_name || undefined
+  const mergeBlockedByReview = isReviewMergeBlocked(reviewRecord)
   const latestTestRun =
     activeReceipt.test_runs.length > 0
       ? activeReceipt.test_runs[activeReceipt.test_runs.length - 1]
@@ -122,7 +161,7 @@ export function ReceiptPanel({
   const testsExitZero = latestTestRun !== null && latestTestRun.exit_code === 0
 
   const handleMergeAndReap = async () => {
-    if (!effectiveAgentName || !activeReceipt.verified || busyAction) return
+    if (!effectiveAgentName || !activeReceipt.verified || mergeBlockedByReview || busyAction) return
     setBusyAction('merge')
     setFeedback(null)
     try {
@@ -130,8 +169,8 @@ export function ReceiptPanel({
       setFeedback({ ok: true, text: 'Worktree merged and reaped.' })
       onActionComplete?.()
       await loadReceipt()
-    } catch {
-      setFeedback({ ok: false, text: 'Merge and reap failed.' })
+    } catch (err) {
+      setFeedback({ ok: false, text: extractErrorMessage(err, 'Merge and reap failed.') })
     } finally {
       setBusyAction(null)
     }
@@ -265,6 +304,18 @@ export function ReceiptPanel({
         </ul>
       )}
 
+      {/* Independent review gate (renders nothing when review gate is off) */}
+      {effectiveAgentName && (
+        <ReviewGate
+          agentName={effectiveAgentName}
+          refreshKey={reviewRefreshKey}
+          onReviewStateChange={handleReviewStateChange}
+          onOverrideRecorded={() => {
+            onActionComplete?.()
+          }}
+        />
+      )}
+
       {/* Agent worktree actions */}
       {effectiveAgentName && (
         <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
@@ -272,7 +323,7 @@ export function ReceiptPanel({
             <button
               type="button"
               data-testid="receipt-merge-reap-btn"
-              disabled={!activeReceipt.verified || busyAction !== null}
+              disabled={!activeReceipt.verified || mergeBlockedByReview || busyAction !== null}
               onClick={handleMergeAndReap}
               className="px-2.5 py-1 rounded-md font-medium bg-emerald-600 hover:bg-emerald-500 !text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >

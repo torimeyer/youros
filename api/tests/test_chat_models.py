@@ -77,7 +77,14 @@ async def test_codex_problems_reach_the_chat_as_plain_words():
     ws = MagicMock(send_json=AsyncMock())
     with patch.object(codex_provider, "stream_chat", AsyncMock(side_effect=codex_provider.CodexError("Limit reached"))):
         assert await chat_providers.chat_service.stream_codex([], ws) == ""
-    ws.send_json.assert_awaited_once_with({"type": "error", "data": "Limit reached"})
+    sent = [c.args[0] for c in ws.send_json.call_args_list]
+    backend_frames = [m for m in sent if m.get("type") == "backend_active"]
+    assert len(backend_frames) == 1
+    assert backend_frames[0]["data"]["name"] == "codex"
+    assert backend_frames[0]["data"]["label"] == "Powered by Codex"
+    assert "chatgpt plan" not in backend_frames[0]["data"]["label"].lower()
+    error_frames = [m for m in sent if m.get("type") == "error"]
+    assert error_frames == [{"type": "error", "data": "Limit reached"}]
 
 
 @pytest.mark.asyncio

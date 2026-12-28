@@ -4215,20 +4215,32 @@ class OstkService:
             and t.get("status") != "closed"
         ]
 
+        from services.settings_store import is_review_gate_enabled as _is_rg_en
+        _rg_on = _is_rg_en()
         agents: list[dict] = []
         for task in open_tasks:
             task_id = task["id"]
             task_title = task.get("title", "")
             agent_name = f"spec-{spec_name}-{task_id}"
+            if _rg_on:
+                commit_rule = (
+                    "- Commit your finished work on your worktree branch and run tests. "
+                    "Do NOT run `ostk work close` or delete the task; yourOS reviews "
+                    "the branch and closes the task on merge.\n"
+                )
+            else:
+                commit_rule = (
+                    "- Edit files directly. Do NOT run `ostk commit` or "
+                    "`ostk work close` — those calls can lag under load and "
+                    "will blow the demo timeout. The spec router closes the "
+                    "task for you via HTTP when you finish.\n"
+                )
             prompt = (
                 f"You are building task {task_id}: {task_title}\n\n"
                 f"## Spec\n\n{spec_text}\n\n"
                 f"## Instructions\n\n"
                 f"- Complete the task described above.\n"
-                f"- Edit files directly. Do NOT run `ostk commit` or "
-                f"`ostk work close` — those calls can lag under load and "
-                f"will blow the demo timeout. The spec router closes the "
-                f"task for you via HTTP when you finish.\n"
+                f"{commit_rule}"
             )
             agents.append({
                 "name": agent_name,
@@ -4482,7 +4494,9 @@ class OstkService:
         #    with ``open(..., "w")`` which truncates, but we unlink
         #    first so a stale stub from a crashed prior run cannot
         #    briefly surface before the new output lands.
-        transcript_path = PROJECT_ROOT / "transcripts" / f"{agent_name}.md"
+        from services.app_paths import get_transcripts_dir
+
+        transcript_path = get_transcripts_dir(PROJECT_ROOT) / f"{agent_name}.md"
         if transcript_path.exists():
             try:
                 transcript_path.unlink()

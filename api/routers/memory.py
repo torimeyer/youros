@@ -84,6 +84,30 @@ async def update_config(agent_name: str, body: CadenceConfigRequest):
     return {"ok": True, "reread_cadence_hours": body.reread_cadence_hours}
 
 
+class RemoveBulletRequest(BaseModel):
+    bullet_text: str
+    line_index: Optional[int] = None
+
+
+@router.post("/user/remove-bullet")
+async def remove_user_memory_bullet(body: RemoveBulletRequest):
+    """Remove a single matching bullet line from the user memory file."""
+    removed_ok, removed_text, section = _user_mem.remove_bullet_at(
+        body.bullet_text,
+        line_index=body.line_index,
+    )
+    if not removed_ok:
+        raise HTTPException(status_code=404, detail="Memory bullet not found")
+    content = _user_mem.read()
+    bullet_count = sum(1 for line in content.splitlines() if line.lstrip().startswith("- "))
+    return {
+        "ok": True,
+        "bullet_count": bullet_count,
+        "removed": removed_text,
+        "section": section,
+    }
+
+
 @router.post("/user/undo-remove")
 async def undo_remove_bullet():
     """Restore the last removed bullet to its original position."""

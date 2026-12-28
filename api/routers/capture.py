@@ -42,6 +42,7 @@ class CaptureClassifyRequest(BaseModel):
     app_name: Optional[str] = None
     window_title: Optional[str] = None
     time_zone: Optional[str] = None
+    repo_path: Optional[str] = None
 
 
 class CaptureCommitRequest(BaseModel):
@@ -149,8 +150,12 @@ async def post_capture_classify(body: CaptureClassifyRequest):
         raise HTTPException(status_code=400, detail="Capture text cannot be empty.")
 
     repos = await _discover_repos()
+    approved: Optional[dict] = None
+    if body.repo_path and body.repo_path.strip():
+        approved = _validate_approved_repo(body.repo_path.strip(), repos)
+
     tz = _resolve_timezone(body.time_zone)
-    return classify_capture(
+    proposal = classify_capture(
         body.text,
         repos=repos,
         url=body.url,
@@ -158,6 +163,10 @@ async def post_capture_classify(body: CaptureClassifyRequest):
         window_title=body.window_title,
         tz=tz,
     )
+    if approved is not None:
+        proposal["repo_path"] = str(approved["path"])
+        proposal["repo_name"] = str(approved["name"])
+    return proposal
 
 
 @router.post("/commit")

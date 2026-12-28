@@ -74,7 +74,10 @@ describe('ShareView page', () => {
     fetchMock.mockResolvedValue(jsonResponse(taskListShare))
     renderShare('tok-xyz')
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith('/api/shares/tok-xyz')
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/shares/tok-xyz',
+        expect.objectContaining({ method: 'GET' }),
+      )
     })
   })
 

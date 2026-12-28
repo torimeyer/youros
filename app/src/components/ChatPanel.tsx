@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { flushSync } from 'react-dom'
 import ParkedTaskPill, { type ParkedTask } from './ParkedTaskPill'
 import TackAutocomplete from './TackAutocomplete'
 import Icon from './Icon'
@@ -14,6 +15,7 @@ import {
   isClaudePathway,
   isGeminiPathway,
   isPickerProvider,
+  resolveModelDisplayLabel,
   type ClaudePathway,
   type ClaudeTier,
   type GeminiPathway,
@@ -23,7 +25,11 @@ import { useAppStore } from '../stores/app'
 import { useNotificationStore } from '../stores/notifications'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 import { useMemoryToastStore } from '../stores/memoryToast'
-import { useWebSocket } from '../hooks/useWebSocket'
+import { useWebSocket, type WSMessage } from '../hooks/useWebSocket'
+import { apiFetch } from '../lib/remoteCsrf'
+import { getServerOrigin, isNativeIos } from '../lib/serverOrigin'
+import { isDemoMode, useDemoMode } from '../lib/demoMode'
+import { createDemoChatTurn } from '../lib/demoFixtures'
 import { renderMarkdown, renderTextWithMarkdown } from '../lib/markdown'
 import { PRReviewCard, type PRReviewData } from './PRReviewCard'
 import { formatTime, formatElapsed, formatTokenCount } from '../lib/time'
@@ -46,13 +52,49 @@ import SlashCommandPopover from './SlashCommandPopover'
 import QuickAddTaskModal from './QuickAddTaskModal'
 import SpecWizard from './SpecWizard'
 import MemoryPill from './MemoryPill'
+import MemoryDrawer from './MemoryDrawer'
 import ReceiptsPill, { type ReceiptsStatus } from './ReceiptsPill'
+import { copyTextToClipboard } from '../lib/clipboard'
 import { createSlashCommands, filterCommands } from '../lib/slashCommands'
+import { ChatSessionsBar, type ChatSessionItem } from './ChatSessionsBar'
+import { useMobileKeyboardOpen } from '../hooks/useMobileKeyboardOpen'
 
 // Local cache key. The server is the source of truth for chat history.
 // We still mirror to localStorage so the very first paint after a hard
 // refresh shows messages instantly while the server fetch is in flight.
+// Remote / native iOS pairings namespace the cache by Mac origin so messages
+// from Mac A can never load on or be uploaded to Mac B.
 const CHAT_CACHE_KEY = 'myos-chat-messages'
+const CHAT_CACHE_PREFIX = 'myos-chat-messages:'
+
+function getActiveChatCacheOrigin(): string | null {
+  const nativeOrigin = getServerOrigin()
+  if (nativeOrigin) return nativeOrigin
+  if (isNativeIos()) return null
+  return 'local'
+}
+
+function getChatCacheKeyForOrigin(origin: string): string {
+  return origin === 'local' ? CHAT_CACHE_KEY : `${CHAT_CACHE_PREFIX}${origin}`
+}
+
+function clearAllChatCacheKeys(): void {
+  if (isDemoMode() || typeof localStorage === 'undefined') return
+  try {
+    const keysToRemove: string[] = [CHAT_CACHE_KEY]
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)
+      if (key && key.startsWith(CHAT_CACHE_PREFIX)) {
+        keysToRemove.push(key)
+      }
+    }
+    for (const key of keysToRemove) {
+      localStorage.removeItem(key)
+    }
+  } catch {
+    // ignore storage access errors
+  }
+}
 
 // localStorage key for the id of the most recent feature-live notification
 // the All pill has already pulsed for. Prevents the pulse from re-firing
@@ -62,6 +104,148 @@ const ALL_PILL_PULSE_KEY = 'myos-ephemeral-all-pill-pulsed-for'
 // How long the All pill pulses + shows the "New" badge after a Build-it
 // landing. 5 seconds matches the auto-dismiss window of the toast.
 const ALL_PILL_PULSE_MS = 5000
+
+// Demo Mode safe storage wrappers: never touch localStorage or sessionStorage while Demo Mode is active.
+function safeChatLsGet(key: string): string | null {
+  if (isDemoMode() || typeof localStorage === 'undefined') return null
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function safeChatLsSet(key: string, value: string): void {
+  if (isDemoMode() || typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // ignore quota or storage access errors
+  }
+}
+
+function safeChatLsRemove(key: string): void {
+  if (isDemoMode() || typeof localStorage === 'undefined') return
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+function safeChatSsGet(key: string): string | null {
+  if (isDemoMode() || typeof sessionStorage === 'undefined') return null
+  try {
+    return sessionStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function safeChatSsSet(key: string, value: string): void {
+  if (isDemoMode() || typeof sessionStorage === 'undefined') return
+  try {
+    sessionStorage.setItem(key, value)
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+function safeChatSsRemove(key: string): void {
+  if (isDemoMode() || typeof sessionStorage === 'undefined') return
+  try {
+    sessionStorage.removeItem(key)
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+type AiConsentCompanyKey = 'anthropic' | 'google' | 'openai'
+
+interface AiConsentProviderInfo {
+  companyKey: AiConsentCompanyKey
+  companyName: string
+  assistantLabel: string
+}
+
+const AI_CONSENT_PROVIDERS: Record<string, AiConsentProviderInfo> = {
+  claude: { companyKey: 'anthropic', companyName: 'Anthropic', assistantLabel: 'Claude' },
+  gemini: { companyKey: 'google', companyName: 'Google', assistantLabel: 'Gemini' },
+  codex: { companyKey: 'openai', companyName: 'OpenAI', assistantLabel: 'Codex' },
+}
+
+const AI_CONSENT_LS_PREFIX = 'youros_ai_consent_'
+const AI_MODEL_MENTION_GLOBAL_RE = /(?:^|\s)@(claude|gemini|codex|all|both|everyone)\b/gi
+const AI_SINGLE_MODEL_MENTION_RE = /(?:^|\s)@(claude|gemini|codex)\b/i
+
+function resolveAiConsentProviders(opts: {
+  text: string
+  modelOverride?: string
+  replyTargetModel: string | null
+  defaultModel: string
+  effectiveSideBySide: boolean
+  allModelKeys: string[]
+}): AiConsentProviderInfo[] {
+  const keys: string[] = []
+  const allKeys = opts.allModelKeys.length > 0 ? opts.allModelKeys : ['claude', 'gemini']
+
+  if (opts.modelOverride) {
+    keys.push(opts.modelOverride)
+  } else {
+    let hasExplicitMention = false
+    for (const match of opts.text.matchAll(AI_MODEL_MENTION_GLOBAL_RE)) {
+      const token = (match[1] ?? '').toLowerCase()
+      if (!token) continue
+      hasExplicitMention = true
+      if (token === 'all' || token === 'both' || token === 'everyone') {
+        keys.push(...allKeys)
+      } else {
+        keys.push(token)
+      }
+    }
+
+    if (isPeerChatIntent(opts.text)) {
+      const peerKeys: string[] = []
+      if (/\b(?:claude|anthropic|sonnet|opus|haiku)\b/i.test(opts.text)) peerKeys.push('claude')
+      if (/\bgemini\b/i.test(opts.text)) peerKeys.push('gemini')
+      if (/\b(?:codex|openai|gpt)\b/i.test(opts.text)) peerKeys.push('codex')
+      if (peerKeys.length >= 2) {
+        keys.push(...peerKeys)
+      } else if (peerKeys.length === 1) {
+        keys.push(peerKeys[0], opts.defaultModel)
+        if (peerKeys[0] === opts.defaultModel.toLowerCase()) {
+          keys.push(...allKeys)
+        }
+      } else {
+        keys.push(...allKeys)
+      }
+    }
+
+    if (opts.effectiveSideBySide) {
+      keys.push(...allKeys)
+    } else if (!hasExplicitMention && keys.length === 0) {
+      keys.push(opts.replyTargetModel ?? opts.defaultModel)
+    }
+  }
+
+  const seen = new Set<AiConsentCompanyKey>()
+  const providers: AiConsentProviderInfo[] = []
+  for (const rawKey of keys) {
+    const info = AI_CONSENT_PROVIDERS[rawKey.trim().toLowerCase()]
+    if (info && !seen.has(info.companyKey)) {
+      seen.add(info.companyKey)
+      providers.push(info)
+    }
+  }
+  return providers
+}
+
+function formatConsentCompanyList(providers: AiConsentProviderInfo[]): string {
+  const names = providers.map((p) => p.companyName)
+  if (names.length <= 1) return names[0] ?? 'this AI provider'
+  if (names.length === 2) return `${names[0]} and ${names[1]}`
+  return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`
+}
 
 interface ChatHistoryPayload {
   tabs: ChatTab[]
@@ -83,6 +267,40 @@ const LEGACY_CLAUDE_TIER_MODELS: Record<ClaudeTier, string> = {
 const MODEL_BG: Record<string, string> = {
   claude: 'bg-blue-500/10 border-blue-500/30',
   gemini: 'bg-emerald-500/10 border-emerald-500/30',
+  codex: 'bg-amber-500/10 border-amber-500/30',
+}
+
+function appendExecutionProvider(
+  existing: string[] | undefined,
+  actor: string | undefined,
+): string[] | undefined {
+  const normalized = typeof actor === 'string' ? actor.trim().toLowerCase() : ''
+  if (!normalized) return existing
+  if (existing?.includes(normalized)) return existing
+  return [...(existing ?? []), normalized]
+}
+
+function mergeExecutionProviders(
+  existing: string[] | undefined,
+  incoming: string[] | undefined,
+): string[] | undefined {
+  if (!incoming || incoming.length === 0) return existing
+  let next = existing
+  for (const item of incoming) {
+    next = appendExecutionProvider(next, item)
+  }
+  return next
+}
+
+function formatProviderName(provider: string): string {
+  const normalized = (provider || '').trim().toLowerCase()
+  if (normalized === 'claude') return 'Claude'
+  if (normalized === 'gemini') return 'Gemini'
+  if (normalized === 'codex') return 'Codex'
+  return (
+    describeModel(normalized)?.label ??
+    (normalized ? normalized.charAt(0).toUpperCase() + normalized.slice(1) : '')
+  )
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -102,6 +320,7 @@ const TOOL_LABELS: Record<string, string> = {
   git_status: 'Check for changes',
   git_diff: 'Compare changes',
   git_commit: 'Save changes',
+  delegate_to_model: 'Delegate to model',
 }
 
 const MCP_TOOL_LABELS: Record<string, string> = {
@@ -133,6 +352,10 @@ interface ToolCall {
   result?: string
   isMcp?: boolean
   mcpServer?: string
+  /** Provider key that ran this tool call (e.g. "claude", "gemini", "codex"). */
+  actor?: string
+  /** Originating provider key when this step ran via cross-model delegation. */
+  delegatedBy?: string
 }
 
 interface Message {
@@ -141,6 +364,13 @@ interface Message {
   role: 'user' | 'assistant' | 'system'
   content: string
   model?: string
+  /** Explicit model ID stamped at send / model_label time so switching the
+   *  picker later never retroactively rewrites older message labels. */
+  model_id?: string
+  /** Resolved human-readable model label stamped for this message. */
+  model_label?: string
+  /** Unique provider keys that executed tools during this turn. */
+  execution_providers?: string[]
   toolCalls?: ToolCall[]
   replyTo?: string
   /** thread_id is the id of the root message that started this thread.
@@ -205,6 +435,161 @@ export interface ChatTab {
   messages: Message[]
   /** ISO timestamp of the last message or tab creation. Used to prune old tabs. */
   updatedAt?: string
+  /** When true, the conversation is hidden from the main list but preserved in history. */
+  archived?: boolean
+}
+
+function normalizeMessageMetadata(msg: Message): Message {
+  const raw = msg as Message & {
+    modelId?: string
+    modelLabel?: string
+    executionProviders?: string[]
+  }
+  const normalizedModel =
+    typeof raw.model === 'string' && raw.model.trim()
+      ? raw.model.trim().toLowerCase()
+      : raw.model
+  const model_id = raw.model_id ?? raw.modelId
+  const model_label = raw.model_label ?? raw.modelLabel
+  const rawExec = raw.execution_providers ?? raw.executionProviders
+  const execution_providers = Array.isArray(rawExec)
+    ? Array.from(
+        new Set(
+          rawExec
+            .map((p) => (typeof p === 'string' ? p.trim().toLowerCase() : ''))
+            .filter(Boolean),
+        ),
+      )
+    : undefined
+  const hasLegacyKeys =
+    'modelId' in raw || 'modelLabel' in raw || 'executionProviders' in raw
+  if (
+    !hasLegacyKeys &&
+    normalizedModel === raw.model &&
+    execution_providers === raw.execution_providers
+  ) {
+    return msg
+  }
+  const cleaned: Message = {
+    ...msg,
+    ...(normalizedModel !== undefined ? { model: normalizedModel } : {}),
+    ...(model_id ? { model_id } : {}),
+    ...(model_label ? { model_label } : {}),
+    ...(execution_providers && execution_providers.length > 0
+      ? { execution_providers }
+      : {}),
+  }
+  delete (cleaned as unknown as Record<string, unknown>).modelId
+  delete (cleaned as unknown as Record<string, unknown>).modelLabel
+  delete (cleaned as unknown as Record<string, unknown>).executionProviders
+  return cleaned
+}
+
+function normalizeMessages(messages: Message[]): Message[] {
+  return reconcileLegacyReplies(messages.map(normalizeMessageMetadata))
+}
+
+function mergeTabMessages(localMessages: Message[], serverMessages: Message[]): Message[] {
+  const reconciledServer = normalizeMessages(serverMessages)
+  const reconciledLocal = normalizeMessages(localMessages)
+  if (reconciledLocal.length === 0) return reconciledServer
+  if (reconciledServer.length === 0) return reconciledLocal
+
+  const seenIds = new Set<string>()
+  const merged: Message[] = []
+  const localById = new Map(reconciledLocal.map(m => [m.id, m]))
+
+  for (const srvMsg of reconciledServer) {
+    seenIds.add(srvMsg.id)
+    const localMatch = localById.get(srvMsg.id)
+    // Prefer server message when it has content, preserving any local-only fields.
+    if (localMatch) {
+      merged.push({
+        ...srvMsg,
+        ...(localMatch.imageUrl && !srvMsg.imageUrl ? { imageUrl: localMatch.imageUrl } : {}),
+        ...(localMatch.model_id && !srvMsg.model_id ? { model_id: localMatch.model_id } : {}),
+        ...(localMatch.model_label && !srvMsg.model_label ? { model_label: localMatch.model_label } : {}),
+        ...(localMatch.execution_providers?.length && !srvMsg.execution_providers?.length
+          ? { execution_providers: localMatch.execution_providers }
+          : {}),
+      })
+    } else {
+      merged.push(srvMsg)
+    }
+  }
+
+  for (const localMsg of reconciledLocal) {
+    if (!seenIds.has(localMsg.id)) {
+      // Avoid duplicating an empty placeholder if server already saved a completed reply
+      // after the same user message.
+      const isEmptyAssistant =
+        localMsg.role === 'assistant' &&
+        !localMsg.content?.trim() &&
+        !localMsg.toolCalls?.length &&
+        !localMsg.gifUrl &&
+        !localMsg.imageUrl
+      if (isEmptyAssistant) {
+        const lastMerged = merged[merged.length - 1]
+        if (lastMerged && lastMerged.role === 'assistant' && lastMerged.content?.trim()) {
+          continue
+        }
+      }
+      merged.push(localMsg)
+      seenIds.add(localMsg.id)
+    }
+  }
+
+  return reconcileLegacyReplies(merged)
+}
+
+function mergeServerHistoryTabs(
+  localTabs: ChatTab[],
+  serverTabs: ChatTab[],
+  closedTabIds: Record<string, string>,
+  streamingByTab: Record<string, boolean>,
+): ChatTab[] {
+  const localById = new Map(localTabs.map(t => [t.id, t]))
+  const merged: ChatTab[] = []
+  const seenTabIds = new Set<string>()
+
+  for (const srvTab of serverTabs) {
+    if (srvTab.id in closedTabIds) continue
+    seenTabIds.add(srvTab.id)
+    const localTab = localById.get(srvTab.id)
+    if (!localTab) {
+      merged.push({
+        ...srvTab,
+        messages: normalizeMessages(srvTab.messages ?? []),
+      })
+      continue
+    }
+    if (streamingByTab[srvTab.id]) {
+      // Do not clobber an actively streaming local tab.
+      merged.push(localTab)
+      continue
+    }
+    const mergedMessages = mergeTabMessages(localTab.messages, srvTab.messages ?? [])
+    const srvTime = srvTab.updatedAt ? new Date(srvTab.updatedAt).getTime() : 0
+    const localTime = localTab.updatedAt ? new Date(localTab.updatedAt).getTime() : 0
+    const useLocalMeta = localTime > srvTime
+    merged.push({
+      ...srvTab,
+      ...localTab,
+      name: useLocalMeta ? localTab.name : (srvTab.name || localTab.name),
+      archived: useLocalMeta ? localTab.archived : (srvTab.archived ?? localTab.archived),
+      updatedAt: useLocalMeta ? localTab.updatedAt : (srvTab.updatedAt ?? localTab.updatedAt),
+      messages: mergedMessages,
+    })
+  }
+
+  // Keep any local tabs not yet persisted on the server.
+  for (const localTab of localTabs) {
+    if (!seenTabIds.has(localTab.id) && !(localTab.id in closedTabIds)) {
+      merged.push(localTab)
+    }
+  }
+
+  return merged.length > 0 ? merged : localTabs
 }
 
 function genId(): string {
@@ -298,8 +683,13 @@ function ToolCallBlock({ call }: { call: ToolCall }) {
   }
   else if (resolvedInput.title) summary = String(resolvedInput.title)
   else if (resolvedInput.task_id) summary = String(resolvedInput.task_id)
+  else if (resolvedInput.target) summary = String(resolvedInput.target)
+  else if (resolvedInput.task) summary = String(resolvedInput.task).slice(0, 80)
 
   const labelColor = call.isMcp ? 'text-purple-600 dark:text-purple-400' : 'text-amber-600 dark:text-amber-400'
+  const actorKey = call.actor?.trim().toLowerCase() || ''
+  const delegatedByKey = call.delegatedBy?.trim().toLowerCase() || ''
+  const showDelegatedTag = Boolean(delegatedByKey && actorKey && delegatedByKey !== actorKey)
 
   // Pretty-print the assembled arguments for the expanded view so power
   // users can inspect what the tool was called with. Prefer the parsed
@@ -326,6 +716,22 @@ function ToolCallBlock({ call }: { call: ToolCall }) {
       >
         <Icon name={expanded ? 'expand_more' : 'chevron_right'} className="text-sm" />
         <span className={`font-medium ${labelColor}`}>{label}</span>
+        {actorKey && (
+          <span
+            data-testid="tool-call-actor"
+            className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0 ${MODEL_COLORS[actorKey] ?? 'text-slate-600 dark:text-slate-300'}`}
+          >
+            {formatProviderName(actorKey)}
+          </span>
+        )}
+        {showDelegatedTag && (
+          <span
+            data-testid="tool-call-delegated"
+            className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-purple-500/10 border border-purple-500/30 text-purple-700 dark:text-purple-300 shrink-0"
+          >
+            Delegated
+          </span>
+        )}
         {summary && (
           <span className="text-slate-500 truncate max-w-[200px]">{summary}</span>
         )}
@@ -561,7 +967,7 @@ function GiphyPicker({ initialSearch, onSelect, onClose }: {
       }, GIPHY_TIMEOUT_MS)
 
       try {
-        const resp = await fetch(
+        const resp = await apiFetch(
           `/api/giphy/search?q=${encodeURIComponent(trimmed)}&limit=12`,
           { signal: controller.signal },
         )
@@ -711,32 +1117,71 @@ export function ChatPanel() {
   const [allPillPulse, setAllPillPulse] = useState(false)
   useEffect(() => {
     if (!lastFeatureLive) return
-    let alreadyPulsed: string | null = null
-    try {
-      alreadyPulsed = window.localStorage.getItem(ALL_PILL_PULSE_KEY)
-    } catch {
-      // storage unavailable; fall through and pulse anyway so the user
-      // still sees the signal.
-    }
+    const alreadyPulsed = safeChatLsGet(ALL_PILL_PULSE_KEY)
     if (alreadyPulsed === lastFeatureLive.id) return
     setAllPillPulse(true)
-    try {
-      window.localStorage.setItem(ALL_PILL_PULSE_KEY, lastFeatureLive.id)
-    } catch {
-      // ignore
-    }
+    safeChatLsSet(ALL_PILL_PULSE_KEY, lastFeatureLive.id)
     const t = window.setTimeout(() => setAllPillPulse(false), ALL_PILL_PULSE_MS)
     return () => window.clearTimeout(t)
   }, [lastFeatureLive])
 
+  const demoMode = useDemoMode()
+  const [demoLastMessage, setDemoLastMessage] = useState<WSMessage | null>(null)
+  const demoTurnCancelRef = useRef<(() => void) | null>(null)
+  const demoConsentedProvidersRef = useRef<Set<AiConsentCompanyKey>>(new Set())
+  const [pendingAiConsent, setPendingAiConsent] = useState<
+    | {
+        kind: 'message'
+        text: string
+        options?: { modelOverride?: string; forceSingleModel?: boolean }
+        providers: AiConsentProviderInfo[]
+        fromComposer?: boolean
+      }
+    | {
+        kind: 'gif'
+        gifUrl: string
+        providers: AiConsentProviderInfo[]
+      }
+    | null
+  >(null)
+
   // --- Tab state ---
-  // First paint reads cached messages from localStorage so the panel is
-  // never blank, then hydrateChatHistory below fetches the authoritative
-  // copy from the server and replaces it.
+  // First paint reads cached messages from localStorage (scoped by Mac origin)
+  // so the panel is never blank, then hydrateChatHistory below fetches the
+  // authoritative copy from the server and replaces it.
   const [tabs, setTabs] = useState<ChatTab[]>(() => {
     try {
-      const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(CHAT_CACHE_KEY) : null
-      const msgs: Message[] = saved ? reconcileLegacyReplies(JSON.parse(saved)) : []
+      const origin = getActiveChatCacheOrigin()
+      if (!origin) {
+        return [{ id: genId(), name: 'New Chat', messages: [] }]
+      }
+      const cacheKey = getChatCacheKeyForOrigin(origin)
+      const saved = safeChatLsGet(cacheKey)
+      let msgs: Message[] = []
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (origin === 'local') {
+          if (Array.isArray(parsed)) {
+            msgs = normalizeMessages(parsed)
+          } else if (
+            parsed &&
+            typeof parsed === 'object' &&
+            parsed.origin === 'local' &&
+            Array.isArray(parsed.messages)
+          ) {
+            msgs = normalizeMessages(parsed.messages)
+          }
+        } else if (
+          parsed &&
+          typeof parsed === 'object' &&
+          parsed.origin === origin &&
+          Array.isArray(parsed.messages)
+        ) {
+          msgs = normalizeMessages(parsed.messages)
+        } else {
+          safeChatLsRemove(cacheKey)
+        }
+      }
       const firstTab: ChatTab = { id: genId(), name: deriveTabName(msgs), messages: msgs }
       return [firstTab]
     } catch {
@@ -783,19 +1228,17 @@ export function ChatPanel() {
   const [queuedMessages, setQueuedMessages] = useState<string[]>([])
 
   useEffect(() => {
-    const seed = localStorage.getItem('myos-onboarding-seed')
+    const seed = safeChatLsGet('myos-onboarding-seed')
     if (seed) {
       setInput(seed)
-      localStorage.removeItem('myos-onboarding-seed')
+      safeChatLsRemove('myos-onboarding-seed')
       return
     }
-    try {
-      const pending = sessionStorage.getItem('chat_pending_input')
-      if (pending) {
-        setInput(pending)
-        sessionStorage.removeItem('chat_pending_input')
-      }
-    } catch { /* ignore */ }
+    const pending = safeChatSsGet('chat_pending_input')
+    if (pending) {
+      setInput(pending)
+      safeChatSsRemove('chat_pending_input')
+    }
   }, [])
 
   useEffect(() => {
@@ -807,24 +1250,144 @@ export function ChatPanel() {
   const [isListening, setIsListening] = useState(false)
   const speechRecRef = useRef<SpeechRecognition | null>(null)
   const [speechSupported] = useState(() =>
+    !isNativeIos() &&
     typeof window !== 'undefined' &&
     ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window)
   )
-  const [isStreaming, setIsStreaming] = useState(false)
-  // Gate for the "instant thinking dots" indicator. Set synchronously in
-  // the send handlers so the ThinkingDots render in the same React commit
-  // as the user's bubble. Cleared as soon as the first server event for
-  // this turn lands (thinking, token, multi-AI status, turn start, tool
-  // use, done, error). Without this, the assistant bubble briefly paints
-  // with just the model label and no dots while the socket hop to the
-  // server completes.
-  const [placeholderAwaitingServer, setPlaceholderAwaitingServer] = useState(false)
-  const [currentModel, setCurrentModel] = useState<string | null>(null)
+  const mobileKeyboardOpen = useMobileKeyboardOpen()
+  const [streamingByTab, setStreamingByTab] = useState<Record<string, boolean>>({})
+  const streamingByTabRef = useRef<Record<string, boolean>>({})
+  streamingByTabRef.current = streamingByTab
+  const [queuedByTab, setQueuedByTab] = useState<Record<string, boolean>>({})
+  const queuedByTabRef = useRef<Record<string, boolean>>({})
+  queuedByTabRef.current = queuedByTab
+  // Gate for the "instant thinking dots" indicator, tracked per tab so
+  // switching tabs never loses a pending turn's indicator.
+  const [awaitingServerByTab, setAwaitingServerByTab] = useState<Record<string, boolean>>({})
+  const awaitingServerByTabRef = useRef<Record<string, boolean>>({})
+  awaitingServerByTabRef.current = awaitingServerByTab
+  const [progressByTab, setProgressByTab] = useState<Record<string, { step: number; maxSteps: number } | null>>({})
+  const [modelByTab, setModelByTab] = useState<Record<string, string | null>>({})
+  const modelByTabRef = useRef<Record<string, string | null>>({})
+  modelByTabRef.current = modelByTab
+  const [draftByTab, setDraftByTab] = useState<Record<string, string>>({})
+
+  const isStreaming = Boolean(streamingByTab[activeTabId])
+  const isQueued = Boolean(queuedByTab[activeTabId])
+  const placeholderAwaitingServer = Boolean(awaitingServerByTab[activeTabId])
+  const stepProgress = progressByTab[activeTabId] ?? null
+  const currentModel = modelByTab[activeTabId] ?? null
+
+  const setTabStreaming = useCallback((tabId: string, value: boolean) => {
+    setStreamingByTab(prev => {
+      if (Boolean(prev[tabId]) === value) return prev
+      if (!value) {
+        const next = { ...prev }
+        delete next[tabId]
+        return next
+      }
+      return { ...prev, [tabId]: true }
+    })
+  }, [])
+
+  const setTabQueued = useCallback((tabId: string, value: boolean) => {
+    setQueuedByTab(prev => {
+      if (Boolean(prev[tabId]) === value) return prev
+      if (!value) {
+        const next = { ...prev }
+        delete next[tabId]
+        return next
+      }
+      return { ...prev, [tabId]: true }
+    })
+  }, [])
+
+  const setTabAwaitingServer = useCallback((tabId: string, value: boolean) => {
+    setAwaitingServerByTab(prev => {
+      if (Boolean(prev[tabId]) === value) return prev
+      if (!value) {
+        const next = { ...prev }
+        delete next[tabId]
+        return next
+      }
+      return { ...prev, [tabId]: true }
+    })
+  }, [])
+
+  const setTabProgress = useCallback((tabId: string, value: { step: number; maxSteps: number } | null) => {
+    setProgressByTab(prev => {
+      if (value === null) {
+        if (!(tabId in prev)) return prev
+        const next = { ...prev }
+        delete next[tabId]
+        return next
+      }
+      return { ...prev, [tabId]: value }
+    })
+  }, [])
+
+  const setTabModel = useCallback((tabId: string, value: string | null) => {
+    setModelByTab(prev => {
+      if (value === null) {
+        if (!(tabId in prev)) return prev
+        const next = { ...prev }
+        delete next[tabId]
+        return next
+      }
+      return { ...prev, [tabId]: value }
+    })
+  }, [])
+
+  const setIsStreaming = useCallback((value: boolean) => {
+    setTabStreaming(activeTabIdRef.current, value)
+  }, [setTabStreaming])
+
+  const setPlaceholderAwaitingServer = useCallback((value: boolean) => {
+    setTabAwaitingServer(activeTabIdRef.current, value)
+  }, [setTabAwaitingServer])
 
   const [activeTemplate, setActiveTemplate] = useState<{ name: string; description?: string } | null>(null)
-  // Which pathway is powering this response: the local Claude subscription
-  // program or the Anthropic API. Updated from the backend_active event.
-  const [activeBackend, setActiveBackend] = useState<{ name: string; label: string } | null>(null)
+  // Which pathway is powering this response per tab (Claude subscription,
+  // Anthropic API, Codex, Gemini, etc.). Updated from backend_active events.
+  const [backendByTab, setBackendByTab] = useState<Record<string, { name: string; label: string } | null>>({})
+  const activeBackend = backendByTab[activeTabId] ?? null
+  const setTabBackend = useCallback((tabId: string, value: { name: string; label: string } | null) => {
+    setBackendByTab(prev => {
+      if (value === null) {
+        if (!(tabId in prev)) return prev
+        const next = { ...prev }
+        delete next[tabId]
+        return next
+      }
+      return { ...prev, [tabId]: value }
+    })
+  }, [])
+  // In-chat Memory drawer state + live refresh counter bumped by WS memory events
+  // and drawer mutations so MemoryPill updates immediately.
+  const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false)
+  const [memoryRefreshKey, setMemoryRefreshKey] = useState(0)
+  // Copy button feedback state ("Copied" for 2 seconds).
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current)
+      }
+    }
+  }, [])
+  const handleCopyMessage = useCallback(async (msgId: string, content: string) => {
+    const ok = await copyTextToClipboard(content)
+    if (!ok) return
+    setCopiedMsgId(msgId)
+    if (copyResetTimerRef.current !== null) {
+      clearTimeout(copyResetTimerRef.current)
+    }
+    copyResetTimerRef.current = setTimeout(() => {
+      setCopiedMsgId(curr => (curr === msgId ? null : curr))
+      copyResetTimerRef.current = null
+    }, 2000)
+  }, [])
   // Multi-AI conversation status. When two models are talking to each
   // other, the backend emits multi_ai_status events bracketed by
   // multi_ai_turn_start and multi_ai_turn_end so we can render one bubble
@@ -864,36 +1427,28 @@ export function ChatPanel() {
   const selectedModelsUserEditedRef = useRef<Set<string>>(new Set())
   const [selectedModels, setSelectedModels] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = { claude: '', gemini: '', codex: '' }
-    try {
-      const savedClaude = localStorage.getItem(getModelStorageKey('claude'))
-      if (savedClaude) {
-        initial.claude = savedClaude
-      } else {
-        const legacyTier = sessionStorage.getItem('chatClaudeTier') as ClaudeTier | null
-        if (legacyTier && legacyTier in LEGACY_CLAUDE_TIER_MODELS) {
-          initial.claude = LEGACY_CLAUDE_TIER_MODELS[legacyTier]
-        }
+    const savedClaude = safeChatLsGet(getModelStorageKey('claude'))
+    if (savedClaude) {
+      initial.claude = savedClaude
+    } else {
+      const legacyTier = safeChatSsGet('chatClaudeTier') as ClaudeTier | null
+      if (legacyTier && legacyTier in LEGACY_CLAUDE_TIER_MODELS) {
+        initial.claude = LEGACY_CLAUDE_TIER_MODELS[legacyTier]
       }
-      const savedGemini = localStorage.getItem(getModelStorageKey('gemini'))
-      if (savedGemini) initial.gemini = savedGemini
-      const savedCodex = localStorage.getItem(getModelStorageKey('codex'))
-      if (savedCodex) initial.codex = savedCodex
-    } catch {
-      /* ignore */
     }
+    const savedGemini = safeChatLsGet(getModelStorageKey('gemini'))
+    if (savedGemini) initial.gemini = savedGemini
+    const savedCodex = safeChatLsGet(getModelStorageKey('codex'))
+    if (savedCodex) initial.codex = savedCodex
     return initial
   })
 
   // Keep claudeTier derived cleanly from the selected Claude model for backwards compatibility.
   const [claudeTier, setClaudeTier] = useState<ClaudeTier>(() => {
-    try {
-      const savedClaude = localStorage.getItem(getModelStorageKey('claude'))
-      if (savedClaude) return claudeTierFromModelId(savedClaude)
-      const legacy = sessionStorage.getItem('chatClaudeTier') as ClaudeTier | null
-      if (legacy === 'haiku' || legacy === 'sonnet' || legacy === 'opus') return legacy
-    } catch {
-      /* ignore */
-    }
+    const savedClaude = safeChatLsGet(getModelStorageKey('claude'))
+    if (savedClaude) return claudeTierFromModelId(savedClaude)
+    const legacy = safeChatSsGet('chatClaudeTier') as ClaudeTier | null
+    if (legacy === 'haiku' || legacy === 'sonnet' || legacy === 'opus') return legacy
     return 'sonnet'
   })
 
@@ -904,23 +1459,15 @@ export function ChatPanel() {
     if (provider === 'claude') {
       const derivedTier = claudeTierFromModelId(modelId, tier)
       setClaudeTier(derivedTier)
-      try {
-        sessionStorage.setItem('chatClaudeTier', derivedTier)
-      } catch {
-        /* ignore */
-      }
+      safeChatSsSet('chatClaudeTier', derivedTier)
     }
   }
 
   // In-chat Claude pathway selection. Persists via ChatModelPicker to localStorage and /settings.
   const claudePathwayUserEditedRef = useRef(false)
   const [claudePathway, setClaudePathway] = useState<ClaudePathway>(() => {
-    try {
-      const saved = localStorage.getItem(CLAUDE_PATHWAY_STORAGE_KEY)
-      return isClaudePathway(saved) ? saved : 'auto'
-    } catch {
-      return 'auto'
-    }
+    const saved = safeChatLsGet(CLAUDE_PATHWAY_STORAGE_KEY)
+    return isClaudePathway(saved) ? saved : 'auto'
   })
   const handleSetClaudePathway = (p: ClaudePathway) => {
     claudePathwayUserEditedRef.current = true
@@ -930,12 +1477,8 @@ export function ChatPanel() {
   // In-chat Gemini pathway selection. Persists via ChatModelPicker to localStorage and /settings.
   const geminiPathwayUserEditedRef = useRef(false)
   const [geminiPathway, setGeminiPathway] = useState<GeminiPathway>(() => {
-    try {
-      const saved = localStorage.getItem(GEMINI_PATHWAY_STORAGE_KEY)
-      return isGeminiPathway(saved) ? saved : 'auto'
-    } catch {
-      return 'auto'
-    }
+    const saved = safeChatLsGet(GEMINI_PATHWAY_STORAGE_KEY)
+    return isGeminiPathway(saved) ? saved : 'auto'
   })
   const handleSetGeminiPathway = (p: GeminiPathway) => {
     geminiPathwayUserEditedRef.current = true
@@ -1038,6 +1581,7 @@ export function ChatPanel() {
   const lastUpRef = useRef(0)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const imageFileInputRef = useRef<HTMLInputElement>(null)
   // Grace-window state for the "Done." fallback.
   // When `done` arrives we do not immediately show "Done." because some
   // providers (notably Gemini) send a `done` event before the last text
@@ -1054,11 +1598,11 @@ export function ChatPanel() {
   // grace window fires and 0 tokens were received, we know the model
   // produced no content and should show a retry prompt, not "Done.".
   const bubbleGotTokensRef = useRef<Set<string>>(new Set())
-  // Track whether we have received any real server event (token, thinking,
-  // tool_use, multi_ai_status, etc.) for the current turn. This prevents
-  // the dead-backend timer from firing after the server has started
+  // Track per-tab whether we have received any real server event (token,
+  // thinking, tool_use, multi_ai_status, etc.) for the current turn. This
+  // prevents the dead-backend timer from firing after the server has started
   // responding but before text tokens have landed.
-  const receivedAnyServerEventRef = useRef(false)
+  const receivedAnyServerEventByTabRef = useRef<Record<string, boolean>>({})
   // ETA tracking for the countdown shown during AI response generation.
   // turnStartRef: timestamp when the current send fired.
   // turnDurationHistoryRef: rolling last-5 completed turn durations (ms).
@@ -1087,7 +1631,6 @@ export function ChatPanel() {
   // feedback regression seen on optimize-inline-chat-speed.
   type TrackedAgent = { name: string }
   const [trackedAgents, setTrackedAgents] = useState<TrackedAgent[]>([])
-  const [stepProgress, setStepProgress] = useState<{ step: number; maxSteps: number } | null>(null)
   const [parkedTasks, setParkedTasks] = useState<ParkedTask[]>([])
   // →1733: live status during streaming
   const [liveElapsedSec, setLiveElapsedSec] = useState<number | null>(null)
@@ -1105,7 +1648,9 @@ export function ChatPanel() {
   // before it ever appeared in the next push.
   const seenRunningRef = useRef<Set<string>>(new Set())
 
-  const { connect, disconnect, send, lastMessage, isConnected } = useWebSocket('/ws/chat')
+  const { connect, disconnect, send, lastMessage: wsLastMessage, isConnected: wsConnected } = useWebSocket('/ws/chat')
+  const lastMessage = demoMode ? demoLastMessage : wsLastMessage
+  const isConnected = demoMode ? true : wsConnected
   const { confirm, confirmProps } = useConfirm()
   const chatModels = useChatModels()
 
@@ -1121,35 +1666,44 @@ export function ChatPanel() {
 
   const findMessage = useCallback((id: string) => messages.find(m => m.id === id), [messages])
 
-  // Connect when the chat panel opens; disconnect when it closes.
+  // Cancel any active Demo Mode turn timer on unmount.
+  useEffect(() => {
+    return () => {
+      demoTurnCancelRef.current?.()
+      demoTurnCancelRef.current = null
+    }
+  }, [])
+
+  // Connect when the chat panel opens and keep the live WebSocket connected
+  // when chatOpen becomes false so switching to Agents, Tasks, or Home never
+  // drops an in-flight AI reply.
   // Do NOT depend on isConnected here: that would re-trigger connect()
   // on every failed attempt and create an immediate-retry storm.
   // The hook's own exponential backoff handles reconnects after errors.
   useEffect(() => {
+    if (demoMode) {
+      disconnect()
+      return
+    }
     if (chatOpen) {
       connect()
-    } else {
-      disconnect()
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatOpen])
+  }, [chatOpen, demoMode])
 
   useEffect(() => {
     if (!lastMessage) return
 
     // Route streaming frames to their owning tab. Frames tagged with a tab_id
-    // go to that tab's messages regardless of which tab is currently visible.
-    // UI-only state updates (isStreaming, labels, etc.) only apply for the active tab.
+    // go to that tab's messages and per-tab state regardless of which tab is visible.
     const messageTabId = (lastMessage as unknown as { tab_id?: string }).tab_id
-    const targetTabId = messageTabId || activeTabId
-    const isForActiveTab = !messageTabId || messageTabId === activeTabId
+    const currentActiveTabId = activeTabIdRef.current
+    const targetTabId = messageTabId || currentActiveTabId
+    const isForActiveTab = !messageTabId || messageTabId === currentActiveTabId
 
-    // Deduplicate: the effect fires when currentModel changes but
-    // lastMessage has not changed (same object reference). Processing
-    // the same event twice causes a stale `done` from the previous turn
-    // to start a grace timer against the new turn's assistant bubble,
-    // producing a premature "No response received" error while Claude's
-    // first token is still ~5s away.
+    // Deduplicate: processing the same event twice causes a stale `done` from
+    // the previous turn to start a grace timer against the new turn's assistant
+    // bubble, producing a premature "No response received" error.
     if (lastMessage === processedMessageRef.current) return
     processedMessageRef.current = lastMessage
 
@@ -1169,23 +1723,19 @@ export function ChatPanel() {
       }
     }
 
-    // The server has spoken for this turn. Drop the instant-dots gate so
-    // the render falls back to the normal isStreaming driven indicator.
-    // Only update for the active tab; non-active tab events must not clear
-    // the active tab's waiting gate or dead-backend timer.
-    if (isForActiveTab) {
-      setPlaceholderAwaitingServer(false)
+    // The server has spoken for this turn. Drop the instant-dots gate and
+    // queued flag for the owning tab.
+    if (targetTabId) {
+      setTabAwaitingServer(targetTabId, false)
+      if (lastMessage.type !== 'history_trimmed') {
+        setTabQueued(targetTabId, false)
+      }
     }
 
-    // Track that the backend is alive. Any event except bare `done` proves
-    // the server is processing this turn and resets the dead-backend timer.
-    // Previously model_label/template_matched/backend_active were excluded,
-    // which caused a false "no response in 30 seconds" error when the backend
-    // routed quickly but Anthropic's first token took >30s (slow prompt / high
-    // load). Those events still do not count as "real streaming content" for
-    // the ThinkingDots display; that uses isStreaming/placeholderAwaitingServer.
-    if (isForActiveTab && lastMessage.type !== 'done') {
-      receivedAnyServerEventRef.current = true
+    // Track per-tab that the backend is alive. Any event except bare `done`
+    // proves the server is processing this turn and prevents the dead-backend timer.
+    if (targetTabId && lastMessage.type !== 'done') {
+      receivedAnyServerEventByTabRef.current[targetTabId] = true
     }
 
     if (lastMessage.type === 'history_trimmed') {
@@ -1206,9 +1756,82 @@ export function ChatPanel() {
       return
     }
 
+    if (lastMessage.type === 'memory_added') {
+      useMemoryToastStore.getState().trigger(lastMessage.data as string)
+      setMemoryRefreshKey(k => k + 1)
+      return
+    }
+    if (lastMessage.type === 'memory_removed') {
+      useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
+      setMemoryRefreshKey(k => k + 1)
+      return
+    }
+    if (lastMessage.type === 'memory_remove_ambiguous') {
+      useMemoryToastStore.getState().triggerForgotAmbiguous(lastMessage.data as unknown as string[])
+      return
+    }
+    if (lastMessage.type === 'memory_remove_failed') {
+      useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
+      return
+    }
+
+    const applyModelLabelUpdate = (prev: Message[], routedBubbleId?: string): Message[] => {
+      const rawProvider =
+        lastMessage.provider ||
+        (typeof lastMessage.data === 'string' ? lastMessage.data : '')
+      const normalizedProvider = rawProvider.trim().toLowerCase()
+      const incomingModelId =
+        typeof lastMessage.model_id === 'string' && lastMessage.model_id.trim()
+          ? lastMessage.model_id.trim()
+          : undefined
+      const explicitLabel =
+        typeof lastMessage.model_label === 'string' && lastMessage.model_label.trim()
+          ? lastMessage.model_label.trim()
+          : undefined
+      const updated = [...prev]
+      let idx = updated.length - 1
+      if (routedBubbleId) {
+        const found = updated.findIndex(m => m.id === routedBubbleId)
+        if (found !== -1) idx = found
+      }
+      const target = updated[idx]
+      if (!target || target.role !== 'assistant') return prev
+      const sameProvider = !normalizedProvider || target.model === normalizedProvider
+      const nextProvider = normalizedProvider || target.model
+      const nextModelId = incomingModelId ?? (sameProvider ? target.model_id : undefined)
+      const nextModelLabel =
+        explicitLabel ??
+        (incomingModelId && nextProvider
+          ? (resolveModelDisplayLabel(nextProvider, incomingModelId) ?? undefined)
+          : sameProvider
+            ? (target.model_label ??
+              (nextProvider ? (resolveModelDisplayLabel(nextProvider, nextModelId) ?? undefined) : undefined))
+            : (nextProvider ? (resolveModelDisplayLabel(nextProvider, undefined) ?? undefined) : undefined))
+      updated[idx] = {
+        ...target,
+        ...(nextProvider ? { model: nextProvider } : {}),
+        model_id: nextModelId,
+        model_label: nextModelLabel,
+      }
+      return updated
+    }
+
     if (isForActiveTab) {
     if (lastMessage.type === 'model_label') {
-      setCurrentModel((lastMessage.data as string) ?? null)
+      const normalizedProvider = (
+        lastMessage.provider ||
+        (typeof lastMessage.data === 'string' ? lastMessage.data : '')
+      )
+        .trim()
+        .toLowerCase()
+      setTabModel(targetTabId, normalizedProvider || null)
+      const frameModel = (lastMessage as unknown as { model?: string }).model?.toLowerCase()
+      const routedBubbleId =
+        (frameModel && bubbleIdByModelRef.current.get(frameModel)) ||
+        (normalizedProvider && bubbleIdByModelRef.current.get(normalizedProvider)) ||
+        currentBubbleIdRef.current ||
+        undefined
+      setMessages(prev => applyModelLabelUpdate(prev, routedBubbleId))
     } else if (lastMessage.type === 'template_matched') {
       const data = lastMessage.data as unknown as { name: string; description?: string }
       if (data?.name) {
@@ -1217,17 +1840,18 @@ export function ChatPanel() {
     } else if (lastMessage.type === 'backend_active') {
       const data = lastMessage.data as unknown as { name: string; label: string }
       if (data?.name) {
-        setActiveBackend({ name: data.name, label: data.label })
+        setTabBackend(targetTabId, { name: data.name, label: data.label })
       }
     } else if (lastMessage.type === 'thinking') {
       // Ensure streaming state is active so ThinkingDots shows
-      setIsStreaming(true)
+      setTabStreaming(targetTabId, true)
     } else if (lastMessage.type === 'step_progress') {
       const data = lastMessage.data as { step: number; max_steps: number }
       if (data?.step && data?.max_steps) {
-        setStepProgress({ step: data.step, maxSteps: data.max_steps })
+        setTabProgress(targetTabId, { step: data.step, maxSteps: data.max_steps })
       }
     } else if (lastMessage.type === 'token') {
+      setTabStreaming(targetTabId, true)
       // Accumulate streamed char count for →1733 live token estimate.
       setLiveStreamedChars(c => c + ((lastMessage.data as string)?.length ?? 0))
       // Model-tagged tokens (sent by parallel broadcast) must route to
@@ -1368,6 +1992,12 @@ export function ChatPanel() {
         return
       }
       const newBubbleId = genId()
+      const normalizedTurnModel = data.model.trim().toLowerCase()
+      const turnModelId = isPickerProvider(normalizedTurnModel)
+        ? (selectedModels[normalizedTurnModel] || undefined)
+        : undefined
+      const turnModelLabel =
+        resolveModelDisplayLabel(normalizedTurnModel, turnModelId) ?? undefined
       const canReusePlaceholder = bubbleIdByModelRef.current.size === 0
       setMessages(prev => {
         const last = prev[prev.length - 1]
@@ -1378,7 +2008,13 @@ export function ChatPanel() {
           !last.content &&
           !last.toolCalls?.length
         ) {
-          const reused = { ...last, id: newBubbleId, model: data.model }
+          const reused: Message = {
+            ...last,
+            id: newBubbleId,
+            model: normalizedTurnModel,
+            ...(turnModelId ? { model_id: turnModelId } : {}),
+            ...(turnModelLabel ? { model_label: turnModelLabel } : {}),
+          }
           return [...prev.slice(0, -1), reused]
         }
         // Inherit thread_id from the last assistant message so parallel
@@ -1386,7 +2022,15 @@ export function ChatPanel() {
         const inheritedThreadId = last?.role === 'assistant' ? last?.thread_id : undefined
         return [
           ...prev,
-          { id: newBubbleId, role: 'assistant', content: '', model: data.model, thread_id: inheritedThreadId },
+          {
+            id: newBubbleId,
+            role: 'assistant',
+            content: '',
+            model: normalizedTurnModel,
+            ...(turnModelId ? { model_id: turnModelId } : {}),
+            ...(turnModelLabel ? { model_label: turnModelLabel } : {}),
+            thread_id: inheritedThreadId,
+          },
         ]
       })
       currentBubbleIdRef.current = newBubbleId
@@ -1464,7 +2108,7 @@ export function ChatPanel() {
       })
       setIsStreaming(false)
       setPlaceholderAwaitingServer(false)
-      const storedTurns = localStorage.getItem('peer_chat_last_turns')
+      const storedTurns = safeChatLsGet('peer_chat_last_turns')
       const preSelected = preSelectedTurnsRef.current ?? (storedTurns ? parseInt(storedTurns, 10) : null)
       if (preSelected !== null) {
         preSelectedTurnsRef.current = null
@@ -1482,7 +2126,21 @@ export function ChatPanel() {
         })
       }
     } else if (lastMessage.type === 'tool_use') {
-      const data = lastMessage.data as unknown as { tool: string; input: Record<string, unknown>; id: string }
+      const data = lastMessage.data as unknown as {
+        tool: string
+        input: Record<string, unknown>
+        id: string
+        actor?: string
+        delegated_by?: string
+      }
+      const actor =
+        typeof data?.actor === 'string' && data.actor.trim()
+          ? data.actor.trim().toLowerCase()
+          : undefined
+      const delegatedBy =
+        typeof data?.delegated_by === 'string' && data.delegated_by.trim()
+          ? data.delegated_by.trim().toLowerCase()
+          : undefined
       // Route tool_use frames by the top-level model field when the
       // backend stamps one (broadcast path). Without this the Claude
       // tool call lands in whichever bubble happens to be last in the
@@ -1501,8 +2159,18 @@ export function ChatPanel() {
         const target = updated[idx]
         if (target && target.role === 'assistant') {
           const calls = [...(target.toolCalls ?? [])]
-          calls.push({ id: data.id, tool: data.tool, input: data.input })
-          updated[idx] = { ...target, toolCalls: calls }
+          calls.push({
+            id: data.id,
+            tool: data.tool,
+            input: data.input,
+            ...(actor ? { actor } : {}),
+            ...(delegatedBy ? { delegatedBy } : {}),
+          })
+          updated[idx] = {
+            ...target,
+            toolCalls: calls,
+            execution_providers: appendExecutionProvider(target.execution_providers, actor),
+          }
         }
         return updated
       })
@@ -1590,7 +2258,20 @@ export function ChatPanel() {
         return updated
       })
     } else if (lastMessage.type === 'tool_result') {
-      const data = lastMessage.data as unknown as { id: string; result: string }
+      const data = lastMessage.data as unknown as {
+        id: string
+        result: string
+        actor?: string
+        delegated_by?: string
+      }
+      const actor =
+        typeof data?.actor === 'string' && data.actor.trim()
+          ? data.actor.trim().toLowerCase()
+          : undefined
+      const delegatedBy =
+        typeof data?.delegated_by === 'string' && data.delegated_by.trim()
+          ? data.delegated_by.trim().toLowerCase()
+          : undefined
       // Find the bubble that owns this tool call by id, regardless of
       // which bubble happens to be last. In broadcast mode the Claude
       // tool result could arrive while Gemini's bubble is still
@@ -1607,11 +2288,20 @@ export function ChatPanel() {
           const calls = target.toolCalls.map(tc => {
             if (tc.id === data.id) {
               matchedToolName = tc.tool
-              return { ...tc, result: data.result }
+              return {
+                ...tc,
+                result: data.result,
+                ...(actor && !tc.actor ? { actor } : {}),
+                ...(delegatedBy && !tc.delegatedBy ? { delegatedBy } : {}),
+              }
             }
             return tc
           })
-          updated[idx] = { ...target, toolCalls: calls }
+          updated[idx] = {
+            ...target,
+            toolCalls: calls,
+            execution_providers: appendExecutionProvider(target.execution_providers, actor),
+          }
         }
         return updated
       })
@@ -1630,6 +2320,36 @@ export function ChatPanel() {
         data.result.startsWith('Created calendar event')
       ) {
         bumpCalendar()
+      }
+    } else if (lastMessage.type === 'execution_provider') {
+      const data = lastMessage.data as unknown as {
+        actor?: string
+        delegated_by?: string
+        label?: string
+      }
+      const actor =
+        typeof data?.actor === 'string' && data.actor.trim()
+          ? data.actor.trim().toLowerCase()
+          : undefined
+      const frameModel = (lastMessage as unknown as { model?: string }).model
+      const routedBubbleId = frameModel ? bubbleIdByModelRef.current.get(frameModel) : undefined
+      if (actor) {
+        setMessages(prev => {
+          const updated = [...prev]
+          let idx = updated.length - 1
+          if (routedBubbleId) {
+            const found = updated.findIndex(m => m.id === routedBubbleId)
+            if (found !== -1) idx = found
+          }
+          const target = updated[idx]
+          if (target && target.role === 'assistant') {
+            updated[idx] = {
+              ...target,
+              execution_providers: appendExecutionProvider(target.execution_providers, actor),
+            }
+          }
+          return updated
+        })
       }
     } else if (lastMessage.type === 'mcp_tool_result') {
       const data = lastMessage.data as unknown as { id: string; result: string; is_error: boolean }
@@ -1670,17 +2390,6 @@ export function ChatPanel() {
         }
         return [...prev, { id: genId(), role: 'assistant', content: '', model: '' }]
       })
-    } else if (lastMessage.type === 'memory_added') {
-      // A preference was detected and written to ~/.youros/users/default/MEMORY.md.
-      // Fire the toast so the user sees confirmation immediately.
-      useMemoryToastStore.getState().trigger(lastMessage.data as string)
-    } else if (lastMessage.type === 'memory_removed') {
-      useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
-    } else if (lastMessage.type === 'memory_remove_ambiguous') {
-      useMemoryToastStore.getState().triggerForgotAmbiguous(lastMessage.data as unknown as string[])
-    } else if (lastMessage.type === 'memory_remove_failed') {
-      // No matching bullet: show a brief "I don't have a preference about that." toast.
-      useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
     } else if (lastMessage.type === 'plan_banner') {
       const data = lastMessage.data as unknown as { id: string; plan: string }
       if (data?.id && data?.plan) {
@@ -1758,8 +2467,9 @@ export function ChatPanel() {
           // flip the last bubble's label to currentModel (the dropdown
           // default) and cause the visible relabel bug where Gemini's
           // bubble suddenly renders with a Claude header.
-          const withModel = currentModel && !last.model
-            ? { ...last, model: currentModel }
+          const normalizedCurrentModel = currentModel ? currentModel.trim().toLowerCase() : null
+          const withModel = normalizedCurrentModel && !last.model
+            ? { ...last, model: normalizedCurrentModel }
             : last
           // Close any tool calls that never received a result event.
           // The claude-code provider handles tools internally and never
@@ -1770,11 +2480,21 @@ export function ChatPanel() {
           const resolvedCalls = withModel.toolCalls?.map(tc =>
             tc.result === undefined ? { ...tc, result: '' } : tc,
           )
-          updated[updated.length - 1] = { ...withModel, toolCalls: resolvedCalls }
+          const mergedExec = mergeExecutionProviders(
+            withModel.execution_providers,
+            Array.isArray(lastMessage.execution_providers) ? lastMessage.execution_providers : undefined,
+          )
+          updated[updated.length - 1] = {
+            ...withModel,
+            toolCalls: resolvedCalls,
+            ...(mergedExec ? { execution_providers: mergedExec } : {}),
+          }
         }
         return updated
       })
-      setIsStreaming(false)
+      setTabStreaming(targetTabId, false)
+      setTabQueued(targetTabId, false)
+      setTabAwaitingServer(targetTabId, false)
       // Record turn duration for the ETA rolling average; clear countdown.
       if (turnStartRef.current !== null) {
         const elapsed = Date.now() - turnStartRef.current
@@ -1783,8 +2503,8 @@ export function ChatPanel() {
         turnStartRef.current = null
       }
       setEtaMs(null)
-      setCurrentModel(null)
-      setStepProgress(null)
+      setTabModel(targetTabId, null)
+      setTabProgress(targetTabId, null)
       // →1733: clear live status
       setLiveElapsedSec(null)
       setLiveStreamedChars(0)
@@ -1875,10 +2595,12 @@ export function ChatPanel() {
         Array.from(bubbleIdByModelRef.current.keys()).some(m => m !== errorModel)
 
       if (!hasOtherModelStreaming) {
-        setIsStreaming(false)
-        setPlaceholderAwaitingServer(false)
+        setTabStreaming(targetTabId, false)
+        setTabQueued(targetTabId, false)
+        setTabAwaitingServer(targetTabId, false)
         setEtaMs(null)
-        setCurrentModel(null)
+        setTabModel(targetTabId, null)
+        setTabProgress(targetTabId, null)
         setMultiAiStatus(null)
         currentBubbleIdRef.current = null
       }
@@ -1891,10 +2613,10 @@ export function ChatPanel() {
         }
         const target = updated[idx]
         if (target && target.role === 'assistant') {
-          // Guard: only mark error on an active streaming bubble.
+          // Guard: only mark error on an active streaming or queued bubble.
           // If we are not currently streaming (idle between turns), a background
           // WS reconnect failure must not overwrite a completed response.
-          if (!isStreaming && !placeholderAwaitingServer) return prev
+          if (!isStreaming && !placeholderAwaitingServer && !isQueued) return prev
           // Flag the bubble so the UI renders an inline Retry button.
           // Re-send logic: the Retry button finds the last user message
           // in this tab and replays its content through sendMessage, so
@@ -1915,10 +2637,31 @@ export function ChatPanel() {
       })
     }
     } else {
-      // Non-active tab: write only to that tab's messages; skip all UI-state
-      // updates so the active tab's streaming indicators are not disturbed.
-      // This preserves the response in its source tab while the user views another.
-      if (lastMessage.type === 'token') {
+      // Non-active tab: update that tab's messages and per-tab state maps
+      // without disturbing the active tab's UI overlays.
+      if (lastMessage.type === 'model_label') {
+        const normalizedProvider = (
+          lastMessage.provider ||
+          (typeof lastMessage.data === 'string' ? lastMessage.data : '')
+        )
+          .trim()
+          .toLowerCase()
+        setTabModel(targetTabId, normalizedProvider || null)
+        setMessagesForTab(targetTabId, prev => applyModelLabelUpdate(prev))
+      } else if (lastMessage.type === 'backend_active') {
+        const data = lastMessage.data as unknown as { name: string; label: string }
+        if (data?.name) {
+          setTabBackend(targetTabId, { name: data.name, label: data.label })
+        }
+      } else if (lastMessage.type === 'thinking') {
+        setTabStreaming(targetTabId, true)
+      } else if (lastMessage.type === 'step_progress') {
+        const data = lastMessage.data as { step: number; max_steps: number }
+        if (data?.step && data?.max_steps) {
+          setTabProgress(targetTabId, { step: data.step, maxSteps: data.max_steps })
+        }
+      } else if (lastMessage.type === 'token') {
+        setTabStreaming(targetTabId, true)
         setMessagesForTab(targetTabId, prev => {
           const updated = [...prev]
           const last = updated[updated.length - 1]
@@ -1932,21 +2675,251 @@ export function ChatPanel() {
           }
           return updated
         })
+      } else if (lastMessage.type === 'tool_use') {
+        const data = lastMessage.data as unknown as {
+          tool: string
+          input: Record<string, unknown>
+          id: string
+          actor?: string
+          delegated_by?: string
+        }
+        const actor =
+          typeof data?.actor === 'string' && data.actor.trim()
+            ? data.actor.trim().toLowerCase()
+            : undefined
+        const delegatedBy =
+          typeof data?.delegated_by === 'string' && data.delegated_by.trim()
+            ? data.delegated_by.trim().toLowerCase()
+            : undefined
+        setMessagesForTab(targetTabId, prev => {
+          const updated = [...prev]
+          const target = updated[updated.length - 1]
+          if (target && target.role === 'assistant') {
+            const calls = [...(target.toolCalls ?? [])]
+            calls.push({
+              id: data.id,
+              tool: data.tool,
+              input: data.input,
+              ...(actor ? { actor } : {}),
+              ...(delegatedBy ? { delegatedBy } : {}),
+            })
+            updated[updated.length - 1] = {
+              ...target,
+              toolCalls: calls,
+              execution_providers: appendExecutionProvider(target.execution_providers, actor),
+            }
+          }
+          return updated
+        })
+        if (data?.tool === 'spawn_agent') {
+          bumpAgents()
+          const spawnInput = data.input as { name?: unknown } | undefined
+          const agentName =
+            typeof spawnInput?.name === 'string' ? spawnInput.name.trim() : ''
+          if (agentName) {
+            setTrackedAgents(prev => {
+              if (prev.some(a => a.name === agentName)) return prev
+              return [...prev, { name: agentName }]
+            })
+          }
+        }
+      } else if (lastMessage.type === 'mcp_tool_use') {
+        const data = lastMessage.data as unknown as {
+          tool: string
+          server: string
+          input: Record<string, unknown>
+          id: string
+        }
+        setMessagesForTab(targetTabId, prev => {
+          const updated = [...prev]
+          const target = updated[updated.length - 1]
+          if (target && target.role === 'assistant') {
+            const calls = [...(target.toolCalls ?? [])]
+            calls.push({
+              id: data.id,
+              tool: data.tool,
+              input: data.input,
+              isMcp: true,
+              mcpServer: data.server,
+            })
+            updated[updated.length - 1] = { ...target, toolCalls: calls }
+          }
+          return updated
+        })
+      } else if (lastMessage.type === 'tool_use_delta') {
+        const data = lastMessage.data as unknown as {
+          id: string
+          partial_json?: string
+        }
+        const fragment = typeof data?.partial_json === 'string' ? data.partial_json : ''
+        if (data?.id && fragment) {
+          setMessagesForTab(targetTabId, prev => {
+            const ownerIdx = prev.findIndex(
+              m => m.role === 'assistant' && m.toolCalls?.some(tc => tc.id === data.id),
+            )
+            if (ownerIdx === -1) return prev
+            const target = prev[ownerIdx]
+            if (!target.toolCalls) return prev
+            const calls = target.toolCalls.map(tc => {
+              if (tc.id !== data.id) return tc
+              const nextRaw = (tc.inputJsonRaw ?? '') + fragment
+              let nextInput = tc.input
+              try {
+                const parsed = JSON.parse(nextRaw)
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                  nextInput = parsed as Record<string, unknown>
+                }
+              } catch {
+                // Still mid-stream; keep the prior structured input.
+              }
+              return { ...tc, inputJsonRaw: nextRaw, input: nextInput }
+            })
+            const updated = [...prev]
+            updated[ownerIdx] = { ...target, toolCalls: calls }
+            return updated
+          })
+        }
+      } else if (lastMessage.type === 'tool_result') {
+        const data = lastMessage.data as unknown as {
+          id: string
+          result: string
+          actor?: string
+          delegated_by?: string
+        }
+        const actor =
+          typeof data?.actor === 'string' && data.actor.trim()
+            ? data.actor.trim().toLowerCase()
+            : undefined
+        const delegatedBy =
+          typeof data?.delegated_by === 'string' && data.delegated_by.trim()
+            ? data.delegated_by.trim().toLowerCase()
+            : undefined
+        let matchedToolName: string | undefined
+        setMessagesForTab(targetTabId, prev => {
+          const updated = [...prev]
+          const ownerIdx = updated.findIndex(
+            m => m.role === 'assistant' && m.toolCalls?.some(tc => tc.id === data.id),
+          )
+          const idx = ownerIdx !== -1 ? ownerIdx : updated.length - 1
+          const target = updated[idx]
+          if (target && target.role === 'assistant' && target.toolCalls) {
+            const calls = target.toolCalls.map(tc => {
+              if (tc.id === data.id) {
+                matchedToolName = tc.tool
+                return {
+                  ...tc,
+                  result: data.result,
+                  ...(actor && !tc.actor ? { actor } : {}),
+                  ...(delegatedBy && !tc.delegatedBy ? { delegatedBy } : {}),
+                }
+              }
+              return tc
+            })
+            updated[idx] = {
+              ...target,
+              toolCalls: calls,
+              execution_providers: appendExecutionProvider(target.execution_providers, actor),
+            }
+          }
+          return updated
+        })
+        if (
+          matchedToolName === 'create_calendar_event' &&
+          typeof data.result === 'string' &&
+          data.result.startsWith('Created calendar event')
+        ) {
+          bumpCalendar()
+        }
+      } else if (lastMessage.type === 'mcp_tool_result') {
+        const data = lastMessage.data as unknown as {
+          id: string
+          result: string
+          is_error: boolean
+        }
+        setMessagesForTab(targetTabId, prev => {
+          const updated = [...prev]
+          const ownerIdx = updated.findIndex(
+            m => m.role === 'assistant' && m.toolCalls?.some(tc => tc.id === data.id),
+          )
+          const idx = ownerIdx !== -1 ? ownerIdx : updated.length - 1
+          const target = updated[idx]
+          if (target && target.role === 'assistant' && target.toolCalls) {
+            const calls = target.toolCalls.map(tc =>
+              tc.id === data.id ? { ...tc, result: data.is_error ? `Error: ${data.result}` : data.result } : tc,
+            )
+            updated[idx] = { ...target, toolCalls: calls }
+          }
+          return updated
+        })
+      } else if (lastMessage.type === 'execution_provider') {
+        const data = lastMessage.data as unknown as {
+          actor?: string
+          delegated_by?: string
+          label?: string
+        }
+        const actor =
+          typeof data?.actor === 'string' && data.actor.trim()
+            ? data.actor.trim().toLowerCase()
+            : undefined
+        if (actor) {
+          setMessagesForTab(targetTabId, prev => {
+            const updated = [...prev]
+            const target = updated[updated.length - 1]
+            if (target && target.role === 'assistant') {
+              updated[updated.length - 1] = {
+                ...target,
+                execution_providers: appendExecutionProvider(target.execution_providers, actor),
+              }
+            }
+            return updated
+          })
+        }
+      } else if (lastMessage.type === 'todo-list') {
+        const data = lastMessage as unknown as TaskPlan
+        if (Array.isArray(data.todos)) {
+          setPlans(prev => ({ ...prev, [targetTabId]: data }))
+        }
+      } else if (lastMessage.type === 'file_changes') {
+        const fc = lastMessage as unknown as { turn_id: string; files: FileChange[] }
+        if (fc.turn_id && Array.isArray(fc.files) && fc.files.length > 0) {
+          setMessagesForTab(targetTabId, prev => {
+            const updated = [...prev]
+            const last = updated[updated.length - 1]
+            if (last && last.role === 'assistant') {
+              updated[updated.length - 1] = { ...last, turn_id: fc.turn_id, fileChanges: fc.files }
+            }
+            return updated
+          })
+        }
       } else if (lastMessage.type === 'done') {
+        const tabModel = modelByTabRef.current[targetTabId] ?? null
         setMessagesForTab(targetTabId, prev => {
           const updated = [...prev]
           const last = updated[updated.length - 1]
           if (last && last.role === 'assistant') {
-            const withModel = currentModel && !last.model
-              ? { ...last, model: currentModel }
+            const withModel = tabModel && !last.model
+              ? { ...last, model: tabModel }
               : last
             const resolvedCalls = withModel.toolCalls?.map(tc =>
               tc.result === undefined ? { ...tc, result: '' } : tc,
             )
-            updated[updated.length - 1] = { ...withModel, toolCalls: resolvedCalls }
+            const mergedExec = mergeExecutionProviders(
+              withModel.execution_providers,
+              Array.isArray(lastMessage.execution_providers) ? lastMessage.execution_providers : undefined,
+            )
+            updated[updated.length - 1] = {
+              ...withModel,
+              toolCalls: resolvedCalls,
+              ...(mergedExec ? { execution_providers: mergedExec } : {}),
+            }
           }
           return updated
         })
+        setTabStreaming(targetTabId, false)
+        setTabQueued(targetTabId, false)
+        setTabAwaitingServer(targetTabId, false)
+        setTabProgress(targetTabId, null)
+        setTabModel(targetTabId, null)
       } else if (lastMessage.type === 'error') {
         setMessagesForTab(targetTabId, prev => {
           const updated = [...prev]
@@ -1962,6 +2935,11 @@ export function ChatPanel() {
           }
           return updated
         })
+        setTabStreaming(targetTabId, false)
+        setTabQueued(targetTabId, false)
+        setTabAwaitingServer(targetTabId, false)
+        setTabProgress(targetTabId, null)
+        setTabModel(targetTabId, null)
       }
     }
   }, [lastMessage, currentModel])
@@ -1971,19 +2949,31 @@ export function ChatPanel() {
   // OPEN but the backend restarted and dropped the TCP connection without
   // a close frame). Disconnect to kill the stale socket so the next send
   // reconnects cleanly, then surface the error.
+  // Skip this watchdog when the active session is queued waiting on another
+  // streaming session on the shared socket.
   useEffect(() => {
+    const targetTabId = activeTabId
     if (!placeholderAwaitingServer && !isStreaming) return
+    const anotherTabStreaming = Object.entries(streamingByTab).some(
+      ([id, s]) => id !== targetTabId && s,
+    )
+    if (isQueued || anotherTabStreaming) return
     // Only start the dead-backend timer when we are waiting and have
     // NOT yet received any real server event for this turn.
-    if (receivedAnyServerEventRef.current) return
+    if (receivedAnyServerEventByTabRef.current[targetTabId]) return
     const deadTimer = setTimeout(() => {
-      // Re-check: if a real event arrived in the meantime, abort.
-      if (receivedAnyServerEventRef.current) return
+      // Re-check: if a real event arrived or another tab is streaming, abort.
+      if (receivedAnyServerEventByTabRef.current[targetTabId]) return
+      const otherStreamingNow = Object.entries(streamingByTabRef.current).some(
+        ([id, s]) => id !== targetTabId && s,
+      )
+      if (queuedByTabRef.current[targetTabId] || otherStreamingNow) return
       // Kill any zombie WebSocket so the next send reconnects fresh.
       disconnect()
-      setIsStreaming(false)
-      setPlaceholderAwaitingServer(false)
-      setMessages(prev => {
+      setTabStreaming(targetTabId, false)
+      setTabQueued(targetTabId, false)
+      setTabAwaitingServer(targetTabId, false)
+      setMessagesForTab(targetTabId, prev => {
         const updated = [...prev]
         const last = updated[updated.length - 1]
         if (last && last.role === 'assistant' && !last.content?.trim()) {
@@ -2000,7 +2990,7 @@ export function ChatPanel() {
       })
     }, 10_000)
     return () => clearTimeout(deadTimer)
-  }, [placeholderAwaitingServer, isStreaming, disconnect])
+  }, [activeTabId, placeholderAwaitingServer, isStreaming, isQueued, streamingByTab, disconnect, setTabStreaming, setTabQueued, setTabAwaitingServer, setMessagesForTab])
 
   // Countdown ticker: ticks every 250ms while a turn is in flight,
   // computing remaining seconds from the send timestamp and etaMs.
@@ -2045,27 +3035,23 @@ export function ChatPanel() {
     if (next !== undefined) sendMessageRef.current(next)
   }, [isStreaming, placeholderAwaitingServer])
 
-  // Reset all per-turn streaming state when the active tab changes.
-  // Without this, switching tabs carries over multiAiStatus ("Claude is
-  // speaking round X of Y"), isStreaming, stepProgress, etc. from the
-  // previous tab onto the new one, causing phantom indicators and empty
-  // bubbles on the first message in the new tab.
+  // Reset panel-local overlays when the active tab changes while preserving
+  // per-tab streaming, queued, progress, model, backend, and draft state maps.
   useEffect(() => {
-    setIsStreaming(false)
-    setPlaceholderAwaitingServer(false)
     setActiveTemplate(null)
-    setActiveBackend(null)
     setMultiAiStatus(null)
     setPeerChatPending(null)
     setInlinePrompt(null)
     setActiveStreamingBubbleIds(new Set())
-    setStepProgress(null)
     currentBubbleIdRef.current = null
     bubbleIdByModelRef.current.clear()
     turnQueueRef.current = []
     setQueuedMessages([])  // UAT item 11: tab switch clears the queue
-    turnInFlightRef.current = false
-    receivedAnyServerEventRef.current = false
+    turnInFlightRef.current = Boolean(
+      streamingByTabRef.current[activeTabId] ||
+      awaitingServerByTabRef.current[activeTabId] ||
+      queuedByTabRef.current[activeTabId],
+    )
     setEtaMs(null)
     turnStartRef.current = null
     turnDurationHistoryRef.current = []
@@ -2073,8 +3059,9 @@ export function ChatPanel() {
 
   // Hydrate chat history from the server on first mount. The server is
   // the source of truth, so anything it returns replaces what was in the
-  // localStorage cache. This makes chat history survive cache clears and
-  // follow the user across devices.
+  // localStorage cache. Only mark historyHydrated=true when the server
+  // fetch actually succeeds so a failed initial fetch NEVER auto-uploads
+  // stale cached local messages to a newly connected Mac.
   useEffect(() => {
     let cancelled = false
     api
@@ -2083,23 +3070,65 @@ export function ChatPanel() {
         if (cancelled) return
         const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
         if (serverTabs.length > 0) {
-          setTabs(serverTabs.map(tab => ({ ...tab, messages: reconcileLegacyReplies(tab.messages ?? []) })))
+          setTabs(serverTabs.map(tab => ({ ...tab, messages: normalizeMessages(tab.messages ?? []) })))
           const activeId = data.active_tab_id && serverTabs.some((t) => t.id === data.active_tab_id)
             ? data.active_tab_id
             : serverTabs[0].id
           setActiveTabId(activeId)
         }
+        setHistoryHydrated(true)
       })
       .catch(() => {
-        // Server unreachable. Keep whatever the localStorage cache gave us.
-      })
-      .finally(() => {
-        if (!cancelled) setHistoryHydrated(true)
+        // Server unreachable. Keep whatever the origin-scoped localStorage cache gave us,
+        // and leave historyHydrated=false so we never PUT cached local messages back to the Mac.
       })
     return () => {
       cancelled = true
     }
   }, [])
+
+  // Re-fetch and revision-safely merge /api/chat/history when the WebSocket
+  // reconnects (false -> true after mount) or when chatOpen returns (false -> true)
+  // so any server-saved replies while disconnected appear immediately.
+  const prevConnectedRef = useRef(isConnected)
+  const prevChatOpenRef = useRef(chatOpen)
+  const syncHistoryFromServer = useCallback(() => {
+    api
+      .get<ChatHistoryPayload>('/chat/history')
+      .then((data) => {
+        const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
+        if (serverTabs.length > 0) {
+          setTabs(prev =>
+            mergeServerHistoryTabs(
+              prev,
+              serverTabs,
+              closedTabIdsRef.current,
+              streamingByTabRef.current,
+            ),
+          )
+        }
+        setHistoryHydrated(true)
+      })
+      .catch(() => {
+        // Server unreachable; keep current local tabs.
+      })
+  }, [])
+
+  useEffect(() => {
+    const wasConnected = prevConnectedRef.current
+    prevConnectedRef.current = isConnected
+    if (!wasConnected && isConnected) {
+      syncHistoryFromServer()
+    }
+  }, [isConnected, syncHistoryFromServer])
+
+  useEffect(() => {
+    const wasOpen = prevChatOpenRef.current
+    prevChatOpenRef.current = chatOpen
+    if (!wasOpen && chatOpen) {
+      syncHistoryFromServer()
+    }
+  }, [chatOpen, syncHistoryFromServer])
 
   // Sync chat model and pathway settings from backend on mount if not already changed locally.
   useEffect(() => {
@@ -2117,19 +3146,11 @@ export function ChatPanel() {
         if (cancelled || !data) return
         if (!geminiPathwayUserEditedRef.current && isGeminiPathway(data.gemini_pathway)) {
           setGeminiPathway(data.gemini_pathway)
-          try {
-            localStorage.setItem(GEMINI_PATHWAY_STORAGE_KEY, data.gemini_pathway)
-          } catch {
-            /* ignore */
-          }
+          safeChatLsSet(GEMINI_PATHWAY_STORAGE_KEY, data.gemini_pathway)
         }
         if (!claudePathwayUserEditedRef.current && isClaudePathway(data.claude_pathway)) {
           setClaudePathway(data.claude_pathway)
-          try {
-            localStorage.setItem(CLAUDE_PATHWAY_STORAGE_KEY, data.claude_pathway)
-          } catch {
-            /* ignore */
-          }
+          safeChatLsSet(CLAUDE_PATHWAY_STORAGE_KEY, data.claude_pathway)
         }
         const modelUpdates: Record<string, string> = {}
         const entries: Array<['claude' | 'gemini' | 'codex', unknown]> = [
@@ -2145,11 +3166,7 @@ export function ChatPanel() {
           ) {
             const val = rawVal.trim()
             modelUpdates[provider] = val
-            try {
-              localStorage.setItem(getModelStorageKey(provider), val)
-            } catch {
-              /* ignore */
-            }
+            safeChatLsSet(getModelStorageKey(provider), val)
           }
         }
         if (Object.keys(modelUpdates).length > 0) {
@@ -2165,16 +3182,95 @@ export function ChatPanel() {
     }
   }, [])
 
-  // Persist tabs. Cache the active tab in localStorage for fast first
-  // paint, and write the full set of tabs to the server (debounced) so it
-  // survives cache clears and device switches. We only start writing to
-  // the server after the initial hydrate completes so we never overwrite
+  // Reset in-memory chat state when toggling Demo Mode or switching paired Macs
+  // so no messages, drafts, or consent decisions cross session boundaries.
+  const prevDemoModeRef = useRef(demoMode)
+  useEffect(() => {
+    if (prevDemoModeRef.current === demoMode) return
+    prevDemoModeRef.current = demoMode
+    demoTurnCancelRef.current?.()
+    demoTurnCancelRef.current = null
+    demoConsentedProvidersRef.current.clear()
+    setPendingAiConsent(null)
+    setDemoLastMessage(null)
+    turnInFlightRef.current = false
+    turnQueueRef.current = []
+    setQueuedMessages([])
+    setStreamingByTab({})
+    setQueuedByTab({})
+    setAwaitingServerByTab({})
+    setDraftByTab({})
+    setInput('')
+    clearAllDoneGraceTimers()
+
+    const freshTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
+    setTabs([freshTab])
+    setActiveTabId(freshTab.id)
+    setHistoryHydrated(false)
+
+    let cancelled = false
+    api
+      .get<ChatHistoryPayload>('/chat/history')
+      .then((data) => {
+        if (cancelled) return
+        const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
+        if (serverTabs.length > 0) {
+          setTabs(serverTabs.map(tab => ({ ...tab, messages: normalizeMessages(tab.messages ?? []) })))
+          const activeId = data.active_tab_id && serverTabs.some((t) => t.id === data.active_tab_id)
+            ? data.active_tab_id
+            : serverTabs[0].id
+          setActiveTabId(activeId)
+        }
+        setHistoryHydrated(true)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [demoMode, clearAllDoneGraceTimers])
+
+  useEffect(() => {
+    const handleSessionSwitch = () => {
+      demoTurnCancelRef.current?.()
+      demoTurnCancelRef.current = null
+      demoConsentedProvidersRef.current.clear()
+      setPendingAiConsent(null)
+      setDemoLastMessage(null)
+      turnInFlightRef.current = false
+      turnQueueRef.current = []
+      setQueuedMessages([])
+      setStreamingByTab({})
+      setQueuedByTab({})
+      setAwaitingServerByTab({})
+      setDraftByTab({})
+      setInput('')
+      clearAllDoneGraceTimers()
+      clearAllChatCacheKeys()
+      const freshTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
+      setTabs([freshTab])
+      setActiveTabId(freshTab.id)
+      setHistoryHydrated(false)
+    }
+    window.addEventListener('youros-session-switch', handleSessionSwitch)
+    return () => window.removeEventListener('youros-session-switch', handleSessionSwitch)
+  }, [clearAllDoneGraceTimers])
+
+  // Persist tabs. Cache the active tab in localStorage (scoped by Mac origin)
+  // for fast first paint, and write the full set of tabs to the server (debounced)
+  // so it survives cache clears and device switches. We only start writing to
+  // the server after the initial hydrate succeeds so we never overwrite
   // server state with stale local state.
   useEffect(() => {
+    if (isDemoMode()) return
+    const origin = getActiveChatCacheOrigin()
+    if (!origin) return
     try {
       const toSave = messages.map((m) => (m.imageUrl ? { ...m, imageUrl: undefined } : m))
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(CHAT_CACHE_KEY, JSON.stringify(toSave))
+      const cacheKey = getChatCacheKeyForOrigin(origin)
+      if (origin === 'local') {
+        safeChatLsSet(cacheKey, JSON.stringify(toSave))
+      } else {
+        safeChatLsSet(cacheKey, JSON.stringify({ origin, messages: toSave }))
       }
     } catch {
       /* quota exceeded, skip */
@@ -2182,7 +3278,7 @@ export function ChatPanel() {
   }, [messages])
 
   useEffect(() => {
-    if (!historyHydrated) return
+    if (!historyHydrated || isDemoMode()) return
     const handle = setTimeout(() => {
       // Strip base64 images before sending so we never blow past the
       // server payload limit.
@@ -2197,14 +3293,14 @@ export function ChatPanel() {
         if (!tab.updatedAt) return true
         return new Date(tab.updatedAt) >= cutoff
       })
-      // Keep at most 10 tabs. If the active tab would be cut, preserve it.
-      if (tabsToSave.length > 10) {
+      // Keep at most 25 tabs. If the active tab would be cut, preserve it.
+      if (tabsToSave.length > 25) {
         const sorted = [...tabsToSave].sort((a, b) => {
           const ta = a.updatedAt ? new Date(a.updatedAt).getTime() : 0
           const tb = b.updatedAt ? new Date(b.updatedAt).getTime() : 0
           return tb - ta
         })
-        const kept = sorted.slice(0, 10)
+        const kept = sorted.slice(0, 25)
         if (!kept.find((t) => t.id === activeTabId)) {
           const active = tabsToSave.find((t) => t.id === activeTabId)
           if (active) kept[kept.length - 1] = active
@@ -2428,8 +3524,8 @@ export function ChatPanel() {
     openSpecModal: () => setShowSpecWizard(true),
     openGiphy: () => { setShowGiphy(true); setGiphyInitialSearch('') },
     togglePlanMode: () => {
-      const current = localStorage.getItem('plan_mode') === '1'
-      localStorage.setItem('plan_mode', current ? '0' : '1')
+      const current = safeChatLsGet('plan_mode') === '1'
+      safeChatLsSet('plan_mode', current ? '0' : '1')
       const sysMsg = { id: genId(), role: 'assistant' as const, content: current ? 'Plan mode off.' : 'Plan mode on. Describe what you want to build.', model: 'myos' }
       setMessages(prev => [...prev, sysMsg])
     },
@@ -2479,6 +3575,15 @@ export function ChatPanel() {
     }
   }
 
+  const handleImageFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => { setPendingImage(reader.result as string) }
+    reader.readAsDataURL(file)
+    e.target.value = ''
+  }
+
   const computeEta = () => {
     const hist = turnDurationHistoryRef.current
     if (hist.length === 0) return 15000
@@ -2487,14 +3592,19 @@ export function ChatPanel() {
 
   const sendMessage = (
     text: string,
-    options?: { modelOverride?: string; forceSingleModel?: boolean },
-  ) => {
+    options?: {
+      modelOverride?: string
+      forceSingleModel?: boolean
+      skipConsentCheck?: boolean
+      fromComposer?: boolean
+    },
+  ): boolean => {
     // Handle /giphy command
     if (text.trim().toLowerCase().startsWith('/giphy')) {
       const searchTerm = text.trim().slice(6).trim()
       setGiphyInitialSearch(searchTerm)
       setShowGiphy(true)
-      return
+      return true
     }
 
     // Handle "create tasks from this roadmap" and its variants. The
@@ -2503,15 +3613,60 @@ export function ChatPanel() {
     // without the WebSocket round-trip so the model cost is zero.
     if (isRoadmapToTasksRequest(text)) {
       handleRoadmapToTasks(text.trim())
-      return
+      return true
     }
 
-    if (!text.trim() && !pendingImage && !pendingAttachment) return
+    if (!text.trim() && !pendingImage && !pendingAttachment) return false
+
+    const effectiveReplyingToPreview = options?.modelOverride ? null : replyingTo
+    const repliedToPreview = effectiveReplyingToPreview
+      ? messages.find(m => m.id === effectiveReplyingToPreview)
+      : undefined
+    const replyTargetPreview = repliedToPreview && isChatModel(repliedToPreview.model)
+      ? repliedToPreview.model
+      : null
+    const effectiveSideBySidePreview = options?.forceSingleModel
+      ? false
+      : (sideBySideEnabled && !replyTargetPreview)
+
+    // Apple Guideline 5.1.2: before sending the first chat message to a given
+    // third-party AI provider on native iOS, require explicit per-provider
+    // consent naming the exact company receiving the message.
+    if (isNativeIos() && !options?.skipConsentCheck) {
+      const targetProviders = resolveAiConsentProviders({
+        text,
+        modelOverride: options?.modelOverride,
+        replyTargetModel: replyTargetPreview,
+        defaultModel: defaultChatModel,
+        effectiveSideBySide: effectiveSideBySidePreview,
+        allModelKeys: modelsForAll(chatModels),
+      })
+      const unconsented = targetProviders.filter((p) => {
+        if (isDemoMode()) {
+          return !demoConsentedProvidersRef.current.has(p.companyKey)
+        }
+        return safeChatLsGet(`${AI_CONSENT_LS_PREFIX}${p.companyKey}`) !== '1'
+      })
+      if (unconsented.length > 0) {
+        setPendingAiConsent({
+          kind: 'message',
+          text,
+          options: {
+            modelOverride: options?.modelOverride,
+            forceSingleModel: options?.forceSingleModel,
+          },
+          providers: unconsented,
+          fromComposer: options?.fromComposer,
+        })
+        return false
+      }
+    }
+
     // If a turn is already in flight, hold this message until done fires.
     if (turnInFlightRef.current) {
       turnQueueRef.current.push(text)
       setQueuedMessages([...turnQueueRef.current])  // UAT item 11: reflect enqueue
-      return
+      return true
     }
     turnInFlightRef.current = true
     // Clear any prior template badge so the next response shows its own.
@@ -2553,25 +3708,62 @@ export function ChatPanel() {
     }
 
     const targetModel = options?.modelOverride ?? defaultChatModel
-    const mentionMatch = options?.modelOverride ? null : text.match(/@(\w+)/i)
-    const detectedModel = mentionMatch ? mentionMatch[1].toLowerCase() : targetModel
+    const mentionMatch = options?.modelOverride ? null : text.match(AI_SINGLE_MODEL_MENTION_RE)
+    const detectedModel = (mentionMatch ? mentionMatch[1] : targetModel).toLowerCase()
+
+    // When replying to a specific model's message, route to that provider
+    // only instead of broadcasting to every model (→1579).
+    const repliedToMsg = effectiveReplyingTo ? messages.find(m => m.id === effectiveReplyingTo) : undefined
+    const replyTargetModel = repliedToMsg && isChatModel(repliedToMsg.model)
+      ? repliedToMsg.model
+      : null
+    const effectiveSideBySide = options?.forceSingleModel
+      ? false
+      : (sideBySideEnabled && !replyTargetModel)
+    const targetProviderKey = (
+      options?.modelOverride
+        ? options.modelOverride
+        : (replyTargetModel ?? defaultChatModel)
+    ).toLowerCase()
+    const wsModel = `@${targetProviderKey}`
+    const activeModelId = !effectiveSideBySide && isPickerProvider(targetProviderKey)
+      ? (selectedModels[targetProviderKey] || undefined)
+      : undefined
+    const optimisticProvider = mentionMatch ? detectedModel : targetProviderKey
+    const optimisticModelId = !effectiveSideBySide && isPickerProvider(optimisticProvider)
+      ? (selectedModels[optimisticProvider] || undefined)
+      : undefined
+    const optimisticModelLabel =
+      resolveModelDisplayLabel(optimisticProvider, optimisticModelId) ?? undefined
 
     const updatedMessages = [...messages, userMessage]
     const assistantMessage: Message = {
       id: genId(),
       role: 'assistant',
       content: '',
-      model: detectedModel,
+      model: optimisticProvider,
+      ...(optimisticModelId ? { model_id: optimisticModelId } : {}),
+      ...(optimisticModelLabel ? { model_label: optimisticModelLabel } : {}),
       thread_id: replyThreadId,
       timestamp: nowIso,
     }
+    const targetTabId = activeTabId
+    const anotherTabStreaming = Object.entries(streamingByTabRef.current).some(
+      ([id, s]) => id !== targetTabId && s,
+    )
     setMessages([...updatedMessages, assistantMessage])
-    setIsStreaming(true)
-    setPlaceholderAwaitingServer(true)
+    if (anotherTabStreaming) {
+      setTabQueued(targetTabId, true)
+      setTabStreaming(targetTabId, false)
+    } else {
+      setTabQueued(targetTabId, false)
+      setTabStreaming(targetTabId, true)
+    }
+    setTabAwaitingServer(targetTabId, true)
     // →1733: reset live status for new turn
     setLiveElapsedSec(0)
     setLiveStreamedChars(0)
-    setCurrentModel(detectedModel)
+    setTabModel(targetTabId, optimisticProvider)
     setReplyingTo(null)
     setPendingImage(null)
     setPendingAttachment(null)
@@ -2581,7 +3773,7 @@ export function ChatPanel() {
     // stale lastMessage object from the previous turn will be the same
     // reference, so the dedup guard in the useEffect skips it. The new
     // turn's first real WebSocket event will be a different object.
-    receivedAnyServerEventRef.current = false
+    receivedAnyServerEventByTabRef.current[targetTabId] = false
     turnStartRef.current = Date.now()
     setEtaMs(computeEta())
 
@@ -2612,22 +3804,19 @@ export function ChatPanel() {
       }
     }
 
-    // When replying to a specific model's message, route to that provider
-    // only instead of broadcasting to every model (→1579).
-    const repliedToMsg = effectiveReplyingTo ? messages.find(m => m.id === effectiveReplyingTo) : undefined
-    const replyTargetModel = repliedToMsg && isChatModel(repliedToMsg.model)
-      ? repliedToMsg.model
-      : null
-    const effectiveSideBySide = options?.forceSingleModel
-      ? false
-      : (sideBySideEnabled && !replyTargetModel)
-    const targetProviderKey = options?.modelOverride
-      ? options.modelOverride
-      : (replyTargetModel ?? defaultChatModel)
-    const wsModel = `@${targetProviderKey}`
-    const activeModelId = !effectiveSideBySide && isPickerProvider(targetProviderKey)
-      ? (selectedModels[targetProviderKey] || undefined)
-      : undefined
+    if (isDemoMode()) {
+      demoTurnCancelRef.current?.()
+      const demoTabId = activeTabId
+      demoTurnCancelRef.current = createDemoChatTurn(msgContent, optimisticProvider, (ev) => {
+        flushSync(() => {
+          setDemoLastMessage({
+            ...(ev as unknown as WSMessage),
+            tab_id: demoTabId,
+          })
+        })
+      })
+      return true
+    }
 
     send({
       model: wsModel,
@@ -2650,8 +3839,9 @@ export function ChatPanel() {
       // Gemini pathway selection: auto / antigravity / gemini_cli / api_key
       gemini_pathway: geminiPathway,
       // Plan mode: when on, backend asks model to write a plan first.
-      plan_mode: localStorage.getItem('plan_mode') === '1',
+      plan_mode: safeChatLsGet('plan_mode') === '1',
     })
+    return true
   }
 
   const allModeLabels = modelsForAll(chatModels).map((k) => describeModel(k)?.label ?? k)
@@ -2755,7 +3945,7 @@ export function ChatPanel() {
     if (!peerChatPending) return
     const { pendingId } = peerChatPending
     setPeerChatPending(null)
-    localStorage.setItem('peer_chat_last_turns', String(turns))
+    safeChatLsSet('peer_chat_last_turns', String(turns))
     api.post('/chat/peer/start', { pending_id: pendingId, turns }).catch(() => {
       // If the session expired, surface a short error bubble.
       setMessages(prev => [
@@ -2767,7 +3957,7 @@ export function ChatPanel() {
 
   const handlePreSelectTurns = (turns: number) => {
     preSelectedTurnsRef.current = turns
-    localStorage.setItem('peer_chat_last_turns', String(turns))
+    safeChatLsSet('peer_chat_last_turns', String(turns))
     if (pendingPeerChatText) {
       sendMessage(pendingPeerChatText)
       setPendingPeerChatText(null)
@@ -2796,7 +3986,32 @@ export function ChatPanel() {
     sendMessage(text)
   }
 
-  const sendGif = (gifUrl: string) => {
+  const sendGif = (gifUrl: string, options?: { skipConsentCheck?: boolean }) => {
+    if (isNativeIos() && !options?.skipConsentCheck) {
+      const targetProviders = resolveAiConsentProviders({
+        text: '',
+        replyTargetModel: null,
+        defaultModel: defaultChatModel,
+        effectiveSideBySide: sideBySideEnabled,
+        allModelKeys: modelsForAll(chatModels),
+      })
+      const unconsented = targetProviders.filter((p) => {
+        if (isDemoMode()) {
+          return !demoConsentedProvidersRef.current.has(p.companyKey)
+        }
+        return safeChatLsGet(`${AI_CONSENT_LS_PREFIX}${p.companyKey}`) !== '1'
+      })
+      if (unconsented.length > 0) {
+        setShowGiphy(false)
+        setPendingAiConsent({
+          kind: 'gif',
+          gifUrl,
+          providers: unconsented,
+        })
+        return
+      }
+    }
+
     const gifNowIso = new Date().toISOString()
     const userMessage: Message = {
       id: genId(),
@@ -2806,15 +4021,38 @@ export function ChatPanel() {
       replyTo: replyingTo || undefined,
       timestamp: gifNowIso,
     }
-    const assistantMessage: Message = { id: genId(), role: 'assistant', content: '', model: defaultChatModel, timestamp: gifNowIso }
+    const gifProvider = defaultChatModel.toLowerCase()
+    const gifModelId = !sideBySideEnabled && isPickerProvider(gifProvider)
+      ? (selectedModels[gifProvider] || undefined)
+      : undefined
+    const gifModelLabel = resolveModelDisplayLabel(gifProvider, gifModelId) ?? undefined
+    const assistantMessage: Message = {
+      id: genId(),
+      role: 'assistant',
+      content: '',
+      model: gifProvider,
+      ...(gifModelId ? { model_id: gifModelId } : {}),
+      ...(gifModelLabel ? { model_label: gifModelLabel } : {}),
+      timestamp: gifNowIso,
+    }
     const updatedMessages = [...messages, userMessage]
+    const targetTabId = activeTabId
+    const anotherTabStreaming = Object.entries(streamingByTabRef.current).some(
+      ([id, s]) => id !== targetTabId && s,
+    )
     setMessages([...updatedMessages, assistantMessage])
-    setIsStreaming(true)
-    setPlaceholderAwaitingServer(true)
-    setCurrentModel(defaultChatModel)
+    if (anotherTabStreaming) {
+      setTabQueued(targetTabId, true)
+      setTabStreaming(targetTabId, false)
+    } else {
+      setTabQueued(targetTabId, false)
+      setTabStreaming(targetTabId, true)
+    }
+    setTabAwaitingServer(targetTabId, true)
+    setTabModel(targetTabId, defaultChatModel)
     setShowGiphy(false)
     setReplyingTo(null)
-    receivedAnyServerEventRef.current = false
+    receivedAnyServerEventByTabRef.current[targetTabId] = false
     turnStartRef.current = Date.now()
     setEtaMs(computeEta())
     // →1733: reset live status for new turn
@@ -2828,9 +4066,6 @@ export function ChatPanel() {
       content: m.gifUrl ? `[gif:${m.gifUrl}]` : (m.content || ''),
     }))
 
-    const gifModelId = !sideBySideEnabled && isPickerProvider(defaultChatModel)
-      ? (selectedModels[defaultChatModel] || undefined)
-      : undefined
     send({
       model: `@${defaultChatModel}`,
       messages: apiMessages,
@@ -2856,8 +4091,22 @@ export function ChatPanel() {
    * - immediately after whitespace (Slack-style)
    * Mid-word slashes (e.g. "foo/bar") do NOT open it.
    */
-  const handleInputChange = (value: string) => {
+  const setInputForActiveTab = (value: string) => {
     setInput(value)
+    const tabId = activeTabIdRef.current
+    setDraftByTab(prev => {
+      if (!value) {
+        if (!(tabId in prev)) return prev
+        const next = { ...prev }
+        delete next[tabId]
+        return next
+      }
+      return { ...prev, [tabId]: value }
+    })
+  }
+
+  const handleInputChange = (value: string) => {
+    setInputForActiveTab(value)
     const m = value.match(/(^|\s)(\/(\w*))$/)
     if (m) {
       // m[3] is the query after the slash (may be empty string)
@@ -2873,12 +4122,40 @@ export function ChatPanel() {
     const cmd = visibleSlashCommands[idx]
     if (!cmd) return
     // Strip the slash+query from the input before running.
-    setInput(prev => prev.replace(/(^|\s)\/\w*$/, ''))
+    setInputForActiveTab(input.replace(/(^|\s)\/\w*$/, ''))
     setSlashQuery(null)
     cmd.trigger()
   }
 
   // --------------- end slash command surface ---------------
+
+  const handleAiConsentContinue = () => {
+    if (!pendingAiConsent) return
+    const pending = pendingAiConsent
+    for (const provider of pending.providers) {
+      if (isDemoMode()) {
+        demoConsentedProvidersRef.current.add(provider.companyKey)
+      } else {
+        safeChatLsSet(`${AI_CONSENT_LS_PREFIX}${provider.companyKey}`, '1')
+      }
+    }
+    setPendingAiConsent(null)
+    if (pending.kind === 'gif') {
+      sendGif(pending.gifUrl, { skipConsentCheck: true })
+      return
+    }
+    const sent = sendMessage(pending.text, {
+      ...pending.options,
+      skipConsentCheck: true,
+    })
+    if (sent && pending.fromComposer) {
+      setInputForActiveTab('')
+    }
+  }
+
+  const handleAiConsentCancel = () => {
+    setPendingAiConsent(null)
+  }
 
   const handleSend = () => {
     if (!input.trim() && !pendingImage && !pendingAttachment) return
@@ -2887,41 +4164,57 @@ export function ChatPanel() {
       setHistoryIndex(-1)
     }
     if (isPeerChatIntent(input)) {
-      const savedTurns = localStorage.getItem('peer_chat_last_turns')
+      const savedTurns = safeChatLsGet('peer_chat_last_turns')
       if (savedTurns) {
         preSelectedTurnsRef.current = parseInt(savedTurns, 10)
-        sendMessage(input.trim())
-        setInput('')
+        const sent = sendMessage(input.trim(), { fromComposer: true })
+        if (sent) setInputForActiveTab('')
         return
       }
       setPendingPeerChatText(input.trim())
-      setInput('')
+      setInputForActiveTab('')
       return
     }
-    sendMessage(input)
-    setInput('')
+    const sent = sendMessage(input, { fromComposer: true })
+    if (sent) {
+      setInputForActiveTab('')
+    }
+  }
+
+  const handleStopTab = (tabId: string) => {
+    if (isDemoMode()) {
+      demoTurnCancelRef.current?.()
+      demoTurnCancelRef.current = null
+    } else {
+      // Scope the stop to this tab so the server only cancels this tab's turn,
+      // and remember that one cancelled-done ack is still on its way.
+      send({ type: 'cancel', tab_id: tabId })
+      pendingCancelAcksRef.current.set(
+        tabId,
+        (pendingCancelAcksRef.current.get(tabId) ?? 0) + 1,
+      )
+    }
+    setTabStreaming(tabId, false)
+    setTabQueued(tabId, false)
+    setTabAwaitingServer(tabId, false)
+    setTabProgress(tabId, null)
+    setTabModel(tabId, null)
+    setTabBackend(tabId, null)
+    if (tabId === activeTabIdRef.current) {
+      setMultiAiStatus(null)
+      setEtaMs(null)
+      setActiveStreamingBubbleIds(new Set())
+      currentBubbleIdRef.current = null
+      bubbleIdByModelRef.current.clear()
+      turnInFlightRef.current = false
+      turnQueueRef.current = []
+      setQueuedMessages([])
+      clearAllDoneGraceTimers()
+    }
   }
 
   const handleStopStreaming = () => {
-    // Scope the stop to this tab so the server only cancels this tab's turn,
-    // and remember that one cancelled-done ack is still on its way.
-    send({ type: 'cancel', tab_id: activeTabId })
-    pendingCancelAcksRef.current.set(
-      activeTabId,
-      (pendingCancelAcksRef.current.get(activeTabId) ?? 0) + 1,
-    )
-    setIsStreaming(false)
-    setPlaceholderAwaitingServer(false)
-    setMultiAiStatus(null)
-    setEtaMs(null)
-    setStepProgress(null)
-    setActiveStreamingBubbleIds(new Set())
-    currentBubbleIdRef.current = null
-    bubbleIdByModelRef.current.clear()
-    turnInFlightRef.current = false
-    turnQueueRef.current = []
-    setQueuedMessages([])
-    clearAllDoneGraceTimers()
+    handleStopTab(activeTabId)
   }
 
   // →1593: Ask the active running agent what it's currently doing.
@@ -3039,21 +4332,26 @@ export function ChatPanel() {
   }
 
   const handleNewConversation = () => {
+    const prevTabId = activeTabId
+    setDraftByTab(prev => {
+      if (!input) {
+        if (!(prevTabId in prev)) return prev
+        const next = { ...prev }
+        delete next[prevTabId]
+        return next
+      }
+      return { ...prev, [prevTabId]: input }
+    })
     const newTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
     setTabs(prev => [...prev, newTab])
     setActiveTabId(newTab.id)
-    setIsStreaming(false)
+    setInput('')
     setMultiAiStatus(null)
-    setPlaceholderAwaitingServer(false)
     setActiveTemplate(null)
-    setActiveBackend(null)
     setPeerChatPending(null)
     setActiveStreamingBubbleIds(new Set())
-    setStepProgress(null)
     currentBubbleIdRef.current = null
     bubbleIdByModelRef.current.clear()
-    receivedAnyServerEventRef.current = false
-    setCurrentModel(null)
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
@@ -3072,16 +4370,19 @@ export function ChatPanel() {
     setTabs([freshTab])
     setActiveTabId(freshTab.id)
     setHistoryTrimNoticeByTab({})
-    setIsStreaming(false)
-    setCurrentModel(null)
+    setStreamingByTab({})
+    setQueuedByTab({})
+    setAwaitingServerByTab({})
+    setProgressByTab({})
+    setModelByTab({})
+    setBackendByTab({})
+    setDraftByTab({})
+    receivedAnyServerEventByTabRef.current = {}
+    setInput('')
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
-    try {
-      localStorage.removeItem(CHAT_CACHE_KEY)
-    } catch {
-      /* ignore */
-    }
+    clearAllChatCacheKeys()
     api.delete('/chat/history').catch(() => {
       /* best effort */
     })
@@ -3093,12 +4394,15 @@ export function ChatPanel() {
     api.delete(`/chat/history/tabs/${encodeURIComponent(tabId)}`).catch(() => {
       /* the next save repeats it */
     })
+    let nextActiveId = activeTabId
     setTabs(prev => {
       const remaining = prev.filter(t => t.id !== tabId)
       if (activeTabId === tabId) {
         const closedIndex = prev.findIndex(t => t.id === tabId)
         const newActive = remaining[Math.min(closedIndex, remaining.length - 1)]
+        nextActiveId = newActive.id
         setActiveTabId(newActive.id)
+        setInput(draftByTab[newActive.id] ?? '')
       }
       return remaining
     })
@@ -3108,32 +4412,102 @@ export function ChatPanel() {
       delete next[tabId]
       return next
     })
-    setIsStreaming(false)
-    setCurrentModel(null)
-    setReplyingTo(null)
-    setShowGiphy(false)
-    clearAllDoneGraceTimers()
+    setTabStreaming(tabId, false)
+    setTabQueued(tabId, false)
+    setTabAwaitingServer(tabId, false)
+    setTabProgress(tabId, null)
+    setTabModel(tabId, null)
+    setTabBackend(tabId, null)
+    setDraftByTab(prev => {
+      if (!(tabId in prev)) return prev
+      const next = { ...prev }
+      delete next[tabId]
+      return next
+    })
+    delete receivedAnyServerEventByTabRef.current[tabId]
+    if (nextActiveId !== activeTabId) {
+      setReplyingTo(null)
+      setShowGiphy(false)
+      clearAllDoneGraceTimers()
+    }
   }
 
   const handleSwitchTab = (tabId: string) => {
     if (tabId === activeTabId) return
+    const prevTabId = activeTabId
+    setDraftByTab(prev => {
+      if (!input) {
+        if (!(prevTabId in prev)) return prev
+        const next = { ...prev }
+        delete next[prevTabId]
+        return next
+      }
+      return { ...prev, [prevTabId]: input }
+    })
+    setInput(draftByTab[tabId] ?? '')
     setActiveTabId(tabId)
-    setIsStreaming(false)
     setMultiAiStatus(null)
-    setPlaceholderAwaitingServer(false)
     setActiveTemplate(null)
-    setActiveBackend(null)
     setPeerChatPending(null)
     setActiveStreamingBubbleIds(new Set())
-    setStepProgress(null)
     currentBubbleIdRef.current = null
     bubbleIdByModelRef.current.clear()
-    receivedAnyServerEventRef.current = false
-    setCurrentModel(null)
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
     setPendingImage(null)
+  }
+
+  const handleRenameTab = (tabId: string, newName: string) => {
+    const trimmed = newName.trim()
+    if (!trimmed) return
+    setTabs(prev =>
+      prev.map(tab =>
+        tab.id === tabId
+          ? { ...tab, name: trimmed, updatedAt: new Date().toISOString() }
+          : tab,
+      ),
+    )
+  }
+
+  const handleArchiveTab = (tabId: string, archived: boolean) => {
+    if (archived && activeTabId === tabId) {
+      const remainingUnarchived = tabs.filter(t => t.id !== tabId && !t.archived)
+      if (remainingUnarchived.length > 0) {
+        handleSwitchTab(remainingUnarchived[0].id)
+      } else {
+        const prevTabId = activeTabId
+        setDraftByTab(prev => {
+          if (!input) {
+            if (!(prevTabId in prev)) return prev
+            const next = { ...prev }
+            delete next[prevTabId]
+            return next
+          }
+          return { ...prev, [prevTabId]: input }
+        })
+        const newTab: ChatTab = {
+          id: genId(),
+          name: 'New Chat',
+          messages: [],
+          updatedAt: new Date().toISOString(),
+        }
+        setTabs(prev => [
+          ...prev.map(t =>
+            t.id === tabId ? { ...t, archived: true, updatedAt: new Date().toISOString() } : t,
+          ),
+          newTab,
+        ])
+        setInput('')
+        setActiveTabId(newTab.id)
+        return
+      }
+    }
+    setTabs(prev =>
+      prev.map(t =>
+        t.id === tabId ? { ...t, archived, updatedAt: new Date().toISOString() } : t,
+      ),
+    )
   }
 
   const handleReply = (messageId: string) => {
@@ -3199,15 +4573,46 @@ export function ChatPanel() {
   }
   const multiAiPillText = formatMultiAiPill()
 
+  const workingTab = tabs.find(t => Boolean(streamingByTab[t.id]) && !queuedByTab[t.id]) ?? null
+  const workingSessionDisplayName = workingTab
+    ? (workingTab.name.trim() === 'New Chat' ? 'New chat' : workingTab.name.trim())
+    : null
+
+  const sessionItems: ChatSessionItem[] = tabs.map(tab => {
+    const tabQueued = Boolean(queuedByTab[tab.id])
+    const tabWorking = Boolean(streamingByTab[tab.id]) && !tabQueued
+    const lastModelMsg = [...tab.messages]
+      .reverse()
+      .find(m => m.role === 'assistant' && isChatModel(m.model))
+    const provider = modelByTab[tab.id] ?? lastModelMsg?.model ?? null
+    return {
+      id: tab.id,
+      name: tab.name,
+      archived: Boolean(tab.archived),
+      messageCount: tab.messages.length,
+      lastUpdatedAt: tab.updatedAt,
+      provider,
+      status: tabQueued ? 'waiting' : tabWorking ? 'working' : 'idle',
+      waitingForName: tabQueued ? (workingTab?.name ?? null) : null,
+    }
+  })
+
   return (
     <div
       data-tour="chat"
-      className={`fixed inset-0 lg:inset-auto lg:top-0 lg:h-dvh bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 z-50 flex flex-col ${
+      className={`fixed top-0 left-0 right-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] lg:pl-0 lg:pr-0 ${
+        mobileKeyboardOpen
+          ? 'bottom-[var(--keyboard-height,0px)] lg:bottom-[var(--keyboard-height,0px)]'
+          : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-0 lg:h-dvh'
+      } lg:inset-auto lg:top-0 bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 z-50 flex flex-col ${
         sidebarPosition === 'right'
           ? 'lg:left-0 lg:right-auto lg:border-r lg:border-l-0'
           : 'lg:right-0 lg:border-l'
       }`}
-      style={{ ['--chat-w' as string]: `${chatWidth}px` }}
+      style={{
+        ['--chat-w' as string]: `${chatWidth}px`,
+        ...(mobileKeyboardOpen ? { bottom: 'var(--keyboard-height, 0px)' } : {}),
+      }}
     >
       <style>{`@media (min-width: 1024px) { [data-tour="chat"] { width: var(--chat-w) !important; } }`}</style>
       {/* Resize handle (hidden on mobile where chat is full-screen) */}
@@ -3216,33 +4621,38 @@ export function ChatPanel() {
         className={`hidden lg:block absolute ${sidebarPosition === 'right' ? 'right-0' : 'left-0'} top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/30 transition-colors z-10`}
       />
 
-      <div className="flex items-center justify-between p-4 border-b border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-2">
-          <Icon name="chat" className="text-blue-600 dark:text-blue-400" />
-          <span className="font-bold text-white">{displayOsName} Chat</span>
-          {isConnected && (
-            <span className="w-1.5 h-1.5 rounded-full bg-green-400" />
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleClearHistory}
-            className="p-1 text-slate-500 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-            aria-label="Clear chat history"
-            title="Clear all chat history"
-            data-testid="clear-history-button"
-          >
-            <Icon name="delete_sweep" />
-          </button>
-          <button
-            type="button"
-            onClick={toggleChat}
-            aria-label="Close chat"
-            className="p-1 text-slate-600 dark:text-slate-400 hover:text-white transition-colors"
-          >
-            <Icon name="close" />
-          </button>
+      <div
+        data-testid="chat-header-bar"
+        className={`${isNativeIos() ? 'pt-[env(safe-area-inset-top,0px)]' : 'pt-[env(safe-area-inset-top,0px)] lg:pt-0'} border-b border-slate-200 dark:border-slate-800`}
+      >
+        <div className="flex items-center justify-between px-4 py-2 sm:py-3 [@media(max-height:500px)]:py-1.5">
+          <div className="flex items-center gap-2">
+            <Icon name="chat" className="text-blue-600 dark:text-blue-400" />
+            <span className="font-bold text-slate-900 dark:text-white">{displayOsName} Chat</span>
+            {isConnected && (
+              <span className="w-1.5 h-1.5 rounded-full bg-green-400" />
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleClearHistory}
+              className="p-1 text-slate-500 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+              aria-label="Clear chat history"
+              title="Clear all chat history"
+              data-testid="clear-history-button"
+            >
+              <Icon name="delete_sweep" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleChat}
+              aria-label="Close chat"
+              className="hidden lg:inline-flex p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
+            >
+              <Icon name="close" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -3251,62 +4661,16 @@ export function ChatPanel() {
         onCancelled={id => setParkedTasks(prev => prev.filter(t => t.id !== id))}
       />
 
-      {/* Tab bar */}
-      <div className="flex items-center gap-0.5 px-2 pt-1 pb-0 border-b border-slate-200 dark:border-slate-800 overflow-x-auto" data-testid="tab-bar">
-        {tabs.map(tab => {
-          const isActive = tab.id === activeTabId
-          return (
-            <div
-              key={tab.id}
-              className={`group/tab flex items-center gap-0.5 rounded-t-lg transition-colors max-w-[160px] ${
-                isActive
-                  ? 'bg-white dark:bg-slate-900 border-t border-x border-slate-200 dark:border-slate-700'
-                  : 'hover:bg-white dark:hover:bg-slate-900/50'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => handleSwitchTab(tab.id)}
-                className={`flex items-center min-w-0 flex-1 pl-3 ${tabs.length > 1 ? 'pr-1' : 'pr-3'} py-1.5 text-xs transition-colors ${
-                  isActive
-                    ? 'text-slate-900 dark:text-white'
-                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
-                }`}
-                title={tab.name}
-                data-testid={`tab-${tab.id}`}
-              >
-                <span className="truncate">{tab.name}</span>
-              </button>
-              {tabs.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => handleCloseTab(tab.id)}
-                  className={`mr-1 p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 transition-opacity ${
-                    isActive
-                      ? 'opacity-100 text-slate-600 dark:text-slate-300'
-                      : 'opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 text-slate-500'
-                  }`}
-                  data-testid={`close-tab-${tab.id}`}
-                  aria-label={`Close tab ${tab.name}`}
-                  title="Close tab"
-                >
-                  <Icon name="close" className="text-[10px]" />
-                </button>
-              )}
-            </div>
-          )
-        })}
-        <button
-          type="button"
-          onClick={handleNewConversation}
-          className="p-1 text-slate-500 hover:text-white transition-colors ml-0.5"
-          aria-label="New conversation"
-          title="New conversation"
-          data-testid="new-tab-button"
-        >
-          <Icon name="add" className="text-sm" />
-        </button>
-      </div>
+      <ChatSessionsBar
+        sessions={sessionItems}
+        activeSessionId={activeTabId}
+        onSelectSession={handleSwitchTab}
+        onNewSession={handleNewConversation}
+        onRenameSession={handleRenameTab}
+        onStopSession={handleStopTab}
+        onArchiveSession={handleArchiveTab}
+        onDeleteSession={handleCloseTab}
+      />
 
       {activeHistoryTrimNotice && (
         <div
@@ -3427,6 +4791,16 @@ export function ChatPanel() {
             // where done fires before the timer sets "No response received." content.
             if (isEmpty && msg.role === 'assistant' && !isStreaming && !placeholderAwaitingServer && !confirmedDoneIds.has(msg.id)) return null
             if (isEmpty && msg.role === 'user') return null
+            const isLast = globalIdx === messages.length - 1
+            const isBubbleActivelyStreaming =
+              activeStreamingBubbleIds.has(msg.id) || (isStreaming && isLast)
+            const bubbleModelLabel = msg.model
+              ? (msg.model_label || resolveModelDisplayLabel(msg.model, msg.model_id))
+              : null
+            const showCopyButton =
+              msg.role === 'assistant' &&
+              Boolean(msg.content?.trim()) &&
+              !isBubbleActivelyStreaming
             return (
               <div
                 key={msg.id}
@@ -3450,14 +4824,32 @@ export function ChatPanel() {
                 )}
 
                 {msg.role === 'assistant' && (
-                  <div className="flex items-center gap-1.5 mb-1">
+                  <div className="flex flex-wrap items-center gap-1.5 mb-1">
                     {msg.model && (
-                      <span className={`text-[10px] font-bold uppercase ${MODEL_COLORS[msg.model] ?? 'text-slate-500'}`}>
-                        {msg.model}
-                      </span>
+                      <>
+                        <span className={`text-[10px] font-bold uppercase ${MODEL_COLORS[msg.model] ?? 'text-slate-500'}`}>
+                          {msg.model}
+                        </span>
+                        {bubbleModelLabel && (
+                          <span
+                            data-testid={`msg-model-label-${msg.id}`}
+                            className="text-[10px] text-slate-600 dark:text-slate-300"
+                          >
+                            {bubbleModelLabel}
+                          </span>
+                        )}
+                      </>
                     )}
                     {!msg.model && (
                       <span className="text-[10px] text-slate-500 font-bold uppercase">Assistant</span>
+                    )}
+                    {msg.execution_providers && msg.execution_providers.length > 0 && (
+                      <span
+                        data-testid="execution-provider-badge"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-medium text-slate-600 dark:text-slate-300"
+                      >
+                        Actions: {msg.execution_providers.map(formatProviderName).join(', ')}
+                      </span>
                     )}
                     {/* Auto-matched template badge. Hidden while the assistant bubble
                         is still in the pure thinking state (streaming with no visible
@@ -3477,6 +4869,29 @@ export function ChatPanel() {
                           <Icon name="close" className="text-[10px]" />
                         </button>
                       </span>
+                    )}
+                    {showCopyButton && (
+                      <>
+                        <button
+                          type="button"
+                          data-testid={`copy-message-${msg.id}`}
+                          onClick={() => {
+                            void handleCopyMessage(msg.id, msg.content)
+                          }}
+                          aria-label="Copy full response"
+                          title="Copy full response"
+                          className="ml-auto inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-7 lg:min-w-0 px-2 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                        >
+                          <Icon
+                            name={copiedMsgId === msg.id ? 'check' : 'content_copy'}
+                            className="text-sm"
+                          />
+                          <span>{copiedMsgId === msg.id ? 'Copied' : 'Copy'}</span>
+                        </button>
+                        <span className="sr-only" aria-live="polite" role="status">
+                          {copiedMsgId === msg.id ? 'Copied full response' : ''}
+                        </span>
+                      </>
                     )}
                   </div>
                 )}
@@ -3645,7 +5060,7 @@ export function ChatPanel() {
                   {msg.timestamp && (
                     <div
                       data-testid={`msg-timestamp-${msg.id}`}
-                      className={`text-[10px] text-slate-400 dark:text-slate-600 mt-0.5 ${msg.role === 'user' ? 'text-right' : 'text-left'}`}
+                      className={`text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 ${msg.role === 'user' ? 'text-right' : 'text-left'}`}
                     >
                       {formatTime(msg.timestamp)}
                     </div>
@@ -3866,7 +5281,7 @@ export function ChatPanel() {
       {showGiphy && (
         <GiphyPicker
           initialSearch={giphyInitialSearch}
-          onSelect={sendGif}
+          onSelect={(gifUrl) => sendGif(gifUrl)}
           onClose={() => setShowGiphy(false)}
         />
       )}
@@ -3876,6 +5291,15 @@ export function ChatPanel() {
         open={showAttachmentPicker}
         onSelect={(file) => { setPendingAttachment(file); setShowAttachmentPicker(false) }}
         onClose={() => setShowAttachmentPicker(false)}
+      />
+      <input
+        ref={imageFileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+        onChange={handleImageFileSelected}
       />
 
       {/* In-progress banner: shown while one or more agents spawned from
@@ -3895,6 +5319,22 @@ export function ChatPanel() {
             {trackedAgents.length === 1
               ? `${trackedAgents[0].name} is running`
               : `${trackedAgents.length} agents running`}
+          </span>
+        </div>
+      )}
+
+      {/* Queued session indicator: shown when this session is waiting for
+          another streaming session on the shared socket. */}
+      {isQueued && (
+        <div
+          data-testid="queued-session-indicator"
+          className="mx-3 mt-2 mb-1 inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-200 self-start"
+        >
+          <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse" aria-hidden="true" />
+          <span>
+            {workingSessionDisplayName
+              ? `Waiting for ${workingSessionDisplayName}`
+              : 'Waiting for another chat to finish'}
           </span>
         </div>
       )}
@@ -4013,7 +5453,11 @@ export function ChatPanel() {
               </span>
             )}
             <div className="ml-auto shrink-0">
-              <MemoryPill />
+              <MemoryPill
+                onOpenDrawer={() => setMemoryDrawerOpen(true)}
+                refreshKey={memoryRefreshKey}
+                isOpen={memoryDrawerOpen}
+              />
             </div>
           </div>
           {/* UAT item 11: messages typed while a turn is streaming queue up and
@@ -4034,6 +5478,41 @@ export function ChatPanel() {
                   <span className="truncate">{m.trim() || '(attachment)'}</span>
                 </span>
               ))}
+            </div>
+          )}
+          {pendingAiConsent && (
+            <div
+              role="dialog"
+              aria-label="Third-party AI data sharing consent"
+              data-testid="ai-provider-consent-prompt"
+              className="mb-2 rounded-xl border border-amber-300 dark:border-amber-700/80 bg-amber-50/95 dark:bg-amber-950/60 p-3 text-xs text-slate-800 dark:text-slate-100 shadow-sm"
+            >
+              <div className="font-semibold text-slate-900 dark:text-white mb-1">
+                Send chats to {formatConsentCompanyList(pendingAiConsent.providers)}?
+              </div>
+              <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                {pendingAiConsent.providers.length === 1
+                  ? `Sending messages with ${pendingAiConsent.providers[0].assistantLabel} sends your chat text and any attached context to ${pendingAiConsent.providers[0].companyName} so they can generate a reply.`
+                  : `Sending messages in this mode sends your chat text and any attached context to ${formatConsentCompanyList(pendingAiConsent.providers)} so they can generate replies.`}
+              </p>
+              <div className="mt-2.5 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={handleAiConsentCancel}
+                  data-testid="ai-consent-cancel"
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAiConsentContinue}
+                  data-testid="ai-consent-continue"
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors cursor-pointer"
+                >
+                  Continue
+                </button>
+              </div>
             </div>
           )}
           {/* Row 2: stacked composer card (full-width input above action toolbar) */}
@@ -4061,7 +5540,7 @@ export function ChatPanel() {
                 onChange={(e) => handleInputChange(e.target.value)}
                 onKeyDown={handleInputKeyDown}
                 onPaste={handlePaste}
-                className="w-full block bg-transparent px-3.5 pt-3 pb-1.5 min-h-[56px] max-h-[160px] overflow-y-auto resize-none leading-5 text-sm text-slate-700 dark:text-slate-300 placeholder:text-slate-400 outline-none"
+                className="w-full block bg-transparent px-3.5 pt-3 pb-1.5 min-h-[56px] max-h-[160px] overflow-y-auto resize-none leading-5 text-[16px] lg:text-sm text-slate-700 dark:text-slate-300 placeholder:text-slate-400 outline-none"
                 placeholder={
                   replyingTo
                     ? 'Type your reply...'
@@ -4095,7 +5574,17 @@ export function ChatPanel() {
                 >
                   <Icon name="attach_file" className="text-lg" />
                 </button>
-                {speechSupported && (
+                <button
+                  type="button"
+                  onClick={() => imageFileInputRef.current?.click()}
+                  className={`p-1.5 transition-colors rounded-lg ${pendingImage ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                  aria-label="Add an image"
+                  title="Add an image"
+                  data-testid="image-upload-btn"
+                >
+                  <Icon name="add_photo_alternate" className="text-lg" />
+                </button>
+                {speechSupported && !isNativeIos() && (
                   <button
                     type="button"
                     onClick={toggleSpeech}
@@ -4251,6 +5740,13 @@ export function ChatPanel() {
         )}
       </div>
       <ConfirmModal {...confirmProps} />
+      {memoryDrawerOpen && (
+        <MemoryDrawer
+          open={memoryDrawerOpen}
+          onClose={() => setMemoryDrawerOpen(false)}
+          onMutated={() => setMemoryRefreshKey((k) => k + 1)}
+        />
+      )}
       {/* Needle (task) quick-add modal triggered by /needle slash command */}
       <QuickAddTaskModal open={showNeedleModal} onClose={() => setShowNeedleModal(false)} />
       {/* Spec wizard modal triggered by /spec slash command */}

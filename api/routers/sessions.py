@@ -16,9 +16,10 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
 
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 
 from config import OSTK_DIR
+from services import live_chats
 from services.ostk import get_effective_root
 from services.runtime_sessions import (
     _normalize_path_key,
@@ -1265,3 +1266,37 @@ async def get_active_sessions(include_external: Optional[bool] = Query(default=N
         "active_count": sum(1 for s in sessions if s.get("status") == "active"),
         "idle_count": sum(1 for s in sessions if s.get("status") == "idle"),
     }
+
+
+# ---------------------------------------------------------------------------
+# Today's chats from Claude, Codex, and Gemini, readable in the app (→3287)
+# ---------------------------------------------------------------------------
+#
+# Kept under /api/sessions/ so paired phones follow the same rule as Recall:
+# full-control phones can read them, view-only and task-only phones cannot.
+
+
+@router.get("/sessions/chats")
+async def list_live_chats():
+    """Chats used in the last day across Claude Code, Codex, Antigravity, and Gemini CLI."""
+    result, live = await asyncio.gather(
+        asyncio.to_thread(live_chats.list_chats),
+        discover_external_runtime_sessions(),
+    )
+    return live_chats.with_live_claude(result, live)
+
+
+@router.get("/sessions/chats/{source}/{chat_id}")
+async def read_live_chat(
+    source: str,
+    chat_id: str,
+    before: Optional[int] = Query(default=None, ge=0),
+    limit: int = Query(default=live_chats.DEFAULT_LIMIT, ge=1, le=live_chats.MAX_LIMIT),
+):
+    """Newest messages of one chat. Pass ``before`` (the last ``earlier`` value) for older ones."""
+    try:
+        return await asyncio.to_thread(live_chats.read_chat, source, chat_id, before, limit)
+    except live_chats.ChatNotFound as exc:
+        raise HTTPException(
+            status_code=404, detail="This chat is no longer on your computer, or it could not be opened."
+        ) from exc

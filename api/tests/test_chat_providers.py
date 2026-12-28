@@ -4964,3 +4964,381 @@ class TestAgentAnthropicCurrentModel:
             assert model_used is not None and "20250514" not in model_used, (
                 f"Stale model date in plan mode: {model_used}"
             )
+
+
+class TestAccuratePerProviderBackendActive:
+    """Verify _send_backend_active and per-provider branches emit accurate labels."""
+
+    @pytest.mark.parametrize(
+        "backend,expected_label",
+        [
+            ("claude_code", "Powered by your Claude subscription"),
+            ("anthropic_api", "Using Anthropic API"),
+            ("codex", "Powered by Codex"),
+            ("codex_app_server", "Powered by Codex"),
+            ("gemini_antigravity", "Powered by Gemini (Google plan)"),
+            ("gemini_cli", "Powered by Gemini CLI"),
+            ("gemini_vertex", "Powered by Gemini (Vertex)"),
+            ("gemini_api", "Powered by Gemini API"),
+            ("multi_model", "Asking models side by side"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_send_backend_active_maps_all_pathways_accurately(self, backend, expected_label):
+        from services.chat_providers import _send_backend_active
+
+        ws = FakeWebSocket()
+        await _send_backend_active(ws, backend, tab_id="tab-1", provider="test", model_id="m1", model_label="M1")
+        assert len(ws.messages) == 1
+        frame = ws.messages[0]
+        assert frame["type"] == "backend_active"
+        assert frame["tab_id"] == "tab-1"
+        assert frame["data"]["name"] == backend
+        assert frame["data"]["label"] == expected_label
+        assert frame["data"]["provider"] == "test"
+        assert frame["data"]["model_id"] == "m1"
+        assert frame["data"]["model_label"] == "M1"
+        assert "chatgpt plan" not in expected_label.lower()
+
+    @pytest.mark.asyncio
+    async def test_stream_gemini_emits_exact_backend_active_per_branch(self):
+        from services import antigravity_provider, chat_providers, gemini_cli_provider
+
+        svc = chat_providers.ChatService()
+        msgs = [{"role": "user", "content": "hi"}]
+
+        # Antigravity branch
+        ws_ag = FakeWebSocket()
+        with (
+            patch.object(antigravity_provider, "status", AsyncMock(return_value="ready")),
+            patch.object(antigravity_provider, "stream_chat", AsyncMock(return_value="ok")),
+            patch.object(chat_providers, "_resolve_api_key", AsyncMock(return_value="")),
+            patch.object(chat_providers, "_maybe_match_template", AsyncMock(return_value=None)),
+        ):
+            await svc.stream_gemini(msgs, ws_ag, gemini_pathway="antigravity", tab_id="t1")
+        ag_ba = [m for m in ws_ag.messages if m.get("type") == "backend_active"]
+        assert len(ag_ba) == 1
+        assert ag_ba[0]["data"]["name"] == "gemini_antigravity"
+        assert ag_ba[0]["data"]["label"] == "Powered by Gemini (Google plan)"
+
+        # Gemini CLI branch
+        ws_cli = FakeWebSocket()
+        with (
+            patch.object(gemini_cli_provider, "is_gemini_cli_available", AsyncMock(return_value=True)),
+            patch.object(gemini_cli_provider, "stream_chat", AsyncMock(return_value="ok")),
+            patch.object(chat_providers, "_resolve_api_key", AsyncMock(return_value="")),
+            patch.object(chat_providers, "_maybe_match_template", AsyncMock(return_value=None)),
+        ):
+            await svc.stream_gemini(msgs, ws_cli, gemini_pathway="gemini_cli", tab_id="t2")
+        cli_ba = [m for m in ws_cli.messages if m.get("type") == "backend_active"]
+        assert len(cli_ba) == 1
+        assert cli_ba[0]["data"]["name"] == "gemini_cli"
+        assert cli_ba[0]["data"]["label"] == "Powered by Gemini CLI"
+
+        # Vertex branch
+        ws_vx = FakeWebSocket()
+        with (
+            patch.object(antigravity_provider, "status", AsyncMock(return_value="not_installed")),
+            patch("services.provider_detection.detect_vertex_gemini", AsyncMock(return_value={"available": True, "project": "p", "location": "us"})),
+            patch.object(svc, "_stream_gemini_vertex", AsyncMock(return_value="ok")),
+            patch.object(chat_providers, "_resolve_api_key", AsyncMock(return_value="")),
+            patch.object(chat_providers, "_maybe_match_template", AsyncMock(return_value=None)),
+            patch.object(chat_providers.settings_store, "get", side_effect=lambda k, d=None: False if k == "gemini_plan_seen" else d),
+        ):
+            await svc.stream_gemini(msgs, ws_vx, gemini_pathway="auto", tab_id="t3")
+        vx_ba = [m for m in ws_vx.messages if m.get("type") == "backend_active"]
+        assert len(vx_ba) == 1
+        assert vx_ba[0]["data"]["name"] == "gemini_vertex"
+        assert vx_ba[0]["data"]["label"] == "Powered by Gemini (Vertex)"
+
+
+class TestCodexDynamicToolsWiring:
+    """Verify stream_codex passes dynamicTools and turn context only when tools are enabled."""
+
+    @pytest.mark.asyncio
+    async def test_stream_codex_readonly_by_default_and_in_plan_mode(self):
+        from services import chat_providers, codex_provider
+
+        svc = chat_providers.ChatService()
+        captured: list[dict] = []
+
+        async def _fake_codex(messages, websocket, system_prompt=None, tab_id="", model=None, dynamic_tools=None, tool_runner=None, **_kw):
+            captured.append({
+                "system_prompt": system_prompt,
+                "dynamic_tools": dynamic_tools,
+                "tool_runner": tool_runner,
+            })
+            return "ok"
+
+        with patch.object(codex_provider, "stream_chat", side_effect=_fake_codex):
+            await svc.stream_codex([{"role": "user", "content": "hi"}], FakeWebSocket(), tab_id="t1")
+            await svc.stream_codex([{"role": "user", "content": "hi"}], FakeWebSocket(), tab_id="t1", use_tools=True, plan_mode=True)
+
+        assert len(captured) == 2
+        for entry in captured:
+            assert entry["dynamic_tools"] is None
+            assert entry["tool_runner"] is None
+            assert "no tools on this turn" in (entry["system_prompt"] or "")
+
+    @pytest.mark.asyncio
+    async def test_stream_codex_passes_dynamic_tools_and_sets_contexts_when_enabled(self):
+        from services import chat_providers, codex_provider
+        from services.parked_tasks_store import parked_tasks_store
+        from services.tool_executor import current_provider, current_tab_id, execute_tool
+
+        svc = chat_providers.ChatService()
+        observed: dict = {}
+
+        async def _fake_codex(messages, websocket, system_prompt=None, tab_id="", model=None, dynamic_tools=None, tool_runner=None, **_kw):
+            observed["system_prompt"] = system_prompt
+            observed["dynamic_tools"] = dynamic_tools
+            observed["tool_runner"] = tool_runner
+            observed["parked_tab"] = parked_tasks_store.ctx_tab_id()
+            observed["exec_provider"] = current_provider.get()
+            observed["exec_tab"] = current_tab_id.get()
+            return "done"
+
+        with (
+            patch("services.policy_enforcement.get_isolation_level", return_value="open"),
+            patch.object(codex_provider, "stream_chat", side_effect=_fake_codex),
+        ):
+            out = await svc.stream_codex(
+                [{"role": "user", "content": "check files"}],
+                FakeWebSocket(),
+                tab_id="tab-codex-1",
+                use_tools=True,
+                plan_mode=False,
+            )
+
+        assert out == "done"
+        assert observed["tool_runner"] is execute_tool
+        assert observed["parked_tab"] == "tab-codex-1"
+        assert observed["exec_provider"] == "codex"
+        assert observed["exec_tab"] == "tab-codex-1"
+        assert isinstance(observed["dynamic_tools"], list) and len(observed["dynamic_tools"]) > 0
+        sample = observed["dynamic_tools"][0]
+        assert sample["type"] == "function"
+        assert "name" in sample and "description" in sample and "inputSchema" in sample
+        assert "delegate_to_model" in (observed["system_prompt"] or "")
+        assert "Act directly with your tools" in (observed["system_prompt"] or "")
+
+
+class TestGeminiApiToolLoopAndCliWiring:
+    """Verify Gemini CLI kwargs forwarding, Antigravity read-only, and Direct API tool loop."""
+
+    @pytest.mark.asyncio
+    async def test_gemini_cli_receives_use_tools_and_plan_mode(self):
+        from services import chat_providers, gemini_cli_provider
+
+        svc = chat_providers.ChatService()
+        calls: list[dict] = []
+
+        async def _fake_cli(messages, websocket, system_prompt=None, tab_id="", model=None, use_tools=True, plan_mode=False, **_kw):
+            calls.append({
+                "system_prompt": system_prompt,
+                "use_tools": use_tools,
+                "plan_mode": plan_mode,
+            })
+            return "ok"
+
+        with (
+            patch.object(gemini_cli_provider, "is_gemini_cli_available", AsyncMock(return_value=True)),
+            patch.object(gemini_cli_provider, "stream_chat", side_effect=_fake_cli),
+            patch.object(chat_providers, "_resolve_api_key", AsyncMock(return_value="")),
+            patch.object(chat_providers, "_maybe_match_template", AsyncMock(return_value=None)),
+        ):
+            await svc.stream_gemini(
+                [{"role": "user", "content": "edit file"}],
+                FakeWebSocket(),
+                gemini_pathway="gemini_cli",
+                use_tools=True,
+                plan_mode=False,
+            )
+            await svc.stream_gemini(
+                [{"role": "user", "content": "plan refactor"}],
+                FakeWebSocket(),
+                gemini_pathway="gemini_cli",
+                use_tools=True,
+                plan_mode=True,
+            )
+
+        assert calls[0]["use_tools"] is True
+        assert calls[0]["plan_mode"] is False
+        assert "tool access on this turn" in (calls[0]["system_prompt"] or "")
+        assert calls[1]["use_tools"] is False
+        assert calls[1]["plan_mode"] is True
+
+    @pytest.mark.asyncio
+    async def test_antigravity_stays_readonly_even_when_use_tools_true(self):
+        from services import antigravity_provider, chat_providers
+
+        svc = chat_providers.ChatService()
+        captured_prompt: list[str] = []
+
+        async def _fake_ag(messages, websocket, system_prompt=None, tab_id="", **_kw):
+            captured_prompt.append(system_prompt or "")
+            return "ok"
+
+        with (
+            patch.object(antigravity_provider, "status", AsyncMock(return_value="ready")),
+            patch.object(antigravity_provider, "stream_chat", side_effect=_fake_ag),
+            patch.object(chat_providers, "_resolve_api_key", AsyncMock(return_value="")),
+            patch.object(chat_providers, "_maybe_match_template", AsyncMock(return_value=None)),
+        ):
+            await svc.stream_gemini(
+                [{"role": "user", "content": "edit file"}],
+                FakeWebSocket(),
+                gemini_pathway="antigravity",
+                use_tools=True,
+                plan_mode=False,
+            )
+
+        assert captured_prompt
+        assert "you cannot take actions" in captured_prompt[0]
+
+    @pytest.mark.asyncio
+    async def test_direct_gemini_api_runs_function_calling_loop_with_actor_tag(self):
+        from types import SimpleNamespace
+        from services import chat_providers
+        from services.parked_tasks_store import parked_tasks_store
+        from services.tool_executor import current_provider
+
+        svc = chat_providers.ChatService()
+        ws = FakeWebSocket()
+        created_configs: list = []
+        sent_payloads: list = []
+        exec_observed: dict = {}
+
+        class _FakeStream:
+            def __init__(self, chunks, finish_reason="STOP"):
+                self._chunks = chunks
+                self.candidates = [SimpleNamespace(finish_reason=SimpleNamespace(name=finish_reason))]
+                self.prompt_feedback = None
+                self.usage_metadata = SimpleNamespace(prompt_token_count=10, candidates_token_count=5)
+
+            def __iter__(self):
+                return iter(self._chunks)
+
+        round1_chunk = SimpleNamespace(
+            function_calls=[SimpleNamespace(id="call-1", name="read_file", args={"path": "README.md"})],
+            candidates=[],
+        )
+        round2_chunk = SimpleNamespace(
+            text="README contains yourOS docs.",
+            function_calls=None,
+            candidates=[],
+        )
+
+        streams = [_FakeStream([round1_chunk]), _FakeStream([round2_chunk])]
+
+        class _FakeChat:
+            def send_message_stream(self, payload):
+                sent_payloads.append(payload)
+                return streams.pop(0)
+
+        class _FakeClient:
+            def __init__(self, api_key=""):
+                self.chats = SimpleNamespace(create=self._create_chat)
+
+            def _create_chat(self, *, model, history, config):
+                created_configs.append(config)
+                return _FakeChat()
+
+        async def _fake_execute_tool(name: str, args: dict) -> str:
+            exec_observed["name"] = name
+            exec_observed["args"] = args
+            exec_observed["provider"] = current_provider.get()
+            exec_observed["tab_id"] = parked_tasks_store.ctx_tab_id()
+            return "file body from README"
+
+        chat_providers._clear_gemini_client_cache()
+        try:
+            with (
+                patch("services.policy_enforcement.get_isolation_level", return_value="open"),
+                patch.object(chat_providers, "_resolve_api_key", AsyncMock(return_value="test-gem-key")),
+                patch.object(chat_providers, "_maybe_match_template", AsyncMock(return_value=None)),
+                patch.object(chat_providers, "execute_tool", side_effect=_fake_execute_tool),
+                patch("google.genai.Client", _FakeClient),
+            ):
+                result = await svc.stream_gemini(
+                    [{"role": "user", "content": "Read README.md"}],
+                    ws,
+                    gemini_pathway="api_key",
+                    tab_id="tab-gem-tools",
+                    use_tools=True,
+                    plan_mode=False,
+                )
+        finally:
+            chat_providers._clear_gemini_client_cache()
+
+        assert result == "README contains yourOS docs."
+        assert len(created_configs) == 1
+        assert getattr(created_configs[0], "tools", None)
+        assert exec_observed == {
+            "name": "read_file",
+            "args": {"path": "README.md"},
+            "provider": "gemini",
+            "tab_id": "tab-gem-tools",
+        }
+        ba_frames = [m for m in ws.messages if m.get("type") == "backend_active"]
+        assert ba_frames and ba_frames[0]["data"]["name"] == "gemini_api"
+        tu_frames = [m for m in ws.messages if m.get("type") == "tool_use"]
+        tr_frames = [m for m in ws.messages if m.get("type") == "tool_result"]
+        assert len(tu_frames) == 1
+        assert tu_frames[0]["data"] == {
+            "id": "call-1",
+            "tool": "read_file",
+            "input": {"path": "README.md"},
+            "actor": "gemini",
+        }
+        assert len(tr_frames) == 1
+        assert tr_frames[0]["data"]["actor"] == "gemini"
+        assert tr_frames[0]["data"]["result"] == "file body from README"
+        assert any(m.get("type") == "done" for m in ws.messages)
+
+
+class TestAgentAnthropicActorTagging:
+    """Verify agent_anthropic tags tool_use and tool_result frames with actor='claude'."""
+
+    @pytest.mark.asyncio
+    async def test_agent_anthropic_tags_tool_events_with_claude_actor(self):
+        from services.chat_providers import ChatService
+
+        ws = FakeWebSocket()
+        svc = ChatService()
+
+        tool_block = MagicMock()
+        tool_block.type = "tool_use"
+        tool_block.id = "tu-1"
+        tool_block.name = "read_file"
+        tool_block.input = {"path": "README.md"}
+
+        resp1 = MagicMock()
+        resp1.content = [tool_block]
+        resp1.usage = MagicMock(input_tokens=10, output_tokens=5, cache_creation_input_tokens=0, cache_read_input_tokens=0)
+
+        text_block = MagicMock()
+        text_block.type = "text"
+        text_block.text = "Done."
+        resp2 = MagicMock()
+        resp2.content = [text_block]
+        resp2.usage = MagicMock(input_tokens=15, output_tokens=3, cache_creation_input_tokens=0, cache_read_input_tokens=0)
+
+        fake_client = MagicMock()
+        fake_client.messages.create = AsyncMock(side_effect=[resp1, resp2])
+
+        with (
+            patch("services.chat_providers._resolve_chat_backend", AsyncMock(return_value="anthropic_api")),
+            patch("services.chat_providers._resolve_api_key", AsyncMock(return_value="test-key")),
+            patch("services.chat_providers._maybe_match_template", AsyncMock(return_value=None)),
+            patch("services.chat_providers._get_anthropic_client", return_value=fake_client),
+            patch("services.chat_providers.execute_tool", AsyncMock(return_value="readme text")),
+            patch("services.chat_providers.settings_store") as mock_ss,
+        ):
+            mock_ss.get.side_effect = lambda k, d=None: [] if k == "mcp_servers" else d
+            await svc.agent_anthropic([{"role": "user", "content": "read readme"}], ws)
+
+        tu = [m for m in ws.messages if m.get("type") == "tool_use"]
+        tr = [m for m in ws.messages if m.get("type") == "tool_result"]
+        assert len(tu) == 1 and tu[0]["data"]["actor"] == "claude"
+        assert len(tr) == 1 and tr[0]["data"]["actor"] == "claude"

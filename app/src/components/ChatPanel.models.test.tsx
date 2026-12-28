@@ -73,4 +73,46 @@ describe('ChatPanel with three models', () => {
     expect(within(group).getAllByText(/^from /).map((e) => e.textContent)).toEqual(['from claude', 'from gemini', 'from codex'])
     expect(screen.getAllByText(/^from /)).toHaveLength(4)
   })
+
+  it('applies Codex amber styling and keeps historical bubble model labels immutable when the picker changes', async () => {
+    open('ready', [
+      { id: 'u1', role: 'user', content: 'first ask' },
+      {
+        id: 'm-claude',
+        role: 'assistant',
+        model: 'claude',
+        model_id: 'claude-opus-5-5',
+        model_label: 'Opus 5.5',
+        content: 'from opus',
+      },
+      { id: 'u2', role: 'user', content: 'second ask' },
+      {
+        id: 'm-codex',
+        role: 'assistant',
+        model: 'Codex',
+        modelId: 'gpt-6.3-astra',
+        modelLabel: 'GPT-6.3-Astra',
+        executionProviders: ['Codex'],
+        content: 'from codex',
+      },
+    ])
+
+    const claudeLabel = await screen.findByTestId('msg-model-label-m-claude')
+    expect(claudeLabel).toHaveTextContent('Opus 5.5')
+
+    const codexLabel = screen.getByTestId('msg-model-label-m-codex')
+    expect(codexLabel).toHaveTextContent('GPT-6.3-Astra')
+
+    // Legacy camelCase executionProviders normalized and rendered.
+    const codexBubble = screen.getByTestId('bubble-m-codex')
+    expect(within(codexBubble).getByTestId('execution-provider-badge')).toHaveTextContent('Actions: Codex')
+    // Codex bubble receives amber surface styling from MODEL_BG.
+    expect(codexBubble.innerHTML).toContain('bg-amber-500/10')
+    expect(codexBubble.innerHTML).toContain('border-amber-500/30')
+
+    // Switching the live model picker to Haiku 5.5 must NOT rewrite the older Opus 5.5 bubble.
+    fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+    fireEvent.click(await screen.findByTestId('chat-model-option-claude-haiku-5-5'))
+    expect(screen.getByTestId('msg-model-label-m-claude')).toHaveTextContent('Opus 5.5')
+  })
 })

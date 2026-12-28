@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import {
   ChatModelPicker,
   resetChatOptionsCacheForTests,
+  resolveModelDisplayLabel,
 } from './ChatModelPicker'
 import { api } from '../lib/api'
 
@@ -101,7 +102,12 @@ describe('ChatModelPicker', () => {
     expect(trigger).toHaveTextContent('Plan')
     expect(screen.queryByTestId('chat-model-picker-popover')).toBeNull()
 
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('/api/models/chat-options'))
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/models/chat-options',
+        expect.objectContaining({ method: 'GET' }),
+      ),
+    )
     expect(api.get).not.toHaveBeenCalled()
 
     fireEvent.click(trigger)
@@ -264,7 +270,12 @@ describe('ChatModelPicker', () => {
       />,
     )
 
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('/api/models/chat-options'))
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/models/chat-options',
+        expect.objectContaining({ method: 'GET' }),
+      ),
+    )
 
     const trigger = screen.getByTestId('chat-model-picker-trigger')
     expect(trigger.className).toContain('max-w-[200px]')
@@ -275,19 +286,24 @@ describe('ChatModelPicker', () => {
     expect(popover.className).not.toContain('left-0')
   })
 
-  it('does not poison module-global cachedCatalog when initial fetch fails so subsequent mounts retry and load server models', async () => {
+  it('does not cache fallback options permanently when initial fetch fails, retrying on open and remount', async () => {
+    const customCatalog = {
+      ...MOCK_CHAT_OPTIONS,
+      claude: {
+        default: 'claude-custom-live',
+        models: [
+          { id: 'claude-custom-live', label: 'Claude Custom Live', tier: 'opus' },
+          ...MOCK_CHAT_OPTIONS.claude.models,
+        ],
+      },
+    }
+
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce({ ok: false, status: 503 } as Response)
-      .mockResolvedValueOnce({
+      .mockRejectedValueOnce(new Error('backend still starting'))
+      .mockResolvedValue({
         ok: true,
-        json: async () => ({
-          ...MOCK_CHAT_OPTIONS,
-          claude: {
-            default: 'claude-custom-live',
-            models: [{ id: 'claude-custom-live', label: 'Claude Live Server', tier: 'sonnet' }],
-          },
-        }),
+        json: async () => customCatalog,
       } as Response)
 
     const { unmount } = render(
@@ -303,12 +319,39 @@ describe('ChatModelPicker', () => {
     )
 
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
-    expect(screen.getByTestId('chat-model-picker-trigger')).toHaveTextContent('Sonnet 5.5')
+    const trigger = screen.getByTestId('chat-model-picker-trigger')
+    // Uses fallback on initial failed load.
+    expect(trigger).toHaveTextContent('Sonnet 5.5')
+
+    // Opening the picker after the backend finishes starting retries /api/models/chat-options.
+    fireEvent.click(trigger)
+    await screen.findByTestId('chat-model-option-claude-custom-live')
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    expect(trigger).toHaveTextContent('Claude Custom Live')
+
+    // Once a real response succeeds, subsequent opens reuse cachedCatalog without extra fetches.
+    fireEvent.click(trigger)
+    fireEvent.click(trigger)
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
     unmount()
 
-    render(
+    // Also verify HTTP 503 non-ok response does not poison cachedCatalog across remounts.
+    resetChatOptionsCacheForTests()
+    fetchSpy.mockReset()
+    fetchSpy
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        json: async () => ({}),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => MOCK_CHAT_OPTIONS,
+      } as Response)
+
+    const firstMount = render(
       <ChatModelPicker
-        provider="claude"
+        provider="codex"
         selectedModelId=""
         onSelectModel={vi.fn()}
         claudePathway="auto"
@@ -317,10 +360,73 @@ describe('ChatModelPicker', () => {
         onSelectGeminiPathway={vi.fn()}
       />,
     )
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
+    firstMount.unmount()
 
-    await waitFor(() => {
-      expect(fetchSpy).toHaveBeenCalledTimes(2)
-      expect(screen.getByTestId('chat-model-picker-trigger')).toHaveTextContent('Claude Live Server')
+    render(
+      <ChatModelPicker
+        provider="codex"
+        selectedModelId=""
+        onSelectModel={vi.fn()}
+        claudePathway="auto"
+        onSelectClaudePathway={vi.fn()}
+        geminiPathway="auto"
+        onSelectGeminiPathway={vi.fn()}
+      />,
+    )
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+    expect(await screen.findByTestId('chat-model-option-gpt-5.3-codex')).toBeInTheDocument()
+  })
+
+  describe('resolveModelDisplayLabel', () => {
+    it('normalizes provider casing and resolves known fallback models', () => {
+      expect(resolveModelDisplayLabel('Claude', 'claude-opus-5-5')).toBe('Opus 5.5')
+      expect(resolveModelDisplayLabel('GEMINI', 'gemini-3.1-pro')).toBe('Gemini 3.1 Pro')
+      expect(resolveModelDisplayLabel('Codex', 'gpt-6.3-astra')).toBe('GPT-6.3-Astra')
+    })
+
+    it('falls back to the provider default model label when modelId is empty or missing', () => {
+      expect(resolveModelDisplayLabel('claude', '')).toBe('Sonnet 5.5')
+      expect(resolveModelDisplayLabel('gemini', null)).toBe('Gemini 3.1 Pro')
+      expect(resolveModelDisplayLabel('codex')).toBe('GPT-6.3-Astra')
+    })
+
+    it('prefers live cached catalog labels over fallback options', async () => {
+      mockFetchOk({
+        ...MOCK_CHAT_OPTIONS,
+        codex: {
+          default: 'gpt-7.0-nova',
+          models: [
+            { id: 'gpt-7.0-nova', label: 'GPT-7.0 Nova Preview', tier: 'flagship' },
+          ],
+        },
+      })
+
+      render(
+        <ChatModelPicker
+          provider="codex"
+          selectedModelId=""
+          onSelectModel={vi.fn()}
+          claudePathway="auto"
+          onSelectClaudePathway={vi.fn()}
+          geminiPathway="auto"
+          onSelectGeminiPathway={vi.fn()}
+        />,
+      )
+
+      await waitFor(() => {
+        expect(resolveModelDisplayLabel('codex', 'gpt-7.0-nova')).toBe('GPT-7.0 Nova Preview')
+      })
+      expect(resolveModelDisplayLabel('CODEX', '')).toBe('GPT-7.0 Nova Preview')
+    })
+
+    it('formats newly released unknown model IDs cleanly and returns null for unknown providers', () => {
+      expect(resolveModelDisplayLabel('codex', 'gpt-6.4-aurora')).toBe('GPT-6.4-Aurora')
+      expect(resolveModelDisplayLabel('gemini', 'gemini-4.0-ultra')).toBe('Gemini 4.0 Ultra')
+      expect(resolveModelDisplayLabel('claude', 'claude-sonnet-6-0')).toBe('Sonnet 6.0')
+      expect(resolveModelDisplayLabel('myos', 'anything')).toBeNull()
+      expect(resolveModelDisplayLabel('', 'gpt-6.3-astra')).toBeNull()
     })
   })
 })

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { apiFetch } from '../lib/remoteCsrf'
 
 const POLL_MS = 30_000
 
@@ -20,7 +21,8 @@ export function useTimeStatus(opKind: string): TimeEstimate | null {
 
     const fetchEstimate = async () => {
       try {
-        const res = await fetch(`/api/time/estimate/${encodeURIComponent(opKind)}`)
+        const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
+        const res = await doFetch(`/api/time/estimate/${encodeURIComponent(opKind)}`)
         if (!res.ok) return
         const data: { estimate_sec: number | null } = await res.json()
         if (!cancelled) {
@@ -31,7 +33,7 @@ export function useTimeStatus(opKind: string): TimeEstimate | null {
           )
         }
       } catch {
-        // Network error — keep previous value, retry on next tick
+        // Network error: keep previous value, retry on next tick
       }
       if (!cancelled) {
         timer = setTimeout(fetchEstimate, POLL_MS)

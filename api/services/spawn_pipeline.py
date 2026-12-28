@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,8 +41,26 @@ class MergeConflictError(ValueError):
     """Raised when merging an agent branch produces conflicts and is aborted."""
 
 
+class MergeBlockedError(ValueError):
+    """Raised when a merge is blocked by commit drift, dirty worktree, or review gate."""
+
+
 class BranchNotFoundError(ValueError):
     """Raised when the requested agent branch does not exist in the target repo."""
+
+
+_REPO_MERGE_LOCKS_GUARD = threading.Lock()
+_REPO_MERGE_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_repo_merge_lock(repo: Path) -> threading.Lock:
+    key = str(repo)
+    with _REPO_MERGE_LOCKS_GUARD:
+        lock = _REPO_MERGE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _REPO_MERGE_LOCKS[key] = lock
+        return lock
 
 
 @dataclass
@@ -298,15 +317,32 @@ def _determine_target_branch(
     raise ValueError(f"Could not determine target branch for merge in {repo_root}")
 
 
+def _worktree_is_dirty(wt_path: Path) -> bool:
+    wt_status = _run_git(wt_path, "status", "--porcelain")
+    if wt_status.returncode != 0:
+        return True
+    for raw_line in wt_status.stdout.splitlines():
+        if not raw_line.strip():
+            continue
+        path_part = raw_line[3:].strip() if len(raw_line) >= 4 else raw_line.strip()
+        if path_part == ".ostk" or path_part.startswith(".ostk/"):
+            continue
+        return True
+    return False
+
+
 def merge_and_reap_worktree(
     repo_root: Path,
     branch_name: str,
     worktree_path: Optional[Path] = None,
     target_branch: Optional[str] = None,
+    expected_sha: Optional[str] = None,
+    require_clean_worktree: bool = False,
 ) -> dict:
     """Merge branch_name into repo_root's target branch and reap its worktree + branch.
 
-    Aborts cleanly and preserves the worktree if merge conflicts occur.
+    Aborts cleanly and preserves the worktree if merge conflicts occur, if the
+    branch moved past ``expected_sha``, or if late uncommitted edits appear.
     """
     repo = Path(os.path.abspath(os.path.expanduser(str(repo_root))))
     if not _is_valid_git_repo(repo):
@@ -316,76 +352,103 @@ def merge_and_reap_worktree(
     if not branch:
         raise ValueError("branch_name is required")
 
-    verify_branch = _run_git(repo, "rev-parse", "--verify", f"refs/heads/{branch}")
-    if verify_branch.returncode != 0:
-        raise BranchNotFoundError(f"Branch '{branch}' does not exist in {repo}")
+    exp_sha = (expected_sha or "").strip() or None
 
-    resolved_target = _determine_target_branch(repo, branch, target_branch)
-    if resolved_target == branch:
-        raise ValueError(f"Cannot merge branch '{branch}' into itself")
+    with _get_repo_merge_lock(repo):
+        verify_branch = _run_git(repo, "rev-parse", "--verify", f"refs/heads/{branch}")
+        if verify_branch.returncode != 0:
+            raise BranchNotFoundError(f"Branch '{branch}' does not exist in {repo}")
+        current_branch_sha = verify_branch.stdout.strip()
 
-    wt_path = (
-        Path(os.path.abspath(os.path.expanduser(str(worktree_path))))
-        if worktree_path is not None
-        else _discover_worktree_for_branch(repo, branch)
-    )
-
-    # Ensure repo_root has resolved_target checked out before merging.
-    cur_sym = _run_git(repo, "symbolic-ref", "--short", "HEAD")
-    if cur_sym.returncode != 0 or cur_sym.stdout.strip() != resolved_target:
-        co = _run_git(repo, "checkout", resolved_target)
-        if co.returncode != 0:
-            raise ValueError(
-                f"Could not checkout target branch '{resolved_target}' in {repo}: {co.stderr.strip()}"
+        if exp_sha and current_branch_sha != exp_sha:
+            raise MergeBlockedError(
+                f"Branch '{branch}' moved to {current_branch_sha[:12]} after approval for {exp_sha[:12]}. "
+                "Preserving branch and worktree; run review again before merging."
             )
 
-    ahead_res = _run_git(repo, "rev-list", "--count", f"{resolved_target}..{branch}")
-    if ahead_res.returncode != 0:
-        raise ValueError(
-            f"Could not compare '{resolved_target}..{branch}' in {repo}: {ahead_res.stderr.strip()}"
+        resolved_target = _determine_target_branch(repo, branch, target_branch)
+        if resolved_target == branch:
+            raise ValueError(f"Cannot merge branch '{branch}' into itself")
+
+        wt_path = (
+            Path(os.path.abspath(os.path.expanduser(str(worktree_path))))
+            if worktree_path is not None
+            else _discover_worktree_for_branch(repo, branch)
         )
-    ahead_count = int(ahead_res.stdout.strip() or "0")
 
-    already_absorbed = False
-    if ahead_count == 0:
-        already_absorbed = True
-        head_res = _run_git(repo, "rev-parse", "HEAD")
-        merged_sha = head_res.stdout.strip()
-    else:
-        email_chk = _run_git(repo, "config", "user.email")
-        git_cfg_args: list[str] = []
-        if email_chk.returncode != 0 or not email_chk.stdout.strip():
-            git_cfg_args = ["-c", "user.name=yourOS", "-c", "user.email=youros@local"]
+        if require_clean_worktree and wt_path is not None and wt_path.exists():
+            if _worktree_is_dirty(wt_path):
+                raise MergeBlockedError(
+                    "Worktree has uncommitted changes. Commit or clean them before merging."
+                )
 
-        merge_res = _run_git(repo, *git_cfg_args, "merge", "--no-edit", branch, timeout=30.0)
-        if merge_res.returncode != 0:
-            combined_out = f"{merge_res.stdout}\n{merge_res.stderr}".strip()
-            _run_git(repo, "merge", "--abort")
-            raise MergeConflictError(
-                f"Merge conflict merging '{branch}' into '{resolved_target}': {combined_out[:300]}"
+        # Ensure repo_root has resolved_target checked out before merging.
+        cur_sym = _run_git(repo, "symbolic-ref", "--short", "HEAD")
+        if cur_sym.returncode != 0 or cur_sym.stdout.strip() != resolved_target:
+            co = _run_git(repo, "checkout", resolved_target)
+            if co.returncode != 0:
+                raise ValueError(
+                    f"Could not checkout target branch '{resolved_target}' in {repo}: {co.stderr.strip()}"
+                )
+
+        merge_ref = exp_sha or branch
+        ahead_res = _run_git(repo, "rev-list", "--count", f"{resolved_target}..{merge_ref}")
+        if ahead_res.returncode != 0:
+            raise ValueError(
+                f"Could not compare '{resolved_target}..{merge_ref}' in {repo}: {ahead_res.stderr.strip()}"
             )
-        head_res = _run_git(repo, "rev-parse", "HEAD")
-        merged_sha = head_res.stdout.strip()
+        ahead_count = int(ahead_res.stdout.strip() or "0")
 
-    # Reap worktree and delete branch only after merge succeeded (or was already absorbed).
-    if wt_path is not None:
-        _run_git(repo, "worktree", "unlock", str(wt_path))
-        if wt_path.exists():
-            _run_git(repo, "worktree", "remove", "--force", str(wt_path), timeout=20.0)
-            if wt_path.exists():
-                shutil.rmtree(wt_path, ignore_errors=True)
-    _run_git(repo, "worktree", "prune")
-    _run_git(repo, "branch", "-D", branch)
+        already_absorbed = False
+        if ahead_count == 0:
+            already_absorbed = True
+            head_res = _run_git(repo, "rev-parse", "HEAD")
+            merged_sha = head_res.stdout.strip()
+        else:
+            email_chk = _run_git(repo, "config", "user.email")
+            git_cfg_args: list[str] = []
+            if email_chk.returncode != 0 or not email_chk.stdout.strip():
+                git_cfg_args = ["-c", "user.name=yourOS", "-c", "user.email=youros@local"]
 
-    return {
-        "merged": True,
-        "merged_sha": merged_sha,
-        "branch_name": branch,
-        "target_branch": resolved_target,
-        "already_absorbed": already_absorbed,
-        "reaped": True,
-        "repo_root": str(repo),
-    }
+            merge_res = _run_git(repo, *git_cfg_args, "merge", "--no-edit", merge_ref, timeout=30.0)
+            if merge_res.returncode != 0:
+                combined_out = f"{merge_res.stdout}\n{merge_res.stderr}".strip()
+                _run_git(repo, "merge", "--abort")
+                raise MergeConflictError(
+                    f"Merge conflict merging '{branch}' into '{resolved_target}': {combined_out[:300]}"
+                )
+            head_res = _run_git(repo, "rev-parse", "HEAD")
+            merged_sha = head_res.stdout.strip()
+
+        # Re-check branch head and cleanliness before reaping so late commits or edits are never destroyed.
+        safe_to_reap = True
+        if exp_sha:
+            recheck_branch = _run_git(repo, "rev-parse", "--verify", f"refs/heads/{branch}")
+            if recheck_branch.returncode != 0 or recheck_branch.stdout.strip() != exp_sha:
+                safe_to_reap = False
+        if safe_to_reap and (exp_sha or require_clean_worktree) and wt_path is not None and wt_path.exists():
+            if _worktree_is_dirty(wt_path):
+                safe_to_reap = False
+
+        if safe_to_reap:
+            if wt_path is not None:
+                _run_git(repo, "worktree", "unlock", str(wt_path))
+                if wt_path.exists():
+                    _run_git(repo, "worktree", "remove", "--force", str(wt_path), timeout=20.0)
+                    if wt_path.exists():
+                        shutil.rmtree(wt_path, ignore_errors=True)
+            _run_git(repo, "worktree", "prune")
+            _run_git(repo, "branch", "-D", branch)
+
+        return {
+            "merged": True,
+            "merged_sha": merged_sha,
+            "branch_name": branch,
+            "target_branch": resolved_target,
+            "already_absorbed": already_absorbed,
+            "reaped": safe_to_reap,
+            "repo_root": str(repo),
+        }
 
 
 def reset_to_save_point(

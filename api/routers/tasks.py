@@ -1647,6 +1647,13 @@ async def reorder_task(body: TaskReorder):
 @router.delete("/tasks/{task_id}")
 async def delete_task(task_id: str):
     # Grab the title first so we can tombstone it. Failure to look up
+    from services.review_gate import is_task_awaiting_review_merge
+    if is_task_awaiting_review_merge(task_id):
+        raise HTTPException(
+            status_code=409,
+            detail="This task is waiting for independent review and merge before it can be deleted.",
+        )
+
     # the title is not fatal, the delete still runs, we just lose the
     # resurrection guard for this one task.
     deleted_title = ""
@@ -2080,13 +2087,14 @@ async def _default_auto_spawn_unblocked(task: dict) -> Optional[str]:
     if desc:
         prompt = f"{prompt}\n\n{desc}"
 
+    from services.settings_store import is_review_gate_enabled as _is_rg_en
     spawn_body = AgentSpawn(
         name=agent_name,
         prompt=prompt,
         task=title,
         task_id=raw_tid,
         needle_id=bare_tid or None,
-        isolation="none",
+        isolation="worktree" if _is_rg_en() else "none",
         locks=["*"],
     )
 
@@ -2261,6 +2269,16 @@ async def complete_task_verified(
     import asyncio
     import inspect
     from services.git_receipts import verify_task_receipt
+
+    from services.review_gate import is_task_awaiting_review_merge
+    if is_task_awaiting_review_merge(task_id):
+        return JSONResponse(
+            status_code=409,
+            content={
+                "verified": False,
+                "detail": "Task is waiting for independent review and merge before closing.",
+            },
+        )
 
     repo_root, wt_path, resolved_branch, resolved_base, resolved_agent = _resolve_receipt_context(
         task_id=task_id,

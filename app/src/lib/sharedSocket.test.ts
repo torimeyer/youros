@@ -1,9 +1,50 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+
+const capMock = vi.hoisted(() => ({
+  isNativePlatform: false,
+  keychainStore: new Map<string, string>(),
+}))
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => capMock.isNativePlatform,
+  },
+  registerPlugin: (name: string) => {
+    if (name === 'Keychain') {
+      return {
+        get: async ({ key }: { key: string }) => ({
+          value: capMock.keychainStore.get(key) ?? null,
+        }),
+        set: async ({ key, value }: { key: string; value: string }) => {
+          capMock.keychainStore.set(key, value)
+        },
+        delete: async ({ key }: { key: string }) => {
+          capMock.keychainStore.delete(key)
+        },
+      }
+    }
+    return {}
+  },
+}))
+
+vi.mock('@capacitor/app', () => ({
+  App: {
+    addListener: vi.fn().mockResolvedValue({ remove: vi.fn().mockResolvedValue(undefined) }),
+  },
+}))
+
 import {
   subscribeSharedSocket,
+  closeAllSharedSockets,
   _activeChannelCount,
   _resetSharedSockets,
 } from './sharedSocket'
+import {
+  bumpSessionEpoch,
+  resetNativeAuthForTests,
+  saveNativePairing,
+} from './serverOrigin'
+import { enterDemoMode, exitDemoMode } from './demoMode'
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = []
@@ -157,5 +198,135 @@ describe('sharedSocket — one socket per channel', () => {
     off2()
     expect(_activeChannelCount()).toBe(0)
     expect(liveCount()).toBe(0)
+  })
+})
+
+describe('sharedSocket native iOS tickets, origin isolation, and closeAllSharedSockets', () => {
+  beforeEach(() => {
+    exitDemoMode()
+    resetNativeAuthForTests()
+    capMock.isNativePlatform = false
+    capMock.keychainStore.clear()
+    FakeWebSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+  })
+
+  afterEach(() => {
+    _resetSharedSockets()
+    exitDemoMode()
+    resetNativeAuthForTests()
+    capMock.isNativePlatform = false
+    capMock.keychainStore.clear()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('deduplicates simultaneous subscribers on native iOS into 1 ws-ticket fetch and 1 socket', async () => {
+    capMock.isNativePlatform = true
+    await saveNativePairing('https://mac-a.tail123.ts.net', 'tok-a')
+
+    let resolveTicket!: (res: Response) => void
+    const fetchMock = vi.fn().mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveTicket = resolve
+        }),
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    const seenA: unknown[] = []
+    const seenB: unknown[] = []
+    const offA = subscribeSharedSocket('/api/ws/notifications', { onMessage: (d) => seenA.push(d) })
+    const offB = subscribeSharedSocket('/api/ws/notifications', { onMessage: (d) => seenB.push(d) })
+
+    // Only ONE ticket request should be fired while both subscribers attach.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://mac-a.tail123.ts.net/api/remote-access/ws-ticket',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'omit',
+        redirect: 'error',
+        headers: expect.objectContaining({ Authorization: 'Bearer tok-a' }),
+      }),
+    )
+
+    resolveTicket(
+      new Response(JSON.stringify({ ticket: 'tkt-shared-1', expires_in: 30 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    await vi.waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(1)
+    })
+
+    const ws = FakeWebSocket.instances[0]
+    expect(ws.url).toBe('wss://mac-a.tail123.ts.net/api/ws/notifications?ticket=tkt-shared-1')
+    ws.triggerOpen()
+    ws.triggerMessage({ type: 'snapshot', notifications: [] })
+    expect(seenA).toHaveLength(1)
+    expect(seenB).toHaveLength(1)
+
+    offA()
+    offB()
+  })
+
+  it('closeAllSharedSockets closes live sockets, cancels reconnects, and discards in-flight Mac A tickets on Mac switch', async () => {
+    vi.useFakeTimers()
+    capMock.isNativePlatform = true
+    await saveNativePairing('https://mac-a.tail123.ts.net', 'tok-a')
+
+    let resolveMacATicket!: (res: Response) => void
+    const fetchMock = vi.fn().mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveMacATicket = resolve
+        }),
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    subscribeSharedSocket('/api/ws/dashboard/data', {})
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // Switch Macs: closeAllSharedSockets + bumpSessionEpoch + save Mac B
+    closeAllSharedSockets()
+    bumpSessionEpoch()
+    await saveNativePairing('https://mac-b.tail123.ts.net', 'tok-b')
+
+    // Late resolution of Mac A's ticket MUST NOT open a socket!
+    resolveMacATicket(
+      new Response(JSON.stringify({ ticket: 'late-mac-a-ticket' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(FakeWebSocket.instances).toHaveLength(0)
+
+    // Now subscribing on Mac B opens a fresh channel keyed to Mac B
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ticket: 'mac-b-ticket' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    const offB = subscribeSharedSocket('/api/ws/dashboard/data', {})
+    await vi.waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(1)
+    })
+    expect(FakeWebSocket.instances[0].url).toBe(
+      'wss://mac-b.tail123.ts.net/api/ws/dashboard/data?ticket=mac-b-ticket',
+    )
+    offB()
+  })
+
+  it('does not open real WebSockets while Demo Mode is active', () => {
+    enterDemoMode()
+    const off = subscribeSharedSocket('/api/ws/notifications', {})
+    expect(FakeWebSocket.instances).toHaveLength(0)
+    expect(_activeChannelCount()).toBe(0)
+    off()
   })
 })

@@ -280,6 +280,76 @@ def _validate_hhmm_time(field_name: str, value) -> str:
     return f"{hour:02d}:{minute:02d}"
 
 
+def _validate_review_gate_fields(body: dict, current: dict) -> None:
+    """Validate review gate settings fields with plain-English 400 errors."""
+    from services.settings_store import (
+        MAX_REVIEW_GATE_MAX_REVISIONS,
+        MIN_REVIEW_GATE_MAX_REVISIONS,
+        VALID_REVIEW_GATE_REVIEWERS,
+    )
+
+    if "review_gate_reviewer" in body:
+        raw_rev = body["review_gate_reviewer"]
+        if raw_rev is None or (isinstance(raw_rev, str) and not raw_rev.strip()):
+            body["review_gate_reviewer"] = None
+        elif isinstance(raw_rev, str) and raw_rev.strip().lower() in VALID_REVIEW_GATE_REVIEWERS:
+            body["review_gate_reviewer"] = raw_rev.strip().lower()
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="review_gate_reviewer must be 'codex', 'claude', 'gemini', or null",
+            )
+
+    if "review_gate_max_revisions" in body:
+        raw_max = body["review_gate_max_revisions"]
+        if (
+            isinstance(raw_max, bool)
+            or not isinstance(raw_max, int)
+            or not (MIN_REVIEW_GATE_MAX_REVISIONS <= raw_max <= MAX_REVIEW_GATE_MAX_REVISIONS)
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="review_gate_max_revisions must be a whole number from 0 to 5",
+            )
+
+    if "review_gate_enabled" in body:
+        if not isinstance(body["review_gate_enabled"], bool):
+            raise HTTPException(
+                status_code=400,
+                detail="review_gate_enabled must be true or false",
+            )
+
+    if "review_gate_visual_preview_enabled" in body:
+        if not isinstance(body["review_gate_visual_preview_enabled"], bool):
+            raise HTTPException(
+                status_code=400,
+                detail="review_gate_visual_preview_enabled must be true or false",
+            )
+
+    if "review_gate_preview_url" in body:
+        from services.settings_store import validate_review_gate_preview_url
+        try:
+            body["review_gate_preview_url"] = validate_review_gate_preview_url(
+                body["review_gate_preview_url"]
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    effective_enabled = body.get(
+        "review_gate_enabled", bool(current.get("review_gate_enabled", False))
+    )
+    effective_reviewer = (
+        body["review_gate_reviewer"]
+        if "review_gate_reviewer" in body
+        else current.get("review_gate_reviewer")
+    )
+    if effective_enabled and not effective_reviewer:
+        raise HTTPException(
+            status_code=400,
+            detail="Pick a reviewer (Codex, Claude, or Gemini) before turning on independent review before merge.",
+        )
+
+
 @router.get("/settings")
 async def get_settings():
     data = _mask_secrets(settings_store.load(), top_level=True)
@@ -307,7 +377,9 @@ async def update_settings(body: dict, request: Request = None):
     for time_field in ("briefing_morning_time", "briefing_evening_time"):
         if time_field in body:
             body[time_field] = _validate_hhmm_time(time_field, body[time_field])
-    body = _scrub_incoming_secrets(body, settings_store.load())
+    current_settings = settings_store.load()
+    _validate_review_gate_fields(body, current_settings)
+    body = _scrub_incoming_secrets(body, current_settings)
     settings_store.update(body)
     if ent_in_body or secret_in_body:
         from services import chat_providers
@@ -342,6 +414,8 @@ async def patch_settings(body: dict, request: Request = None):
     for time_field in ("briefing_morning_time", "briefing_evening_time"):
         if time_field in body:
             body[time_field] = _validate_hhmm_time(time_field, body[time_field])
+    current_settings = settings_store.load()
+    _validate_review_gate_fields(body, current_settings)
     # Observability for onboarded flips. Users have hit cases where the
     # onboarded flag flips from false back to true without an obvious
     # trigger, so log the payload and referer to see which path

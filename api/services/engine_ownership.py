@@ -8,9 +8,15 @@ state instead of trusting a generic HTTP 200 on ``/api/health``.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+import re
+import secrets
+import stat
 import sys
+import tempfile
 import time
 import uuid
 from dataclasses import asdict, dataclass
@@ -19,14 +25,17 @@ from pathlib import Path
 from typing import Any, Optional
 
 from services import app_paths
-from services.atomic_io import SECRET_FILE_MODE, atomic_write_json
+from services.atomic_io import SECRET_FILE_MODE, atomic_write_json, atomic_write_text
 from services.youros_paths import youros_home
 
 ENGINE_SERVICE_NAME = "youros-engine"
 ENGINE_API_SCHEMA_VERSION = 1
 OWNER_RECORD_FILENAME = "engine_owner.json"
 MIGRATION_BACKUP_FILENAME = "engine_migration_backup.json"
+AUTH_SECRET_FILENAME = "engine_auth_secret"
 DEFAULT_ENGINE_PORT = 8000
+
+_CHALLENGE_NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}\Z", re.ASCII)
 
 VALID_INSTALL_METHODS = frozenset({"terminal", "mac_app"})
 VALID_PROTOCOLS = frozenset({"http", "https"})
@@ -77,13 +86,16 @@ def _get_data_dir() -> Path:
     """Resolve the active yourOS data directory for engine state files.
 
     Precedence:
-      1. ``YOUROS_DATA_DIR`` env var (used by tests and explicit overrides)
-      2. ``app_paths.get_data_dir()`` if exposed by ``services.app_paths``
-      3. ``youros_paths.youros_home()`` (``YOUROS_HOME`` / ``MYOS_DIR`` / ``~/.youros``)
+      1. ``YOUROS_DATA_DIR`` env var when explicitly set (legacy test override)
+      2. ``youros_paths.youros_home()`` when ``YOUROS_HOME`` or ``MYOS_DIR`` is set
+      3. ``app_paths.get_data_dir()`` if exposed by ``services.app_paths``
+      4. ``youros_paths.youros_home()`` default (``~/.youros``)
     """
     override = os.environ.get("YOUROS_DATA_DIR", "").strip()
     if override:
         return Path(override).expanduser()
+    if os.environ.get("YOUROS_HOME", "").strip() or os.environ.get("MYOS_DIR", "").strip():
+        return youros_home()
     get_data_dir_fn = getattr(app_paths, "get_data_dir", None)
     if callable(get_data_dir_fn):
         return Path(get_data_dir_fn()).expanduser()
@@ -98,6 +110,114 @@ def get_engine_owner_path() -> Path:
 def get_migration_backup_path() -> Path:
     """Return the path to the reversible engine migration backup file."""
     return _get_data_dir() / MIGRATION_BACKUP_FILENAME
+
+
+def get_engine_auth_secret_path() -> Path:
+    """Return the path to the 0600 shared local engine authentication secret."""
+    return _get_data_dir() / AUTH_SECRET_FILENAME
+
+
+def get_or_create_engine_auth_secret() -> str:
+    """Load or atomically create a 64-hex-char engine auth secret with 0600 mode."""
+    secret_path = get_engine_auth_secret_path()
+    if secret_path.is_file():
+        try:
+            existing = secret_path.read_text(encoding="utf-8").strip()
+            if existing:
+                try:
+                    if stat.S_IMODE(secret_path.stat().st_mode) != SECRET_FILE_MODE:
+                        os.chmod(secret_path, SECRET_FILE_MODE)
+                except OSError:
+                    pass
+                return existing
+        except OSError:
+            pass
+
+    secret_path.parent.mkdir(parents=True, exist_ok=True)
+    generated = secrets.token_hex(32)
+    fd, tmp_str = tempfile.mkstemp(
+        dir=str(secret_path.parent),
+        prefix=f".{secret_path.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_str)
+    try:
+        os.fchmod(fd, SECRET_FILE_MODE)
+        with os.fdopen(fd, "wb") as handle:
+            fd = -1
+            handle.write(f"{generated}\n".encode("utf-8"))
+            handle.flush()
+            try:
+                os.fsync(handle.fileno())
+            except OSError:
+                pass
+
+        try:
+            os.link(tmp_path, secret_path)
+            tmp_path.unlink(missing_ok=True)
+            return generated
+        except FileExistsError:
+            tmp_path.unlink(missing_ok=True)
+            try:
+                raced = secret_path.read_text(encoding="utf-8").strip()
+                if raced:
+                    try:
+                        if stat.S_IMODE(secret_path.stat().st_mode) != SECRET_FILE_MODE:
+                            os.chmod(secret_path, SECRET_FILE_MODE)
+                    except OSError:
+                        pass
+                    return raced
+            except OSError:
+                pass
+            atomic_write_text(secret_path, f"{generated}\n", mode=SECRET_FILE_MODE)
+            return generated
+        except OSError:
+            os.replace(tmp_path, secret_path)
+            return generated
+    except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def compute_challenge_hmac(
+    nonce: str,
+    instance_id: str,
+    port: int,
+    *,
+    secret: Optional[str] = None,
+) -> str:
+    """Compute HMAC-SHA256 over ``nonce:instance_id:port`` using the local secret."""
+    if not isinstance(nonce, str) or _CHALLENGE_NONCE_RE.fullmatch(nonce) is None:
+        raise ValueError(
+            "Invalid challenge nonce: expected 16 to 128 ASCII URL-safe or hex characters."
+        )
+    if not isinstance(instance_id, str) or not instance_id.strip():
+        raise ValueError("Invalid instance_id: expected a non-empty string.")
+    try:
+        port_int = int(port)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid port: expected an integer port.") from exc
+    if not (1 <= port_int <= 65535):
+        raise ValueError("Invalid port: expected a TCP port between 1 and 65535.")
+
+    if secret is None:
+        resolved_secret = get_or_create_engine_auth_secret()
+    else:
+        if not isinstance(secret, str) or not secret.strip():
+            raise ValueError("Engine auth secret must be a non-empty string.")
+        resolved_secret = secret.strip()
+
+    message = f"{nonce}:{instance_id}:{port_int}".encode("utf-8")
+    return hmac.new(
+        resolved_secret.encode("utf-8"),
+        message,
+        hashlib.sha256,
+    ).hexdigest()
 
 
 def get_uptime_seconds() -> float:
@@ -272,7 +392,8 @@ def build_current_identity(
 
 
 def write_engine_owner_record(record: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Atomically persist the engine ownership record with strict 0600 permissions."""
+    """Atomically persist the engine ownership record and ensure 0600 auth secret exists."""
+    get_or_create_engine_auth_secret()
     payload = build_current_identity() if record is None else {**build_current_identity(), **record}
     owner_path = get_engine_owner_path()
     atomic_write_json(owner_path, payload, mode=SECRET_FILE_MODE)
@@ -396,17 +517,27 @@ def evaluate_adoption(
             expected_label = f"version {expected_min_schema}"
         else:
             expected_label = f"versions {expected_min_schema} to {expected_max_schema}"
-        reason = (
-            f"The running yourOS engine uses API schema version {schema_version}, "
-            f"which is not compatible with expected {expected_label}. "
-            "Please update yourOS before connecting."
-        )
+        if schema_version > expected_max_schema:
+            recommended_action = "downgrade_blocked"
+            reason = (
+                f"Newer yourOS data was detected (API schema version {schema_version}, "
+                f"while this app supports {expected_label}). "
+                "Opening an older app version is blocked to protect your data. "
+                "Please open the newer version of yourOS."
+            )
+        else:
+            recommended_action = "upgrade_required"
+            reason = (
+                f"The running yourOS engine uses API schema version {schema_version}, "
+                f"which is older than expected {expected_label}. "
+                "Please update yourOS before connecting."
+            )
         return {
             "status": "incompatible_version",
             "can_adopt": False,
             "reversible_migration_available": False,
             "protocol_mismatch": protocol_mismatch,
-            "recommended_action": "upgrade_required",
+            "recommended_action": recommended_action,
             "recommended_protocol": remote_protocol or resolved_caller_protocol,
             "caller_install_method": resolved_caller_method,
             "caller_protocol": resolved_caller_protocol,

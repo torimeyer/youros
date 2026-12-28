@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
+import { apiFetch } from '../lib/remoteCsrf'
+import { isNativeIos } from '../lib/serverOrigin'
+import { openExternalUrl } from '../lib/nativeBridge'
+import { isDemoMode } from '../lib/demoMode'
 
 export type PickerProvider = 'claude' | 'gemini' | 'codex'
 export type ClaudeTier = 'haiku' | 'sonnet' | 'opus'
@@ -210,6 +214,83 @@ export function resetChatOptionsCacheForTests(): void {
   inFlightCatalog = null
 }
 
+function formatFallbackModelId(modelId: string): string {
+  const trimmed = modelId.trim()
+  if (!trimmed) return ''
+  const lower = trimmed.toLowerCase()
+  if (lower.startsWith('gpt-')) {
+    return trimmed
+      .split('-')
+      .map((part, idx) => {
+        if (idx === 0) return 'GPT'
+        if (/^\d/.test(part)) return part
+        return part.charAt(0).toUpperCase() + part.slice(1)
+      })
+      .join('-')
+  }
+  if (lower.startsWith('gemini-')) {
+    return trimmed
+      .split('-')
+      .map((part) => (/^\d/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)))
+      .join(' ')
+  }
+  if (lower.startsWith('claude-')) {
+    const parts = trimmed.slice('claude-'.length).split('-').filter(Boolean)
+    const formatted: string[] = []
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]
+      if (/^\d{8}$/.test(part)) continue
+      if (/^\d+$/.test(part) && i + 1 < parts.length && /^\d+$/.test(parts[i + 1])) {
+        formatted.push(`${part}.${parts[i + 1]}`)
+        i++
+      } else if (/^\d/.test(part)) {
+        formatted.push(part)
+      } else {
+        formatted.push(part.charAt(0).toUpperCase() + part.slice(1))
+      }
+    }
+    if (formatted.length > 0) return formatted.join(' ')
+  }
+  return trimmed
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => (/^\d/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)))
+    .join(' ')
+}
+
+/** Resolve a readable display label for a provider + model ID.
+ *  Checks live cachedCatalog first, then FALLBACK_CHAT_OPTIONS, then formats
+ *  unknown newly released model IDs cleanly. When modelId is empty or missing,
+ *  falls back to the provider's default model label. */
+export function resolveModelDisplayLabel(
+  provider: string,
+  modelId?: string | null,
+): string | null {
+  const normalized = (provider || '').trim().toLowerCase()
+  if (!isPickerProvider(normalized)) return null
+
+  const liveBlock = cachedCatalog?.[normalized]
+  const fallbackBlock = FALLBACK_CHAT_OPTIONS[normalized]
+  const requestedId = (modelId ?? '').trim()
+
+  if (!requestedId) {
+    const defaultId = (liveBlock?.default || fallbackBlock?.default || '').trim()
+    if (!defaultId) return null
+    const defaultMatch =
+      liveBlock?.models.find((m) => m.id === defaultId) ??
+      fallbackBlock?.models.find((m) => m.id === defaultId)
+    return defaultMatch?.label ?? formatFallbackModelId(defaultId)
+  }
+
+  const liveMatch = liveBlock?.models.find((m) => m.id === requestedId)
+  if (liveMatch?.label) return liveMatch.label
+
+  const fallbackMatch = fallbackBlock?.models.find((m) => m.id === requestedId)
+  if (fallbackMatch?.label) return fallbackMatch.label
+
+  return formatFallbackModelId(requestedId)
+}
+
 function loadChatOptionsOnce(): Promise<ChatOptionsCatalog> {
   if (cachedCatalog) return Promise.resolve(cachedCatalog)
   if (inFlightCatalog) return inFlightCatalog
@@ -218,8 +299,12 @@ function loadChatOptionsOnce(): Promise<ChatOptionsCatalog> {
     return Promise.resolve(FALLBACK_CHAT_OPTIONS)
   }
 
+  // Only a real answer from the backend is cached. A failed or non-ok
+  // response (for example while the engine is still starting) shows the
+  // fallback list for now and the next mount or picker open tries again.
+  const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
   inFlightCatalog = Promise.resolve()
-    .then(() => fetch('/api/models/chat-options'))
+    .then(() => doFetch('/api/models/chat-options'))
     .then(async (res) => {
       if (!res || !res.ok) return null
       const json = await res.json()
@@ -296,6 +381,18 @@ export function ChatModelPicker({
     }
   }, [hidden])
 
+  // Retry the model list when the picker opens if no real answer is cached yet.
+  useEffect(() => {
+    if (!open || hidden || cachedCatalog) return
+    let active = true
+    loadChatOptionsOnce().then((loaded) => {
+      if (active) setCatalog(loaded)
+    })
+    return () => {
+      active = false
+    }
+  }, [open, hidden])
+
   // Close popover when switching providers or entering All mode.
   useEffect(() => {
     setOpen(false)
@@ -344,10 +441,12 @@ export function ChatModelPicker({
         : 'ChatGPT plan'
 
   const handleModelClick = (option: ChatModelOption) => {
-    try {
-      localStorage.setItem(getModelStorageKey(provider), option.id)
-    } catch {
-      /* ignore */
+    if (!isDemoMode()) {
+      try {
+        localStorage.setItem(getModelStorageKey(provider), option.id)
+      } catch {
+        /* ignore */
+      }
     }
     const settingsField = `${provider}_model`
     Promise.resolve(api.patch('/settings', { [settingsField]: option.id })).catch(
@@ -357,10 +456,12 @@ export function ChatModelPicker({
   }
 
   const handleClaudePathwayClick = (pathway: ClaudePathway) => {
-    try {
-      localStorage.setItem(CLAUDE_PATHWAY_STORAGE_KEY, pathway)
-    } catch {
-      /* ignore */
+    if (!isDemoMode()) {
+      try {
+        localStorage.setItem(CLAUDE_PATHWAY_STORAGE_KEY, pathway)
+      } catch {
+        /* ignore */
+      }
     }
     Promise.resolve(api.patch('/settings', { claude_pathway: pathway })).catch(
       () => {},
@@ -369,10 +470,12 @@ export function ChatModelPicker({
   }
 
   const handleGeminiPathwayClick = (pathway: GeminiPathway) => {
-    try {
-      localStorage.setItem(GEMINI_PATHWAY_STORAGE_KEY, pathway)
-    } catch {
-      /* ignore */
+    if (!isDemoMode()) {
+      try {
+        localStorage.setItem(GEMINI_PATHWAY_STORAGE_KEY, pathway)
+      } catch {
+        /* ignore */
+      }
     }
     Promise.resolve(api.patch('/settings', { gemini_pathway: pathway })).catch(
       () => {},
@@ -543,6 +646,12 @@ export function ChatModelPicker({
                   href="https://chatgpt.com/settings/usage"
                   target="_blank"
                   rel="noreferrer"
+                  onClick={(e) => {
+                    if (isNativeIos()) {
+                      e.preventDefault()
+                      void openExternalUrl('https://chatgpt.com/settings/usage')
+                    }
+                  }}
                   className="underline hover:opacity-80 shrink-0"
                 >
                   Manage usage

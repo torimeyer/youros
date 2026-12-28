@@ -204,6 +204,12 @@ class Settings(BaseModel):
     # Optional path to the currently selected git repository for multi-repo
     # workflows. None falls back to PROJECT_ROOT.
     active_repo_path: Optional[str] = None
+    # Independent review gate before merge (opt-in).
+    review_gate_enabled: bool = False
+    review_gate_reviewer: Optional[Literal["codex", "gemini", "claude"]] = None
+    review_gate_max_revisions: int = 2
+    review_gate_visual_preview_enabled: bool = False
+    review_gate_preview_url: str = ""
 
 
 SettingsResponse = Settings

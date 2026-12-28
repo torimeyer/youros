@@ -304,8 +304,17 @@ def resolve_skill_agentfile(skill_id: str) -> Optional[Path]:
 
     candidates: list[Path] = []
     try:
+        from services.app_paths import get_agents_bundle_dir
+
+        candidates.append(get_agents_bundle_dir() / f"{sid}.agent")
+    except Exception:
+        pass
+    try:
         from config import PROJECT_ROOT
-        candidates.append(Path(PROJECT_ROOT) / "agents" / f"{sid}.agent")
+
+        repo_agent = Path(PROJECT_ROOT) / "agents" / f"{sid}.agent"
+        if repo_agent not in candidates:
+            candidates.append(repo_agent)
     except Exception:
         pass
     candidates.append(youros_home() / "skills" / f"{sid}.agent")
@@ -346,6 +355,10 @@ def default_provider(spawn_fn: Optional[SpawnFn] = None) -> RuntimeProvider:
     if runtime == "gemini":
         from services.gemini_cli_provider import GeminiCliRuntimeProvider
         return GeminiCliRuntimeProvider(spawn_fn=spawn_fn)
+
+    if runtime == "codex":
+        from services.codex_provider import CodexRuntimeProvider
+        return CodexRuntimeProvider(spawn_fn=spawn_fn)
 
     from services.claude_code_provider import ClaudeCodeRuntimeProvider
     return ClaudeCodeRuntimeProvider(spawn_fn=spawn_fn)

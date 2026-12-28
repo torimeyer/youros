@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
+import { apiFetch } from '../lib/remoteCsrf';
 
 interface SharedTask {
   id: string;
@@ -134,7 +135,8 @@ export default function ShareView() {
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch(`/api/shares/${token}`);
+        const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch;
+        const res = await doFetch(`/api/shares/${token}`);
         if (cancelled) return;
         if (res.status === 410) {
           setExpired(true);

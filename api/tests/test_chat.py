@@ -1483,8 +1483,12 @@ class TestChatWebSocketHandshakeNeverBlocksEventLoop:
 
         async def fake_stream_anthropic(self, messages, websocket, tab_id="", claude_tier=""):
             # Mock: send two tokens and the done event to match the shape
-            # production emits on success.
+            # production emits on success. Yield briefly between tokens so
+            # the event-loop ticker records ticks during the live turn even
+            # on fast runners where handshake finishes in < tick_interval
+            # before TestClient cancels the ASGI task on websocket close.
             await websocket.send_json({"type": "token", "data": "hi "})
+            await asyncio.sleep(tick_interval * 2.5)
             await websocket.send_json({"type": "token", "data": "there"})
             await websocket.send_json({
                 "type": "done",
@@ -1510,11 +1514,16 @@ class TestChatWebSocketHandshakeNeverBlocksEventLoop:
                     tick_gaps.append(loop.time() - t0 - tick_interval)
 
             ticker_task = loop.create_task(ticker())
+            await asyncio.sleep(0)
             try:
                 await app(scope, receive, send)
             finally:
                 stop.set()
-                await ticker_task
+                ticker_task.cancel()
+                try:
+                    await ticker_task
+                except asyncio.CancelledError:
+                    pass
 
         with patch.object(
             ChatService, "stream_anthropic", new=fake_stream_anthropic
@@ -4451,3 +4460,297 @@ class TestGiphySearch:
         assert resp.status_code == 200
         assert resp.json() == []
         assert resp.headers.get("x-giphy-status") == "unconfigured"
+
+
+class TestUniversalPlanModeEnrichedLabelsAndPersistence:
+    """Verify Track 2 router wiring: accurate early backend_active, universal plan_mode,
+    enriched model_label, execution_providers tracking, and chat_history_store persistence.
+    """
+
+    @pytest.mark.asyncio
+    async def test_enriched_model_label_keeps_data_and_adds_provider_model_id_and_label(self):
+        from routers.chat import call_model
+
+        ws = FakeWebSocket()
+        with patch("routers.chat.chat_service.stream_codex", AsyncMock(return_value="hi")):
+            await call_model(
+                "codex",
+                [{"role": "user", "content": "hello"}],
+                ws,
+                label="Codex",
+                model_id="gpt-6.3-astra",
+            )
+
+        labels = ws.get_messages_of_type("model_label")
+        assert len(labels) == 1
+        assert labels[0]["data"] == "Codex"
+        assert labels[0]["provider"] == "codex"
+        assert labels[0]["model_id"] == "gpt-6.3-astra"
+        assert labels[0]["model_label"] == "GPT-6.3-Astra"
+
+    @pytest.mark.parametrize("provider", ["claude", "codex", "gemini"])
+    @pytest.mark.asyncio
+    async def test_universal_plan_mode_pauses_with_tools_off_and_stores_provider(self, provider):
+        from routers.chat import call_model
+        from services.plan_mode_store import plan_mode_store
+
+        ws = FakeWebSocket()
+        seen_kwargs: dict = {}
+
+        async def _fake_stream(messages, proxy_ws, **kwargs):
+            seen_kwargs.update(kwargs)
+            await proxy_ws.send_json({"type": "token", "data": "<plan>1. Inspect\n2. Edit</plan>"})
+            await proxy_ws.send_json({"type": "done"})
+            return "<plan>1. Inspect\n2. Edit</plan>"
+
+        target_attr = {
+            "claude": "stream_anthropic",
+            "codex": "stream_codex",
+            "gemini": "stream_gemini",
+        }[provider]
+
+        with patch(f"routers.chat.chat_service.{target_attr}", side_effect=_fake_stream):
+            await call_model(
+                provider,
+                [{"role": "user", "content": "Build a new export feature across the backend"}],
+                ws,
+                label=provider.capitalize(),
+                use_tools=True,
+                tab_id="tab-plan",
+                plan_mode=True,
+            )
+
+        if provider == "claude":
+            assert seen_kwargs.get("disable_tools") is True
+        else:
+            assert seen_kwargs.get("use_tools") is False
+            assert seen_kwargs.get("plan_mode") is True
+
+        banners = ws.get_messages_of_type("plan_banner")
+        assert len(banners) == 1
+        plan_id = banners[0]["data"]["id"]
+        assert "1. Inspect" in banners[0]["data"]["plan"]
+        assert len(ws.get_messages_of_type("done")) == 1
+
+        stored = plan_mode_store.consume(plan_id)
+        assert stored is not None
+        assert stored["model"] == provider
+        assert stored["tab_id"] == "tab-plan"
+
+    @pytest.mark.asyncio
+    async def test_plan_confirm_and_plan_revise_route_to_stored_non_claude_model(self):
+        from fastapi import WebSocketDisconnect
+        import routers.chat as chat_router
+        from services.plan_mode_store import plan_mode_store
+
+        plan_mode_store.store(
+            plan_id="plan-codex-1",
+            messages=[{"role": "user", "content": "Fix the build script"}],
+            tab_id="tab-c1",
+            model="codex",
+        )
+        plan_mode_store.store(
+            plan_id="plan-gemini-1",
+            messages=[{"role": "user", "content": "Update the layout"}],
+            tab_id="tab-g1",
+            model="gemini",
+        )
+
+        incoming = [
+            {"type": "plan_confirm", "id": "plan-codex-1"},
+            {"type": "plan_revise", "id": "plan-gemini-1", "comment": "Make step 2 smaller"},
+        ]
+
+        class _ScriptedWS:
+            def __init__(self):
+                self.sent: list[dict] = []
+
+            async def accept(self):
+                pass
+
+            async def close(self):
+                pass
+
+            async def receive_json(self):
+                if incoming:
+                    return incoming.pop(0)
+                raise WebSocketDisconnect()
+
+            async def send_json(self, data: dict):
+                self.sent.append(data)
+
+        ws = _ScriptedWS()
+        recorded_calls: list[dict] = []
+
+        async def _fake_call_model(provider, messages, websocket, **kwargs):
+            recorded_calls.append({"provider": provider, **kwargs})
+            await websocket.send_json({"type": "done"})
+            return "ok"
+
+        with patch.object(chat_router, "call_model", side_effect=_fake_call_model):
+            await chat_router.chat_websocket(ws)
+
+        assert len(recorded_calls) == 2
+        assert recorded_calls[0]["provider"] == "codex"
+        assert recorded_calls[0]["plan_mode"] is False
+        assert recorded_calls[0]["use_tools"] is True
+        assert recorded_calls[1]["provider"] == "gemini"
+        assert recorded_calls[1]["plan_mode"] is True
+
+    @pytest.mark.asyncio
+    async def test_codex_and_gemini_ws_turns_never_flash_claude_backend_active(self):
+        from fastapi import WebSocketDisconnect
+        import routers.chat as chat_router
+
+        incoming = [
+            {
+                "model": "@codex",
+                "tab_id": "tab-cx",
+                "messages": [{"role": "user", "content": "hello codex"}],
+            },
+            {
+                "model": "@gemini",
+                "tab_id": "tab-gm",
+                "messages": [{"role": "user", "content": "hello gemini"}],
+            },
+        ]
+
+        class _ScriptedWS:
+            def __init__(self):
+                self.sent: list[dict] = []
+
+            async def accept(self):
+                pass
+
+            async def close(self):
+                pass
+
+            async def receive_json(self):
+                if incoming:
+                    return incoming.pop(0)
+                raise WebSocketDisconnect()
+
+            async def send_json(self, data: dict):
+                self.sent.append(data)
+
+        ws = _ScriptedWS()
+
+        async def _fake_codex(messages, websocket, **kwargs):
+            await websocket.send_json({"type": "token", "data": "codex reply"})
+            await websocket.send_json({"type": "done"})
+            return "codex reply"
+
+        async def _fake_gemini(messages, websocket, **kwargs):
+            await websocket.send_json({"type": "token", "data": "gemini reply"})
+            await websocket.send_json({"type": "done"})
+            return "gemini reply"
+
+        with (
+            patch.object(chat_router, "_resolve_chat_backend", AsyncMock(return_value="claude_code")) as mock_resolve_claude,
+            patch.object(chat_router, "add_chat_context", AsyncMock(side_effect=lambda m, *_a, **_k: m)),
+            patch.object(chat_router, "_handle_memory_trigger", AsyncMock()),
+            patch.object(chat_router.chat_service, "stream_codex", side_effect=_fake_codex),
+            patch.object(chat_router.chat_service, "stream_gemini", side_effect=_fake_gemini),
+            patch("routers.agents.register_chat_session", AsyncMock()),
+            patch("routers.agents.complete_chat_session", AsyncMock()),
+        ):
+            await chat_router.chat_websocket(ws)
+
+        mock_resolve_claude.assert_not_called()
+        ba_frames = [m for m in ws.sent if m.get("type") == "backend_active"]
+        for frame in ba_frames:
+            assert frame["data"]["name"] != "claude_code"
+            assert "claude" not in frame["data"]["label"].lower()
+
+    @pytest.mark.asyncio
+    async def test_persisted_turn_and_history_store_preserve_model_and_execution_metadata(self, tmp_path):
+        from fastapi import WebSocketDisconnect
+        import routers.chat as chat_router
+        from services.chat_history_store import ChatHistoryStore
+
+        store = ChatHistoryStore(path=tmp_path / "chat_history.json")
+        incoming = [
+            {
+                "model": "@codex",
+                "model_id": "gpt-6.3-astra",
+                "tab_id": "tab-meta-1",
+                "tools": True,
+                "messages": [{"role": "user", "content": "check repo and delegate"}],
+            },
+        ]
+
+        class _ScriptedWS:
+            def __init__(self):
+                self.sent: list[dict] = []
+
+            async def accept(self):
+                pass
+
+            async def close(self):
+                pass
+
+            async def receive_json(self):
+                if incoming:
+                    return incoming.pop(0)
+                raise WebSocketDisconnect()
+
+            async def send_json(self, data: dict):
+                self.sent.append(data)
+
+        ws = _ScriptedWS()
+
+        async def _fake_codex(messages, websocket, **kwargs):
+            await websocket.send_json({
+                "type": "tool_use",
+                "data": {"id": "t1", "tool": "read_file", "input": {"path": "README.md"}, "actor": "codex"},
+            })
+            await websocket.send_json({
+                "type": "execution_provider",
+                "data": {"actor": "gemini", "delegated_by": "codex", "label": "Delegated to Gemini"},
+            })
+            await websocket.send_json({"type": "token", "data": "All checked."})
+            await websocket.send_json({"type": "done"})
+            return "All checked."
+
+        with (
+            patch.object(chat_router, "chat_history_store", store),
+            patch.object(chat_router, "add_chat_context", AsyncMock(side_effect=lambda m, *_a, **_k: m)),
+            patch.object(chat_router, "_handle_memory_trigger", AsyncMock()),
+            patch.object(chat_router.chat_service, "stream_codex", side_effect=_fake_codex),
+            patch("routers.agents.register_chat_session", AsyncMock()),
+            patch("routers.agents.complete_chat_session", AsyncMock()),
+        ):
+            await chat_router.chat_websocket(ws)
+
+        loaded = store.load()
+        assert len(loaded["tabs"]) == 1
+        assistant_msgs = [m for m in loaded["tabs"][0]["messages"] if m.get("role") == "assistant"]
+        assert len(assistant_msgs) == 1
+        saved = assistant_msgs[0]
+        assert saved["model"] == "codex"
+        assert saved["model_id"] == "gpt-6.3-astra"
+        assert saved["model_label"] == "GPT-6.3-Astra"
+        assert saved["execution_providers"] == ["codex", "gemini"]
+
+        # Round-trip save with camelCase fields normalizes cleanly too
+        store.save({
+            "tabs": [{
+                "id": "tab-meta-2",
+                "name": "Client Save",
+                "messages": [{
+                    "id": "m-client-1",
+                    "role": "assistant",
+                    "content": "hello",
+                    "model": "claude",
+                    "modelId": "claude-opus-4-7",
+                    "modelLabel": "Opus 4.7",
+                    "executionProviders": ["Claude", "gemini", "claude"],
+                }],
+            }]
+        })
+        reloaded = store.load()
+        tab2 = next(t for t in reloaded["tabs"] if t["id"] == "tab-meta-2")
+        m2 = tab2["messages"][0]
+        assert m2["model_id"] == "claude-opus-4-7"
+        assert m2["model_label"] == "Opus 4.7"
+        assert m2["execution_providers"] == ["claude", "gemini"]

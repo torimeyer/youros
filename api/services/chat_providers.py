@@ -41,7 +41,13 @@ from services.template_matcher import match_template, merge_with_built_ins
 from services.ostk import write_audit_entry
 from services.token_metrics import safe_record_chat_turn
 from services.tracing import trace_event
-from services.tool_executor import TOOL_DEFINITIONS, execute_tool
+from services.tool_executor import (
+    _MUTATING_TOOLS,
+    TOOL_DEFINITIONS,
+    execute_tool,
+    tool_turn_context,
+)
+from services.remote_access import remote_tools_allowed
 import services.time_primitive as _time_primitive
 import services.user_memory_store as _user_memory_store
 import services.user_rules_store as _user_rules_store
@@ -66,6 +72,9 @@ async def _execute_tool_timed(
     break the chat response.  The tool exception (if any) is always
     re-raised so asyncio.gather(return_exceptions=True) captures it.
     """
+    if not remote_tools_allowed():
+        raise PermissionError("Mac tools are disabled for remote chat requests")
+
     try:
         _time_primitive.start(op_id, op_kind, hint_sec=None)
     except Exception:
@@ -174,6 +183,24 @@ def _log_chat_completion(
 # can show which pathway is powering the response.
 _BACKEND_LABEL_CLAUDE_CODE = "Powered by your Claude subscription"
 _BACKEND_LABEL_ANTHROPIC_API = "Using Anthropic API"
+_BACKEND_LABEL_CODEX = "Powered by Codex"
+_BACKEND_LABEL_GEMINI_ANTIGRAVITY = "Powered by Gemini (Google plan)"
+_BACKEND_LABEL_GEMINI_CLI = "Powered by Gemini CLI"
+_BACKEND_LABEL_GEMINI_VERTEX = "Powered by Gemini (Vertex)"
+_BACKEND_LABEL_GEMINI_API = "Powered by Gemini API"
+_BACKEND_LABEL_MULTI_MODEL = "Asking models side by side"
+
+_BACKEND_LABELS: dict[str, str] = {
+    "claude_code": _BACKEND_LABEL_CLAUDE_CODE,
+    "anthropic_api": _BACKEND_LABEL_ANTHROPIC_API,
+    "codex": _BACKEND_LABEL_CODEX,
+    "codex_app_server": _BACKEND_LABEL_CODEX,
+    "gemini_antigravity": _BACKEND_LABEL_GEMINI_ANTIGRAVITY,
+    "gemini_cli": _BACKEND_LABEL_GEMINI_CLI,
+    "gemini_vertex": _BACKEND_LABEL_GEMINI_VERTEX,
+    "gemini_api": _BACKEND_LABEL_GEMINI_API,
+    "multi_model": _BACKEND_LABEL_MULTI_MODEL,
+}
 
 
 async def _resolve_chat_backend() -> str:
@@ -211,15 +238,26 @@ def _paid_fallback_allowed() -> bool:
     return settings_store.get("allow_paid_fallback", False) is True
 
 
-async def _send_backend_active(websocket: WebSocket, backend: str, tab_id: str = "") -> None:
+async def _send_backend_active(
+    websocket: WebSocket,
+    backend: str,
+    tab_id: str = "",
+    provider: str = "",
+    model_id: str = "",
+    model_label: str = "",
+) -> None:
     """Notify the chat panel which pathway is powering this response."""
-    if backend == "claude_code":
-        label = _BACKEND_LABEL_CLAUDE_CODE
-    else:
-        label = _BACKEND_LABEL_ANTHROPIC_API
-    payload: dict = {
+    label = _BACKEND_LABELS.get(backend, _BACKEND_LABEL_ANTHROPIC_API)
+    data: dict[str, Any] = {"name": backend, "label": label}
+    if provider:
+        data["provider"] = provider
+    if model_id:
+        data["model_id"] = model_id
+    if model_label:
+        data["model_label"] = model_label
+    payload: dict[str, Any] = {
         "type": "backend_active",
-        "data": {"name": backend, "label": label},
+        "data": data,
     }
     if tab_id:
         payload["tab_id"] = tab_id
@@ -227,6 +265,28 @@ async def _send_backend_active(websocket: WebSocket, backend: str, tab_id: str =
         await websocket.send_json(payload)
     except Exception:
         pass
+
+
+async def _emit_backend_active(
+    websocket: WebSocket,
+    backend: str,
+    *,
+    tab_id: str = "",
+    provider: str = "",
+    model_id: str = "",
+    model_label: str = "",
+) -> None:
+    """Call _send_backend_active while staying compatible with monkeypatched test fakes."""
+    kwargs: dict[str, Any] = {}
+    if tab_id and _accepts_kwarg(_send_backend_active, "tab_id"):
+        kwargs["tab_id"] = tab_id
+    if provider and _accepts_kwarg(_send_backend_active, "provider"):
+        kwargs["provider"] = provider
+    if model_id and _accepts_kwarg(_send_backend_active, "model_id"):
+        kwargs["model_id"] = model_id
+    if model_label and _accepts_kwarg(_send_backend_active, "model_label"):
+        kwargs["model_label"] = model_label
+    await _send_backend_active(websocket, backend, **kwargs)
 
 _ENV_KEY_MAP = {
     "anthropic_api_key": "ANTHROPIC_API_KEY",
@@ -354,21 +414,54 @@ _GEMINI_SYSTEM_INSTRUCTION_TEMPLATE = (
     + _PLANNING_AND_CODEBASE_RUBRIC
 )
 
+_GEMINI_TOOLS_SYSTEM_INSTRUCTION_TEMPLATE = (
+    "You are {instance_name}, an AI assistant. "
+    "Your responses on this turn are powered by Google's Gemini model. "
+    "If asked who you are, say you are {instance_name}. "
+    "You may mention that this turn uses Google's Gemini model under the hood if directly asked, "
+    "but your identity and persona is {instance_name}, not Gemini. "
+    "Do not prefix your replies with your own name. The chat panel "
+    "already shows who you are. "
+    "When asked to chat with another AI, reply directly to what that "
+    "other AI just said. Do not write a fake script with labels for "
+    "both sides, do not narrate the exchange, do not add stage "
+    "directions. Keep replies conversational and concise. "
+    "Never use em-dashes. "
+    "IMPORTANT: You have tool access on this turn to inspect files, search code, "
+    "manage tasks, and take actions directly within yourOS safety rules. "
+    "Act directly with your tools instead of telling the user to switch to Claude. "
+    "When the delegate_to_model tool is available and another model is better suited "
+    "for a specific subtask, you may delegate that step through delegate_to_model "
+    "(which honors the user's approval settings). "
+    + _PLANNING_AND_CODEBASE_RUBRIC
+)
+
 _CODEX_SYSTEM_INSTRUCTION_TEMPLATE = (
     "You are Codex, chatting inside {instance_name}. "
     "Answer in plain text. Never use em-dashes. "
     "IMPORTANT: You can see the project state and read-only active repository context "
     "provided in your context (open tasks, fleet status, recent activity, "
     "repository manifest, and matched file excerpts) and describe or plan against them. "
-    "However, you have no tools here: you cannot open files, run commands, browse, "
+    "However, you have no tools on this turn: you cannot open files, run commands, browse, "
     "or change anything. "
-    "If someone wants an action taken, tell them to switch to Claude using the "
-    "buttons below the chat box. "
+    "If someone wants an action taken, let them know tools are not enabled on this turn. "
+    + _PLANNING_AND_CODEBASE_RUBRIC
+)
+
+_CODEX_TOOLS_SYSTEM_INSTRUCTION_TEMPLATE = (
+    "You are Codex, chatting inside {instance_name}. "
+    "Answer in plain text. Never use em-dashes. "
+    "IMPORTANT: You have access to yourOS tools on this turn (including file inspection, "
+    "code search, editing, commands, task management, and delegate_to_model for delegating "
+    "a focused step to another model when helpful). "
+    "Act directly with your tools instead of telling the user to switch to Claude. "
+    "Some mutating tools require in-app approval via approval_id: when a tool returns an "
+    "approval preview, tell the user plainly and wait for them to approve it in the app. "
     + _PLANNING_AND_CODEBASE_RUBRIC
 )
 
 
-def _gemini_system_instruction() -> str:
+def _gemini_system_instruction(use_tools: bool = False) -> str:
     """Return the Gemini system prompt with the current instance name filled in.
 
     Resolves ``instance_name`` from settings each call so a renaming of
@@ -376,13 +469,23 @@ def _gemini_system_instruction() -> str:
     Falls back to the product name ``yourOS`` if the setting is missing.
     """
     instance_name = settings_store.get("instance_name", "yourOS") or "yourOS"
-    return _GEMINI_SYSTEM_INSTRUCTION_TEMPLATE.format(instance_name=instance_name)
+    template = (
+        _GEMINI_TOOLS_SYSTEM_INSTRUCTION_TEMPLATE
+        if use_tools
+        else _GEMINI_SYSTEM_INSTRUCTION_TEMPLATE
+    )
+    return template.format(instance_name=instance_name)
 
 
-def _codex_system_instruction() -> str:
+def _codex_system_instruction(use_tools: bool = False) -> str:
     """Return the Codex system prompt with the current instance name filled in."""
     instance_name = settings_store.get("instance_name", "yourOS") or "yourOS"
-    return _CODEX_SYSTEM_INSTRUCTION_TEMPLATE.format(instance_name=instance_name)
+    template = (
+        _CODEX_TOOLS_SYSTEM_INSTRUCTION_TEMPLATE
+        if use_tools
+        else _CODEX_SYSTEM_INSTRUCTION_TEMPLATE
+    )
+    return template.format(instance_name=instance_name)
 
 
 # Backwards-compatible alias. Existing callers and tests import this
@@ -1968,7 +2071,7 @@ def _system_prompt() -> str:
         "(e.g. 'docs/spec/...' or 'docs/draft/...'), call that instead to create all tasks at once. "
         "If you do NOT have a create_task tool (e.g. you only have Bash), use the Bash tool to POST "
         "each task to the yourOS API: "
-        "curl -sk -X POST https://127.0.0.1:8000/api/tasks "
+        f"curl -sk -X POST {__import__('config').get_local_api_base_url()}/api/tasks "
         "-H 'Content-Type: application/json' "
         "-d '{\"title\": \"<title>\", \"priority\": \"P1\", \"description\": \"<desc>\"}' "
         "Run one curl per task, then report the task IDs from the JSON responses. "
@@ -2299,15 +2402,20 @@ def _safe_active_repo_context_block(messages: "list[dict] | None") -> str:
         return ""
 
 
-def _build_gemini_system_prompt(matched_template: Optional[dict], messages: "list[dict] | None" = None) -> str:
-    """Build Gemini's system prompt: identity + read-only PM and active-repo context.
+def _build_gemini_system_prompt(
+    matched_template: Optional[dict],
+    messages: "list[dict] | None" = None,
+    *,
+    use_tools: bool = False,
+) -> str:
+    """Build Gemini's system prompt: identity + PM and active-repo context.
 
-    Combines ``_gemini_system_instruction()`` (Gemini identity + no-action rule +
-    planning rubric) with boot-state context, recent activity, user memory, and
-    safe read-only active-repo context. Gemini can describe and plan against this
-    context but cannot take tool actions.
+    When ``use_tools`` is False (default), preserves the read-only system
+    instruction. When ``use_tools`` is True, instructs Gemini that it has
+    tool access on this turn and can act directly or delegate via
+    ``delegate_to_model`` when available.
     """
-    base = _gemini_system_instruction() + "\n\n" + CHAT_RULE
+    base = _gemini_system_instruction(use_tools=use_tools) + "\n\n" + CHAT_RULE
     standing = _standing_instructions_block()
     if standing:
         base = standing + "\n\n" + base
@@ -2316,10 +2424,17 @@ def _build_gemini_system_prompt(matched_template: Optional[dict], messages: "lis
         base = user_rules + "\n\n" + base
     boot_ctx = _get_boot_context()
     if boot_ctx:
-        base += (
-            "\n\nSESSION CONTEXT (from `ostk boot`, read-only: describe this "
-            "to the user but do not attempt tool actions):\n" + boot_ctx + "\n"
-        )
+        if use_tools:
+            base += (
+                "\n\nSESSION CONTEXT (from `ostk boot`, already run, do not run again):\n"
+                + boot_ctx
+                + "\n"
+            )
+        else:
+            base += (
+                "\n\nSESSION CONTEXT (from `ostk boot`, read-only: describe this "
+                "to the user but do not attempt tool actions):\n" + boot_ctx + "\n"
+            )
     activity = _recent_activity_context()
     if activity:
         base += f"\n\n{activity}\n"
@@ -2336,9 +2451,13 @@ def _build_gemini_system_prompt(matched_template: Optional[dict], messages: "lis
     return base
 
 
-def _build_codex_system_prompt(messages: "list[dict] | None" = None) -> str:
-    """Build Codex's system prompt: identity + planning rubric + read-only PM and active-repo context."""
-    base = _codex_system_instruction() + "\n\n" + CHAT_RULE
+def _build_codex_system_prompt(
+    messages: "list[dict] | None" = None,
+    *,
+    use_tools: bool = False,
+) -> str:
+    """Build Codex's system prompt: identity + planning rubric + PM and active-repo context."""
+    base = _codex_system_instruction(use_tools=use_tools) + "\n\n" + CHAT_RULE
     standing = _standing_instructions_block()
     if standing:
         base = standing + "\n\n" + base
@@ -2347,10 +2466,17 @@ def _build_codex_system_prompt(messages: "list[dict] | None" = None) -> str:
         base = user_rules + "\n\n" + base
     boot_ctx = _get_boot_context()
     if boot_ctx:
-        base += (
-            "\n\nSESSION CONTEXT (from `ostk boot`, read-only: describe this "
-            "to the user but do not attempt tool actions):\n" + boot_ctx + "\n"
-        )
+        if use_tools:
+            base += (
+                "\n\nSESSION CONTEXT (from `ostk boot`, already run, do not run again):\n"
+                + boot_ctx
+                + "\n"
+            )
+        else:
+            base += (
+                "\n\nSESSION CONTEXT (from `ostk boot`, read-only: describe this "
+                "to the user but do not attempt tool actions):\n" + boot_ctx + "\n"
+            )
     activity = _recent_activity_context()
     if activity:
         base += f"\n\n{activity}\n"
@@ -2652,6 +2778,9 @@ class ChatService:
         model_id: Optional[str] = None,
         claude_pathway: Optional[str] = None,
     ) -> str:
+        if not remote_tools_allowed():
+            disable_tools = True
+
         # Run template matching up front so both backends pick up any
         # matched helper. The matcher itself uses the API key when one is
         # available, but it also handles the no-key case gracefully.
@@ -3218,12 +3347,20 @@ class ChatService:
 
     def _get_allowed_tool_definitions(self) -> list[dict[str, Any]]:
         """Filter TOOL_DEFINITIONS so external integration tools are exposed only
-        when that account is actually connected.
+        when that account is actually connected, and mutating tools are stripped
+        under sealed/locked isolation policies.
         """
+        if not remote_tools_allowed():
+            return []
+        from services import policy_enforcement
+
+        sealed = policy_enforcement.get_isolation_level() in ("sealed", "locked")
         connected = self._connected_integrations()
         filtered: list[dict[str, Any]] = []
         for tool in TOOL_DEFINITIONS:
             name = tool.get("name", "")
+            if sealed and name in _MUTATING_TOOLS:
+                continue
             required = self._EXTERNAL_TOOL_INTEGRATIONS.get(name)
             if required is None or required in connected:
                 filtered.append(tool)
@@ -3249,6 +3386,17 @@ class ChatService:
         MCP client API. Anthropic fetches tools from those servers and executes
         MCP tool calls server-side, returning results inline in the response.
         """
+        if not remote_tools_allowed():
+            return await self.stream_anthropic(
+                messages,
+                websocket,
+                tab_id=tab_id,
+                disable_tools=True,
+                claude_tier=claude_tier,
+                model_id=model_id,
+                claude_pathway=claude_pathway,
+            )
+
         pathway = _resolve_claude_pathway(claude_pathway)
         explicit_model = _sanitize_model_id(model_id)
 
@@ -3413,371 +3561,376 @@ class ChatService:
         # Make tab_id + ws_send available to chat_schedule_wakeup / chat_monitor
         # tool handlers without changing execute_tool's signature (→1399).
         from services.parked_tasks_store import parked_tasks_store as _pts
+        _prev_tab_id = _pts.ctx_tab_id()
+        _prev_ws_send = _pts.ctx_ws_send()
         _pts.set_context(tab_id, websocket.send_json)
 
         try:
-            turn = 0
-            WARN_AT = 15
-            files_modified: set[str] = set()
-            _all_tool_result_texts: list[str] = []
-            while True:
-                turn += 1
-                # Stop check runs first so WARN_AT can never fire on the same
-                # turn as the cap — prevents a contradictory "Still working" /
-                # "Stopped after" pair in the same response bubble.
-                if turn > MAX_AGENT_TURNS:
-                    if files_modified:
-                        file_list = ", ".join(sorted(files_modified))
-                        msg = (
-                            f"I've used {MAX_AGENT_TURNS} steps and made changes to: {file_list}. "
-                            "Tell me if you'd like me to continue or review what I changed."
-                        )
-                    else:
-                        msg = (
-                            f"I've used {MAX_AGENT_TURNS} steps on this and haven't finished. "
-                            "To pick it up: tell me the exact file or component you want changed and I'll go straight there."
-                        )
-                    await websocket.send_json({"type": "token", "data": msg})
-                    await websocket.send_json({
-                        "type": "done",
-                        "usage": {
-                            "input_tokens": total_input_tokens,
-                            "output_tokens": total_output_tokens,
-                            "cache_creation_input_tokens": total_cache_creation_tokens,
-                            "cache_read_input_tokens": total_cache_read_tokens,
-                        },
-                    })
-                    _boot_ctx = _get_boot_context()
-                    safe_record_chat_turn(
-                        model=_model_id,
-                        input_tokens=total_input_tokens,
-                        output_tokens=total_output_tokens,
-                        has_ostk_boot=bool(_boot_ctx),
-                        boot_context_bytes=len(_boot_ctx.encode("utf-8")) if _boot_ctx else 0,
-                        backend="anthropic_api",
-                        cache_creation_input_tokens=total_cache_creation_tokens,
-                        cache_read_input_tokens=total_cache_read_tokens,
-                    )
-                    _log_chat_completion(
-                        model=_model_id,
-                        input_tokens=total_input_tokens,
-                        output_tokens=total_output_tokens,
-                        provider="anthropic",
-                        cache_creation_input_tokens=total_cache_creation_tokens,
-                        cache_read_input_tokens=total_cache_read_tokens,
-                        topic=_extract_chat_topic(messages),
-                        auth_mode="api_key",
-                    )
-                    return msg
-
-                if turn == WARN_AT:
-                    await websocket.send_json({
-                        "type": "step_progress",
-                        "data": {"step": turn, "max_steps": MAX_AGENT_TURNS},
-                    })
-
-                # Signal the frontend that we're working
-                await websocket.send_json({"type": "thinking", "data": True})
-
-                # Cache the conversation prefix so prior turns are served
-                # from cache on each new API call. Only the latest tool
-                # results and new messages are billed at full price.
-                cached_conversation = _add_conversation_prefix_cache(conversation)
-
-                if use_mcp:
-                    mcp_server_params = [
-                        {
-                            "name": s["name"],
-                            "type": "url",
-                            "url": s["url"],
-                            **({"authorization_token": s["auth_token"]} if s.get("auth_token") else {}),
-                        }
-                        for s in mcp_servers
-                    ]
-
-                    async def _mcp_create() -> Any:
-                        return await client.beta.messages.create(
+            with tool_turn_context(websocket=websocket, tab_id=tab_id, provider="claude"):
+                turn = 0
+                WARN_AT = 15
+                files_modified: set[str] = set()
+                _all_tool_result_texts: list[str] = []
+                while True:
+                    turn += 1
+                    # Stop check runs first so WARN_AT can never fire on the same
+                    # turn as the cap: prevents a contradictory "Still working" /
+                    # "Stopped after" pair in the same response bubble.
+                    if turn > MAX_AGENT_TURNS:
+                        if files_modified:
+                            file_list = ", ".join(sorted(files_modified))
+                            msg = (
+                                f"I've used {MAX_AGENT_TURNS} steps and made changes to: {file_list}. "
+                                "Tell me if you'd like me to continue or review what I changed."
+                            )
+                        else:
+                            msg = (
+                                f"I've used {MAX_AGENT_TURNS} steps on this and haven't finished. "
+                                "To pick it up: tell me the exact file or component you want changed and I'll go straight there."
+                            )
+                        await websocket.send_json({"type": "token", "data": msg})
+                        await websocket.send_json({
+                            "type": "done",
+                            "usage": {
+                                "input_tokens": total_input_tokens,
+                                "output_tokens": total_output_tokens,
+                                "cache_creation_input_tokens": total_cache_creation_tokens,
+                                "cache_read_input_tokens": total_cache_read_tokens,
+                            },
+                        })
+                        _boot_ctx = _get_boot_context()
+                        safe_record_chat_turn(
                             model=_model_id,
-                            max_tokens=4096,
-                            system=cached_system_prompt,
-                            messages=cached_conversation,
-                            tools=active_tools,  # type: ignore[arg-type]
-                            mcp_servers=mcp_server_params,  # type: ignore[arg-type]
-                            betas=["mcp-client-2025-04-04"],
+                            input_tokens=total_input_tokens,
+                            output_tokens=total_output_tokens,
+                            has_ostk_boot=bool(_boot_ctx),
+                            boot_context_bytes=len(_boot_ctx.encode("utf-8")) if _boot_ctx else 0,
+                            backend="anthropic_api",
+                            cache_creation_input_tokens=total_cache_creation_tokens,
+                            cache_read_input_tokens=total_cache_read_tokens,
                         )
-
-                    response = await _with_ws_heartbeat(
-                        websocket,
-                        lambda: _anthropic_retry_call(
-                            _mcp_create,
-                            op_name="anthropic.beta.messages.create",
-                        ),
-                    )
-                else:
-                    async def _create() -> Any:
-                        return await client.messages.create(
+                        _log_chat_completion(
                             model=_model_id,
-                            max_tokens=4096,
-                            system=cached_system_prompt,
-                            messages=cached_conversation,
-                            tools=active_tools,
+                            input_tokens=total_input_tokens,
+                            output_tokens=total_output_tokens,
+                            provider="anthropic",
+                            cache_creation_input_tokens=total_cache_creation_tokens,
+                            cache_read_input_tokens=total_cache_read_tokens,
+                            topic=_extract_chat_topic(messages),
+                            auth_mode="api_key",
                         )
+                        return msg
 
-                    response = await _with_ws_heartbeat(
-                        websocket,
-                        lambda: _anthropic_retry_call(
-                            _create,
-                            op_name="anthropic.messages.create",
-                        ),
-                    )
-
-                total_input_tokens += response.usage.input_tokens
-                total_output_tokens += response.usage.output_tokens
-                total_cache_creation_tokens += getattr(response.usage, "cache_creation_input_tokens", 0) or 0
-                total_cache_read_tokens += getattr(response.usage, "cache_read_input_tokens", 0) or 0
-
-                # Process content blocks. MCP tool blocks (mcp_tool_use /
-                # mcp_tool_result) are handled server-side by Anthropic and
-                # returned inline. Local tool_use blocks need to be executed here.
-                has_local_tool_use = False
-                text_parts = []
-                local_tool_uses = []
-                assistant_content = []
-
-                for block in response.content:
-                    if block.type == "text":
-                        text_parts.append(block.text)
-                        assistant_content.append({"type": "text", "text": block.text})
-
-                    elif block.type == "tool_use":
-                        has_local_tool_use = True
-                        local_tool_uses.append(block)
-                        assistant_content.append({
-                            "type": "tool_use",
-                            "id": block.id,
-                            "name": block.name,
-                            "input": dict(block.input),
+                    if turn == WARN_AT:
+                        await websocket.send_json({
+                            "type": "step_progress",
+                            "data": {"step": turn, "max_steps": MAX_AGENT_TURNS},
                         })
 
-                    elif block.type == "mcp_tool_use":
-                        # MCP tool called server-side. Notify the frontend.
+                    # Signal the frontend that we're working
+                    await websocket.send_json({"type": "thinking", "data": True})
+
+                    # Cache the conversation prefix so prior turns are served
+                    # from cache on each new API call. Only the latest tool
+                    # results and new messages are billed at full price.
+                    cached_conversation = _add_conversation_prefix_cache(conversation)
+
+                    if use_mcp:
+                        mcp_server_params = [
+                            {
+                                "name": s["name"],
+                                "type": "url",
+                                "url": s["url"],
+                                **({"authorization_token": s["auth_token"]} if s.get("auth_token") else {}),
+                            }
+                            for s in mcp_servers
+                        ]
+
+                        async def _mcp_create() -> Any:
+                            return await client.beta.messages.create(
+                                model=_model_id,
+                                max_tokens=4096,
+                                system=cached_system_prompt,
+                                messages=cached_conversation,
+                                tools=active_tools,  # type: ignore[arg-type]
+                                mcp_servers=mcp_server_params,  # type: ignore[arg-type]
+                                betas=["mcp-client-2025-04-04"],
+                            )
+
+                        response = await _with_ws_heartbeat(
+                            websocket,
+                            lambda: _anthropic_retry_call(
+                                _mcp_create,
+                                op_name="anthropic.beta.messages.create",
+                            ),
+                        )
+                    else:
+                        async def _create() -> Any:
+                            return await client.messages.create(
+                                model=_model_id,
+                                max_tokens=4096,
+                                system=cached_system_prompt,
+                                messages=cached_conversation,
+                                tools=active_tools,
+                            )
+
+                        response = await _with_ws_heartbeat(
+                            websocket,
+                            lambda: _anthropic_retry_call(
+                                _create,
+                                op_name="anthropic.messages.create",
+                            ),
+                        )
+
+                    total_input_tokens += response.usage.input_tokens
+                    total_output_tokens += response.usage.output_tokens
+                    total_cache_creation_tokens += getattr(response.usage, "cache_creation_input_tokens", 0) or 0
+                    total_cache_read_tokens += getattr(response.usage, "cache_read_input_tokens", 0) or 0
+
+                    # Process content blocks. MCP tool blocks (mcp_tool_use /
+                    # mcp_tool_result) are handled server-side by Anthropic and
+                    # returned inline. Local tool_use blocks need to be executed here.
+                    has_local_tool_use = False
+                    text_parts = []
+                    local_tool_uses = []
+                    assistant_content = []
+
+                    for block in response.content:
+                        if block.type == "text":
+                            text_parts.append(block.text)
+                            assistant_content.append({"type": "text", "text": block.text})
+
+                        elif block.type == "tool_use":
+                            has_local_tool_use = True
+                            local_tool_uses.append(block)
+                            assistant_content.append({
+                                "type": "tool_use",
+                                "id": block.id,
+                                "name": block.name,
+                                "input": dict(block.input),
+                            })
+
+                        elif block.type == "mcp_tool_use":
+                            # MCP tool called server-side. Notify the frontend.
+                            await websocket.send_json({
+                                "type": "mcp_tool_use",
+                                "data": {
+                                    "tool": block.name,
+                                    "server": block.server_name,
+                                    "input": dict(block.input),
+                                    "id": block.id,
+                                },
+                            })
+                            assistant_content.append({
+                                "type": "mcp_tool_use",
+                                "id": block.id,
+                                "name": block.name,
+                                "server_name": block.server_name,
+                                "input": dict(block.input),
+                            })
+
+                        elif block.type == "mcp_tool_result":
+                            # Result from the MCP server, already resolved by Anthropic.
+                            content = block.content if isinstance(block.content, str) else str(block.content)
+                            await websocket.send_json({
+                                "type": "mcp_tool_result",
+                                "data": {
+                                    "id": block.tool_use_id,
+                                    "result": content[:2000] if len(content) > 2000 else content,
+                                    "is_error": block.is_error,
+                                },
+                            })
+                            assistant_content.append({
+                                "type": "mcp_tool_result",
+                                "tool_use_id": block.tool_use_id,
+                                "content": content,
+                                "is_error": block.is_error,
+                            })
+
+                    if not has_local_tool_use:
+                        # No local tools to execute. Stream the final text and exit.
+                        for text in text_parts:
+                            await websocket.send_json({"type": "token", "data": text})
+                        try:
+                            from services.receipts_check import check as _rc_check
+                            from services.settings_store import settings_store as _ss
+                            if _ss.get("chat_receipts_gate_enabled", True):
+                                _rc_status = _rc_check(
+                                    "\n".join(text_parts), _all_tool_result_texts
+                                )
+                                if _rc_status != "no_trigger":
+                                    await websocket.send_json({
+                                        "type": "receipts_check",
+                                        "data": {"status": _rc_status},
+                                    })
+                        except Exception:
+                            pass
                         await websocket.send_json({
-                            "type": "mcp_tool_use",
+                            "type": "done",
+                            "usage": {
+                                "input_tokens": total_input_tokens,
+                                "output_tokens": total_output_tokens,
+                                "cache_creation_input_tokens": total_cache_creation_tokens,
+                                "cache_read_input_tokens": total_cache_read_tokens,
+                            },
+                        })
+                        _boot_ctx = _get_boot_context()
+                        safe_record_chat_turn(
+                            model=_model_id,
+                            input_tokens=total_input_tokens,
+                            output_tokens=total_output_tokens,
+                            has_ostk_boot=bool(_boot_ctx),
+                            boot_context_bytes=len(_boot_ctx.encode("utf-8")) if _boot_ctx else 0,
+                            backend="anthropic_api",
+                            cache_creation_input_tokens=total_cache_creation_tokens,
+                            cache_read_input_tokens=total_cache_read_tokens,
+                        )
+                        _log_chat_completion(
+                            model=_model_id,
+                            input_tokens=total_input_tokens,
+                            output_tokens=total_output_tokens,
+                            provider="anthropic",
+                            topic=_extract_chat_topic(messages),
+                            auth_mode="api_key",
+                        )
+                        return "\n".join(text_parts)
+
+                    conversation.append({"role": "assistant", "content": assistant_content})
+
+                    # Notify the frontend of all pending local tool calls upfront.
+                    for block in local_tool_uses:
+                        await websocket.send_json({
+                            "type": "tool_use",
                             "data": {
                                 "tool": block.name,
-                                "server": block.server_name,
                                 "input": dict(block.input),
                                 "id": block.id,
+                                "actor": "claude",
                             },
                         })
-                        assistant_content.append({
-                            "type": "mcp_tool_use",
-                            "id": block.id,
-                            "name": block.name,
-                            "server_name": block.server_name,
-                            "input": dict(block.input),
-                        })
 
-                    elif block.type == "mcp_tool_result":
-                        # Result from the MCP server, already resolved by Anthropic.
-                        content = block.content if isinstance(block.content, str) else str(block.content)
-                        await websocket.send_json({
-                            "type": "mcp_tool_result",
-                            "data": {
-                                "id": block.tool_use_id,
-                                "result": content[:2000] if len(content) > 2000 else content,
-                                "is_error": block.is_error,
-                            },
-                        })
-                        assistant_content.append({
-                            "type": "mcp_tool_result",
-                            "tool_use_id": block.tool_use_id,
-                            "content": content,
-                            "is_error": block.is_error,
-                        })
+                    # Execute all local tools in parallel. A lock prevents concurrent
+                    # writes to the WebSocket transport.
+                    ws_lock = asyncio.Lock()
 
-                if not has_local_tool_use:
-                    # No local tools to execute. Stream the final text and exit.
-                    for text in text_parts:
-                        await websocket.send_json({"type": "token", "data": text})
-                    try:
-                        from services.receipts_check import check as _rc_check
-                        from services.settings_store import settings_store as _ss
-                        if _ss.get("chat_receipts_gate_enabled", True):
-                            _rc_status = _rc_check(
-                                "\n".join(text_parts), _all_tool_result_texts
+                    async def _exec_and_notify(b: object, lock: asyncio.Lock) -> str:
+                        op_id = f"chat-tool-{_uuid.uuid4().hex[:8]}"
+                        op_kind = f"chat_tool_{b.name}"
+                        if b.name not in active_tool_names:
+                            result = (
+                                f"Tool '{b.name}' is not allowed in chat. "
+                                "Enable 'Allow in chat' for this integration in Settings."
                             )
-                            if _rc_status != "no_trigger":
-                                await websocket.send_json({
-                                    "type": "receipts_check",
-                                    "data": {"status": _rc_status},
-                                })
-                    except Exception:
-                        pass
-                    await websocket.send_json({
-                        "type": "done",
-                        "usage": {
-                            "input_tokens": total_input_tokens,
-                            "output_tokens": total_output_tokens,
-                            "cache_creation_input_tokens": total_cache_creation_tokens,
-                            "cache_read_input_tokens": total_cache_read_tokens,
-                        },
-                    })
-                    _boot_ctx = _get_boot_context()
-                    safe_record_chat_turn(
-                        model=_model_id,
-                        input_tokens=total_input_tokens,
-                        output_tokens=total_output_tokens,
-                        has_ostk_boot=bool(_boot_ctx),
-                        boot_context_bytes=len(_boot_ctx.encode("utf-8")) if _boot_ctx else 0,
-                        backend="anthropic_api",
-                        cache_creation_input_tokens=total_cache_creation_tokens,
-                        cache_read_input_tokens=total_cache_read_tokens,
+                        else:
+                            result = await _execute_tool_timed(b.name, dict(b.input), op_id, op_kind)
+                        async with lock:
+                            await websocket.send_json({
+                                "type": "tool_result",
+                                "data": {
+                                    "tool": b.name,
+                                    "id": b.id,
+                                    "result": result[:2000] if len(result) > 2000 else result,
+                                    "actor": "claude",
+                                },
+                            })
+                        return result
+
+                    raw_results = await asyncio.gather(
+                        *[_exec_and_notify(block, ws_lock) for block in local_tool_uses],
+                        return_exceptions=True,
                     )
-                    _log_chat_completion(
-                        model=_model_id,
-                        input_tokens=total_input_tokens,
-                        output_tokens=total_output_tokens,
-                        provider="anthropic",
-                        topic=_extract_chat_topic(messages),
-                        auth_mode="api_key",
-                    )
-                    return "\n".join(text_parts)
 
-                conversation.append({"role": "assistant", "content": assistant_content})
-
-                # Notify the frontend of all pending local tool calls upfront.
-                for block in local_tool_uses:
-                    await websocket.send_json({
-                        "type": "tool_use",
-                        "data": {
-                            "tool": block.name,
-                            "input": dict(block.input),
-                            "id": block.id,
-                        },
-                    })
-
-                # Execute all local tools in parallel. A lock prevents concurrent
-                # writes to the WebSocket transport.
-                ws_lock = asyncio.Lock()
-
-                async def _exec_and_notify(b: object, lock: asyncio.Lock) -> str:
-                    op_id = f"chat-tool-{_uuid.uuid4().hex[:8]}"
-                    op_kind = f"chat_tool_{b.name}"
-                    if b.name not in active_tool_names:
-                        result = (
-                            f"Tool '{b.name}' is not allowed in chat. "
-                            "Enable 'Allow in chat' for this integration in Settings."
-                        )
-                    else:
-                        result = await _execute_tool_timed(b.name, dict(b.input), op_id, op_kind)
-                    async with lock:
-                        await websocket.send_json({
+                    # Collect results in original tool call order for the API message.
+                    tool_results = []
+                    for block, result in zip(local_tool_uses, raw_results):
+                        if isinstance(result, BaseException):
+                            result = f"Error executing {block.name}: {result}"
+                        else:
+                            # Track successful file mutations so the cap-hit message
+                            # can report what actually changed instead of "haven't finished".
+                            if block.name in ("edit_file", "write_file"):
+                                path_arg = dict(block.input).get("path", "")
+                                if path_arg and not result.startswith("Error"):
+                                    files_modified.add(str(path_arg))
+                        tool_results.append({
                             "type": "tool_result",
-                            "data": {
-                                "tool": b.name,
-                                "id": b.id,
-                                "result": result[:2000] if len(result) > 2000 else result,
+                            "tool_use_id": block.id,
+                            "content": result,
+                        })
+
+                    _all_tool_result_texts.extend(
+                        r[:500] for r in raw_results if isinstance(r, str)
+                    )
+                    conversation.append({"role": "user", "content": tool_results})
+
+                    # Read-only discovery cap (→1699): if MAX_TOOL_ROUNDS have passed
+                    # with no file edits, force a text-only answer so the model stops
+                    # rediscovering the same facts across expensive subscription calls.
+                    if turn >= MAX_TOOL_ROUNDS and not files_modified:
+                        async def _forced_text_create() -> Any:
+                            return await client.messages.create(
+                                model=_model_id,
+                                max_tokens=4096,
+                                system=cached_system_prompt,
+                                messages=_add_conversation_prefix_cache(conversation),
+                                # No tools= arg → model must respond with text only
+                            )
+
+                        forced_resp = await _with_ws_heartbeat(
+                            websocket,
+                            lambda: _anthropic_retry_call(
+                                _forced_text_create,
+                                op_name="anthropic.messages.create.forced",
+                            ),
+                        )
+                        total_input_tokens += forced_resp.usage.input_tokens
+                        total_output_tokens += forced_resp.usage.output_tokens
+                        total_cache_creation_tokens += getattr(forced_resp.usage, "cache_creation_input_tokens", 0) or 0
+                        total_cache_read_tokens += getattr(forced_resp.usage, "cache_read_input_tokens", 0) or 0
+                        forced_text_parts = [b.text for b in forced_resp.content if b.type == "text"]
+                        if not forced_text_parts:
+                            # Model returned no text even without tools - emit a fallback
+                            # so the UI always gets a response at the cap boundary.
+                            fallback = (
+                                f"I've used {MAX_TOOL_ROUNDS} search rounds on this and I'm not yet done. "
+                                "Tell me the specific file, doc, or task to look at and I'll go straight there."
+                            )
+                            forced_text_parts = [fallback]
+                        for t in forced_text_parts:
+                            await websocket.send_json({"type": "token", "data": t})
+                        await websocket.send_json({
+                            "type": "done",
+                            "usage": {
+                                "input_tokens": total_input_tokens,
+                                "output_tokens": total_output_tokens,
+                                "cache_creation_input_tokens": total_cache_creation_tokens,
+                                "cache_read_input_tokens": total_cache_read_tokens,
                             },
                         })
-                    return result
-
-                raw_results = await asyncio.gather(
-                    *[_exec_and_notify(block, ws_lock) for block in local_tool_uses],
-                    return_exceptions=True,
-                )
-
-                # Collect results in original tool call order for the API message.
-                tool_results = []
-                for block, result in zip(local_tool_uses, raw_results):
-                    if isinstance(result, BaseException):
-                        result = f"Error executing {block.name}: {result}"
-                    else:
-                        # Track successful file mutations so the cap-hit message
-                        # can report what actually changed instead of "haven't finished".
-                        if block.name in ("edit_file", "write_file"):
-                            path_arg = dict(block.input).get("path", "")
-                            if path_arg and not result.startswith("Error"):
-                                files_modified.add(str(path_arg))
-                    tool_results.append({
-                        "type": "tool_result",
-                        "tool_use_id": block.id,
-                        "content": result,
-                    })
-
-                _all_tool_result_texts.extend(
-                    r[:500] for r in raw_results if isinstance(r, str)
-                )
-                conversation.append({"role": "user", "content": tool_results})
-
-                # Read-only discovery cap (→1699): if MAX_TOOL_ROUNDS have passed
-                # with no file edits, force a text-only answer so the model stops
-                # rediscovering the same facts across expensive subscription calls.
-                if turn >= MAX_TOOL_ROUNDS and not files_modified:
-                    async def _forced_text_create() -> Any:
-                        return await client.messages.create(
+                        _boot_ctx = _get_boot_context()
+                        safe_record_chat_turn(
                             model=_model_id,
-                            max_tokens=4096,
-                            system=cached_system_prompt,
-                            messages=_add_conversation_prefix_cache(conversation),
-                            # No tools= arg → model must respond with text only
+                            input_tokens=total_input_tokens,
+                            output_tokens=total_output_tokens,
+                            has_ostk_boot=bool(_boot_ctx),
+                            boot_context_bytes=len(_boot_ctx.encode("utf-8")) if _boot_ctx else 0,
+                            backend="anthropic_api",
+                            cache_creation_input_tokens=total_cache_creation_tokens,
+                            cache_read_input_tokens=total_cache_read_tokens,
                         )
-
-                    forced_resp = await _with_ws_heartbeat(
-                        websocket,
-                        lambda: _anthropic_retry_call(
-                            _forced_text_create,
-                            op_name="anthropic.messages.create.forced",
-                        ),
-                    )
-                    total_input_tokens += forced_resp.usage.input_tokens
-                    total_output_tokens += forced_resp.usage.output_tokens
-                    total_cache_creation_tokens += getattr(forced_resp.usage, "cache_creation_input_tokens", 0) or 0
-                    total_cache_read_tokens += getattr(forced_resp.usage, "cache_read_input_tokens", 0) or 0
-                    forced_text_parts = [b.text for b in forced_resp.content if b.type == "text"]
-                    if not forced_text_parts:
-                        # Model returned no text even without tools — emit a fallback
-                        # so the UI always gets a response at the cap boundary.
-                        fallback = (
-                            f"I've used {MAX_TOOL_ROUNDS} search rounds on this and I'm not yet done. "
-                            "Tell me the specific file, doc, or task to look at and I'll go straight there."
+                        _log_chat_completion(
+                            model=_model_id,
+                            input_tokens=total_input_tokens,
+                            output_tokens=total_output_tokens,
+                            provider="anthropic",
+                            cache_creation_input_tokens=total_cache_creation_tokens,
+                            cache_read_input_tokens=total_cache_read_tokens,
+                            topic=_extract_chat_topic(messages),
+                            auth_mode="api_key",
                         )
-                        forced_text_parts = [fallback]
-                    for t in forced_text_parts:
-                        await websocket.send_json({"type": "token", "data": t})
-                    await websocket.send_json({
-                        "type": "done",
-                        "usage": {
-                            "input_tokens": total_input_tokens,
-                            "output_tokens": total_output_tokens,
-                            "cache_creation_input_tokens": total_cache_creation_tokens,
-                            "cache_read_input_tokens": total_cache_read_tokens,
-                        },
-                    })
-                    _boot_ctx = _get_boot_context()
-                    safe_record_chat_turn(
-                        model=_model_id,
-                        input_tokens=total_input_tokens,
-                        output_tokens=total_output_tokens,
-                        has_ostk_boot=bool(_boot_ctx),
-                        boot_context_bytes=len(_boot_ctx.encode("utf-8")) if _boot_ctx else 0,
-                        backend="anthropic_api",
-                        cache_creation_input_tokens=total_cache_creation_tokens,
-                        cache_read_input_tokens=total_cache_read_tokens,
-                    )
-                    _log_chat_completion(
-                        model=_model_id,
-                        input_tokens=total_input_tokens,
-                        output_tokens=total_output_tokens,
-                        provider="anthropic",
-                        cache_creation_input_tokens=total_cache_creation_tokens,
-                        cache_read_input_tokens=total_cache_read_tokens,
-                        topic=_extract_chat_topic(messages),
-                        auth_mode="api_key",
-                    )
-                    return "\n".join(forced_text_parts)
+                        return "\n".join(forced_text_parts)
 
-            # Loop exits naturally when Claude responds with text only (no tool calls)
+                # Loop exits naturally when Claude responds with text only (no tool calls)
 
         except anthropic.APIStatusError as e:
             http_status = getattr(e, "status_code", None)
@@ -3809,6 +3962,8 @@ class ChatService:
                 "data": _c["user_message"],
             })
             return ""
+        finally:
+            _pts.set_context(_prev_tab_id, _prev_ws_send)
 
     async def _stream_gemini_vertex(
         self,
@@ -3965,23 +4120,104 @@ class ChatService:
         tab_id: str = "",
         system_instruction: Optional[str] = None,
         model_id: Optional[str] = None,
+        use_tools: bool = False,
+        plan_mode: bool = False,
         **_: Any,
     ) -> str:
-        """Answer with Codex on the person's ChatGPT plan. There is no key to fall back to."""
+        """Answer with Codex. Enables dynamicTools only when use_tools=True and not plan_mode."""
+        effective_tools = bool(use_tools and not plan_mode and remote_tools_allowed())
         if system_instruction is None:
-            system_instruction = _build_codex_system_prompt(messages)
+            system_instruction = _build_codex_system_prompt(messages, use_tools=effective_tools)
         chosen_model = _sanitize_model_id(model_id)
+        await _emit_backend_active(
+            websocket,
+            "codex",
+            tab_id=tab_id,
+            provider="codex",
+            model_id=chosen_model or "",
+        )
         codex_kwargs: dict[str, Any] = {
             "system_prompt": system_instruction,
             "tab_id": tab_id,
         }
         if chosen_model and _accepts_kwarg(codex_provider.stream_chat, "model"):
             codex_kwargs["model"] = chosen_model
+        if effective_tools:
+            allowed_tools = self._get_allowed_tool_definitions()
+            dynamic_tools = [
+                {
+                    "type": "function",
+                    "name": t["name"],
+                    "description": t.get("description", ""),
+                    "inputSchema": t.get("input_schema", {"type": "object", "properties": {}}),
+                }
+                for t in allowed_tools
+            ]
+            if _accepts_kwarg(codex_provider.stream_chat, "dynamic_tools"):
+                codex_kwargs["dynamic_tools"] = dynamic_tools
+            if _accepts_kwarg(codex_provider.stream_chat, "tool_runner"):
+                codex_kwargs["tool_runner"] = execute_tool
         try:
+            if effective_tools:
+                from services.parked_tasks_store import parked_tasks_store as _pts
+
+                prev_tab = _pts.ctx_tab_id()
+                prev_ws_send = _pts.ctx_ws_send()
+                _pts.set_context(tab_id, websocket.send_json)
+                try:
+                    with tool_turn_context(websocket=websocket, tab_id=tab_id, provider="codex"):
+                        return await codex_provider.stream_chat(messages, websocket, **codex_kwargs)
+                finally:
+                    _pts.set_context(prev_tab, prev_ws_send)
             return await codex_provider.stream_chat(messages, websocket, **codex_kwargs)
         except codex_provider.CodexError as e:
             await websocket.send_json({"type": "error", "data": str(e)})
             return ""
+
+    @staticmethod
+    def _build_gemini_function_tools(
+        genai_types_mod: Any, allowed_tools: list[dict[str, Any]]
+    ) -> list[Any]:
+        """Convert TOOL_DEFINITIONS dicts into google.genai Tool(function_declarations=[...])."""
+        fd_cls = getattr(genai_types_mod, "FunctionDeclaration", None)
+        tool_cls = getattr(genai_types_mod, "Tool", None)
+        if fd_cls is None or tool_cls is None:
+            return []
+        decls: list[Any] = []
+        for t in allowed_tools:
+            schema = t.get("input_schema") or {"type": "object", "properties": {}}
+            try:
+                decls.append(
+                    fd_cls(
+                        name=t["name"],
+                        description=t.get("description", ""),
+                        parameters_json_schema=schema,
+                    )
+                )
+            except Exception:
+                decls.append(
+                    fd_cls(
+                        name=t["name"],
+                        description=t.get("description", ""),
+                        parameters=schema,
+                    )
+                )
+        return [tool_cls(function_declarations=decls)] if decls else []
+
+    @staticmethod
+    def _extract_gemini_function_calls(chunk: Any) -> list[Any]:
+        """Extract any FunctionCall objects carried by a google.genai stream chunk."""
+        fcs = getattr(chunk, "function_calls", None)
+        if fcs:
+            return list(fcs)
+        found: list[Any] = []
+        for cand in getattr(chunk, "candidates", None) or []:
+            content = getattr(cand, "content", None)
+            for part in getattr(content, "parts", None) or []:
+                fc = getattr(part, "function_call", None)
+                if fc is not None and getattr(fc, "name", None):
+                    found.append(fc)
+        return found
 
     async def stream_gemini(
         self,
@@ -3990,6 +4226,8 @@ class ChatService:
         system_instruction: Optional[str] = None,
         gemini_pathway: Optional[str] = None,
         model_id: Optional[str] = None,
+        use_tools: bool = False,
+        plan_mode: bool = False,
         **kwargs: Any,
     ) -> str:
         # Resolve PM context once, shared across all backend paths (CLI, Vertex, API key).
@@ -3997,17 +4235,31 @@ class ChatService:
         # template) get their value honoured unchanged. For bare chat turns from the
         # main router, inject the Gemini identity plus the same boot-state / activity /
         # memory context that Claude receives so Gemini can describe tasks and needles.
+        tab_id = str(kwargs.get("tab_id") or "")
+        tools_allowed = remote_tools_allowed()
+        effective_tools = bool(use_tools and not plan_mode and tools_allowed)
+
         if system_instruction is None:
             _api_key_hint = await _resolve_api_key("anthropic_api_key")
             _matched_tmpl = await _maybe_match_template(messages, websocket, _api_key_hint)
-            system_instruction = _build_gemini_system_prompt(_matched_tmpl, messages)
+            ro_system_instruction = _build_gemini_system_prompt(
+                _matched_tmpl, messages, use_tools=False
+            )
+            tools_system_instruction = (
+                _build_gemini_system_prompt(_matched_tmpl, messages, use_tools=True)
+                if effective_tools
+                else ro_system_instruction
+            )
+        else:
+            ro_system_instruction = system_instruction
+            tools_system_instruction = system_instruction
 
         pathway = _resolve_gemini_pathway(gemini_pathway)
         chosen_model = _sanitize_model_id(model_id) or _sanitize_model_id(kwargs.get("model"))
 
         ag_kwargs: dict[str, Any] = {
-            "system_prompt": system_instruction,
-            "tab_id": str(kwargs.get("tab_id") or ""),
+            "system_prompt": ro_system_instruction,
+            "tab_id": tab_id,
         }
         if chosen_model and _accepts_kwarg(antigravity_provider.stream_chat, "model"):
             ag_kwargs["model"] = chosen_model
@@ -4015,67 +4267,125 @@ class ChatService:
         cli_kwargs = dict(kwargs)
         if chosen_model:
             cli_kwargs["model"] = chosen_model
+        if _accepts_kwarg(gemini_cli_provider.stream_chat, "use_tools"):
+            cli_kwargs["use_tools"] = effective_tools
+        if _accepts_kwarg(gemini_cli_provider.stream_chat, "plan_mode"):
+            cli_kwargs["plan_mode"] = bool(plan_mode)
 
         if pathway == "antigravity":
-            plan = await antigravity_provider.status()
-            if plan == "ready":
-                if not settings_store.get("gemini_plan_seen", False):
-                    settings_store.update({"gemini_plan_seen": True})
-                try:
-                    return await antigravity_provider.stream_chat(
-                        messages, websocket, **ag_kwargs
-                    )
-                except antigravity_provider.AntigravityError as e:
-                    _gemini_log.warning("Antigravity failed: %s", e)
-                    await websocket.send_json({"type": "error", "data": str(e)})
-                    return ""
-            notice = _ANTIGRAVITY_EXPLICIT_HELP.get(plan, _ANTIGRAVITY_EXPLICIT_HELP["unknown"])
-            await websocket.send_json({"type": "error", "data": notice})
-            return ""
-
-        if pathway == "gemini_cli":
-            if await gemini_cli_provider.is_gemini_cli_available():
-                try:
-                    return await gemini_cli_provider.stream_chat(
-                        messages, websocket, system_prompt=system_instruction, **cli_kwargs
-                    )
-                except Exception as e:
-                    _gemini_log.warning(f"Gemini CLI failed: {e}")
+            if not tools_allowed:
+                if not await _resolve_api_key("gemini_api_key"):
                     await websocket.send_json({
                         "type": "error",
                         "data": (
-                            f"Gemini CLI could not answer ({e}). "
-                            "Switch back to Auto or Google plan in the chat panel."
+                            "Gemini via Antigravity requires Full control on this device. "
+                            "Change this device to Full control in Settings on your Mac, "
+                            "or add a Gemini API key for text-only chat."
                         ),
                     })
                     return ""
-            await websocket.send_json({
-                "type": "error",
-                "data": (
-                    "Gemini CLI is not installed or signed in. "
-                    "Install and sign in to Gemini CLI, or switch back to Auto or Google plan in the chat panel."
-                ),
-            })
-            return ""
+            else:
+                plan = await antigravity_provider.status()
+                if plan == "ready":
+                    if not settings_store.get("gemini_plan_seen", False):
+                        settings_store.update({"gemini_plan_seen": True})
+                    await _emit_backend_active(
+                        websocket,
+                        "gemini_antigravity",
+                        tab_id=tab_id,
+                        provider="gemini",
+                        model_id=chosen_model or "",
+                    )
+                    try:
+                        return await antigravity_provider.stream_chat(
+                            messages, websocket, **ag_kwargs
+                        )
+                    except antigravity_provider.AntigravityError as e:
+                        _gemini_log.warning("Antigravity failed: %s", e)
+                        await websocket.send_json({"type": "error", "data": str(e)})
+                        return ""
+                notice = _ANTIGRAVITY_EXPLICIT_HELP.get(plan, _ANTIGRAVITY_EXPLICIT_HELP["unknown"])
+                await websocket.send_json({"type": "error", "data": notice})
+                return ""
+
+        if pathway == "gemini_cli":
+            if not tools_allowed:
+                if not await _resolve_api_key("gemini_api_key"):
+                    await websocket.send_json({
+                        "type": "error",
+                        "data": (
+                            "Gemini CLI requires Full control on this device. "
+                            "Change this device to Full control in Settings on your Mac, "
+                            "or add a Gemini API key for text-only chat."
+                        ),
+                    })
+                    return ""
+            else:
+                if await gemini_cli_provider.is_gemini_cli_available():
+                    await _emit_backend_active(
+                        websocket,
+                        "gemini_cli",
+                        tab_id=tab_id,
+                        provider="gemini",
+                        model_id=chosen_model or "",
+                    )
+                    try:
+                        return await gemini_cli_provider.stream_chat(
+                            messages,
+                            websocket,
+                            system_prompt=(
+                                tools_system_instruction
+                                if effective_tools
+                                else ro_system_instruction
+                            ),
+                            **cli_kwargs,
+                        )
+                    except Exception as e:
+                        _gemini_log.warning(f"Gemini CLI failed: {e}")
+                        await websocket.send_json({
+                            "type": "error",
+                            "data": (
+                                f"Gemini CLI could not answer ({e}). "
+                                "Switch back to Auto or Google plan in the chat panel."
+                            ),
+                        })
+                        return ""
+                await websocket.send_json({
+                    "type": "error",
+                    "data": (
+                        "Gemini CLI is not installed or signed in. "
+                        "Install and sign in to Gemini CLI, or switch back to Auto or Google plan in the chat panel."
+                    ),
+                })
+                return ""
 
         if pathway == "auto":
             # Priority 0: the person's own Google plan, through Antigravity.
-            plan = await antigravity_provider.status()
-            if plan == "ready":
-                if not settings_store.get("gemini_plan_seen", False):
-                    settings_store.update({"gemini_plan_seen": True})
-                try:
-                    return await antigravity_provider.stream_chat(
-                        messages, websocket, **ag_kwargs
+            # Never invoke local CLI runners when Mac tools are disabled for this remote device.
+            if tools_allowed:
+                plan = await antigravity_provider.status()
+                if plan == "ready":
+                    if not settings_store.get("gemini_plan_seen", False):
+                        settings_store.update({"gemini_plan_seen": True})
+                    await _emit_backend_active(
+                        websocket,
+                        "gemini_antigravity",
+                        tab_id=tab_id,
+                        provider="gemini",
+                        model_id=chosen_model or "",
                     )
-                except antigravity_provider.AntigravityError as e:
-                    _gemini_log.warning("Antigravity failed: %s", e)
-                    if not _paid_fallback_allowed():
-                        await websocket.send_json({"type": "error", "data": str(e)})
-                        return ""
-            elif settings_store.get("gemini_plan_seen", False) and not _paid_fallback_allowed():
-                await websocket.send_json({"type": "error", "data": _ANTIGRAVITY_HELP[plan]})
-                return ""
+                    try:
+                        return await antigravity_provider.stream_chat(
+                            messages, websocket, **ag_kwargs
+                        )
+                    except antigravity_provider.AntigravityError as e:
+                        _gemini_log.warning("Antigravity failed: %s", e)
+                        if not _paid_fallback_allowed():
+                            await websocket.send_json({"type": "error", "data": str(e)})
+                            return ""
+                elif settings_store.get("gemini_plan_seen", False) and not _paid_fallback_allowed():
+                    await websocket.send_json({"type": "error", "data": _ANTIGRAVITY_HELP[plan]})
+                    return ""
 
             # Priority 1: Vertex AI via Application Default Credentials.
             # detect_vertex_gemini() checks gcloud ADC and never raises.
@@ -4085,10 +4395,17 @@ class ChatService:
             vx = await detect_vertex_gemini()
             if vx.get("available"):
                 datastore = os.environ.get("VERTEX_SEARCH_DATASTORE", "") or None
+                await _emit_backend_active(
+                    websocket,
+                    "gemini_vertex",
+                    tab_id=tab_id,
+                    provider="gemini",
+                    model_id=chosen_model or "",
+                )
                 try:
                     return await self._stream_gemini_vertex(
                         messages, websocket, vx["project"], vx["location"],
-                        datastore=datastore, system_instruction=system_instruction,
+                        datastore=datastore, system_instruction=ro_system_instruction,
                         model_id=chosen_model,
                     )
                 except Exception as e:
@@ -4099,10 +4416,29 @@ class ChatService:
 
             # Priority 2: Gemini CLI (automatic fallback).
             # GEMINI_CLI_FALLBACK_ENABLED=false disables this path (e.g. set by install-nr.sh).
-            if os.environ.get("GEMINI_CLI_FALLBACK_ENABLED", "true").lower() != "false" and await gemini_cli_provider.is_gemini_cli_available():
+            # Never invoke gemini_cli_provider when Mac tools are disabled for this remote device.
+            if (
+                tools_allowed
+                and os.environ.get("GEMINI_CLI_FALLBACK_ENABLED", "true").lower() != "false"
+                and await gemini_cli_provider.is_gemini_cli_available()
+            ):
+                await _emit_backend_active(
+                    websocket,
+                    "gemini_cli",
+                    tab_id=tab_id,
+                    provider="gemini",
+                    model_id=chosen_model or "",
+                )
                 try:
                     return await gemini_cli_provider.stream_chat(
-                        messages, websocket, system_prompt=system_instruction, **cli_kwargs
+                        messages,
+                        websocket,
+                        system_prompt=(
+                            tools_system_instruction
+                            if effective_tools
+                            else ro_system_instruction
+                        ),
+                        **cli_kwargs,
                     )
                 except Exception as e:
                     _gemini_log.warning(f"Gemini CLI failed: {e}")
@@ -4119,22 +4455,39 @@ class ChatService:
         api_key = await _resolve_api_key("gemini_api_key")
 
         if not api_key:
-            missing_msg = (
-                "No Gemini API key is configured. Add one in Settings under Connections, "
-                "or switch Gemini to Auto or Google plan in the chat panel.\n\n"
-                + _GEMINI_KEY_HELP
-                if pathway == "api_key"
-                else (
-                    "Gemini API key is missing. Add one in Settings under AI Provider.\n\n"
-                    + _GEMINI_KEY_HELP
+            if not tools_allowed:
+                missing_msg = (
+                    "Gemini needs Full control on this device to use local CLI tools, "
+                    "or a Gemini API key in Settings for text-only chat."
                 )
-            )
+            else:
+                missing_msg = (
+                    "No Gemini API key is configured. Add one in Settings under Connections, "
+                    "or switch Gemini to Auto or Google plan in the chat panel.\n\n"
+                    + _GEMINI_KEY_HELP
+                    if pathway == "api_key"
+                    else (
+                        "Gemini API key is missing. Add one in Settings under AI Provider.\n\n"
+                        + _GEMINI_KEY_HELP
+                    )
+                )
             await websocket.send_json({
                 "type": "error",
                 "data": missing_msg,
             })
             return ""
 
+        await _emit_backend_active(
+            websocket,
+            "gemini_api",
+            tab_id=tab_id,
+            provider="gemini",
+            model_id=chosen_model or "",
+        )
+
+        api_system_instruction = (
+            tools_system_instruction if effective_tools else ro_system_instruction
+        )
         full_text = ""
         try:
             import asyncio as _asyncio_init
@@ -4213,27 +4566,7 @@ class ChatService:
                     {"role": role, "parts": [{"text": text}]}
                 )
 
-            # ``send_message`` accepts a string, dict, Blob, Image, or a list
-            # of Parts. Convert the last message (always the live user turn)
-            # into a list of Gemini Parts so that inline images (GIFs, pasted
-            # screenshots) are passed as ``inline_data`` blobs rather than
-            # dropped or turned into a ``[image attached]`` placeholder.
-            # History messages (prior turns) stay as plain text because Gemini
-            # vision is most useful on the current turn and the history path
-            # does not need multipart support.
             last_content = _gemini_content_to_parts(messages[-1].get("content", ""))
-            # Gemini's start_chat requires STRICTLY ALTERNATING roles
-            # (user, model, user, model, ...). yourOS prepends a role="user"
-            # context message (memory from prior tabs, calendar digest,
-            # workspace status) before the real user turn, which produces
-            # two consecutive user entries in history. The google-generativeai
-            # SDK responds by falling back to a non-streaming single-shot
-            # call that takes 25s+ to return, during which the chat panel
-            # shows "Thinking" with no tokens and the user thinks it hung.
-            # Collapse runs of the same role into one entry by joining
-            # their parts with a blank line separator. This preserves the
-            # full context while giving Gemini the alternating shape it
-            # streams against.
             merged_history: list[dict] = []
             for entry in history:
                 if merged_history and merged_history[-1]["role"] == entry["role"]:
@@ -4251,155 +4584,219 @@ class ChatService:
                     merged_history[-1] = {"role": entry["role"], "parts": [{"text": combined_text}]}
                 else:
                     merged_history.append(entry)
-            # Gemini requires history to END with a model turn so the
-            # next send_message (always a user turn) keeps alternation.
-            # If history ends with a user entry (happens when yourOS
-            # prepends prior-conversation memory as role=user and the
-            # user starts a fresh tab, so the ONLY prior turn is that
-            # memory block), synthesize a tiny model acknowledgement so
-            # the alternation holds. Previously we popped the trailing
-            # user and merged it into last_content, which emptied
-            # history entirely. With empty history and a long user
-            # prompt, the deprecated google.generativeai SDK hung on
-            # send_message(stream=True) forever and the chat panel sat
-            # on "Thinking" with no tokens. The synthetic ack keeps
-            # history non-empty and alternation valid.
             if merged_history and merged_history[-1]["role"] == "user":
                 merged_history.append({
                     "role": "model",
                     "parts": [{"text": "Got it. What would you like to know?"}],
                 })
+
+            allowed_tools = self._get_allowed_tool_definitions() if effective_tools else []
+            active_tool_names = {t["name"] for t in allowed_tools}
+            genai_tools = (
+                self._build_gemini_function_tools(genai.types, allowed_tools)
+                if effective_tools and allowed_tools
+                else []
+            )
+            config_kwargs: dict[str, Any] = {"system_instruction": api_system_instruction}
+            if genai_tools:
+                config_kwargs["tools"] = genai_tools
             chat = model.chats.create(
                 model=model_name,
                 history=merged_history,
-                config=genai.types.GenerateContentConfig(
-                    system_instruction=system_instruction
-                ),
+                config=genai.types.GenerateContentConfig(**config_kwargs),
             )
-            # The google.genai SDK's streaming ``send_message_stream()``
-            # returns a SYNCHRONOUS generator. Calling ``next()`` on it blocks
-            # the current thread on each network read, and because this runs
-            # inside an async websocket handler on the uvicorn event loop,
-            # every other HTTP request served by the same worker (tasks,
-            # briefings, agents, health) FREEZES until the stream finishes.
-            # We saw /openapi.json, /api/health, /api/tasks all time out at
-            # 5s while a Gemini turn was streaming. Fix: run both the initial
-            # send_message call and every ``next(iterator)`` on a worker
-            # thread via asyncio.to_thread so the event loop stays free
-            # between chunks. Async-native SDK would be nicer but the
-            # existing test suite mocks the sync API so we preserve it.
+
             import asyncio as _asyncio
             _t_send = _time.monotonic()
             _gemini_log.info(
-                "gemini_phase=payload_built ms=%.0f history_turns=%d",
+                "gemini_phase=payload_built ms=%.0f history_turns=%d tools=%d",
                 (_t_send - _t_client_ready) * 1000,
                 len(merged_history),
-            )
-            try:
-                response = await _asyncio.wait_for(
-                    _asyncio.to_thread(
-                        chat.send_message_stream, last_content
-                    ),
-                    timeout=_GEMINI_SEND_MESSAGE_TIMEOUT_S,
-                )
-            except _asyncio.TimeoutError:
-                await _send_friendly_gemini_error(
-                    websocket,
-                    (
-                        f"Gemini did not respond in "
-                        f"{int(_GEMINI_SEND_MESSAGE_TIMEOUT_S)} seconds. "
-                        "This usually means the network or Google's API is "
-                        "slow. Please try again."
-                    ),
-                    reason_name="SEND_MESSAGE_TIMEOUT",
-                )
-                return full_text
-            _t_network = _time.monotonic()
-            _gemini_log.info(
-                "gemini_phase=send_message_returned ms=%.0f",
-                (_t_network - _t_send) * 1000,
+                len(allowed_tools),
             )
 
-            # Stream chunks. We guard ``chunk.text`` because the SDK's
-            # ``.text`` property raises ValueError when a chunk has no
-            # parts (which happens on the final SAFETY chunk). A bad
-            # chunk must NOT abort the whole turn, we just skip it and
-            # let the post-loop finish_reason check decide what to show.
-            _CHUNK_STOP = object()
-            _chunk_iter = iter(response)
-            _first_token_logged = False
+            from services.parked_tasks_store import parked_tasks_store as _pts
+            _prev_tab = _pts.ctx_tab_id()
+            _prev_ws_send = _pts.ctx_ws_send()
+            if genai_tools:
+                _pts.set_context(tab_id, websocket.send_json)
 
-            def _pull_next_chunk():
-                try:
-                    return next(_chunk_iter)
-                except StopIteration:
-                    return _CHUNK_STOP
-
+            response = None
+            next_payload: Any = last_content
+            tool_round = 0
             try:
-                while True:
-                    # Use a tighter budget for the first chunk and a
-                    # looser one after the stream is producing content.
-                    # A silent upstream (no chunks ever) trips the first
-                    # chunk timeout. Long "thinking" pauses on 2.5
-                    # models are covered by the next-chunk budget.
-                    chunk_timeout = (
-                        _GEMINI_FIRST_CHUNK_TIMEOUT_S
-                        if not _first_token_logged
-                        else _GEMINI_NEXT_CHUNK_TIMEOUT_S
-                    )
-                    try:
-                        chunk = await _asyncio.wait_for(
-                            _asyncio.to_thread(_pull_next_chunk),
-                            timeout=chunk_timeout,
-                        )
-                    except _asyncio.TimeoutError:
-                        phase = (
-                            "first_chunk"
-                            if not _first_token_logged
-                            else "next_chunk"
-                        )
-                        if full_text:
-                            friendly = (
-                                f"[Gemini said: {full_text.strip()}] "
-                                f"before going quiet. Gemini did not "
-                                f"send any more text within "
-                                f"{int(chunk_timeout)} seconds. Please "
-                                "try again."
+                with tool_turn_context(websocket=websocket, tab_id=tab_id, provider="gemini"):
+                    while True:
+                        try:
+                            response = await _asyncio.wait_for(
+                                _asyncio.to_thread(
+                                    chat.send_message_stream, next_payload
+                                ),
+                                timeout=_GEMINI_SEND_MESSAGE_TIMEOUT_S,
                             )
-                        else:
-                            friendly = (
-                                f"Gemini did not send any text within "
-                                f"{int(chunk_timeout)} seconds. This "
-                                "usually means Google's API is slow or "
-                                "the network is flaky. Please try again."
+                        except _asyncio.TimeoutError:
+                            await _send_friendly_gemini_error(
+                                websocket,
+                                (
+                                    f"Gemini did not respond in "
+                                    f"{int(_GEMINI_SEND_MESSAGE_TIMEOUT_S)} seconds. "
+                                    "This usually means the network or Google's API is "
+                                    "slow. Please try again."
+                                ),
+                                reason_name="SEND_MESSAGE_TIMEOUT",
                             )
-                        await _send_friendly_gemini_error(
-                            websocket,
-                            friendly,
-                            reason_name=f"{phase.upper()}_TIMEOUT",
+                            return full_text
+                        _t_network = _time.monotonic()
+                        _gemini_log.info(
+                            "gemini_phase=send_message_returned ms=%.0f",
+                            (_t_network - _t_send) * 1000,
                         )
-                        return full_text
-                    if chunk is _CHUNK_STOP:
-                        break
-                    try:
-                        text = chunk.text
-                    except (ValueError, AttributeError):
-                        # Empty-parts chunk. The reason lives on the
-                        # final response which we inspect below.
-                        continue
-                    if text:
-                        if not _first_token_logged:
-                            _gemini_log.info(
-                                "gemini_phase=first_token ms=%.0f total_ms=%.0f",
-                                (_time.monotonic() - _t_network) * 1000,
-                                (_time.monotonic() - _t0) * 1000,
+
+                        _CHUNK_STOP = object()
+                        _chunk_iter = iter(response)
+                        _first_token_logged = False
+                        round_function_calls: list[Any] = []
+
+                        def _pull_next_chunk():
+                            try:
+                                return next(_chunk_iter)
+                            except StopIteration:
+                                return _CHUNK_STOP
+
+                        try:
+                            while True:
+                                chunk_timeout = (
+                                    _GEMINI_FIRST_CHUNK_TIMEOUT_S
+                                    if not _first_token_logged
+                                    else _GEMINI_NEXT_CHUNK_TIMEOUT_S
+                                )
+                                try:
+                                    chunk = await _asyncio.wait_for(
+                                        _asyncio.to_thread(_pull_next_chunk),
+                                        timeout=chunk_timeout,
+                                    )
+                                except _asyncio.TimeoutError:
+                                    phase = (
+                                        "first_chunk"
+                                        if not _first_token_logged
+                                        else "next_chunk"
+                                    )
+                                    if full_text:
+                                        friendly = (
+                                            f"[Gemini said: {full_text.strip()}] "
+                                            f"before going quiet. Gemini did not "
+                                            f"send any more text within "
+                                            f"{int(chunk_timeout)} seconds. Please "
+                                            "try again."
+                                        )
+                                    else:
+                                        friendly = (
+                                            f"Gemini did not send any text within "
+                                            f"{int(chunk_timeout)} seconds. This "
+                                            "usually means Google's API is slow or "
+                                            "the network is flaky. Please try again."
+                                        )
+                                    await _send_friendly_gemini_error(
+                                        websocket,
+                                        friendly,
+                                        reason_name=f"{phase.upper()}_TIMEOUT",
+                                    )
+                                    return full_text
+                                if chunk is _CHUNK_STOP:
+                                    break
+                                if genai_tools:
+                                    chunk_fcs = self._extract_gemini_function_calls(chunk)
+                                    if chunk_fcs:
+                                        round_function_calls.extend(chunk_fcs)
+                                try:
+                                    text = chunk.text
+                                except (ValueError, AttributeError):
+                                    continue
+                                if text:
+                                    if not _first_token_logged:
+                                        _gemini_log.info(
+                                            "gemini_phase=first_token ms=%.0f total_ms=%.0f",
+                                            (_time.monotonic() - _t_network) * 1000,
+                                            (_time.monotonic() - _t0) * 1000,
+                                        )
+                                        _first_token_logged = True
+                                    full_text += text
+                                    await websocket.send_json({"type": "token", "data": text})
+                        except WebSocketDisconnect:
+                            return full_text
+
+                        if not (genai_tools and round_function_calls):
+                            break
+
+                        tool_round += 1
+                        if tool_round > MAX_TOOL_ROUNDS:
+                            cap_msg = (
+                                f"I've used {MAX_TOOL_ROUNDS} tool rounds on this and stopped to avoid looping. "
+                                "Tell me the next specific step you want me to take."
                             )
-                            _first_token_logged = True
-                        full_text += text
-                        await websocket.send_json({"type": "token", "data": text})
-            except WebSocketDisconnect:
-                # Client disconnected mid-stream. Nothing to send.
-                return full_text
+                            if not full_text:
+                                full_text = cap_msg
+                                await websocket.send_json({"type": "token", "data": cap_msg})
+                            break
+
+                        fn_parts: list[Any] = []
+                        part_cls = getattr(genai.types, "Part", None)
+                        for fc in round_function_calls:
+                            tool_name = str(getattr(fc, "name", "") or "")
+                            raw_args = getattr(fc, "args", None) or {}
+                            tool_args = dict(raw_args) if isinstance(raw_args, dict) else {}
+                            call_id = str(getattr(fc, "id", "") or f"gem-{_uuid.uuid4().hex[:8]}")
+
+                            await websocket.send_json({
+                                "type": "tool_use",
+                                "data": {
+                                    "id": call_id,
+                                    "tool": tool_name,
+                                    "input": tool_args,
+                                    "actor": "gemini",
+                                },
+                            })
+
+                            if tool_name not in active_tool_names:
+                                tool_result = (
+                                    f"Tool '{tool_name}' is not allowed in chat. "
+                                    "Check your integration or isolation settings."
+                                )
+                            else:
+                                try:
+                                    tool_result = await execute_tool(tool_name, tool_args)
+                                except Exception as tool_exc:
+                                    tool_result = f"Error executing {tool_name}: {tool_exc}"
+
+                            await websocket.send_json({
+                                "type": "tool_result",
+                                "data": {
+                                    "id": call_id,
+                                    "tool": tool_name,
+                                    "result": tool_result[:2000] if len(tool_result) > 2000 else tool_result,
+                                    "actor": "gemini",
+                                },
+                            })
+
+                            if part_cls is not None and hasattr(part_cls, "from_function_response"):
+                                fn_parts.append(
+                                    part_cls.from_function_response(
+                                        name=tool_name,
+                                        response={"result": tool_result},
+                                    )
+                                )
+                            else:
+                                fn_parts.append({
+                                    "function_response": {
+                                        "name": tool_name,
+                                        "response": {"result": tool_result},
+                                    }
+                                })
+
+                        next_payload = fn_parts
+            finally:
+                if genai_tools:
+                    _pts.set_context(_prev_tab, _prev_ws_send)
 
             # After the stream has drained, inspect the accumulated
             # finish_reason. Anything other than STOP means Gemini cut
@@ -4423,13 +4820,8 @@ class ChatService:
                         getattr(candidates[0], "finish_reason", None)
                     )
             except Exception:
-                # If the SDK surface changes, fail open: treat as STOP
-                # so a clean response still sends done. Any real
-                # mid-stream failures are caught by the outer except.
                 finish_reason_name = "STOP"
 
-            # Prompt-side block caught after iteration (rare, but the
-            # SDK can populate prompt_feedback without raising).
             if prompt_block_reason:
                 await _send_friendly_gemini_error(
                     websocket,
@@ -4449,12 +4841,6 @@ class ChatService:
                 )
                 return full_text
 
-            # Guard against empty responses. When Gemini returns 0 candidates
-            # (which can happen on quota soft-limits or brief API hiccups),
-            # finish_reason defaults to "STOP" and we would normally send
-            # "done" with no tokens, leaving a blank assistant bubble. Treat
-            # an empty response + STOP as an error so the user sees something
-            # actionable instead of a silent empty turn.
             if not full_text:
                 _gemini_log.warning(
                     "gemini returned empty response (0 tokens, finish_reason=STOP); "
@@ -4469,10 +4855,6 @@ class ChatService:
                 )
                 return full_text
 
-            # Log Gemini usage to audit.jsonl. The streaming response
-            # exposes usage_metadata on some SDK versions. Fall back to 0
-            # when the field is absent so the audit entry still records the
-            # model and timestamp even without exact token counts.
             _gem_input = 0
             _gem_output = 0
             try:
@@ -4692,6 +5074,7 @@ async def _run_multi_ai_turn(
     round_index: int,
     gemini_pathway: Optional[str] = None,
     claude_pathway: Optional[str] = None,
+    model_id: Optional[str] = None,
 ) -> str:
     """Stream one model's turn and return the concatenated reply text.
 
@@ -4717,17 +5100,24 @@ async def _run_multi_ai_turn(
             # Same practice replies as single-model chat (see stream_mock).
             await chat_service.stream_mock(messages, proxy)  # type: ignore[arg-type]
         elif model == "gemini":
+            _gemini_kwargs: dict[str, Any] = {}
             if gemini_pathway is not None and _accepts_kwarg(chat_service.stream_gemini, "gemini_pathway"):
-                await chat_service.stream_gemini(messages, proxy, gemini_pathway=gemini_pathway)  # type: ignore[arg-type]
-            else:
-                await chat_service.stream_gemini(messages, proxy)  # type: ignore[arg-type]
+                _gemini_kwargs["gemini_pathway"] = gemini_pathway
+            if model_id is not None and _accepts_kwarg(chat_service.stream_gemini, "model_id"):
+                _gemini_kwargs["model_id"] = model_id
+            await chat_service.stream_gemini(messages, proxy, **_gemini_kwargs)  # type: ignore[arg-type]
         elif model == "claude":
+            _claude_kwargs: dict[str, Any] = {}
             if claude_pathway is not None and _accepts_kwarg(chat_service.stream_anthropic, "claude_pathway"):
-                await chat_service.stream_anthropic(messages, proxy, claude_pathway=claude_pathway)  # type: ignore[arg-type]
-            else:
-                await chat_service.stream_anthropic(messages, proxy)  # type: ignore[arg-type]
+                _claude_kwargs["claude_pathway"] = claude_pathway
+            if model_id is not None and _accepts_kwarg(chat_service.stream_anthropic, "model_id"):
+                _claude_kwargs["model_id"] = model_id
+            await chat_service.stream_anthropic(messages, proxy, **_claude_kwargs)  # type: ignore[arg-type]
         elif model == "codex":
-            await chat_service.stream_codex(messages, proxy)  # type: ignore[arg-type]
+            _codex_kwargs: dict[str, Any] = {}
+            if model_id is not None and _accepts_kwarg(chat_service.stream_codex, "model_id"):
+                _codex_kwargs["model_id"] = model_id
+            await chat_service.stream_codex(messages, proxy, **_codex_kwargs)  # type: ignore[arg-type]
         else:
             await websocket.send_json(
                 {"type": "error", "data": f"Unknown model: {model}"}
@@ -4749,6 +5139,7 @@ async def stream_multi_ai_conversation(
     rounds: int = MULTI_AI_DEFAULT_ROUNDS,
     gemini_pathway: Optional[str] = None,
     claude_pathway: Optional[str] = None,
+    model_ids: Optional[dict[str, str]] = None,
 ) -> None:
     """Run a real back and forth between two AI models.
 
@@ -4808,6 +5199,7 @@ async def stream_multi_ai_conversation(
                     round_index=round_index,
                     gemini_pathway=gemini_pathway,
                     claude_pathway=claude_pathway,
+                    model_id=(model_ids or {}).get(model),
                 )
                 if reply_text.strip():
                     transcript.append({"model": model, "text": reply_text})
@@ -4876,6 +5268,7 @@ async def stream_group_broadcast(
     use_tools: bool = False,
     gemini_pathway: Optional[str] = None,
     claude_pathway: Optional[str] = None,
+    model_ids: Optional[dict[str, str]] = None,
 ) -> None:
     """Each model in *models* responds in parallel to the same message.
 
@@ -4900,6 +5293,9 @@ async def stream_group_broadcast(
     """
     if not models:
         return
+
+    if not remote_tools_allowed():
+        use_tools = False
 
     # Serialize WebSocket writes so parallel per-model streams never
     # interleave partial JSON frames on the wire.
@@ -4928,20 +5324,25 @@ async def stream_group_broadcast(
         # Each model gets a transformed view: the other model's prior assistant
         # turns become user-role context with a [ModelName]: prefix.
         provider_messages = _transform_messages_for_provider(messages, model)
+        own_model_id = (model_ids or {}).get(model)
         try:
             if os.environ.get("YOUROS_MOCK_LLM"):
                 await chat_service.stream_mock(provider_messages, proxy)  # type: ignore[arg-type]
             elif model == "gemini":
+                _gemini_kwargs: dict[str, Any] = {}
                 if gemini_pathway is not None and _accepts_kwarg(chat_service.stream_gemini, "gemini_pathway"):
-                    await chat_service.stream_gemini(provider_messages, proxy, gemini_pathway=gemini_pathway)  # type: ignore[arg-type]
-                else:
-                    await chat_service.stream_gemini(provider_messages, proxy)  # type: ignore[arg-type]
+                    _gemini_kwargs["gemini_pathway"] = gemini_pathway
+                if own_model_id is not None and _accepts_kwarg(chat_service.stream_gemini, "model_id"):
+                    _gemini_kwargs["model_id"] = own_model_id
+                await chat_service.stream_gemini(provider_messages, proxy, **_gemini_kwargs)  # type: ignore[arg-type]
             elif model == "claude":
                 if use_tools:
+                    _agent_kwargs: dict[str, Any] = {}
                     if claude_pathway is not None and _accepts_kwarg(chat_service.agent_anthropic, "claude_pathway"):
-                        await chat_service.agent_anthropic(provider_messages, proxy, claude_pathway=claude_pathway)  # type: ignore[arg-type]
-                    else:
-                        await chat_service.agent_anthropic(provider_messages, proxy)  # type: ignore[arg-type]
+                        _agent_kwargs["claude_pathway"] = claude_pathway
+                    if own_model_id is not None and _accepts_kwarg(chat_service.agent_anthropic, "model_id"):
+                        _agent_kwargs["model_id"] = own_model_id
+                    await chat_service.agent_anthropic(provider_messages, proxy, **_agent_kwargs)  # type: ignore[arg-type]
                 else:
                     # Pass disable_tools=True so the Claude Code CLI
                     # backend runs in pure text mode. Without this the
@@ -4953,14 +5354,17 @@ async def stream_group_broadcast(
                     # that made Claude's first token arrive tens of
                     # seconds after Gemini's. See stream_anthropic for
                     # the fallback behavior when no key is present.
+                    _stream_kwargs: dict[str, Any] = {"disable_tools": True, "force_api": True}
                     if claude_pathway is not None and _accepts_kwarg(chat_service.stream_anthropic, "claude_pathway"):
-                        await chat_service.stream_anthropic(
-                            provider_messages, proxy, disable_tools=True, force_api=True, claude_pathway=claude_pathway
-                        )  # type: ignore[arg-type]
-                    else:
-                        await chat_service.stream_anthropic(provider_messages, proxy, disable_tools=True, force_api=True)  # type: ignore[arg-type]
+                        _stream_kwargs["claude_pathway"] = claude_pathway
+                    if own_model_id is not None and _accepts_kwarg(chat_service.stream_anthropic, "model_id"):
+                        _stream_kwargs["model_id"] = own_model_id
+                    await chat_service.stream_anthropic(provider_messages, proxy, **_stream_kwargs)  # type: ignore[arg-type]
             elif model == "codex":
-                await chat_service.stream_codex(provider_messages, proxy)  # type: ignore[arg-type]
+                _codex_kwargs: dict[str, Any] = {}
+                if own_model_id is not None and _accepts_kwarg(chat_service.stream_codex, "model_id"):
+                    _codex_kwargs["model_id"] = own_model_id
+                await chat_service.stream_codex(provider_messages, proxy, **_codex_kwargs)  # type: ignore[arg-type]
             else:
                 await _safe_send(
                     {"type": "error", "data": f"Unknown model: {model}", "model": model}

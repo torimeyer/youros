@@ -804,6 +804,181 @@ async def test_runtime_handoff_degrades_cleanly_when_external_repo_lacks_ostk_di
 
 
 @pytest.mark.asyncio
+async def test_codex_spawn_provisions_worktree_maps_policy_and_completes(tmp_path):
+    import routers.agents as agents_mod
+    from services import chatgpt_sign_in
+    from services.codex_provider import CodexRuntimeProvider
+    from services.event_bus import AGENT_COMPLETED, AGENT_SPAWNED, bus as event_bus
+
+    ext_repo = tmp_path / "codex_spawn_repo"
+    initial_sha = _init_git_repo(ext_repo)
+
+    claude_calls: list[SpawnRequest] = []
+
+    async def claude_only_spawner(req: SpawnRequest) -> SpawnResult:
+        claude_calls.append(req)
+        return SpawnResult(name=req.name)
+
+    gate = asyncio.Event()
+    fake_proc = FakeSubprocess(
+        stdout_lines=[
+            _jsonl({"type": "thread.started", "thread_id": "cx-sub-1"}),
+            _jsonl({"type": "item.completed", "item": {"type": "agent_message", "text": "Done in worktree"}}),
+            _jsonl({"type": "turn.completed", "usage": {"input_tokens": 40, "output_tokens": 15}}),
+        ],
+        return_code=0,
+        pid=75210,
+        finish_gate=gate,
+    )
+
+    captured_exec: dict = {}
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        captured_exec["argv"] = list(args)
+        captured_exec["cwd"] = kwargs.get("cwd")
+        captured_exec["env"] = dict(kwargs.get("env") or {})
+        return fake_proc
+
+    bus_events = []
+    provider = CodexRuntimeProvider(spawn_fn=claude_only_spawner)
+    async with event_bus.subscribe() as q:
+        with (
+            patch("services.codex_provider.find_program", return_value="/opt/homebrew/bin/codex"),
+            patch.object(chatgpt_sign_in, "access_token", new=AsyncMock(return_value="cx-token-123")),
+            patch("services.policy_enforcement.get_isolation_level", return_value="supervised"),
+            patch("services.codex_provider.asyncio.create_subprocess_exec", side_effect=fake_create_subprocess_exec),
+        ):
+            res = await provider.spawn_subagent(
+                SpawnRequest(
+                    name="codex-wt-worker",
+                    prompt="Add unit tests and commit",
+                    model="gpt-5.4",
+                    isolation="worktree",
+                    repo_path=str(ext_repo),
+                )
+            )
+
+        assert claude_calls == [], "Codex provider must NEVER invoke injected Claude spawn_fn"
+        assert res.name == "codex-wt-worker"
+        assert res.pid == 75210
+        assert res.status == "running"
+        assert res.base_sha == initial_sha
+        assert res.worktree_path is not None
+        wt_path = Path(res.worktree_path)
+        assert wt_path.exists()
+
+        argv = captured_exec["argv"]
+        assert argv[:3] == ["/opt/homebrew/bin/codex", "exec", "--json"]
+        assert "-C" in argv and Path(argv[argv.index("-C") + 1]).resolve() == wt_path.resolve()
+        assert "-s" in argv and argv[argv.index("-s") + 1] == "workspace-write"
+        assert "-m" in argv and argv[argv.index("-m") + 1] == "gpt-5.4"
+        assert 'model_provider="openai_chatgpt_plan"' in argv
+        assert captured_exec["env"].get("ACCESS_TOKEN") == "cx-token-123"
+        assert Path(captured_exec["env"]["CODEX_HOME"]).name == "codex-home"
+
+        meta = agents_mod.agent_metadata.get("codex-wt-worker")
+        assert meta is not None
+        assert meta["runtime"] == "codex"
+        assert meta["status"] == "running"
+
+        gate.set()
+        for _ in range(50):
+            if agents_mod.agent_metadata["codex-wt-worker"]["status"] == "completed":
+                break
+            await asyncio.sleep(0.02)
+
+        assert agents_mod.agent_metadata["codex-wt-worker"]["status"] == "completed"
+        assert agents_mod.agent_metadata["codex-wt-worker"]["tokens_used"] == 55
+        assert res.transcript_path is not None
+        assert "Done in worktree" in Path(res.transcript_path).read_text(encoding="utf-8")
+
+        while not q.empty():
+            bus_events.append(q.get_nowait())
+
+    event_types = {e.type for e in bus_events}
+    assert AGENT_SPAWNED in event_types
+    assert AGENT_COMPLETED in event_types
+
+
+@pytest.mark.asyncio
+async def test_codex_spawn_policy_mapping_open_and_sealed(tmp_path):
+    from services import chatgpt_sign_in
+    from services.codex_provider import CodexRuntimeProvider
+
+    ext_repo = tmp_path / "codex_policy_repo"
+    _init_git_repo(ext_repo)
+    argvs: list[list[str]] = []
+
+    async def fake_exec(*args, **kwargs):
+        argvs.append(list(args))
+        return FakeSubprocess(stdout_lines=[_jsonl({"type": "turn.completed"})], return_code=0, pid=75212)
+
+    provider = CodexRuntimeProvider()
+    with (
+        patch("services.codex_provider.find_program", return_value="/opt/homebrew/bin/codex"),
+        patch.object(chatgpt_sign_in, "access_token", new=AsyncMock(return_value="cx-token")),
+        patch("services.codex_provider.asyncio.create_subprocess_exec", side_effect=fake_exec),
+    ):
+        with patch("services.policy_enforcement.get_isolation_level", return_value="open"):
+            await provider.spawn_subagent(name="cx-open", prompt="run", isolation="none", repo_path=str(ext_repo))
+        with patch("services.policy_enforcement.get_isolation_level", return_value="sealed"):
+            await provider.spawn_subagent(name="cx-sealed", prompt="run", isolation="none", repo_path=str(ext_repo))
+        await asyncio.sleep(0.05)
+
+    assert "--dangerously-bypass-approvals-and-sandbox" in argvs[0]
+    assert "-s" in argvs[1] and argvs[1][argvs[1].index("-s") + 1] == "read-only"
+
+
+@pytest.mark.asyncio
+async def test_runtime_handoff_to_codex_dispatches_to_codex_runtime_provider(tmp_path):
+    from services import chatgpt_sign_in
+    from services.ostk_handoff import execute_runtime_handoff
+    import routers.agents as agents_mod
+
+    ext_repo = tmp_path / "codex_handoff_repo"
+    _init_git_repo(ext_repo)
+
+    real_run = subprocess.run
+
+    def stub_ostk_run(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "ostk":
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout='{"ok": true}', stderr="")
+        return real_run(cmd, *args, **kwargs)
+
+    captured: dict = {}
+    fake_proc = FakeSubprocess(
+        stdout_lines=[_jsonl({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 5}})],
+        return_code=0,
+        pid=75301,
+    )
+
+    async def fake_codex_exec(*args, **kwargs):
+        captured["argv"] = list(args)
+        captured["cwd"] = kwargs.get("cwd")
+        return fake_proc
+
+    with (
+        patch("services.ostk_handoff.subprocess.run", side_effect=stub_ostk_run),
+        patch("services.codex_provider.find_program", return_value="/opt/homebrew/bin/codex"),
+        patch.object(chatgpt_sign_in, "access_token", new=AsyncMock(return_value="cx-handoff-tok")),
+        patch("services.codex_provider.asyncio.create_subprocess_exec", side_effect=fake_codex_exec),
+    ):
+        out = await execute_runtime_handoff(
+            target_runtime="codex",
+            task_id="3282",
+            repo_path=str(ext_repo),
+            transition_note="Continue implementation on Codex",
+        )
+
+    assert out["ok"] is True
+    assert out["target_runtime"] == "codex"
+    assert Path(out["worktree_path"]).exists()
+    assert captured["argv"][:3] == ["/opt/homebrew/bin/codex", "exec", "--json"]
+    assert Path(captured["cwd"]).resolve() == Path(out["worktree_path"]).resolve()
+    assert agents_mod.agent_metadata[out["to_agent"]]["runtime"] == "codex"
+
+
+@pytest.mark.asyncio
 async def test_spec_receipts_empty_tasks_is_not_verified(tmp_path, _isolated_youros_home):
     from routers import spec_critique
 
