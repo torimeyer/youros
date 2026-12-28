@@ -875,7 +875,8 @@ export default function App() {
           <Route path="agentfiles/:name/edit" element={<AgentfileEditor />} />
           <Route path="transcripts" element={<Transcripts />} />
           <Route path="backlog" element={<Backlog />} />
-          <Route path="break" element={<BreakRoom />} />
+          <Route path="break" element={isNativeIos() ? <Navigate to="/" replace /> : <BreakRoom />} />
+          <Route path="arcade" element={<Navigate to={isNativeIos() ? "/" : "/break"} replace />} />
           <Route path="specs" element={<Specs />} />
           <Route path="specs/import" element={<SpecImport />} />
           <Route path="specs/faq" element={<SpecFaq />} />

@@ -203,6 +203,7 @@ interface TraceResponse {
 
 interface TasksResponse {
   tasks: Task[];
+  closed_count?: number;
 }
 
 interface LabelsResponse {
@@ -333,6 +334,7 @@ export default function Tasks() {
   // state. The live fetch still runs in useEffect and overwrites
   // this as soon as fresh data arrives. See needle 299.
   const [tasks, setTasks] = useState<Task[]>(() => readTasksCache());
+  const [serverClosedCount, setServerClosedCount] = useState<number | null>(null);
   const [labels, setLabels] = useState<Label[]>([]);
   const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled);
   const enterpriseRuntimeReady = useAppStore((s) => s.enterpriseRuntimeReady);
@@ -467,6 +469,7 @@ export default function Tasks() {
         ? nextTasks
         : nextTasks.filter((t) => !pending.has(t.id));
       setTasks(visible);
+      setServerClosedCount(typeof res.closed_count === "number" ? res.closed_count : null);
       writeTasksCache(visible);
       setFetchError(null);
     } catch (e) {
@@ -3448,7 +3451,9 @@ export default function Tasks() {
                   <span className="text-slate-900 dark:text-white font-medium">{visibleCount}</span> Open
                 </span>
                 <span className="text-slate-600 dark:text-slate-400" data-testid="footer-closed-count">
-                  <span className="text-slate-900 dark:text-white font-medium">{closedCount}</span> Closed
+                  <span className="text-slate-900 dark:text-white font-medium">
+                    {includesClosedStatus || serverClosedCount === null ? closedCount : serverClosedCount}
+                  </span> Closed
                 </span>
                 {filtersHidingAllTasks && (
                   <span className="text-slate-500 text-xs" data-testid="filters-hiding-hint">

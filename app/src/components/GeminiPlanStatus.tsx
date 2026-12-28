@@ -1,3 +1,5 @@
+import { isNativeIos } from '../lib/serverOrigin'
+
 /** Shows whether Gemini can use the person's Google plan, and what to do if not. */
 export type AntigravityStatus = 'ready' | 'needs_sign_in' | 'not_installed' | 'unknown'
 
@@ -35,7 +37,7 @@ export function GeminiPlanStatus({ status }: { status: AntigravityStatus | null 
       {copy && (
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
           {copy.help}
-          {status === 'not_installed' && (
+          {status === 'not_installed' && !isNativeIos() && (
             <>
               {' '}
               <a

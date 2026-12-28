@@ -23,6 +23,7 @@ import { useAppStore, TEAM_MODE_VISIBLE } from '../stores/app'
 import AdminSection from './AdminSection'
 import { api } from '../lib/api'
 import { isDemoMode, useDemoMode } from '../lib/demoMode'
+import { isNativeIos } from '../lib/serverOrigin'
 import { onTasksChange, onSpecsChange } from '../lib/sidebarBus'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 import { useNotificationStore } from '../stores/notifications'
@@ -682,13 +683,15 @@ export function Sidebar() {
     return order.indexOf(a.to) - order.indexOf(b.to)
   })
 
+  const nativeIos = isNativeIos()
   const usageEnabled = isEnabled(USAGE_NAV_ITEM)
-  const arcadeEnabled = isEnabled(ARCADE_NAV_ITEM)
+  const arcadeEnabled = !nativeIos && isEnabled(ARCADE_NAV_ITEM)
   const activityEnabled = isEnabled(ACTIVITY_NAV_ITEM)
 
   // Nav items the user has hidden, for the "Hidden items" restore row
   // (→2886).
   const hiddenNavItems = HIDEABLE_NAV_ITEMS.filter((item) => {
+    if (nativeIos && item.to === ARCADE_NAV_ITEM.to) return false
     if (item.enterpriseOnly && !enterpriseEnabled) return false
     return !isEnabled(item)
   })

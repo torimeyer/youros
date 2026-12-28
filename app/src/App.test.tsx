@@ -746,4 +746,22 @@ describe('App native iOS boot, compatibility, Demo Mode, expiry notice, and APNs
     expect(await screen.findByTestId('remote-pairing-screen')).toBeInTheDocument()
     expect(localStorage.getItem('myos-chat-messages:https://mac-b.tail5678.ts.net')).toBeNull()
   })
+
+  it('redirects /break and /arcade back to / when running on native iOS', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    enterDemoMode()
+    try {
+      for (const path of ['/break', '/arcade']) {
+        window.history.pushState({}, '', path)
+        const { unmount } = render(<App />)
+        expect(await screen.findByTestId('page-dashboard')).toBeInTheDocument()
+        expect(screen.queryByTestId('page-break')).not.toBeInTheDocument()
+        expect(window.location.pathname).toBe('/')
+        unmount()
+      }
+    } finally {
+      exitDemoMode()
+      mockIsNativeIos.mockReturnValue(false)
+    }
+  })
 })

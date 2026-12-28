@@ -2853,5 +2853,36 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         vi.mocked(api.post).mockResolvedValue({})
       }
     })
+
+    it('hides outbound API key signup links and The Arcade feature toggle on native iOS while keeping web unchanged', async () => {
+      mockIsNativeIos.mockReturnValue(true)
+      try {
+        const iosView = renderSettings()
+
+        // Claude tab: no "Get a key from Anthropic" external signup button
+        expect(screen.queryByRole('button', { name: /Get a key from Anthropic/i })).toBeNull()
+
+        // Gemini tab: no Google Cloud / AI Studio outbound key links
+        fireEvent.click(screen.getByTestId('provider-tab-gemini'))
+        expect(screen.queryByTestId('gemini-advanced-toggle')).toBeNull()
+        expect(screen.queryByText(/Google AI Studio/i)).toBeNull()
+
+        // Preferences tab: no "The Arcade" feature toggle
+        const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+        if (prefBtn) fireEvent.click(prefBtn)
+        expect(screen.queryByTestId('feature-toggle-the-arcade')).toBeNull()
+        iosView.unmount()
+      } finally {
+        mockIsNativeIos.mockReturnValue(false)
+      }
+
+      // Desktop web keeps both the Anthropic key link and Arcade feature toggle
+      const webView = renderSettings()
+      expect(screen.getByRole('button', { name: /Get a key from Anthropic/i })).toBeInTheDocument()
+      const webPrefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+      if (webPrefBtn) fireEvent.click(webPrefBtn)
+      expect(screen.getByTestId('feature-toggle-the-arcade')).toBeInTheDocument()
+      webView.unmount()
+    })
   })
 })

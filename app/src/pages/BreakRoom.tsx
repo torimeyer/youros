@@ -1,10 +1,12 @@
 import { useState } from 'react'
+import { Navigate } from 'react-router-dom'
 import Icon from '../components/Icon'
 import PageShell from '../components/PageShell'
 import GameShell from '../components/breakroom/GameShell'
 import HowToPlay from '../components/breakroom/HowToPlay'
 import { GAMES, type GameDef } from '../components/breakroom/registry'
 import { hasSeenHowTo, setNeverShowHowTo } from '../components/breakroom/storage'
+import { isNativeIos } from '../lib/serverOrigin'
 
 interface GameTheme {
   accentBar: string
@@ -148,6 +150,11 @@ export default function BreakRoom() {
   // game never advances behind the instructions. Restarting (the key flip)
   // never re-opens it.
   const [showHowTo, setShowHowTo] = useState(false)
+
+  if (isNativeIos()) {
+    return <Navigate to="/" replace />
+  }
+
   const active = GAMES.find((g) => g.id === activeId) ?? null
   const Active = active?.component
 

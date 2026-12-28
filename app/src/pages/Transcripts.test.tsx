@@ -194,6 +194,40 @@ describe('Transcripts page', () => {
     expect(screen.getByText('12 tool calls')).toBeInTheDocument()
   })
 
+  it('uses singular grammar for 1 message and 1 tool call', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/transcripts')) {
+        return Promise.resolve({
+          transcripts: [
+            {
+              session_id: 'single-1',
+              name: 'Quick check',
+              project: 'demo',
+              cwd: '/demo',
+              started_at: '2026-04-16 12:00',
+              kind: 'chat',
+              entrypoint: 'yourOS Chat',
+              first_message: 'Check one thing',
+              message_counts: { user: 1, assistant: 0, tool_calls: 1 },
+              file_size_bytes: 512,
+            },
+          ],
+          total: 1,
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderTranscripts()
+
+    await waitFor(() => {
+      expect(screen.getByText('1 message')).toBeInTheDocument()
+    })
+    expect(screen.getByText('1 tool call')).toBeInTheDocument()
+    expect(screen.queryByText('1 messages')).not.toBeInTheDocument()
+    expect(screen.queryByText('1 tool calls')).not.toBeInTheDocument()
+  })
+
   it('shows kind badges for transcripts', async () => {
     renderTranscripts()
 

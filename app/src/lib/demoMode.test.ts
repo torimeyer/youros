@@ -661,4 +661,72 @@ describe('Demo Mode (strictly in-memory)', () => {
 
     expect(fetchSpy).not.toHaveBeenCalled()
   })
+
+  it('uses fresh relative timestamps, populates /specs/recent, aligns 3 open / 1 closed tasks, and excludes running agents from wrap-up completed list', async () => {
+    enterDemoMode()
+    const nowMs = Date.now()
+
+    // 1. Running agent spawned_at is ~12 minutes ago (well under 1 hour, never a fixed April 2026 date)
+    const agentsBody = await (await handleDemoApiFetch('/api/agents')).json()
+    const runningAgent = agentsBody.agents.find((a: { status: string }) => a.status === 'running')
+    expect(runningAgent?.name).toBe('release-notes-drafter')
+    const runningAgeMs = nowMs - Date.parse(runningAgent.spawned_at)
+    expect(runningAgeMs).toBeGreaterThanOrEqual(10 * 60_000)
+    expect(runningAgeMs).toBeLessThan(60 * 60_000)
+
+    // 2. Running agent current_step does not duplicate session coordination activity
+    const coordBody = await (await handleDemoApiFetch('/api/sessions/coordination')).json()
+    const agentSession = coordBody.sessions.find((s: { name: string }) => s.name === 'release-notes-drafter')
+    expect(agentSession).toBeTruthy()
+    expect(agentSession.activity).not.toBe(runningAgent.current_step)
+
+    // 3. Wrap-up lists only the 2 genuinely completed agents, never the running agent
+    const wrapupBody = await (await handleDemoApiFetch('/api/briefing/wrapup')).json()
+    const completedNames = wrapupBody.agent_runs_today.map((a: { name: string }) => a.name)
+    expect(completedNames).toEqual(['dependency-audit', 'test-coverage-check'])
+    expect(completedNames).not.toContain('release-notes-drafter')
+
+    // 4. Dashboard Recent Specs (/api/specs/recent) returns 2 sample specs with fresh timestamps
+    const recentSpecsBody = await (await handleDemoApiFetch('/api/specs/recent')).json()
+    expect(recentSpecsBody.docs).toHaveLength(2)
+    expect(nowMs - Date.parse(recentSpecsBody.docs[0].created_at)).toBeLessThan(24 * 60 * 60_000)
+
+    // 5. Tasks default GET returns strictly 3 open tasks with compact IDs and closed_count = 1
+    const tasksDefault = await (await handleDemoApiFetch('/api/tasks')).json()
+    expect(tasksDefault.tasks).toHaveLength(3)
+    expect(tasksDefault.tasks.map((t: { id: string }) => t.id)).toEqual(['T-1', 'T-2', 'T-3'])
+    expect(tasksDefault.closed_count).toBe(1)
+
+    const tasksAll = await (await handleDemoApiFetch('/api/tasks?include_closed=true')).json()
+    expect(tasksAll.tasks).toHaveLength(4)
+    const closedTask = tasksAll.tasks.find((t: { status: string }) => t.status === 'closed')
+    expect(closedTask?.id).toBe('T-4')
+    expect(nowMs - Date.parse(closedTask.closed_at)).toBeLessThan(6 * 60 * 60_000)
+
+    const taskCounts = await (await handleDemoApiFetch('/api/tasks/counts')).json()
+    expect(taskCounts).toEqual({ open: 3, closed: 1, total: 4 })
+
+    // 6. Chat approval message omits stale "below" wording
+    const historyBody = await (await handleDemoApiFetch('/api/chat/history')).json()
+    const assistantMsg = historyBody.tabs[0].messages.find((m: { role: string }) => m.role === 'assistant')
+    expect(assistantMsg.content).toContain('I prepared the test run and paused for your approval.')
+    expect(assistantMsg.content).not.toContain('below')
+
+    // 7. Short crisp titles for live chats and Recall transcripts
+    const liveChats = await (await handleDemoApiFetch('/api/sessions/chats')).json()
+    expect(liveChats.chats.map((c: { title: string }) => c.title)).toEqual([
+      'Fix checkout discounts',
+      'Review checkout plan',
+      'Design order confirmation',
+    ])
+
+    const transcripts = await (await handleDemoApiFetch('/api/transcripts')).json()
+    expect(transcripts.transcripts.map((t: { friendly_title: string }) => t.friendly_title)).toEqual([
+      'Weekly release highlights',
+      'Webhook retry timing audit',
+      'Onboarding checklist copy',
+    ])
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
 })

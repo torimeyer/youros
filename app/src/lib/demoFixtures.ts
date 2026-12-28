@@ -164,12 +164,20 @@ function formatDemoUtcTimestamp(date: Date): string {
   return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`
 }
 
+function isoAgo(minutesAgo: number, nowMs = Date.now()): string {
+  return new Date(nowMs - minutesAgo * 60_000).toISOString()
+}
+
+function todayDateKey(nowMs = Date.now()): string {
+  return new Date(nowMs).toISOString().slice(0, 10)
+}
+
 function createInitialState(): DemoWorkspaceState {
-  const now = new Date()
-  const nowIso = now.toISOString()
-  const twoHoursAgo = new Date(now.getTime() - 2 * 60 * 60 * 1000)
-  const oneDayAgo = new Date(now.getTime() - 26 * 60 * 60 * 1000)
-  const threeDaysAgo = new Date(now.getTime() - 72 * 60 * 60 * 1000)
+  const nowMs = Date.now()
+  const nowIso = new Date(nowMs).toISOString()
+  const twoHoursAgo = new Date(nowMs - 2 * 60 * 60 * 1000)
+  const oneDayAgo = new Date(nowMs - 26 * 60 * 60 * 1000)
+  const threeDaysAgo = new Date(nowMs - 72 * 60 * 60 * 1000)
   return {
     nextTaskSeq: 5,
     nextMemorySeq: 4,
@@ -187,10 +195,10 @@ function createInitialState(): DemoWorkspaceState {
       {
         name: 'CHANGELOG.md (release-notes)',
         holder: 'release-notes-drafter',
-        created_at: '2026-04-16T14:00:00Z',
+        created_at: isoAgo(12, nowMs),
         lock_name: 'CHANGELOG.md (release-notes)',
         held_by_session: 'release-notes-drafter',
-        started_at: '2026-04-16T14:00:00Z',
+        started_at: isoAgo(12, nowMs),
         paths: ['CHANGELOG.md'],
         resource: 'CHANGELOG.md',
         path: 'CHANGELOG.md',
@@ -200,8 +208,8 @@ function createInitialState(): DemoWorkspaceState {
     transcripts: [
       {
         session_id: 'demo-transcript-1',
-        name: 'Draft weekly release highlights for companion sync',
-        friendly_title: 'Draft weekly release highlights for companion sync',
+        name: 'Weekly release highlights',
+        friendly_title: 'Weekly release highlights',
         friendly_preview:
           'Grouped merged fixes into plain-language highlights and checked mobile header wrapping.',
         repo: 'demo-workspace',
@@ -242,8 +250,8 @@ function createInitialState(): DemoWorkspaceState {
       },
       {
         session_id: 'demo-transcript-2',
-        name: 'Audit webhook retry timing under slow connections',
-        friendly_title: 'Audit webhook retry timing under slow connections',
+        name: 'Webhook retry timing audit',
+        friendly_title: 'Webhook retry timing audit',
         friendly_preview:
           'Verified exponential backoff caps cleanly at 16 seconds without creating duplicate tasks.',
         repo: 'demo-workspace',
@@ -276,15 +284,15 @@ function createInitialState(): DemoWorkspaceState {
           },
           {
             role: 'assistant',
-            text: 'Updated task `demo-task-2` with the verified backoff ceiling and test summary.',
+            text: 'Updated task `T-2` with the verified backoff ceiling and test summary.',
             timestamp: formatDemoUtcTimestamp(oneDayAgo),
           },
         ],
       },
       {
         session_id: 'demo-transcript-3',
-        name: 'Simplify onboarding checklist copy for first-time setup',
-        friendly_title: 'Simplify onboarding checklist copy for first-time setup',
+        name: 'Onboarding checklist copy',
+        friendly_title: 'Onboarding checklist copy',
         friendly_preview:
           'Replaced technical setup wording with short scannable steps and plain-language guidance.',
         repo: 'demo-workspace',
@@ -343,45 +351,45 @@ function createInitialState(): DemoWorkspaceState {
     },
     tasks: [
       {
-        id: 'demo-task-1',
+        id: 'T-1',
         title: 'Prepare launch notes for the companion release',
         status: 'open',
         priority: 'P0',
-        created_at: '2026-04-14T15:00:00Z',
+        created_at: isoAgo(48 * 60, nowMs),
         description: 'Summarize key improvements in plain language before shipping.',
         tags: ['release'],
         label_ids: [],
         clear_to_build: true,
       },
       {
-        id: 'demo-task-2',
+        id: 'T-2',
         title: 'Audit webhook retry timing under slow connections',
         status: 'open',
         priority: 'P1',
-        created_at: '2026-04-15T10:30:00Z',
+        created_at: isoAgo(26 * 60, nowMs),
         description: 'Verify exponential backoff caps cleanly at 16 seconds.',
         tags: ['reliability'],
         label_ids: [],
         clear_to_build: true,
       },
       {
-        id: 'demo-task-3',
+        id: 'T-3',
         title: 'Refresh onboarding checklist copy',
         status: 'open',
         priority: 'P2',
-        created_at: '2026-04-16T09:15:00Z',
+        created_at: isoAgo(5 * 60, nowMs),
         description: 'Keep every setup step short, scannable, and jargon-free.',
         tags: ['docs'],
         label_ids: [],
         clear_to_build: true,
       },
       {
-        id: 'demo-task-4',
+        id: 'T-4',
         title: 'Archive completed Q1 migration logs',
         status: 'closed',
         priority: 'P2',
-        created_at: '2026-04-10T11:00:00Z',
-        closed_at: '2026-04-13T16:45:00Z',
+        created_at: isoAgo(72 * 60, nowMs),
+        closed_at: isoAgo(120, nowMs),
         closed_reason: 'Completed',
         description: 'Moved logs into compressed storage after verification.',
         tags: ['ops'],
@@ -396,7 +404,7 @@ function createInitialState(): DemoWorkspaceState {
         source: 'user',
         model: 'claude-sonnet',
         pid: 41204,
-        spawned_at: '2026-04-16T14:00:00Z',
+        spawned_at: isoAgo(12, nowMs),
         last_heartbeat_at: nowIso,
         tokens_used: 14200,
         token_limit: 100000,
@@ -410,8 +418,8 @@ function createInitialState(): DemoWorkspaceState {
         status: 'completed',
         source: 'user',
         model: 'codex',
-        spawned_at: '2026-04-16T12:10:00Z',
-        last_heartbeat_at: '2026-04-16T12:18:00Z',
+        spawned_at: isoAgo(130, nowMs),
+        last_heartbeat_at: isoAgo(122, nowMs),
         tokens_used: 8900,
         token_limit: 100000,
         token_usage_pct: 9,
@@ -420,13 +428,28 @@ function createInitialState(): DemoWorkspaceState {
         description: 'Check outdated packages and summarize security updates',
         actionable_doc: 'All production packages are up to date with zero critical advisories.',
       },
+      {
+        name: 'test-coverage-check',
+        status: 'completed',
+        source: 'user',
+        model: 'gemini-2.5-pro',
+        spawned_at: isoAgo(80, nowMs),
+        last_heartbeat_at: isoAgo(74, nowMs),
+        tokens_used: 6400,
+        token_limit: 100000,
+        token_usage_pct: 6,
+        badge: 'clean',
+        task: 'Verify regression tests for checkout and webhook flows',
+        description: 'Verify regression tests for checkout and webhook flows',
+        actionable_doc: 'All 42 targeted tests passed with zero flaky retries.',
+      },
     ],
     reviews: {
       'release-notes-drafter': {
         id: 'demo-review-1',
         repo_path: '/demo/workspace',
         branch_name: 'feat/weekly-release-summary',
-        task_id: 'demo-task-1',
+        task_id: 'T-1',
         spec_path: 'docs/spec/companion-sync.md',
         state: 'needs_you',
         reason: 'One visual requirement needs your confirmation before merging.',
@@ -467,14 +490,14 @@ function createInitialState(): DemoWorkspaceState {
             ],
             outcome: 'needs_you',
             reason: 'One visual requirement needs your confirmation before merging.',
-            created_at: '2026-04-16T14:04:00Z',
+            created_at: isoAgo(8, nowMs),
             previews: [
               {
                 filename: 'desktop-release-notes.png',
                 viewport: 'Desktop 1280x800',
                 url: 'http://127.0.0.1:5173/release-notes',
                 commit_sha: 'a1b2c3d4e5f67890',
-                captured_at: '2026-04-16T14:03:30Z',
+                captured_at: isoAgo(9, nowMs),
                 verified_commit: true,
                 data_url: DEMO_PREVIEW_DESKTOP_PNG,
               },
@@ -483,7 +506,7 @@ function createInitialState(): DemoWorkspaceState {
                 viewport: 'Mobile 390x844',
                 url: 'http://127.0.0.1:5173/release-notes',
                 commit_sha: 'a1b2c3d4e5f67890',
-                captured_at: '2026-04-16T14:03:32Z',
+                captured_at: isoAgo(9, nowMs),
                 verified_commit: true,
                 data_url: DEMO_PREVIEW_MOBILE_PNG,
               },
@@ -492,7 +515,7 @@ function createInitialState(): DemoWorkspaceState {
           },
         ],
         override: null,
-        updated_at: '2026-04-16T14:04:00Z',
+        updated_at: isoAgo(8, nowMs),
       },
     },
     reviewDiffs: {
@@ -567,7 +590,7 @@ function createInitialState(): DemoWorkspaceState {
         action: 'create_task',
         secret_preview: 'demo***a1b2',
         delivery_count: 3,
-        created_at: '2026-04-15T09:00:00Z',
+        created_at: isoAgo(24 * 60, nowMs),
       },
       {
         id: 'demo-wh-2',
@@ -579,7 +602,7 @@ function createInitialState(): DemoWorkspaceState {
         action: 'create_task',
         secret_preview: 'demo***c3d4',
         delivery_count: 1,
-        created_at: '2026-04-16T11:20:00Z',
+        created_at: isoAgo(180, nowMs),
       },
     ],
     secretProxyRules: [
@@ -592,7 +615,7 @@ function createInitialState(): DemoWorkspaceState {
         inject_header: 'Authorization',
         inject_prefix: 'Bearer ',
         enabled: true,
-        created_at: '2026-04-14T16:00:00Z',
+        created_at: isoAgo(48 * 60, nowMs),
       },
     ],
     specs: [
@@ -602,8 +625,8 @@ function createInitialState(): DemoWorkspaceState {
         title: 'Companion status sync',
         spec_id: 'demo-spec-1',
         status: 'ready',
-        created_at: '2026-04-12T09:00:00Z',
-        promoted_at: '2026-04-14T11:00:00Z',
+        created_at: isoAgo(180, nowMs),
+        promoted_at: isoAgo(150, nowMs),
         body: '# Companion status sync\n\nKeep tasks, agents, and chat synchronized over an encrypted connection.',
         task_summary: { total: 3, open: 2, closed: 1 },
         acceptance_criteria: [
@@ -611,7 +634,7 @@ function createInitialState(): DemoWorkspaceState {
           { text: 'Pending tool approvals show an inline approve or deny card', checked: true },
           { text: 'Offline banner appears cleanly when connection drops', checked: false },
         ],
-        task_ids: ['demo-task-1', 'demo-task-2'],
+        task_ids: ['T-1', 'T-2'],
         clear_to_build: true,
         is_promoted: true,
       },
@@ -621,15 +644,15 @@ function createInitialState(): DemoWorkspaceState {
         title: 'Weekly workspace digest',
         spec_id: 'demo-spec-2',
         status: 'complete',
-        created_at: '2026-04-05T08:00:00Z',
-        promoted_at: '2026-04-06T10:00:00Z',
+        created_at: isoAgo(28 * 60, nowMs),
+        promoted_at: isoAgo(26 * 60, nowMs),
         body: '# Weekly workspace digest\n\nDeliver a concise summary of closed tasks, completed agents, and upcoming milestones.',
         task_summary: { total: 2, open: 0, closed: 2 },
         acceptance_criteria: [
           { text: 'Digest lists completed tasks and agent highlights', checked: true },
           { text: 'Digest can be dismissed or reopened at any time', checked: true },
         ],
-        task_ids: ['demo-task-4'],
+        task_ids: ['T-4'],
         clear_to_build: true,
         is_promoted: true,
       },
@@ -639,19 +662,19 @@ function createInitialState(): DemoWorkspaceState {
         id: 'demo-mem-1',
         section: 'Facts',
         text: 'Prefer concise status updates with bullet points',
-        added_at: '2026-04-10T09:00:00Z',
+        added_at: isoAgo(72 * 60, nowMs),
       },
       {
         id: 'demo-mem-2',
         section: 'Facts',
         text: 'Keep production releases scheduled on Tuesday mornings',
-        added_at: '2026-04-12T14:30:00Z',
+        added_at: isoAgo(48 * 60, nowMs),
       },
       {
         id: 'demo-mem-3',
         section: 'Facts',
         text: 'Summarize pull requests in plain language before merging',
-        added_at: '2026-04-15T11:15:00Z',
+        added_at: isoAgo(24 * 60, nowMs),
       },
     ],
     removedMemories: [],
@@ -664,7 +687,7 @@ function createInitialState(): DemoWorkspaceState {
         action_label: 'View agents',
         action_url: '/agents',
         read: false,
-        created_at: '2026-04-16T12:18:00Z',
+        created_at: isoAgo(122, nowMs),
       },
       {
         id: 'demo-notif-2',
@@ -674,7 +697,7 @@ function createInitialState(): DemoWorkspaceState {
         action_label: 'Open specs',
         action_url: '/specs',
         read: true,
-        created_at: '2026-04-15T17:00:00Z',
+        created_at: isoAgo(24 * 60, nowMs),
       },
     ],
     approvals: [
@@ -683,20 +706,20 @@ function createInitialState(): DemoWorkspaceState {
         tool: 'run_command',
         input: { command: 'npm test -- --run' },
         status: 'pending',
-        created_at: '2026-04-16T14:05:00Z',
+        created_at: isoAgo(5, nowMs),
       },
     ],
     chatTabs: [
       {
         id: 'demo-tab-1',
         name: 'Workspace check-in',
-        updatedAt: '2026-04-16T14:05:00Z',
+        updatedAt: isoAgo(5, nowMs),
         messages: [
           {
             id: 'demo-msg-1',
             role: 'user',
             content: 'Give me a quick status check and run the test suite before we ship.',
-            timestamp: '2026-04-16T14:04:00Z',
+            timestamp: isoAgo(6, nowMs),
           },
           {
             id: 'demo-msg-2',
@@ -706,7 +729,7 @@ function createInitialState(): DemoWorkspaceState {
             model_label: 'Claude Sonnet',
             execution_providers: ['claude'],
             content:
-              'Here is your demo workspace snapshot: 3 open tasks, 1 active agent drafting weekly release notes, and 2 specs tracked. I prepared the test run below and paused for your approval.',
+              'Here is your demo workspace snapshot: 3 open tasks, 1 active agent drafting weekly release notes, and 2 specs tracked. I prepared the test run and paused for your approval.',
             toolCalls: [
               {
                 id: 'demo-tc-1',
@@ -723,7 +746,7 @@ function createInitialState(): DemoWorkspaceState {
                 actor: 'claude',
               },
             ],
-            timestamp: '2026-04-16T14:05:00Z',
+            timestamp: isoAgo(5, nowMs),
           },
         ],
       },
@@ -944,7 +967,7 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
           subtitle: 'Plain-language status updates and release checklist',
           destination: 'rules',
           size_bytes: 1240,
-          updated_at: '2026-04-16T12:00:00Z',
+          updated_at: isoAgo(120),
         },
         {
           id: `demo-import-${sourceId}-2`,
@@ -953,7 +976,7 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
           subtitle: 'Tracked milestones and mobile polish checklist',
           destination: 'specs',
           size_bytes: 2180,
-          updated_at: '2026-04-16T13:00:00Z',
+          updated_at: isoAgo(60),
         },
       ],
     })
@@ -995,18 +1018,27 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
   }
 
   // Tasks
+  if (pathname === '/tasks/counts' && method === 'GET') {
+    const open = state.tasks.filter((t) => t.status !== 'closed' && t.status !== 'shelved').length
+    const closed = state.tasks.filter((t) => t.status === 'closed').length
+    return jsonResponse({ open, closed, total: state.tasks.length })
+  }
   if (pathname === '/tasks' && method === 'GET') {
     const statusFilter = searchParams.get('status')
+    const includeClosed = searchParams.get('include_closed') === 'true'
+    const closedCount = state.tasks.filter((t) => t.status === 'closed').length
     const filtered = statusFilter
       ? state.tasks.filter((t) => t.status === statusFilter)
-      : state.tasks
-    return jsonResponse({ tasks: filtered, total: filtered.length })
+      : includeClosed
+        ? state.tasks
+        : state.tasks.filter((t) => t.status !== 'closed')
+    return jsonResponse({ tasks: filtered, total: filtered.length, closed_count: closedCount })
   }
   if (pathname === '/tasks' && method === 'POST') {
     const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : 'Untitled task'
     const priority = typeof body.priority === 'string' && body.priority ? body.priority : 'P1'
     const created: Task = {
-      id: `demo-task-${state.nextTaskSeq++}`,
+      id: `T-${state.nextTaskSeq++}`,
       title,
       status: 'open',
       priority,
@@ -1380,8 +1412,16 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
   }
 
   // Specs
-  if (pathname === '/specs' && method === 'GET') {
+  if ((pathname === '/specs' || pathname === '/specs/recent') && method === 'GET') {
     return jsonResponse({ docs: state.specs })
+  }
+  if (pathname === '/specs/counts' && method === 'GET') {
+    const unfinished = state.specs.filter((s) => s.status !== 'complete').length
+    return jsonResponse({
+      total: state.specs.length,
+      unfinished,
+      complete: state.specs.length - unfinished,
+    })
   }
   if (pathname.startsWith('/specs/') && method === 'PATCH') {
     return jsonResponse({ ok: true })
@@ -1586,7 +1626,8 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
     })
   }
   if (pathname === '/sessions/coordination' || pathname === '/sessions' || pathname.startsWith('/sessions/')) {
-    const nowIso = new Date().toISOString()
+    const nowMs = Date.now()
+    const nowIso = new Date(nowMs).toISOString()
     return jsonResponse({
       sessions: [
         {
@@ -1594,7 +1635,7 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
           name: 'companion-workspace',
           label: 'Companion workspace',
           type: 'claude-code',
-          started_at: '2026-04-16T13:30:00Z',
+          started_at: isoAgo(42, nowMs),
           last_active_at: nowIso,
           status: 'active',
           activity: 'Drafting release notes and verifying mobile layout',
@@ -1606,10 +1647,10 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
           name: 'release-notes-drafter',
           label: 'Release notes drafter',
           type: 'agent',
-          started_at: '2026-04-16T14:00:00Z',
+          started_at: isoAgo(12, nowMs),
           last_active_at: nowIso,
           status: 'active',
-          activity: 'Grouping merged changes into plain-language highlights',
+          activity: 'Writing release notes in CHANGELOG.md',
           recent_files: ['CHANGELOG.md'],
           stuck: false,
         },
@@ -1620,7 +1661,7 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
           from_session: 'companion-workspace',
           to_session: 'release-notes-drafter',
           message: 'Please summarize merged tasks for this week.',
-          timestamp: '2026-04-16T14:01:00Z',
+          timestamp: isoAgo(11, nowMs),
           kind: 'note',
         },
       ],
@@ -1718,14 +1759,15 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
   if (pathname === '/briefing/wrapup') {
     const closedTasks = state.tasks.filter((t) => t.status === 'closed')
     const openTasks = state.tasks.filter((t) => t.status !== 'closed')
+    const completedAgents = state.agents.filter((a) => a.status === 'completed')
     return jsonResponse({
       show: !state.wrapupDismissed,
       dismissed: state.wrapupDismissed,
-      summary: `Demo wrap-up: ${closedTasks.length} task closed, ${state.agents.length} agents tracked, and ${openTasks.length} tasks ready for tomorrow.`,
+      summary: `Demo wrap-up: ${closedTasks.length} ${closedTasks.length === 1 ? 'task' : 'tasks'} closed, ${completedAgents.length} ${completedAgents.length === 1 ? 'agent' : 'agents'} finished, and ${openTasks.length} ${openTasks.length === 1 ? 'task' : 'tasks'} ready for tomorrow.`,
       closed_today: closedTasks.map((t) => ({ id: t.id, title: t.title, priority: t.priority })),
       closed_today_count: closedTasks.length,
       carry_over_tasks: openTasks.slice(0, 3).map((t) => ({ id: t.id, title: t.title, priority: t.priority })),
-      agent_runs_today: state.agents.map((a) => ({
+      agent_runs_today: completedAgents.map((a) => ({
         name: a.name,
         task: a.task ?? a.description ?? '',
         status: a.status,
@@ -1752,7 +1794,9 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
 
   // Usage (/api/usage*)
   if (pathname === '/usage' || pathname.startsWith('/usage/')) {
-    const nowIso = new Date().toISOString()
+    const nowMs = Date.now()
+    const nowIso = new Date(nowMs).toISOString()
+    const todayKey = todayDateKey(nowMs)
     return jsonResponse({
       ledger_revision: 1,
       indexed_at: nowIso,
@@ -1771,7 +1815,7 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
         total_messages: 42,
         total_requests: 42,
         recent_daily: [
-          { date: '2026-04-16', messages: 8, requests: 8, input_tokens: 11200, output_tokens: 3000, total_tokens: 14200 },
+          { date: todayKey, messages: 8, requests: 8, input_tokens: 11200, output_tokens: 3000, total_tokens: 14200 },
         ],
         quota_available: true,
         quota_note: 'Demo workspace usage sample.',
@@ -1791,7 +1835,7 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
         total_messages: 10,
         total_requests: 10,
         recent_daily: [
-          { date: '2026-04-16', messages: 2, requests: 2, input_tokens: 2400, output_tokens: 700, total_tokens: 3100 },
+          { date: todayKey, messages: 2, requests: 2, input_tokens: 2400, output_tokens: 700, total_tokens: 3100 },
         ],
         quota_available: true,
         quota_note: 'Demo workspace usage sample.',
@@ -1811,7 +1855,7 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
         total_messages: 18,
         total_requests: 18,
         recent_daily: [
-          { date: '2026-04-16', messages: 4, requests: 4, input_tokens: 7100, output_tokens: 1800, total_tokens: 8900 },
+          { date: todayKey, messages: 4, requests: 4, input_tokens: 7100, output_tokens: 1800, total_tokens: 8900 },
         ],
         quota_available: true,
         quota_note: 'Demo workspace usage sample.',
@@ -1869,7 +1913,9 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
   if (pathname === '/costs' || pathname.startsWith('/costs/')) {
     const period = searchParams.get('period') ?? 'week'
     const scope = searchParams.get('scope') === 'youros' ? 'youros' : 'all'
-    const nowIso = new Date().toISOString()
+    const nowMs = Date.now()
+    const nowIso = new Date(nowMs).toISOString()
+    const todayKey = todayDateKey(nowMs)
     return jsonResponse({
       ledger_revision: 1,
       indexed_at: nowIso,
@@ -1951,7 +1997,7 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
       ],
       by_date: [
         {
-          date: '2026-04-16',
+          date: todayKey,
           count: 12,
           requests: 12,
           total_budget: 0,
@@ -1978,7 +2024,7 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
           input_tokens: 11200,
           output_tokens: 3000,
           total_tokens: 14200,
-          timestamp: '2026-04-16T14:00:00Z',
+          timestamp: isoAgo(12, nowMs),
           billing_kind: 'plan',
           billing_method: 'subscription',
           pricing_status: 'priced',
@@ -2012,7 +2058,7 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
         priced_subscription_requests: 12,
         unpriced_subscription_requests: 0,
         pricing_version: 'demo-1',
-        pricing_verified_date: '2026-04-16',
+        pricing_verified_date: todayKey,
       },
       local_sources: state.localSources,
     })

@@ -222,7 +222,7 @@ describe('Demo Mode route smoke test', () => {
   it('populates Recall transcripts, displays named Agents locks, connects all Settings providers, and keeps DemoModeBanner non-overlapping with TopBar', async () => {
     enterDemoMode()
 
-    // 1. Recall / Transcripts renders non-empty sample conversations
+    // 1. Recall / Transcripts renders non-empty sample conversations with crisp titles and singular grammar
     const recallView = render(
       <MemoryRouter initialEntries={['/transcripts']}>
         <DemoModeBanner />
@@ -232,13 +232,42 @@ describe('Demo Mode route smoke test', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
-    expect(
-      screen.getByText(/Draft weekly release highlights for companion sync/i),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText(/Audit webhook retry timing under slow connections/i),
-    ).toBeInTheDocument()
+    expect(screen.getByText('Weekly release highlights')).toBeInTheDocument()
+    expect(screen.getByText('Webhook retry timing audit')).toBeInTheDocument()
+    expect(screen.getByText('Onboarding checklist copy')).toBeInTheDocument()
+    expect(screen.getByText('1 tool call')).toBeInTheDocument()
+    expect(screen.queryByText('1 tool calls')).toBeNull()
     recallView.unmount()
+
+    // 1b. Dashboard Recent Specs shows sample specs and never "No specs yet"
+    useAppStore.setState({ dashboardWidgets: ['briefing', 'recent_specs'] } as never)
+    const dashboardView = render(
+      <MemoryRouter initialEntries={['/']}>
+        <DemoModeBanner />
+        <Dashboard />
+      </MemoryRouter>,
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(screen.getByText('Companion status sync')).toBeInTheDocument()
+    expect(screen.getByText('Weekly workspace digest')).toBeInTheDocument()
+    expect(screen.queryByText('No specs yet')).toBeNull()
+    dashboardView.unmount()
+
+    // 1c. Tasks footer shows strictly 3 Open and 1 Closed matching Demo Mode state
+    const tasksView = render(
+      <MemoryRouter initialEntries={['/tasks']}>
+        <DemoModeBanner />
+        <Tasks />
+      </MemoryRouter>,
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(screen.getByTestId('footer-open-count')).toHaveTextContent('3 Open')
+    expect(screen.getByTestId('footer-closed-count')).toHaveTextContent('1 Closed')
+    tasksView.unmount()
 
     // 2. Agents renders every locked item with a visible non-empty name
     const locksJson = await (await handleDemoApiFetch('/api/agents/locks')).json()

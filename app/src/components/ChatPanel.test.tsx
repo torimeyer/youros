@@ -4531,51 +4531,20 @@ describe('ChatPanel', () => {
       expect(mockSend).toHaveBeenCalledTimes(1)
     })
 
-    it('triggers AI provider consent before sending a GIF when unconsented on native iOS', async () => {
-      const originalFetch = globalThis.fetch
+    it('hides GIF search and blocks /giphy on native iOS to avoid third-party content', async () => {
       vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
       vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
       useAppStore.setState({ defaultChatModel: 'claude', sideBySideEnabled: false })
-      globalThis.fetch = vi.fn().mockResolvedValue(
-        new Response(
-          JSON.stringify([
-            {
-              id: 'gif-1',
-              url: 'https://gif.example/party.gif',
-              preview: 'https://gif.example/party-preview.gif',
-              title: 'Party Parrot',
-            },
-          ]),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
-      ) as unknown as typeof fetch
 
-      try {
-        render(<ChatPanel />)
-        fireEvent.click(screen.getByLabelText('Search GIFs'))
-        const searchInput = screen.getByPlaceholderText('Search GIFs...')
-        fireEvent.change(searchInput, { target: { value: 'party' } })
+      render(<ChatPanel />)
+      expect(screen.queryByLabelText('Search GIFs')).not.toBeInTheDocument()
 
-        const gifImg = await screen.findByAltText('Party Parrot')
-        fireEvent.click(gifImg)
+      const input = screen.getByPlaceholderText(/Type \/ for commands/i)
+      fireEvent.change(input, { target: { value: '/giphy party' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
 
-        const prompt = screen.getByTestId('ai-provider-consent-prompt')
-        expect(prompt).toHaveTextContent('Anthropic')
-        expect(mockSend).not.toHaveBeenCalled()
-
-        fireEvent.click(screen.getByTestId('ai-consent-continue'))
-        expect(localStorage.getItem('youros_ai_consent_anthropic')).toBe('1')
-        expect(mockSend).toHaveBeenCalledTimes(1)
-        expect(mockSend).toHaveBeenCalledWith(
-          expect.objectContaining({
-            messages: expect.arrayContaining([
-              expect.objectContaining({ content: '[gif:https://gif.example/party.gif]' }),
-            ]),
-          }),
-        )
-      } finally {
-        globalThis.fetch = originalFetch
-      }
+      expect(screen.queryByPlaceholderText('Search GIFs...')).not.toBeInTheDocument()
+      expect(mockSend).not.toHaveBeenCalled()
     })
 
     it('isolates cached chat messages per Mac origin and never auto-uploads Mac A messages to Mac B when initial history fetch fails', async () => {

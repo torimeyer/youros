@@ -7,6 +7,7 @@ import { reportError } from '../lib/reportError'
 import { formatRelative } from '../lib/time'
 import { AGENT_MARKETPLACE } from '../data/agentMarketplace'
 import { modKeyPrefix } from '../lib/platform'
+import { isNativeIos } from '../lib/serverOrigin'
 
 interface TaskResult {
   id: string
@@ -136,7 +137,10 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
   const q = query.trim()
 
   const filteredNav = useMemo(() => {
-    const allowed = NAV_ITEMS.filter((n) => !n.enterpriseOnly || enterpriseEnabled)
+    const nativeIos = isNativeIos()
+    const allowed = NAV_ITEMS.filter(
+      (n) => (!n.enterpriseOnly || enterpriseEnabled) && (!nativeIos || n.id !== 'break')
+    )
     if (!q) return allowed
     const lower = q.toLowerCase()
     return allowed.filter(

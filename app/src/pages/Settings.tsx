@@ -49,7 +49,6 @@ import * as nativeBridge from '../lib/nativeBridge';
 import {
   APNS_TOKEN_KEYCHAIN_KEY,
   keychainGet,
-  openExternalUrl,
   registerNativeApnsPush,
   unregisterNativeApnsPush,
 } from '../lib/nativeBridge';
@@ -1705,20 +1704,18 @@ export default function Settings() {
                         <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
                           <label className="text-sm font-medium text-slate-800 dark:text-slate-200 mb-3 block">Anthropic API key</label>
                           {keyStatusBanner}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (nativeIos) {
-                                void openExternalUrl('https://console.anthropic.com/settings/keys');
-                              } else {
+                          {!nativeIos && (
+                            <button
+                              type="button"
+                              onClick={() => {
                                 window.open('https://console.anthropic.com/settings/keys', '_blank');
-                              }
-                            }}
-                            className="w-full mb-3 px-4 py-2.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm font-medium text-slate-900 dark:text-white hover:border-blue-500 transition-colors flex items-center gap-2"
-                          >
-                            <Icon name="open_in_new" size={18} />
-                            Get a key from Anthropic
-                          </button>
+                              }}
+                              className="w-full mb-3 px-4 py-2.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm font-medium text-slate-900 dark:text-white hover:border-blue-500 transition-colors flex items-center gap-2"
+                            >
+                              <Icon name="open_in_new" size={18} />
+                              Get a key from Anthropic
+                            </button>
+                          )}
                           {apiKeyInputSection}
                         </div>
                       </div>
@@ -1878,79 +1875,81 @@ export default function Settings() {
                               An API key is separate from your Google plan. You only need one if you don't use Antigravity.
                             </p>
 
-                            <div className="mb-3">
-                              <button
-                                type="button"
-                                data-testid="gemini-advanced-toggle"
-                                onClick={() => setGeminiAdvancedOpen((v) => !v)}
-                                className="text-xs text-slate-500 dark:text-slate-400 underline hover:opacity-80"
-                              >
-                                {geminiAdvancedOpen ? 'Hide Google Cloud setup' : 'Advanced: set up through Google Cloud'}
-                              </button>
-                              {geminiAdvancedOpen && (
-                                <div
-                                  className={`mt-2 p-3 rounded-lg text-xs space-y-2 border bg-gradient-to-r from-blue-500/10 to-cyan-500/10 border-blue-500/30 ${
-                                    darkMode ? 'text-slate-800 dark:text-slate-200' : 'text-slate-700'
-                                  }`}
-                                  data-testid="gemini-key-help"
+                            {!nativeIos && (
+                              <div className="mb-3">
+                                <button
+                                  type="button"
+                                  data-testid="gemini-advanced-toggle"
+                                  onClick={() => setGeminiAdvancedOpen((v) => !v)}
+                                  className="text-xs text-slate-500 dark:text-slate-400 underline hover:opacity-80"
                                 >
-                                  <p>
-                                    Use the same{' '}
-                                    <a
-                                      href="https://console.cloud.google.com"
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className={`underline ${darkMode ? 'text-blue-700 dark:text-blue-300 hover:text-blue-200' : 'text-blue-600 hover:text-blue-700'}`}
-                                    >
-                                      Google Cloud project
-                                    </a>{' '}
-                                    you set up for Drive, Calendar, or Gmail. Three steps:
-                                  </p>
-                                  <ol className="list-decimal ml-5 space-y-1">
-                                    <li>
-                                      Enable{' '}
+                                  {geminiAdvancedOpen ? 'Hide Google Cloud setup' : 'Advanced: set up through Google Cloud'}
+                                </button>
+                                {geminiAdvancedOpen && (
+                                  <div
+                                    className={`mt-2 p-3 rounded-lg text-xs space-y-2 border bg-gradient-to-r from-blue-500/10 to-cyan-500/10 border-blue-500/30 ${
+                                      darkMode ? 'text-slate-800 dark:text-slate-200' : 'text-slate-700'
+                                    }`}
+                                    data-testid="gemini-key-help"
+                                  >
+                                    <p>
+                                      Use the same{' '}
                                       <a
-                                        href="https://console.cloud.google.com/apis/library/generativelanguage.googleapis.com"
+                                        href="https://console.cloud.google.com"
                                         target="_blank"
                                         rel="noreferrer"
                                         className={`underline ${darkMode ? 'text-blue-700 dark:text-blue-300 hover:text-blue-200' : 'text-blue-600 hover:text-blue-700'}`}
                                       >
-                                        "Gemini API"
+                                        Google Cloud project
                                       </a>{' '}
-                                      (formerly Generative Language API) in the API library. It takes about 30 seconds.
-                                    </li>
-                                    <li>Open Credentials and click Create credentials, API key.</li>
-                                    <li>
-                                      Edit the new key and restrict it to "Gemini API" under API restrictions. It only appears in the dropdown after step 1.
-                                    </li>
-                                  </ol>
-                                  <div className={`text-[10px] mt-2 leading-normal ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                                    <strong>Privacy:</strong> Google uses data from the free Gemini API tier to improve its products. For strict privacy, use a paid tier or Vertex AI. See the{' '}
-                                    <a
-                                      href="https://ai.google.dev/gemini-api/terms#data-use-unpaid"
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="underline text-blue-600 dark:text-blue-400"
-                                    >
-                                      official privacy notice
-                                    </a>{' '}
-                                    for details.
+                                      you set up for Drive, Calendar, or Gmail. Three steps:
+                                    </p>
+                                    <ol className="list-decimal ml-5 space-y-1">
+                                      <li>
+                                        Enable{' '}
+                                        <a
+                                          href="https://console.cloud.google.com/apis/library/generativelanguage.googleapis.com"
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className={`underline ${darkMode ? 'text-blue-700 dark:text-blue-300 hover:text-blue-200' : 'text-blue-600 hover:text-blue-700'}`}
+                                        >
+                                          "Gemini API"
+                                        </a>{' '}
+                                        (formerly Generative Language API) in the API library. It takes about 30 seconds.
+                                      </li>
+                                      <li>Open Credentials and click Create credentials, API key.</li>
+                                      <li>
+                                        Edit the new key and restrict it to "Gemini API" under API restrictions. It only appears in the dropdown after step 1.
+                                      </li>
+                                    </ol>
+                                    <div className={`text-[10px] mt-2 leading-normal ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                                      <strong>Privacy:</strong> Google uses data from the free Gemini API tier to improve its products. For strict privacy, use a paid tier or Vertex AI. See the{' '}
+                                      <a
+                                        href="https://ai.google.dev/gemini-api/terms#data-use-unpaid"
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="underline text-blue-600 dark:text-blue-400"
+                                      >
+                                        official privacy notice
+                                      </a>{' '}
+                                      for details.
+                                    </div>
+                                    <p>
+                                      Only using Gemini for chat? Grab a free key at{' '}
+                                      <a
+                                        href="https://aistudio.google.com/apikey"
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className={`underline ${darkMode ? 'text-blue-700 dark:text-blue-300 hover:text-blue-200' : 'text-blue-600 hover:text-blue-700'}`}
+                                      >
+                                        Google AI Studio
+                                      </a>{' '}
+                                      instead. It's one click and ties to your personal Google account.
+                                    </p>
                                   </div>
-                                  <p>
-                                    Only using Gemini for chat? Grab a free key at{' '}
-                                    <a
-                                      href="https://aistudio.google.com/apikey"
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className={`underline ${darkMode ? 'text-blue-700 dark:text-blue-300 hover:text-blue-200' : 'text-blue-600 hover:text-blue-700'}`}
-                                    >
-                                      Google AI Studio
-                                    </a>{' '}
-                                    instead. It's one click and ties to your personal Google account.
-                                  </p>
-                                </div>
-                              )}
-                            </div>
+                                )}
+                              </div>
+                            )}
 
                             {apiKeyInputSection}
                           </div>
@@ -3411,7 +3410,9 @@ export default function Settings() {
                 { featureLabel: 'Recall', displayLabel: 'Recall' },
                 { featureLabel: 'Projects', displayLabel: 'Projects' },
                 { featureLabel: 'Activity', displayLabel: 'Activity' },
-                { featureLabel: 'The Arcade', displayLabel: 'The Arcade' },
+                ...(!nativeIos
+                  ? [{ featureLabel: 'The Arcade', displayLabel: 'The Arcade' }]
+                  : []),
                 { featureLabel: 'Cost Tracking', displayLabel: 'Usage' },
                 ...(enterpriseEnabled
                   ? [

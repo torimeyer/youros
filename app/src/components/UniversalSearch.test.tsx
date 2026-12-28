@@ -14,6 +14,16 @@ vi.mock('../lib/api', () => ({
   api: { get: vi.fn() },
 }))
 
+const { mockIsNativeIos } = vi.hoisted(() => ({ mockIsNativeIos: vi.fn(() => false) }))
+
+vi.mock('../lib/serverOrigin', async () => {
+  const actual = await vi.importActual<typeof import('../lib/serverOrigin')>('../lib/serverOrigin')
+  return {
+    ...actual,
+    isNativeIos: () => mockIsNativeIos(),
+  }
+})
+
 import { api } from '../lib/api'
 const mockedApiGet = vi.mocked(api.get)
 
@@ -103,6 +113,17 @@ describe('UniversalSearch', () => {
     expect(screen.getByTestId('nav-item-jira')).toBeInTheDocument()
     expect(screen.getByTestId('nav-item-confluence')).toBeInTheDocument()
     expect(screen.getByTestId('nav-item-portfolio')).toBeInTheDocument()
+  })
+
+  it('hides The Arcade from quick search navigation on native iOS', () => {
+    mockIsNativeIos.mockReturnValue(true)
+    try {
+      renderSearch()
+      expect(screen.queryByTestId('nav-item-break')).not.toBeInTheDocument()
+      expect(screen.queryByText('The Arcade')).not.toBeInTheDocument()
+    } finally {
+      mockIsNativeIos.mockReturnValue(false)
+    }
   })
 
   it('renders action items with shortcuts', () => {

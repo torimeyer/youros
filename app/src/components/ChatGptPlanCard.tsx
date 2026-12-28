@@ -102,20 +102,16 @@ export function ChatGptPlanCard({ className }: { className: string }) {
             Connected{status.email ? ` as ${status.email}` : ''}
           </p>
           <div className="flex items-center gap-4 text-sm">
-            <a
-              href={USAGE_PAGE}
-              target="_blank"
-              rel="noreferrer"
-              onClick={(e) => {
-                if (isNativeIos()) {
-                  e.preventDefault()
-                  void openExternalUrl(USAGE_PAGE)
-                }
-              }}
-              className={linkClass}
-            >
-              Manage usage
-            </a>
+            {!isNativeIos() && (
+              <a
+                href={USAGE_PAGE}
+                target="_blank"
+                rel="noreferrer"
+                className={linkClass}
+              >
+                Manage usage
+              </a>
+            )}
             <button onClick={disconnect} disabled={busy} className={`${linkClass} disabled:opacity-50`}>Disconnect</button>
           </div>
         </>
@@ -138,20 +134,18 @@ export function ChatGptPlanCard({ className }: { className: string }) {
       {(state === 'not_installed' || state === 'too_old') && (
         <p className="text-sm">
           {state === 'too_old' ? 'Your copy of Codex is too old for yourOS. ' : 'Codex is not installed. '}
-          <a
-            href="https://learn.chatgpt.com/docs/codex/cli"
-            target="_blank"
-            rel="noreferrer"
-            onClick={(e) => {
-              if (isNativeIos()) {
-                e.preventDefault()
-                void openExternalUrl('https://learn.chatgpt.com/docs/codex/cli')
-              }
-            }}
-            className={linkClass}
-          >
-            {state === 'too_old' ? 'Update Codex' : 'Get Codex'}
-          </a>
+          {isNativeIos() ? (
+            <span>Open yourOS on your Mac to install or update Codex.</span>
+          ) : (
+            <a
+              href="https://learn.chatgpt.com/docs/codex/cli"
+              target="_blank"
+              rel="noreferrer"
+              className={linkClass}
+            >
+              {state === 'too_old' ? 'Update Codex' : 'Get Codex'}
+            </a>
+          )}
         </p>
       )}
       {(note || status.problem) && (

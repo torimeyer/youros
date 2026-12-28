@@ -94,4 +94,23 @@ describe('ChatGptPlanCard', () => {
       capMock.isNativePlatform = false
     }
   })
+
+  it('hides outbound Manage usage and Get Codex links on native iOS', async () => {
+    capMock.isNativePlatform = true
+    try {
+      vi.mocked(api.get).mockResolvedValue({ state: 'ready', email: 'demo@example.com' })
+      const readyView = render(<ChatGptPlanCard className="" />)
+      expect(await screen.findByText(/Connected as demo@example.com/)).toBeInTheDocument()
+      expect(screen.queryByText('Manage usage')).toBeNull()
+      readyView.unmount()
+
+      vi.mocked(api.get).mockResolvedValue({ state: 'not_installed' })
+      const missingView = render(<ChatGptPlanCard className="" />)
+      expect(await screen.findByText(/Codex is not installed/i)).toBeInTheDocument()
+      expect(screen.queryByText('Get Codex')).toBeNull()
+      missingView.unmount()
+    } finally {
+      capMock.isNativePlatform = false
+    }
+  })
 })

@@ -503,7 +503,9 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
                 </span>
               )}
               {detail?.total_messages !== undefined && (
-                <span>{detail.total_messages} messages</span>
+                <span>
+                  {detail.total_messages} {detail.total_messages === 1 ? "message" : "messages"}
+                </span>
               )}
               {(detail?.cwd || summary?.cwd) && (
                 <span className="font-mono text-xs">{detail?.cwd || summary?.cwd}</span>
@@ -808,9 +810,12 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
                       </span>
                     )}
                     <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
-                      <span>{totalMessages} messages</span>
+                      <span>{totalMessages} {totalMessages === 1 ? "message" : "messages"}</span>
                       {t.message_counts.tool_calls > 0 && (
-                        <span>{t.message_counts.tool_calls} tool calls</span>
+                        <span>
+                          {t.message_counts.tool_calls}{" "}
+                          {t.message_counts.tool_calls === 1 ? "tool call" : "tool calls"}
+                        </span>
                       )}
                     </div>
                   </div>

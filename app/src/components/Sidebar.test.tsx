@@ -4,6 +4,16 @@ import { BrowserRouter, MemoryRouter } from 'react-router-dom'
 import { Sidebar } from './Sidebar'
 import { useAppStore } from '../stores/app'
 
+const { mockIsNativeIos } = vi.hoisted(() => ({ mockIsNativeIos: vi.fn(() => false) }))
+
+vi.mock('../lib/serverOrigin', async () => {
+  const actual = await vi.importActual<typeof import('../lib/serverOrigin')>('../lib/serverOrigin')
+  return {
+    ...actual,
+    isNativeIos: () => mockIsNativeIos(),
+  }
+})
+
 vi.mock('../lib/api', () => ({
   api: {
     get: vi.fn(),
@@ -1932,6 +1942,30 @@ describe('Sidebar RepoSwitcher (Phase 2A)', () => {
       expect(aside?.className).toContain('top-[calc(2rem+env(safe-area-inset-top,0px))]')
     } finally {
       exitDemoMode()
+    }
+  })
+
+  it('hides The Arcade from the sidebar and hidden-items restore list on native iOS', () => {
+    mockIsNativeIos.mockReturnValue(true)
+    try {
+      useAppStore.setState({
+        features: DEFAULT_FEATURES.concat([{ label: 'The Arcade', enabled: true }]),
+      })
+      const view = renderSidebar()
+      expect(screen.queryByTestId('arcade-nav-link')).toBeNull()
+      expect(screen.queryByText('The Arcade')).toBeNull()
+      view.unmount()
+
+      // Even if the Arcade feature toggle is off, it must not appear in Hidden items on native iOS
+      useAppStore.setState({
+        features: DEFAULT_FEATURES.concat([{ label: 'The Arcade', enabled: false }]),
+      })
+      const hiddenView = renderSidebar()
+      expect(screen.queryByTestId('hidden-items-toggle')).toBeNull()
+      expect(screen.queryByTestId('restore-The Arcade')).toBeNull()
+      hiddenView.unmount()
+    } finally {
+      mockIsNativeIos.mockReturnValue(false)
     }
   })
 })

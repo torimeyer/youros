@@ -328,9 +328,13 @@ describe('Dashboard Morning Briefing reminders and Daily Wrap-Up', () => {
 
     const panel = await screen.findByTestId('daily-wrapup-panel')
     const statsBar = within(panel).getByTestId('wrapup-stats-bar')
+    expect(within(statsBar).getByTestId('wrapup-stat-closed')).toHaveTextContent('Closed')
     expect(within(statsBar).getByTestId('wrapup-stat-closed')).toHaveTextContent('0')
+    expect(within(statsBar).getByTestId('wrapup-stat-carryover')).toHaveTextContent('Carry over')
     expect(within(statsBar).getByTestId('wrapup-stat-carryover')).toHaveTextContent('0')
+    expect(within(statsBar).getByTestId('wrapup-stat-agents')).toHaveTextContent('Agents')
     expect(within(statsBar).getByTestId('wrapup-stat-agents')).toHaveTextContent('0')
+    expect(within(statsBar).getByTestId('wrapup-stat-commits')).toHaveTextContent('Commits')
     expect(within(statsBar).getByTestId('wrapup-stat-commits')).toHaveTextContent('2')
 
     // Empty detail sections should NOT render tall empty cards.

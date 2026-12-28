@@ -2,6 +2,17 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import { ChatPanel } from './ChatPanel'
 import { useAppStore } from '../stores/app'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
+
+const { mockIsNativeIos } = vi.hoisted(() => ({ mockIsNativeIos: vi.fn(() => false) }))
+
+vi.mock('../lib/serverOrigin', async () => {
+  const actual = await vi.importActual<typeof import('../lib/serverOrigin')>('../lib/serverOrigin')
+  return {
+    ...actual,
+    isNativeIos: () => mockIsNativeIos(),
+  }
+})
 
 vi.mock('../lib/api', () => ({
   api: {
@@ -20,6 +31,7 @@ vi.mock('./MemoryPill', () => ({
 vi.mock('../hooks/useWebSocket', () => ({
   useWebSocket: () => ({
     connect: vi.fn(),
+    disconnect: vi.fn(),
     send: vi.fn(),
     lastMessage: null,
     isConnected: true,
@@ -69,5 +81,27 @@ describe('ChatPanel composer layout', () => {
     expect(within(toolbar).getByTestId('chat-send-btn')).toBeInTheDocument()
     expect(within(toolbar).getByTestId('attach-btn')).toBeInTheDocument()
     expect(within(toolbar).getByRole('button', { name: 'Search GIFs' })).toBeInTheDocument()
+  })
+
+  it('hides the GIF button on native iOS and in Demo Mode', () => {
+    mockIsNativeIos.mockReturnValue(true)
+    try {
+      const iosView = render(<ChatPanel />)
+      const iosToolbar = screen.getByTestId('chat-composer-toolbar')
+      expect(within(iosToolbar).queryByRole('button', { name: 'Search GIFs' })).toBeNull()
+      iosView.unmount()
+    } finally {
+      mockIsNativeIos.mockReturnValue(false)
+    }
+
+    enterDemoMode()
+    try {
+      const demoView = render(<ChatPanel />)
+      const demoToolbar = screen.getByTestId('chat-composer-toolbar')
+      expect(within(demoToolbar).queryByRole('button', { name: 'Search GIFs' })).toBeNull()
+      demoView.unmount()
+    } finally {
+      exitDemoMode()
+    }
   })
 })

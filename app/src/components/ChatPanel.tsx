@@ -3561,7 +3561,12 @@ export function ChatPanel() {
     },
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [])
-  const allSlashCommands = useMemo(() => createSlashCommands(commandCtx), [commandCtx])
+  const allSlashCommands = useMemo(() => {
+    const commands = createSlashCommands(commandCtx)
+    return isNativeIos() || demoMode
+      ? commands.filter((cmd) => cmd.id !== '/giphy')
+      : commands
+  }, [commandCtx, demoMode])
   const visibleSlashCommands = useMemo(
     () => (slashQuery === null ? [] : filterCommands(allSlashCommands, slashQuery)),
     [allSlashCommands, slashQuery],
@@ -3611,7 +3616,7 @@ export function ChatPanel() {
     },
   ): boolean => {
     // Handle /giphy command
-    if (text.trim().toLowerCase().startsWith('/giphy')) {
+    if (!isNativeIos() && !demoMode && text.trim().toLowerCase().startsWith('/giphy')) {
       const searchTerm = text.trim().slice(6).trim()
       setGiphyInitialSearch(searchTerm)
       setShowGiphy(true)
@@ -5301,7 +5306,7 @@ export function ChatPanel() {
       </div>
 
       {/* Giphy picker */}
-      {showGiphy && (
+      {showGiphy && !isNativeIos() && !demoMode && (
         <GiphyPicker
           initialSearch={giphyInitialSearch}
           onSelect={(gifUrl) => sendGif(gifUrl)}
@@ -5578,15 +5583,17 @@ export function ChatPanel() {
               className="flex items-center justify-between gap-2 px-2 pb-2 pt-1"
             >
               <div className="flex items-center gap-0.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => { setShowGiphy(!showGiphy); setGiphyInitialSearch('') }}
-                  className={`p-1.5 transition-colors rounded-lg ${showGiphy ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
-                  aria-label="Search GIFs"
-                  title="Search GIFs"
-                >
-                  <Icon name="gif_box" className="text-lg" />
-                </button>
+                {!isNativeIos() && !demoMode && (
+                  <button
+                    type="button"
+                    onClick={() => { setShowGiphy(!showGiphy); setGiphyInitialSearch('') }}
+                    className={`p-1.5 transition-colors rounded-lg ${showGiphy ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                    aria-label="Search GIFs"
+                    title="Search GIFs"
+                  >
+                    <Icon name="gif_box" className="text-lg" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowAttachmentPicker(true)}

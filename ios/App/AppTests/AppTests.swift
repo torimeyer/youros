@@ -278,7 +278,7 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(info["CFBundleIdentifier"] as? String, "com.getyouros.companion")
         XCTAssertEqual(info["CFBundleDisplayName"] as? String, "yourOS")
         XCTAssertEqual(info["CFBundleShortVersionString"] as? String, "1.0.0")
-        XCTAssertEqual(info["CFBundleVersion"] as? String, "2")
+        XCTAssertEqual(info["CFBundleVersion"] as? String, "3")
         XCTAssertEqual(info["MinimumOSVersion"] as? String, "16.4")
         XCTAssertEqual(info["ITSAppUsesNonExemptEncryption"] as? Bool, false)
         XCTAssertNotNil(info["NSCameraUsageDescription"] as? String)

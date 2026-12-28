@@ -10,7 +10,7 @@ const CHATS: Array<{
   {
     chat: {
       source: 'claude', id: 'demo-claude', provider: 'claude', app: 'Claude Code', project: 'demo-shop',
-      title: 'Fix the discount code on the checkout page', state: 'working', age_seconds: 3,
+      title: 'Fix checkout discounts', state: 'working', age_seconds: 3,
     },
     ask: 'The discount code is applied twice at checkout. Can you find out why?',
     answer: 'Found it. The code was applied once on the cart page and again at checkout. I am removing the second one and adding a test.',
@@ -19,7 +19,7 @@ const CHATS: Array<{
   {
     chat: {
       source: 'codex', id: 'demo-codex', provider: 'codex', app: 'Codex', project: 'demo-shop',
-      title: 'Review the checkout plan', state: 'open', age_seconds: 240,
+      title: 'Review checkout plan', state: 'open', age_seconds: 240,
     },
     ask: 'Review the checkout plan and tell me what is missing.',
     answer: 'The plan is close. It does not say what happens when a code expires while someone is paying.',
@@ -28,7 +28,7 @@ const CHATS: Array<{
   {
     chat: {
       source: 'antigravity', id: 'demo-gemini', provider: 'gemini', app: 'Antigravity', project: 'demo-shop',
-      title: 'Design the order confirmation screen', state: 'open', age_seconds: 720,
+      title: 'Design order confirmation', state: 'open', age_seconds: 720,
     },
     ask: 'Design a simple order confirmation screen for phones.',
     answer: 'Here is a first version: the order number at the top, a clear delivery date, and one button to track the order.',

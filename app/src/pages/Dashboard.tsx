@@ -911,8 +911,8 @@ export default function Dashboard() {
                     data-testid="wrapup-stat-closed"
                     className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-2 py-1.5 sm:px-3 sm:py-2"
                   >
-                    <p className="text-[10px] sm:text-[11px] font-medium text-emerald-700 dark:text-emerald-300 uppercase tracking-wide truncate">
-                      Closed<span className="hidden sm:inline"> today</span>
+                    <p className="text-[10px] sm:text-[11px] font-medium text-emerald-700 dark:text-emerald-300 uppercase tracking-wide whitespace-nowrap">
+                      Closed
                     </p>
                     <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
                       {closedTotal}
@@ -922,8 +922,8 @@ export default function Dashboard() {
                     data-testid="wrapup-stat-carryover"
                     className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-2 py-1.5 sm:px-3 sm:py-2"
                   >
-                    <p className="text-[10px] sm:text-[11px] font-medium text-amber-700 dark:text-amber-300 uppercase tracking-wide truncate">
-                      Carry<span className="hidden sm:inline">ing over</span>
+                    <p className="text-[10px] sm:text-[11px] font-medium text-amber-700 dark:text-amber-300 uppercase tracking-wide whitespace-nowrap">
+                      Carry over
                     </p>
                     <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
                       {carryOverList.length}
@@ -933,8 +933,8 @@ export default function Dashboard() {
                     data-testid="wrapup-stat-agents"
                     className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-2 py-1.5 sm:px-3 sm:py-2"
                   >
-                    <p className="text-[10px] sm:text-[11px] font-medium text-indigo-700 dark:text-indigo-300 uppercase tracking-wide truncate">
-                      Agents<span className="hidden sm:inline"> finished</span>
+                    <p className="text-[10px] sm:text-[11px] font-medium text-indigo-700 dark:text-indigo-300 uppercase tracking-wide whitespace-nowrap">
+                      Agents
                     </p>
                     <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
                       {agentRunsCount}
@@ -944,8 +944,8 @@ export default function Dashboard() {
                     data-testid="wrapup-stat-commits"
                     className="rounded-lg bg-white/60 dark:bg-slate-900/40 border border-indigo-500/20 px-2 py-1.5 sm:px-3 sm:py-2"
                   >
-                    <p className="text-[10px] sm:text-[11px] font-medium text-cyan-700 dark:text-cyan-300 uppercase tracking-wide truncate">
-                      Commits<span className="hidden sm:inline"> today</span>
+                    <p className="text-[10px] sm:text-[11px] font-medium text-cyan-700 dark:text-cyan-300 uppercase tracking-wide whitespace-nowrap">
+                      Commits
                     </p>
                     <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
                       {commitsList.length}
