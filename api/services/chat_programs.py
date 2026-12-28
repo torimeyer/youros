@@ -8,6 +8,11 @@ Each connector supplies how to start its program and how to ask it something.
 """
 from __future__ import annotations
 
+from services.platform_helpers import is_windows
+from services.process_control import kill_process_tree_sync, kill_process_tree_async
+from services.cli_paths import prepare_subprocess_argv
+import threading
+
 import asyncio
 import logging
 import os
@@ -26,6 +31,34 @@ IDLE_CLOSE_S = 600.0
 HEARTBEAT_S = 10.0
 
 _SECRET_WORDS = ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
+_PROMPT_WRITER_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def send_prompt(proc: Any, text: str) -> Optional[asyncio.Task[Any]]:
+    """Write ``text`` to ``proc.stdin`` as UTF-8 and close it without blocking."""
+    stdin = getattr(proc, "stdin", None)
+    if stdin is None:
+        return None
+    data = text.encode("utf-8")
+    if hasattr(stdin, "transport"):
+        async def _feed() -> None:
+            try:
+                chunk_size = 32768
+                for offset in range(0, len(data), chunk_size):
+                    stdin.write(data[offset : offset + chunk_size])
+                    await stdin.drain()
+                stdin.close()
+            except (OSError, ConnectionError, RuntimeError):
+                pass
+
+        task = asyncio.create_task(_feed())
+        _PROMPT_WRITER_TASKS.add(task)
+        task.add_done_callback(_PROMPT_WRITER_TASKS.discard)
+        return task
+
+    stdin.write(data)
+    stdin.close()
+    return None
 
 
 class ProgramError(RuntimeError):
@@ -90,7 +123,7 @@ class Worker:
 
 async def launch(args: list[str], *, cwd: Path, env: dict[str, str], setup: str = "") -> Worker:
     proc = await asyncio.create_subprocess_exec(
-        *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        *prepare_subprocess_argv(args), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE, env=env, cwd=str(cwd), limit=32 * 1024 * 1024,
     )
     worker = Worker(proc, setup=setup)
@@ -105,6 +138,21 @@ async def launch(args: list[str], *, cwd: Path, env: dict[str, str], setup: str 
     return worker
 
 
+def kill_program(proc):
+    if not is_windows():
+        proc.kill()
+        return None
+    def terminate():
+        if not kill_process_tree_sync(proc.pid):
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+    thread = threading.Thread(target=terminate, daemon=True)
+    thread.start()
+    return thread
+
+
 async def stop(worker: Worker) -> None:
     """End the program and wait until it is really gone."""
     if worker.idle:
@@ -113,7 +161,8 @@ async def stop(worker: Worker) -> None:
     if proc.returncode is None:
         try:
             proc.stdin.close()
-            proc.terminate()
+            if not is_windows() or not await kill_process_tree_async(proc.pid):
+                proc.terminate()
         except (OSError, ProcessLookupError):
             pass
         try:

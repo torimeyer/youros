@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import contextlib
 import copy
-import fcntl
 import json
 import re
 import secrets
@@ -17,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from services.atomic_io import atomic_write_json
+from services.atomic_io import atomic_write_json, exclusive_file_lock
 from services.youros_paths import youros_home
 
 SPEC_ID_PATTERN = re.compile(r"^S\d{1,5}$")
@@ -158,13 +157,8 @@ def _dedup_tuple(receipt: dict) -> Optional[tuple[str, str, str, str, str]]:
 def _locked_spec_file(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_name(f".{path.name}.lock")
-    with _RECEIPTS_LOCK:
-        with open(lock_path, "a+", encoding="utf-8") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    with _RECEIPTS_LOCK, exclusive_file_lock(lock_path):
+        yield
 
 
 def _read_receipts_unlocked(path: Path) -> list[dict]:

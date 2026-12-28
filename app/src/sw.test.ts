@@ -72,7 +72,9 @@ describe('service worker registration (main.tsx)', () => {
   it('only registers the service worker in production mode', () => {
     expect(mainTsx).toContain('import.meta.env.PROD')
 
-    const lines = mainTsx.split('\n')
+    // There must NOT be an unconditional registration that only checks
+    // for serviceWorker support without a production guard
+    const lines = mainTsx.split(/\r?\n/)
     const regLine = lines.find((l) => l.includes('serviceWorker.register'))
     expect(regLine).toBeDefined()
 
@@ -90,7 +92,7 @@ describe('service worker fetch strategy (sw.js)', () => {
       swJs.indexOf("event.request.mode === 'navigate'")
     )
     const nextRespondWith = navigateSection
-      .split('\n')
+      .split(/\r?\n/)
       .find((l) => l.includes('respondWith'))
     expect(nextRespondWith).toContain('networkFirstThenCache')
   })

@@ -174,7 +174,9 @@ def test_extract_agent_name_strong_patterns_still_win():
 # ---------------------------------------------------------------------------
 
 def _project_label(project_root: Path) -> str:
-    return str(project_root).replace("/", "-").lstrip("-")
+    from services.youros_paths import encode_claude_project_slug
+
+    return encode_claude_project_slug(project_root).lstrip("-")
 
 
 def _setup_register_only_agent(

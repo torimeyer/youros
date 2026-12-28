@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import Icon from '../../components/Icon'
 import { api } from '../../lib/api'
 import { useAppStore } from '../../stores/app'
+import { copyTextSafely } from '../../lib/platform'
 
 interface Member {
   id: string
@@ -136,7 +137,7 @@ export default function AdminMembers() {
             <p className="text-green-600 dark:text-green-400 font-medium mb-1">Invite link created</p>
             <p className={`text-xs break-all ${labelCls}`}>{inviteUrl}</p>
             <button
-              onClick={() => navigator.clipboard.writeText(inviteUrl)}
+              onClick={() => { void copyTextSafely(inviteUrl); }}
               className="mt-2 text-xs text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300"
             >
               Copy link

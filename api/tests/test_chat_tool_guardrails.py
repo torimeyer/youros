@@ -452,7 +452,7 @@ class TestConfirmationGating:
     async def test_run_command_executes_when_confirmed(self):
         from services import tool_approvals
 
-        cmd = "python3 -c 'print(42)'"
+        cmd = 'python3 -c "print(42)"'
         aid = tool_approvals.request_approval("run_command", {"command": cmd})
         assert tool_approvals.approve(aid)
         result = await execute_tool(

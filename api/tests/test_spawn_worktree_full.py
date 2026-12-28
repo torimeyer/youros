@@ -48,7 +48,7 @@ def test_worktree_has_full_source_tree(tmp_path):
     wt_path = tmp_path / f"agent-sparse-test-{uid}"
     branch = f"worktree-sparse-test-{uid}"
 
-    result = _git(repo, "worktree", "add", str(wt_path), "-b", branch, "main")
+    result = _git(repo, "worktree", "add", str(wt_path), "-b", branch, "HEAD")
     try:
         assert result.returncode == 0, (
             f"git worktree add failed (rc={result.returncode}): {result.stderr}"

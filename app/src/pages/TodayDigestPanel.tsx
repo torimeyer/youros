@@ -4,6 +4,7 @@
  * Used in both Agents page (Active Sessions section) and Sessions page.
  */
 import { useState } from "react";
+import { pathBasename } from "../lib/platform";
 
 export interface DigestSession {
   session_id: string;
@@ -97,7 +98,7 @@ export function TodayDigestPanel({ digest }: Props) {
                         className="font-mono text-[10px] px-1 py-0.5 rounded bg-slate-800 text-slate-400 truncate max-w-[140px]"
                         title={f}
                       >
-                        {f.split("/").pop()}
+                        {pathBasename(f)}
                       </span>
                     ))}
                   </div>

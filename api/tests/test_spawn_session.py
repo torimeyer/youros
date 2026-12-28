@@ -19,6 +19,8 @@ import textwrap
 
 import pytest
 
+from services.process_control import detached_subprocess_kwargs
+
 
 def _get_spawn_agent_source() -> str:
     from routers.agents import _legacy_bespoke_spawn
@@ -28,7 +30,8 @@ def _get_spawn_agent_source() -> str:
 def test_create_subprocess_exec_uses_start_new_session():
     """The subprocess launch must include start_new_session=True."""
     source = _get_spawn_agent_source()
-    assert "start_new_session=True" in source, (
+    assert detached_subprocess_kwargs("Darwin") == {"start_new_session": True}
+    assert "detached_subprocess_kwargs()" in source, (
         "spawn_agent must pass start_new_session=True to "
         "asyncio.create_subprocess_exec so agent subprocesses survive "
         "uvicorn reload SIGTERMs"
@@ -60,7 +63,7 @@ def test_retry_spawn_path_uses_start_new_session():
     exec_pos = source.rfind("create_subprocess_exec", 0, recovery_note_pos)
     assert exec_pos != -1, "retry create_subprocess_exec not found before 'recovery_note'"
 
-    session_pos = source.find("start_new_session=True", exec_pos)
+    session_pos = source.find("detached_subprocess_kwargs()", exec_pos)
     assert session_pos != -1 and session_pos < recovery_note_pos, (
         "The stale-claude-bin retry spawn path must pass start_new_session=True — "
         "without it the agent inherits uvicorn's process group and silent_kill "

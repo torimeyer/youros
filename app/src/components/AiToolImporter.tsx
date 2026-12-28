@@ -353,7 +353,7 @@ export default function AiToolImporter() {
           const isSelected = activeSource === meta.id
           const hasItems = info.available && info.item_count > 0
 
-          let statusText = 'Not found on this Mac'
+          let statusText = 'Not found on this computer'
           if (loadingSources) {
             statusText = 'Checking...'
           } else if (info.available) {
@@ -512,7 +512,7 @@ export default function AiToolImporter() {
               ) : (
                 !previewError && (
                   <p className="text-sm text-slate-600 dark:text-slate-400">
-                    No local files were found for {SOURCE_LABELS[activeSource]} on this Mac. You can paste or upload an export below.
+                    No local files were found for {SOURCE_LABELS[activeSource]} on this computer. You can paste or upload an export below.
                   </p>
                 )
               )}

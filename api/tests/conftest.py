@@ -176,7 +176,8 @@ def _isolate_tasks_ostk(tmp_path, monkeypatch):
     # Symlink the agents directory from the fake root to the per-test sandbox
     # so tests can read agentfiles while maintaining full workspace isolation.
     if not (tmp_path / "agents").exists():
-        (tmp_path / "agents").symlink_to(_fake_root / "agents")
+        from services.platform_helpers import create_dir_link
+        assert create_dir_link(_fake_root / "agents", tmp_path / "agents")
     
     # Isolate user specs and drafts to tmp_path.
     # Map them to the legacy docs/ paths that most tests already use.

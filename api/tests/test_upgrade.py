@@ -216,6 +216,13 @@ class TestReadAnchorPid:
         assert result is None
 
 
+@pytest.fixture
+def unix_signals(monkeypatch):
+    """Windows ends the process tree instead, see the Windows test below."""
+    monkeypatch.setattr("services.upgrade_check.is_windows", lambda: False)
+
+
+@pytest.mark.usefixtures("unix_signals")
 class TestRestartStaleDaemon:
     def test_kills_stale_daemon(self, tmp_path):
         """Stale daemon (old version) must receive SIGTERM after upgrade."""
@@ -266,6 +273,21 @@ class TestRestartStaleDaemon:
         mock_kill.assert_called_once_with(99999, signal.SIGTERM)
 
 
+@pytest.mark.parametrize("still_ostk", [True, False])
+def test_windows_ends_the_stale_daemon_only_if_it_is_still_ostk(tmp_path, still_ostk):
+    from services import upgrade_check as mod
+
+    (tmp_path / ".ostk").mkdir(exist_ok=True)
+    (tmp_path / ".ostk" / "anchor.pid").write_text(json.dumps({"pid": 99999, "ostk_version": "6.0.0"}))
+    with patch.object(mod, "PROJECT_ROOT", tmp_path), \
+         patch.object(mod, "is_windows", lambda: True), \
+         patch.object(mod, "find_pids_matching", lambda _name: [99999] if still_ostk else []), \
+         patch.object(mod, "kill_process_tree_sync") as kill:
+        mod._restart_stale_daemon("7.0.0")
+    assert kill.called is still_ostk
+
+
+@pytest.mark.usefixtures("unix_signals")
 class TestRestartStaleDaemonIntegration:
     """_restart_stale_daemon is the single gate: binary version == daemon version."""
 

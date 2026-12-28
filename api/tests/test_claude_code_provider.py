@@ -449,7 +449,7 @@ class TestEnvStripping:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-LEAKED")
         monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "LEAKED-TOKEN")
         monkeypatch.setenv("CLAUDE_API_KEY", "LEAKED-CLAUDE")
-        monkeypatch.setenv("PATH", "/usr/bin:/bin")
+        monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/bin"]))
 
         captured: dict = {}
 
@@ -492,7 +492,7 @@ class TestEnvStripping:
         assert "CLAUDE_API_KEY" not in env
         # Sanity check: the original PATH segments make it through (augmented_subprocess_env
         # may append Finder-safe CLI directories like /opt/homebrew/bin after them).
-        path_parts = (env.get("PATH") or "").split(":")
+        path_parts = (env.get("PATH") or "").split(os.pathsep)
         assert path_parts[:2] == ["/usr/bin", "/bin"]
 
     @pytest.mark.asyncio

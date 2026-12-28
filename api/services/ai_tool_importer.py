@@ -18,7 +18,7 @@ from typing import Literal, Optional
 
 from services import secret_scanner, user_memory_store, user_rules_store
 from services.atomic_io import atomic_write_text
-from services.youros_paths import specs_dir, youros_home
+from services.youros_paths import decode_claude_project_slug, specs_dir, youros_home
 
 logger = logging.getLogger(__name__)
 
@@ -212,59 +212,6 @@ def _is_trivial_memory_index(path: Path, text: str) -> bool:
             continue
         substantive_lines += 1
     return substantive_lines == 0
-
-
-def _decode_claude_project_dir(encoded_name: str) -> Optional[Path]:
-    """Decode a Claude encoded project directory name back to an existing Path.
-
-    Claude encodes ``/Users/alice/my-app`` as ``-Users-alice-my-app``. Because
-    individual directory names can themselves contain hyphens, this resolves
-    existing path segments using a bounded longest-match search on disk.
-    """
-    if not encoded_name.startswith("-"):
-        return None
-    tokens = [tok for tok in encoded_name[1:].split("-") if tok]
-    if not tokens:
-        return None
-
-    direct = Path("/" + "/".join(tokens))
-    try:
-        if direct.is_dir():
-            return direct
-    except OSError:
-        pass
-
-    probes = 0
-    max_probes = 128
-    failed_states: set[tuple[str, int]] = set()
-
-    def _walk(cur: Path, idx: int) -> Optional[Path]:
-        nonlocal probes
-        if idx == len(tokens):
-            return cur
-        state = (str(cur), idx)
-        if state in failed_states or probes >= max_probes:
-            return None
-
-        max_span = min(len(tokens), idx + 8)
-        for end in range(max_span, idx, -1):
-            if probes >= max_probes:
-                break
-            segment = "-".join(tokens[idx:end])
-            candidate = cur / segment
-            probes += 1
-            try:
-                is_dir = candidate.is_dir()
-            except OSError:
-                is_dir = False
-            if is_dir:
-                found = _walk(candidate, end)
-                if found is not None:
-                    return found
-        failed_states.add(state)
-        return None
-
-    return _walk(Path("/"), 0)
 
 
 def _build_file_candidate(
@@ -520,7 +467,7 @@ def _scan_claude(home: Path) -> tuple[bool, list[_ImportCandidate], int]:
                         seen_paths.add(resolved)
 
             # Discover CLAUDE.md inside decoded existing project directory
-            decoded_dir = _decode_claude_project_dir(proj_dir.name)
+            decoded_dir = decode_claude_project_slug(proj_dir.name)
             if decoded_dir is not None:
                 proj_claude_md = decoded_dir / "CLAUDE.md"
                 if proj_claude_md.is_file() and not proj_claude_md.is_symlink():

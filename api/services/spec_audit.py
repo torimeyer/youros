@@ -9,7 +9,6 @@ and returns a JSON-serialisable report. Used by:
 from __future__ import annotations
 
 import os
-import pwd
 import re
 import subprocess
 from pathlib import Path
@@ -24,9 +23,14 @@ except ImportError:
     yaml = None  # type: ignore[assignment]
 
 try:
+    import pwd
+
     _REAL_OS_HOME: Path | None = Path(pwd.getpwuid(os.getuid()).pw_dir)
 except Exception:
-    _REAL_OS_HOME = None
+    try:
+        _REAL_OS_HOME = Path.home()
+    except Exception:
+        _REAL_OS_HOME = None
 
 
 def _find_repo_root() -> Path:

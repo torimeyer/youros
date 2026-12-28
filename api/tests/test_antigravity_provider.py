@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import sys
 from pathlib import Path
 
 import pytest
@@ -12,6 +11,8 @@ import pytest_asyncio
 
 from services import antigravity_provider as ag
 from services import chat_programs, chat_revision
+from services.process_control import is_pid_alive
+from tests.fake_cli import write_fake_cli
 
 
 class Socket:
@@ -27,10 +28,7 @@ class Socket:
 
 @pytest_asyncio.fixture
 async def agy(tmp_path, monkeypatch):
-    program = tmp_path / "agy"
-    fake = Path(__file__).with_name("fake_agy.py")
-    program.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
-    program.chmod(0o755)
+    program = write_fake_cli(tmp_path, "agy", Path(__file__).with_name("fake_agy.py"))
     log = tmp_path / "log.jsonl"
     log.touch()
     monkeypatch.setenv("ANTIGRAVITY_CLI_PATH", str(program))
@@ -76,11 +74,7 @@ async def say(chat, tab="t1", context=(), system=None):
 
 
 def gone(pid):
-    try:
-        os.kill(pid, 0)
-        return False
-    except ProcessLookupError:
-        return True
+    return not is_pid_alive(pid)
 
 
 @pytest.mark.asyncio

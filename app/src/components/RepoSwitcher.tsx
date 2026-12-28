@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import Icon from './Icon'
 import { api } from '../lib/api'
 import { useAppStore } from '../stores/app'
+import { pathBasename } from '../lib/platform'
 
 export const ACTIVE_REPO_CHANGED_EVENT = 'myos:active-repo-changed'
 
@@ -37,10 +38,7 @@ interface OstkInitResponse {
 
 export function deriveRepoBasename(repoPath: string | null | undefined): string {
   if (!repoPath) return 'workspace'
-  const trimmed = repoPath.replace(/\/+$/, '')
-  if (!trimmed) return 'workspace'
-  const parts = trimmed.split('/')
-  return parts[parts.length - 1] || 'workspace'
+  return pathBasename(repoPath) || 'workspace'
 }
 
 interface RepoSwitcherProps {

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "bash ../scripts/build-frontend-atomic.sh",
+    "build": "node ../scripts/build-frontend-atomic.mjs",
     "build:direct": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",

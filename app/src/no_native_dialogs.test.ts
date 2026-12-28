@@ -55,7 +55,7 @@ describe('no browser-native dialogs', () => {
       if (base === 'no_native_dialogs.test.ts') continue
 
       const source = readFileSync(filePath, 'utf8')
-      const lines = source.split('\n')
+      const lines = source.split(/\r?\n/)
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i]
         // Strip line comments so "// replaces window.confirm" does

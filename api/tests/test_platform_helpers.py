@@ -182,11 +182,24 @@ def test_escape_handles_quotes_and_backslashes():
 # --- Windows branch coverage ---
 
 
-def test_clipboard_copy_returns_false_on_windows():
-    with patch("services.platform_helpers.platform.system", return_value="Windows"):
-        assert platform_helpers.clipboard_copy("hello") is False
+def test_clipboard_copy_uses_powershell_set_clipboard_on_windows():
+    with patch("services.platform_helpers.platform.system", return_value="Windows"), \
+         patch("services.platform_helpers.subprocess.Popen") as popen:
+        fake = MagicMock()
+        fake.returncode = 0
+        fake.communicate.return_value = (b"", b"")
+        popen.return_value = fake
+        assert platform_helpers.clipboard_copy("hello") is True
+        args, _kwargs = popen.call_args
+        assert args[0][0] == "powershell.exe"
+        assert "Set-Clipboard" in args[0][-1]
 
 
-def test_notify_returns_false_on_windows():
-    with patch("services.platform_helpers.platform.system", return_value="Windows"):
-        assert platform_helpers.notify("Title", "Body") is False
+def test_notify_uses_powershell_toast_on_windows():
+    with patch("services.platform_helpers.platform.system", return_value="Windows"), \
+         patch("services.platform_helpers.subprocess.run") as run:
+        run.return_value = MagicMock(returncode=0)
+        assert platform_helpers.notify("Title", "Body") is True
+        args, _kwargs = run.call_args
+        assert args[0][0] == "powershell.exe"
+        assert "ToastNotificationManager" in args[0][-1]

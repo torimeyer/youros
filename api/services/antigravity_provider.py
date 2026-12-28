@@ -14,6 +14,8 @@ from about twelve seconds to about two.
 """
 from __future__ import annotations
 
+from services.platform_helpers import is_windows
+
 import asyncio
 import json
 import logging
@@ -88,9 +90,15 @@ async def status(force: bool = False) -> str:
     result = "unknown"
     proc = None
     try:
+        from services.cli_paths import prepare_subprocess_argv
+
         proc = await asyncio.create_subprocess_exec(
-            program, "models", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT, env=child_env(), cwd=str(chat_folder()),
+            *prepare_subprocess_argv([program, "models"]),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=child_env(),
+            cwd=str(chat_folder()),
         )
         out, _ = await asyncio.wait_for(proc.communicate(), SIGN_IN_CHECK_S)
         if proc.returncode == 0:

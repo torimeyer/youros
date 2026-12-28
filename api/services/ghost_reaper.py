@@ -21,13 +21,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
-import signal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from models.schemas import TERMINAL_AGENT_STATUSES
+from services import process_control
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +104,7 @@ def reap_ghost_agents(
         pid = meta.get("pid")
         if pid is not None:
             try:
-                os.kill(int(pid), 0)
+                process_control.probe_pid(int(pid))
                 continue  # process is alive
             except ProcessLookupError:
                 pass  # process is dead, continue to ghost check
@@ -271,7 +270,7 @@ def find_wallclock_exceeded(
         if mtime is not None and (now_ts - mtime) < transcript_stale_seconds:
             continue
         try:
-            os.kill(pid, 0)
+            process_control.probe_pid(pid)
         except ProcessLookupError:
             continue  # already dead — ghost_reaper handles this row
         except (PermissionError, OSError):
@@ -298,7 +297,7 @@ async def _sweep_wallclock_exceeded(
 
     for name, pid in victims:
         try:
-            os.kill(pid, signal.SIGTERM)
+            await asyncio.to_thread(process_control.terminate_pid, pid)
             logger.info("wallclock_reaper: SIGTERM name=%s pid=%d", name, pid)
         except (ProcessLookupError, OSError):
             pass
@@ -321,8 +320,8 @@ async def _sweep_wallclock_exceeded(
             continue
 
         try:
-            os.kill(pid, 0)
-            os.kill(pid, signal.SIGKILL)
+            process_control.probe_pid(pid)
+            await asyncio.to_thread(process_control.force_kill_pid, pid)
             logger.info("wallclock_reaper: SIGKILL name=%s pid=%d", name, pid)
         except (ProcessLookupError, OSError):
             pass

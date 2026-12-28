@@ -5,19 +5,18 @@ Provides deterministic parsing and update primitives for markdown spec files:
   - Optimistic concurrency control via ``spec_revision``
   - Exact, evidence-backed acceptance criteria verification updates
   - Process-wide per-path ``threading.RLock`` combined with cross-process
-    ``fcntl.flock`` advisory locks and atomic file writes
+    file locks and atomic file writes
 """
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import re
 import threading
 from pathlib import Path
-from typing import Any, Callable, Optional, TextIO, Union
+from typing import Any, Callable, ContextManager, Optional, Union
 
-from services.atomic_io import atomic_write_text
+from services.atomic_io import atomic_write_text, exclusive_file_lock
 from services.youros_paths import youros_home
 
 _AC_HEADING_RE = re.compile(r"^\s{0,3}(#{2,})\s+acceptance\s+criteria\b", re.IGNORECASE)
@@ -27,7 +26,7 @@ _CHECKBOX_LINE_RE = re.compile(r"^(\s*[-*]\s*)\[([ xX])\](\s+)(.*)$")
 
 _LOCKS_GUARD = threading.Lock()
 _PATH_LOCKS: dict[str, threading.RLock] = {}
-_ACTIVE_FLOCKS: dict[str, tuple[TextIO, int]] = {}
+_ACTIVE_FLOCKS: dict[str, tuple[ContextManager[None], int]] = {}
 
 
 class SpecRevisionConflictError(ValueError):
@@ -377,7 +376,7 @@ def mutate_spec_locked(
     bump_revision: bool = True,
     locks_dir: Optional[Path] = None,
 ) -> tuple[str, int, Any]:
-    """Mutate a spec file under both an in-process RLock and cross-process flock.
+    """Mutate a spec file under both an in-process RLock and cross-process file lock.
 
     Reads the latest file content inside the lock, validates ``expected_revision``
     if supplied, runs ``mutator(text, current_revision)``, optionally bumps
@@ -396,16 +395,12 @@ def mutate_spec_locked(
     with thread_lock:
         active = _ACTIVE_FLOCKS.get(resolved_key)
         if active is not None:
-            lock_fh, depth = active
-            _ACTIVE_FLOCKS[resolved_key] = (lock_fh, depth + 1)
+            file_lock, depth = active
+            _ACTIVE_FLOCKS[resolved_key] = (file_lock, depth + 1)
         else:
-            lock_fh = lock_file_path.open("a+", encoding="utf-8")
-            try:
-                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-            except Exception:
-                lock_fh.close()
-                raise
-            _ACTIVE_FLOCKS[resolved_key] = (lock_fh, 1)
+            file_lock = exclusive_file_lock(lock_file_path)
+            file_lock.__enter__()
+            _ACTIVE_FLOCKS[resolved_key] = (file_lock, 1)
 
         try:
             text = resolved.read_text(encoding="utf-8")
@@ -431,15 +426,12 @@ def mutate_spec_locked(
 
             return new_text, new_rev, result
         finally:
-            active_fh, depth = _ACTIVE_FLOCKS[resolved_key]
+            file_lock, depth = _ACTIVE_FLOCKS[resolved_key]
             if depth > 1:
-                _ACTIVE_FLOCKS[resolved_key] = (active_fh, depth - 1)
+                _ACTIVE_FLOCKS[resolved_key] = (file_lock, depth - 1)
             else:
                 _ACTIVE_FLOCKS.pop(resolved_key, None)
-                try:
-                    fcntl.flock(active_fh.fileno(), fcntl.LOCK_UN)
-                finally:
-                    active_fh.close()
+                file_lock.__exit__(None, None, None)
 
 
 def edit_spec_text(

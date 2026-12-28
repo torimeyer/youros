@@ -18,6 +18,7 @@ from services.heartbeat_idle import (
     decide_to_complete,
     find_transcript,
 )
+from services.youros_paths import encode_claude_project_slug
 
 
 # ---------------------------------------------------------------------------
@@ -77,11 +78,11 @@ def test_find_transcript_subagents_dir(tmp_path):
     # Mirror: ~/.claude/projects/-<label>/<session>/subagents/agent-xxx.jsonl
     repo_root = tmp_path / "repo"
     repo_root.mkdir(exist_ok=True)
-    label = str(repo_root).replace("/", "-").lstrip("-")
+    slug = encode_claude_project_slug(repo_root)
 
     # Patch home so the claude projects dir lands in tmp_path
     fake_home = tmp_path / "home"
-    projects_dir = fake_home / ".claude" / "projects" / f"-{label}"
+    projects_dir = fake_home / ".claude" / "projects" / slug
     session_dir = projects_dir / "sess-abc123"
     subagents_dir = session_dir / "subagents"
     subagents_dir.mkdir(parents=True, exist_ok=True)
@@ -123,10 +124,10 @@ def test_find_transcript_prefers_freshest_subagent(tmp_path):
     """When two subagent files match, the freshest is returned."""
     repo_root = tmp_path / "repo"
     repo_root.mkdir(exist_ok=True)
-    label = str(repo_root).replace("/", "-").lstrip("-")
+    slug = encode_claude_project_slug(repo_root)
 
     fake_home = tmp_path / "home"
-    projects_dir = fake_home / ".claude" / "projects" / f"-{label}"
+    projects_dir = fake_home / ".claude" / "projects" / slug
 
     older_dir = projects_dir / "sess-old" / "subagents"
     older_dir.mkdir(parents=True, exist_ok=True)
@@ -250,10 +251,10 @@ def test_find_transcript_rejects_substring_false_match(tmp_path):
     """
     repo_root = tmp_path / "repo"
     repo_root.mkdir(exist_ok=True)
-    label = str(repo_root).replace("/", "-").lstrip("-")
+    slug = encode_claude_project_slug(repo_root)
 
     fake_home = tmp_path / "home"
-    projects_dir = fake_home / ".claude" / "projects" / f"-{label}"
+    projects_dir = fake_home / ".claude" / "projects" / slug
     session_dir = projects_dir / "sess-xyz"
     subagents_dir = session_dir / "subagents"
     subagents_dir.mkdir(parents=True, exist_ok=True)
@@ -278,10 +279,10 @@ def test_find_transcript_allows_quoted_name(tmp_path):
     """The strict match must still succeed when the name is a full JSON value."""
     repo_root = tmp_path / "repo"
     repo_root.mkdir(exist_ok=True)
-    label = str(repo_root).replace("/", "-").lstrip("-")
+    slug = encode_claude_project_slug(repo_root)
 
     fake_home = tmp_path / "home"
-    projects_dir = fake_home / ".claude" / "projects" / f"-{label}"
+    projects_dir = fake_home / ".claude" / "projects" / slug
     session_dir = projects_dir / "sess-abc"
     subagents_dir = session_dir / "subagents"
     subagents_dir.mkdir(parents=True, exist_ok=True)

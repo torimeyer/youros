@@ -6,7 +6,7 @@ yourOS is a local-first workspace that runs on your own computer with no yourOS 
 
 ## 1. What lives on your laptop
 
-All user data is stored in `~/.youros/` (owner-only `0700` directory; credential and token files are owner-only `0600`) and never committed to the repo. Local credential files rely on operating-system owner-only file permissions (`0600`) rather than a separate local encryption layer, except Atlassian tokens which are stored in the macOS keychain. The files and what they contain:
+All user data is stored in `~/.youros/` (owner-only `0700` directory; credential and token files are owner-only `0600`) and never committed to the repo. Local credential files rely on operating-system owner-only file permissions (`0600`) rather than a separate local encryption layer, except Atlassian tokens, which yourOS saves with `ostk secret` (the macOS keychain on a Mac). The files and what they contain:
 
 | File or folder | What it holds |
 |---|---|
@@ -28,6 +28,8 @@ All user data is stored in `~/.youros/` (owner-only `0700` directory; credential
 | `~/.youros/upgrade_cache.json` | Cached version-check result (1-hour TTL) |
 | `~/.youros/remote_devices.json` | Paired phone device records and hashed session identifiers (owner-only `0600`) |
 | `~/.youros/push_subscriptions.json` | Optional browser Web Push and iOS Apple Push registrations tied to paired devices (owner-only `0600`) |
+
+On Windows, the folder is `%USERPROFILE%\.youros`. Windows does not use `0700` or `0600` permissions, so yourOS sets a Windows access list on the folder instead (`api/services/secret_files.py`): inherited access is removed, and only your user account, the Windows SYSTEM account, and local Administrators are granted access. Files inside inherit that list. It is applied once, when the backend starts. If Windows refuses the change, yourOS logs a warning and still starts.
 
 The repo directory holds code, configuration, and ostk state in `.ostk/`. Local fleet metrics (agent run history, token counts, and savings summaries) stay strictly on disk in `~/.youros/` and `.ostk/` with zero outbound telemetry. The pre-commit hook in this repo blocks any accidental commit of session content.
 
