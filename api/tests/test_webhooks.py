@@ -42,6 +42,11 @@ def _sign_generic(secret: str, raw_body: bytes, timestamp: str | None = None) ->
     return f"sha256={digest}"
 
 
+def _generic_headers(secret, raw):
+    ts = str(int(time.time()))
+    return {"x-youros-timestamp": ts, "x-youros-signature-256": _sign_generic(secret, raw, ts)}
+
+
 @pytest.fixture
 def webhooks_env(tmp_path, monkeypatch):
     monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
@@ -331,8 +336,13 @@ def test_ingest_generic_timestamp_window_and_signatures(webhooks_env, monkeypatc
             "X-YourOS-Signature-256": _sign_generic(secret, raw_plain, None),
         },
     )
-    assert r_plain.status_code == 200
-    assert create_mock.await_count == 2
+    assert r_plain.status_code == 401
+    for stamp in (None, "nan", "inf", "123.5", str(int(time.time()) + 400)):
+        headers = {"X-YourOS-Signature-256": _sign_generic(secret, raw_plain, stamp)}
+        if stamp:
+            headers["X-YourOS-Timestamp"] = stamp
+        assert client.post(f"/api/webhooks/ingest/{wh_id}", content=raw_plain, headers=headers).status_code == 401
+    assert create_mock.await_count == 1
 
 
 def test_ingest_filters_and_untrusted_payload_markers(webhooks_env, monkeypatch):
@@ -448,6 +458,10 @@ def test_ingest_replay_dedupe_blocks_mutated_delivery_header(webhooks_env, monke
     assert r1.json().get("deduplicated") is not True
     assert create_mock.await_count == 1
 
+    from types import SimpleNamespace
+    later = time.time() + 23 * 3600
+    monkeypatch.setattr(webhooks_svc, "time", SimpleNamespace(time=lambda: later))
+    client = TestClient(_build_app())
     # Replay same body with mutated unsigned delivery header -> MUST be deduplicated
     r2 = client.post(
         f"/api/webhooks/ingest/{wh_id}",
@@ -510,7 +524,7 @@ def test_ingest_rate_limit_enforces_max_per_hour_and_caps_deliveries_ring(webhoo
         r = client.post(
             f"/api/webhooks/ingest/{wh_id}",
             content=raw,
-            headers={"X-YourOS-Signature-256": _sign_generic(secret, raw)},
+            headers=_generic_headers(secret, raw),
         )
         assert r.status_code == 200
 
@@ -518,7 +532,7 @@ def test_ingest_rate_limit_enforces_max_per_hour_and_caps_deliveries_ring(webhoo
     r3 = client.post(
         f"/api/webhooks/ingest/{wh_id}",
         content=raw3,
-        headers={"X-YourOS-Signature-256": _sign_generic(secret, raw3)},
+        headers=_generic_headers(secret, raw3),
     )
     assert r3.status_code == 429
     assert counter == 2
@@ -558,7 +572,7 @@ def test_ingest_concurrent_burst_respects_rate_limit_atomically(tmp_path, monkey
         tasks = []
         for idx in range(5):
             raw = json.dumps({"event": "burst", "summary": f"msg-{idx}"}).encode("utf-8")
-            headers = {"x-youros-signature-256": _sign_generic(secret, raw)}
+            headers = _generic_headers(secret, raw)
             tasks.append(webhooks_svc.ingest_webhook(wh_id, raw, headers))
         return await asyncio.gather(*tasks, return_exceptions=True)
 

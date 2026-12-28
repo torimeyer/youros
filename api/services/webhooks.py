@@ -39,8 +39,9 @@ MIN_MAX_PER_HOUR = 1
 MAX_MAX_PER_HOUR = 60
 MAX_WEBHOOK_BODY_BYTES = 256 * 1024
 RATE_WINDOW_SECONDS = 3600.0
-REPLAY_WINDOW_SECONDS = 600.0
-TIMESTAMP_SKEW_SECONDS = 300.0
+TIMESTAMP_SKEW_SECONDS = 300
+REPLAY_WINDOW_SECONDS = 2 * TIMESTAMP_SKEW_SECONDS
+GITHUB_REPLAY_WINDOW_SECONDS = 24 * 3600
 MAX_RECENT_DELIVERIES = 20
 
 UNTRUSTED_START_MARKER = "<<<UNTRUSTED_WEBHOOK_PAYLOAD>>>"
@@ -361,7 +362,7 @@ def _verify_signature(
             raise WebhookAuthError("Missing or malformed X-Hub-Signature-256 header.")
         provided = sig_header[len("sha256="):].strip().lower()
         expected = _hmac_sha256_hex(secret, raw_body)
-        if not hmac.compare_digest(provided, expected):
+        if not provided.isascii() or not hmac.compare_digest(provided, expected):
             raise WebhookAuthError("Webhook signature verification failed.")
         return
 
@@ -372,21 +373,12 @@ def _verify_signature(
     provided = sig_header[len("sha256="):].strip().lower()
 
     ts_raw = (headers_lower.get("x-youros-timestamp") or "").strip()
-    if ts_raw:
-        try:
-            ts_val = float(ts_raw)
-        except ValueError as exc:
-            raise WebhookAuthError("X-YourOS-Timestamp header is not a valid number.") from exc
-        if abs(now - ts_val) > TIMESTAMP_SKEW_SECONDS:
-            raise WebhookAuthError("Webhook timestamp is outside the allowed 5-minute window.")
-        expected_ts = _hmac_sha256_hex(secret, f"{ts_raw}.".encode("utf-8") + raw_body)
-        expected_raw = _hmac_sha256_hex(secret, raw_body)
-        if not (hmac.compare_digest(provided, expected_ts) or hmac.compare_digest(provided, expected_raw)):
-            raise WebhookAuthError("Webhook signature verification failed.")
-        return
-
-    expected_raw = _hmac_sha256_hex(secret, raw_body)
-    if not hmac.compare_digest(provided, expected_raw):
+    if not re.fullmatch(r"[0-9]{1,12}", ts_raw):
+        raise WebhookAuthError("X-YourOS-Timestamp is required in Unix seconds.")
+    if abs(now - int(ts_raw)) > TIMESTAMP_SKEW_SECONDS:
+        raise WebhookAuthError("Webhook timestamp is outside the allowed 5-minute window.")
+    expected = _hmac_sha256_hex(secret, ts_raw.encode("ascii") + b"." + raw_body)
+    if not provided.isascii() or not hmac.compare_digest(provided, expected):
         raise WebhookAuthError("Webhook signature verification failed.")
 
 
@@ -769,12 +761,14 @@ async def ingest_webhook(
             )
             return {"ok": True, "ignored": True, "reason": "disabled"}
 
+        # Keep both hashes. GitHub authenticates the body, not the delivery ID.
+        window = GITHUB_REPLAY_WINDOW_SECONDS if rule["source"] == "github" else REPLAY_WINDOW_SECONDS
         seen_entries = [
             entry
             for entry in (rule.get("seen_delivery_hashes") or [])
             if isinstance(entry, dict)
             and isinstance(entry.get("ts"), (int, float))
-            and (now - float(entry["ts"])) <= REPLAY_WINDOW_SECONDS
+            and (now - float(entry["ts"])) <= window
         ]
         seen_set = {str(entry.get("hash") or "") for entry in seen_entries}
         rule["seen_delivery_hashes"] = seen_entries
