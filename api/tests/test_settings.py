@@ -1153,3 +1153,48 @@ async def test_chat_backend_status_runs_probes_concurrently_and_honors_antigravi
     body = resp.json()
     assert body["claude_code_available"] is True
     assert body["antigravity"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_get_settings_includes_keep_awake_defaults_and_status(client, settings_file):
+    """GET /api/settings returns keep_awake_on_ac (default False) and keep_awake_status."""
+    fake_status = {
+        "enabled": False,
+        "active": False,
+        "supported": True,
+        "platform": "Darwin",
+    }
+    with (
+        patch("services.settings_store.SETTINGS_PATH", settings_file),
+        patch("routers.settings.get_keep_awake_status", return_value=fake_status),
+    ):
+        resp = await client.get("/api/settings")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["keep_awake_on_ac"] is False
+    assert data["keep_awake_status"] == fake_status
+
+
+@pytest.mark.asyncio
+async def test_patch_settings_keep_awake_on_ac_syncs_and_persists(client, settings_file):
+    """PATCH /api/settings with keep_awake_on_ac persists the flag and syncs keep_awake."""
+    with (
+        patch("services.settings_store.SETTINGS_PATH", settings_file),
+        patch("routers.settings.sync_keep_awake") as mock_sync,
+    ):
+        resp_on = await client.patch("/api/settings", json={"keep_awake_on_ac": True})
+        assert resp_on.status_code == 200
+        mock_sync.assert_called_once_with(True)
+
+        saved = json.loads(settings_file.read_text())
+        assert saved["keep_awake_on_ac"] is True
+
+        resp_off = await client.patch("/api/settings", json={"keep_awake_on_ac": False})
+        assert resp_off.status_code == 200
+        assert mock_sync.call_count == 2
+        mock_sync.assert_called_with(False)
+
+        saved = json.loads(settings_file.read_text())
+        assert saved["keep_awake_on_ac"] is False
+

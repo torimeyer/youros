@@ -2873,5 +2873,52 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       expect(screen.getByTestId('feature-toggle-the-arcade')).toBeInTheDocument()
       webView.unmount()
     })
+
+    it('renders Keep computer awake while plugged in toggle in Phone section and PATCHes keep_awake_on_ac', async () => {
+      vi.mocked(api.get).mockImplementation((path: string) => {
+        if (path === '/settings') {
+          return Promise.resolve({ keep_awake_on_ac: false })
+        }
+        return Promise.resolve({})
+      })
+      try {
+        // 1. Local desktop: visible, starts Off, clicking toggles and PATCHes { keep_awake_on_ac: true }
+        const view = renderSettings()
+        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+
+        const toggle = await screen.findByTestId('keep-awake-toggle')
+        expect(toggle).toHaveAttribute('role', 'switch')
+        expect(toggle).toHaveAttribute('aria-checked', 'false')
+        expect(screen.getByText('Keep computer awake while plugged in')).toBeInTheDocument()
+        expect(screen.getByTestId('keep-awake-status-pill')).toHaveTextContent('Off')
+
+        fireEvent.click(toggle)
+
+        await waitFor(() => {
+          expect(mockedApiPatch).toHaveBeenCalledWith('/settings', { keep_awake_on_ac: true })
+        })
+        expect(toggle).toHaveAttribute('aria-checked', 'true')
+        expect(screen.getByTestId('keep-awake-status-pill')).toHaveTextContent('Active while plugged in')
+        view.unmount()
+
+        // 2. Real remote phone: hidden
+        mockIsLikelyRemoteOrigin.mockReturnValue(true)
+        const remoteView = renderSettings()
+        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+        expect(screen.queryByTestId('keep-awake-toggle')).not.toBeInTheDocument()
+        remoteView.unmount()
+
+        // 3. Demo Mode (even on remote origin): visible
+        enterDemoMode()
+        const demoView = renderSettings()
+        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+        expect(await screen.findByTestId('keep-awake-toggle')).toBeInTheDocument()
+        demoView.unmount()
+      } finally {
+        exitDemoMode()
+        mockIsLikelyRemoteOrigin.mockReturnValue(false)
+        vi.mocked(api.get).mockResolvedValue({})
+      }
+    })
   })
 })

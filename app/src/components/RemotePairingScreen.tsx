@@ -15,6 +15,7 @@ import {
 } from '../lib/serverOrigin';
 import { scanQrCode } from '../lib/nativeBridge';
 import { enterDemoMode } from '../lib/demoMode';
+import Icon from './Icon';
 
 export { REMOTE_CSRF_STORAGE_KEY };
 
@@ -322,45 +323,67 @@ export function RemotePairingScreen({
   return (
     <div
       data-testid="remote-pairing-screen"
-      className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-4"
+      className="min-h-screen bg-gradient-to-br from-sky-50 via-indigo-50/70 to-violet-50 dark:from-slate-950 dark:via-indigo-950/60 dark:to-slate-900 text-slate-900 dark:text-slate-100 flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-6 sm:p-8 space-y-6">
-        <div className="space-y-2 text-center">
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
-            Connect to yourOS
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            {nativeIos
-              ? 'Scan the QR code in yourOS Settings on your Mac, or enter your Mac address and 6-digit pairing code.'
-              : 'Enter the 6-digit single-use pairing code shown in yourOS Settings on your Mac.'}
-          </p>
+      <div className="w-full max-w-md rounded-2xl border border-indigo-100/90 dark:border-indigo-500/20 bg-white dark:bg-slate-900 shadow-xl shadow-indigo-950/5 dark:shadow-black/40 p-6 sm:p-8 space-y-6">
+        <div className="space-y-3 text-center">
+          <div
+            aria-hidden="true"
+            className="mx-auto flex h-[52px] w-[52px] items-center justify-center rounded-2xl bg-gradient-to-br from-blue-600 via-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-500/25"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              className="h-6 w-6"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M10 13a5 5 0 0 0 7.54.54l2.92-2.92a5 5 0 0 0-7.07-7.07L11.72 5.2" />
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-2.92 2.92a5 5 0 0 0 7.07 7.07l1.66-1.66" />
+            </svg>
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+              Connect to yourOS
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              {nativeIos
+                ? 'Scan the QR code in yourOS Settings on your Mac, or enter your Mac address and 6-digit pairing code.'
+                : 'Enter the 6-digit single-use pairing code shown in yourOS Settings on your Mac.'}
+            </p>
+          </div>
         </div>
 
         {!nativeIos && (
-          <div className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/40 px-4 py-3 text-xs text-blue-900 dark:text-blue-200 leading-relaxed">
+          <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/70 dark:bg-indigo-950/40 px-4 py-3 text-xs text-indigo-900 dark:text-indigo-200 leading-relaxed">
             Tip: Add yourOS to your Home Screen first, then enter the code here so your sign-in stays saved.
           </div>
         )}
 
         {nativeIos && (
-          <div className="space-y-3">
+          <div className="space-y-4">
             <button
               type="button"
               data-testid="scan-qr-button"
               disabled={scanning || submitting}
               onClick={() => void handleScanQr()}
-              className="w-full min-h-[44px] rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 disabled:opacity-50 text-white font-semibold text-sm py-3 px-4 transition-colors cursor-pointer"
+              className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 active:from-blue-700 active:to-indigo-700 disabled:opacity-50 text-white font-semibold text-sm py-3 px-4 shadow-md shadow-blue-600/20 transition-all cursor-pointer disabled:cursor-not-allowed"
             >
-              {scanning ? 'Opening camera...' : 'Scan QR Code'}
+              <span aria-hidden="true" className="inline-flex items-center">
+                <Icon name="qr_code_scanner" size={20} />
+              </span>
+              <span>{scanning ? 'Opening camera...' : 'Scan QR Code'}</span>
             </button>
 
             {pendingQr && (
               <div
                 data-testid="qr-confirmation-card"
-                className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 p-4 space-y-3"
+                className="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 p-4 space-y-3"
               >
                 <div className="space-y-1">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-blue-800 dark:text-blue-300">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-indigo-800 dark:text-indigo-300">
                     Confirm your Mac
                   </p>
                   <p className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -387,7 +410,7 @@ export function RemotePairingScreen({
                     data-testid="confirm-qr-pair-button"
                     disabled={submitting}
                     onClick={() => void handleConfirmQrPair()}
-                    className="flex-1 min-h-[44px] rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold px-4 py-2 transition-colors cursor-pointer"
+                    className="flex-1 min-h-[44px] rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 text-white text-sm font-semibold px-4 py-2 shadow-sm shadow-blue-600/20 transition-all cursor-pointer disabled:cursor-not-allowed"
                   >
                     {submitting ? 'Pairing...' : 'Pair with this Mac'}
                   </button>
@@ -402,6 +425,14 @@ export function RemotePairingScreen({
                 </div>
               </div>
             )}
+
+            <div className="relative flex items-center" aria-hidden="true">
+              <div className="flex-grow border-t border-indigo-100 dark:border-slate-800" />
+              <span className="mx-3 flex-shrink text-xs font-medium text-slate-600 dark:text-slate-400">
+                or enter manually
+              </span>
+              <div className="flex-grow border-t border-indigo-100 dark:border-slate-800" />
+            </div>
           </div>
         )}
 
@@ -430,7 +461,7 @@ export function RemotePairingScreen({
                 }}
                 disabled={submitting}
                 aria-label="Mac Tailscale HTTPS address"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-60"
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-base text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60 transition-colors"
               />
             </div>
           )}
@@ -458,7 +489,7 @@ export function RemotePairingScreen({
               }}
               disabled={submitting}
               aria-label="6-digit pairing code"
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-4 py-3 text-center text-2xl font-mono tracking-[0.35em] text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-60"
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-4 py-3 text-center text-2xl font-mono tracking-[0.35em] text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60 transition-colors"
             />
           </div>
 
@@ -467,7 +498,7 @@ export function RemotePairingScreen({
               htmlFor="remote-device-name"
               className="block text-sm font-medium text-slate-700 dark:text-slate-300"
             >
-              Device name <span className="text-slate-400 font-normal">(optional)</span>
+              Device name <span className="text-slate-500 dark:text-slate-400 font-normal">(optional)</span>
             </label>
             <input
               id="remote-device-name"
@@ -479,7 +510,7 @@ export function RemotePairingScreen({
               onChange={(e) => setDeviceName(e.target.value)}
               disabled={submitting}
               aria-label="Device name"
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-60"
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-base text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60 transition-colors"
             />
           </div>
 
@@ -496,23 +527,26 @@ export function RemotePairingScreen({
           <button
             type="submit"
             disabled={!canSubmit}
-            className="w-full min-h-[44px] rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:text-slate-500 dark:disabled:text-slate-400 text-white font-medium text-sm py-3 px-4 transition-colors cursor-pointer disabled:cursor-not-allowed"
+            className="w-full min-h-[44px] rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 active:from-blue-700 active:to-indigo-700 disabled:bg-none disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:text-slate-600 dark:disabled:text-slate-300 text-white font-semibold text-sm py-3 px-4 shadow-sm shadow-blue-600/15 disabled:shadow-none transition-all cursor-pointer disabled:cursor-not-allowed"
           >
             {submitting ? 'Connecting...' : 'Pair device'}
           </button>
         </form>
 
-        <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-2 text-center">
+        <div className="border-t border-indigo-100/80 dark:border-slate-800 pt-4 space-y-2 text-center">
           <button
             type="button"
             data-testid="try-demo-mode-button"
             disabled={submitting}
             onClick={() => enterDemoMode()}
-            className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-medium text-sm py-2.5 px-4 transition-colors cursor-pointer disabled:opacity-50"
+            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-indigo-200/80 dark:border-indigo-400/30 bg-indigo-50/80 hover:bg-indigo-100/80 dark:bg-indigo-500/10 dark:hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200 font-semibold text-sm py-2.5 px-4 transition-colors cursor-pointer disabled:opacity-50"
           >
-            Try Demo Mode
+            <span aria-hidden="true" className="inline-flex items-center">
+              <Icon name="auto_awesome" size={18} />
+            </span>
+            <span>Try Demo Mode</span>
           </button>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
+          <p className="text-xs text-slate-600 dark:text-slate-400">
             Explore yourOS with sample tasks, agents, and chat without connecting a Mac.
           </p>
         </div>

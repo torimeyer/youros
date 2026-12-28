@@ -314,6 +314,7 @@ def _default_settings_dict() -> dict:
     defaults.setdefault(
         "auto_create_spec_from_plans", DEFAULT_AUTO_CREATE_SPEC_FROM_PLANS
     )
+    defaults.setdefault("keep_awake_on_ac", False)
     return defaults
 
 
@@ -422,6 +423,7 @@ class SettingsStore:
             data["review_gate_preview_url"] = _normalize_review_gate_preview_url(
                 data.get("review_gate_preview_url")
             )
+            data["keep_awake_on_ac"] = bool(data.get("keep_awake_on_ac", False))
             return data
 
     def save(self, data: dict):
@@ -507,6 +509,8 @@ class SettingsStore:
                 patch_data["review_gate_preview_url"] = validate_review_gate_preview_url(
                     patch_data["review_gate_preview_url"]
                 )
+            if "keep_awake_on_ac" in patch_data:
+                patch_data["keep_awake_on_ac"] = bool(patch_data["keep_awake_on_ac"])
             effective_enabled = patch_data.get(
                 "review_gate_enabled", current.get("review_gate_enabled", False)
             )

@@ -210,6 +210,8 @@ class Settings(BaseModel):
     review_gate_max_revisions: int = 2
     review_gate_visual_preview_enabled: bool = False
     review_gate_preview_url: str = ""
+    # Keep computer awake while plugged into AC power so paired phones can reach it.
+    keep_awake_on_ac: bool = False
 
 
 SettingsResponse = Settings

@@ -168,6 +168,7 @@ interface SettingsData {
   review_gate_max_revisions?: number;
   review_gate_visual_preview_enabled?: boolean;
   review_gate_preview_url?: string;
+  keep_awake_on_ac?: boolean;
   [key: string]: unknown;
 }
 
@@ -266,6 +267,7 @@ export default function Settings() {
     { label: 'Approval Needed', enabled: true },
   ]);
   const [quietHours, setQuietHours] = useState(true);
+  const [keepAwakeOnAc, setKeepAwakeOnAc] = useState(false);
   const [autoTemplateMatching, setAutoTemplateMatching] = useState(true);
   const [briefingEnabled, setBriefingEnabled] = useState(true);
   const [briefingMorningTime, setBriefingMorningTime] = useState('08:30');
@@ -480,6 +482,7 @@ export default function Settings() {
         }
         const hydratedQuietHours = data.quiet_hours_enabled ?? data.quiet_hours;
         if (hydratedQuietHours !== undefined) setQuietHours(hydratedQuietHours);
+        if (data.keep_awake_on_ac !== undefined) setKeepAwakeOnAc(Boolean(data.keep_awake_on_ac));
         if ((data as any).files_dir) setFilesDir((data as any).files_dir);
         if ((data as any).projects_dir) setProjectsDir((data as any).projects_dir);
         if ((data as any).plans_become_specs !== undefined) setPlansBecomesSpecs(!!(data as any).plans_become_specs);
@@ -1029,6 +1032,15 @@ export default function Settings() {
     const next = !quietHours;
     setQuietHours(next);
     api.patch('/settings', { quiet_hours_enabled: next }).catch(notifySettingsSaveError);
+  };
+
+  const handleKeepAwakeToggle = () => {
+    const next = !keepAwakeOnAc;
+    setKeepAwakeOnAc(next);
+    api.patch('/settings', { keep_awake_on_ac: next }).catch(() => {
+      setKeepAwakeOnAc(!next);
+      notifySettingsSaveError();
+    });
   };
 
   const handleAutoTemplateMatchingToggle = () => {
@@ -3352,6 +3364,54 @@ export default function Settings() {
           {!isRemotePhone && (
             <div id="section-phone-access">
               <PhoneAccessSettings />
+            </div>
+          )}
+          {/* Keep computer awake while plugged in (local desktop & Demo Mode) */}
+          {(!isRemotePhone || demoModeActive) && (
+            <div id="section-keep-awake" className={prefCardClass} data-testid="keep-awake-card">
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                      Keep computer awake while plugged in
+                    </h2>
+                    <span
+                      data-testid="keep-awake-status-pill"
+                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
+                        keepAwakeOnAc
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {keepAwakeOnAc ? 'Active while plugged in' : 'Off'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    Your screen still turns off and locks normally, and a laptop still sleeps on battery. While plugged into power, your computer stays reachable from your phone.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={keepAwakeOnAc}
+                  aria-label="Keep computer awake while plugged in"
+                  data-testid="keep-awake-toggle"
+                  onClick={handleKeepAwakeToggle}
+                  className="shrink-0 min-h-[44px] min-w-[44px] inline-flex items-center justify-center cursor-pointer"
+                >
+                  <span
+                    className={`relative w-11 h-6 rounded-full transition-colors ${
+                      keepAwakeOnAc ? 'bg-blue-500' : 'bg-slate-200 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow-sm transition-transform ${
+                        keepAwakeOnAc ? 'translate-x-5' : ''
+                      }`}
+                    />
+                  </span>
+                </button>
+              </div>
             </div>
           )}
           {/* This device / Disconnect this device (remote phone & native iOS) */}

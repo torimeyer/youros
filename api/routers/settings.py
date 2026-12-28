@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from services.native_approval import authorize
 from services.remote_access import is_remote_request
+from services.keep_awake import get_keep_awake_status, sync_keep_awake
 from services import antigravity_provider
 from services import claude_code_provider
 from services import gemini_cli_provider
@@ -358,6 +359,16 @@ async def get_settings():
     # Always tell the UI whether an Anthropic key is saved, even when the
     # field has never been written to the settings file.
     data.setdefault("has_anthropic_api_key", False)
+    data["keep_awake_on_ac"] = bool(data.get("keep_awake_on_ac", False))
+    try:
+        data["keep_awake_status"] = get_keep_awake_status()
+    except Exception:
+        data["keep_awake_status"] = {
+            "enabled": data["keep_awake_on_ac"],
+            "active": False,
+            "supported": False,
+            "platform": "",
+        }
     return data
 
 
@@ -418,6 +429,11 @@ async def update_settings(body: dict, request: Request = None):
     body = _scrub_incoming_secrets(body, current_settings)
     await _guard_settings(body, current_settings)
     settings_store.update(body)
+    if "keep_awake_on_ac" in body:
+        try:
+            sync_keep_awake(bool(body["keep_awake_on_ac"]))
+        except Exception:
+            pass
     if ent_in_body or secret_in_body:
         from services import chat_providers
 
@@ -477,6 +493,11 @@ async def patch_settings(body: dict, request: Request = None):
     body = _scrub_incoming_secrets(body, current_settings)
     await _guard_settings(body, current_settings)
     settings_store.update(body)
+    if "keep_awake_on_ac" in body:
+        try:
+            sync_keep_awake(bool(body["keep_awake_on_ac"]))
+        except Exception:
+            pass
     if ent_in_body or secret_in_body:
         from services import chat_providers
 

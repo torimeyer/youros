@@ -495,8 +495,20 @@ async def lifespan(app: FastAPI):
                 power_controller = start_mac_power_assertion_monitor()
             except Exception:
                 power_controller = None
+            try:
+                from services.keep_awake import sync_keep_awake
+                from services.settings_store import settings_store as _settings_store
+                if bool(_settings_store.get("keep_awake_on_ac", False)):
+                    sync_keep_awake(True)
+            except Exception:
+                pass
         await _start_remote_listener(app)
     yield
+    try:
+        from services.keep_awake import stop_keep_awake
+        stop_keep_awake()
+    except Exception:
+        pass
     if power_controller is not None:
         try:
             await power_controller.stop()
