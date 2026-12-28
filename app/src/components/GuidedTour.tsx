@@ -20,8 +20,22 @@ function getTourSteps(): TourStep[] {
     {
       selector: '[data-tour="dashboard"]',
       title: 'Dashboard',
-      description: 'Your home screen. It shows what needs your attention, a focus card for what to work on first, and a summary of what changed.',
+      description: 'Your main overview. It shows what needs your attention, what to focus on first, and a quick summary of recent activity.',
       route: '/',
+      position: 'bottom',
+    },
+    {
+      selector: '[data-tour="chat"]',
+      title: 'Chat',
+      description: 'All your AI chats in one place, including recent chats from Claude Code, Codex, Antigravity, and Gemini CLI. Mention @claude, @gemini, or @codex to switch models, press Continue here on any outside chat, and follow live Steps as the AI works.',
+      route: '/chat',
+      position: 'left',
+    },
+    {
+      selector: '[data-tour="specs"]',
+      title: 'Specs',
+      description: 'Turn an idea into a clear plan, then click Build it to have an agent write and verify the code for you.',
+      route: '/specs',
       position: 'bottom',
     },
     {
@@ -32,29 +46,23 @@ function getTourSteps(): TourStep[] {
       position: 'bottom',
     },
     {
-      selector: '[data-tour="specs"]',
-      title: 'Specs',
-      description: 'Turn an idea into a spec, then hit Build-it to have an agent write the code and open a pull request for you.',
-      route: '/specs',
-      position: 'bottom',
-    },
-    {
-      selector: '[data-tour="chat"]',
-      title: 'Chat',
-      description: 'Talk to your AI assistant from any screen. Mention a model by name to switch, like @claude or @gemini.',
-      position: 'left',
-    },
-    {
       selector: '[data-tour="agents"]',
       title: 'Agents',
-      description: 'Send background AI agents to work on tasks for you. See what they can do, hand off work, and track their progress.',
+      description: 'Send background AI agents to work on tasks, inspect their progress, check their work, and review file locks in one place.',
       route: '/agents',
       position: 'bottom',
     },
     {
+      selector: '[data-testid="settings-menu"]',
+      title: 'AI Accounts and Phone',
+      description: 'Connect your Claude, Google, or ChatGPT plan under AI Accounts, adjust safety guardrails, or pair your iPhone under Phone so you can use yourOS from anywhere.',
+      route: '/settings',
+      position: 'right',
+    },
+    {
       selector: '[data-tour="search"]',
       title: 'Search',
-      description: `Press ${isMacOs() ? 'Cmd+K' : 'Ctrl+K'} to search across all your tasks and jump anywhere fast. That is the tour. Try asking the chat a question next.`,
+      description: `Press ${isMacOs() ? 'Cmd+K' : 'Ctrl+K'} to search across your chats, specs, tasks, and pages, and jump anywhere fast. That is the tour.`,
       route: '/',
       position: 'bottom',
     },
@@ -363,15 +371,15 @@ export default function GuidedTour({ onComplete }: GuidedTourProps) {
         />
 
         {/* Step count */}
-        <p className="text-[10px] text-slate-500 font-medium mb-3 tracking-wide uppercase">
+        <p className="text-xs text-slate-600 dark:text-slate-400 font-medium mb-3 tracking-wide uppercase">
           {step + 1} of {total}
         </p>
 
         {/* Title */}
-        <h2 className="text-base font-bold text-white mb-1.5">{current.title}</h2>
+        <h2 className="text-base font-bold text-slate-900 dark:text-white mb-1.5">{current.title}</h2>
 
         {/* Description */}
-        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-5">{current.description}</p>
+        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed mb-5">{current.description}</p>
 
         {/* Progress dots */}
         <div className="flex items-center gap-1 mb-4">
@@ -389,7 +397,7 @@ export default function GuidedTour({ onComplete }: GuidedTourProps) {
         <div className="flex items-center justify-between">
           <button
             onClick={step > 0 ? handleBack : handleSkip}
-            className="text-xs text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
+            className="min-h-[44px] px-2 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
           >
             {step > 0 ? 'Back' : 'Skip tour'}
           </button>
@@ -397,14 +405,14 @@ export default function GuidedTour({ onComplete }: GuidedTourProps) {
           {isLast ? (
             <button
               onClick={handleFinish}
-              className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 rounded-lg text-sm font-medium transition-colors"
+              className="min-h-[44px] px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm font-medium transition-colors"
             >
               Finish
             </button>
           ) : (
             <button
               onClick={handleNext}
-              className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 rounded-lg text-sm font-medium transition-colors"
+              className="min-h-[44px] px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm font-medium transition-colors"
             >
               Next
             </button>

@@ -143,6 +143,34 @@ describe('GuidedTour', () => {
       fireEvent.click(nextBtn)
     }
     expect(seenSpecs).toBe(true)
+    expect(screen.getByText(/Build it/)).toBeInTheDocument()
+    expect(screen.queryByText(/Build-it/i)).toBeNull()
+    expect(screen.queryByText(/pull request/i)).toBeNull()
+  })
+
+  it('covers AI Accounts and Phone, and describes Search across chats, specs, and tasks', () => {
+    renderTour()
+    const seenHeadings: string[] = []
+    for (let i = 0; i < 12; i++) {
+      const heading = screen.getByRole('heading', { level: 2 }).textContent || ''
+      seenHeadings.push(heading)
+      if (heading === 'Search') {
+        expect(screen.getByText(/chats, specs, tasks, and pages/i)).toBeInTheDocument()
+        break
+      }
+      const nextBtn = screen.queryByRole('button', { name: /Next/ })
+      if (!nextBtn) break
+      fireEvent.click(nextBtn)
+    }
+    expect(seenHeadings).toEqual([
+      'Dashboard',
+      'Chat',
+      'Specs',
+      'Tasks',
+      'Agents',
+      'AI Accounts and Phone',
+      'Search',
+    ])
   })
 
   it('keeps the tooltip below top edge when the anchor fills the page (Specs/Tasks)', async () => {

@@ -1152,6 +1152,42 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const sidebarPosition = useAppStore((s) => s.sidebarPosition)
   const displayOsName = useAppStore((s) => s.displayOsName())
 
+  const CHAT_LIST_DEFAULT_WIDTH = 260
+  const CHAT_LIST_MIN_WIDTH = 200
+  const CHAT_LIST_MAX_WIDTH = 440
+  const [chatListWidth, setChatListWidth] = useState<number>(() => {
+    const saved = Number(safeChatLsGet('myos-chat-list-width'))
+    if (Number.isFinite(saved) && saved >= CHAT_LIST_MIN_WIDTH && saved <= CHAT_LIST_MAX_WIDTH) {
+      return saved
+    }
+    return CHAT_LIST_DEFAULT_WIDTH
+  })
+  const handleChatListResizeMouseDown = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startW = chatListWidth
+    let latestW = startW
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(
+        CHAT_LIST_MAX_WIDTH,
+        Math.max(CHAT_LIST_MIN_WIDTH, Math.round(startW + (ev.clientX - startX)))
+      )
+      latestW = next
+      setChatListWidth(next)
+    }
+    const onUp = () => {
+      document.removeEventListener('mousemove', onMove)
+      document.removeEventListener('mouseup', onUp)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      safeChatLsSet('myos-chat-list-width', String(latestW))
+    }
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
+  }, [chatListWidth])
+
   // One-time "New" pulse on the All pill after a Build-it feature lands.
   // Reads lastFeatureLive from the notifications store (set when the
   // TopBar poll picks up a spec_complete row). Fires for ALL_PILL_PULSE_MS
@@ -4932,25 +4968,57 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
       <div className="flex min-h-0 flex-1">
         {fullPage && (
-          <aside
-            data-testid="chat-page-sidebar"
-            className="hidden xl:flex w-60 shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/60 min-h-0"
-          >
-            <ChatList
-              tabs={sessionItems}
-              activeTabId={activeTabId}
-              externalChats={externalChats}
-              activeExternalChatKey={selectedExternalChat?.key ?? null}
-              externalUnavailable={externalUnavailable}
-              onSelectTab={handleSwitchTab}
-              onSelectExternalChat={(chat) => setSelectedExternalChatKey(chat.key)}
-              onNewChat={handleNewConversation}
-              onRenameTab={handleRenameTab}
-              onStopTab={handleStopTab}
-              onArchiveTab={handleArchiveTab}
-              onDeleteTab={handleCloseTab}
+          <>
+            <aside
+              data-testid="chat-page-sidebar"
+              style={{ width: chatListWidth }}
+              className="hidden xl:flex shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/60 min-h-0"
+            >
+              <ChatList
+                tabs={sessionItems}
+                activeTabId={activeTabId}
+                externalChats={externalChats}
+                activeExternalChatKey={selectedExternalChat?.key ?? null}
+                externalUnavailable={externalUnavailable}
+                onSelectTab={handleSwitchTab}
+                onSelectExternalChat={(chat) => setSelectedExternalChatKey(chat.key)}
+                onNewChat={handleNewConversation}
+                onRenameTab={handleRenameTab}
+                onStopTab={handleStopTab}
+                onArchiveTab={handleArchiveTab}
+                onDeleteTab={handleCloseTab}
+              />
+            </aside>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize chat list"
+              aria-valuemin={CHAT_LIST_MIN_WIDTH}
+              aria-valuemax={CHAT_LIST_MAX_WIDTH}
+              aria-valuenow={chatListWidth}
+              tabIndex={0}
+              data-testid="chat-list-resize-handle"
+              onMouseDown={handleChatListResizeMouseDown}
+              onDoubleClick={() => {
+                setChatListWidth(CHAT_LIST_DEFAULT_WIDTH)
+                safeChatLsSet('myos-chat-list-width', String(CHAT_LIST_DEFAULT_WIDTH))
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                  e.preventDefault()
+                  const delta = e.key === 'ArrowRight' ? 16 : -16
+                  const next = Math.min(
+                    CHAT_LIST_MAX_WIDTH,
+                    Math.max(CHAT_LIST_MIN_WIDTH, chatListWidth + delta)
+                  )
+                  setChatListWidth(next)
+                  safeChatLsSet('myos-chat-list-width', String(next))
+                }
+              }}
+              title="Drag to resize chat list (double-click to reset)"
+              className="hidden xl:block w-1.5 shrink-0 cursor-col-resize hover:bg-blue-500/30 focus-visible:bg-blue-500/40 focus-visible:outline-none transition-colors"
             />
-          </aside>
+          </>
         )}
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
