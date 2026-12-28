@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>yourOS features: multi-AI chat, specs, parallel agents, and usage</title>
-<meta name="description" content="Explore yourOS features: switch between Claude, Gemini, and Codex, build structured specs, run parallel agents in separate git worktrees, and track local usage.">
+<meta name="description" content="Explore yourOS features: switch between Claude, Gemini, and Codex, build structured specs, run several agents at once, and track local usage.">
 <link rel="canonical" href="https://getyouros.com/features">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta name="theme-color" content="#020617">
 <meta property="og:title" content="yourOS features: from first idea to final review">
-<meta property="og:description" content="Explore yourOS features: switch between Claude, Gemini, and Codex, build structured specs, run parallel agents in separate git worktrees, and track local usage.">
+<meta property="og:description" content="Explore yourOS features: switch between Claude, Gemini, and Codex, build structured specs, run several agents at once, and track local usage.">
 <meta property="og:url" content="https://getyouros.com/features">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://getyouros.com/assets/share-card.png">
@@ -20,7 +20,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=7">
+<link rel="stylesheet" href="/styles.css?v=8">
 <script src="/site.js?v=6" defer></script>
 </head>
 <body>
@@ -189,7 +189,7 @@
             </svg>
           </div>
           <h3>Run agents in parallel</h3>
-          <p>Give Claude Code agents separate tasks in separate git worktrees and follow their live checklists while you work on something else. Want a different approach? Continue the job with Claude or Gemini.</p>
+          <p>Give each Claude Code agent its own task and follow its checklist while you do something else. Each works in its own copy of your project, so they don't overwrite each other. Want a different approach? Continue the job with Claude or Gemini.</p>
         </article>
         <article class="feature-card feature-control">
           <div class="feature-art" aria-hidden="true">
@@ -202,7 +202,7 @@
             </svg>
           </div>
           <h3>Choose what to approve</h3>
-          <p>Set agent permissions, check test results and run an independent AI review before merge, inspect inline line-by-line diffs with per-requirement visual confirmation and optional local preview screenshots, and preview supported edits before you undo them.</p>
+          <p>Choose what agents can do without asking. Before you keep their work, see every change line by line, check test results and preview screenshots, and get an independent AI review. You can undo supported edits too.</p>
         </article>
         <article class="feature-card feature-recall">
           <div class="feature-art" aria-hidden="true">
@@ -230,7 +230,7 @@
             </svg>
           </div>
           <h3>Bring your own tools</h3>
-          <p>Import your AI settings, write chat rules once, and connect tools like Vercel and PostHog. Trigger tasks from signed webhooks, keep API tokens out of agent prompts with a scoped secret proxy, and turn on Work mode for Jira, Slack, and Confluence.</p>
+          <p>Import your AI settings, write chat rules once, and connect tools like Vercel and PostHog. Other apps can create tasks for you through webhooks. A secret proxy lets agents use services you approve without seeing your keys. Work mode adds Jira, Slack, and Confluence.</p>
         </article>
       </div>
     </div>
@@ -241,7 +241,7 @@
       <div class="section-header">
         <span class="section-eyebrow">Usage &amp; Billing</span>
         <h2 class="section-title" id="usage-title">Clear estimates, never surprise charges</h2>
-        <p class="section-subtitle">yourOS separates flat-rate subscriptions (Claude, Google plans, and ChatGPT plans) from metered API-key requests. Dollar figures are local estimates from token counts and published rates; your provider invoice stays the source of truth for actual billed amounts, and subscription API equivalents are never billed to you.</p>
+        <p class="section-subtitle">See what your plans cover and what an API key would be charged for. Dollar amounts are estimates, so your provider's bill always has the final number.</p>
       </div>
 
       <div class="showcase" data-tabs>
@@ -258,7 +258,7 @@
               <img src="/assets/app/usage-overview.webp" width="1920" height="1080" loading="eager" alt="yourOS Usage Overview tab showing Estimated API charges, Tokens processed, Model requests, Agent runs, and billing breakdown.">
             </picture>
           </div>
-          <p class="showcase-caption">Overview separates subscription tokens from metered API-key spend and shows estimated API charges alongside non-billed subscription equivalents.</p>
+          <p class="showcase-caption">Overview keeps plan usage separate from API-key spending.</p>
         </div>
 
         <div class="tab-panel" role="tabpanel" id="panel-usage-plans" aria-labelledby="tab-usage-plans" hidden>
@@ -268,7 +268,7 @@
               <img src="/assets/app/usage-plans.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Plans and Quotas tab showing Claude Max, Gemini Antigravity, and Codex Plus connection status and local quota windows.">
             </picture>
           </div>
-          <p class="showcase-caption">Plans and Quotas shows local plan readiness, daily activity, and last-reported local quota windows, with paid API fallback off by default.</p>
+          <p class="showcase-caption">Plans shows what is connected and the latest limits seen on this computer. Paid API use stays off unless you turn it on.</p>
         </div>
 
         <div class="tab-panel" role="tabpanel" id="panel-usage-history" aria-labelledby="tab-usage-history" hidden>
@@ -278,7 +278,7 @@
               <img src="/assets/app/usage-history.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Usage History tab showing usage by project, usage by spec build, local source toggles, and CSV or Markdown download.">
             </picture>
           </div>
-          <p class="showcase-caption">History groups usage by model, agent run, project, and spec build, lets you exclude local provider sources or clear imported rows, and exports filtered CSV or Markdown reports.</p>
+          <p class="showcase-caption">History groups usage by model, agent run, project, and spec build, and saves reports as CSV or Markdown.</p>
         </div>
       </div>
     </div>
@@ -289,8 +289,8 @@
       <div class="banner companion-banner">
         <div class="banner-copy">
           <span class="section-eyebrow">iPhone &amp; iPad Companion</span>
-          <h2 id="companion-title">Review diffs and approve agents away from your desk</h2>
-          <p>Pair your iPhone or iPad to your computer with a quick QR code over your private network, or explore the entire mobile app first in built-in Demo Mode with local sample data. Switch models in chat, approve guarded tool runs, inspect inline diffs, and check off tasks from anywhere.</p>
+          <h2 id="companion-title">Check changes and approve agents away from your desk</h2>
+          <p>Connect your iPhone or iPad with a QR code, or explore first with sample data in Demo Mode. Chat with any of your AIs, approve what agents do, check their changes, and tick off tasks from anywhere.</p>
           <div class="banner-actions">
             <a class="btn btn-primary btn-lg" href="/demo">Try the interactive demo</a>
             <a class="btn btn-secondary btn-lg" href="/support#pairing">Pairing &amp; Demo Mode guide</a>
@@ -345,7 +345,7 @@
   "@type": "WebPage",
   "name": "yourOS features",
   "url": "https://getyouros.com/features",
-  "description": "Explore yourOS features: switch between Claude, Gemini, and Codex, build structured specs, run parallel agents in separate git worktrees, and track local usage.",
+  "description": "Explore yourOS features: switch between Claude, Gemini, and Codex, build structured specs, run several agents at once, and track local usage.",
   "isPartOf": {
     "@type": "WebSite",
     "name": "yourOS",

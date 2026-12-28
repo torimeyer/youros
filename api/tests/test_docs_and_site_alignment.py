@@ -279,8 +279,8 @@ def test_marketing_index_aligns_providers_and_honest_claims() -> None:
     assert "gemini" in lower
     assert "codex" in lower
     assert "codex is chat today" not in lower
-    assert "parallel background agents" in lower
-    assert "separate git worktrees" in lower
+    assert "several claude code agents at once" in lower
+    assert "works in its own copy of your project" in lower
     assert 'href="https://ostk.ai/"' in lower
     assert "30-second captioned preview (no sound)." not in lower
 
@@ -372,8 +372,10 @@ def test_support_page_exists_and_covers_app_store_and_desktop_help() -> None:
     assert 'rel="canonical" href="https://getyouros.com/support"' in lower
     assert "qr" in lower and "tailscale" in lower
     assert "demo mode" in lower
-    assert "push.getyouros.com" in lower
-    assert "macos" in lower and "linux" in lower and "windows" in lower
+    # Alert and install details live on their own pages, so Support links there.
+    assert 'href="/privacy#push-privacy"' in lower and "never include your messages" in lower
+    assert 'href="/install"' in lower
+    assert "mac" in lower and "linux" in lower and "windows" in lower
     assert "mailto:hi@getyouros.com" in lower
     assert "github.com/torimeyer/youros/issues" in lower
 
@@ -540,17 +542,23 @@ def test_marketing_pages_and_llms_reflect_review_webhooks_and_secret_proxy() -> 
     for term in ("independent", "diff", "preview screenshot", "webhook", "secret proxy"):
         assert term in llms_lower, f"llms.txt missing {term}"
 
-    compare_lower = _read_lower(COMPARE_HTML_PATH)
-    assert "independent review before merge" in compare_lower
-    assert "webhook" in compare_lower and "secret proxy" in compare_lower
+    assert "independent review before merge" in _read_lower(COMPARE_HTML_PATH)
 
-    about_lower = _read_lower(SITE_DIR / "about.html")
-    assert "last checked december 27, 2026." in about_lower
-    assert "secret proxy" in about_lower and "webhook" in about_lower
 
-    parallel_lower = _read_lower(SITE_DIR / "parallel-claude-code-agents.html")
-    assert "last checked december 27, 2026." in parallel_lower
-    assert "secret proxy" in parallel_lower and "webhook" in parallel_lower
+@pytest.mark.parametrize(
+    ("name", "limit"),
+    [("index.html", 600), ("features.html", 550), ("demo.html", 550), ("support.html", 500), ("about.html", 550),
+     ("claude-code-memory.html", 450), ("parallel-claude-code-agents.html", 400),
+     ("claude-and-gemini-together.html", 450)],
+)
+def test_pages_stay_short_and_plain(name: str, limit: int) -> None:
+    """Each topic has one home, so a page that grows past its limit is probably repeating another."""
+    raw = (SITE_DIR / name).read_text(encoding="utf-8")
+    words = re.sub(r"<[^>]+>", " ", raw.split("<main", 1)[1].split("</main>", 1)[0])
+    assert len(words.split()) < limit
+    for jargon in ("scoped secret proxy", "hmac", "loopback", "guarded tool", "review gates and", "in-memory",
+                   "allowlisted", "separate git worktrees"):
+        assert jargon not in words.lower(), f"{name}: {jargon}"
 
 
 @pytest.mark.parametrize("path", sorted(SITE_DIR.glob("*.html")), ids=lambda p: p.name)

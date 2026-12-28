@@ -17,7 +17,7 @@
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <meta name="theme-color" content="#020617">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=7">
+<link rel="stylesheet" href="/styles.css?v=8">
 <script src="/site.js?v=6" defer></script>
 <script type="application/ld+json">
 {
@@ -174,14 +174,8 @@
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>What yourOS adds</h2>
-      <p>yourOS puts agents next to the plan and tasks they came from, organized under four tabs: <strong>Active</strong>, <strong>Recent</strong>, <strong>Templates</strong>, and <strong>Teams</strong>. You can watch live <code>task.md</code> step progress, approve or deny risky actions, and check saved changes and test results before you combine the work.</p>
-      <ul>
-        <li><strong>Search and filtering vs. the sidebar count:</strong> searching or filtering on the Agents page narrows the visible worker rows (and hides the global "Cancel all" button while filtered), while the Agents badge in the left sidebar continues counting <strong>all live user-started workers</strong> across the workspace so active background work is never hidden from your total.</li>
-        <li><strong>"Continue with another AI":</strong> unlike switching models inside a chat tab, clicking <em>Continue with another AI</em> on an agent card starts a separate new background worker (Claude or Gemini; Gemini needs Gemini CLI installed). It receives the start of the original request, your note, and any saved context you select. It reuses the earlier working folder if that folder still exists.</li>
-        <li><strong>Independent review before merge:</strong> turn on an optional pre-merge review gate from another AI, inspect inline line-by-line diffs, confirm each requirement visually, and capture optional local-only UI preview screenshots from your loopback preview server before merging.</li>
-        <li><strong>Webhook triggers and scoped secret proxy:</strong> trigger local tasks from HMAC-SHA256 signed webhooks (defaulting to creating tasks rather than running agents automatically) and keep raw API tokens out of agent prompts and environment variables with a scoped secret proxy for allowlisted HTTPS hosts.</li>
-        <li><strong>Live progress and interruptions:</strong> live <code>task.md</code> checklists track milestones and remaining minutes, and any interrupted or failed turn leaves unfinished steps open. See the <a href="/claude-code-memory#live-plans">live task checklist guide</a> for an example and provider details.</li>
-      </ul>
+      <p>yourOS puts agents next to the plan and tasks they came from. You can follow each one's <a href="/claude-code-memory#live-plans">live checklist</a>, approve or deny risky actions, and check changes and test results before you combine the work.</p>
+      <p>If an agent gets stuck, <strong>Continue with another AI</strong> starts a new Claude or Gemini agent with the original request, your note, and any context you choose. See <a href="/features">all features</a>.</p>
       <div class="showcase-frame"><picture><source media="(max-width: 767px)" srcset="/assets/app/agents-phone-v3.webp" width="860" height="1120"><img src="/assets/app/agents-v2.webp" width="1920" height="1080" loading="lazy" alt="yourOS Agents screen showing Active, Recent, Templates, and Teams tabs, three running workers, a live task.md checklist, and Continue with another AI buttons"></picture></div>
     </div>
   </section>
@@ -200,7 +194,7 @@
         <li><a href="/claude-and-gemini-together">Use Claude and Gemini in one workspace</a></li>
         <li><a href="/youros-vs-claude-code">yourOS compared with Claude Code, Codex, and Antigravity</a></li>
       </ul>
-      <p class="page-date">Last checked December 27, 2026.</p>
+      <p class="page-date">Last checked December 28, 2026.</p>
     </div>
   </section>
 </main>

@@ -17,7 +17,7 @@
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <meta name="theme-color" content="#020617">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=7">
+<link rel="stylesheet" href="/styles.css?v=8">
 <script src="/site.js?v=6" defer></script>
 <script type="application/ld+json">
 {
@@ -184,10 +184,10 @@
 
   <section class="doc-section" id="live-plans">
     <div class="container container-narrow">
-      <h2>What yourOS adds: live <code>task.md</code> checklists</h2>
-      <p>yourOS gives plans and tasks their own screens, so they last no matter which session you open. For multi-step chat jobs and background agents, yourOS also keeps a live <code>task.md</code> checklist in <code>~/.youros/plans/</code> with milestones, step progress, and remaining minutes:</p>
+      <h2>What yourOS adds</h2>
+      <p>yourOS gives plans and tasks their own screens, so they last no matter which session you open. Longer jobs also get a live checklist that Claude, Gemini, and Codex can all update:</p>
       <div class="code-block">
-        <div class="code-block-header"><span>Verified task.md format</span></div>
+        <div class="code-block-header"><span>Example checklist</span></div>
         <pre><code># Task: Retry failed sign-ins with a short wait
 
 Progress: 1 of 3 steps done (33%), 2 left, ~4m remaining.
@@ -198,10 +198,7 @@ Progress: 1 of 3 steps done (33%), 2 left, ~4m remaining.
 ## Verification
 - [ ] 3. Add unit tests for backoff cap (~2m)</code></pre>
       </div>
-      <ul>
-        <li><strong>Which providers report live progress:</strong> <strong>Claude</strong> (Claude Code subscription and Anthropic API) updates via live <code>TodoWrite</code> calls or Markdown checklist lines; <strong>Codex</strong> (ChatGPT plan via <code>codex app-server</code>) updates via structured <code>turn/plan/updated</code> events; and <strong>Gemini</strong> (Antigravity, Gemini CLI, or API) updates when structured <code># Task:</code> checklist lines stream in its reply.</li>
-        <li><strong>What happens after an interruption:</strong> if a turn is cancelled, disconnects, or errors mid-way, checkboxes never auto-complete. Finished <code>[x]</code> steps stay checked and any <code>[/]</code> or <code>[ ]</code> items remain open on disk so you can see exactly where work paused and resume from there.</li>
-      </ul>
+      <p>If a job stops partway, finished steps stay checked and the rest stay open, so you can see where to pick up.</p>
       <div class="showcase-frame"><picture><source media="(max-width: 767px)" srcset="/assets/app/specs-phone-v3.webp" width="860" height="1120"><img src="/assets/app/specs-v2.webp" width="1920" height="1080" loading="lazy" alt="yourOS Specs screen showing the Checkout Discount Codes spec with acceptance criteria and cross-model critique"></picture></div>
     </div>
   </section>
@@ -220,7 +217,7 @@ Progress: 1 of 3 steps done (33%), 2 left, ~4m remaining.
         <li><a href="/claude-and-gemini-together">Use Claude and Gemini in one workspace</a></li>
         <li><a href="/youros-vs-claude-code">yourOS compared with Claude Code, Codex, and Antigravity</a></li>
       </ul>
-      <p class="page-date">Last checked December 25, 2026.</p>
+      <p class="page-date">Last checked December 28, 2026.</p>
     </div>
   </section>
 </main>

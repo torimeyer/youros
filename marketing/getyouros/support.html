@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Support for yourOS and the iPhone Companion | yourOS</title>
-<meta name="description" content="Setup help, QR pairing, Demo Mode, generic push alerts, desktop install help for macOS, Linux, and Windows, and direct support for yourOS.">
+<meta name="description" content="Connect your iPhone or iPad, try Demo Mode, fix common problems, or get in touch with yourOS support.">
 <link rel="canonical" href="https://getyouros.com/support">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta property="og:site_name" content="yourOS">
 <meta property="og:title" content="Support for yourOS and the iPhone Companion | yourOS">
-<meta property="og:description" content="Setup help, QR pairing, Demo Mode, generic push alerts, desktop install help for macOS, Linux, and Windows, and direct support for yourOS.">
+<meta property="og:description" content="Connect your iPhone or iPad, try Demo Mode, fix common problems, or get in touch with yourOS support.">
 <meta property="og:url" content="https://getyouros.com/support">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://getyouros.com/assets/share-card.png">
@@ -17,11 +17,11 @@
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Support for yourOS and the iPhone Companion">
-<meta name="twitter:description" content="Pairing help, Demo Mode, generic push notifications, desktop install guides, and direct contact for yourOS.">
+<meta name="twitter:description" content="Connect your iPhone or iPad, try Demo Mode, fix common problems, or get in touch with yourOS support.">
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <meta name="theme-color" content="#020617">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=7">
+<link rel="stylesheet" href="/styles.css?v=8">
 <script src="/site.js?v=6" defer></script>
 <script type="application/ld+json">
 {
@@ -49,7 +49,7 @@
   "@type": "WebPage",
   "name": "yourOS Support",
   "url": "https://getyouros.com/support",
-  "description": "Setup help, QR pairing, Demo Mode, generic push alerts, desktop install help for macOS, Linux, and Windows, and direct support for yourOS.",
+  "description": "Connect your iPhone or iPad, try Demo Mode, fix common problems, or get in touch with yourOS support.",
   "isPartOf": {
     "@type": "WebSite",
     "name": "yourOS",
@@ -64,58 +64,50 @@
   "mainEntity": [
     {
       "@type": "Question",
-      "name": "How do I pair my iPhone or iPad with my computer?",
+      "name": "What can my phone do once it is paired?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "On your Mac or desktop, open yourOS Settings, choose Mobile Companion, turn on your private Tailscale HTTPS address, and generate a pairing QR code. Open the yourOS Companion app on your iPhone or iPad, tap Scan QR Code, and point your camera at the screen. Your pairing session token is saved locally in the iOS Keychain."
+        "text": "New phones can chat and manage tasks. You can give a phone more or less access in Settings → Preferences → Phone & iPad Access on your computer. Saved keys, trust signing, and final review decisions always stay on your computer."
       }
     },
     {
       "@type": "Question",
-      "name": "Can I try the iPhone or iPad app without a Mac?",
+      "name": "Are phone alerts private?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. Open the yourOS Companion app on your iPhone or iPad and tap Try Demo Mode on the welcome screen. Demo Mode loads local sample chats, agents, review gates, and tasks right on the device with zero account sign-in, zero pairing, and zero network requests."
+        "text": "Yes. Alerts are optional and only say something general, like \"an agent needs your approval\". They never include your messages, task names, or code. The Privacy page has the details."
       }
     },
     {
       "@type": "Question",
-      "name": "What data goes through push notifications?",
+      "name": "Why won't my phone connect?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Only fixed generic event codes such as approval needed or agent done. Optional iOS push notifications use a minimal push relay with short-lived in-memory rate limiting at push.getyouros.com. Your computer strips all private details locally before sending the event code, so chat messages, code, and task titles never pass through the relay."
+        "text": "Check that your computer is awake, yourOS is running, and Tailscale is on for both devices. If it still won't connect, tap Disconnect this device in the phone app and scan a new code."
       }
     },
     {
       "@type": "Question",
-      "name": "Why will my phone not connect after pairing?",
+      "name": "How do I disconnect a phone?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Make sure yourOS is running on your computer, both devices are connected to the same private Tailscale network, and your computer is awake. If your Tailscale HTTPS hostname changed or you revoked the device in Settings, tap Disconnect this device in the phone app and scan a fresh QR code."
+        "text": "In the phone app, open More and tap Disconnect this device. You can also remove it in Settings → Preferences → Phone & iPad Access on your computer. Its access, saved messages, and alerts are removed right away."
       }
     },
     {
       "@type": "Question",
-      "name": "How do I fix Windows PowerShell saying running scripts is disabled?",
+      "name": "What if Windows says running scripts is disabled?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Run the installer with powershell -ExecutionPolicy Bypass -File .\\install.ps1 (or use the one-line command irm https://getyouros.com/install.ps1 | iex). Bypass applies only to that single command and does not change your Windows security policy."
+        "text": "Run the installer with powershell -ExecutionPolicy Bypass -File .\\install.ps1. This allows that one command and does not change your Windows security settings."
       }
     },
     {
       "@type": "Question",
-      "name": "How do I disconnect a paired iPhone or iPad?",
+      "name": "How do I update, back up, or uninstall yourOS?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Open the More tab in the iPhone or iPad app and tap Disconnect this device, or remove the device under Settings > Mobile Companion on your computer. Disconnecting immediately revokes the pairing session, deletes the local iOS Keychain credential and cached messages on the phone, and unregisters push notifications."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "How do I run a health check or back up my workspace?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "On macOS and Linux, run scripts/youros-doctor.sh to check your setup and scripts/youros-bail.sh pack ~/youros-backup.yourosbail to create a portable backup. On Windows, run youros-doctor in PowerShell. Your personal files live outside the app folder in ~/.youros/ (or %USERPROFILE%\\.youros on Windows)."
+        "text": "The install page covers setup, updates, health checks, backups, and uninstalling for Mac, Linux, and Windows."
       }
     }
   ]
@@ -199,97 +191,45 @@
     <div class="container container-narrow">
       <span class="section-eyebrow">Help &amp; Support</span>
       <h1>yourOS Support</h1>
-      <p>Plain-language help for pairing your iPhone or iPad, trying Demo Mode without a Mac, setting up generic push notifications, installing yourOS on macOS, Linux, or Windows, and reaching us directly.</p>
+      <p>Connect your phone, fix a common problem, or get in touch. New here? Start with the <a href="/install">install page</a>.</p>
     </div>
   </section>
 
   <section class="doc-section" id="pairing">
     <div class="container container-narrow">
-      <h2>Pairing your iPhone or iPad</h2>
-      <p>The yourOS Companion app connects directly to your own computer over your private HTTPS network. There is no yourOS account or cloud workspace to sign into.</p>
+      <h2>Connect your iPhone or iPad</h2>
+      <p>The yourOS Companion app connects straight to your own Mac, Linux, or Windows computer. Both devices need <a href="https://tailscale.com/" target="_blank" rel="noopener noreferrer">Tailscale</a>, an app that gives them a private connection.</p>
       <ol>
-        <li>Install and start yourOS on your Mac (or Linux/Windows machine) and make sure <a href="https://tailscale.com/" target="_blank" rel="noopener noreferrer">Tailscale</a> is connected on both your computer and your iPhone or iPad with HTTPS enabled.</li>
-        <li>Open <strong>Settings → Preferences → Phone &amp; iPad Access</strong> in yourOS on your computer and click <strong>Pair a device</strong> to show a one-time QR code.</li>
-        <li>Open the <strong>yourOS Companion</strong> app on your iPhone or iPad, tap <strong>Scan QR Code</strong>, and scan the code on your screen.</li>
+        <li>Start yourOS on your computer, and turn on Tailscale with HTTPS on both devices.</li>
+        <li>In yourOS, open <strong>Settings → Preferences → Phone &amp; iPad Access</strong> and click <strong>Pair a device</strong> to show a QR code.</li>
+        <li>Open <strong>yourOS Companion</strong> on your phone, tap <strong>Scan QR Code</strong>, and scan it.</li>
       </ol>
-      <div class="callout" role="note">
-        <strong>Tip:</strong> Want to preview the iPhone interface before installing? Try the <a href="/demo">interactive iPhone Companion demo</a> right in your browser.
-      </div>
-    </div>
-  </section>
-
-  <section class="doc-section" id="demo-mode">
-    <div class="container container-narrow">
-      <h2>Testing without a Mac (Demo Mode)</h2>
-      <p>You can explore the full iPhone and iPad app before pairing a computer. On the welcome screen, tap <strong>Try Demo Mode</strong>.</p>
-      <ul>
-        <li>Loads realistic sample conversations, active background agents, pre-merge review diffs, and interactive tasks locally on your device.</li>
-        <li>Requires zero account sign-in, zero pairing, and makes zero network requests.</li>
-        <li>You can switch from Demo Mode to a real paired computer at any time from the top banner or <strong>Settings</strong>.</li>
-      </ul>
-    </div>
-  </section>
-
-  <section class="doc-section" id="push-notifications">
-    <div class="container container-narrow">
-      <h2>Push notifications</h2>
-      <p>Push notifications are optional and turned off until you allow them in the iPhone or iPad app. When enabled, your device registers with a minimal push relay with short-lived in-memory rate limiting at <code>push.getyouros.com</code> (verified with Apple DeviceCheck).</p>
-      <ul>
-        <li><strong>Fixed generic event alerts only:</strong> Your computer strips all private details locally and sends only an event code (<code>approval_needed</code>, <code>agent_done</code>, <code>agent_error</code>, <code>agent_attention</code>, or <code>test</code>).</li>
-        <li><strong>Zero private content in push payloads:</strong> Chat messages, repository names, task titles, and code never pass through <code>push.getyouros.com</code> or Apple push notifications.</li>
-        <li><strong>Instant opt-out:</strong> Turning off notifications or disconnecting your device immediately removes its push registration. Read the full details on the <a href="/privacy#push-privacy">Privacy page</a>.</li>
-      </ul>
-    </div>
-  </section>
-
-  <section class="doc-section" id="desktop-install">
-    <div class="container container-narrow">
-      <h2>Desktop install help</h2>
-      <p>yourOS runs locally on <strong>macOS</strong>, <strong>Linux</strong>, and <strong>Windows 10 &amp; 11</strong>. You need Python 3.11+, Node.js 18+, and Git. No Homebrew, WSL2, or yourOS account is required.</p>
-      <div class="grid-2" style="margin-top: 16px;">
-        <div class="card">
-          <h3>macOS &amp; Linux</h3>
-          <p>Clone the repository and run <code>./install.sh</code>, then launch with <code>youros</code> at <code>https://localhost:8000</code>.</p>
-        </div>
-        <div class="card">
-          <h3>Windows 10 &amp; 11 (PowerShell)</h3>
-          <p>Run <code>irm https://getyouros.com/install.ps1 | iex</code> in PowerShell, open a new window, and run <code>youros</code> at <code>http://localhost:8000</code>.</p>
-        </div>
-      </div>
-      <div class="hero-actions doc-actions">
-        <a class="btn btn-primary" href="/install">Open the full install guide</a>
-        <a class="btn btn-secondary" href="/privacy">Read how privacy works</a>
+      <div class="callout" role="note" id="demo-mode">
+        <strong>Just looking?</strong> Tap <strong>Try Demo Mode</strong> on the app's welcome screen to explore with sample data. No computer or account needed. You can also try the <a href="/demo">demo in your browser</a>.
       </div>
     </div>
   </section>
 
   <section class="doc-section" id="troubleshooting">
     <div class="container container-narrow">
-      <h2>Troubleshooting &amp; common questions</h2>
+      <h2>Common questions</h2>
+      <h3>What can my phone do once it is paired?</h3>
+      <p>New phones can chat and manage tasks. You can give a phone more or less access in <strong>Settings → Preferences → Phone &amp; iPad Access</strong> on your computer. Saved keys, trust signing, and final review decisions always stay on your computer.</p>
 
-      <h3>How do I pair my iPhone or iPad with my computer?</h3>
-      <p>On your computer, open <strong>Settings → Preferences → Phone &amp; iPad Access</strong>, turn on your private Tailscale HTTPS address, and generate a pairing QR code. Open the yourOS Companion app on your iPhone or iPad, tap <strong>Scan QR Code</strong>, and point your camera at the screen. Your pairing session token is saved locally in the iOS Keychain.</p>
+      <h3>Are phone alerts private?</h3>
+      <p>Yes. Alerts are optional and only say something general, like "an agent needs your approval". They never include your messages, task names, or code. The <a href="/privacy#push-privacy">Privacy page</a> has the details.</p>
 
-      <h3>What can my paired device do?</h3>
-      <p>New pairings start with <strong>Interact</strong> for chat and tasks. Existing devices keep their assigned permissions. Even with Full control, use your Mac to manage secrets, sign trust files and approve review decisions. To change a device’s permissions, open <strong>Settings → Preferences → Phone &amp; iPad Access</strong> on your computer.</p>
+      <h3>Why won't my phone connect?</h3>
+      <p>Check that your computer is awake, yourOS is running, and Tailscale is on for both devices. If it still won't connect, tap <strong>Disconnect this device</strong> in the phone app and scan a new code.</p>
 
-      <h3>Can I try the iPhone or iPad app without a Mac?</h3>
-      <p>Yes. Open the yourOS Companion app on your iPhone or iPad and tap <strong>Try Demo Mode</strong> on the welcome screen. Demo Mode loads local sample chats, agents, review gates, and tasks right on the device with zero account sign-in, zero pairing, and zero network requests.</p>
+      <h3>How do I disconnect a phone?</h3>
+      <p>In the phone app, open <strong>More</strong> and tap <strong>Disconnect this device</strong>. You can also remove it in <strong>Settings → Preferences → Phone &amp; iPad Access</strong> on your computer. Its access, saved messages, and alerts are removed right away.</p>
 
-      <h3>What data goes through push notifications?</h3>
-      <p>Only fixed generic event codes such as approval needed or agent done. Optional iOS push notifications use a minimal push relay with short-lived in-memory rate limiting at <code>push.getyouros.com</code>. Your computer strips all private details locally before sending the event code, so chat messages, code, and task titles never pass through the relay.</p>
+      <h3>What if Windows says running scripts is disabled?</h3>
+      <p>Run the installer with <code>powershell -ExecutionPolicy Bypass -File .\install.ps1</code>. This allows that one command and does not change your Windows security settings.</p>
 
-      <h3>Why will my phone not connect after pairing?</h3>
-      <p>Make sure yourOS is running on your computer, both devices are connected to the same private Tailscale network, and your computer is awake. If your Tailscale HTTPS hostname changed or you revoked the device in Settings, tap <strong>Disconnect this device</strong> in the phone app and scan a fresh QR code.</p>
-
-      <h3>How do I fix Windows PowerShell saying running scripts is disabled?</h3>
-      <p>Run the installer with <code>powershell -ExecutionPolicy Bypass -File .\install.ps1</code> (or use the one-line command <code>irm https://getyouros.com/install.ps1 | iex</code>). Bypass applies only to that single command and does not change your Windows security policy.</p>
-
-      <h3>How do I disconnect a paired iPhone or iPad?</h3>
-      <p>Open the <strong>More</strong> tab in the iPhone or iPad app and tap <strong>Disconnect this device</strong>, or remove the device under <strong>Settings → Preferences → Phone &amp; iPad Access</strong> on your computer. Disconnecting immediately revokes the pairing session, deletes the local iOS Keychain credential and cached messages on the phone, and unregisters push notifications.</p>
-
-      <h3>How do I run a health check or back up my workspace?</h3>
-      <p>On macOS and Linux, run <code>scripts/youros-doctor.sh</code> to check your setup and <code>scripts/youros-bail.sh pack ~/youros-backup.yourosbail</code> to create a portable backup. On Windows, run <code>youros-doctor</code> in PowerShell. Your personal files live outside the app folder in <code>~/.youros/</code> (or <code>%USERPROFILE%\.youros</code> on Windows).</p>
+      <h3>How do I update, back up, or uninstall yourOS?</h3>
+      <p>The <a href="/install">install page</a> covers setup, updates, health checks, backups, and uninstalling for Mac, Linux, and Windows.</p>
     </div>
   </section>
 
@@ -299,7 +239,7 @@
         <div class="banner-copy">
           <span class="section-eyebrow">Direct Contact</span>
           <h2>Still stuck? Reach out directly.</h2>
-          <p>Email us for iPhone Companion, App Store, or private setup questions, or open a public bug report on GitHub Issues for desktop install and feature feedback.</p>
+          <p>Email us with any question, or report a bug publicly on GitHub.</p>
         </div>
         <div class="hero-actions" style="margin-bottom: 0;">
           <a class="btn btn-primary btn-lg" href="mailto:hi@getyouros.com">Email hi@getyouros.com</a>

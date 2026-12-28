@@ -17,7 +17,7 @@
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <meta name="theme-color" content="#020617">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=7">
+<link rel="stylesheet" href="/styles.css?v=8">
 <script src="/site.js?v=6" defer></script>
 <script type="application/ld+json">
 {
@@ -46,18 +46,10 @@
   "mainEntity": [
     {
       "@type": "Question",
-      "name": "What is yourOS?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "yourOS is a free, open source workspace for people who use AI tools like Claude Code, Gemini, and Codex. It keeps plans, tasks, memory, and background agents together, and it opens in your web browser while running on your own computer."
-      }
-    },
-    {
-      "@type": "Question",
       "name": "Is yourOS a real operating system?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "No. It does not replace macOS, Linux, or Windows. It is an app that runs on top of them and gives your AI tools one shared home."
+        "text": "No. It is an app that runs on macOS, Linux, or Windows and gives your AI tools one shared home."
       }
     },
     {
@@ -65,15 +57,7 @@
       "name": "How much does it cost?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "yourOS is free under the MIT license. You pay only for the AI you use, such as a Claude subscription or an API key."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "Can I switch between Claude, Gemini, and Codex in one chat?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Yes. Pick another AI at any point and it gets your recent messages, including what the first one said. yourOS reminds you the first time, because switching shares the chat with another company."
+        "text": "yourOS is free and open source. You pay only for the AI you use, such as a Claude subscription."
       }
     },
     {
@@ -81,55 +65,7 @@
       "name": "Do I need an API key?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "No. Claude uses your Claude Code sign-in, Gemini uses your Google plan through Antigravity, and Codex uses your ChatGPT plan. You can add an Anthropic or Gemini API key instead if you prefer."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "Does it work with Google AI Pro or Ultra?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Yes, through Antigravity, the program Google moved those plans to in June 2026. Install it and sign in once, and yourOS finds it."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "How does yourOS review and protect agent work?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Before you merge an agent's changes, you can turn on an independent pre-merge review from another AI, inspect inline line-by-line diffs, confirm each requirement visually, and capture optional local preview screenshots that stay on your computer. You can also trigger local tasks from signed webhooks and keep raw API tokens out of agent prompts with the scoped secret proxy."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "Where is my data kept?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "In a folder on your computer called .youros, in your home folder. Chats are sent to the AI provider you choose. The privacy page lists every connection the app makes."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "Does yourOS track me?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "No. It has no usage analytics, crash reports, or error tracking."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "Does it work on Windows?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Yes. yourOS runs natively on Windows 10 and Windows 11 using the PowerShell installer (install.ps1), with no WSL2 required. If you prefer WSL2 with Ubuntu, that remains supported as an option too."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "What is the difference between Work mode and Team mode?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Work mode is an optional solo setting available today that turns on Portfolio, Executive Summary, Slack, Jira, and Confluence views plus 5-minute Atlassian checks on your own computer. Team mode is a separate multi-user mode with invites, shared team views, and admin controls; it is turned off in solo installs."
+        "text": "No. yourOS works with the Claude, Google, and ChatGPT plans you already have. Google AI Pro and Ultra work through Antigravity, Google's own app. You can add an Anthropic or Gemini API key if you prefer."
       }
     },
     {
@@ -137,7 +73,15 @@
       "name": "Do I need to know how to code?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "You need to be comfortable pasting a few commands into a terminal to install it. After that, you work in plain language in your browser."
+        "text": "No, but you need to be comfortable pasting a few commands to install it. After that, you work in plain language in your browser."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What is Work mode?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "An optional setting that adds Slack, Jira, and Confluence, plus summary pages for your projects. It is off until you turn it on. Team mode, for several people sharing a workspace, is separate and stays off when you use yourOS on your own."
       }
     },
     {
@@ -145,7 +89,7 @@
       "name": "What is ostk?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "ostk is the open source software underneath yourOS. It keeps the records your AI tools share: tasks, what blocks what, saved context, and a history of what changed. yourOS is the app on top, with the chat, plans, tasks, and agent screens you use every day. The installer sets up both."
+        "text": "The open source software underneath yourOS. It keeps track of your tasks, what blocks what, saved context, and what changed. yourOS is the part you see and use. The installer sets up both."
       }
     },
     {
@@ -252,39 +196,31 @@
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>Why it exists</h2>
-      <p>Once you run more than one AI agent, it gets hard to see who is doing what, and it is easy to end up explaining the same plan again. yourOS keeps the plan, the tasks, and every agent in one place, and gives you pre-merge checks like inline line-by-line diffs, optional independent AI review, local UI preview screenshots, signed webhook triggers, and a scoped secret proxy.</p>
+      <p>Once you run more than one AI agent, it gets hard to see who is doing what, and you end up explaining the same plan again. yourOS keeps the plan, the tasks, and every agent in one place, and lets you check the work before you keep it. See <a href="/features">everything it does</a>.</p>
     </div>
   </section>
 
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>Common questions</h2>
-      <h3>What is yourOS?</h3>
-      <p>yourOS is a free, open source workspace for people who use AI tools like Claude Code, Gemini, and Codex. It keeps plans, tasks, memory, and background agents together, and it opens in your web browser while running on your own computer.</p>
       <h3>Is yourOS a real operating system?</h3>
-      <p>No. It does not replace macOS, Linux, or Windows. It is an app that runs on top of them and gives your AI tools one shared home.</p>
+      <p>No. It is an app that runs on macOS, Linux, or Windows and gives your AI tools one shared home.</p>
+
       <h3>How much does it cost?</h3>
-      <p>yourOS is free under the MIT license. You pay only for the AI you use, such as a Claude subscription or an API key.</p>
-      <h3>Can I switch between Claude, Gemini, and Codex in one chat?</h3>
-      <p>Yes. Pick another AI at any point and it gets your recent messages, including what the first one said. yourOS reminds you the first time, because switching shares the chat with another company.</p>
+      <p>yourOS is free and open source. You pay only for the AI you use, such as a Claude subscription.</p>
+
       <h3>Do I need an API key?</h3>
-      <p>No. Claude uses your Claude Code sign-in, Gemini uses your Google plan through Antigravity, and Codex uses your ChatGPT plan. You can add an Anthropic or Gemini API key instead if you prefer.</p>
-      <h3>Does it work with Google AI Pro or Ultra?</h3>
-      <p>Yes, through Antigravity, the program Google moved those plans to in June 2026. Install it and sign in once, and yourOS finds it.</p>
-      <h3>How does yourOS review and protect agent work?</h3>
-      <p>Before you merge an agent's changes, you can turn on an independent pre-merge review from another AI, inspect inline line-by-line diffs, confirm each requirement visually, and capture optional local preview screenshots that stay on your computer. You can also trigger local tasks from signed webhooks and keep raw API tokens out of agent prompts with the scoped secret proxy.</p>
-      <h3>Where is my data kept?</h3>
-      <p>In a folder on your computer called .youros, in your home folder. Chats are sent to the AI provider you choose. The privacy page lists every connection the app makes.</p>
-      <h3>Does yourOS track me?</h3>
-      <p>No. It has no usage analytics, crash reports, or error tracking.</p>
-      <h3>Does it work on Windows?</h3>
-      <p>Yes. yourOS runs natively on Windows 10 and Windows 11 using PowerShell (<code>install.ps1</code>), with no WSL2 required. Follow the Windows tab on the <a href="/install">install page</a> to set it up in a few minutes. If you prefer WSL2 with Ubuntu, that remains supported as an option too.</p>
-      <h3>What is the difference between Work mode and Team mode?</h3>
-      <p><strong>Work mode</strong> is an optional solo setting available today (off by default in Settings). Turning it on reveals Portfolio, Executive Summary, Slack, Jira, and Confluence views for your own workspace and checks Jira and Confluence every 5 minutes when Atlassian is connected. Turning it off pauses background checks and hides those views without deleting your connections. <strong>Team mode</strong> is a separate multi-user mode for invites, shared workspaces, and admin policies; it stays off in solo installs.</p>
+      <p>No. yourOS works with the Claude, Google, and ChatGPT plans you already have. Google AI Pro and Ultra work through Antigravity, Google's own app. You can add an Anthropic or Gemini API key if you prefer.</p>
+
       <h3>Do I need to know how to code?</h3>
-      <p>You need to be comfortable pasting a few commands into a terminal to install it. After that, you work in plain language in your browser.</p>
+      <p>No, but you need to be comfortable pasting a few commands to install it. After that, you work in plain language in your browser.</p>
+
+      <h3>What is Work mode?</h3>
+      <p>An optional setting that adds Slack, Jira, and Confluence, plus summary pages for your projects. It is off until you turn it on. Team mode, for several people sharing a workspace, is separate and stays off when you use yourOS on your own.</p>
+
       <h3>What is ostk?</h3>
-      <p>ostk is the open source software underneath yourOS. It keeps the records your AI tools share: tasks, what blocks what, saved context, and a history of what changed. yourOS is the app on top, with the chat, plans, tasks, and agent screens you use every day. The installer sets up both.</p>
+      <p>The open source software underneath yourOS. It keeps track of your tasks, what blocks what, saved context, and what changed. yourOS is the part you see and use. The installer sets up both.</p>
+
       <h3>Is yourOS the same as toriOS?</h3>
       <p>Yes. It started as toriOS. During setup you name your own copy, so yours could be alexOS or anything you like.</p>
     </div>
@@ -305,7 +241,7 @@
         <li><a href="/claude-and-gemini-together">Use Claude and Gemini in one workspace</a></li>
         <li><a href="/youros-vs-claude-code">yourOS compared with Claude Code, Codex, and Antigravity</a></li>
       </ul>
-      <p class="page-date">Last checked December 27, 2026.</p>
+      <p class="page-date">Last checked December 28, 2026.</p>
     </div>
   </section>
 </main>

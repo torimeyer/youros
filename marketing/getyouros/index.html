@@ -20,7 +20,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=7">
+<link rel="stylesheet" href="/styles.css?v=8">
 <script src="/site.js?v=6" defer></script>
 </head>
 <body>
@@ -160,7 +160,7 @@
         </a>
       </div>
 
-      <p class="hero-meta">Free and open source (MIT). Works with your existing Claude Code, Gemini (Antigravity or Gemini CLI), and optional Codex (ChatGPT plan) sign-ins. API keys are optional and never used as a silent fallback.</p>
+      <p class="hero-meta">Free and open source. Works with the Claude, Google, and ChatGPT plans you already have, so API keys are optional.</p>
 
       <div class="quick-install" data-os-switch>
         <div class="quick-install-header">
@@ -324,7 +324,7 @@ cd ~/youros
                   </button>
                   <button type="button" class="phone-task-item is-done" role="checkbox" aria-checked="true" data-phone-task-item>
                     <span class="phone-check" aria-hidden="true"></span>
-                    <span class="phone-task-text">Run local webhook HMAC check</span>
+                    <span class="phone-task-text">Test the checkout webhook</span>
                     <span class="phone-task-pri">P2</span>
                   </button>
                 </div>
@@ -485,8 +485,8 @@ cd ~/youros
               <path d="M8 11l2.5 2.5L16 8"/>
             </svg>
           </div>
-          <h3>Parallel agents you can actually review</h3>
-          <p>Run parallel background agents with Claude Code in separate git worktrees, or continue work with Gemini CLI. Inspect inline line-by-line diffs, run an independent AI review, and check test results before merging.</p>
+          <h3>Several agents you can actually check</h3>
+          <p>Run several Claude Code agents at once. Each works in its own copy of your project, so they don't overwrite each other. See every change line by line and get a second opinion from another AI before you keep it.</p>
         </article>
 
         <article class="card card-accent">
@@ -496,31 +496,9 @@ cd ~/youros
               <line x1="12" y1="18" x2="12.01" y2="18"/>
             </svg>
           </div>
-          <h3>Local-first on your machine, ready on iPhone</h3>
-          <p>Your settings, specs, chat history, and tasks live in <code>~/.youros/</code> on your own computer. Pair the optional iPhone and iPad Companion over your private network for approvals and diffs away from your desk.</p>
+          <h3>On your computer, and with you</h3>
+          <p>Your plans, chats, and tasks stay on your own computer. Connect the optional iPhone and iPad app to approve work and check changes away from your desk.</p>
         </article>
-      </div>
-
-      <div class="explore-strip">
-        <p class="explore-strip-label">Explore yourOS</p>
-        <div class="grid-4">
-          <a class="explore-tile" href="/features">
-            <span class="explore-tile-title">Features</span>
-            <span class="explore-tile-desc">Multi-AI chat, specs, parallel agents, usage &amp; billing.</span>
-          </a>
-          <a class="explore-tile" href="/demo">
-            <span class="explore-tile-title">Interactive Demo</span>
-            <span class="explore-tile-desc">Try the iPhone app and watch the 30-second tour.</span>
-          </a>
-          <a class="explore-tile" href="/privacy">
-            <span class="explore-tile-title">Privacy</span>
-            <span class="explore-tile-desc">Local storage, permissions, and push alert privacy.</span>
-          </a>
-          <a class="explore-tile" href="/install">
-            <span class="explore-tile-title">Install</span>
-            <span class="explore-tile-desc">macOS, Linux, Windows, and iPhone pairing.</span>
-          </a>
-        </div>
       </div>
     </div>
   </section>
