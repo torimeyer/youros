@@ -332,3 +332,9 @@ class TestResolveApiKey:
                     result = await _resolve_api_key("anthropic_api_key")
 
         assert result == ""
+
+
+@pytest.fixture(autouse=True)
+def mac_approval(monkeypatch):
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)

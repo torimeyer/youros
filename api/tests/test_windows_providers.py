@@ -869,3 +869,9 @@ def test_windows_stops_the_old_daemon_only_if_it_is_really_ostk(tmp_path, monkey
     monkeypatch.setattr(upgrade_check, "find_pids_matching", lambda _text: [1, 777])
     upgrade_check._restart_stale_daemon("2.0.0")
     assert ended == [777]
+
+
+@pytest.fixture(autouse=True)
+def mac_approval(monkeypatch):
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)

@@ -408,6 +408,12 @@ describe('api client', () => {
       expect(calls).toBe(2)
     })
 
+    it('does not repeat a sensitive settings approval on timeout', async () => {
+      global.fetch = vi.fn().mockRejectedValue(new DOMException('Timed out', 'AbortError'))
+      await expect(api.patch('/settings', { review_gate_enabled: false })).rejects.toBeInstanceOf(ApiTimeoutError)
+      expect(global.fetch).toHaveBeenCalledTimes(1)
+    })
+
     it('settings PATCH retries a timed-out save by default (→2777)', async () => {
       // The proven →2777 failure: the save hangs, aborts at the timeout,
       // and was previously lost with zero retries. A settings PATCH with

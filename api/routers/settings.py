@@ -6,6 +6,8 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from services.native_approval import authorize
+from services.remote_access import is_remote_request
 from services import antigravity_provider
 from services import claude_code_provider
 from services import gemini_cli_provider
@@ -359,6 +361,26 @@ async def get_settings():
     return data
 
 
+def _contains_credentials(value) -> bool:
+    if isinstance(value, dict):
+        return any(_is_secret_name(k) or _contains_credentials(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_contains_credentials(item) for item in value)
+    return False
+
+
+async def _guard_settings(body: dict, current: dict):
+    if is_remote_request() and (_contains_credentials(body) or "mcp_servers" in body):
+        raise HTTPException(403, "Manage credentials and tool servers on your Mac.")
+    changes = [key for key, value in body.items()
+               if (_is_secret_name(key) or _contains_credentials(value) or _contains_credentials(current.get(key)))
+               and value != current.get(key)]
+    if changes:
+        await authorize("settings.credentials", ", ".join(changes))
+    if current.get("review_gate_enabled") and body.get("review_gate_enabled") is False:
+        await authorize("review.disable", "all future merges")
+
+
 @router.put("/settings")
 async def update_settings(body: dict, request: Request = None):
     body = dict(body)
@@ -380,6 +402,7 @@ async def update_settings(body: dict, request: Request = None):
     current_settings = settings_store.load()
     _validate_review_gate_fields(body, current_settings)
     body = _scrub_incoming_secrets(body, current_settings)
+    await _guard_settings(body, current_settings)
     settings_store.update(body)
     if ent_in_body or secret_in_body:
         from services import chat_providers
@@ -438,6 +461,7 @@ async def patch_settings(body: dict, request: Request = None):
             ua[:80],
         )
     body = _scrub_incoming_secrets(body, settings_store.load())
+    await _guard_settings(body, current_settings)
     settings_store.update(body)
     if ent_in_body or secret_in_body:
         from services import chat_providers

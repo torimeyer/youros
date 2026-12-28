@@ -6,6 +6,7 @@ from typing import Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from services.native_approval import authorize
 from services import recent_deletes, secret_proxy as proxy_svc
 
 router = APIRouter(tags=["secret-proxy"])
@@ -57,6 +58,20 @@ def _require_confirmation(confirm_header: Optional[str], body_confirm: Optional[
         )
 
 
+def _scope(rule: dict) -> str:
+    return (f"{rule['secret_name']} to {', '.join(rule['allowed_hosts'])} "
+            f"via {rule['inject_header']}, {','.join(rule['allowed_methods'])} "
+            f"{','.join(rule['allowed_path_prefixes'])}, enabled={rule['enabled']}, rule {rule['name']}")
+
+
+async def _approve_change(rule_id: str, action: str, updates: dict):
+    before = proxy_svc.get_rule(rule_id)
+    effective = {**before, **{k: v for k, v in updates.items() if v is not None}}
+    await authorize(action, _scope(effective))
+    if proxy_svc.get_rule(rule_id) != before:
+        raise HTTPException(409, "The rule changed during approval. Refresh and try again.")
+
+
 @router.get("/secret-proxy/rules")
 async def list_rules():
     return {"rules": proxy_svc.list_rules()}
@@ -77,6 +92,7 @@ async def create_rule(
 ):
     _require_confirmation(x_youros_confirm, body.confirm)
     try:
+        await authorize("proxy.create", _scope(body.model_dump()))
         return proxy_svc.create_rule(
             name=body.name,
             secret_name=body.secret_name,
@@ -101,6 +117,7 @@ async def update_rule(
     updates = body.model_dump(exclude_unset=True)
     updates.pop("confirm", None)
     try:
+        await _approve_change(rule_id, "proxy.edit", updates)
         return proxy_svc.update_rule(rule_id, updates)
     except proxy_svc.SecretProxyNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -115,6 +132,7 @@ async def delete_rule(
 ):
     _require_confirmation(x_youros_confirm)
     try:
+        await _approve_change(rule_id, "proxy.delete", {})
         result = proxy_svc.delete_rule(rule_id)
     except proxy_svc.SecretProxyNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

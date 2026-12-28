@@ -545,3 +545,9 @@ def test_tool_executor_registers_and_executes_secret_proxy_request(tmp_path, mon
     parsed = json.loads(result_str)
     assert parsed["status_code"] == 200
     assert raw_secret not in result_str
+
+
+@pytest.fixture(autouse=True)
+def mac_approval(monkeypatch):
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)

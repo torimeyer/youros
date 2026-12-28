@@ -101,6 +101,11 @@ def test_settings_defaults_and_validation(tmp_path: Path, monkeypatch: pytest.Mo
     assert updated["review_gate_enabled"] is True
     assert updated["review_gate_reviewer"] == "codex"
     assert updated["review_gate_max_revisions"] == 3
+    for method in ("PUT", "PATCH"):
+        with monkeypatch.context() as m:
+            m.setattr("services.native_approval._authenticate", lambda reason: False)
+            assert client.request(method, "/api/settings", json={"review_gate_enabled": False}).status_code == 403
+    assert client.get("/api/settings").json()["review_gate_enabled"] is True
 
 
 def test_server_outcome_ignores_model_approved_claim():
@@ -625,3 +630,9 @@ def test_hooks_fail_closed_when_server_unreachable_or_gate_enabled(tmp_path: Pat
     )
     assert res_on.returncode == 0
     assert _git(repo, "rev-parse", "main") == main_before
+
+
+@pytest.fixture(autouse=True)
+def mac_approval(monkeypatch):
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)

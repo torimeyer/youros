@@ -2802,6 +2802,16 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
           })
         })
 
+        const selector = await screen.findByLabelText('Action to allow once')
+        fireEvent.change(selector, { target: { value: 'review.override' } })
+        vi.mocked(api.post).mockResolvedValueOnce({ action: 'review.override', seconds: 300 })
+        fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+        const revoke = await screen.findByRole('button', { name: 'Revoke exception' })
+        expect(screen.getByRole('status', { name: 'Approval exception' })).toHaveTextContent('Merge anyway')
+        vi.mocked(api.post).mockResolvedValueOnce({ action: null, seconds: 0 })
+        fireEvent.click(revoke)
+        await waitFor(() => expect(screen.queryByText('Revoke exception')).toBeNull())
+
         // Secret proxy panel
         const proxyPanel = await screen.findByTestId('secret-proxy-panel')
         expect(proxyPanel).toHaveTextContent(

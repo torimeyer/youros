@@ -709,3 +709,27 @@ def test_webhook_test_endpoint_dry_run_default_never_creates_or_spawns(webhooks_
     assert "<<<END_UNTRUSTED_WEBHOOK_PAYLOAD>>>" in data["preview_description"]
     assert create_mock.await_count == 0
     assert spawn_mock.await_count == 0
+
+
+@pytest.fixture(autouse=True)
+def mac_approval(monkeypatch):
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_reserved_before_dispatch(tmp_path, monkeypatch):
+    from services import webhooks as service
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    rule = service.create_webhook(name="Concurrency", source="github")
+    raw = b'{"action":"opened"}'
+    headers = {"x-hub-signature-256": _sign_github(rule["secret"], raw), "x-github-event": "issues"}
+
+    async def create(*args, **kwargs):
+        await asyncio.sleep(0.01)
+        return "task_1"
+
+    monkeypatch.setattr(service, "_create_webhook_task", create)
+    results = await asyncio.gather(*(service.ingest_webhook(rule["id"], raw, headers) for _ in range(4)))
+    assert sum(bool(r.get("deduplicated")) for r in results) == 3
+    assert sum(r.get("task_id") == "task_1" for r in results) == 1

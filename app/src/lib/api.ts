@@ -407,7 +407,12 @@ function patchWithSettingsBarrier<T>(path: string, body: unknown, options?: Requ
   // Short per-attempt timeout: a hung save gives up after 5s and retries
   // on a fresh connection instead of eating the full default timeout
   // before anyone notices (→2777).
-  const req = request<T>('PATCH', normalized, body, {
+  // Never resend a request that may be waiting for a native approval.
+  const needsApproval = (body as Record<string, unknown>).review_gate_enabled === false ||
+    keys.some(key => /api[_-]?key|secret|token|password|credential|private[_-]?key|mcp_servers/i.test(key))
+  const req = request<T>('PATCH', normalized, body, needsApproval ? {
+    ...options, retryOn502: 0, timeoutMs: REQUEST_TIMEOUT_MS, retryOnTimeout: false,
+  } : {
     retryOn502: 2,
     retryDelayMs: 300,
     timeoutMs: SETTINGS_SAVE_TIMEOUT_MS,

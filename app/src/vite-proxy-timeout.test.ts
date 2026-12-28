@@ -52,3 +52,11 @@ describe('dev proxy timeouts (→2626)', () => {
     expect(entry!.proxyTimeout).toBe(5000)
   })
 })
+
+it('gives Mac approval prompts time to complete', () => {
+  for (const url of [
+    '/api/agents/a/review/override', '/api/agents/a/review/confirm-requirement',
+    '/api/secrets', '/api/secrets/approval/grant', '/api/secrets/trust-sign',
+    '/api/secret-proxy/rules/sp_1', '/api/settings', '/api/webhooks/wh_1',
+  ]) expect(matchProxyEntry(url)?.proxyTimeout, url).toBeGreaterThanOrEqual(30_000)
+})

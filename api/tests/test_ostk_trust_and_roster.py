@@ -592,3 +592,12 @@ def test_pre_tool_guard_blocks_humanfile_edits_and_trust_sign(payload, tmp_path)
 def test_pre_tool_guard_allows_readonly_humanfile_and_normal_edits(payload, tmp_path):
     res = _run_pre_tool_guard(payload, tmp_path)
     assert res.returncode == 0, f"Expected allow (rc=0) for {payload}, got rc={res.returncode}, stderr={res.stderr!r}"
+
+
+@pytest.fixture(autouse=True)
+def mac_approval(monkeypatch, tmp_path):
+    target = tmp_path / "HUMANFILE"
+    target.write_text("test trust")
+    monkeypatch.setattr("services.provider_detection._resolve_humanfile_path", lambda *a, **kw: target)
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)

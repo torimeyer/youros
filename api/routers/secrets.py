@@ -1,9 +1,13 @@
+import hashlib
 import json
+from ipaddress import ip_address
+from pathlib import Path
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel
 
-from services import ostk_secrets
+from services import native_approval, ostk_secrets
+from services.remote_access import SESSION_COOKIE_NAME
 from services.ostk import ostk, OstkError
 from services import recent_deletes
 from services.settings_store import settings_store
@@ -72,6 +76,7 @@ async def set_secret(body: SecretSetRequest):
     value = body.value.strip()
     if not key or not value:
         raise HTTPException(status_code=422, detail="Both key and value are required.")
+    await native_approval.authorize("secret.save", key)
     storage = "keychain"
     message: str | None = None
     try:
@@ -105,6 +110,7 @@ async def set_secret(body: SecretSetRequest):
 async def delete_secret(key: str):
     """Delete a secret stored in the private local file."""
     cleaned = key.strip()
+    await native_approval.authorize("secret.delete", cleaned)
     local_names = set(ostk_secrets.local_secret_names())
     if cleaned in local_names:
         try:
@@ -240,7 +246,24 @@ async def sign_trust_humanfile(
 
     from services import provider_detection as _pd
 
-    return await _pd.sign_ostk_humanfile()
+    from services.ostk import get_effective_root
+
+    root = Path(get_effective_root()).resolve()
+
+    def snapshot():
+        target = _pd._resolve_humanfile_path(root, allow_home_fallback=True)
+        if not target or target.is_symlink():
+            raise HTTPException(409, "Review a regular HUMANFILE before signing.")
+        try:
+            return target, hashlib.sha256(target.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise HTTPException(409, "Cannot read HUMANFILE.") from exc
+
+    path, digest = snapshot()
+    await native_approval.authorize("trust.sign", f"{path} SHA256 {digest}")
+    if snapshot() != (path, digest) or Path(get_effective_root()).resolve() != root:
+        raise HTTPException(409, "HUMANFILE changed during approval.")
+    return await _pd.sign_ostk_humanfile(cwd=root)
 
 
 @router.get("/secrets/roster")
@@ -260,3 +283,31 @@ async def disconnect_google():
         "gemini_auth_method": "",
     })
     return {"result": "Google account disconnected"}
+
+
+class ApprovalGrant(BaseModel):
+    action: str
+
+
+@router.get("/secrets/approval/status")
+async def approval_status():
+    return native_approval.status()
+
+
+@router.post("/secrets/approval/grant")
+async def grant_approval(body: ApprovalGrant, request: Request):
+    try:
+        local = request.client and ip_address(request.client.host).is_loopback
+    except ValueError:
+        local = False
+    if (not local or request.headers.get("x-youros-confirm") != "1"
+            or request.headers.get("sec-fetch-site") == "cross-site"
+            or SESSION_COOKIE_NAME in request.cookies or "authorization" in request.headers
+            or "forwarded" in request.headers or "x-forwarded-for" in request.headers):
+        raise HTTPException(403, "Grant exceptions from local Mac settings only.")
+    return await native_approval.grant(body.action)
+
+
+@router.post("/secrets/approval/revoke")
+async def revoke_approval():
+    return native_approval.revoke()

@@ -984,6 +984,8 @@ async def test_get_settings_empty_secret_stays_empty(client, settings_file):
 
 
 @pytest.mark.asyncio
+@patch("services.native_approval._active_console", new=lambda: True)
+@patch("services.native_approval._authenticate", new=lambda reason: True)
 async def test_patch_new_anthropic_key_saves(client, settings_file):
     """A genuinely new full key value saves to disk as before."""
     with patch("services.settings_store.SETTINGS_PATH", settings_file):
@@ -1066,6 +1068,8 @@ async def test_patch_has_flag_is_never_persisted(client, settings_file):
 
 
 @pytest.mark.asyncio
+@patch("services.native_approval._active_console", new=lambda: True)
+@patch("services.native_approval._authenticate", new=lambda reason: True)
 async def test_patch_mcp_servers_with_masked_token_keeps_stored_token(client, settings_file):
     """The MCP installer reads mcp_servers from GET /settings and patches the
     whole list back. A masked auth_token in that round trip must be replaced
@@ -1093,6 +1097,8 @@ async def test_patch_mcp_servers_with_masked_token_keeps_stored_token(client, se
 
 
 @pytest.mark.asyncio
+@patch("services.native_approval._active_console", new=lambda: True)
+@patch("services.native_approval._authenticate", new=lambda reason: True)
 async def test_patch_mcp_servers_new_entry_with_real_token_saves(client, settings_file):
     """Adding a brand new server with a real token still saves normally."""
     with patch("services.settings_store.SETTINGS_PATH", settings_file):

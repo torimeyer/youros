@@ -285,6 +285,8 @@ export default defineConfig({
       // Keys starting with "^" are RegExps in vite, and these entries must
       // sit ABOVE '/api' because vite picks the first matching key in
       // insertion order.
+      // A native approval may wait up to 20 seconds for the Mac owner.
+      '^/api/(?:secrets|secret-proxy/rules|settings|webhooks|agents/[^/]+/review/(?:confirm-requirement|override))(?:[/?]|$)': createLongRunningApiProxy('mac-approval'),
       '^/api/.+/suggest(\\?|$)': createLongRunningApiProxy('ai-suggest'),
       '^/api/agents/[^/]+/nudges(\\?|$)': createLongRunningApiProxy('agent-nudges'),
       '^/api/specs/.+/cross-critique(\\?|$)': createLongRunningApiProxy('spec-cross-critique'),

@@ -6,6 +6,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from services.native_approval import authorize
 from services import recent_deletes, webhooks as webhooks_svc
 
 router = APIRouter(tags=["webhooks"])
@@ -78,6 +79,7 @@ async def create_webhook(
 ):
     _require_confirmation(x_youros_confirm, body.confirm)
     try:
+        await authorize("webhook.create", f"{body.source} / {body.action} / {body.name}")
         return webhooks_svc.create_webhook(
             name=body.name,
             source=body.source,
@@ -104,6 +106,10 @@ async def update_webhook(
     updates = body.model_dump(exclude_unset=True)
     updates.pop("confirm", None)
     try:
+        before = webhooks_svc.get_webhook(webhook_id)
+        await authorize("webhook.edit", f"{webhook_id} / {updates.get('action') or before['action']} / {before['name']}")
+        if webhooks_svc.get_webhook(webhook_id) != before:
+            raise HTTPException(409, "Webhook changed during approval.")
         return webhooks_svc.update_webhook(webhook_id, updates)
     except webhooks_svc.WebhookNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -118,6 +124,7 @@ async def delete_webhook(
 ):
     _require_confirmation(x_youros_confirm)
     try:
+        await authorize("webhook.delete", webhook_id)
         result = webhooks_svc.delete_webhook(webhook_id)
     except webhooks_svc.WebhookNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

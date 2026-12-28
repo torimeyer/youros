@@ -65,7 +65,101 @@ function extractError(err: unknown, fallback: string): string {
   return fallback
 }
 
+const approvalActions: Record<string, string> = {
+  'review.confirm': 'Confirm a review requirement',
+  'review.override': 'Merge anyway',
+  'review.disable': 'Turn off independent review',
+  'trust.sign': 'Sign HUMANFILE',
+  'proxy.create': 'Create a secret proxy rule',
+  'proxy.edit': 'Edit a secret proxy rule',
+  'proxy.delete': 'Delete a secret proxy rule',
+  'settings.credentials': 'Change credentials in settings',
+  'secret.save': 'Save or replace a secret',
+  'secret.delete': 'Delete a secret',
+  'webhook.create': 'Create a webhook',
+  'webhook.edit': 'Edit a webhook',
+  'webhook.delete': 'Delete a webhook',
+}
+
+type ExceptionStatus = { action: string | null; seconds: number }
+
+function ApprovalSettings() {
+  const [action, setAction] = useState('')
+  const [active, setActive] = useState<ExceptionStatus | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const current = active?.action
+
+  useEffect(() => {
+    if (busy) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout>
+    async function refresh() {
+      try {
+        const result = await api.get<ExceptionStatus>('/secrets/approval/status')
+        if (!cancelled) setActive(result)
+      } catch {
+        if (!cancelled) setError('Could not check approval status. Revoke any outstanding exception to be safe.')
+      }
+      if (!cancelled) timer = setTimeout(refresh, current ? 1000 : 15000)
+    }
+    if (current) timer = setTimeout(refresh, 1000)
+    else void refresh()
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [busy, current])
+
+  async function change(grant: boolean) {
+    setBusy(true)
+    setError('')
+    try {
+      const result = await api.post<ExceptionStatus>(
+        grant ? '/secrets/approval/grant' : '/secrets/approval/revoke',
+        grant ? { action } : {},
+        { headers: { 'X-YourOS-Confirm': '1' } },
+      )
+      setActive(result)
+      setAction('')
+    } catch (err) {
+      setError(extractError(err, 'Could not change approval settings.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
+      <h2 className="text-base font-semibold">Mac approvals</h2>
+      <p className="text-sm">
+        Sensitive changes require Touch ID or your Mac password. You can approve one action in advance.
+        Any local app or agent can use it on any matching target within five minutes. Only do this when you know what will run next.
+      </p>
+      {active?.action ? (
+        <p role="status" aria-label="Approval exception" className="font-medium text-amber-700 dark:text-amber-300">
+          {approvalActions[active.action]} allowed once. Expires in {Math.floor(active.seconds / 60)}:{String(active.seconds % 60).padStart(2, '0')}.
+        </p>
+      ) : (
+        <select aria-label="Action to allow once" className="rounded-lg border bg-transparent p-2 max-w-full"
+          value={action} disabled={busy} onChange={event => setAction(event.target.value)}>
+          <option value="">Choose an action</option>
+          {Object.entries(approvalActions).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
+      )}
+      <div className="flex gap-3">
+        {!current && <button type="button" disabled={!action || busy} onClick={() => void change(true)}
+          className="rounded-lg px-3 py-2 bg-blue-600 text-white disabled:opacity-50">Allow once</button>}
+        {(current || error) && <button type="button" disabled={busy} onClick={() => void change(false)}
+          className="rounded-lg border px-3 py-2">Revoke exception</button>}
+      </div>
+      {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
+    </section>
+  )
+}
+
 export default function SecretProxyPanel() {
+  return <><ApprovalSettings /><ProxyRules /></>
+}
+
+function ProxyRules() {
   const [rules, setRules] = useState<SecretProxyRule[]>([])
   const [secretNames, setSecretNames] = useState<string[]>([])
   const [loading, setLoading] = useState(true)

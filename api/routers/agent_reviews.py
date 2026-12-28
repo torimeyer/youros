@@ -20,7 +20,7 @@ from fastapi import APIRouter, Body, Header, HTTPException, Query, Response
 from pydantic import BaseModel
 
 from services.event_bus import AGENT_COMPLETED, bus as event_bus
-from services.remote_access import is_remote_request, remote_device_id
+from services.native_approval import authorize
 from services.review_gate import (
     canonical_repo_path,
     carry_forward_confirmations,
@@ -705,6 +705,12 @@ async def get_agent_review_diff_endpoint(
     )
 
 
+async def _check_approved_head(repo_root: Path, branch: str, expected: str):
+    current = await asyncio.to_thread(_git_stdout, repo_root, "rev-parse", "--verify", f"refs/heads/{branch}")
+    if not current or current != expected:
+        raise HTTPException(409, "The branch changed. Review its current commit first.")
+
+
 @router.post("/agents/{name}/review/confirm-requirement")
 async def confirm_agent_review_requirement_endpoint(
     name: str,
@@ -718,10 +724,10 @@ async def confirm_agent_review_requirement_endpoint(
         )
     canonical, _meta, repo_root, branch_name, _wt_path = _resolve_agent_branch_context(name)
 
-    actor = "local UI request"
-    if is_remote_request():
-        dev_id = remote_device_id()
-        actor = f"paired device ({dev_id})" if dev_id else "paired device"
+    actor = await authorize(
+        "review.confirm", f"{branch_name} at {body.head_sha}, requirement {body.requirement_id}, round {body.round_index}"
+    )
+    await _check_approved_head(repo_root, branch_name, body.head_sha)
 
     try:
         updated = await asyncio.to_thread(
@@ -829,16 +835,14 @@ async def override_agent_review_endpoint(
             detail=f"Branch '{branch_name}' was not found in {repo_root}.",
         )
 
+    actor = await authorize("review.override", f"{branch_name} at {head_sha} in {repo_root}")
+    await _check_approved_head(repo_root, branch_name, head_sha)
+
     # Cancel any in-flight review task on this branch so it does not overwrite state unexpectedly.
     key = review_key(repo_root, branch_name)
     active = _ACTIVE_REVIEW_TASKS.get(key)
     if active is not None and not active.done():
         active.cancel()
-
-    actor = "local request"
-    if is_remote_request():
-        dev_id = remote_device_id()
-        actor = f"paired device ({dev_id})" if dev_id else "paired device"
 
     existing = load_record(repo_root, branch_name)
     task_id, spec_path, _, _ = _resolve_spec_and_task(canonical, meta, existing)

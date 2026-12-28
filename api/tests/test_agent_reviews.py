@@ -102,6 +102,10 @@ def test_agent_reviews_endpoints_status_get_post_and_override(
         )
         assert bad_ov.status_code == 400
 
+        with patch("services.native_approval._authenticate", return_value=False):
+            denied = client.post(f"/api/agents/{agent_name}/review/override", json={"reason": "manual"})
+            assert denied.status_code == 403
+
         # 5. Valid override records exact head_sha and actor
         ok_ov = client.post(
             f"/api/agents/{agent_name}/review/override",
@@ -111,7 +115,7 @@ def test_agent_reviews_endpoints_status_get_post_and_override(
         ov_data = ok_ov.json()
         assert ov_data["override"]["head_sha"] == head_sha
         assert ov_data["override"]["reason"] == "Checked manually"
-        assert ov_data["override"]["actor"] == "local request"
+        assert ov_data["override"]["actor"] == "Mac owner"
 
         # 6. GET /api/agents/{name}/review returns the persisted record
         got = client.get(f"/api/agents/{agent_name}/review")
@@ -273,6 +277,7 @@ def test_confirm_requirement_round_pinned_and_promotes_to_approved(
         hc = updated["rounds"][0]["requirements"][1]["human_confirmation"]
         assert hc["note"] == "Checked desktop and mobile previews"
         assert hc["head_sha"] == head_sha
+        assert hc["confirmed_by"] == "Mac owner"
     finally:
         agents_mod.agent_metadata.pop(agent_name, None)
 
@@ -374,3 +379,9 @@ def test_preview_url_settings_validation(tmp_path: Path, monkeypatch: pytest.Mon
     assert status["visual_preview_enabled"] is True
     assert status["preview_url"] == "http://127.0.0.1:4173"
     assert isinstance(status["playwright_available"], bool)
+
+
+@pytest.fixture(autouse=True)
+def mac_approval(monkeypatch):
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)
