@@ -1644,6 +1644,10 @@ export default function Tasks() {
   const taskVirtualizer = useWindowVirtualizer({
     count: flatTasks.length,
     estimateSize: () => 72,
+    // Remember each row's height by task, not by position. Without this, sorting
+    // or filtering gives a tall row the height of whatever was there before,
+    // and rows overlap.
+    getItemKey: (index) => flatTasks[index]?.id ?? index,
     overscan: 10,
     scrollMargin: taskListScrollMargin,
   });

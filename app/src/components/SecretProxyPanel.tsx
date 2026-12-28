@@ -133,18 +133,18 @@ function ApprovalSettings() {
   }
 
   return (
-    <section className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
-      <h2 className="text-base font-semibold">Mac approvals</h2>
-      <p className="text-sm">
+    <section className="bg-white dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 rounded-xl space-y-3.5">
+      <h2 className="text-base font-semibold text-slate-900 dark:text-white">Mac approvals</h2>
+      <p className="text-xs text-slate-500 dark:text-slate-400">
         Sensitive changes require Touch ID or your Mac password. You can approve one action in advance.
         Any local app or agent can use it on any matching target within five minutes. Only do this when you know what will run next.
       </p>
       {active?.action ? (
-        <p role="status" aria-label="Approval exception" className="font-medium text-amber-700 dark:text-amber-300">
+        <p role="status" aria-label="Approval exception" className="text-sm font-medium text-amber-700 dark:text-amber-300">
           {approvalActions[active.action]} allowed once. Expires in {Math.floor(active.seconds / 60)}:{String(active.seconds % 60).padStart(2, '0')}.
         </p>
       ) : (
-        <select aria-label="Action to allow once" className="rounded-lg border bg-transparent p-2 max-w-full"
+        <select aria-label="Action to allow once" className="w-full rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
           value={action} disabled={busy} onChange={event => setAction(event.target.value)}>
           <option value="">Choose an action</option>
           {Object.entries(approvalActions).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
@@ -152,11 +152,11 @@ function ApprovalSettings() {
       )}
       <div className="flex gap-3">
         {!current && <button type="button" disabled={!action || busy} onClick={() => void change(true)}
-          className="rounded-lg px-3 py-2 bg-blue-600 text-white disabled:opacity-50">Allow once</button>}
+          className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-medium transition-colors">Allow once</button>}
         {(current || error) && <button type="button" disabled={busy} onClick={() => void change(false)}
-          className="rounded-lg border px-3 py-2">Revoke exception</button>}
+          className="px-3.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">Revoke exception</button>}
       </div>
-      {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
+      {error && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
     </section>
   )
 }

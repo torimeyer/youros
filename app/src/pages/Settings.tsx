@@ -53,6 +53,7 @@ import {
   unregisterNativeApnsPush,
 } from '../lib/nativeBridge';
 import { isDemoMode, useDemoMode } from '../lib/demoMode';
+import { ResizableTextarea } from '../components/ui/ResizableTextarea';
 
 const PUSH_OPT_OUT_FALLBACK_KEY = 'youros_native_push_opted_out';
 const DISCONNECT_OFFLINE_WARNING =
@@ -2500,14 +2501,14 @@ export default function Settings() {
               </div>
             )}
 
-            <textarea
+            <ResizableTextarea
               aria-label="Your standing instructions"
               value={standingInstructions}
               onChange={(e) => setStandingInstructions(e.target.value)}
               rows={4}
               data-testid="standing-instructions-textarea"
               placeholder="For example: always explain things in plain language, prefer Google Calendar over iCal, keep replies short unless I ask for detail."
-              className="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-500 resize-y focus:outline-none focus:border-blue-500 transition-colors"
+              className="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 transition-colors"
             />
             <div className="flex items-center gap-3 mt-2.5">
               <button
@@ -2634,14 +2635,14 @@ export default function Settings() {
                 return null;
               })()}
 
-              <textarea
+              <ResizableTextarea
                 aria-label="Saved memory"
                 data-testid="memory-editor"
                 value={memoryContent}
                 onChange={(e) => setMemoryContent(e.target.value)}
                 placeholder="Facts you ask me to remember will show up here."
                 rows={5}
-                className="w-full rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-800 dark:text-slate-200 px-3 py-2 font-mono resize-y focus:outline-none focus:ring-1 focus:ring-blue-500"
+                className="w-full rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-800 dark:text-slate-200 px-3 py-2 font-mono focus:outline-none focus:ring-1 focus:ring-blue-500"
               />
               <div className="mt-2.5 flex items-center gap-3">
                 <button
