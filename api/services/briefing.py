@@ -324,6 +324,7 @@ def _render_briefing_from_facts(facts: dict) -> str:
         paragraphs.append("Your calendar is clear today.")
 
     # Yesterday recap: its own paragraph, each title on its own bullet.
+    # Only include this section when at least one task was closed yesterday.
     closed = facts.get("closed_yesterday") or []
     if closed:
         if len(closed) == 1:
@@ -338,8 +339,6 @@ def _render_briefing_from_facts(facts: dict) -> str:
                 )
             else:
                 paragraphs.append(f"{len(closed)} tasks closed yesterday:\n{bullet_lines}")
-    else:
-        paragraphs.append("No tasks closed yesterday.")
 
     # Paragraph 2: top task to work on.
     p2_parts: list[str] = []
@@ -551,6 +550,9 @@ _NO_REPLY_SENDER_TOKENS: tuple[str, ...] = (
     "notifications@",
     "receipts@",
     "orders@",
+    "billing@",
+    "invoices@",
+    "shipping@",
     "automated@",
     "jobalerts-",
     "updates-noreply",
@@ -644,15 +646,18 @@ def is_actionable_for_reply(email: dict) -> bool:
     confirmations, school notifications, credit card statements. Those
     are not things the user replies to. This helper filters them out.
 
-    Heuristics (skip unless at least one KEEP signal is present):
-      * Sender is a no-reply / notifications / mailer-daemon address.
+    Hard exclusions (evaluated FIRST, before any action-phrase matching):
+      * Sender is a no-reply / notifications / automated / mailer-daemon
+        address.
       * Subject matches a transactional phrase like "Receipt", "Your
-        order", "Payment received".
-      * Sender domain is a known transactional domain.
+        order", "Payment received", "has shipped".
+      * Sender domain is a known transactional domain, transactional
+        subdomain (receipts/orders/invoices/billing), or bulk/marketing
+        subdomain.
       * Gmail flagged the message with a ``List-Unsubscribe`` header
         (bulk / marketing).
 
-    KEEP signals that win over the skip list:
+    Positive signals (evaluated only after the exclusion checks pass):
       * Subject starts with ``Re:`` or ``Fwd:``.
       * Subject ends with a question mark.
       * Snippet / body contains an explicit action phrase like
@@ -676,18 +681,9 @@ def is_actionable_for_reply(email: dict) -> bool:
         if not from_name:
             from_name = from_raw.split("<", 1)[0].strip() or from_raw
 
-    # ---- KEEP signals first. A positive signal trumps the skip list. ----
-    for pat in _KEEP_SUBJECT_PATTERNS:
-        if pat.search(subject):
-            return True
-    if subject.rstrip().endswith("?"):
-        return True
-    haystack = f"{subject}\n{snippet}".lower()
-    for phrase in _KEEP_BODY_PHRASES:
-        if phrase in haystack:
-            return True
-
-    # ---- Skip: no-reply sender tokens anywhere in the address. ----
+    # ---- Skip FIRST: automated / no-reply senders, transactional subjects,
+    # transactional/bulk domains, and List-Unsubscribe mail must NEVER be
+    # rescued by action phrases like "let me know" or "please confirm". ----
     local_part = from_email.split("@", 1)[0] if "@" in from_email else from_email
     domain_part = from_email.split("@", 1)[1] if "@" in from_email else ""
     full_addr = from_email
@@ -728,6 +724,17 @@ def is_actionable_for_reply(email: dict) -> bool:
         for k in hdrs.keys():
             if k.lower() == "list-unsubscribe":
                 return False
+
+    # ---- KEEP signals (only after exclusion checks pass). ----
+    for pat in _KEEP_SUBJECT_PATTERNS:
+        if pat.search(subject):
+            return True
+    if subject.rstrip().endswith("?"):
+        return True
+    haystack = f"{subject}\n{snippet}".lower()
+    for phrase in _KEEP_BODY_PHRASES:
+        if phrase in haystack:
+            return True
 
     # Default: no skip trigger fired and no explicit keep either. Lean
     # toward KEEP so real human email from an unknown contact still

@@ -631,6 +631,15 @@ export function Sidebar() {
     }
   }, [])
 
+  const connectionStatusLabel =
+    healthState === 'healthy'
+      ? 'Connected'
+      : healthState === 'starting'
+      ? 'Starting...'
+      : healthState === 'down'
+      ? 'Reconnecting...'
+      : 'Connecting...'
+
   const dotTooltip = (() => {
     if (healthState === null) return 'Connecting...'
     if (healthState === 'healthy') {
@@ -1084,7 +1093,7 @@ export function Sidebar() {
         </button>
       </div>
 
-      {/* Backend status indicator */}
+      {/* Connection status indicator */}
       <div className="px-5 pt-3 pb-2 border-t border-slate-800/50 flex flex-col gap-1.5">
         {statusDotStyle === 'badges' ? (
           <span
@@ -1102,10 +1111,10 @@ export function Sidebar() {
                 : 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300'
             }`}
           >
-            Backend {healthState === null ? '' : healthState === 'healthy' ? 'up' : healthState === 'starting' ? 'starting up' : healthState === 'checking' ? 'checking' : 'down'}
+            {connectionStatusLabel}
           </span>
         ) : (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2" title={dotTooltip}>
             <span
               data-testid="backend-status-dot"
               title={dotTooltip}
@@ -1121,7 +1130,7 @@ export function Sidebar() {
                   : 'bg-red-400'
               }`}
             />
-            <span className="text-xs text-slate-500">Backend</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">{connectionStatusLabel}</span>
           </div>
         )}
       </div>

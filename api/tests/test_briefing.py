@@ -1479,18 +1479,70 @@ def test_is_actionable_for_reply_skips_known_transactional_domain():
     assert bf.is_actionable_for_reply(msg) is False
 
 
-def test_is_actionable_for_reply_action_phrase_keeps_even_if_transactional_subject():
-    """If a sender with a transactional-looking subject actually asks a
-    question, keep the card. The user asking "can you confirm ..." in
-    the body is a strong KEEP signal.
+def test_is_actionable_for_reply_excludes_noreply_and_receipts_even_with_action_phrases():
+    """Automated no-reply senders, transactional subjects, transactional
+    domains, and List-Unsubscribe mail must NEVER be rescued by action
+    phrases like 'let me know' or 'please confirm' in the snippet/body.
+    """
+    import services.briefing as bf
+
+    excluded_cases = [
+        {
+            "subject": "Final receipt for your order",
+            "from_name": "DoorDash",
+            "from_email": "no-reply@doordash.com",
+            "snippet": "Please confirm your delivery experience or let me know how we did.",
+        },
+        {
+            "subject": "Your receipt from Acme Store",
+            "from_name": "Acme Support",
+            "from_email": "support@acmestore.example",
+            "snippet": "Thanks for shopping! Let me know if you have any questions.",
+        },
+        {
+            "subject": "Order confirmation #9912",
+            "from_name": "Widget Co",
+            "from_email": "hello@widgetco.example",
+            "snippet": "Please confirm your shipping address if anything looks wrong.",
+        },
+        {
+            "subject": "Account notification?",
+            "from_name": "Service Alerts",
+            "from_email": "noreply@service.example",
+            "snippet": "Can you please confirm your email preferences?",
+        },
+        {
+            "subject": "Weekly update",
+            "from_name": "Billing Team",
+            "from_email": "billing@vendor.example",
+            "snippet": "Let me know if you need an updated copy of your invoice.",
+        },
+        {
+            "subject": "Spring sale?",
+            "from_name": "Newsletter",
+            "from_email": "news@shop.example",
+            "snippet": "Let me know what you think of our new collection!",
+            "headers": {"List-Unsubscribe": "<mailto:unsub@shop.example>"},
+        },
+    ]
+
+    for msg in excluded_cases:
+        assert bf.is_actionable_for_reply(msg) is False, (
+            f"Automated/transactional email leaked through: {msg}"
+        )
+
+
+def test_is_actionable_for_reply_keeps_human_action_phrase():
+    """A real human email (non-transactional sender/subject) with an action
+    phrase like 'let me know' or 'please confirm' is still kept.
     """
     import services.briefing as bf
 
     msg = {
-        "subject": "Your order",
+        "subject": "Quick check-in on Thursday",
         "from_name": "Real Person",
         "from_email": "person@personal.example",
-        "snippet": "Hi, can you confirm the address for your order?",
+        "snippet": "Hi, please confirm if 2pm works or let me know another time.",
     }
     assert bf.is_actionable_for_reply(msg) is True
 
@@ -1639,9 +1691,10 @@ async def test_briefing_cannot_invent_tasks_when_nothing_happened(tmp_path):
             f"briefing hallucinated the phrase {phrase!r}. Full output:\n{briefing}"
         )
 
-    # With nothing happening, the output should explicitly say so, not
-    # try to fill space.
-    assert "No tasks closed yesterday" in briefing
+    # When zero tasks closed yesterday, omit the negative filler line instead
+    # of printing "No tasks closed yesterday.".
+    assert "No tasks closed yesterday" not in briefing
+    assert "closed yesterday" not in briefing.lower()
     assert "No high-priority tasks are open right now" in briefing
 
 

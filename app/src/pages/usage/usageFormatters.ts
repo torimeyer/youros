@@ -75,6 +75,28 @@ export function formatCountdownUntil(epochSeconds: number | null | undefined, no
   return `Resets ${d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}`
 }
 
+export function getQuotaBarColor(usedPercent: number | null | undefined): string {
+  if (usedPercent === null || usedPercent === undefined || !Number.isFinite(usedPercent)) {
+    return 'bg-slate-400 dark:bg-slate-600'
+  }
+  const pct = Math.min(100, Math.max(0, Math.round(usedPercent)))
+  if (pct >= 100) return 'bg-red-600 dark:bg-red-500'
+  if (pct >= 90) return 'bg-orange-500 dark:bg-orange-400'
+  if (pct >= 70) return 'bg-amber-500 dark:bg-amber-400'
+  return 'bg-blue-600 dark:bg-blue-500'
+}
+
+export function getQuotaPercentTextColor(usedPercent: number | null | undefined): string {
+  if (usedPercent === null || usedPercent === undefined || !Number.isFinite(usedPercent)) {
+    return 'text-slate-600 dark:text-slate-400'
+  }
+  const pct = Math.min(100, Math.max(0, Math.round(usedPercent)))
+  if (pct >= 100) return 'text-red-700 dark:text-red-400'
+  if (pct >= 90) return 'text-orange-700 dark:text-orange-400'
+  if (pct >= 70) return 'text-amber-700 dark:text-amber-400'
+  return 'text-blue-700 dark:text-blue-400'
+}
+
 const MODEL_COLORS: Record<string, string> = {
   'claude-sonnet-4-5-20250929': 'bg-purple-500',
   'claude-opus-4-5-20250929': 'bg-pink-500',

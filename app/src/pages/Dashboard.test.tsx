@@ -128,13 +128,14 @@ describe("Dashboard Today's Focus and loading skeleton", () => {
     expect(summaryCalls).toHaveLength(0)
   })
 
-  it('renders the Welcome heading before the Briefing banner in DOM order', async () => {
+  it('renders a single time-of-day greeting heading before the Briefing banner in DOM order', async () => {
     renderDashboard()
-    const heading = await screen.findByRole('heading', { name: /Welcome to ToriOS/i })
+    const heading = await screen.findByRole('heading', { level: 1, name: /^Good (morning|afternoon|evening)$/i })
     const briefing = await screen.findByTestId('widget-briefing')
     expect(
       heading.compareDocumentPosition(briefing) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
+    expect(screen.queryByText(/Welcome to ToriOS/i)).toBeNull()
   })
 
   it('renders skeleton blocks while briefing is loading', () => {
@@ -1647,5 +1648,164 @@ describe('Unified Mission Control Fleet Strip on Dashboard (→3094)', () => {
     expect(within(quickLaunchWidget).getByText('Open Chat')).toBeInTheDocument()
   })
 })
+
+describe('Dashboard polish: single greeting, focus above suggestions, and pick up where you left off', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockNavigate.mockClear()
+    localStorage.clear()
+    localStorage.setItem('myos-tour-complete', 'true')
+    useAppStore.setState({
+      chatOpen: false,
+      osName: 'yourOS',
+      darkMode: true,
+      showTour: false,
+      greetingStyle: 'time',
+      dashboardWidgets: [...DEFAULT_DASHBOARD_WIDGETS],
+    })
+  })
+
+  it('shows one calm time-of-day greeting with today date subtitle and omits duplicate greeting inside the briefing card', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/dashboard') return Promise.resolve(mockDashboardData)
+      if (path === '/dashboard/compounds') return Promise.resolve(mockCompoundsData)
+      if (path === '/briefing') {
+        return Promise.resolve({
+          show: true,
+          briefing: 'Two focus tasks lined up for today.',
+          action_items: [],
+        })
+      }
+      if (path === '/sessions/chats') return Promise.resolve({ chats: [] })
+      return Promise.resolve({})
+    })
+
+    renderDashboard()
+
+    const heading = await screen.findByRole('heading', {
+      level: 1,
+      name: /^Good (morning|afternoon|evening)$/,
+    })
+    expect(heading).toBeInTheDocument()
+    expect(screen.queryByText(/Welcome to/i)).toBeNull()
+
+    const expectedDate = new Date().toLocaleDateString('en-US', {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+    })
+    expect(screen.getByTestId('dashboard-greeting-subtitle')).toHaveTextContent(expectedDate)
+
+    const briefing = await screen.findByTestId('widget-briefing')
+    expect(within(briefing).getByText('Briefing')).toBeInTheDocument()
+    expect(within(briefing).queryByText(/^Good (morning|afternoon|evening)$/i)).toBeNull()
+  })
+
+  it('renders Today\'s Focus above Smart suggestions in DOM order by default', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          nudges: [
+            {
+              id: 'nudge-1',
+              title: 'Follow up with design team',
+              reason: 'Thread has been quiet for 2 days',
+              action_label: 'Draft reply',
+            },
+          ],
+        }),
+    } as unknown as Response)
+
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/dashboard') return Promise.resolve(mockDashboardData)
+      if (path === '/dashboard/compounds') return Promise.resolve(mockCompoundsData)
+      if (path === '/briefing') return Promise.resolve({ show: false, briefing: null })
+      if (path === '/sessions/chats') return Promise.resolve({ chats: [] })
+      return Promise.resolve({})
+    })
+
+    try {
+      renderDashboard()
+
+      const focusCard = await screen.findByTestId('widget-todays-focus')
+      const nudgesCard = await screen.findByTestId('smart-nudges-card')
+      expect(
+        focusCard.compareDocumentPosition(nudgesCard) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('shows the compact Pick up where you left off card for the most recent chat and navigates to /chat', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/dashboard') return Promise.resolve(mockDashboardData)
+      if (path === '/dashboard/compounds') return Promise.resolve(mockCompoundsData)
+      if (path === '/briefing') return Promise.resolve({ show: false, briefing: null })
+      if (path === '/sessions/chats') {
+        return Promise.resolve({
+          chats: [
+            {
+              key: 'claude:older',
+              source: 'claude',
+              id: 'older',
+              provider: 'claude',
+              app: 'Claude Code',
+              title: 'Older architecture chat',
+              project: 'torios',
+              last_active_at: '2026-12-28T10:00:00Z',
+              age_seconds: 3600,
+              state: 'earlier',
+              background: false,
+            },
+            {
+              key: 'gemini:newest',
+              source: 'gemini-cli',
+              id: 'newest',
+              provider: 'gemini',
+              app: 'Gemini CLI',
+              title: 'Polish Dashboard greeting and layout',
+              project: 'torios',
+              last_active_at: '2026-12-28T17:20:00Z',
+              age_seconds: 300,
+              state: 'open',
+              background: false,
+            },
+          ],
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderDashboard()
+
+    const card = await screen.findByTestId('pickup-last-chat-card')
+    expect(within(card).getByText('Pick up where you left off')).toBeInTheDocument()
+    expect(within(card).getByText('Polish Dashboard greeting and layout')).toBeInTheDocument()
+    expect(within(card).getByTestId('pickup-last-chat-meta')).toHaveTextContent('Gemini · Quiet for 5m')
+
+    fireEvent.click(within(card).getByTestId('pickup-last-chat-btn'))
+    expect(mockNavigate).toHaveBeenCalledWith('/chat')
+  })
+
+  it('omits the Pick up where you left off card cleanly when no recent chats exist or the fetch fails', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/dashboard') return Promise.resolve(mockDashboardData)
+      if (path === '/dashboard/compounds') return Promise.resolve(mockCompoundsData)
+      if (path === '/briefing') return Promise.resolve({ show: false, briefing: null })
+      if (path === '/sessions/chats') return Promise.reject(new Error('offline'))
+      return Promise.resolve({})
+    })
+
+    renderDashboard()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('widget-todays-focus')).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('pickup-last-chat-card')).toBeNull()
+  })
+})
+
 
 

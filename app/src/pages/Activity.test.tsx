@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import Activity from './Activity'
+import Activity, { isHousekeepingEvent, formatFriendlyEventTitle } from './Activity'
 import { buildStream, groupByDay, bundleEntries, isInternalAgent } from '../lib/activityStream'
 import { useAppStore } from '../stores/app'
 import { useWebSocket } from '../hooks/useWebSocket'
@@ -945,6 +945,166 @@ describe('Activity page – WebSocket live updates', () => {
     // Row should have the agent kind on it
     const row = screen.getByTestId('stream-row')
     expect(row).toHaveAttribute('data-kind', 'agent.finished')
+  })
+})
+
+// ─── Housekeeping filter, friendly titles, and overflow menu tests ───────────
+
+describe('isHousekeepingEvent', () => {
+  it('detects routine maintenance events by event name or label', () => {
+    expect(isHousekeepingEvent({ event: 'reap_row', label: 'Reap Row', category: 'system' })).toBe(true)
+    expect(isHousekeepingEvent({ event: 'daemon.reap_row', label: '', category: 'system' })).toBe(true)
+    expect(isHousekeepingEvent({ event: 'db.vacuum', label: 'Vacuum', category: 'system' })).toBe(true)
+    expect(isHousekeepingEvent({ event: 'memory.gc', label: 'GC', category: 'system' })).toBe(true)
+    expect(isHousekeepingEvent({ event: 'system.heartbeat', label: 'Heartbeat', category: 'system' })).toBe(true)
+    expect(isHousekeepingEvent({ event: 'audit.prune', label: 'Prune', category: 'system' })).toBe(true)
+    expect(isHousekeepingEvent({ event: 'wal.checkpoint', label: 'Checkpoint', category: 'system' })).toBe(true)
+    expect(isHousekeepingEvent({ event: 'housekeeping.run', label: 'Housekeeping', category: 'system' })).toBe(true)
+  })
+
+  it('does not treat user-facing events as housekeeping', () => {
+    expect(isHousekeepingEvent({ event: 'spec_updated', label: 'Spec updated', category: 'task' })).toBe(false)
+    expect(isHousekeepingEvent({ event: 'turn.file_edit', label: 'Chat file edit', category: 'chat' })).toBe(false)
+    expect(isHousekeepingEvent({
+      key: 'k1',
+      kind: 'task.closed',
+      summary: 'Closed: Clean up vacuum logs',
+      icon: 'check_circle',
+      palette: 'emerald',
+      timestamp: '2026-06-01T10:00:00Z',
+      raw: {
+        timestamp: '2026-06-01T10:00:00Z',
+        event: 'task.closed',
+        label: 'Task closed',
+        category: 'task',
+        detail: 'Clean up vacuum logs',
+      },
+    })).toBe(false)
+  })
+})
+
+describe('formatFriendlyEventTitle', () => {
+  it('maps common technical event names to plain English', () => {
+    expect(formatFriendlyEventTitle({ event: 'reap_row', label: 'Reap Row' })).toBe('Cleaned up expired record')
+    expect(formatFriendlyEventTitle({ event: 'task_closed', label: 'task_closed' })).toBe('Completed a task')
+    expect(formatFriendlyEventTitle({ event: 'agent_spawned', label: '' })).toBe('Started an agent')
+    expect(formatFriendlyEventTitle({ event: 'spec_updated', label: 'spec_updated' })).toBe('Updated a plan')
+    expect(formatFriendlyEventTitle({ event: 'db.vacuum', label: '' })).toBe('Optimized local database')
+  })
+
+  it('falls back to readable sentence case for unknown snake_case events', () => {
+    expect(formatFriendlyEventTitle({ event: 'custom_sync_event', label: 'custom_sync_event' })).toBe('Custom sync event')
+    expect(formatFriendlyEventTitle({ event: 'workspace.index_refresh', label: '' })).toBe('Workspace index refresh')
+  })
+})
+
+describe('Activity page - housekeeping filter and overflow menu', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useAppStore.setState({ chatOpen: true, osName: 'yourOS', darkMode: true })
+  })
+
+  it('hides Reap Row and other housekeeping events by default and reveals them via the toggle', async () => {
+    const events = [
+      {
+        timestamp: '2026-06-01T12:00:00Z',
+        event: 'task.closed',
+        label: 'Task closed',
+        category: 'task',
+        detail: '→200 Ship activity cleanup',
+      },
+      {
+        timestamp: '2026-06-01T11:55:00Z',
+        event: 'reap_row',
+        label: 'Reap Row',
+        category: 'system',
+        detail: 'table=sessions id=42',
+      },
+      {
+        timestamp: '2026-06-01T11:50:00Z',
+        event: 'db.vacuum',
+        label: 'Vacuum',
+        category: 'system',
+        detail: 'db=audit.db',
+      },
+    ]
+    mockedApiGet.mockResolvedValue({ events, count: events.length })
+    const user = userEvent.setup()
+    renderActivity()
+
+    await waitFor(() => {
+      expect(screen.getByText('Closed: Ship activity cleanup')).toBeInTheDocument()
+    })
+
+    // Housekeeping events must be hidden by default
+    expect(screen.queryByText('Reap Row')).not.toBeInTheDocument()
+    expect(screen.queryByText('Cleaned up expired record')).not.toBeInTheDocument()
+    expect(screen.queryByText('Optimized local database')).not.toBeInTheDocument()
+
+    // Toggle shows count of hidden maintenance events
+    const toggleBtn = screen.getByTestId('toggle-system-events')
+    expect(toggleBtn).toHaveTextContent('Show system maintenance (2)')
+
+    // Clicking the toggle reveals them with friendly plain-English labels
+    await user.click(toggleBtn)
+    await waitFor(() => {
+      expect(screen.getByText('Cleaned up expired record')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Optimized local database')).toBeInTheDocument()
+    expect(screen.getByTestId('toggle-system-events')).toHaveTextContent('Hide system maintenance')
+
+    // Clicking again hides them
+    await user.click(screen.getByTestId('toggle-system-events'))
+    expect(screen.queryByText('Cleaned up expired record')).not.toBeInTheDocument()
+  })
+
+  it('translates snake_case non-housekeeping events into plain English', async () => {
+    const events = [
+      {
+        timestamp: '2026-06-01T12:00:00Z',
+        event: 'spec_updated',
+        label: 'spec_updated',
+        category: 'task',
+        detail: 'file=roadmap.md',
+      },
+    ]
+    mockedApiGet.mockResolvedValue({ events, count: 1 })
+    renderActivity()
+
+    await waitFor(() => {
+      expect(screen.getByText('Updated a plan')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('spec_updated')).not.toBeInTheDocument()
+  })
+
+  it('places Clean up inside the overflow menu and runs dedupe when clicked', async () => {
+    mockedApiGet.mockResolvedValue({ events: [], count: 0 })
+    vi.mocked(api.post).mockResolvedValueOnce({ removed: 0, message: 'No duplicates found' })
+    const user = userEvent.setup()
+    renderActivity()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('activity-more-menu-btn')).toBeInTheDocument()
+    })
+
+    // Clean up is not visible until the overflow menu is opened
+    expect(screen.queryByTestId('activity-cleanup-btn')).not.toBeInTheDocument()
+
+    await user.click(screen.getByTestId('activity-more-menu-btn'))
+
+    const cleanupBtn = screen.getByTestId('activity-cleanup-btn')
+    expect(cleanupBtn).toBeInTheDocument()
+    expect(cleanupBtn).toHaveTextContent('Clean up')
+    expect(cleanupBtn).toHaveTextContent('Remove duplicate entries')
+
+    await user.click(cleanupBtn)
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith('/activity/dedupe-audit', {})
+    })
+    await waitFor(() => {
+      expect(screen.getByText('No duplicates found')).toBeInTheDocument()
+    })
   })
 })
 

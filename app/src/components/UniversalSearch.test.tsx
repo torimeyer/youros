@@ -103,10 +103,23 @@ describe('UniversalSearch', () => {
     expect(screen.queryByTestId('nav-item-transcripts')).not.toBeInTheDocument()
     expect(screen.queryByTestId('nav-item-sessions')).not.toBeInTheDocument()
     expect(screen.getByTestId('nav-item-break')).toBeInTheDocument()
+    expect(screen.getByTestId('nav-item-releases')).toHaveTextContent("What's New")
     expect(screen.getByTestId('nav-item-settings')).toBeInTheDocument()
     for (const dead of ['gmail', 'calendar', 'drive', 'imessage', 'files', 'github', 'workflows', 'slack', 'jira', 'confluence']) {
       expect(screen.queryByTestId(`nav-item-${dead}`)).not.toBeInTheDocument()
     }
+  })
+
+  it('finds "What\'s New" when searching for "releases" and navigates to /releases', () => {
+    const onClose = vi.fn()
+    renderSearch(true, onClose)
+    const input = screen.getByTestId('universal-search-input')
+    fireEvent.change(input, { target: { value: 'releases' } })
+    const item = screen.getByTestId('nav-item-releases')
+    expect(item).toHaveTextContent("What's New")
+    fireEvent.click(item)
+    expect(mockNavigate).toHaveBeenCalledWith('/releases')
+    expect(onClose).toHaveBeenCalled()
   })
 
   it('includes Enterprise nav items when enterpriseEnabled is true', () => {

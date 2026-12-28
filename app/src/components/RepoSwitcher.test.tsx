@@ -257,19 +257,21 @@ describe('RepoSwitcher', () => {
     fireEvent.click(screen.getByTestId('repo-switcher'))
 
     const liveBadge = await screen.findByTestId('ostk-badge-torios')
-    expect(liveBadge.textContent).toContain('ostk')
-    expect(liveBadge.getAttribute('title')).toBe('ostk live')
+    expect(liveBadge.textContent).toContain('Tracking on')
+    expect(liveBadge.getAttribute('title')).toBe('Tracking live')
     expect(screen.getByTestId('ostk-live-dot-torios')).toBeInTheDocument()
 
     const initBadge = screen.getByTestId('ostk-badge-alpha-lib')
-    expect(initBadge.textContent).toContain('ostk')
-    expect(initBadge.getAttribute('title')).toBe('ostk initialized')
+    expect(initBadge.textContent).toContain('Tracking on')
+    expect(initBadge.getAttribute('title')).toBe('Tracking enabled')
     expect(screen.queryByTestId('ostk-live-dot-alpha-lib')).not.toBeInTheDocument()
 
     const uninitBadge = screen.getByTestId('ostk-badge-raw-service')
-    expect(uninitBadge.textContent).toContain('no .ostk')
+    expect(uninitBadge.textContent).toContain('Tracking off')
 
-    expect(screen.getByTestId('ostk-uninitialized-banner')).toBeInTheDocument()
+    const banner = screen.getByTestId('ostk-uninitialized-banner')
+    expect(banner).toBeInTheDocument()
+    expect(banner.textContent).toContain('does not have tracking enabled yet')
     expect(screen.getByTestId('init-ostk-raw-service')).toBeInTheDocument()
     expect(screen.queryByTestId('init-ostk-torios')).not.toBeInTheDocument()
   })
@@ -328,12 +330,12 @@ describe('RepoSwitcher', () => {
       fireEvent.click(screen.getByTestId('repo-switcher'))
 
       const initBtn = await screen.findByTestId('init-ostk-beta-engine')
-      expect(initBtn.textContent).toContain('Initialize ostk')
+      expect(initBtn.textContent).toContain('Enable tracking')
 
       fireEvent.click(initBtn)
 
       await waitFor(() => {
-        expect(screen.getByTestId('init-ostk-beta-engine').textContent).toContain('Initializing...')
+        expect(screen.getByTestId('init-ostk-beta-engine').textContent).toContain('Enabling...')
         expect(screen.getByTestId('init-ostk-beta-engine')).toBeDisabled()
       })
 
@@ -350,8 +352,8 @@ describe('RepoSwitcher', () => {
       })
 
       await waitFor(() => {
-        expect(screen.getByTestId('ostk-badge-beta-engine').textContent).toContain('ostk')
-        expect(screen.getByTestId('ostk-badge-beta-engine').textContent).not.toContain('no .ostk')
+        expect(screen.getByTestId('ostk-badge-beta-engine').textContent).toContain('Tracking on')
+        expect(screen.getByTestId('ostk-badge-beta-engine').textContent).not.toContain('Tracking off')
         expect(screen.queryByTestId('init-ostk-beta-engine')).not.toBeInTheDocument()
         expect(screen.queryByTestId('ostk-uninitialized-banner')).not.toBeInTheDocument()
       })
@@ -399,7 +401,7 @@ describe('RepoSwitcher', () => {
     const alertEl = await screen.findByTestId('ostk-init-error')
     expect(alertEl.textContent).toContain('ostk binary is not installed')
     expect(screen.getByTestId('init-ostk-broken-repo')).not.toBeDisabled()
-    expect(screen.getByTestId('ostk-badge-broken-repo').textContent).toContain('no .ostk')
+    expect(screen.getByTestId('ostk-badge-broken-repo').textContent).toContain('Tracking off')
   })
 
   it('initializes an inactive sibling repo without firing active-repo-changed and preserves light/dark theme-mapped classes (→3113)', async () => {
@@ -482,7 +484,7 @@ describe('RepoSwitcher', () => {
         expect(mockedPost).toHaveBeenCalledWith('/projects/ostk-init', {
           path: '/Users/dev/claude/sibling-app',
         })
-        expect(screen.getByTestId('ostk-badge-sibling-app').textContent).toContain('ostk')
+        expect(screen.getByTestId('ostk-badge-sibling-app').textContent).toContain('Tracking on')
         expect(screen.queryByTestId('init-ostk-sibling-app')).not.toBeInTheDocument()
       })
 

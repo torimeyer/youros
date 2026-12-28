@@ -1166,6 +1166,7 @@ describe('Sidebar backend status dot (→1229)', () => {
     await vi.advanceTimersByTimeAsync(1)
     const dot = screen.getByTestId('backend-status-dot')
     expect(dot.className).toContain('bg-green-400')
+    expect(screen.getByText('Connected')).toBeInTheDocument()
     vi.useRealTimers()
   })
 
@@ -1186,6 +1187,7 @@ describe('Sidebar backend status dot (→1229)', () => {
     expect(dot.className).toContain('animate-pulse')
     expect(dot.className).not.toContain('bg-amber-400')
     expect(dot.className).not.toContain('bg-red-400')
+    expect(screen.getByText('Starting...')).toBeInTheDocument()
     vi.useRealTimers()
   })
 
@@ -1219,6 +1221,7 @@ describe('Sidebar backend status dot (→1229)', () => {
     const dot = screen.getByTestId('backend-status-dot')
     expect(dot.className).toContain('bg-amber-400')
     expect(dot.className).not.toContain('bg-red-400')
+    expect(screen.getByText('Connecting...')).toBeInTheDocument()
     vi.useRealTimers()
   })
 
@@ -1235,6 +1238,7 @@ describe('Sidebar backend status dot (→1229)', () => {
     await vi.advanceTimersByTimeAsync(14_000)
     const dot = screen.getByTestId('backend-status-dot')
     expect(dot.className).toContain('bg-red-400')
+    expect(screen.getByText('Reconnecting...')).toBeInTheDocument()
     vi.useRealTimers()
   })
 
@@ -1323,13 +1327,14 @@ describe('Sidebar status panel does not expose Claude indicator', () => {
     })
   })
 
-  it('shows single Backend status dot but not sessions and not a Claude row', async () => {
+  it('shows single Connected status dot but not sessions and not a Claude row', async () => {
     renderSidebar()
 
-    // Single backend status dot is rendered.
+    // Single connection status dot is rendered with plain-English label.
     await waitFor(() => {
-      expect(screen.getByText('Backend')).toBeTruthy()
+      expect(screen.getByText('Connected')).toBeTruthy()
     })
+    expect(screen.queryByText('Backend')).toBeNull()
     expect(screen.getByTestId('backend-status-dot')).toBeTruthy()
 
     // System row is gone — kernel name is in the tooltip, not a separate row.
@@ -1353,7 +1358,7 @@ describe('Sidebar status panel does not expose Claude indicator', () => {
     renderSidebar()
     // Give effects a chance to run.
     await waitFor(() => {
-      expect(screen.getByText('Backend')).toBeTruthy()
+      expect(screen.getByText('Connected')).toBeTruthy()
     })
     const probeCalls = mockedApiGet.mock.calls.filter(
       ([url]) => typeof url === 'string' && url.startsWith('/settings/probe')
@@ -1394,7 +1399,7 @@ describe('Sidebar status panel never shows a sessions count (regression)', () =>
     mockSessions({ count: 1, active_count: 0, idle_count: 1 })
     renderSidebar()
     await waitFor(() => {
-      expect(screen.getByText('Backend')).toBeTruthy()
+      expect(screen.getByText('Connected')).toBeTruthy()
     })
     expect(screen.queryByText(/\d+ sessions?/i)).toBeNull()
     expect(screen.queryByText(/session/i)).toBeNull()
@@ -1406,7 +1411,7 @@ describe('Sidebar status panel never shows a sessions count (regression)', () =>
     mockSessions({ count: 14, active_count: 14, idle_count: 0 })
     renderSidebar()
     await waitFor(() => {
-      expect(screen.getByText('Backend')).toBeTruthy()
+      expect(screen.getByText('Connected')).toBeTruthy()
     })
     expect(screen.queryByText('14 sessions')).toBeNull()
     expect(screen.queryByText(/\d+ sessions?/i)).toBeNull()
@@ -1416,7 +1421,7 @@ describe('Sidebar status panel never shows a sessions count (regression)', () =>
     mockSessions({ count: 0, active_count: 0, idle_count: 0 })
     renderSidebar()
     await waitFor(() => {
-      expect(screen.getByText('Backend')).toBeTruthy()
+      expect(screen.getByText('Connected')).toBeTruthy()
     })
     expect(screen.queryByText(/session/i)).toBeNull()
   })

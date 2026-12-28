@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, lazy, Suspense } from "react";
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
 import { useSearchParams } from "react-router-dom";
 import PatternPanel from "../components/PatternPanel";
 import Icon from "../components/Icon";
@@ -29,6 +29,121 @@ import {
 
 // Re-export for tests that import from here
 export { buildStream, groupByDay, bundleEntries } from "../lib/activityStream";
+
+const HOUSEKEEPING_PATTERN =
+  /(^|[\s._:/-])(reap_row|reap[\s._-]+row|reap|reaper|reap_stale|heartbeat|heartbeat_injected|housekeeping|gc|garbage[\s._-]*collect(?:ion)?|vacuum|prune|pruning|checkpoint|wal[\s._-]*checkpoint|compaction)($|[\s._:/-])/;
+
+const FRIENDLY_EVENT_TITLES: Record<string, string> = {
+  reap_row: "Cleaned up expired record",
+  reap: "Cleaned up background process",
+  reap_stale: "Cleaned up stale background process",
+  daemon_reap_stale: "Cleaned up stale background process",
+  daemon_reap_row: "Cleaned up expired record",
+  heartbeat: "System health check",
+  heartbeat_injected: "System health check",
+  gc: "Freed unused storage",
+  garbage_collect: "Freed unused storage",
+  vacuum: "Optimized local database",
+  prune: "Removed old history entries",
+  checkpoint: "Saved database checkpoint",
+  wal_checkpoint: "Saved database checkpoint",
+  housekeeping: "Ran routine maintenance",
+  compaction: "Compacted local storage",
+  task_closed: "Completed a task",
+  task_added: "Created a task",
+  task_created: "Created a task",
+  task_reopened: "Reopened a task",
+  task_updated: "Updated a task",
+  agent_spawned: "Started an agent",
+  agent_started: "Started an agent",
+  agent_completed: "Agent finished",
+  agent_failed: "Agent hit an error",
+  agent_killed: "Stopped an agent",
+  spec_updated: "Updated a plan",
+  spec_created: "Created a plan",
+  spec_promoted: "Promoted a plan",
+  session_start: "Started a session",
+  session_shutdown: "Ended a session",
+  memory_saved: "Saved a memory",
+  memory_updated: "Updated a memory",
+  config_updated: "Updated settings",
+  settings_updated: "Updated settings",
+  backup_created: "Created a backup",
+  index_rebuilt: "Rebuilt search index",
+  sync_completed: "Finished syncing",
+  cache_cleared: "Cleared temporary cache",
+};
+
+function normalizeEventKey(value: string): string {
+  return value.trim().toLowerCase().replace(/[.\-:/\s]+/g, "_").replace(/^_+|_+$/g, "");
+}
+
+function toSentenceCase(rawText: string): string {
+  const cleaned = rawText
+    .replace(/[._:/-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "Activity event";
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1).toLowerCase();
+}
+
+/**
+ * Returns true when an activity entry or raw event represents routine internal
+ * housekeeping / maintenance (reap_row, vacuum, gc, heartbeat, prune, etc.)
+ * that should be hidden from the main feed by default.
+ */
+export function isHousekeepingEvent(
+  item: StreamEntry | Pick<RawActivityEvent, "event" | "label" | "category">,
+): boolean {
+  if ("kind" in item && item.kind !== "other") {
+    return false;
+  }
+  const raw = "raw" in item ? item.raw : item;
+  const eventText = (raw?.event || "").trim().toLowerCase();
+  const labelText = (raw?.label || "").trim().toLowerCase();
+  if (eventText && HOUSEKEEPING_PATTERN.test(eventText)) return true;
+  if (labelText && HOUSEKEEPING_PATTERN.test(labelText)) return true;
+  if (!eventText && !labelText && "summary" in item && typeof item.summary === "string") {
+    return HOUSEKEEPING_PATTERN.test(item.summary.trim().toLowerCase());
+  }
+  return false;
+}
+
+/**
+ * Translate raw technical or snake_case event names into plain-English titles.
+ */
+export function formatFriendlyEventTitle(
+  raw: Pick<RawActivityEvent, "event" | "label">,
+): string {
+  const eventStr = (raw.event || "").trim();
+  const labelStr = (raw.label || "").trim();
+
+  if (eventStr) {
+    const normalized = normalizeEventKey(eventStr);
+    if (FRIENDLY_EVENT_TITLES[normalized]) {
+      return FRIENDLY_EVENT_TITLES[normalized];
+    }
+    const tail = eventStr.split(/[.:/]/).pop() || "";
+    const normalizedTail = normalizeEventKey(tail);
+    if (normalizedTail && FRIENDLY_EVENT_TITLES[normalizedTail]) {
+      return FRIENDLY_EVENT_TITLES[normalizedTail];
+    }
+  }
+
+  if (labelStr) {
+    const normalizedLabel = normalizeEventKey(labelStr);
+    if (FRIENDLY_EVENT_TITLES[normalizedLabel]) {
+      return FRIENDLY_EVENT_TITLES[normalizedLabel];
+    }
+    // Preserve labels that are already plain prose (no underscores, dots, or colons)
+    if (!/[_.:/]/.test(labelStr)) {
+      return labelStr;
+    }
+    return toSentenceCase(labelStr);
+  }
+
+  return toSentenceCase(eventStr);
+}
 
 const Transcripts = lazy(() => import("./Transcripts"));
 
@@ -474,7 +589,7 @@ function entryDetailLabel(entry: StreamEntry): string {
   if (titleMatch) return titleMatch[1];
   const arrow = detail.match(/→\d+\s+(.+)/);
   if (arrow) return arrow[1].trim();
-  return entry.raw.label || entry.summary;
+  return entry.summary || entry.raw.label;
 }
 
 function BundleRow({ bundle, expanded, onToggle }: BundleRowProps) {
@@ -863,7 +978,30 @@ export default function Activity() {
   const [showTechnical, setShowTechnical] = useState(
     () => searchParams.get("technical") === "1",
   );
+  const [showSystemEvents, setShowSystemEvents] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") ?? "");
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onMouseDown = (event: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(event.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreMenuOpen]);
 
   const urlTechnical = searchParams.get("technical");
   const urlQuery = searchParams.get("q");
@@ -1192,7 +1330,15 @@ export default function Activity() {
   );
   const baseStreamEntries = buildStream(rawEvents).map((entry) => {
     const raw = entry.raw as UndoableRawActivityEvent;
-    if (!raw.turn_id) return entry;
+    if (!raw.turn_id) {
+      if (entry.kind === "other") {
+        return {
+          ...entry,
+          summary: formatFriendlyEventTitle(entry.raw),
+        };
+      }
+      return entry;
+    }
     const match = recentTurnById.get(raw.turn_id);
     if (!match) return entry;
     const filesChanged = normalizeFileList(
@@ -1228,6 +1374,11 @@ export default function Activity() {
           b.timestamp.localeCompare(a.timestamp),
         )
       : baseStreamEntries;
+  const housekeepingCount = streamEntries.filter((entry) => isHousekeepingEvent(entry)).length;
+  const hiddenHousekeepingCount = showSystemEvents ? 0 : housekeepingCount;
+  const visibleStreamEntries = showSystemEvents
+    ? streamEntries
+    : streamEntries.filter((entry) => !isHousekeepingEvent(entry));
   const normalizedFilter = searchQuery.trim().toLowerCase();
   const matchesFilter = (entry: StreamEntry): boolean => {
     if (!normalizedFilter) return true;
@@ -1240,8 +1391,8 @@ export default function Activity() {
   };
 
   const filteredStreamEntries = normalizedFilter
-    ? streamEntries.filter(matchesFilter)
-    : streamEntries;
+    ? visibleStreamEntries.filter(matchesFilter)
+    : visibleStreamEntries;
   const dayGroups = groupByDay(filteredStreamEntries);
 
   // For the technical view, build groups from ALL raw events, surfacing
@@ -1340,17 +1491,53 @@ export default function Activity() {
                   Refresh
                 </Button>
 
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  icon="auto_fix_high"
-                  onClick={handleDedupe}
-                  disabled={deduping}
-                  title="Remove duplicate events from the log"
-                  className="hover:text-amber-700 dark:hover:text-amber-300"
-                >
-                  {deduping ? "Cleaning..." : "Clean up"}
-                </Button>
+                <div className="relative" ref={moreMenuRef}>
+                  <button
+                    type="button"
+                    onClick={() => setMoreMenuOpen((open) => !open)}
+                    aria-label="More actions"
+                    aria-haspopup="menu"
+                    aria-expanded={moreMenuOpen}
+                    data-testid="activity-more-menu-btn"
+                    className="inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+                  >
+                    <Icon name="more_horiz" size={18} />
+                  </button>
+                  {moreMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Activity actions"
+                      data-testid="activity-more-menu"
+                      className="absolute right-0 mt-1.5 w-60 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg py-1 z-30"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          void handleDedupe();
+                        }}
+                        disabled={deduping}
+                        data-testid="activity-cleanup-btn"
+                        className="w-full flex items-start gap-2.5 px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
+                      >
+                        <Icon
+                          name="auto_fix_high"
+                          size={16}
+                          className="mt-0.5 text-amber-600 dark:text-amber-400 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-slate-800 dark:text-slate-100">
+                            {deduping ? "Cleaning..." : "Clean up"}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            Remove duplicate entries
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             ) : undefined
           }
@@ -1428,6 +1615,16 @@ export default function Activity() {
                 description="Try a different search term or clear the event filter."
                 action={{ label: "Clear filter", onClick: clearSearchFilter }}
               />
+            ) : totalVisible === 0 && !normalizedFilter && !showTechnical && hiddenHousekeepingCount > 0 ? (
+              <EmptyState
+                icon="history"
+                title="No user activity yet"
+                description={`${hiddenHousekeepingCount} routine system maintenance ${hiddenHousekeepingCount === 1 ? "event is" : "events are"} hidden.`}
+                action={{
+                  label: `Show system maintenance (${hiddenHousekeepingCount})`,
+                  onClick: () => setShowSystemEvents(true),
+                }}
+              />
             ) : totalVisible === 0 ? (
               <EmptyState
                 icon="history"
@@ -1439,6 +1636,28 @@ export default function Activity() {
                 {showTechnical && (
                   <div className="mb-4 text-xs text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded px-3 py-1.5">
                     Showing all {rawEvents.length} raw events including internal system activity.
+                  </div>
+                )}
+                {!showTechnical && housekeepingCount > 0 && (
+                  <div
+                    data-testid="system-maintenance-bar"
+                    className="mb-4 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-100/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400"
+                  >
+                    <span>
+                      {showSystemEvents
+                        ? `Showing ${housekeepingCount} system maintenance ${housekeepingCount === 1 ? "event" : "events"}.`
+                        : `${housekeepingCount} system maintenance ${housekeepingCount === 1 ? "event" : "events"} hidden.`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowSystemEvents((prev) => !prev)}
+                      data-testid="toggle-system-events"
+                      className="font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline underline-offset-2 transition-colors"
+                    >
+                      {showSystemEvents
+                        ? "Hide system maintenance"
+                        : `Show system maintenance (${housekeepingCount})`}
+                    </button>
                   </div>
                 )}
                 {displayGroups.map((group) => (

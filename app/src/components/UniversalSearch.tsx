@@ -74,6 +74,7 @@ interface SearchNavItem {
   label: string
   icon: string
   path: string
+  keywords?: string[]
   enterpriseOnly?: boolean
 }
 
@@ -92,7 +93,7 @@ const NAV_ITEMS: SearchNavItem[] = [
   { id: 'timeline', label: 'Timeline', icon: 'timeline', path: '/timeline' },
   { id: 'activity', label: 'Activity', icon: 'local_activity', path: '/activity' },
   { id: 'costs', label: 'Usage', icon: 'attach_money', path: '/costs' },
-  { id: 'releases', label: 'Releases', icon: 'new_releases', path: '/releases' },
+  { id: 'releases', label: "What's New", icon: 'new_releases', path: '/releases', keywords: ['releases', 'changelog', 'updates'] },
   { id: 'break', label: 'The Arcade', icon: 'sports_esports', path: '/break' },
   { id: 'settings', label: 'Settings', icon: 'settings', path: '/settings' },
 ]
@@ -143,7 +144,10 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
     if (!q) return allowed
     const lower = q.toLowerCase()
     return allowed.filter(
-      (n) => n.label.toLowerCase().includes(lower) || 'navigate'.startsWith(lower)
+      (n) =>
+        n.label.toLowerCase().includes(lower) ||
+        (n.keywords?.some((kw) => kw.toLowerCase().includes(lower)) ?? false) ||
+        'navigate'.startsWith(lower)
     )
   }, [q, enterpriseEnabled])
 
@@ -387,7 +391,7 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
   const rowCls = (idx: number) =>
     `w-full flex items-center gap-3 px-4 py-2.5 text-sm transition-colors cursor-pointer ${
       idx === selectedIndex
-        ? 'bg-blue-500/20 text-blue-100'
+        ? 'bg-blue-500/20 text-blue-900 dark:text-blue-100'
         : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/50'
     }`
 

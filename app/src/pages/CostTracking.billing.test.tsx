@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import CostTracking from './CostTracking'
-import { shortModelName } from './usage/usageFormatters'
+import { shortModelName, getQuotaBarColor } from './usage/usageFormatters'
 import { useAppStore } from '../stores/app'
 
 vi.mock('../lib/api', () => ({
@@ -111,6 +111,7 @@ const mockHonestCostData = {
 }
 
 const mockThreeProviderUsage = {
+  allow_paid_fallback: false,
   claude: {
     auth_source: 'subscription',
     billing_kind: 'plan',
@@ -252,6 +253,80 @@ describe('Usage page billing display', () => {
     const geminiCard = screen.getByTestId('provider-card-gemini')
     expect(geminiCard).toHaveTextContent('Included in plan')
     expect(geminiCard.textContent).not.toMatch(/\$\d/)
+  })
+
+  it('leads with estimated extra usage charges and tucks the hypothetical API equivalent inside the expandable breakdown', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/costs/savings')) return Promise.resolve({ available: false })
+      if (path.startsWith('/costs')) {
+        return Promise.resolve({
+          ...mockHonestCostData,
+          billing_breakdown: {
+            subscription_tokens: 950_000,
+            subscription_requests: 20,
+            subscription_pct: 100,
+            metered_api_tokens: 0,
+            metered_api_requests: 0,
+            metered_api_pct: 0,
+            unknown_tokens: 0,
+            unknown_requests: 0,
+            unknown_pct: 0,
+          },
+          cost_estimates: {
+            estimated_api_charges_usd: 0,
+            priced_metered_requests: 0,
+            unpriced_metered_requests: 0,
+            subscription_api_equivalent_usd: 581.85,
+            priced_subscription_requests: 20,
+            unpriced_subscription_requests: 0,
+            pricing_version: '2026-06',
+            pricing_verified_date: '2026-06-01',
+          },
+        })
+      }
+      if (path === '/usage') return Promise.resolve(mockThreeProviderUsage)
+      return Promise.resolve({})
+    })
+
+    renderCostTracking()
+
+    const headline = await screen.findByTestId('extra-usage-charges-summary')
+    expect(headline).toHaveTextContent('Estimated extra usage charges')
+    expect(screen.getByTestId('extra-usage-charges-amount')).toHaveTextContent('$0.00')
+    await waitFor(() => {
+      expect(screen.getByTestId('billing-calm-status')).toHaveTextContent('Automatic paid fallback is off.')
+    })
+    expect(screen.getByTestId('billing-calm-status')).toHaveTextContent(
+      '100% of requests are covered by your flat-rate subscription.'
+    )
+    // Hypothetical $581.85 figure must NOT appear in the top-level summary headline
+    expect(headline.textContent).not.toContain('581.85')
+
+    // Detailed billing breakdown is collapsed by default
+    const disclosure = screen.getByTestId('billing-details-disclosure') as HTMLDetailsElement
+    expect(disclosure.open).toBe(false)
+    expect(screen.getByTestId('billing-details-toggle')).toHaveTextContent(
+      'View detailed billing breakdown'
+    )
+
+    // Expanding reveals the clearly labeled hypothetical comparison
+    fireEvent.click(screen.getByTestId('billing-details-toggle'))
+    const estimateTile = screen.getByTestId('billing-bucket-estimate')
+    expect(estimateTile).toHaveTextContent('Hypothetical pay-as-you-go comparison')
+    expect(estimateTile).toHaveTextContent('~$581.85')
+    expect(estimateTile).toHaveTextContent('not billed to you')
+  })
+
+  it('maps quota usage percentages to the urgency color scale', () => {
+    expect(getQuotaBarColor(0)).toContain('bg-blue-600')
+    expect(getQuotaBarColor(69)).toContain('bg-blue-600')
+    expect(getQuotaBarColor(70)).toContain('bg-amber-500')
+    expect(getQuotaBarColor(89)).toContain('bg-amber-500')
+    expect(getQuotaBarColor(90)).toContain('bg-orange-500')
+    expect(getQuotaBarColor(99)).toContain('bg-orange-500')
+    expect(getQuotaBarColor(100)).toContain('bg-red-600')
+    expect(getQuotaBarColor(null)).toContain('bg-slate-400')
+    expect(getQuotaBarColor(undefined)).toContain('bg-slate-400')
   })
 
   it('formats Codex and plan model names cleanly in plain English', () => {

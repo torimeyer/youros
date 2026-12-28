@@ -203,7 +203,7 @@ function RepoSwitcherInner({ compact = false, onNavigate, navigate }: RepoSwitch
       }
     } catch (err) {
       const msg =
-        err instanceof Error && err.message ? err.message : 'Failed to initialize ostk'
+        err instanceof Error && err.message ? err.message : 'Failed to enable tracking'
       setInitError(msg)
     } finally {
       setInitializingPath(null)
@@ -276,7 +276,7 @@ function RepoSwitcherInner({ compact = false, onNavigate, navigate }: RepoSwitch
               className="border-b border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-400"
             >
               <span className="font-mono font-medium text-slate-200">{activeRepoEntry.name}</span>{' '}
-              has no <span className="font-mono">.ostk</span> workspace yet.
+              does not have tracking enabled yet.
             </div>
           )}
 
@@ -335,26 +335,26 @@ function RepoSwitcherInner({ compact = false, onNavigate, navigate }: RepoSwitch
                       {repo.ostk_initialized === true && (
                         <span
                           data-testid={`ostk-badge-${repo.name}`}
-                          title={repo.ostk_socket_live ? 'ostk live' : 'ostk initialized'}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border accent-border accent-highlight text-xs font-mono font-medium shrink-0"
+                          title={repo.ostk_socket_live ? 'Tracking live' : 'Tracking enabled'}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border accent-border accent-highlight text-xs font-medium shrink-0"
                         >
                           {repo.ostk_socket_live && (
                             <span
                               data-testid={`ostk-live-dot-${repo.name}`}
-                              aria-label="ostk live"
+                              aria-label="Tracking live"
                               className="w-1.5 h-1.5 rounded-full accent-bg shrink-0"
                             />
                           )}
-                          <span>ostk</span>
+                          <span>Tracking on</span>
                         </span>
                       )}
                       {repo.ostk_initialized === false && (
                         <span
                           data-testid={`ostk-badge-${repo.name}`}
-                          title="ostk not initialized"
-                          className="inline-flex items-center px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-500 text-xs font-mono shrink-0"
+                          title="Task & agent tracking not enabled"
+                          className="inline-flex items-center px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-500 text-xs shrink-0"
                         >
-                          no .ostk
+                          Tracking off
                         </span>
                       )}
                     </button>
@@ -371,7 +371,7 @@ function RepoSwitcherInner({ compact = false, onNavigate, navigate }: RepoSwitch
                           className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 hover:bg-slate-700 hover:text-white hover:border-slate-400 text-slate-200 px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer disabled:bg-slate-700 disabled:text-slate-500 disabled:border-slate-700 disabled:cursor-not-allowed"
                         >
                           <Icon name="bolt" className="text-xs accent-text shrink-0" />
-                          <span>{isInitializing ? 'Initializing...' : 'Initialize ostk'}</span>
+                          <span>{isInitializing ? 'Enabling...' : 'Enable tracking'}</span>
                         </button>
                       </div>
                     )}

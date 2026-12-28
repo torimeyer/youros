@@ -340,15 +340,174 @@ describe('Usage page', () => {
     })
   })
 
+  describe('AI Plan Limits on Overview', () => {
+    it('surfaces connected AI plan limits, urgency colors, and reset times at the top of Overview', async () => {
+      const futureTwoHours = Math.floor(Date.now() / 1000) + 7200
+      const futureThreeDays = Math.floor(Date.now() / 1000) + 3 * 86400
+      serve(
+        () => costData(),
+        () =>
+          plansData({
+            claude: {
+              auth_source: 'subscription',
+              connection_state: 'ready',
+              plan_tier: 'max',
+              billing_kind: 'plan',
+              messages_today: 5,
+              tokens_today: 4000,
+              total_messages: 12,
+              recent_daily: [],
+              quota_available: true,
+              quota_note: '',
+              quota_windows: [
+                {
+                  window_key: 'five_hour',
+                  label: '5-hour limit',
+                  status: 'ok',
+                  used_percent: 42,
+                  resets_at_epoch: futureTwoHours,
+                  resets_at_iso: null,
+                  observed_at_epoch: Math.floor(Date.now() / 1000) - 60,
+                  observed_at_iso: null,
+                  is_expired: false,
+                },
+                {
+                  window_key: 'seven_day',
+                  label: 'Weekly limit',
+                  status: 'ok',
+                  used_percent: 78,
+                  resets_at_epoch: futureThreeDays,
+                  resets_at_iso: null,
+                  observed_at_epoch: Math.floor(Date.now() / 1000) - 60,
+                  observed_at_iso: null,
+                  is_expired: false,
+                },
+              ],
+            },
+            codex: {
+              auth_source: 'codex_cli',
+              connection_state: 'ready',
+              plan_tier: 'plus',
+              billing_kind: 'plan',
+              messages_today: 2,
+              tokens_today: 1000,
+              total_messages: 4,
+              recent_daily: [],
+              quota_available: true,
+              quota_note: '',
+              quota_windows: [
+                {
+                  window_key: 'five_hour',
+                  label: '5-hour limit',
+                  status: 'ok',
+                  used_percent: 94,
+                  resets_at_epoch: futureTwoHours,
+                  resets_at_iso: null,
+                  observed_at_epoch: Math.floor(Date.now() / 1000) - 60,
+                  observed_at_iso: null,
+                  is_expired: false,
+                },
+                {
+                  window_key: 'seven_day',
+                  label: 'Weekly limit',
+                  status: 'ok',
+                  used_percent: 100,
+                  resets_at_epoch: futureThreeDays,
+                  resets_at_iso: null,
+                  observed_at_epoch: Math.floor(Date.now() / 1000) - 60,
+                  observed_at_iso: null,
+                  is_expired: false,
+                },
+              ],
+            },
+            gemini: {
+              auth_source: 'gemini_cli',
+              connection_state: 'ready',
+              billing_kind: 'plan',
+              messages_today: 1,
+              tokens_today: 500,
+              total_messages: 2,
+              recent_daily: [],
+              quota_available: false,
+              quota_note: 'Not reported locally',
+            },
+          })
+      )
+
+      renderPage()
+
+      const limitsCard = await screen.findByTestId('ai-plan-limits-card')
+      const summaryCard = await screen.findByTestId('summary-card')
+
+      // AI Plan Limits must appear BEFORE the usage summary KPI card in DOM order
+      expect(
+        limitsCard.compareDocumentPosition(summaryCard) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+
+      const claudeCard = await screen.findByTestId('overview-plan-limit-claude')
+      expect(claudeCard).toHaveTextContent('Claude')
+      expect(claudeCard).toHaveTextContent('Max')
+      expect(claudeCard).toHaveTextContent('5-hour limit')
+      expect(claudeCard).toHaveTextContent('42% used')
+      expect(claudeCard).toHaveTextContent('Weekly limit')
+      expect(claudeCard).toHaveTextContent('78% used')
+      expect(claudeCard).toHaveTextContent(/Resets in/i)
+      expect(screen.getByTestId('overview-plan-bar-claude-five_hour').className).toContain('bg-blue-600')
+      expect(screen.getByTestId('overview-plan-bar-claude-seven_day').className).toContain('bg-amber-500')
+
+      const codexCard = screen.getByTestId('overview-plan-limit-codex')
+      expect(codexCard).toHaveTextContent('94% used')
+      expect(codexCard).toHaveTextContent('100% used')
+      expect(screen.getByTestId('overview-plan-bar-codex-five_hour').className).toContain('bg-orange-500')
+      expect(screen.getByTestId('overview-plan-bar-codex-seven_day').className).toContain('bg-red-600')
+
+      // Gemini has no reported quota windows -> clean unavailable state, never invents a fake percentage
+      const geminiCard = screen.getByTestId('overview-plan-limit-gemini')
+      expect(geminiCard).toHaveTextContent('Not reported')
+      expect(geminiCard).not.toHaveTextContent(/% used/)
+      expect(screen.getByTestId('overview-plan-bar-gemini-unavailable').className).toContain('bg-slate-200')
+    })
+
+    it('hides disconnected providers and lets the user jump to Plans and Quotas', async () => {
+      serve(
+        () => costData(),
+        () =>
+          plansData({
+            gemini: {
+              auth_source: 'none',
+              connection_state: 'not_installed',
+              billing_kind: 'unavailable',
+              messages_today: 0,
+              tokens_today: 0,
+              total_messages: 0,
+              recent_daily: [],
+              quota_available: false,
+              quota_note: '',
+            },
+          })
+      )
+
+      renderPage()
+      await screen.findByTestId('overview-plan-limit-claude')
+      expect(screen.queryByTestId('overview-plan-limit-gemini')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId('overview-open-plans-tab'))
+      expect(await screen.findByTestId('provider-card-claude')).toBeInTheDocument()
+      expect(screen.getByTestId('tab-plans')).toHaveAttribute('aria-selected', 'true')
+    })
+  })
+
   describe('refresh', () => {
-    it('reads new sessions, then updates every card on Overview', async () => {
+    it('reads new sessions, then updates every card on Overview including plan limits', async () => {
       renderPage()
       await waitFor(() => expect(tokensTile()).toHaveTextContent('1.0M'))
+      await screen.findByTestId('overview-plan-limit-claude')
       mockedGet.mockClear()
       fireEvent.click(screen.getByTestId('usage-refresh'))
       await waitFor(() => expect(callsTo('/costs/savings')).toEqual(['/costs/savings?period=week&refresh=true']))
       expect(callsTo('/costs?')).toEqual(['/costs?period=week&scope=all&refresh=true'])
       expect(callsTo('/costs/kernel-cache')).toHaveLength(1)
+      await waitFor(() => expect(callsTo('/usage')).toHaveLength(1))
     })
 
     it('also updates Plans and Quotas', async () => {

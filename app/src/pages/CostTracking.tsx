@@ -173,7 +173,7 @@ export default function CostTracking() {
   }, [activeTab, fetchCacheHealth])
 
   useEffect(() => {
-    if (activeTab === 'plans') void fetchPlans()
+    if (activeTab === 'overview' || activeTab === 'plans') void fetchPlans()
   }, [activeTab, fetchPlans])
 
   // Read the plans again when indexing has found something they do not include yet.
@@ -182,7 +182,7 @@ export default function CostTracking() {
   const plansAreBehind =
     costsRevision !== undefined && plansRevision !== undefined && costsRevision > plansRevision
   useEffect(() => {
-    if (activeTab === 'plans' && plansAreBehind) void fetchPlans()
+    if ((activeTab === 'overview' || activeTab === 'plans') && plansAreBehind) void fetchPlans()
   }, [activeTab, fetchPlans, plansAreBehind, costsRevision])
 
   // While new sessions are being read, check back until the totals are final.
@@ -198,7 +198,7 @@ export default function CostTracking() {
     void (async () => {
       await fetchCosts({ readNow: true })
       if (activeTab === 'overview') await fetchCacheHealth(true)
-      if (activeTab === 'plans') await fetchPlans()
+      if (activeTab === 'overview' || activeTab === 'plans') await fetchPlans()
     })()
   }, [activeTab, fetchCacheHealth, fetchCosts, fetchPlans])
 
@@ -302,6 +302,11 @@ export default function CostTracking() {
             savings={savings?.key === period ? savings.data : null}
             kernelCache={kernelCache?.key === period ? kernelCache.data : null}
             newerRevisionAvailable={newerRevisionAvailable}
+            plans={plans}
+            plansLoading={plansLoading || (!plans && !plansFailed)}
+            plansFailed={plansFailed}
+            onRetryPlans={() => void fetchPlans()}
+            onOpenPlansTab={() => changeTab('plans')}
           />
         )}
         {activeTab === 'plans' && (
