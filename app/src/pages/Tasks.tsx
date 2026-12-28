@@ -2435,11 +2435,14 @@ export default function Tasks() {
                     {(useTaskVirtualizer
                       ? taskVirtualizer.getVirtualItems().map(vItem => ({ task: flatTasks[vItem.index], vItem }))
                       : groupTasks.map(task => ({ task, vItem: null as ReturnType<typeof taskVirtualizer.getVirtualItems>[0] | null }))
-                    ).map(({ task, vItem }) => (
+                    ).map(({ task, vItem }) => {
+                      const rowHasOpenMenu = openActionMenu === task.id;
+                      return (
                       <div
                         key={task.id}
                         data-index={vItem?.index}
                         ref={vItem ? taskVirtualizer.measureElement : undefined}
+                        className={rowHasOpenMenu ? 'relative z-50' : undefined}
                         style={vItem ? {
                           position: 'absolute' as const,
                           top: 0,
@@ -2447,6 +2450,7 @@ export default function Tasks() {
                           width: '100%',
                           transform: `translateY(${vItem.start - taskListScrollMargin}px)`,
                           paddingBottom: '8px',
+                          zIndex: rowHasOpenMenu ? 50 : undefined,
                         } : undefined}
                       >
               <SortableTaskWrapper taskId={task.id}>
@@ -2693,7 +2697,7 @@ export default function Tasks() {
                       </button>
                       {openActionMenu === task.id && (
                         <div
-                          className="absolute right-0 top-full mt-1 z-50 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-1 min-w-[180px]"
+                          className="absolute right-0 top-full mt-1 z-50 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-1 min-w-[180px]"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <button
@@ -3431,7 +3435,8 @@ export default function Tasks() {
                 )}
               </SortableTaskWrapper>
                       </div>
-                    ))}
+                      );
+                    })}
                   </SortableContext>
                   </Fragment>
               ))}
