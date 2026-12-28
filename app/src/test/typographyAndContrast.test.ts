@@ -40,12 +40,12 @@ const DARK_BG_EXCLUSIONS = [
 ]
 
 describe('Typography root scale and light-mode dark-button contrast', () => {
-  it('sets default html font-size to 15px and small/medium/large scales to 14px/15px/17px in index.css', () => {
+  it('sets default html font-size to 14px and small/medium/large scales to 13px/14px/16px in index.css', () => {
     const css = readFileSync(indexCssPath, 'utf8')
-    expect(css).toMatch(/html\s*\{\s*font-size:\s*15px;\s*\}/)
-    expect(css).toMatch(/html\[data-font-size="small"\]\s*\{\s*font-size:\s*14px;\s*\}/)
-    expect(css).toMatch(/html\[data-font-size="medium"\]\s*\{\s*font-size:\s*15px;\s*\}/)
-    expect(css).toMatch(/html\[data-font-size="large"\]\s*\{\s*font-size:\s*17px;\s*\}/)
+    expect(css).toMatch(/html\s*\{\s*font-size:\s*14px;\s*\}/)
+    expect(css).toMatch(/html\[data-font-size="small"\]\s*\{\s*font-size:\s*13px;\s*\}/)
+    expect(css).toMatch(/html\[data-font-size="medium"\]\s*\{\s*font-size:\s*14px;\s*\}/)
+    expect(css).toMatch(/html\[data-font-size="large"\]\s*\{\s*font-size:\s*16px;\s*\}/)
   })
 
   it('excludes bg-black and dark neutral surfaces from light-mode .text-white and .hover:text-white overrides', () => {

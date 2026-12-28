@@ -29,8 +29,8 @@ const BASE_FULL = `${BASE} flex flex-col`
 // `pt-6 sm:pt-8` is the breathing room below the fixed header. The TopBar
 // flow-spacer still owns the header OFFSET (so content never slides under the
 // header); this top padding is content spacing on top of that, not offset
-// compensation. `max-w-6xl mx-auto` centers every page at the same width.
-const CONTENT = 'px-4 pt-6 pb-4 sm:px-8 sm:pt-8 sm:pb-8 max-w-6xl mx-auto'
+// compensation. `max-w-[1440px] mx-auto` uses wide desktop space cleanly.
+const CONTENT = 'px-4 pt-6 pb-4 sm:px-8 sm:pt-8 sm:pb-8 max-w-[1440px] mx-auto'
 const CONTENT_FULL = 'px-4 pt-6 pb-4 sm:px-8 sm:pt-8 sm:pb-8 flex-1 flex flex-col min-h-0'
 
 export default function PageShell({ title: _title, children, fullHeight, className, ...rest }: PageShellProps) {

@@ -74,7 +74,7 @@ describe('PageShell', () => {
     expect(content.className).toContain('pb-4')
     expect(content.className).toContain('sm:pb-8')
     // Centered max width (confirmed design decision).
-    expect(content.className).toContain('max-w-6xl')
+    expect(content.className).toContain('max-w-[1440px]')
     expect(content.className).toContain('mx-auto')
   })
 
@@ -92,7 +92,7 @@ describe('PageShell', () => {
     expect(content.className).toContain('flex-1')
     expect(content.className).toContain('flex')
     expect(content.className).toContain('flex-col')
-    expect(content.className).not.toContain('max-w-6xl')
+    expect(content.className).not.toContain('max-w-[1440px]')
     // Top padding still applies in the full-height variant.
     expect(content.className).toContain('pt-6')
   })

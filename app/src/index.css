@@ -47,7 +47,7 @@
 }
 
 html {
-  font-size: 15px;
+  font-size: 14px;
 }
 
 /* Light theme (default). Dark only activates when data-theme="dark"
@@ -374,9 +374,9 @@ body {
 [data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4f6488; }
 
 /* Font size setting: scale the root html element so Tailwind rem text scales */
-html[data-font-size="small"] { font-size: 14px; }
-html[data-font-size="medium"] { font-size: 15px; }
-html[data-font-size="large"] { font-size: 17px; }
+html[data-font-size="small"] { font-size: 13px; }
+html[data-font-size="medium"] { font-size: 14px; }
+html[data-font-size="large"] { font-size: 16px; }
 
 /* Compact mode: tighter spacing across the app */
 [data-compact="true"] .p-4 { padding: 0.75rem; }
