@@ -156,6 +156,18 @@ if [ "$MODE" = "public-release" ]; then
     GATE_FAILED=1
   fi
 
+  # Never publish whatever ostk happens to be installed on the build Mac: it can
+  # be a local test build. Require the official one, matched by fingerprint.
+  if [ "$OSTK_MODE" = "bundle" ]; then
+    if [ ! -x "${YOUROS_OSTK_BIN:-}" ]; then
+      echo "PUBLIC RELEASE GATE FAILED: YOUROS_OSTK_BIN must point to the ostk binary from the official ostk release." >&2
+      GATE_FAILED=1
+    elif [ "$(shasum -a 256 "$YOUROS_OSTK_BIN" | cut -d' ' -f1)" != "${YOUROS_OSTK_SHA256:-}" ]; then
+      echo "PUBLIC RELEASE GATE FAILED: YOUROS_OSTK_SHA256 does not match the fingerprint of $YOUROS_OSTK_BIN." >&2
+      GATE_FAILED=1
+    fi
+  fi
+
   if [ "$OSTK_MODE" = "first-launch-download" ]; then
     OSTK_DL_URL="${YOUROS_OSTK_DOWNLOAD_URL:-}"
     OSTK_DL_SHA="${YOUROS_OSTK_SHA256:-}"
@@ -344,6 +356,9 @@ if [ -z "$BUILT_SWIFT_BIN" ] || [ ! -f "$BUILT_SWIFT_BIN" ]; then
   exit 1
 fi
 
+xcrun clang -Os -Wall -Werror -arch arm64 -mmacosx-version-min=14.0 \
+  -o "$MACOS_DIR/yourOS-background" "$REPO_ROOT/macos/Helper/background.c"
+
 cp "$BUILT_SWIFT_BIN" "$MACOS_DIR/yourOS"
 chmod 755 "$MACOS_DIR/yourOS"
 
@@ -527,6 +542,10 @@ if [ -f "$RUNTIME_DIR/python/lib/libpython3.13.dylib" ]; then
   install_name_tool -id "@rpath/libpython3.13.dylib" "$RUNTIME_DIR/python/lib/libpython3.13.dylib"
 fi
 
+mkdir -p "$RUNTIME_DIR/no-git"
+cp "$REPO_ROOT/macos/Helper/no-git.sh" "$RUNTIME_DIR/no-git/git"
+chmod 755 "$RUNTIME_DIR/no-git/git"
+
 rm -f "$RUNTIME_DIR/bin/ostk"
 if [ "$OSTK_MODE" = "bundle" ]; then
   FOUND_OSTK=""
@@ -613,6 +632,7 @@ copy_tracked_into_assets "docs/primitives"
 copy_tracked_into_assets "config/custom_verbs.jsonl"
 copy_tracked_into_assets "youros-track.sh"
 copy_tracked_into_assets "scripts/backend_watchdog.sh"
+copy_tracked_into_assets "scripts/worktree-reaper.sh"
 copy_tracked_into_assets "ops/com.youros.mac-backend.plist.template"
 copy_tracked_into_assets "ops/com.youros.mac-watchdog.plist.template"
 
@@ -628,6 +648,10 @@ done
 [ -f "$RESOURCES/assets/scripts/backend_watchdog.sh" ] && chmod 755 "$RESOURCES/assets/scripts/backend_watchdog.sh"
 
 cp -R "$REPO_ROOT/app/dist/." "$RESOURCES/dist/"
+
+# The engine reports this version. If it reads older than the app, the app
+# thinks an update is pending and restarts the engine on every open.
+printf '%s\n' "$APP_VERSION" > "$RESOURCES/assets/VERSION"
 
 # Hard forbidden-secret-file gate across bundled app code/assets (excluding Python certifi root CA pem).
 FORBIDDEN_BUNDLE_FILES="$(
@@ -751,6 +775,11 @@ fi
 
 find "$RUNTIME_DIR" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -111 \) -print0 | while IFS= read -r -d '' bin; do
   if file "$bin" | grep -q 'Mach-O'; then
+    if [ "$bin" = "$RUNTIME_DIR/bin/ostk" ]; then
+      # The official ostk ships with permissions it needs to run; keep them.
+      codesign "${CODESIGN_OPTS[@]}" --preserve-metadata=entitlements --sign "$SIGN_IDENTITY" "$bin"
+      continue
+    fi
     codesign "${CODESIGN_OPTS[@]}" --sign "$SIGN_IDENTITY" "$bin"
   fi
 done
@@ -818,13 +847,20 @@ fi
 DMG_PATH="$OUT_DIR/yourOS.dmg"
 if [ "$SKIP_DMG" -eq 0 ]; then
   echo "[8/8] Packaging $DMG_PATH..."
-  DMG_STAGE="$STAGE_WORK/dmg-root"
-  mkdir -p "$DMG_STAGE"
-  ditto "$APP_BUNDLE" "$DMG_STAGE/yourOS.app"
-  ln -s /Applications "$DMG_STAGE/Applications"
 
-  rm -f "$DMG_PATH"
-  hdiutil create -volname "yourOS" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
+  # Approve the app itself first and attach Apple's ticket to it, so the copy a
+  # person drags to Applications still opens on a Mac that is offline.
+  if [ -n "$NOTARY_PROFILE" ]; then
+    APP_ZIP="$STAGE_WORK/yourOS-notarize.zip"
+    ditto -c -k --keepParent "$APP_BUNDLE" "$APP_ZIP"
+    echo "  Submitting yourOS.app for Apple notarization (profile: $NOTARY_PROFILE)..."
+    xcrun notarytool submit "$APP_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$APP_BUNDLE"
+    xcrun stapler validate "$APP_BUNDLE"
+    rm -f "$APP_ZIP"
+  fi
+
+  bash "$REPO_ROOT/scripts/make-mac-dmg.sh" "$APP_BUNDLE" "$DMG_PATH"
 
   if [ "$SIGN_IDENTITY" != "-" ]; then
     codesign --force "$TS_FLAG" --sign "$SIGN_IDENTITY" "$DMG_PATH"

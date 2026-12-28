@@ -46,20 +46,17 @@ public struct TrampolineInstallReceipts: Sendable, Equatable {
     public let runEngineScriptURL: URL
     public let runWatchdogScriptURL: URL
     public let backendPlistURL: URL
-    public let watchdogPlistURL: URL
 
     public init(
         bundleLocationJSONURL: URL,
         runEngineScriptURL: URL,
         runWatchdogScriptURL: URL,
-        backendPlistURL: URL,
-        watchdogPlistURL: URL
+        backendPlistURL: URL
     ) {
         self.bundleLocationJSONURL = bundleLocationJSONURL
         self.runEngineScriptURL = runEngineScriptURL
         self.runWatchdogScriptURL = runWatchdogScriptURL
         self.backendPlistURL = backendPlistURL
-        self.watchdogPlistURL = watchdogPlistURL
     }
 }
 
@@ -241,28 +238,24 @@ public struct TrampolineInstaller: Sendable {
 
         let backendPlistData = try buildLaunchAgentPlist(
             label: profile.backendLabel,
-            programPath: runEngineScriptURL.path,
+            programArguments: backgroundProgramArguments(bundleURL: validatedURL),
             stdoutPath: profile.logsDirectory.appendingPathComponent("backend.out").path,
             stderrPath: profile.logsDirectory.appendingPathComponent("backend.err").path,
             processType: "Interactive"
         )
         try writeAtomically(data: backendPlistData, to: profile.backendPlistURL, permissions: 0o644)
 
-        let watchdogPlistData = try buildLaunchAgentPlist(
-            label: profile.watchdogLabel,
-            programPath: runWatchdogScriptURL.path,
-            stdoutPath: profile.logsDirectory.appendingPathComponent("watchdog.out").path,
-            stderrPath: profile.logsDirectory.appendingPathComponent("watchdog.err").path,
-            processType: "Background"
-        )
-        try writeAtomically(data: watchdogPlistData, to: profile.watchdogPlistURL, permissions: 0o644)
+        // The engine starts its own health checker, so macOS shows one background
+        // item instead of two. Remove the separate one older versions installed.
+        if fm.fileExists(atPath: profile.watchdogPlistURL.path) {
+            try fm.removeItem(at: profile.watchdogPlistURL)
+        }
 
         return TrampolineInstallReceipts(
             bundleLocationJSONURL: bundleLocationJSONURL,
             runEngineScriptURL: runEngineScriptURL,
             runWatchdogScriptURL: runWatchdogScriptURL,
-            backendPlistURL: profile.backendPlistURL,
-            watchdogPlistURL: profile.watchdogPlistURL
+            backendPlistURL: profile.backendPlistURL
         )
     }
 
@@ -480,6 +473,7 @@ public struct TrampolineInstaller: Sendable {
     public func buildRunEngineScript() -> String {
         let bundleJSONPath = shellSingleQuote(bundleLocationJSONURL.path)
         let yourosHomePath = shellSingleQuote(profile.yourosHomeDirectory.path)
+        let watchdogScriptPath = shellSingleQuote(runWatchdogScriptURL.path)
         let portString = String(profile.port)
 
         var extraExports: [String] = []
@@ -541,18 +535,35 @@ public struct TrampolineInstaller: Sendable {
         export YOUROS_INSTALL_METHOD=mac_app
         export YOUROS_BUNDLE_PATH="$BUNDLE_PATH"
         export YOUROS_HOME=\(yourosHomePath)
-        export YOUROS_DIST_DIR="$BUNDLE_PATH/Contents/Resources/app/dist"
+        export YOUROS_DIST_DIR="$BUNDLE_PATH/Contents/Resources/dist"
         export YOUROS_APP_ASSETS_DIR="$BUNDLE_PATH/Contents/Resources/assets"
-        export YOUROS_MIGRATIONS_DIR="$BUNDLE_PATH/Contents/Resources/api/migrations"
+        export YOUROS_MIGRATIONS_DIR="$BUNDLE_PATH/Contents/Resources/assets/migrations"
+        export YOUROS_BIN_DIR="$BUNDLE_PATH/Contents/Resources/runtime/bin"
         export PORT=\(portString)
         export YOUROS_PORT=\(portString)
         \(extraExportsBlock)export PATH="$BUNDLE_PATH/Contents/Resources/runtime/bin:$BUNDLE_PATH/Contents/Resources/runtime/python/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        export PYTHONPATH="$BUNDLE_PATH/Contents/Resources/api"
+        # On a Mac without Apple's developer tools, /usr/bin/git is a placeholder
+        # that opens an "install developer tools" window every time it runs. Use
+        # one that quietly says git is missing until the tools are there.
+        if ! /usr/bin/xcode-select -p >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/git ]; then
+            export PATH="$BUNDLE_PATH/Contents/Resources/runtime/no-git:$PATH"
+        fi
+        export PYTHONPATH="$BUNDLE_PATH/Contents/Resources/api:$BUNDLE_PATH/Contents/Resources/runtime/site-packages"
         export PYTHONDONTWRITEBYTECODE=1
 
-        /bin/mkdir -p "$YOUROS_HOME"
+        /bin/mkdir -p "$YOUROS_HOME/logs"
         cd "$YOUROS_HOME"
-        exec "$PYTHON_BIN" -m uvicorn main:app --host 127.0.0.1 --port \(portString)
+
+        # Health checker, in the same background item. It ends with the engine.
+        ENGINE_PID=$$
+        (
+            while kill -0 "$ENGINE_PID" 2>/dev/null; do
+                /bin/bash \(watchdogScriptPath) || true
+                sleep 30
+            done
+        ) >> "$YOUROS_HOME/logs/watchdog.out" 2>> "$YOUROS_HOME/logs/watchdog.err" < /dev/null &
+
+        exec "$PYTHON_BIN" -m uvicorn main:app --host 127.0.0.1 --port \(portString) --timeout-keep-alive 75 --timeout-graceful-shutdown 5 --no-access-log
         """ + "\n"
     }
 
@@ -588,7 +599,7 @@ public struct TrampolineInstaller: Sendable {
                 ;;
         esac
 
-        WATCHDOG_SCRIPT="$BUNDLE_PATH/Contents/Resources/scripts/backend_watchdog.sh"
+        WATCHDOG_SCRIPT="$BUNDLE_PATH/Contents/Resources/assets/scripts/backend_watchdog.sh"
         if [ ! -f "$WATCHDOG_SCRIPT" ]; then
             echo "Bundled watchdog script was not found at $WATCHDOG_SCRIPT" >&2
             exit 78
@@ -605,16 +616,27 @@ public struct TrampolineInstaller: Sendable {
         """ + "\n"
     }
 
+    /// Starts the script through the signed helper inside yourOS.app, so macOS
+    /// calls the background item "yourOS" rather than "run-engine.sh".
+    private func backgroundProgramArguments(bundleURL: URL) -> [String] {
+        let helper = bundleURL.appendingPathComponent("Contents/MacOS/yourOS-background", isDirectory: false)
+        guard FileManager.default.isExecutableFile(atPath: helper.path) else {
+            return [runEngineScriptURL.path]
+        }
+        return [helper.path, runEngineScriptURL.path]
+    }
+
     private func buildLaunchAgentPlist(
         label: String,
-        programPath: String,
+        programArguments: [String],
         stdoutPath: String,
         stderrPath: String,
         processType: String
     ) throws -> Data {
         let plist: [String: Any] = [
             "Label": label,
-            "ProgramArguments": [programPath],
+            "ProgramArguments": programArguments,
+            "AssociatedBundleIdentifiers": [profile.bundleIdentifier],
             "RunAtLoad": true,
             "KeepAlive": true,
             "WorkingDirectory": profile.yourosHomeDirectory.path,
@@ -631,6 +653,12 @@ public struct TrampolineInstaller: Sendable {
 
     private func writeAtomically(data: Data, to destinationURL: URL, permissions: Int) throws {
         let fm = FileManager.default
+        // macOS announces a background item again whenever its file changes, so
+        // leave an identical file alone.
+        if let current = try? Data(contentsOf: destinationURL), current == data {
+            try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: destinationURL.path)
+            return
+        }
         let parent = destinationURL.deletingLastPathComponent()
         try fm.createDirectory(at: parent, withIntermediateDirectories: true)
 

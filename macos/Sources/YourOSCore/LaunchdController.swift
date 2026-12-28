@@ -303,7 +303,7 @@ public struct LaunchdController: Sendable {
         uid: uid_t = Darwin.getuid(),
         backendPlistPath: String,
         watchdogPlistPath: String,
-        includeWatchdog: Bool = true
+        includeWatchdog: Bool = false
     ) throws -> [[String]] {
         try validateProfileLabels()
         let domainTarget = "gui/\(uid)"
@@ -322,7 +322,7 @@ public struct LaunchdController: Sendable {
 
     public func buildRestartCommands(
         uid: uid_t = Darwin.getuid(),
-        includeWatchdog: Bool = true
+        includeWatchdog: Bool = false
     ) throws -> [[String]] {
         try validateProfileLabels()
         let backendTarget = "gui/\(uid)/\(profile.backendLabel)"
@@ -347,7 +347,7 @@ public struct LaunchdController: Sendable {
         uid: uid_t = Darwin.getuid(),
         backendPlistPath: String? = nil,
         watchdogPlistPath: String? = nil,
-        includeWatchdog: Bool = true
+        includeWatchdog: Bool = false
     ) async throws {
         try validateProfileLabels()
         let resolvedBackendPlist = backendPlistPath ?? profile.backendPlistURL.path
@@ -443,7 +443,7 @@ public struct LaunchdController: Sendable {
 
     public func restartEngine(
         uid: uid_t = Darwin.getuid(),
-        includeWatchdog: Bool = true
+        includeWatchdog: Bool = false
     ) async throws {
         try validateProfileLabels()
         let commands = try buildRestartCommands(uid: uid, includeWatchdog: includeWatchdog)

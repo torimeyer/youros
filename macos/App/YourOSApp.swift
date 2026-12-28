@@ -105,14 +105,15 @@ final class YourOSShellState: ObservableObject {
 
     @Published var bridgeGate: NativeBridgeGate
     @Published var hasTerminalMigrationBackup: Bool = false
+    @Published var isMovingToApplications = false
 
     init() {
         let resolvedProfile = RuntimeProfile.resolve(bundleIdentifier: Bundle.main.bundleIdentifier)
-        let client = EngineAPIClient(yourosHomeDirectory: resolvedProfile.yourosHomeDirectory)
+        let client = EngineAPIClient(profile: resolvedProfile)
         let prefsStore = MacPreferencesStore(yourosHomeDirectory: resolvedProfile.yourosHomeDirectory)
         let launchd = LaunchdController(profile: resolvedProfile)
         let trampoline = TrampolineInstaller(profile: resolvedProfile)
-        let auth = EngineAuthenticator(yourosHomeDirectory: resolvedProfile.yourosHomeDirectory)
+        let auth = EngineAuthenticator(profile: resolvedProfile)
         let backupRunner = BundledPythonBackupRunner(appBundleURL: Bundle.main.bundleURL)
 
         let engineCoordinator = EngineCoordinator(
@@ -314,6 +315,38 @@ final class YourOSShellState: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    /// Copies this app into Applications, opens that copy, and closes this one.
+    func moveToApplicationsAndReopen() {
+        guard !isMovingToApplications else { return }
+        isMovingToApplications = true
+        let source = Bundle.main.bundleURL
+        Task { @MainActor in
+            defer { isMovingToApplications = false }
+            do {
+                let ownPID = ProcessInfo.processInfo.processIdentifier
+                let otherCopies = NSRunningApplication
+                    .runningApplications(withBundleIdentifier: profile.bundleIdentifier)
+                    .filter { $0.processIdentifier != ownPID }
+                for copy in otherCopies { copy.terminate() }
+
+                let installed = try await Task.detached(priority: .userInitiated) {
+                    try ApplicationsInstaller().install(from: source)
+                }.value
+
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.createsNewApplicationInstance = true
+                _ = try await NSWorkspace.shared.openApplication(at: installed, configuration: configuration)
+                NSApplication.shared.terminate(nil)
+            } catch {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "Could not move yourOS to Applications"
+                alert.informativeText = "\(error.localizedDescription) You can also drag yourOS into Applications yourself."
+                alert.runModal()
+            }
+        }
+    }
+
     func chooseRelocatedAppBundle() {
         let panel = NSOpenPanel()
         panel.title = "Locate yourOS.app"
@@ -471,6 +504,10 @@ struct YourOSApp: App {
                 } else {
                     StartupStateCardView(
                         state: shell.coordinator.state,
+                        isMovingToApplications: shell.isMovingToApplications,
+                        onMoveToApplications: {
+                            shell.moveToApplicationsAndReopen()
+                        },
                         onStartEngine: {
                             Task { @MainActor in
                                 await shell.coordinator.startEngineExplicitly()

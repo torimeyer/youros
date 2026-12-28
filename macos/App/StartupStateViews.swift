@@ -4,6 +4,8 @@ import YourOSCore
 
 public struct StartupStateCardView: View {
     let state: EngineLaunchState
+    let isMovingToApplications: Bool
+    let onMoveToApplications: () -> Void
     let onStartEngine: () -> Void
     let onConfirmMigration: () -> Void
     let onCancelMigration: () -> Void
@@ -14,6 +16,8 @@ public struct StartupStateCardView: View {
 
     public init(
         state: EngineLaunchState,
+        isMovingToApplications: Bool,
+        onMoveToApplications: @escaping () -> Void,
         onStartEngine: @escaping () -> Void,
         onConfirmMigration: @escaping () -> Void,
         onCancelMigration: @escaping () -> Void,
@@ -23,6 +27,8 @@ public struct StartupStateCardView: View {
         onOpenLogs: @escaping () -> Void
     ) {
         self.state = state
+        self.isMovingToApplications = isMovingToApplications
+        self.onMoveToApplications = onMoveToApplications
         self.onStartEngine = onStartEngine
         self.onConfirmMigration = onConfirmMigration
         self.onCancelMigration = onCancelMigration
@@ -65,16 +71,19 @@ public struct StartupStateCardView: View {
                     Image(systemName: "arrow.down.doc.fill")
                         .font(.system(size: 38))
                         .foregroundStyle(.blue)
-                    Text("Move yourOS to Applications first")
+                    Text("Finish installing yourOS")
                         .font(.title2.weight(.semibold))
-                    Text("yourOS is running inside the mounted disk image. Drag yourOS into your Applications folder and open it from there so background tasks and updates keep working.")
+                    Text("yourOS will move itself to your Applications folder and open from there. This takes a few seconds.")
                         .font(.body)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    Button("Open Applications Folder") {
-                        NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications"))
+                    if isMovingToApplications {
+                        ProgressView("Moving yourOS...")
+                    } else {
+                        Button("Move to Applications and Open", action: onMoveToApplications)
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction)
                     }
-                    .buttonStyle(.borderedProminent)
 
                 case .stopped(let reason):
                     Image(systemName: "pause.circle.fill")

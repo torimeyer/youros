@@ -33,6 +33,8 @@ import subprocess
 from pathlib import Path
 from typing import Optional, Set
 
+from services.app_paths import get_app_assets_dir
+
 logger = logging.getLogger(__name__)
 
 REAPER_INTERVAL_SECONDS = 900  # 15 minutes
@@ -159,7 +161,11 @@ def _reaper_script(repo_root: Path) -> str:
     override = os.environ.get("MYOS_REAPER_SCRIPT")
     if override:
         return override
-    return str(repo_root / "scripts" / "worktree-reaper.sh")
+    in_repo = repo_root / "scripts" / "worktree-reaper.sh"
+    if in_repo.is_file():
+        return str(in_repo)
+    # The Mac app keeps scripts with its other read-only files.
+    return str(get_app_assets_dir() / "scripts" / "worktree-reaper.sh")
 
 
 async def _call_reaper_script(

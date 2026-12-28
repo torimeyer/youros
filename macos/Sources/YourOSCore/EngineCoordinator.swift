@@ -124,32 +124,6 @@ public final class EngineAPIClient: EngineProbing, @unchecked Sendable {
     public let session: URLSession
     private let tlsDelegate: PinnedLocalhostTLSDelegate
 
-    public convenience init(
-        yourosHomeDirectory: URL,
-        port: Int = RuntimeProfile.defaultDevelopmentPort,
-        requestTimeoutSeconds: TimeInterval = 3.0,
-        resourceTimeoutSeconds: TimeInterval = 5.0
-    ) {
-        let syntheticProfile = RuntimeProfile(
-            mode: .development,
-            bundleIdentifier: RuntimeProfile.developmentBundleIdentifier,
-            port: port,
-            yourosHomeDirectory: yourosHomeDirectory,
-            defaultWorkspaceDirectory: nil,
-            appSupportDirectory: yourosHomeDirectory.appendingPathComponent("app-support", isDirectory: true),
-            launchAgentsDirectory: yourosHomeDirectory.appendingPathComponent("launch-agents", isDirectory: true),
-            backendLabel: RuntimeProfile.developmentBackendLabel,
-            watchdogLabel: RuntimeProfile.developmentWatchdogLabel,
-            disableExternalDispatch: true,
-            webDataStoreIdentifier: RuntimeProfile.developmentWebDataStoreUUID
-        )
-        self.init(
-            profile: syntheticProfile,
-            requestTimeoutSeconds: requestTimeoutSeconds,
-            resourceTimeoutSeconds: resourceTimeoutSeconds
-        )
-    }
-
     public init(
         profile: RuntimeProfile,
         requestTimeoutSeconds: TimeInterval = 3.0,
@@ -344,8 +318,7 @@ public final class EngineAPIClient: EngineProbing, @unchecked Sendable {
         createIfMissing: Bool
     ) async throws -> WorkspaceSaveResult {
         struct SaveWorkspacePayload: Encodable {
-            let workspace_root: String
-            let folder_path: String
+            let path: String
             let create_if_missing: Bool
         }
         let url = origin.appendingPathComponent("api/onboarding/workspace")
@@ -355,8 +328,7 @@ public final class EngineAPIClient: EngineProbing, @unchecked Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = try JSONEncoder().encode(
             SaveWorkspacePayload(
-                workspace_root: folderPath,
-                folder_path: folderPath,
+                path: folderPath,
                 create_if_missing: createIfMissing
             )
         )
@@ -575,7 +547,7 @@ public struct SystemCoordinatorClock: CoordinatorClock, Sendable {
 
 @MainActor
 public final class EngineCoordinator: ObservableObject {
-    nonisolated public static let defaultStartupBudgetSeconds: TimeInterval = 12.0
+    nonisolated public static let defaultStartupBudgetSeconds: TimeInterval = 60.0
     nonisolated public static let defaultPollIntervalSeconds: TimeInterval = 0.25
 
     @Published public private(set) var state: EngineLaunchState = .checking(
@@ -683,6 +655,12 @@ public final class EngineCoordinator: ObservableObject {
         } catch TrampolineError.mountedDiskImageLocation(let mountedPath) {
             bridgeGate.lock()
             transition(to: .launchedFromMountedDMG(bundlePath: mountedPath))
+            return
+        } catch TrampolineError.invalidBundleLocation(let path) where path.contains("/AppTranslocation/") {
+            // macOS runs a freshly downloaded app from a hidden read-only copy.
+            // Moving it to Applications is the same fix as for the disk image.
+            bridgeGate.lock()
+            transition(to: .launchedFromMountedDMG(bundlePath: path))
             return
         } catch {
             bridgeGate.lock()
@@ -1224,7 +1202,7 @@ public final class EngineCoordinator: ObservableObject {
             }
         }
 
-        // 1-time automatic trampoline repair within the bounded 12s startup budget.
+        // 1-time automatic trampoline repair within the bounded startup budget.
         let elapsed = max(0, clock.monotonicSeconds() - overallStart)
         let remainingBudget = max(pollIntervalSeconds, startupBudgetSeconds - elapsed)
 
@@ -1261,7 +1239,7 @@ public final class EngineCoordinator: ObservableObject {
 
         transition(
             to: .startupFailed(
-                summary: "yourOS engine failed to reach verified ready state within \(Int(startupBudgetSeconds)) seconds after automatic trampoline repair.",
+                summary: "yourOS did not finish starting. Click Retry Start. If this keeps happening, click View Engine Logs to see why.",
                 logPath: backendErrorLogPath,
                 canRepair: true
             )

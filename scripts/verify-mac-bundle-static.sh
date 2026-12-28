@@ -72,6 +72,40 @@ else
   echo "QUARANTINE: none"
 fi
 
+# 1b. Files the background engine needs at launch. These must match the paths in
+# macos/Sources/YourOSCore/TrampolineInstaller.swift, or yourOS opens but never starts.
+if [ -d "$APP_BUNDLE/Contents/Resources/runtime" ] || [ "$MODE" = "public-release" ]; then
+  MISSING_ENGINE_FILES=0
+  for needed in \
+      runtime/python/bin/python3.13 \
+      runtime/site-packages/uvicorn \
+      runtime/bin/ostk \
+      runtime/no-git/git \
+      assets/scripts/worktree-reaper.sh \
+      api/main.py \
+      dist/index.html \
+      assets/migrations \
+      assets/scripts/backend_watchdog.sh; do
+    if [ ! -e "$APP_BUNDLE/Contents/Resources/$needed" ]; then
+      [ "$needed" = "runtime/bin/ostk" ] && [ "$MODE" != "public-release" ] && continue
+      echo "ERROR: Missing from the app, so yourOS could not start: Contents/Resources/$needed" >&2
+      MISSING_ENGINE_FILES=1
+    fi
+  done
+  if [ ! -x "$APP_BUNDLE/Contents/MacOS/yourOS-background" ]; then
+    echo "ERROR: Missing from the app: Contents/MacOS/yourOS-background" >&2
+    MISSING_ENGINE_FILES=1
+  fi
+  APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || true)"
+  ENGINE_VERSION="$(cat "$APP_BUNDLE/Contents/Resources/assets/VERSION" 2>/dev/null || true)"
+  if [ "$ENGINE_VERSION" != "$APP_VERSION" ]; then
+    echo "ERROR: The app says version '$APP_VERSION' but its engine says '${ENGINE_VERSION:-nothing}'." >&2
+    MISSING_ENGINE_FILES=1
+  fi
+  [ "$MISSING_ENGINE_FILES" -eq 0 ] || exit 2
+  echo "ENGINE_FILES: PASS"
+fi
+
 # 2. Deep strict signature verification (static)
 codesign --verify --deep --strict "$APP_BUNDLE"
 echo "CODESIGN_VERIFY: PASS (deep strict)"

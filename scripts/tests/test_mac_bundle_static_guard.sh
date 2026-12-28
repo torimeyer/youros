@@ -74,4 +74,26 @@ if [ -e "$LAUNCH_MARKER" ]; then
   exit 1
 fi
 
+# 5. A bundle missing files the engine needs must fail, even for internal builds
+mkdir -p "$FAKE_APP/Contents/Resources/runtime"
+set +e
+MISSING_OUT="$(bash "$STATIC_SCRIPT" --mode internal "$FAKE_APP" 2>&1)"
+MISSING_RC=$?
+set -e
+if [ "$MISSING_RC" -ne 2 ] || ! printf '%s\n' "$MISSING_OUT" | grep -q "runtime/site-packages/uvicorn"; then
+  echo "FAIL: expected missing engine files to exit 2, got $MISSING_RC ($MISSING_OUT)" >&2
+  exit 1
+fi
+
+# 6. Public builds must refuse an ostk that is not the pinned official one
+set +e
+OSTK_OUT="$(YOUROS_OSTK_REDISTRIBUTION_APPROVED=1 YOUROS_OSTK_BIN=/usr/bin/true YOUROS_OSTK_SHA256=wrong \
+  bash "$BUILD_SCRIPT" --mode public-release --ostk-mode bundle --out "$TMP_DIR/out" 2>&1)"
+OSTK_RC=$?
+set -e
+if [ "$OSTK_RC" -ne 2 ] || ! printf '%s\n' "$OSTK_OUT" | grep -q "YOUROS_OSTK_SHA256 does not match"; then
+  echo "FAIL: public build accepted an unpinned ostk (exit $OSTK_RC)" >&2
+  exit 1
+fi
+
 echo "PASS: static Mac bundle checks inspect quarantine & signatures without launching (2 repeat checks + public gate)."

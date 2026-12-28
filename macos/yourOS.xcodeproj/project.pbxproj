@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		0560ED2ACBA082E9F1E1E6B9 /* EngineAuthenticator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6614C66AA88C5E2E2E8AB05 /* EngineAuthenticator.swift */; };
 		9AC1E133BDE9D330AE45BA37 /* EngineCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B7F9FBC0C0D87F23BAEB88A /* EngineCoordinator.swift */; };
+		A1C0D5E19AC1E133BDE9D330 /* ApplicationsInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0D5E14B7F9FBC0C0D87F2 /* ApplicationsInstaller.swift */; };
 		D4C6470113F31576A12BD25D /* EngineModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3A51438D1719FCE402CA498 /* EngineModels.swift */; };
 		6BF6CBCD6BD814B69F56B6E9 /* LaunchdController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C21AAC0E651DDA609AEF63A /* LaunchdController.swift */; };
 		9614412C1D089324C5ABEE7D /* MacPreferencesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D9D48D8458F2C35D0F7991E /* MacPreferencesStore.swift */; };
@@ -31,6 +32,7 @@
 		24FAB651710A5A1B9107274E /* BridgeNavigationAndNotificationsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BC6AE95F68CBDB467B562DC /* BridgeNavigationAndNotificationsTests.swift */; };
 		CE831C1C1F2A767CA639FBCD /* EngineAuthenticatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 868273108D5E0FABACE7568F /* EngineAuthenticatorTests.swift */; };
 		D8DDF9A3844692C883DDCA6E /* EngineCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CCFA1EA3788532E83149652 /* EngineCoordinatorTests.swift */; };
+		A1C0D5E1D8DDF9A3844692C8 /* ApplicationsInstallerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0D5E15CCFA1EA3788532E /* ApplicationsInstallerTests.swift */; };
 		E2716A16ED3D418A4777DFD4 /* LaunchdAndTrampolineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA674407476FDFE493916AE9 /* LaunchdAndTrampolineTests.swift */; };
 		21A4E209DEC6FAC3F2DD82B2 /* RuntimeProfileAndModelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03B4355A214F38F1361E3BFB /* RuntimeProfileAndModelsTests.swift */; };
 		93F13736191BC1FC31510A9D /* libYourOSCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 1D8BC3512CCBCC7D5DE63E2E /* libYourOSCore.a */; };
@@ -57,6 +59,7 @@
 /* Begin PBXFileReference section */
 		F6614C66AA88C5E2E2E8AB05 /* EngineAuthenticator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EngineAuthenticator.swift"; path = "Sources/YourOSCore/EngineAuthenticator.swift"; sourceTree = "<group>"; };
 		4B7F9FBC0C0D87F23BAEB88A /* EngineCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EngineCoordinator.swift"; path = "Sources/YourOSCore/EngineCoordinator.swift"; sourceTree = "<group>"; };
+		A1C0D5E14B7F9FBC0C0D87F2 /* ApplicationsInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ApplicationsInstaller.swift"; path = "Sources/YourOSCore/ApplicationsInstaller.swift"; sourceTree = "<group>"; };
 		F3A51438D1719FCE402CA498 /* EngineModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EngineModels.swift"; path = "Sources/YourOSCore/EngineModels.swift"; sourceTree = "<group>"; };
 		2C21AAC0E651DDA609AEF63A /* LaunchdController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LaunchdController.swift"; path = "Sources/YourOSCore/LaunchdController.swift"; sourceTree = "<group>"; };
 		5D9D48D8458F2C35D0F7991E /* MacPreferencesStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacPreferencesStore.swift"; path = "Sources/YourOSCore/MacPreferencesStore.swift"; sourceTree = "<group>"; };
@@ -79,6 +82,7 @@
 		2BC6AE95F68CBDB467B562DC /* BridgeNavigationAndNotificationsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BridgeNavigationAndNotificationsTests.swift"; path = "Tests/YourOSTests/BridgeNavigationAndNotificationsTests.swift"; sourceTree = "<group>"; };
 		868273108D5E0FABACE7568F /* EngineAuthenticatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EngineAuthenticatorTests.swift"; path = "Tests/YourOSTests/EngineAuthenticatorTests.swift"; sourceTree = "<group>"; };
 		5CCFA1EA3788532E83149652 /* EngineCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EngineCoordinatorTests.swift"; path = "Tests/YourOSTests/EngineCoordinatorTests.swift"; sourceTree = "<group>"; };
+		A1C0D5E15CCFA1EA3788532E /* ApplicationsInstallerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ApplicationsInstallerTests.swift"; path = "Tests/YourOSTests/ApplicationsInstallerTests.swift"; sourceTree = "<group>"; };
 		FA674407476FDFE493916AE9 /* LaunchdAndTrampolineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LaunchdAndTrampolineTests.swift"; path = "Tests/YourOSTests/LaunchdAndTrampolineTests.swift"; sourceTree = "<group>"; };
 		03B4355A214F38F1361E3BFB /* RuntimeProfileAndModelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RuntimeProfileAndModelsTests.swift"; path = "Tests/YourOSTests/RuntimeProfileAndModelsTests.swift"; sourceTree = "<group>"; };
 		F2C5B33075AEB8DD4A529EF8 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "Resources/Info.plist"; sourceTree = "<group>"; };
@@ -123,6 +127,7 @@
 			children = (
 				F6614C66AA88C5E2E2E8AB05,
 				4B7F9FBC0C0D87F23BAEB88A,
+				A1C0D5E14B7F9FBC0C0D87F2,
 				F3A51438D1719FCE402CA498,
 				2C21AAC0E651DDA609AEF63A,
 				5D9D48D8458F2C35D0F7991E,
@@ -167,6 +172,7 @@
 				2BC6AE95F68CBDB467B562DC,
 				868273108D5E0FABACE7568F,
 				5CCFA1EA3788532E83149652,
+				A1C0D5E15CCFA1EA3788532E,
 				FA674407476FDFE493916AE9,
 				03B4355A214F38F1361E3BFB,
 			);
@@ -271,6 +277,7 @@
 			files = (
 				0560ED2ACBA082E9F1E1E6B9,
 				9AC1E133BDE9D330AE45BA37,
+				A1C0D5E19AC1E133BDE9D330,
 				D4C6470113F31576A12BD25D,
 				6BF6CBCD6BD814B69F56B6E9,
 				9614412C1D089324C5ABEE7D,
@@ -307,6 +314,7 @@
 				24FAB651710A5A1B9107274E,
 				CE831C1C1F2A767CA639FBCD,
 				D8DDF9A3844692C883DDCA6E,
+				A1C0D5E1D8DDF9A3844692C8,
 				E2716A16ED3D418A4777DFD4,
 				21A4E209DEC6FAC3F2DD82B2,
 			);

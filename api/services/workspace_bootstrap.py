@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 from pathlib import Path
 from typing import Any, Optional
 
@@ -285,6 +286,51 @@ def validate_and_save_workspace(
         "created": created_now,
         "source": "settings",
     }
+
+
+# Files that only a real ostk project has. ~/.ostk exists on every Mac that ran
+# ostk once, but holds just keys, so the folder alone proves nothing.
+_OSTK_PROJECT_MARKERS = ("HUMANFILE", ".primefile", "anchor.json", "needles")
+
+
+def _has_task_storage(folder: Path) -> bool:
+    home = Path.home()
+    for candidate in (folder, *folder.parents):
+        if candidate == home and candidate != folder:
+            return False  # The home folder is not a project that holds this one.
+        if any((candidate / ".ostk" / name).exists() for name in _OSTK_PROJECT_MARKERS):
+            return True
+    return False
+
+
+def ensure_workspace_tasks_ready(folder: Path) -> bool:
+    """Set up task storage (``.ostk``) in a newly chosen project folder.
+
+    Without it every task call fails, so a first-time user could finish setup
+    and still not be able to add a task. Returns True when it set something up.
+    A folder that already has storage, or sits inside one that does, is kept.
+    Without ostk installed there is nothing to set up; chat still works.
+    """
+    folder = Path(folder)
+    if _has_task_storage(folder):
+        return False
+    try:
+        result = subprocess.run(
+            ["ostk", "init"],
+            cwd=str(folder),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            stdin=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        return False
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise WorkspaceValidationError(f"Your folder is saved, but yourOS could not set up tasks in it: {exc}") from exc
+    if result.returncode != 0:
+        reason = (result.stderr.strip() or result.stdout.strip() or "unknown error")[:300]
+        raise WorkspaceValidationError(f"Your folder is saved, but yourOS could not set up tasks in it: {reason}")
+    return True
 
 
 def _is_nonempty_json_dict(path: Path) -> bool:
