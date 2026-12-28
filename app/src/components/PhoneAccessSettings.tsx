@@ -84,7 +84,7 @@ export function PhoneAccessSettings() {
 
   const [pairingLabel, setPairingLabel] = useState('');
   const [pairingPermission, setPairingPermission] =
-    useState<RemoteDevicePermission>('control');
+    useState<RemoteDevicePermission>('interact');
   const [generatingCode, setGeneratingCode] = useState(false);
   const [activeCode, setActiveCode] = useState<PairingCodeResponse | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);

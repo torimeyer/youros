@@ -463,11 +463,11 @@ async def test_remote_path_traversal_rejected():
 
 
 # ---------------------------------------------------------------------------
-# 3. Pairing codes, default "control", persistence (0o600, SHA-256), rate limit
+# 3. Pairing codes, default "interact", persistence (0o600, SHA-256), rate limit
 # ---------------------------------------------------------------------------
 
 
-def test_pairing_code_defaults_to_control_single_use_and_storage_security(
+def test_pairing_code_defaults_to_interact_single_use_and_storage_security(
     isolated_remote_access,
 ):
     tmp_path, _clock = isolated_remote_access
@@ -483,8 +483,8 @@ def test_pairing_code_defaults_to_control_single_use_and_storage_security(
     body = code_resp.json()
     code = body["code"]
     assert len(code) == 6 and code.isdigit()
-    # Default permission is now "control" (Full control)
-    assert body["permission"] == "control"
+    # New devices have limited permissions.
+    assert body["permission"] == "interact"
 
     # Redeem once -> 200 + HttpOnly SameSite=Lax cookie
     pair_resp = remote_client.post(
@@ -495,7 +495,7 @@ def test_pairing_code_defaults_to_control_single_use_and_storage_security(
     assert pair_resp.status_code == 200
     pair_data = pair_resp.json()
     assert pair_data["authenticated"] is True
-    assert pair_data["permission"] == "control"
+    assert pair_data["permission"] == "interact"
     assert pair_data["label"] == "Tori iPhone"
     assert pair_data["csrf_token"]
 
@@ -843,6 +843,12 @@ def test_control_permission_full_app_access_except_mac_only_blocklist():
 
     # Strict Mac-only routes MUST stay 403 even for control
     for method, path in (
+        ("POST", "/api/secrets"),
+        ("DELETE", "/api/secrets/key"),
+        ("POST", "/api/secrets/trust-sign"),
+        ("POST", "/api/secrets/approval/grant"),
+        ("POST", "/api/agents/a/review/override"),
+        ("POST", "/api/agents/a/review/confirm-requirement/"),
         ("GET", "/api/remote-access/status"),
         ("PUT", "/api/remote-access/config"),
         ("POST", "/api/remote-access/pairing-code"),

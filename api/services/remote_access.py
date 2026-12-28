@@ -53,7 +53,7 @@ NATIVE_PROTOCOL_VERSION = 1
 MIN_IOS_VERSION = "1.0.0"
 
 VALID_PERMISSIONS = ("view", "interact", "control")
-DEFAULT_PERMISSION = "control"
+DEFAULT_PERMISSION = "interact"
 
 PAIRING_CODE_TTL_SECONDS = 300  # 5 minutes
 PAIRING_MAX_FAILURES = 5
@@ -186,6 +186,8 @@ _MAC_ONLY_PATH_PATTERNS = (
     re.compile(r"^/api/settings/data/?$"),
     re.compile(r"^/api/engine(?:/.*)?$"),
     re.compile(r"^/api/internal(?:/.*)?$"),
+    re.compile(r"^/api/secrets(?:/.*)?$"),
+    re.compile(r"^/api/agents/[^/]+/review/(?:override|confirm-requirement)/?$"),
     re.compile(r"^/api/secret-proxy(?:/.*)?$"),
     re.compile(r"^/api/webhooks(?:/(?!ingest/)[^/]+(?:/test)?)?/?$"),
 )

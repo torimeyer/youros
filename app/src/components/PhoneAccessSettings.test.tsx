@@ -85,7 +85,7 @@ describe('PhoneAccessSettings', () => {
         return jsonResponse({
           code: '482913',
           label: 'Tori iPhone',
-          permission: 'control',
+          permission: 'interact',
           created_at: '2026-04-02T12:00:00Z',
           expires_at: '2026-04-02T12:05:00Z',
           ttl_seconds: 300,
@@ -101,7 +101,7 @@ describe('PhoneAccessSettings', () => {
     const permissionSelect = screen.getByLabelText(
       'New device permission',
     ) as HTMLSelectElement;
-    expect(permissionSelect.value).toBe('control');
+    expect(permissionSelect.value).toBe('interact');
     expect(
       Array.from(permissionSelect.options).map((o) => o.textContent),
     ).toEqual([
@@ -128,7 +128,7 @@ describe('PhoneAccessSettings', () => {
     expect(pairingCall).toBeDefined();
     expect(JSON.parse(String(pairingCall?.[1]?.body))).toEqual({
       label: 'Tori iPhone',
-      permission: 'control',
+      permission: 'interact',
     });
   });
 
