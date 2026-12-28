@@ -262,7 +262,7 @@ try {
     }
   }
 
-  // Interactive check on Home: screenshot tabs + Copy button + JSON-LD
+  // Interactive check on Home: Copy button + JSON-LD
   await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
   const jsonLdOk = await page.evaluate(() => {
     const el = document.querySelector('script[type="application/ld+json"]');
@@ -272,33 +272,6 @@ try {
   });
   if (jsonLdOk) pass('Valid SoftwareApplication JSON-LD on /');
   else fail('Missing or invalid SoftwareApplication JSON-LD on /');
-
-  const homeTabs = page.locator('[data-tabs] [role="tab"]');
-  const tabCount = await homeTabs.count();
-  if (tabCount < 4) {
-    fail(`Expected 4 preview tabs on /, found ${tabCount}`);
-  } else {
-    let tabsOk = true;
-    for (let i = 0; i < tabCount; i++) {
-      await homeTabs.nth(i).click();
-      const panelId = await homeTabs.nth(i).getAttribute('aria-controls');
-      const panelVisible = await page.locator(`#${panelId}`).isVisible();
-      const imgLoaded = await page.locator(`#${panelId} img`).evaluate(async (img) => {
-        if (!img.complete) {
-          await new Promise((resolve) => {
-            img.addEventListener('load', resolve, { once: true });
-            img.addEventListener('error', resolve, { once: true });
-          });
-        }
-        return img.complete && img.naturalWidth > 0;
-      });
-      if (!panelVisible || !imgLoaded) {
-        tabsOk = false;
-        fail(`Tab ${i} (${panelId}) failed to show loaded screenshot`);
-      }
-    }
-    if (tabsOk) pass(`All ${tabCount} homepage screenshot tabs switch and load images cleanly`);
-  }
 
   // Test copy button on / (wait briefly for async clipboard promise or fallback)
   const copyBtn = page.locator('[data-copy-target]').first();
@@ -327,13 +300,13 @@ try {
   }
   await page.locator('[data-os-switch] [data-os-btn="unix"]').click();
 
-  // Verify responsive preview split on desktop /: desktop showcase visible, mobile phone demo hidden
-  const desktopPreviewVisible = await page.locator('.preview-desktop-only').isVisible();
+  // The app screens live on /demo only; the homepage must not repeat them
+  const repeatedScreens = await page.locator('.showcase').count();
   const mobilePreviewHidden = !(await page.locator('.preview-mobile-only').isVisible());
-  if (desktopPreviewVisible && mobilePreviewHidden) {
-    pass('Desktop / shows wide desktop preview and hides mobile-only phone preview');
+  if (repeatedScreens === 0 && mobilePreviewHidden) {
+    pass('Desktop / leaves the app screens to /demo');
   } else {
-    fail(`Desktop / preview split mismatch (desktop=${desktopPreviewVisible}, mobileHidden=${mobilePreviewHidden})`);
+    fail(`Desktop / repeats the demo (screens=${repeatedScreens}, mobileHidden=${mobilePreviewHidden})`);
   }
 
   // Test Light/Dark theme toggle & reload persistence on desktop /
@@ -363,6 +336,32 @@ try {
     await page.screenshot({ path: path.join(screenshotsDir, 'privacy-desktop-light.png'), fullPage: false });
   }
   await page.goto(`${baseUrl}/demo`, { waitUntil: 'networkidle' });
+  const screenTabs = page.locator('[data-tabs] [role="tab"]');
+  const tabCount = await screenTabs.count();
+  if (tabCount < 4) {
+    fail(`Expected 4 preview tabs on /demo, found ${tabCount}`);
+  } else {
+    let tabsOk = true;
+    for (let i = 0; i < tabCount; i++) {
+      await screenTabs.nth(i).click();
+      const panelId = await screenTabs.nth(i).getAttribute('aria-controls');
+      const panelVisible = await page.locator(`#${panelId}`).isVisible();
+      const imgLoaded = await page.locator(`#${panelId} img`).evaluate(async (img) => {
+        if (!img.complete) {
+          await new Promise((resolve) => {
+            img.addEventListener('load', resolve, { once: true });
+            img.addEventListener('error', resolve, { once: true });
+          });
+        }
+        return img.complete && img.naturalWidth > 0;
+      });
+      if (!panelVisible || !imgLoaded) {
+        tabsOk = false;
+        fail(`Tab ${i} (${panelId}) failed to show loaded screenshot`);
+      }
+    }
+    if (tabsOk) pass(`All ${tabCount} screenshot tabs on /demo switch and load images cleanly`);
+  }
   await page.locator('.nav-desktop [data-theme-toggle]').click();
 
   // Test interactive 5-tab iPhone Companion demo on /demo
@@ -497,12 +496,11 @@ try {
   const mCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const mPage = await mCtx.newPage();
   await mPage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
-  const mobileDesktopHidden = !(await mPage.locator('.preview-desktop-only').isVisible());
   const mobilePhoneVisible = await mPage.locator('.preview-mobile-only [data-phone-demo]').isVisible();
-  if (mobileDesktopHidden && mobilePhoneVisible) {
-    pass('Mobile 390x844 / replaces static showcase with live interactive iPhone demo');
+  if (mobilePhoneVisible) {
+    pass('Mobile 390x844 / shows the live interactive iPhone demo');
   } else {
-    fail(`Mobile / preview swap failed (desktopHidden=${mobileDesktopHidden}, mobilePhone=${mobilePhoneVisible})`);
+    fail(`Mobile / preview swap failed (mobilePhone=${mobilePhoneVisible})`);
   }
   const mThemeToggle = mPage.locator('.theme-toggle-mobile[data-theme-toggle]');
   const mThemeBefore = await mPage.evaluate(() => document.documentElement.getAttribute('data-theme') || 'dark');

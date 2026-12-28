@@ -304,7 +304,9 @@ def test_homepage_interactive_iphone_demo_windows_and_honest_privacy_banner() ->
 
     # Mobile homepage replaces static phone screenshots with the interactive iPhone demo
     assert "home-phone-v3.webp" not in lower
-    assert "preview-desktop-only" in lower and "preview-mobile-only" in lower
+    assert "preview-mobile-only" in lower
+    # The desktop app screens live on /demo only, not repeated on the homepage.
+    assert 'class="showcase' not in lower and 'id="demo-panel-home"' in demo_lower
 
     # Native Windows quick-start, theme toggle, and clean multi-page links
     assert "windows via wsl2" not in lower

@@ -381,7 +381,7 @@ main {
 
 /* Hero */
 .hero {
-  padding: 68px 0 48px;
+  padding: 68px 0 32px;
   text-align: center;
 }
 
@@ -573,11 +573,11 @@ main {
 
 /* Sections */
 .section {
-  padding: 64px 0;
+  padding: 40px 0;
 }
 
 .section-tight {
-  padding: 40px 0;
+  padding: 24px 0;
 }
 
 .section-header {
@@ -861,6 +861,31 @@ main {
   margin: 0;
 }
 
+/* Phone screenshot fills the space beside the companion text */
+.companion-banner {
+  flex-wrap: nowrap;
+  gap: 48px;
+}
+
+.companion-banner .banner-actions {
+  margin-top: 24px;
+}
+
+.companion-shot {
+  width: min(300px, 32%);
+  height: auto;
+  margin-inline: auto;
+  border: 7px solid #0b0d12;
+  border-radius: 30px;
+  box-shadow: 0 18px 44px rgba(15, 23, 42, 0.28);
+}
+
+@media (max-width: 767px) {
+  .companion-shot {
+    display: none;
+  }
+}
+
 /* Subpage hero and doc styles */
 .page-hero {
   padding: 56px 0 32px;
@@ -880,6 +905,15 @@ main {
   max-width: 65ch;
   color: var(--text-secondary);
   font-size: 1.08rem;
+}
+
+/* Pages whose sections below are centered */
+.page-hero-center {
+  text-align: center;
+}
+
+.page-hero-center p {
+  margin-inline: auto;
 }
 
 .doc-section {
@@ -2177,20 +2211,12 @@ tr:last-child td {
   }
 }
 
-/* Responsive homepage preview: wide desktop showcase >=768px, live iPhone demo <768px */
-.preview-desktop-only {
-  display: block;
-}
-
+/* Homepage iPhone demo, phones only: larger screens get it on /demo */
 .preview-mobile-only {
   display: none;
 }
 
 @media (max-width: 767px) {
-  .preview-desktop-only {
-    display: none;
-  }
-
   .preview-mobile-only {
     display: block;
   }
