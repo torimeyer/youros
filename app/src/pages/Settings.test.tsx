@@ -169,23 +169,45 @@ describe('Settings', () => {
   })
 
   describe('Page header', () => {
-    it('renders the Settings page shell with its top nav tabs', () => {
+    it('lists every section in one menu, grouped under Connections and Preferences', () => {
       renderSettings()
-      // The old PageHeader was replaced by PageShell + TopNavTabs. The page
-      // identity now comes from the nav tabs rather than a page-header testid.
-      const tabButtons = screen.getAllByRole('button').filter(
-        (btn) => btn.textContent === 'Connections' || btn.textContent === 'Preferences'
-      )
-      expect(tabButtons.length).toBeGreaterThanOrEqual(2)
+      const menu = within(screen.getByTestId('settings-menu'))
+      expect(menu.getByText('Connections')).toBeInTheDocument()
+      expect(menu.getByText('Preferences')).toBeInTheDocument()
+      expect(menu.getAllByRole('button').map((b) => b.getAttribute('data-section'))).toEqual([
+        'ai-accounts', 'import', 'tools', 'apps', 'commands', 'sync',
+        'instructions', 'safety', 'assistant', 'general', 'appearance', 'notifications', 'phone', 'advanced',
+      ])
     })
 
-    it('passes the Settings title to the page shell', () => {
-      renderSettings()
-      // PageShell forwards title="Settings" to TopBar; the nav tabs confirm the
-      // Settings page mounted.
-      expect(
-        screen.getAllByRole('button').some((btn) => btn.textContent === 'Preferences')
-      ).toBe(true)
+    it('shows one section at a time and keeps unsaved edits when you move away', () => {
+      const { container } = renderSettings()
+      const visible = () =>
+        [...container.querySelectorAll('[data-settings-group]')]
+          .filter((el) => el.className !== 'hidden')
+          .map((el) => el.getAttribute('data-settings-group'))
+      expect(visible()).toEqual(['ai-accounts'])
+
+      fireEvent.click(screen.getByRole('button', { name: 'AI instructions' }))
+      expect(visible()).toEqual(['instructions'])
+      const box = screen.getByTestId('standing-instructions-textarea') as HTMLTextAreaElement
+      fireEvent.change(box, { target: { value: 'not saved yet' } })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Safety' }))
+      expect(visible()).toEqual(['safety'])
+      expect(box.value).toBe('not saved yet')
+    })
+
+    it('has something to show in every section', () => {
+      const { container } = renderSettings()
+      const empty = [...container.querySelectorAll('[data-settings-group]')].filter((el) => !el.textContent?.trim())
+      expect(empty.map((el) => el.getAttribute('data-settings-group'))).toEqual(['team'])
+    })
+
+    it('offers the same sections as a dropdown when space is tight', () => {
+      const { container } = renderSettings()
+      fireEvent.change(screen.getByTestId('settings-menu-select'), { target: { value: 'appearance' } })
+      expect(container.querySelector('[data-settings-group="appearance"]')?.className).not.toBe('hidden')
     })
   })
 
@@ -395,8 +417,7 @@ describe('Settings', () => {
 
       try {
         renderSettings()
-        const btn = screen.getAllByRole('button').find(b => b.textContent?.trim() === 'Preferences')
-        if (btn) fireEvent.click(btn)
+        fireEvent.click(screen.getByRole('button', { name: 'AI instructions' }))
 
         expect(screen.queryByTestId('power-user-toggle')).not.toBeInTheDocument()
         expect(screen.queryByText('Power user mode')).not.toBeInTheDocument()
@@ -453,8 +474,7 @@ describe('Settings', () => {
 
       try {
         renderSettings()
-        const btn = screen.getAllByRole('button').find(b => b.textContent?.trim() === 'Preferences')
-        if (btn) fireEvent.click(btn)
+        fireEvent.click(screen.getByRole('button', { name: 'AI instructions' }))
 
         const toggle = screen.getByTestId('enterprise-extension-toggle')
         fireEvent.click(toggle)
@@ -536,16 +556,6 @@ describe('Settings', () => {
   })
 
   describe('Tab order', () => {
-    it('nav shows exactly Connections and Preferences tabs', () => {
-      renderSettings()
-      const navButtons = screen.getAllByRole('button').filter(
-        (btn) =>
-          btn.textContent === 'Connections' ||
-          btn.textContent === 'Preferences'
-      )
-      expect(navButtons.length).toBeGreaterThanOrEqual(2)
-    })
-
     it('Developer tab no longer exists in nav', () => {
       renderSettings()
       expect(screen.queryByRole('button', { name: 'Developer' })).not.toBeInTheDocument()
@@ -1376,23 +1386,9 @@ describe('Settings page: Developer section', () => {
     })
   })
 
-  it('renders only 2 navigation tabs: Connections and Preferences', () => {
+  it('opens on AI accounts', () => {
     renderSettings()
-    const buttons = screen.getAllByRole('button').filter(btn => {
-      const text = btn.textContent?.trim()
-      return text === 'Connections' || text === 'Preferences'
-    })
-    expect(buttons.length).toBeGreaterThanOrEqual(2)
-    const hasConnections = buttons.some(btn => btn.textContent?.trim() === 'Connections')
-    const hasPreferences = buttons.some(btn => btn.textContent?.trim() === 'Preferences')
-    expect(hasConnections).toBe(true)
-    expect(hasPreferences).toBe(true)
-  })
-
-  it('Connections tab is default on load', () => {
-    renderSettings()
-    const googlePill = screen.getByTestId('pill-google')
-    expect(googlePill).toBeVisible()
+    expect(screen.getByRole('button', { name: 'AI accounts' })).toHaveAttribute('aria-current', 'page')
   })
 
   it('Google card shows Connected when driveStatus.authenticated is true', async () => {
@@ -1608,55 +1604,48 @@ describe('Settings page: Push notifications toggle', () => {
   })
 
   describe('Removed cards stay removed (→2970)', () => {
-    function switchToPreferences() {
-      const btn = screen.getAllByRole('button').find(b => b.textContent?.trim() === 'Preferences')
-      if (btn) fireEvent.click(btn)
+    function openInstructions() {
+      fireEvent.click(screen.getByRole('button', { name: 'AI instructions' }))
     }
 
     it('the Take the tour card is gone (the tour lives in the sidebar now)', () => {
       renderSettings()
-      switchToPreferences()
+      openInstructions()
       expect(screen.queryByTestId('settings-tour-button')).not.toBeInTheDocument()
       expect(screen.queryByText('Take the tour')).not.toBeInTheDocument()
     })
 
     it('the Features card is gone (the sidebar handles hiding and restoring items)', () => {
       renderSettings()
-      switchToPreferences()
+      openInstructions()
       expect(screen.queryByRole('heading', { name: 'Features' })).not.toBeInTheDocument()
     })
 
     it('the Shortcuts card is gone', () => {
       renderSettings()
-      switchToPreferences()
+      openInstructions()
       expect(screen.queryByRole('heading', { name: 'Shortcuts' })).not.toBeInTheDocument()
       expect(screen.queryByText('Add shortcut')).not.toBeInTheDocument()
     })
 
     it('the Compact Mode toggle (Normal / Compact) is gone from Appearance', () => {
       renderSettings()
-      switchToPreferences()
+      openInstructions()
       expect(screen.queryByText('Compact Mode')).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Normal' })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Compact' })).not.toBeInTheDocument()
     })
 
-    it('Preferences uses two independent vertical stacks and a 2-column Sidebar Features list', () => {
+    it('Sidebar Features stays a compact 2-column list', () => {
       renderSettings()
-      switchToPreferences()
-      const prefsGrid = screen.getByTestId('preferences-masonry-grid')
-      expect(prefsGrid).toBeInTheDocument()
-      expect(prefsGrid.children.length).toBe(2)
-      const sidebarSection = screen.getByTestId('sidebar-features-section')
-      expect(sidebarSection.innerHTML).toContain('sm:grid-cols-2')
+      expect(screen.getByTestId('sidebar-features-section').innerHTML).toContain('sm:grid-cols-2')
     })
   })
 })
 
 describe('Settings: Memory provenance (F4)', () => {
-  function switchToPreferences() {
-    const btn = screen.getAllByRole('button').find(b => b.textContent?.trim() === 'Preferences')
-    if (btn) fireEvent.click(btn)
+  function openInstructions() {
+    fireEvent.click(screen.getByRole('button', { name: 'AI instructions' }))
   }
 
   beforeEach(() => {
@@ -1691,7 +1680,7 @@ describe('Settings: Memory provenance (F4)', () => {
       return Promise.resolve({})
     })
     render(<MemoryRouter><Settings /></MemoryRouter>)
-    switchToPreferences()
+    openInstructions()
     await waitFor(() => {
       expect(screen.getAllByTestId('memory-bullet-list')[0]).toBeInTheDocument()
     })
@@ -1706,7 +1695,7 @@ describe('Settings: Memory provenance (F4)', () => {
       return Promise.resolve({})
     })
     render(<MemoryRouter><Settings /></MemoryRouter>)
-    switchToPreferences()
+    openInstructions()
     await waitFor(() => {
       expect(screen.getAllByTestId('memory-bullet-list')[0]).toBeInTheDocument()
     })
@@ -1720,7 +1709,7 @@ describe('Settings: Memory provenance (F4)', () => {
       return Promise.resolve({})
     })
     render(<MemoryRouter><Settings /></MemoryRouter>)
-    switchToPreferences()
+    openInstructions()
     await waitFor(() => {
       expect(screen.getByTestId('memory-overflow-banner')).toBeInTheDocument()
     })
@@ -1734,7 +1723,7 @@ describe('Settings: Memory provenance (F4)', () => {
       return Promise.resolve({})
     })
     render(<MemoryRouter><Settings /></MemoryRouter>)
-    switchToPreferences()
+    openInstructions()
     await waitFor(() => {
       expect(screen.queryByTestId('memory-overflow-banner')).not.toBeInTheDocument()
     })
@@ -1747,7 +1736,7 @@ describe('Settings: Memory provenance (F4)', () => {
       return Promise.resolve({})
     })
     render(<MemoryRouter><Settings /></MemoryRouter>)
-    switchToPreferences()
+    openInstructions()
     await waitFor(() => {
       expect(screen.getAllByTestId('memory-hard-cap-banner')[0]).toBeInTheDocument()
     })
@@ -1762,7 +1751,7 @@ describe('Settings: Memory provenance (F4)', () => {
     })
     vi.mocked(api.post).mockResolvedValue({ topics: [{ topic: 'writing-style', bullets: ["Don't say grep.", 'Use plain language.'] }] })
     render(<MemoryRouter><Settings /></MemoryRouter>)
-    switchToPreferences()
+    openInstructions()
     await waitFor(() => expect(screen.getByTestId('suggest-topics-button')).toBeInTheDocument())
     fireEvent.click(screen.getByTestId('suggest-topics-button'))
     await waitFor(() => expect(screen.getByTestId('suggested-topics-list')).toBeInTheDocument())
@@ -2180,12 +2169,10 @@ describe('Settings mounts the MCP tool installer (S021, →2925)', () => {
     })
   })
 
-  it('renders the installer inside the Connections section', async () => {
+  it('renders the installer in the Tools section', async () => {
     renderSettings()
     const installer = await screen.findByTestId('mcp-installer')
-    const connections = document.getElementById('section-connections')
-    expect(connections).not.toBeNull()
-    expect(connections!.contains(installer)).toBe(true)
+    expect(installer.closest('[data-settings-group]')).toHaveAttribute('data-settings-group', 'tools')
   })
 
   it('shows the Allow in chat checkbox for an installed server on the settings screen', async () => {
@@ -2232,8 +2219,7 @@ describe('Settings: Delete all data confirmation', () => {
       value: { ...window.location, reload: reloadMock },
     })
     renderSettings()
-    const prefBtn = screen.getAllByRole('button').find(b => b.textContent?.trim() === 'Preferences')
-    if (prefBtn) fireEvent.click(prefBtn)
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced' }))
 
     fireEvent.click(screen.getByTestId('delete-all-data-button'))
     const confirmBtn = await screen.findByRole('button', { name: 'Delete everything' })
@@ -2311,9 +2297,9 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       expect(await screen.findByTestId('google-remote-connect-note')).toHaveTextContent('Connect on your Mac')
       expect(screen.queryByTestId('google-connect-btn')).not.toBeInTheDocument()
 
-      // Preferences tab hides PhoneAccessSettings and Delete all data, shows Disconnect card
-      const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-      if (prefBtn) fireEvent.click(prefBtn)
+      // The phone section hides PhoneAccessSettings and Delete all data, shows Disconnect card
+      fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+      expect(screen.queryByRole('button', { name: 'Advanced' })).not.toBeInTheDocument()
 
       expect(screen.queryByTestId('phone-access-settings')).not.toBeInTheDocument()
       expect(screen.queryByTestId('delete-all-data-button')).not.toBeInTheDocument()
@@ -2351,8 +2337,8 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
 
     try {
       renderSettings()
-      const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-      if (prefBtn) fireEvent.click(prefBtn)
+      fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+      expect(screen.queryByRole('button', { name: 'Advanced' })).not.toBeInTheDocument()
 
       expect(screen.queryByTestId('phone-access-settings')).not.toBeInTheDocument()
       expect(screen.queryByTestId('delete-all-data-button')).not.toBeInTheDocument()
@@ -2439,8 +2425,8 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
     })
 
     renderSettings()
-    const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-    if (prefBtn) fireEvent.click(prefBtn)
+    fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+      expect(screen.queryByRole('button', { name: 'Advanced' })).not.toBeInTheDocument()
 
     await waitFor(() => {
       expect(screen.queryByTestId('ios-push-notifications-row')).not.toBeInTheDocument()
@@ -2468,8 +2454,8 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
     })
 
     renderSettings()
-    const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-    if (prefBtn) fireEvent.click(prefBtn)
+    fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+      expect(screen.queryByRole('button', { name: 'Advanced' })).not.toBeInTheDocument()
 
     const toggle = await screen.findByTestId('ios-push-toggle')
     await waitFor(() => {
@@ -2501,8 +2487,8 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
 
     try {
       renderSettings()
-      const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-      if (prefBtn) fireEvent.click(prefBtn)
+      fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+      expect(screen.queryByRole('button', { name: 'Advanced' })).not.toBeInTheDocument()
 
       fireEvent.click(screen.getByTestId('disconnect-device-button'))
 
@@ -2538,8 +2524,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
 
       try {
         renderSettings()
-        const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-        if (prefBtn) fireEvent.click(prefBtn)
+        fireEvent.click(screen.getByRole('button', { name: 'Safety' }))
 
         const card = await screen.findByTestId('review-gate-settings-card')
         expect(card).toHaveTextContent('Independent review before merge')
@@ -2598,8 +2583,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
 
       try {
         renderSettings()
-        const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-        if (prefBtn) fireEvent.click(prefBtn)
+        fireEvent.click(screen.getByRole('button', { name: 'Safety' }))
 
         await waitFor(() => {
           expect(screen.getByTestId('review-gate-enabled-toggle')).toHaveAttribute('aria-checked', 'true')
@@ -2630,8 +2614,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
 
       try {
         renderSettings()
-        const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-        if (prefBtn) fireEvent.click(prefBtn)
+        fireEvent.click(screen.getByRole('button', { name: 'Safety' }))
 
         const previewToggle = await screen.findByTestId('review-gate-visual-preview-toggle')
         expect(previewToggle).toHaveAttribute('aria-checked', 'false')
@@ -2752,8 +2735,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       try {
         // 1. Local Mac: both panels visible in Preferences
         const { unmount } = renderSettings()
-        const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-        if (prefBtn) fireEvent.click(prefBtn)
+        fireEvent.click(screen.getByRole('button', { name: 'Advanced' }))
 
         const webhookPanel = await screen.findByTestId('webhook-triggers-panel')
         expect(webhookPanel).toHaveTextContent('CI failures')
@@ -2842,8 +2824,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         // 2. Real remote phone: hidden
         mockIsLikelyRemoteOrigin.mockReturnValue(true)
         const remoteRender = renderSettings()
-        const remotePrefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-        if (remotePrefBtn) fireEvent.click(remotePrefBtn)
+        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
         expect(screen.queryByTestId('webhook-triggers-panel')).not.toBeInTheDocument()
         expect(screen.queryByTestId('secret-proxy-panel')).not.toBeInTheDocument()
         remoteRender.unmount()
@@ -2851,8 +2832,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         // 3. Demo Mode (even on remote origin): visible
         enterDemoMode()
         const demoRender = renderSettings()
-        const demoPrefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-        if (demoPrefBtn) fireEvent.click(demoPrefBtn)
+        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
         expect(await screen.findByTestId('webhook-triggers-panel')).toBeInTheDocument()
         expect(await screen.findByTestId('secret-proxy-panel')).toBeInTheDocument()
         demoRender.unmount()
@@ -2878,8 +2858,8 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         expect(screen.queryByText(/Google AI Studio/i)).toBeNull()
 
         // Preferences tab: no "The Arcade" feature toggle
-        const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-        if (prefBtn) fireEvent.click(prefBtn)
+        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+      expect(screen.queryByRole('button', { name: 'Advanced' })).not.toBeInTheDocument()
         expect(screen.queryByTestId('feature-toggle-the-arcade')).toBeNull()
         iosView.unmount()
       } finally {
@@ -2889,8 +2869,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       // Desktop web keeps both the Anthropic key link and Arcade feature toggle
       const webView = renderSettings()
       expect(screen.getByRole('button', { name: /Get a key from Anthropic/i })).toBeInTheDocument()
-      const webPrefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-      if (webPrefBtn) fireEvent.click(webPrefBtn)
+      fireEvent.click(screen.getByRole('button', { name: 'Advanced' }))
       expect(screen.getByTestId('feature-toggle-the-arcade')).toBeInTheDocument()
       webView.unmount()
     })

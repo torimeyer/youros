@@ -466,8 +466,7 @@ describe('Settings briefing and daily wrap-up schedule controls', () => {
   it('renders Morning briefing time, Daily wrap-up toggle, and Evening wrap-up time and persists updates via PATCH /settings', async () => {
     renderSettings()
 
-    const prefTab = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
-    if (prefTab) fireEvent.click(prefTab)
+    fireEvent.click(screen.getByRole('button', { name: 'Assistant' }))
 
     const morningInput = screen.getByTestId('briefing-morning-time-input') as HTMLInputElement
     const wrapupToggle = screen.getByTestId('briefing-wrapup-toggle')
