@@ -114,6 +114,9 @@ def test_429_inside_another_number_is_not_a_usage_limit():
 
 
 @pytest.mark.asyncio
+@patch("services.native_approval.platform", new="darwin")
+@patch("services.native_approval._active_console", new=lambda: True)
+@patch("services.native_approval._authenticate", new=lambda reason: True)
 async def test_saving_a_key_forgets_the_old_one():
     from routers import secrets
 
