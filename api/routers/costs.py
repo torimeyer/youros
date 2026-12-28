@@ -1298,11 +1298,12 @@ def _get_costs_cached(
         if cached is not None:
             return cached
 
-    source_filter = None if external_enabled else {str(audit_path)}
+    origin_filter = None if external_enabled else "youros"
     rows = ledger.query_events(
         period=period,
         scope=scope,
-        source_paths_filter=source_filter,
+        origin_filter=origin_filter,
+        source_paths_filter=None,
     )
 
     if extra_raw:

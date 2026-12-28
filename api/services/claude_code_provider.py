@@ -1125,6 +1125,84 @@ class ClaudeCodeRuntimeProvider(DefaultRuntimeProvider):
             logger.error("skills.run: job=%s skill=%s error=%s", job_id, skill_id, exc)
 
 
+def _safe_opt_int(val: Any) -> Optional[int]:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _extract_claude_rate_limit_snapshots(
+    event: dict[str, Any],
+    *,
+    observed_at: float,
+) -> list[Any]:
+    """Extract account-level 5-hour / 7-day quota snapshots from a Claude ``rate_limit_event``."""
+    from services.usage_adapters.models import QuotaSnapshotRecord
+
+    info = event.get("rate_limit_info")
+    if not isinstance(info, dict):
+        return []
+
+    snapshots: list[QuotaSnapshotRecord] = []
+    unified = info.get("unifiedWindows")
+    if isinstance(unified, dict):
+        for win_key in ("five_hour", "seven_day"):
+            win = unified.get(win_key)
+            if not isinstance(win, dict):
+                continue
+            raw_util = win.get("utilization")
+            used_pct: Optional[float] = None
+            if isinstance(raw_util, (int, float)) and not isinstance(raw_util, bool):
+                val = float(raw_util)
+                if 0.0 <= val <= 1.0:
+                    val = round(val * 100.0, 2)
+                used_pct = max(0.0, min(100.0, val))
+            raw_status = str(win.get("status") or "").strip().lower()
+            resets_raw = win.get("resetsAt") if win.get("resetsAt") is not None else win.get("resets_at")
+            resets_at = _safe_opt_int(resets_raw)
+            if raw_status == "rejected":
+                status = "cooldown_rejected"
+            elif used_pct is not None:
+                status = "ok"
+            else:
+                continue
+            snapshots.append(
+                QuotaSnapshotRecord(
+                    provider="claude",
+                    account_key="default",
+                    window_key=win_key,
+                    status=status,
+                    observed_at_epoch=float(observed_at),
+                    used_percent=used_pct,
+                    resets_at_epoch=resets_at,
+                    source_path="live:claude_cli",
+                )
+            )
+
+    if not snapshots:
+        raw_status = str(info.get("status") or "").strip().lower()
+        rate_limit_type = info.get("rateLimitType")
+        if raw_status == "rejected" and rate_limit_type in ("five_hour", "seven_day"):
+            resets_raw = info.get("resetsAt") if info.get("resetsAt") is not None else info.get("resets_at")
+            snapshots.append(
+                QuotaSnapshotRecord(
+                    provider="claude",
+                    account_key="default",
+                    window_key=str(rate_limit_type),
+                    status="cooldown_rejected",
+                    observed_at_epoch=float(observed_at),
+                    used_percent=None,
+                    resets_at_epoch=_safe_opt_int(resets_raw),
+                    source_path="live:claude_cli",
+                )
+            )
+
+    return snapshots
+
+
 # ---------------------------------------------------------------------------
 
 async def stream_chat(
@@ -1525,6 +1603,19 @@ async def stream_chat(
                     continue
 
                 etype = event.get("type", "")
+                if etype == "rate_limit_event":
+                    snapshots = _extract_claude_rate_limit_snapshots(event, observed_at=time.time())
+                    if snapshots:
+                        try:
+                            from services.usage_ledger import get_usage_ledger
+
+                            await asyncio.to_thread(
+                                get_usage_ledger().commit_batch,
+                                events=[],
+                                quotas=snapshots,
+                            )
+                        except Exception as exc:
+                            _claude_log.warning("claude rate_limit_event persist failed: %s", exc)
                 if etype in ("system", "init") and _init_ms is None:
                     _init_ms = (time.perf_counter() - _t_entry) * 1000.0
                 if etype == "stream_event":

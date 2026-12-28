@@ -3,9 +3,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import {
   ChatModelPicker,
   resetChatOptionsCacheForTests,
+  resetUsageCacheForTest,
   resolveModelDisplayLabel,
 } from './ChatModelPicker'
 import { api } from '../lib/api'
+import * as serverOrigin from '../lib/serverOrigin'
+import * as demoMode from '../lib/demoMode'
 
 vi.mock('../lib/api', () => ({
   api: {
@@ -54,6 +57,7 @@ describe('ChatModelPicker', () => {
     vi.clearAllMocks()
     localStorage.clear()
     resetChatOptionsCacheForTests()
+    resetUsageCacheForTest()
   })
 
   afterEach(() => {
@@ -427,6 +431,266 @@ describe('ChatModelPicker', () => {
       expect(resolveModelDisplayLabel('claude', 'claude-sonnet-6-0')).toBe('Sonnet 6.0')
       expect(resolveModelDisplayLabel('myos', 'anything')).toBeNull()
       expect(resolveModelDisplayLabel('', 'gpt-6.3-astra')).toBeNull()
+    })
+  })
+
+  describe('per-model usage limits, mobile layout, and iOS 3.1.1 compliance', () => {
+    it('fetches /usage/model-limits lazily on popover open, renders percentage/activity/cooldown hints, and caches for 30s keyed by demoMode + sessionEpoch', async () => {
+      mockFetchOk()
+      const nowSec = Math.floor(Date.now() / 1000)
+      vi.mocked(api.get).mockResolvedValue({
+        ledger_revision: 5,
+        claude: {
+          quota_windows: [],
+          model_limits: [
+            {
+              model_id: 'claude-sonnet-5-5',
+              display_name: 'Sonnet 5.5',
+              provider: 'claude',
+              last_used_epoch: nowSec - 60,
+              five_hour: {
+                requests: 4,
+                tokens: 80_000,
+                status: 'ok',
+                used_percent: 38,
+                resets_at_epoch: nowSec + 3600,
+                resets_at_iso: null,
+                observed_at_epoch: nowSec - 60,
+                observed_at_iso: null,
+                is_expired: false,
+                scope: 'provider_shared',
+              },
+              seven_day: {
+                requests: 18,
+                tokens: 450_000,
+                status: 'ok',
+                used_percent: 62,
+                resets_at_epoch: nowSec + 3 * 86400,
+                resets_at_iso: null,
+                observed_at_epoch: nowSec - 60,
+                observed_at_iso: null,
+                is_expired: false,
+                scope: 'provider_shared',
+              },
+            },
+            {
+              model_id: 'claude-opus-5-5',
+              display_name: 'Opus 5.5',
+              provider: 'claude',
+              last_used_epoch: nowSec - 120,
+              five_hour: {
+                requests: 2,
+                tokens: 20_000,
+                status: 'ok',
+                used_percent: 96,
+                resets_at_epoch: nowSec + 1800,
+                resets_at_iso: null,
+                observed_at_epoch: nowSec - 120,
+                observed_at_iso: null,
+                is_expired: false,
+                scope: 'provider_shared',
+              },
+              seven_day: {
+                requests: 10,
+                tokens: 120_000,
+                status: 'ok',
+                used_percent: 82,
+                resets_at_epoch: nowSec + 3 * 86400,
+                resets_at_iso: null,
+                observed_at_epoch: nowSec - 120,
+                observed_at_iso: null,
+                is_expired: false,
+                scope: 'provider_shared',
+              },
+            },
+            {
+              model_id: 'claude-haiku-5-5',
+              display_name: 'Haiku 5.5',
+              provider: 'claude',
+              last_used_epoch: nowSec - 300,
+              five_hour: {
+                requests: 0,
+                tokens: 0,
+                status: 'cooldown_rejected',
+                used_percent: null,
+                resets_at_epoch: nowSec + 1800,
+                resets_at_iso: null,
+                observed_at_epoch: nowSec - 300,
+                observed_at_iso: null,
+                is_expired: false,
+                scope: 'provider_shared',
+              },
+              seven_day: {
+                requests: 0,
+                tokens: 0,
+                status: 'unavailable',
+                used_percent: null,
+                resets_at_epoch: null,
+                resets_at_iso: null,
+                observed_at_epoch: null,
+                observed_at_iso: null,
+                is_expired: false,
+                scope: 'provider_shared',
+              },
+            },
+          ],
+        },
+        gemini: {
+          quota_windows: [],
+          model_limits: [
+            {
+              model_id: 'gemini-3.1-pro',
+              display_name: 'Gemini 3.1 Pro',
+              provider: 'gemini',
+              last_used_epoch: nowSec - 180,
+              five_hour: {
+                requests: 2,
+                tokens: 15_000,
+                status: 'unavailable',
+                used_percent: null,
+                resets_at_epoch: null,
+                resets_at_iso: null,
+                observed_at_epoch: null,
+                observed_at_iso: null,
+                is_expired: false,
+                scope: 'activity_only',
+              },
+              seven_day: {
+                requests: 5,
+                tokens: 45_000,
+                status: 'unavailable',
+                used_percent: null,
+                resets_at_epoch: null,
+                resets_at_iso: null,
+                observed_at_epoch: null,
+                observed_at_iso: null,
+                is_expired: false,
+                scope: 'activity_only',
+              },
+            },
+            {
+              model_id: 'gemini-3.5-flash',
+              display_name: 'Gemini 3.5 Flash',
+              provider: 'gemini',
+              last_used_epoch: null,
+              five_hour: {
+                requests: 0,
+                tokens: 0,
+                status: 'unavailable',
+                used_percent: null,
+                resets_at_epoch: null,
+                resets_at_iso: null,
+                observed_at_epoch: null,
+                observed_at_iso: null,
+                is_expired: false,
+                scope: 'activity_only',
+              },
+              seven_day: {
+                requests: 0,
+                tokens: 0,
+                status: 'unavailable',
+                used_percent: null,
+                resets_at_epoch: null,
+                resets_at_iso: null,
+                observed_at_epoch: null,
+                observed_at_iso: null,
+                is_expired: false,
+                scope: 'activity_only',
+              },
+            },
+          ],
+        },
+        codex: { quota_windows: [], model_limits: [] },
+      })
+
+      const { rerender } = render(
+        <ChatModelPicker
+          provider="claude"
+          selectedModelId="claude-sonnet-5-5"
+          onSelectModel={vi.fn()}
+          claudePathway="auto"
+          onSelectClaudePathway={vi.fn()}
+          geminiPathway="auto"
+          onSelectGeminiPathway={vi.fn()}
+        />,
+      )
+
+      // Must NOT fetch on mount
+      expect(api.get).not.toHaveBeenCalled()
+
+      const trigger = screen.getByTestId('chat-model-picker-trigger')
+      fireEvent.click(trigger)
+
+      await waitFor(() => expect(api.get).toHaveBeenCalledWith('/usage/model-limits'))
+      expect(api.get).toHaveBeenCalledTimes(1)
+
+      const sonnetBtn = screen.getByTestId('chat-model-option-claude-sonnet-5-5')
+      expect(sonnetBtn).toHaveTextContent('5h 38% · 7d 62% · 4 req')
+      expect(sonnetBtn.className).toContain('min-h-[44px]')
+
+      const opusBtn = screen.getByTestId('chat-model-option-claude-opus-5-5')
+      expect(opusBtn).toHaveTextContent('5h 96% · 7d 82% · 2 req')
+      expect(opusBtn.innerHTML).toContain('text-red-')
+
+      const haikuBtn = screen.getByTestId('chat-model-option-claude-haiku-5-5')
+      expect(haikuBtn).toHaveTextContent(/Cooldown/i)
+
+      // Mobile landscape popover container classes
+      const popover = screen.getByTestId('chat-model-picker-popover')
+      expect(popover.className).toContain('max-h-[calc(100dvh-9rem)]')
+      expect(popover.className).toContain('overflow-y-auto')
+      expect(popover.className).toContain('max-w-[calc(100vw-1.5rem)]')
+
+      // Close and reopen within 30s uses cache (still 1 call)
+      fireEvent.click(trigger)
+      fireEvent.click(trigger)
+      expect(api.get).toHaveBeenCalledTimes(1)
+
+      // Switch to Gemini: renders activity-only line for active model and omits for unused model
+      rerender(
+        <ChatModelPicker
+          provider="gemini"
+          selectedModelId="gemini-3.1-pro"
+          onSelectModel={vi.fn()}
+          claudePathway="auto"
+          onSelectClaudePathway={vi.fn()}
+          geminiPathway="auto"
+          onSelectGeminiPathway={vi.fn()}
+        />,
+      )
+      fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+      await waitFor(() => {
+        expect(screen.getByTestId('chat-model-option-gemini-3.1-pro')).toHaveTextContent(
+          'Last 5h: 2 req · 7d: 5 req',
+        )
+      })
+      expect(screen.getByTestId('chat-model-option-gemini-3.5-flash')).not.toHaveTextContent('Last 5h:')
+      expect(api.get).toHaveBeenCalledTimes(1)
+
+      // Changing demo mode busts the cache
+      vi.spyOn(demoMode, 'isDemoMode').mockReturnValue(true)
+      fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+      fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+      await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+    })
+
+    it('hides Codex Manage usage link on native iOS for App Store Guideline 3.1.1 compliance', async () => {
+      mockFetchOk()
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      render(
+        <ChatModelPicker
+          provider="codex"
+          selectedModelId="gpt-6.3-astra"
+          onSelectModel={vi.fn()}
+          claudePathway="auto"
+          onSelectClaudePathway={vi.fn()}
+          geminiPathway="auto"
+          onSelectGeminiPathway={vi.fn()}
+        />,
+      )
+      fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+      await screen.findByTestId('chat-model-option-gpt-5.3-codex')
+      expect(screen.queryByRole('link', { name: 'Manage usage' })).not.toBeInTheDocument()
     })
   })
 })

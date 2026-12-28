@@ -520,3 +520,63 @@ async def test_codex_runtime_provider_invoke_skill_uses_agentfile_and_spawn_suba
     assert "Check project status" in call_kwargs["prompt"]
     assert call_kwargs["repo_path"] == str(tmp_path)
     assert call_kwargs["extra"]["skill_id"] == "demo"
+
+
+@pytest.mark.asyncio
+async def test_codex_rate_limits_updated_persists_quota_snapshots(codex, monkeypatch):
+    from services.usage_ledger import get_usage_ledger
+
+    monkeypatch.setattr(
+        chatgpt_sign_in,
+        "status",
+        lambda: {"state": "ready", "email": "Tori@Example.COM", "waiting": False, "problem": ""},
+    )
+    codex.mode("rate_limits")
+    out, _ws = await say([user("check limits")], tab="t-limits")
+    assert out == "Hello"
+
+    ledger = get_usage_ledger()
+    snapshots = ledger.get_quota_snapshots("codex", account_key="tori@example.com")
+    assert set(snapshots.keys()) == {"five_hour", "seven_day"}
+    assert snapshots["five_hour"]["used_percent"] == pytest.approx(38.5)
+    assert snapshots["five_hour"]["resets_at_epoch"] == 1798495800
+    assert snapshots["five_hour"]["plan_tier"] == "plus"
+    assert snapshots["five_hour"]["source_path"] == "live:codex_app_server"
+    assert snapshots["seven_day"]["used_percent"] == pytest.approx(62.0)
+    assert snapshots["seven_day"]["resets_at_epoch"] == 1799042400
+
+
+@pytest.mark.asyncio
+async def test_codex_multi_step_tool_turn_sums_tokens_and_logs_unique_event(codex, monkeypatch):
+    from services.usage_ledger import get_usage_ledger
+
+    monkeypatch.setenv("FAKE_CODEX_MODEL", "gpt-5.4-codex")
+    codex.mode("multi_step_tool")
+
+    async def runner(name: str, args: dict) -> tuple[str, bool]:
+        return ("file contents", False)
+
+    out, ws = await say(
+        [user("read readme and summarize")],
+        tab="t-multi-step",
+        dynamic_tools=_SAMPLE_DYNAMIC_TOOLS,
+        tool_runner=runner,
+    )
+    assert out == "Done"
+    assert ws.sent[-1] == {"type": "done", "usage": {"input_tokens": 320, "output_tokens": 75}}
+
+    ledger = get_usage_ledger()
+    rows = ledger.query_events(provider="codex")
+    live_rows = [r for r in rows if r["event_id"] == "codex_live:thr1:t1"]
+    assert len(live_rows) == 1
+    ev = live_rows[0]
+    assert ev["origin"] == "youros"
+    assert ev["runtime"] == "codex_cli"
+    assert ev["event_kind"] == "model_request"
+    assert ev["model"] == "gpt-5.4-codex"
+    assert ev["billing_method"] == "subscription"
+    assert ev["auth_evidence"] == "codex_app_server"
+    assert ev["source_path"] == "live:codex_app_server"
+    assert ev["total_input_tokens"] == 320
+    assert ev["output_tokens"] == 75
+    assert ev["total_tokens"] == 395

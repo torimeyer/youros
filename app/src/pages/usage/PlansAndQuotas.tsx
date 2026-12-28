@@ -1,17 +1,21 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import Icon from '../../components/Icon'
 import { GeminiPlanStatus, type AntigravityStatus } from '../../components/GeminiPlanStatus'
 import { LoadingState, ErrorBanner } from '../../components/ui'
+import { isNativeIos } from '../../lib/serverOrigin'
 import {
   formatTokenCount,
   formatShortDate,
   formatRelativeAge,
   formatCountdownUntil,
+  shortModelName,
 } from './usageFormatters'
 import type {
   UsageProvidersResponse,
   ProviderUsageStatus,
   QuotaWindowSnapshot,
+  ModelLimitSnapshot,
 } from './types'
 
 export interface PlansAndQuotasProps {
@@ -131,6 +135,89 @@ interface ProviderCardProps {
   nowMs: number
 }
 
+function QuotaWindowsBars({
+  activeWindows,
+  providerLabel,
+  solidColorClass,
+  nowMs,
+  testId,
+}: {
+  activeWindows: QuotaWindowSnapshot[]
+  providerLabel: string
+  solidColorClass: string
+  nowMs: number
+  testId: string
+}) {
+  const latestObservedEpoch = activeWindows.reduce((max, w) => {
+    const obs = w.observed_at_epoch ?? 0
+    return obs > max ? obs : max
+  }, 0)
+
+  return (
+    <div className="space-y-3" data-testid={testId}>
+      {activeWindows.map((w) => {
+        const expired = Boolean(w.is_expired || w.status === 'expired')
+        const clampedPct = Math.min(100, Math.max(0, Math.round(w.used_percent ?? 0)))
+        const barColor =
+          clampedPct >= 95
+            ? 'bg-red-600'
+            : clampedPct >= 80
+              ? 'bg-amber-600'
+              : solidColorClass
+
+        return (
+          <div
+            key={w.window_key}
+            className="bg-white/70 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700/70 rounded-lg p-3"
+          >
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                {w.label}
+              </span>
+              {!expired && (
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                  {clampedPct}% used
+                </span>
+              )}
+            </div>
+
+            {expired ? (
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Reset window passed; waiting for next {providerLabel} turn
+              </p>
+            ) : (
+              <>
+                <div
+                  role="progressbar"
+                  aria-label={`${w.label} quota usage`}
+                  aria-valuenow={clampedPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  className="w-full h-2.5 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden mb-1.5"
+                >
+                  <div
+                    className={`h-full rounded-full ${barColor} transition-all`}
+                    style={{ width: `${clampedPct}%`, minWidth: clampedPct > 0 ? '4px' : '0' }}
+                  />
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  {formatCountdownUntil(w.resets_at_epoch, nowMs)}
+                </p>
+              </>
+            )}
+          </div>
+        )
+      })}
+
+      {latestObservedEpoch > 0 && (
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Last reported by local runtime {formatRelativeAge(latestObservedEpoch, nowMs)}
+        </p>
+      )}
+    </div>
+  )
+}
+
 function ProviderQuotaSection({
   providerKey,
   provider,
@@ -155,73 +242,14 @@ function ProviderQuotaSection({
       )
     }
 
-    const latestObservedEpoch = activeWindows.reduce((max, w) => {
-      const obs = w.observed_at_epoch ?? 0
-      return obs > max ? obs : max
-    }, 0)
-
     return (
-      <div className="space-y-3" data-testid="codex-quota-windows">
-        {activeWindows.map((w) => {
-          const expired = Boolean(w.is_expired || w.status === 'expired')
-          const clampedPct = Math.min(100, Math.max(0, Math.round(w.used_percent ?? 0)))
-          const barColor =
-            clampedPct >= 95
-              ? 'bg-red-600'
-              : clampedPct >= 80
-                ? 'bg-amber-600'
-                : solidColorClass
-
-          return (
-            <div
-              key={w.window_key}
-              className="bg-white/70 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700/70 rounded-lg p-3"
-            >
-              <div className="flex items-center justify-between gap-2 mb-1.5">
-                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  {w.label}
-                </span>
-                {!expired && (
-                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
-                    {clampedPct}% used
-                  </span>
-                )}
-              </div>
-
-              {expired ? (
-                <p className="text-xs text-slate-600 dark:text-slate-400">
-                  Reset window passed; waiting for next Codex turn
-                </p>
-              ) : (
-                <>
-                  <div
-                    role="progressbar"
-                    aria-label={`${w.label} quota usage`}
-                    aria-valuenow={clampedPct}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    className="w-full h-2.5 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden mb-1.5"
-                  >
-                    <div
-                      className={`h-full rounded-full ${barColor} transition-all`}
-                      style={{ width: `${clampedPct}%`, minWidth: clampedPct > 0 ? '4px' : '0' }}
-                    />
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
-                    {formatCountdownUntil(w.resets_at_epoch, nowMs)}
-                  </p>
-                </>
-              )}
-            </div>
-          )
-        })}
-
-        {latestObservedEpoch > 0 && (
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Last reported by local runtime {formatRelativeAge(latestObservedEpoch, nowMs)}
-          </p>
-        )}
-      </div>
+      <QuotaWindowsBars
+        activeWindows={activeWindows}
+        providerLabel="Codex"
+        solidColorClass={solidColorClass}
+        nowMs={nowMs}
+        testId="codex-quota-windows"
+      />
     )
   }
 
@@ -249,6 +277,22 @@ function ProviderQuotaSection({
       )
     }
 
+    const activeWindows = (provider.quota_windows ?? []).filter(
+      (w): w is QuotaWindowSnapshot => w.status === 'ok' || w.status === 'expired'
+    )
+
+    if (activeWindows.length > 0) {
+      return (
+        <QuotaWindowsBars
+          activeWindows={activeWindows}
+          providerLabel="Claude"
+          solidColorClass={solidColorClass}
+          nowMs={nowMs}
+          testId="claude-quota-windows"
+        />
+      )
+    }
+
     return (
       <p className="text-xs text-slate-600 dark:text-slate-400">
         No active limit cooldown recorded. Remaining quota percentage is not reported locally.
@@ -264,6 +308,91 @@ function ProviderQuotaSection({
       <p className="text-xs text-slate-600 dark:text-slate-400">
         Quota percentage is not reported by the local runtime.
       </p>
+    </div>
+  )
+}
+
+function formatRequestCount(requests: number): string {
+  const safe = Number.isFinite(requests) && requests > 0 ? Math.round(requests) : 0
+  return `${safe.toLocaleString('en-US')} ${safe === 1 ? 'request' : 'requests'}`
+}
+
+function ModelLimitsSection({
+  providerKey,
+  models,
+}: {
+  providerKey: 'claude' | 'gemini' | 'codex'
+  models: ModelLimitSnapshot[]
+}) {
+  const [showAll, setShowAll] = useState(false)
+
+  if (models.length === 0) return null
+
+  const activeModels = models.filter(
+    (m) => m.five_hour.requests > 0 || m.seven_day.requests > 0
+  )
+  const initialModels = activeModels.length > 0 ? activeModels : models.slice(0, 2)
+  const hasHiddenModels = models.length > initialModels.length
+  const visibleModels = showAll ? models : initialModels
+
+  return (
+    <div data-testid={`model-limits-${providerKey}`} className="space-y-2">
+      <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+        Model activity
+      </p>
+      <div className="space-y-2">
+        {visibleModels.map((m) => {
+          const isShared =
+            m.five_hour.scope === 'provider_shared' ||
+            m.seven_day.scope === 'provider_shared'
+          const label = m.display_name || shortModelName(m.model_id)
+
+          return (
+            <div
+              key={m.model_id}
+              className="bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/50 rounded-lg p-2.5 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate min-w-0">
+                  {label}
+                </span>
+                <span className="text-xs text-slate-600 dark:text-slate-400 shrink-0">
+                  {isShared ? 'Shared plan limit' : 'Local activity'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="min-w-0">
+                  <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                    Last 5 hours
+                  </p>
+                  <p className="text-xs font-medium text-slate-800 dark:text-slate-200 tabular-nums truncate">
+                    {formatRequestCount(m.five_hour.requests)} · {formatTokenCount(m.five_hour.tokens)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                    Last 7 days
+                  </p>
+                  <p className="text-xs font-medium text-slate-800 dark:text-slate-200 tabular-nums truncate">
+                    {formatRequestCount(m.seven_day.requests)} · {formatTokenCount(m.seven_day.tokens)}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+
+      {hasHiddenModels && (
+        <button
+          type="button"
+          aria-expanded={showAll}
+          onClick={() => setShowAll((prev) => !prev)}
+          className="inline-flex items-center justify-center min-h-[44px] w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/40 px-3 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+        >
+          {showAll ? 'Show fewer models' : `Show all models (${models.length})`}
+        </button>
+      )}
     </div>
   )
 }
@@ -420,11 +549,19 @@ function ProviderPlanCard({
           solidColorClass={solidColorClass}
           nowMs={nowMs}
         />
+
+        {/* Per-model activity limits */}
+        {provider.model_limits && provider.model_limits.length > 0 && (
+          <ModelLimitsSection
+            providerKey={providerKey}
+            models={provider.model_limits}
+          />
+        )}
       </div>
 
       {/* Footer actions */}
       <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 flex-wrap">
-        {provider.manage_url ? (
+        {provider.manage_url && !isNativeIos() ? (
           <a
             href={provider.manage_url}
             target="_blank"

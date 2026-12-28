@@ -42,7 +42,7 @@ Multi-step chats and background agents keep live progress checklists in `~/.your
 ### Local usage ledger, quota snapshots, and export controls
 
 - **SQLite usage ledger (`~/.youros/usage_ledger.db`):** stores normalized token counts, model and runtime names, project folder attribution, and local dollar estimates. Conversation text, prompts, replies, and credentials are never copied into the ledger.
-- **Quota snapshots:** the `usage_quota_snapshots` table stores locally observed runtime rate limits (such as Codex 5-hour and 7-day `rate_limits` windows scoped by account key, and active Claude `quotaLimits` cooldown notices) without scraping provider accounts externally.
+- **Quota snapshots:** the `usage_quota_snapshots` table stores locally observed runtime rate limits (such as Codex 5-hour and 7-day `rate_limits` windows scoped by account key, live local Claude CLI `rate_limit_event` windows, and active Claude `quotaLimits` cooldown notices) plus per-model rolling 5-hour and 7-day request counts, all computed locally in `~/.youros/usage_ledger.db` without scraping provider accounts externally.
 - **Per-source exclusions and clearing:** under **Usage → History → Local usage sources**, you can toggle local session ingestion on or off individually for **Claude Code history**, **Codex history**, and **Gemini and Antigravity history**, or click **Clear imported usage data** to wipe imported external records while leaving your original CLI session files untouched.
 - **Local export controls:** download filtered usage reports directly to your computer in **CSV** or **Markdown** format, scoped by your selected time period, scope, provider, type, project, search filter, and ledger revision.
 

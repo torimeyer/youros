@@ -500,6 +500,44 @@ def test_antigravity_planner_response_additive_cache_and_unpriced_gemini_routing
     assert all(p.name == "transcript.jsonl" for p, _, _ in discovered)
 
 
+def test_antigravity_extracts_real_model_when_present_and_falls_back_when_absent(tmp_path: Path):
+    conv_uuid = "999be2e6-20a8-413d-80bf-0a7352c24b6b"
+    logs_dir = tmp_path / ".gemini" / "antigravity-cli" / "brain" / conv_uuid / ".system_generated" / "logs"
+    logs_dir.mkdir(parents=True)
+    transcript = logs_dir / "transcript.jsonl"
+
+    rows = [
+        {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "model": "gemini-4-neon-high",
+            "created_at": "2026-12-28T18:00:04Z",
+            "input_tokens": 1000,
+            "cache_read_tokens": 500,
+            "output_tokens": 200,
+        },
+        {
+            "step_index": 2,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "model": "   ",
+            "created_at": "2026-12-28T18:01:04Z",
+            "input_tokens": 400,
+            "cache_read_tokens": 0,
+            "output_tokens": 50,
+        },
+    ]
+    transcript.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    batch = parse_antigravity_transcript_batch(transcript)
+    assert len(batch.events) == 2
+    assert batch.events[0].model == "gemini-4-neon-high"
+    assert batch.events[1].model == "antigravity-unreported"
+
+
 # ---------------------------------------------------------------------------
 # Gemini CLI session JSONL & JSON tests
 # ---------------------------------------------------------------------------

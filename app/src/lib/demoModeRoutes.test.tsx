@@ -12,6 +12,7 @@ import Settings from '../pages/Settings'
 import MorePage from '../pages/MorePage'
 import Transcripts from '../pages/Transcripts'
 import MySetup from '../pages/MySetup'
+import CostTracking from '../pages/CostTracking'
 import TopBar from '../components/TopBar'
 import { enterDemoMode, exitDemoMode, isDemoMode } from './demoMode'
 import { handleDemoApiFetch } from './demoFixtures'
@@ -176,6 +177,7 @@ describe('Demo Mode route smoke test', () => {
       { name: 'Backlog', path: '/backlog', element: <Backlog /> },
       { name: 'Recall', path: '/transcripts', element: <Transcripts /> },
       { name: 'MySetup', path: '/my-setup', element: <MySetup /> },
+      { name: 'Usage', path: '/costs?tab=plans', element: <CostTracking /> },
       { name: 'Settings', path: '/settings', element: <Settings /> },
       { name: 'MorePage', path: '/more', element: <MorePage /> },
     ]

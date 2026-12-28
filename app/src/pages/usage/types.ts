@@ -253,6 +253,40 @@ export interface QuotaWindowSnapshot {
   is_expired: boolean
 }
 
+export interface ModelLimitWindow {
+  requests: number
+  tokens: number
+  status: 'ok' | 'cooldown_rejected' | 'expired' | 'unavailable'
+  used_percent: number | null
+  resets_at_epoch: number | null
+  resets_at_iso: string | null
+  observed_at_epoch: number | null
+  observed_at_iso: string | null
+  is_expired: boolean
+  scope: 'provider_shared' | 'activity_only'
+}
+
+export interface ModelLimitSnapshot {
+  model_id: string
+  display_name: string
+  provider: 'claude' | 'gemini' | 'codex'
+  last_used_epoch: number | null
+  five_hour: ModelLimitWindow
+  seven_day: ModelLimitWindow
+}
+
+export interface ProviderModelLimits {
+  quota_windows: QuotaWindowSnapshot[]
+  model_limits: ModelLimitSnapshot[]
+}
+
+export interface ModelLimitsResponse {
+  ledger_revision: number
+  claude: ProviderModelLimits
+  gemini: ProviderModelLimits
+  codex: ProviderModelLimits
+}
+
 export interface ProviderDailyEntry {
   date: string
   messages: number
@@ -279,6 +313,7 @@ export interface ProviderUsageStatus {
   quota_available: boolean
   quota_note: string
   quota_windows?: QuotaWindowSnapshot[]
+  model_limits?: ModelLimitSnapshot[]
   manage_url?: string | null
 }
 

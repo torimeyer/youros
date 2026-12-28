@@ -5,6 +5,12 @@ import type { Notification } from '../stores/notificationsStore'
 import type { ReviewDiffResponse, ReviewRecord } from '../components/ReviewGate'
 import type { WebhookRule } from '../components/WebhookTriggersPanel'
 import type { SecretProxyRule } from '../components/SecretProxyPanel'
+import type {
+  ModelLimitSnapshot,
+  ModelLimitWindow,
+  ModelLimitsResponse,
+  QuotaWindowSnapshot,
+} from '../pages/usage/types'
 import { demoLiveChatPage, demoLiveChats } from './demoLiveChats'
 
 // Tiny valid 1x1 PNG data URLs embedded directly so Demo Mode never makes network image requests.
@@ -1795,8 +1801,163 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
   // Usage (/api/usage*)
   if (pathname === '/usage' || pathname.startsWith('/usage/')) {
     const nowMs = Date.now()
+    const nowSec = Math.floor(nowMs / 1000)
     const nowIso = new Date(nowMs).toISOString()
     const todayKey = todayDateKey(nowMs)
+    const observedSec = nowSec - 180
+    const observedIso = new Date(observedSec * 1000).toISOString()
+
+    const claudeFiveReset = nowSec + 2 * 3600 + 15 * 60
+    const claudeSevenReset = nowSec + 3 * 86400
+    const claudeQuotaWindows: QuotaWindowSnapshot[] = [
+      {
+        window_key: 'five_hour',
+        label: '5-hour window',
+        status: 'ok',
+        used_percent: 34,
+        resets_at_epoch: claudeFiveReset,
+        resets_at_iso: new Date(claudeFiveReset * 1000).toISOString(),
+        observed_at_epoch: observedSec,
+        observed_at_iso: observedIso,
+        is_expired: false,
+      },
+      {
+        window_key: 'seven_day',
+        label: '7-day window',
+        status: 'ok',
+        used_percent: 58,
+        resets_at_epoch: claudeSevenReset,
+        resets_at_iso: new Date(claudeSevenReset * 1000).toISOString(),
+        observed_at_epoch: observedSec,
+        observed_at_iso: observedIso,
+        is_expired: false,
+      },
+    ]
+
+    const codexFiveReset = nowSec + 3 * 3600
+    const codexSevenReset = nowSec + 4 * 86400
+    const codexQuotaWindows: QuotaWindowSnapshot[] = [
+      {
+        window_key: 'five_hour',
+        label: '5-hour window',
+        status: 'ok',
+        used_percent: 26,
+        resets_at_epoch: codexFiveReset,
+        resets_at_iso: new Date(codexFiveReset * 1000).toISOString(),
+        observed_at_epoch: observedSec,
+        observed_at_iso: observedIso,
+        is_expired: false,
+      },
+      {
+        window_key: 'seven_day',
+        label: '7-day window',
+        status: 'ok',
+        used_percent: 48,
+        resets_at_epoch: codexSevenReset,
+        resets_at_iso: new Date(codexSevenReset * 1000).toISOString(),
+        observed_at_epoch: observedSec,
+        observed_at_iso: observedIso,
+        is_expired: false,
+      },
+    ]
+
+    const makeSharedWindow = (
+      base: QuotaWindowSnapshot,
+      requests: number,
+      tokens: number,
+    ): ModelLimitWindow => ({
+      requests,
+      tokens,
+      status: base.status,
+      used_percent: base.used_percent,
+      resets_at_epoch: base.resets_at_epoch,
+      resets_at_iso: base.resets_at_iso,
+      observed_at_epoch: base.observed_at_epoch,
+      observed_at_iso: base.observed_at_iso,
+      is_expired: base.is_expired,
+      scope: 'provider_shared',
+    })
+
+    const makeActivityWindow = (requests: number, tokens: number): ModelLimitWindow => ({
+      requests,
+      tokens,
+      status: 'unavailable',
+      used_percent: null,
+      resets_at_epoch: null,
+      resets_at_iso: null,
+      observed_at_epoch: null,
+      observed_at_iso: null,
+      is_expired: false,
+      scope: 'activity_only',
+    })
+
+    const claudeModelLimits: ModelLimitSnapshot[] = [
+      { id: 'claude-opus-5-5', name: 'Opus 5.5', r5: 2, t5: 4200, r7: 9, t7: 28400, used: nowSec - 900 },
+      { id: 'claude-fable-5-2', name: 'Fable 5.2', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
+      { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', r5: 6, t5: 10000, r7: 28, t7: 64200, used: observedSec },
+      { id: 'claude-haiku-5-5', name: 'Haiku 5.5', r5: 0, t5: 0, r7: 5, t7: 9100, used: nowSec - 86400 },
+      { id: 'claude-opus-4-7', name: 'Opus 4.7', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
+      { id: 'claude-opus-4-6', name: 'Opus 4.6', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
+      { id: 'claude-sonnet-4-6', name: 'Sonnet 4.6', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
+      { id: 'claude-haiku-4-5-20251001', name: 'Haiku 4.5', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
+    ].map((m) => ({
+      model_id: m.id,
+      display_name: m.name,
+      provider: 'claude' as const,
+      last_used_epoch: m.used,
+      five_hour: makeSharedWindow(claudeQuotaWindows[0], m.r5, m.t5),
+      seven_day: makeSharedWindow(claudeQuotaWindows[1], m.r7, m.t7),
+    }))
+
+    const geminiModelLimits: ModelLimitSnapshot[] = [
+      { id: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro', r5: 2, t5: 3100, r7: 7, t7: 14800, used: nowSec - 1200 },
+      { id: 'gemini-3.5-flash', name: 'Gemini 3.5 Flash', r5: 0, t5: 0, r7: 3, t7: 4200, used: nowSec - 43200 },
+      { id: 'gemini-3.1-flash-lite', name: 'Gemini 3.1 Flash Lite', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
+      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
+      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
+    ].map((m) => ({
+      model_id: m.id,
+      display_name: m.name,
+      provider: 'gemini' as const,
+      last_used_epoch: m.used,
+      five_hour: makeActivityWindow(m.r5, m.t5),
+      seven_day: makeActivityWindow(m.r7, m.t7),
+    }))
+
+    const codexModelLimits: ModelLimitSnapshot[] = [
+      { id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra', r5: 4, t5: 8900, r7: 14, t7: 34200, used: nowSec - 600 },
+      { id: 'gpt-6.2-astra', name: 'GPT-6.2-Astra', r5: 0, t5: 0, r7: 4, t7: 8400, used: nowSec - 86400 },
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
+      { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
+      { id: 'gpt-6.1-sol', name: 'GPT-6.1-Sol', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
+    ].map((m) => ({
+      model_id: m.id,
+      display_name: m.name,
+      provider: 'codex' as const,
+      last_used_epoch: m.used,
+      five_hour: makeSharedWindow(codexQuotaWindows[0], m.r5, m.t5),
+      seven_day: makeSharedWindow(codexQuotaWindows[1], m.r7, m.t7),
+    }))
+
+    if (pathname === '/usage/model-limits') {
+      const payload: ModelLimitsResponse = {
+        ledger_revision: 1,
+        claude: {
+          quota_windows: claudeQuotaWindows,
+          model_limits: claudeModelLimits,
+        },
+        gemini: {
+          quota_windows: [],
+          model_limits: geminiModelLimits,
+        },
+        codex: {
+          quota_windows: codexQuotaWindows,
+          model_limits: codexModelLimits,
+        },
+      }
+      return jsonResponse(payload)
+    }
+
     return jsonResponse({
       ledger_revision: 1,
       indexed_at: nowIso,
@@ -1819,7 +1980,8 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
         ],
         quota_available: true,
         quota_note: 'Demo workspace usage sample.',
-        quota_windows: [],
+        quota_windows: claudeQuotaWindows,
+        model_limits: claudeModelLimits,
         manage_url: null,
       },
       gemini: {
@@ -1840,6 +2002,7 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
         quota_available: true,
         quota_note: 'Demo workspace usage sample.',
         quota_windows: [],
+        model_limits: geminiModelLimits,
         manage_url: null,
       },
       codex: {
@@ -1859,7 +2022,8 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
         ],
         quota_available: true,
         quota_note: 'Demo workspace usage sample.',
-        quota_windows: [],
+        quota_windows: codexQuotaWindows,
+        model_limits: codexModelLimits,
         manage_url: null,
       },
     })

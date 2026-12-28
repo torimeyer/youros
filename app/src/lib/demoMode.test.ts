@@ -14,6 +14,7 @@ import {
   createDemoChatTurn,
 } from './demoFixtures'
 import { DemoModeBanner } from '../components/DemoModeBanner'
+import { FALLBACK_CHAT_OPTIONS } from '../components/ChatModelPicker'
 import { parseMemoryItems } from '../components/MemoryDrawer'
 import { parseApprovalRequest } from '../components/ToolApprovalCard'
 import { loadCachedUsage, saveCachedUsage, removeOldUsageCaches } from '../pages/usage/usageCache'
@@ -341,6 +342,7 @@ describe('Demo Mode (strictly in-memory)', () => {
       '/api/briefing',
       '/api/briefing/wrapup',
       '/api/usage',
+      '/api/usage/model-limits',
       '/api/costs?period=week&scope=all',
       '/api/costs/savings?period=week',
       '/api/costs/kernel-cache?period=week',
@@ -449,6 +451,28 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(usage.claude.connection_state).toBe('ready')
     expect(usage.gemini.connection_state).toBe('ready')
     expect(usage.codex.connection_state).toBe('ready')
+    expect(usage.claude.quota_windows.length).toBeGreaterThanOrEqual(2)
+    expect(usage.codex.quota_windows.length).toBeGreaterThanOrEqual(2)
+    expect(Array.isArray(usage.claude.model_limits)).toBe(true)
+    expect(Array.isArray(usage.gemini.model_limits)).toBe(true)
+    expect(Array.isArray(usage.codex.model_limits)).toBe(true)
+    expect(usage.claude.model_limits.map((m: { model_id: string }) => m.model_id)).toEqual(
+      FALLBACK_CHAT_OPTIONS.claude.models.map((m) => m.id),
+    )
+    expect(usage.gemini.model_limits.map((m: { model_id: string }) => m.model_id)).toEqual(
+      FALLBACK_CHAT_OPTIONS.gemini.models.map((m) => m.id),
+    )
+    expect(usage.codex.model_limits.map((m: { model_id: string }) => m.model_id)).toEqual(
+      FALLBACK_CHAT_OPTIONS.codex.models.map((m) => m.id),
+    )
+
+    const modelLimits = await (await handleDemoApiFetch('/api/usage/model-limits')).json()
+    expect(typeof modelLimits.ledger_revision).toBe('number')
+    expect(modelLimits.claude.quota_windows.length).toBeGreaterThanOrEqual(2)
+    expect(modelLimits.claude.model_limits.length).toBe(FALLBACK_CHAT_OPTIONS.claude.models.length)
+    expect(modelLimits.gemini.model_limits.length).toBe(FALLBACK_CHAT_OPTIONS.gemini.models.length)
+    expect(modelLimits.codex.quota_windows.length).toBeGreaterThanOrEqual(2)
+    expect(modelLimits.codex.model_limits.length).toBe(FALLBACK_CHAT_OPTIONS.codex.models.length)
 
     const costs = await (await handleDemoApiFetch('/api/costs?period=week&scope=all')).json()
     expect(Array.isArray(costs.by_model)).toBe(true)

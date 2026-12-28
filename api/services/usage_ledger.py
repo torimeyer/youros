@@ -171,6 +171,11 @@ INSERT INTO usage_events (
     ?, ?, ?, ?, ?
 )
 ON CONFLICT(event_id) DO UPDATE SET
+    model = CASE
+        WHEN usage_events.model = 'antigravity-unreported' AND excluded.model != 'antigravity-unreported'
+        THEN excluded.model
+        ELSE usage_events.model
+    END,
     new_input_tokens = CASE
         WHEN excluded.new_input_tokens IS NULL THEN usage_events.new_input_tokens
         WHEN usage_events.new_input_tokens IS NULL THEN excluded.new_input_tokens
@@ -461,6 +466,25 @@ class UsageLedger:
                     conn.execute(
                         "INSERT OR REPLACE INTO ledger_meta (key, value) VALUES ('derived_version', ?)",
                         (DERIVED_VERSION,),
+                    )
+                backfill = conn.execute(
+                    "SELECT value FROM ledger_meta WHERE key = 'antigravity_model_backfill'"
+                ).fetchone()
+                if backfill is None or backfill["value"] != "1":
+                    has_agy_cp = conn.execute(
+                        "SELECT 1 FROM usage_checkpoints "
+                        "WHERE source_path LIKE '%/.gemini/antigravity-cli/%' "
+                        "   OR source_path LIKE '%/.gemini/antigravity/%' "
+                        "LIMIT 1"
+                    ).fetchone()
+                    if has_agy_cp:
+                        conn.execute(
+                            "DELETE FROM usage_checkpoints "
+                            "WHERE source_path LIKE '%/.gemini/antigravity-cli/%' "
+                            "   OR source_path LIKE '%/.gemini/antigravity/%'"
+                        )
+                    conn.execute(
+                        "INSERT OR REPLACE INTO ledger_meta (key, value) VALUES ('antigravity_model_backfill', '1')"
                     )
                 conn.execute("COMMIT")
                 self._initialized_for = target
@@ -846,12 +870,83 @@ class UsageLedger:
         finally:
             conn.close()
 
+    def get_rolling_model_usage(
+        self,
+        now_epoch: float,
+        *,
+        local_sources: Optional[dict[str, bool]] = None,
+        external_enabled: bool = True,
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        """Aggregate rolling 5-hour and 7-day model_request counts and tokens per (provider, model)."""
+        self.ensure_initialized()
+        seven_day_cutoff = float(now_epoch) - 604_800.0
+        five_hour_cutoff = float(now_epoch) - 18_000.0
+
+        sources_cfg = local_sources if local_sources is not None else {}
+        disabled_external_providers: set[str] = set()
+        if external_enabled:
+            if not sources_cfg.get("claude_history", True):
+                disabled_external_providers.add("claude")
+            if not sources_cfg.get("codex_history", True):
+                disabled_external_providers.add("codex")
+            if not sources_cfg.get("gemini_history", True):
+                disabled_external_providers.add("gemini")
+
+        clauses = [
+            "ts_epoch IS NOT NULL",
+            "ts_epoch >= ?",
+            "ts_epoch <= ?",
+            "event_kind = 'model_request'",
+        ]
+        params: list[Any] = [seven_day_cutoff, float(now_epoch)]
+
+        if not external_enabled:
+            clauses.append("origin = 'youros'")
+        elif disabled_external_providers:
+            placeholders = ", ".join("?" for _ in disabled_external_providers)
+            clauses.append(f"(origin = 'youros' OR provider NOT IN ({placeholders}))")
+            params.extend(sorted(disabled_external_providers))
+
+        sql = (
+            "SELECT provider, model, "
+            "SUM(CASE WHEN ts_epoch >= ? THEN 1 ELSE 0 END) AS five_hour_requests, "
+            "SUM(CASE WHEN ts_epoch >= ? THEN total_tokens ELSE 0 END) AS five_hour_tokens, "
+            "COUNT(*) AS seven_day_requests, "
+            "SUM(total_tokens) AS seven_day_tokens, "
+            "MAX(ts_epoch) AS last_used_epoch "
+            f"FROM usage_events WHERE {' AND '.join(clauses)} "
+            "GROUP BY provider, model"
+        )
+        full_params = [five_hour_cutoff, five_hour_cutoff, *params]
+
+        conn = self._connect()
+        try:
+            rows = conn.execute(sql, full_params).fetchall()
+        finally:
+            conn.close()
+
+        out: dict[tuple[str, str], dict[str, Any]] = {}
+        for r in rows:
+            prov = str(r["provider"] or "").strip()
+            model = str(r["model"] or "").strip()
+            if not prov or not model:
+                continue
+            out[(prov, model)] = {
+                "five_hour_requests": int(r["five_hour_requests"] or 0),
+                "five_hour_tokens": int(r["five_hour_tokens"] or 0),
+                "seven_day_requests": int(r["seven_day_requests"] or 0),
+                "seven_day_tokens": int(r["seven_day_tokens"] or 0),
+                "last_used_epoch": float(r["last_used_epoch"]),
+            }
+        return out
+
     def query_events(
         self,
         *,
         period: Optional[str] = None,
         scope: str = "all",
         provider: Optional[str] = None,
+        origin_filter: Optional[str] = None,
         source_paths_filter: Optional[set[str]] = None,
     ) -> list[dict[str, Any]]:
         """Query normalized events matching local-calendar period and scope."""
@@ -861,6 +956,9 @@ class UsageLedger:
 
         if scope == "youros":
             clauses.append("origin = 'youros'")
+        elif origin_filter:
+            clauses.append("origin = ?")
+            params.append(origin_filter)
         if provider:
             clauses.append("provider = ?")
             params.append(provider)

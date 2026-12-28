@@ -181,10 +181,120 @@ const plans: UsageProvidersResponse = {
     ...provider,
     auth_source: 'subscription',
     plan_tier: 'max',
+    quota_available: true,
     manage_url: 'https://claude.ai/settings/usage',
     session_tokens: { cache_read: 4_087_182, cache_create: 179_215, output: 33_440, billed: 4_266_489 },
+    quota_windows: (['five_hour', 'seven_day'] as const).map((window_key, i) => ({
+      window_key,
+      label: ['5-hour window', '7-day window'][i],
+      status: 'ok' as const,
+      used_percent: [70, 11][i],
+      resets_at_epoch: NOW_EPOCH_SECONDS + [3 * 3600, 4 * DAY][i],
+      resets_at_iso: null,
+      observed_at_epoch: NOW_EPOCH_SECONDS - 300,
+      observed_at_iso: null,
+      is_expired: false,
+    })),
+    model_limits: [
+      {
+        model_id: 'claude-sonnet-5-5',
+        display_name: 'Sonnet 5.5',
+        provider: 'claude',
+        last_used_epoch: NOW_EPOCH_SECONDS - 600,
+        five_hour: {
+          requests: 14,
+          tokens: 185_000,
+          status: 'ok',
+          used_percent: 70,
+          resets_at_epoch: NOW_EPOCH_SECONDS + 3 * 3600,
+          resets_at_iso: null,
+          observed_at_epoch: NOW_EPOCH_SECONDS - 300,
+          observed_at_iso: null,
+          is_expired: false,
+          scope: 'provider_shared',
+        },
+        seven_day: {
+          requests: 82,
+          tokens: 1_240_000,
+          status: 'ok',
+          used_percent: 11,
+          resets_at_epoch: NOW_EPOCH_SECONDS + 4 * DAY,
+          resets_at_iso: null,
+          observed_at_epoch: NOW_EPOCH_SECONDS - 300,
+          observed_at_iso: null,
+          is_expired: false,
+          scope: 'provider_shared',
+        },
+      },
+      {
+        model_id: 'claude-opus-5-5',
+        display_name: 'Opus 5.5',
+        provider: 'claude',
+        last_used_epoch: null,
+        five_hour: {
+          requests: 0,
+          tokens: 0,
+          status: 'ok',
+          used_percent: 70,
+          resets_at_epoch: NOW_EPOCH_SECONDS + 3 * 3600,
+          resets_at_iso: null,
+          observed_at_epoch: NOW_EPOCH_SECONDS - 300,
+          observed_at_iso: null,
+          is_expired: false,
+          scope: 'provider_shared',
+        },
+        seven_day: {
+          requests: 0,
+          tokens: 0,
+          status: 'ok',
+          used_percent: 11,
+          resets_at_epoch: NOW_EPOCH_SECONDS + 4 * DAY,
+          resets_at_iso: null,
+          observed_at_epoch: NOW_EPOCH_SECONDS - 300,
+          observed_at_iso: null,
+          is_expired: false,
+          scope: 'provider_shared',
+        },
+      },
+    ],
   },
-  gemini: { ...provider, auth_source: 'gemini_cli', plan_tier: 'google_plan' },
+  gemini: {
+    ...provider,
+    auth_source: 'gemini_cli',
+    plan_tier: 'google_plan',
+    model_limits: [
+      {
+        model_id: 'gemini-3.1-pro',
+        display_name: 'Gemini 3.1 Pro',
+        provider: 'gemini',
+        last_used_epoch: NOW_EPOCH_SECONDS - 1800,
+        five_hour: {
+          requests: 3,
+          tokens: 42_000,
+          status: 'unavailable',
+          used_percent: null,
+          resets_at_epoch: null,
+          resets_at_iso: null,
+          observed_at_epoch: null,
+          observed_at_iso: null,
+          is_expired: false,
+          scope: 'activity_only',
+        },
+        seven_day: {
+          requests: 19,
+          tokens: 280_000,
+          status: 'unavailable',
+          used_percent: null,
+          resets_at_epoch: null,
+          resets_at_iso: null,
+          observed_at_epoch: null,
+          observed_at_iso: null,
+          is_expired: false,
+          scope: 'activity_only',
+        },
+      },
+    ],
+  },
   codex: {
     ...provider,
     auth_source: 'codex_cli',
@@ -201,6 +311,38 @@ const plans: UsageProvidersResponse = {
       observed_at_iso: null,
       is_expired: false,
     })),
+    model_limits: [
+      {
+        model_id: 'gpt-6.3-astra',
+        display_name: 'GPT-6.3 Astra',
+        provider: 'codex',
+        last_used_epoch: NOW_EPOCH_SECONDS - 900,
+        five_hour: {
+          requests: 7,
+          tokens: 94_000,
+          status: 'ok',
+          used_percent: 14,
+          resets_at_epoch: NOW_EPOCH_SECONDS + 2 * DAY,
+          resets_at_iso: null,
+          observed_at_epoch: NOW_EPOCH_SECONDS - 3600,
+          observed_at_iso: null,
+          is_expired: false,
+          scope: 'provider_shared',
+        },
+        seven_day: {
+          requests: 41,
+          tokens: 612_000,
+          status: 'ok',
+          used_percent: 99,
+          resets_at_epoch: NOW_EPOCH_SECONDS + 2 * DAY,
+          resets_at_iso: null,
+          observed_at_epoch: NOW_EPOCH_SECONDS - 3600,
+          observed_at_iso: null,
+          is_expired: false,
+          scope: 'provider_shared',
+        },
+      },
+    ],
   },
 }
 
@@ -455,3 +597,60 @@ for (const dark of [false, true]) {
     expect(failures).toEqual({ overview: [], plans: [], history: [] })
   })
 }
+
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('chat model picker stays inside viewport on a sideways phone (844x390)', async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 })
+  await ensurePinnedClock(page)
+  await page.route('**/api/settings', async (route) => {
+    if (route.request().method() !== 'GET') return route.fulfill({ json: {} })
+    const response = await route.fetch()
+    return route.fulfill({
+      response,
+      json: { ...(await response.json()), onboarded: true, dark_mode: false },
+    })
+  })
+  await page.route('**/api/usage/model-limits*', (route) =>
+    route.fulfill({
+      json: {
+        ledger_revision: plans.ledger_revision,
+        claude: { quota_windows: plans.claude.quota_windows ?? [], model_limits: plans.claude.model_limits ?? [] },
+        gemini: { quota_windows: plans.gemini.quota_windows ?? [], model_limits: plans.gemini.model_limits ?? [] },
+        codex: { quota_windows: plans.codex?.quota_windows ?? [], model_limits: plans.codex?.model_limits ?? [] },
+      },
+    })
+  )
+
+  await page.goto('/')
+  const trigger = page.getByTestId('chat-model-picker-trigger')
+  const openChatIfNeeded = page.locator('button[title^="Open Chat"]').first()
+  await expect(openChatIfNeeded).toBeVisible({ timeout: 20_000 })
+  if (!(await trigger.isVisible())) {
+    await openChatIfNeeded.click()
+  }
+
+  await expect(trigger).toBeVisible({ timeout: 20_000 })
+  await trigger.click()
+
+  const popover = page.getByTestId('chat-model-picker-popover')
+  await expect(popover).toBeVisible({ timeout: 10_000 })
+  await expect(popover).toContainText('5h 70%')
+
+  const box = await popover.boundingBox()
+  expect(box, 'popover has layout box').not.toBeNull()
+  expect(box!.y, 'popover top is not clipped above viewport').toBeGreaterThanOrEqual(0)
+  expect(box!.y + box!.height, 'popover bottom stays inside 390px viewport').toBeLessThanOrEqual(390)
+  expect(box!.x, 'popover left is not clipped').toBeGreaterThanOrEqual(0)
+  expect(box!.x + box!.width, 'popover right stays inside 844px viewport').toBeLessThanOrEqual(844)
+
+  const optionHeights = await popover.locator('button[role="radio"]').evaluateAll((els) =>
+    els.map((el) => Math.round(el.getBoundingClientRect().height))
+  )
+  expect(optionHeights.length).toBeGreaterThan(0)
+  for (const h of optionHeights) {
+    expect(h, 'model option button meets 44px tap target').toBeGreaterThanOrEqual(44)
+  }
+})

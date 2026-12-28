@@ -639,3 +639,245 @@ async def test_two_account_codex_rebuild_after_switching_accounts(tmp_path, monk
     bob_res = await rebuild_and_fetch("bob@example.com")
     assert bob_res["plan_tier"] == "plus"
     assert [w["used_percent"] for w in bob_res["quota_windows"]] == [73.0]
+
+
+@pytest.mark.asyncio
+async def test_usage_model_limits_endpoint_and_usage_attachment():
+    """GET /api/usage/model-limits is fast (no costs/session_tokens), normalizes Gemini aliases, isolates Codex accounts, and attaches to /api/usage."""
+    import time
+    from main import app
+    from services import antigravity_provider, codex_models
+    from services.usage_adapters.models import NormalizedUsageEvent, QuotaSnapshotRecord
+    from services.usage_ledger import get_usage_ledger
+
+    now_ts = time.time()
+    ledger = get_usage_ledger()
+    ledger.commit_batch(
+        events=[
+            NormalizedUsageEvent(
+                event_id="claude:ml:1",
+                provider="claude",
+                runtime="claude_cli",
+                origin="youros",
+                event_kind="model_request",
+                model="claude-sonnet-5-5",
+                ts_iso="2026-12-28T12:00:00Z",
+                ts_epoch=now_ts - 600.0,
+                local_date="2026-12-28",
+                billing_method="subscription",
+                auth_evidence="test",
+                total_tokens=4_000,
+                source_path="live:claude_cli",
+            ),
+            NormalizedUsageEvent(
+                event_id="codex:ml:1",
+                provider="codex",
+                runtime="codex_cli",
+                origin="youros",
+                event_kind="model_request",
+                model="gpt-5-codex",
+                ts_iso="2026-12-28T12:00:00Z",
+                ts_epoch=now_ts - 300.0,
+                local_date="2026-12-28",
+                billing_method="subscription",
+                auth_evidence="test",
+                total_tokens=2_000,
+                source_path="live:codex_app_server",
+            ),
+            NormalizedUsageEvent(
+                event_id="gemini:alias:pro",
+                provider="gemini",
+                runtime="gemini_cli",
+                origin="youros",
+                event_kind="model_request",
+                model="gemini-3.1-pro-preview",
+                ts_iso="2026-12-28T12:00:00Z",
+                ts_epoch=now_ts - 100.0,
+                local_date="2026-12-28",
+                billing_method="subscription",
+                auth_evidence="test",
+                total_tokens=1_500,
+                source_path="audit.jsonl",
+            ),
+            NormalizedUsageEvent(
+                event_id="gemini:alias:flash",
+                provider="gemini",
+                runtime="gemini_cli",
+                origin="youros",
+                event_kind="model_request",
+                model="flash",
+                ts_iso="2026-12-28T12:00:00Z",
+                ts_epoch=now_ts - 200.0,
+                local_date="2026-12-28",
+                billing_method="subscription",
+                auth_evidence="test",
+                total_tokens=800,
+                source_path="audit.jsonl",
+            ),
+            NormalizedUsageEvent(
+                event_id="gemini:alias:lite",
+                provider="gemini",
+                runtime="gemini_cli",
+                origin="youros",
+                event_kind="model_request",
+                model="flash-lite",
+                ts_iso="2026-12-28T12:00:00Z",
+                ts_epoch=now_ts - 400.0,
+                local_date="2026-12-28",
+                billing_method="subscription",
+                auth_evidence="test",
+                total_tokens=300,
+                source_path="audit.jsonl",
+            ),
+            NormalizedUsageEvent(
+                event_id="gemini:agy:unreported",
+                provider="gemini",
+                runtime="antigravity",
+                origin="youros",
+                event_kind="model_request",
+                model="antigravity-unreported",
+                ts_iso="2026-12-28T12:00:00Z",
+                ts_epoch=now_ts - 500.0,
+                local_date="2026-12-28",
+                billing_method="subscription",
+                auth_evidence="test",
+                total_tokens=700,
+                source_path="transcript.jsonl",
+            ),
+        ],
+        quotas=[
+            QuotaSnapshotRecord(
+                provider="claude",
+                account_key="default",
+                window_key="five_hour",
+                status="ok",
+                observed_at_epoch=now_ts - 30.0,
+                used_percent=22.0,
+                resets_at_epoch=int(now_ts + 3600),
+                plan_tier="max",
+                source_path="live:claude_cli",
+            ),
+            QuotaSnapshotRecord(
+                provider="claude",
+                account_key="default",
+                window_key="seven_day",
+                status="ok",
+                observed_at_epoch=now_ts - 30.0,
+                used_percent=45.0,
+                resets_at_epoch=int(now_ts + 86400),
+                plan_tier="max",
+                source_path="live:claude_cli",
+            ),
+            QuotaSnapshotRecord(
+                provider="codex",
+                account_key="alice@example.com",
+                window_key="five_hour",
+                status="ok",
+                observed_at_epoch=now_ts - 30.0,
+                used_percent=38.0,
+                resets_at_epoch=int(now_ts + 3600),
+                plan_tier="pro",
+                source_path="live:codex_app_server",
+            ),
+            QuotaSnapshotRecord(
+                provider="codex",
+                account_key="alice@example.com",
+                window_key="seven_day",
+                status="ok",
+                observed_at_epoch=now_ts - 30.0,
+                used_percent=62.0,
+                resets_at_epoch=int(now_ts + 86400),
+                plan_tier="pro",
+                source_path="live:codex_app_server",
+            ),
+        ],
+    )
+
+    def _forbid(*args, **kwargs):
+        raise AssertionError("GET /api/usage/model-limits must not invoke costs or session_tokens")
+
+    with (
+        patch("routers.costs._get_costs_cached", side_effect=_forbid),
+        patch("routers.usage._session_tokens", side_effect=_forbid),
+        patch(
+            "services.chatgpt_sign_in.status",
+            return_value={"state": "ready", "email": "alice@example.com", "waiting": False, "problem": ""},
+        ),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/api/usage/model-limits")
+
+    assert resp.status_code == 200
+    ml = resp.json()
+    assert isinstance(ml["ledger_revision"], int)
+
+    # Claude: recently used model first, provider_shared scope from live ok snapshots
+    claude_models = ml["claude"]["model_limits"]
+    assert claude_models[0]["model_id"] == "claude-sonnet-5-5"
+    assert claude_models[0]["five_hour"]["requests"] == 1
+    assert claude_models[0]["five_hour"]["tokens"] == 4_000
+    assert claude_models[0]["five_hour"]["scope"] == "provider_shared"
+    assert claude_models[0]["five_hour"]["status"] == "ok"
+    assert claude_models[0]["five_hour"]["used_percent"] == 22.0
+    assert claude_models[0]["seven_day"]["used_percent"] == 45.0
+
+    # Codex: recently used model first, provider_shared scope for alice@example.com
+    codex_models_list = ml["codex"]["model_limits"]
+    assert codex_models_list[0]["model_id"] == "gpt-5-codex"
+    assert codex_models_list[0]["five_hour"]["scope"] == "provider_shared"
+    assert codex_models_list[0]["five_hour"]["used_percent"] == 38.0
+    assert codex_models_list[0]["seven_day"]["used_percent"] == 62.0
+    expected_codex_ids = {m["id"] for m in codex_models.list_codex_models()}
+    returned_codex_ids = {m["model_id"] for m in codex_models_list}
+    assert expected_codex_ids.issubset(returned_codex_ids)
+
+    # Gemini: aliases normalized, newest first, antigravity-unreported labeled honestly, default model included
+    gemini_models = ml["gemini"]["model_limits"]
+    assert [m["model_id"] for m in gemini_models[:4]] == [
+        "gemini-3.1-pro",
+        "gemini-3.5-flash",
+        "gemini-3.1-flash-lite",
+        "antigravity-unreported",
+    ]
+    gem_by_id = {m["model_id"]: m for m in gemini_models}
+    assert gem_by_id["gemini-3.1-pro"]["five_hour"]["tokens"] == 1_500
+    assert gem_by_id["gemini-3.1-pro"]["five_hour"]["scope"] == "activity_only"
+    assert gem_by_id["gemini-3.1-pro"]["five_hour"]["status"] == "unavailable"
+    assert gem_by_id["gemini-3.1-pro"]["five_hour"]["used_percent"] is None
+    assert gem_by_id["gemini-3.1-pro"]["five_hour"]["is_expired"] is False
+    assert gem_by_id["antigravity-unreported"]["display_name"] == "Google plan (model not reported by runtime)"
+    assert antigravity_provider.DEFAULT_MODEL in gem_by_id
+
+    # Codex account isolation on /api/usage/model-limits
+    with (
+        patch("routers.costs._get_costs_cached", side_effect=_forbid),
+        patch("routers.usage._session_tokens", side_effect=_forbid),
+        patch(
+            "services.chatgpt_sign_in.status",
+            return_value={"state": "ready", "email": "bob@example.com", "waiting": False, "problem": ""},
+        ),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            bob_ml = (await client.get("/api/usage/model-limits")).json()
+    assert bob_ml["codex"]["quota_windows"] == []
+    assert bob_ml["codex"]["model_limits"][0]["five_hour"]["scope"] == "activity_only"
+    assert bob_ml["codex"]["model_limits"][0]["five_hour"]["used_percent"] is None
+
+    # /api/usage attaches model_limits and marks claude.quota_available=True when ok snapshots exist
+    empty = {"by_model": [], "by_date": []}
+    with (
+        patch("routers.usage._session_tokens", new=AsyncMock(return_value={})),
+        patch("routers.costs._get_costs_cached", return_value=empty),
+        patch(
+            "services.chatgpt_sign_in.status",
+            return_value={"state": "ready", "email": "alice@example.com", "waiting": False, "problem": ""},
+        ),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            usage_resp = (await client.get("/api/usage")).json()
+
+    assert usage_resp["claude"]["quota_available"] is True
+    assert len(usage_resp["claude"]["model_limits"]) >= 1
+    assert len(usage_resp["codex"]["model_limits"]) >= 1
+    assert len(usage_resp["gemini"]["model_limits"]) >= 1
+

@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import shutil
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
@@ -248,6 +249,74 @@ def _unpack_setup(setup: str) -> tuple[str, Optional[str], str]:
     return token, chosen, tools_sig
 
 
+def _safe_int(val: Any) -> int:
+    if isinstance(val, bool) or val is None:
+        return 0
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _safe_opt_int(val: Any) -> Optional[int]:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_opt_float(val: Any) -> Optional[float]:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _extract_codex_rate_limit_snapshots(
+    params: dict[str, Any],
+    *,
+    account_key: str,
+    observed_at: float,
+) -> list[Any]:
+    from services.usage_adapters.models import QuotaSnapshotRecord
+
+    rate_limits = params.get("rateLimits") if isinstance(params.get("rateLimits"), dict) else params.get("rate_limits")
+    if not isinstance(rate_limits, dict):
+        return []
+    raw_plan = rate_limits.get("planType") if rate_limits.get("planType") is not None else rate_limits.get("plan_type")
+    plan_tier = str(raw_plan).strip() if raw_plan is not None and str(raw_plan).strip() else None
+
+    snapshots: list[QuotaSnapshotRecord] = []
+    for field_name, win_key in (("primary", "five_hour"), ("secondary", "seven_day")):
+        win = rate_limits.get(field_name)
+        if not isinstance(win, dict):
+            continue
+        raw_used = win.get("usedPercent") if win.get("usedPercent") is not None else win.get("used_percent")
+        raw_resets = win.get("resetsAt") if win.get("resetsAt") is not None else win.get("resets_at")
+        used_pct = _safe_opt_float(raw_used)
+        resets_at = _safe_opt_int(raw_resets)
+        if used_pct is None and resets_at is None:
+            continue
+        snapshots.append(
+            QuotaSnapshotRecord(
+                provider="codex",
+                account_key=account_key,
+                window_key=win_key,
+                status="ok",
+                observed_at_epoch=float(observed_at),
+                used_percent=used_pct,
+                resets_at_epoch=resets_at,
+                plan_tier=plan_tier,
+                source_path="live:codex_app_server",
+            )
+        )
+    return snapshots
+
+
 async def _start(setup: str, start_ctx: Any = None) -> Worker:
     program = find_program()
     if not program:
@@ -297,7 +366,24 @@ async def _start(setup: str, start_ctx: Any = None) -> Worker:
                 "open files, run commands, browse, or change anything."
             )
         result = await _call(worker, "thread/start", thread_params)
-        worker.state["thread"] = result["thread"]["id"]
+        thread_info = result.get("thread") if isinstance(result.get("thread"), dict) else {}
+        worker.state["thread"] = thread_info["id"]
+        actual_model = (
+            result.get("model")
+            or thread_info.get("model")
+            or resolved_model
+            or "codex-default"
+        )
+        worker.state["model"] = str(actual_model).strip() or "codex-default"
+        ctx_account = (
+            str(start_ctx.get("account_key") or "").strip().casefold()
+            if isinstance(start_ctx, dict)
+            else ""
+        )
+        if not ctx_account:
+            email = (chatgpt_sign_in.status() or {}).get("email")
+            ctx_account = email.strip().casefold() if isinstance(email, str) and email.strip() else "unattributed"
+        worker.state["account_key"] = ctx_account
         worker.state["allowed_tools"] = frozenset(
             str(t.get("name") or "") for t in dynamic_tools if t.get("name")
         )
@@ -348,6 +434,9 @@ async def _ask(
     }})
 
     reply, usage, wait, problem = "", {}, FIRST_REPLY_TIMEOUT_S, ""
+    turn_input_tokens = 0
+    turn_output_tokens = 0
+    saw_usage = False
     active_turn_id: Optional[str] = None
     while True:
         message = await _next(worker, wait, allow_tool_calls=True)
@@ -439,8 +528,64 @@ async def _ask(
                 reply = item["text"]
                 await websocket.send_json({"type": "token", "data": reply})
         elif method == "thread/tokenUsage/updated":
-            last = ((params.get("tokenUsage") or {}).get("last")) or {}
-            usage = {"input_tokens": last.get("inputTokens"), "output_tokens": last.get("outputTokens")}
+            token_usage = params.get("tokenUsage") or params.get("token_usage") or {}
+            if isinstance(token_usage, dict):
+                last = token_usage.get("last")
+                total = token_usage.get("total")
+                if isinstance(last, dict) and any(
+                    last.get(k) is not None for k in ("inputTokens", "outputTokens", "input_tokens", "output_tokens")
+                ):
+                    step_in = _safe_int(
+                        last.get("inputTokens") if last.get("inputTokens") is not None else last.get("input_tokens")
+                    )
+                    step_out = _safe_int(
+                        last.get("outputTokens") if last.get("outputTokens") is not None else last.get("output_tokens")
+                    )
+                    turn_input_tokens += step_in
+                    turn_output_tokens += step_out
+                    saw_usage = True
+                elif isinstance(total, dict) and any(
+                    total.get(k) is not None for k in ("inputTokens", "outputTokens", "input_tokens", "output_tokens")
+                ):
+                    cur_in = _safe_int(
+                        total.get("inputTokens") if total.get("inputTokens") is not None else total.get("input_tokens")
+                    )
+                    cur_out = _safe_int(
+                        total.get("outputTokens") if total.get("outputTokens") is not None else total.get("output_tokens")
+                    )
+                    prev_in = _safe_int(worker.state.get("prev_total_input_tokens"))
+                    prev_out = _safe_int(worker.state.get("prev_total_output_tokens"))
+                    turn_input_tokens += max(0, cur_in - prev_in)
+                    turn_output_tokens += max(0, cur_out - prev_out)
+                    saw_usage = True
+                if isinstance(total, dict):
+                    if total.get("inputTokens") is not None or total.get("input_tokens") is not None:
+                        worker.state["prev_total_input_tokens"] = _safe_int(
+                            total.get("inputTokens") if total.get("inputTokens") is not None else total.get("input_tokens")
+                        )
+                    if total.get("outputTokens") is not None or total.get("output_tokens") is not None:
+                        worker.state["prev_total_output_tokens"] = _safe_int(
+                            total.get("outputTokens") if total.get("outputTokens") is not None else total.get("output_tokens")
+                        )
+                if saw_usage:
+                    usage = {"input_tokens": turn_input_tokens, "output_tokens": turn_output_tokens}
+        elif method == "account/rateLimits/updated":
+            snapshots = _extract_codex_rate_limit_snapshots(
+                params,
+                account_key=str(worker.state.get("account_key") or "unattributed"),
+                observed_at=time.time(),
+            )
+            if snapshots:
+                try:
+                    from services.usage_ledger import get_usage_ledger
+
+                    await asyncio.to_thread(
+                        get_usage_ledger().commit_batch,
+                        events=[],
+                        quotas=snapshots,
+                    )
+                except Exception as exc:
+                    logger.warning("codex rate limit snapshot persist failed: %s", exc)
         elif method == "error":
             problem = json.dumps(params.get("error") or {})
         elif method == "turn/completed":
@@ -449,6 +594,39 @@ async def _ask(
                 raise CodexError(_explain(json.dumps(turn.get("error") or {}) + " " + problem))
             if not reply.strip():
                 raise CodexError("Codex finished without an answer. Try asking it another way.")
+            try:
+                from services.usage_adapters.models import NormalizedUsageEvent, parse_epoch_timestamp
+                from services.usage_ledger import get_usage_ledger
+
+                ts_iso, ts_epoch, local_date = parse_epoch_timestamp(time.time())
+                event = NormalizedUsageEvent(
+                    event_id=f"codex_live:{thread}:{active_turn_id or uuid.uuid4().hex}",
+                    provider="codex",
+                    runtime="codex_cli",
+                    origin="youros",
+                    event_kind="model_request",
+                    model=str(worker.state.get("model") or "codex-default"),
+                    ts_iso=ts_iso,
+                    ts_epoch=ts_epoch,
+                    local_date=local_date,
+                    billing_method="subscription",
+                    auth_evidence="codex_app_server",
+                    breakdown_available=False,
+                    new_input_tokens=turn_input_tokens,
+                    total_input_tokens=turn_input_tokens,
+                    output_tokens=turn_output_tokens,
+                    total_tokens=turn_input_tokens + turn_output_tokens,
+                    session_id=str(thread),
+                    turn_id=active_turn_id,
+                    source_path="live:codex_app_server",
+                )
+                await asyncio.to_thread(
+                    get_usage_ledger().commit_batch,
+                    events=[event],
+                    quotas=[],
+                )
+            except Exception as exc:
+                logger.warning("codex live turn usage persist failed: %s", exc)
             return reply, usage
 
 
@@ -479,7 +657,11 @@ async def stream_chat(
     normalized_tools = _normalize_dynamic_tools(dynamic_tools)
     tools_sig = _tools_signature(normalized_tools)
     setup = _pack_setup(token, model, tools_sig)
-    start_ctx = {"dynamic_tools": normalized_tools} if normalized_tools else None
+    raw_email = current.get("email")
+    account_key = raw_email.strip().casefold() if isinstance(raw_email, str) and raw_email.strip() else "unattributed"
+    start_ctx: dict[str, Any] = {"account_key": account_key}
+    if normalized_tools:
+        start_ctx["dynamic_tools"] = normalized_tools
     turn_ctx = {"tool_runner": tool_runner, "tab_id": tab_id} if normalized_tools and tool_runner else None
     return await programs.answer(
         messages,

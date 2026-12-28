@@ -263,3 +263,202 @@ def test_claude_quotalimits_rejected_records_account_scoped_cooldown_and_no_raw_
     ledger.clear_imported_data()
     assert ledger.count_events() == 0
     assert f.exists()
+
+
+def test_get_rolling_model_usage_windows_and_visibility(tmp_path: Path):
+    db_path = tmp_path / "rolling.db"
+    ledger = UsageLedger(db_path=db_path)
+    now_epoch = 1_800_000_000.0
+
+    def _ev(
+        eid: str,
+        *,
+        provider: str,
+        runtime: str,
+        origin: str,
+        model: str,
+        ts_epoch: float,
+        total_tokens: int,
+        event_kind: str = "model_request",
+        source_path: str = "/tmp/src.jsonl",
+    ) -> NormalizedUsageEvent:
+        return NormalizedUsageEvent(
+            event_id=eid,
+            provider=provider,
+            runtime=runtime,
+            origin=origin,
+            event_kind=event_kind,
+            model=model,
+            ts_iso="2026-12-28T12:00:00Z",
+            ts_epoch=ts_epoch,
+            local_date="2026-12-28",
+            billing_method="subscription",
+            auth_evidence="test",
+            total_tokens=total_tokens,
+            source_path=source_path,
+        )
+
+    ledger.commit_batch(
+        events=[
+            # youros live Codex inside 5h
+            _ev(
+                "codex_live:1",
+                provider="codex",
+                runtime="codex_cli",
+                origin="youros",
+                model="gpt-5-codex",
+                ts_epoch=now_epoch - 600.0,
+                total_tokens=1_200,
+                source_path="live:codex_app_server",
+            ),
+            # youros audit Codex inside 7d but outside 5h
+            _ev(
+                "audit:codex:2",
+                provider="codex",
+                runtime="codex_cli",
+                origin="youros",
+                model="gpt-5-codex",
+                ts_epoch=now_epoch - 36_000.0,
+                total_tokens=3_000,
+                source_path="/tmp/audit.jsonl",
+            ),
+            # external Claude inside 5h
+            _ev(
+                "claude:ext:1",
+                provider="claude",
+                runtime="claude_cli",
+                origin="external",
+                model="claude-sonnet-5-5",
+                ts_epoch=now_epoch - 1_000.0,
+                total_tokens=5_000,
+                source_path="/Users/alex/.claude/projects/p/s.jsonl",
+            ),
+            # external Gemini inside 5h
+            _ev(
+                "antigravity:ext:1",
+                provider="gemini",
+                runtime="antigravity",
+                origin="external",
+                model="gemini-4-neon-high",
+                ts_epoch=now_epoch - 2_000.0,
+                total_tokens=2_500,
+                source_path="/Users/alex/.gemini/antigravity-cli/brain/u/.system_generated/logs/transcript.jsonl",
+            ),
+            # agent_spawn inside 5h -> must be ignored
+            _ev(
+                "spawn:1",
+                provider="claude",
+                runtime="claude_cli",
+                origin="youros",
+                model="claude-sonnet-5-5",
+                ts_epoch=now_epoch - 300.0,
+                total_tokens=9_999,
+                event_kind="agent_spawn",
+                source_path="/tmp/audit.jsonl",
+            ),
+            # older than 7d -> must be ignored
+            _ev(
+                "old:1",
+                provider="codex",
+                runtime="codex_cli",
+                origin="youros",
+                model="gpt-5-codex",
+                ts_epoch=now_epoch - 700_000.0,
+                total_tokens=8_000,
+                source_path="/tmp/audit.jsonl",
+            ),
+        ],
+        quotas=[],
+    )
+
+    # external_enabled=False keeps all origin='youros' rows (both live:* and audit.jsonl)
+    youros_only = ledger.get_rolling_model_usage(now_epoch, external_enabled=False)
+    assert set(youros_only.keys()) == {("codex", "gpt-5-codex")}
+    codex_stats = youros_only[("codex", "gpt-5-codex")]
+    assert codex_stats["five_hour_requests"] == 1
+    assert codex_stats["five_hour_tokens"] == 1_200
+    assert codex_stats["seven_day_requests"] == 2
+    assert codex_stats["seven_day_tokens"] == 4_200
+    assert codex_stats["last_used_epoch"] == now_epoch - 600.0
+
+    # external_enabled=True respects local_sources provider toggles
+    filtered = ledger.get_rolling_model_usage(
+        now_epoch,
+        local_sources={"claude_history": False, "codex_history": True, "gemini_history": True},
+        external_enabled=True,
+    )
+    assert ("claude", "claude-sonnet-5-5") not in filtered
+    assert ("codex", "gpt-5-codex") in filtered
+    assert ("gemini", "gemini-4-neon-high") in filtered
+    assert filtered[("gemini", "gemini-4-neon-high")]["five_hour_tokens"] == 2_500
+
+    # query_events supports origin_filter="youros"
+    youros_rows = ledger.query_events(origin_filter="youros")
+    assert all(r["origin"] == "youros" for r in youros_rows)
+    assert any(r["source_path"] == "live:codex_app_server" for r in youros_rows)
+
+
+def test_antigravity_model_backfill_clears_checkpoints_once_and_updates_model(tmp_path: Path):
+    db_path = tmp_path / "backfill.db"
+    ledger = UsageLedger(db_path=db_path)
+    ledger.ensure_initialized()
+
+    agy_cli_src = "/Users/alex/.gemini/antigravity-cli/brain/u1/.system_generated/logs/transcript.jsonl"
+    agy_desk_src = "/Users/alex/.gemini/antigravity/brain/u2/.system_generated/logs/transcript.jsonl"
+    claude_src = "/Users/alex/.claude/projects/p/s.jsonl"
+
+    ev_unreported = NormalizedUsageEvent(
+        event_id="antigravity:u1:step:1",
+        provider="gemini",
+        runtime="antigravity",
+        origin="external",
+        event_kind="model_request",
+        model="antigravity-unreported",
+        ts_iso="2026-12-28T12:00:00Z",
+        ts_epoch=1_800_000_000.0,
+        local_date="2026-12-28",
+        billing_method="subscription",
+        auth_evidence="antigravity_local_runtime",
+        total_tokens=100,
+        source_path=agy_cli_src,
+    )
+    ledger.commit_batch(events=[ev_unreported], quotas=[], checkpoint=(agy_cli_src, 1, 100, 1000, {}))
+    ledger.commit_batch(events=[], quotas=[], checkpoint=(agy_desk_src, 2, 200, 1000, {}))
+    ledger.commit_batch(events=[], quotas=[], checkpoint=(claude_src, 3, 300, 1000, {}))
+
+    # Simulate an existing DB that has not run antigravity_model_backfill yet
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DELETE FROM ledger_meta WHERE key = 'antigravity_model_backfill'")
+        conn.commit()
+
+    ledger2 = UsageLedger(db_path=db_path)
+    ledger2.ensure_initialized()
+    assert ledger2.get_checkpoint(agy_cli_src) is None
+    assert ledger2.get_checkpoint(agy_desk_src) is None
+    assert ledger2.get_checkpoint(claude_src) is not None
+
+    # Idempotency: adding a new checkpoint and re-initializing must NOT clear it again
+    ev_real_model = NormalizedUsageEvent(
+        event_id="antigravity:u1:step:1",
+        provider="gemini",
+        runtime="antigravity",
+        origin="external",
+        event_kind="model_request",
+        model="gemini-4-neon-high",
+        ts_iso="2026-12-28T12:00:00Z",
+        ts_epoch=1_800_000_000.0,
+        local_date="2026-12-28",
+        billing_method="subscription",
+        auth_evidence="antigravity_local_runtime",
+        total_tokens=100,
+        source_path=agy_cli_src,
+    )
+    ledger2.commit_batch(events=[ev_real_model], quotas=[], checkpoint=(agy_cli_src, 1, 100, 1000, {}))
+    rows = ledger2.query_events(provider="gemini")
+    assert len(rows) == 1
+    assert rows[0]["model"] == "gemini-4-neon-high"
+
+    ledger3 = UsageLedger(db_path=db_path)
+    ledger3.ensure_initialized()
+    assert ledger3.get_checkpoint(agy_cli_src) is not None
+

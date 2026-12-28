@@ -1810,3 +1810,118 @@ async def test_prewarm_cli_uses_to_thread_not_create_subprocess_exec():
         "prewarm_cli must delegate subprocess work to asyncio.to_thread so "
         "the event loop stays responsive during startup"
     )
+
+
+def test_extract_claude_rate_limit_snapshots_parses_unified_windows_and_rejected_fallback():
+    from services.claude_code_provider import _extract_claude_rate_limit_snapshots
+
+    # Real Claude Code 2.1.358 unifiedWindows payload
+    live_event = {
+        "type": "rate_limit_event",
+        "rate_limit_info": {
+            "status": "allowed",
+            "resetsAt": 1798495800,
+            "rateLimitType": "five_hour",
+            "overageStatus": "rejected",
+            "overageDisabledReason": "org_level_disabled",
+            "isUsingOverage": False,
+            "unifiedWindows": {
+                "five_hour": {"utilization": 0.7, "resetsAt": 1798495800, "status": "allowed"},
+                "seven_day": {"utilization": 0.11, "resetsAt": 1799042400, "status": "allowed"},
+            },
+            "usageScopes": {"others": {}},
+        },
+    }
+    snaps = _extract_claude_rate_limit_snapshots(live_event, observed_at=1798490000.0)
+    by_win = {s.window_key: s for s in snaps}
+    assert set(by_win.keys()) == {"five_hour", "seven_day"}
+    assert by_win["five_hour"].provider == "claude"
+    assert by_win["five_hour"].account_key == "default"
+    assert by_win["five_hour"].status == "ok"
+    assert by_win["five_hour"].used_percent == pytest.approx(70.0)
+    assert by_win["five_hour"].resets_at_epoch == 1798495800
+    assert by_win["five_hour"].source_path == "live:claude_cli"
+    assert by_win["seven_day"].status == "ok"
+    assert by_win["seven_day"].used_percent == pytest.approx(11.0)
+    assert by_win["seven_day"].resets_at_epoch == 1799042400
+
+    # Fallback when unifiedWindows is absent and status is rejected
+    rejected_event = {
+        "type": "rate_limit_event",
+        "rate_limit_info": {
+            "status": "rejected",
+            "resetsAt": 1798499999,
+            "rateLimitType": "five_hour",
+        },
+    }
+    fallback_snaps = _extract_claude_rate_limit_snapshots(rejected_event, observed_at=1798490000.0)
+    assert len(fallback_snaps) == 1
+    assert fallback_snaps[0].window_key == "five_hour"
+    assert fallback_snaps[0].status == "cooldown_rejected"
+    assert fallback_snaps[0].resets_at_epoch == 1798499999
+    assert fallback_snaps[0].source_path == "live:claude_cli"
+
+
+@pytest.mark.asyncio
+async def test_stream_chat_persists_claude_rate_limit_event_snapshots():
+    rate_limit_line = (
+        json.dumps(
+            {
+                "type": "rate_limit_event",
+                "rate_limit_info": {
+                    "status": "allowed",
+                    "resetsAt": 1798495800,
+                    "rateLimitType": "five_hour",
+                    "unifiedWindows": {
+                        "five_hour": {"utilization": 0.7, "resetsAt": 1798495800, "status": "allowed"},
+                        "seven_day": {"utilization": 0.11, "resetsAt": 1799042400, "status": "allowed"},
+                    },
+                },
+            }
+        ).encode("utf-8")
+        + b"\n"
+    )
+    assistant_line = (
+        json.dumps(
+            {
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": "Hi there"}]},
+            }
+        ).encode("utf-8")
+        + b"\n"
+    )
+    result_line = (
+        json.dumps(
+            {
+                "type": "result",
+                "subtype": "success",
+                "result": "Hi there",
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            }
+        ).encode("utf-8")
+        + b"\n"
+    )
+    proc = FakeProcess([rate_limit_line, assistant_line, result_line], return_code=0)
+    ws = FakeWebSocket()
+    mock_ledger = MagicMock()
+    mock_ledger.commit_batch = MagicMock(return_value=1)
+
+    with (
+        patch("services.claude_code_provider._find_claude_binary", return_value="/usr/local/bin/claude"),
+        patch("services.claude_code_provider.asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
+        patch("services.usage_ledger.get_usage_ledger", return_value=mock_ledger),
+    ):
+        reply_text = await stream_chat(
+            messages=[{"role": "user", "content": "hi"}],
+            websocket=ws,
+        )
+
+    assert reply_text == "Hi there"
+    assert mock_ledger.commit_batch.call_count == 1
+    call_kwargs = mock_ledger.commit_batch.call_args.kwargs
+    assert call_kwargs["events"] == []
+    quotas = call_kwargs["quotas"]
+    assert len(quotas) == 2
+    by_win = {q.window_key: q for q in quotas}
+    assert by_win["five_hour"].used_percent == pytest.approx(70.0)
+    assert by_win["seven_day"].used_percent == pytest.approx(11.0)

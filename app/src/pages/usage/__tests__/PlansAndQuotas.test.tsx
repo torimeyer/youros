@@ -1,7 +1,8 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import PlansAndQuotas from '../PlansAndQuotas'
+import * as serverOrigin from '../../../lib/serverOrigin'
 import type { UsageProvidersResponse } from '../types'
 
 const FIXED_NOW_MS = new Date('2026-12-25T18:00:00Z').getTime()
@@ -269,10 +270,288 @@ describe('PlansAndQuotas', () => {
     expect(screen.queryByText('Current session: Claude token snapshot')).not.toBeInTheDocument()
   })
 
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
   it('reuses GeminiPlanStatus on Gemini card and states that quota percentage is not reported locally', () => {
     renderPanel({ data: buildProvidersData(), loading: false })
     const geminiCard = screen.getByTestId('provider-card-gemini')
     expect(within(geminiCard).getByTestId('gemini-plan-status')).toHaveTextContent('Your Google plan is ready')
     expect(geminiCard).toHaveTextContent('Quota percentage is not reported by the local runtime.')
+  })
+
+  it('renders live Claude 5-hour and 7-day progress bars and expired fallback when rate_limit_event windows are present', () => {
+    const base = buildProvidersData()
+    const liveClaudeData = buildProvidersData({
+      claude: {
+        ...base.claude,
+        quota_available: true,
+        quota_windows: [
+          {
+            window_key: 'five_hour',
+            label: '5-hour window',
+            status: 'ok',
+            used_percent: 44,
+            resets_at_epoch: FIXED_NOW_SEC + 3600,
+            resets_at_iso: '2026-12-25T19:00:00Z',
+            observed_at_epoch: FIXED_NOW_SEC - 180,
+            observed_at_iso: '2026-12-25T17:57:00Z',
+            is_expired: false,
+          },
+          {
+            window_key: 'seven_day',
+            label: '7-day window',
+            status: 'ok',
+            used_percent: 84,
+            resets_at_epoch: FIXED_NOW_SEC + 2 * 86400,
+            resets_at_iso: '2026-12-27T18:00:00Z',
+            observed_at_epoch: FIXED_NOW_SEC - 180,
+            observed_at_iso: '2026-12-25T17:57:00Z',
+            is_expired: false,
+          },
+        ],
+      },
+    })
+
+    const { unmount } = renderPanel({ data: liveClaudeData, loading: false })
+    const claudeCard = screen.getByTestId('provider-card-claude')
+    const windowsBox = within(claudeCard).getByTestId('claude-quota-windows')
+    expect(within(windowsBox).getAllByRole('progressbar')).toHaveLength(2)
+    expect(windowsBox).toHaveTextContent('44% used')
+    expect(windowsBox).toHaveTextContent('84% used')
+    expect(windowsBox).toHaveTextContent('Resets in 1h')
+    expect(windowsBox).toHaveTextContent('Last reported by local runtime 3m ago')
+    expect(windowsBox.innerHTML).toContain('bg-amber-600')
+    unmount()
+
+    const expiredClaudeData = buildProvidersData({
+      claude: {
+        ...base.claude,
+        quota_available: true,
+        quota_windows: [
+          {
+            window_key: 'five_hour',
+            label: '5-hour window',
+            status: 'expired',
+            used_percent: 0,
+            resets_at_epoch: FIXED_NOW_SEC - 600,
+            resets_at_iso: '2026-12-25T17:50:00Z',
+            observed_at_epoch: FIXED_NOW_SEC - 18_000,
+            observed_at_iso: '2026-12-25T13:00:00Z',
+            is_expired: true,
+          },
+        ],
+      },
+    })
+
+    renderPanel({ data: expiredClaudeData, loading: false })
+    const expiredCard = screen.getByTestId('provider-card-claude')
+    expect(expiredCard).toHaveTextContent('Reset window passed; waiting for next Claude turn')
+    expect(expiredCard).not.toHaveTextContent('0% used')
+  })
+
+  it('renders per-model limits with active models visible, Show all models toggle, singular request grammar, and zero repeated progress bars', () => {
+    const base = buildProvidersData()
+    const withModels = buildProvidersData({
+      claude: {
+        ...base.claude,
+        model_limits: [
+          {
+            model_id: 'claude-sonnet-5-5',
+            display_name: 'Sonnet 5.5',
+            provider: 'claude',
+            last_used_epoch: FIXED_NOW_SEC - 120,
+            five_hour: {
+              requests: 1,
+              tokens: 45_200,
+              status: 'ok',
+              used_percent: 44,
+              resets_at_epoch: FIXED_NOW_SEC + 3600,
+              resets_at_iso: '2026-12-25T19:00:00Z',
+              observed_at_epoch: FIXED_NOW_SEC - 120,
+              observed_at_iso: '2026-12-25T17:58:00Z',
+              is_expired: false,
+              scope: 'provider_shared',
+            },
+            seven_day: {
+              requests: 12,
+              tokens: 820_000,
+              status: 'ok',
+              used_percent: 62,
+              resets_at_epoch: FIXED_NOW_SEC + 3 * 86400,
+              resets_at_iso: '2026-12-28T18:00:00Z',
+              observed_at_epoch: FIXED_NOW_SEC - 120,
+              observed_at_iso: '2026-12-25T17:58:00Z',
+              is_expired: false,
+              scope: 'provider_shared',
+            },
+          },
+          {
+            model_id: 'claude-opus-5-5',
+            display_name: 'Opus 5.5',
+            provider: 'claude',
+            last_used_epoch: null,
+            five_hour: {
+              requests: 0,
+              tokens: 0,
+              status: 'ok',
+              used_percent: 44,
+              resets_at_epoch: FIXED_NOW_SEC + 3600,
+              resets_at_iso: '2026-12-25T19:00:00Z',
+              observed_at_epoch: FIXED_NOW_SEC - 120,
+              observed_at_iso: '2026-12-25T17:58:00Z',
+              is_expired: false,
+              scope: 'provider_shared',
+            },
+            seven_day: {
+              requests: 0,
+              tokens: 0,
+              status: 'ok',
+              used_percent: 62,
+              resets_at_epoch: FIXED_NOW_SEC + 3 * 86400,
+              resets_at_iso: '2026-12-28T18:00:00Z',
+              observed_at_epoch: FIXED_NOW_SEC - 120,
+              observed_at_iso: '2026-12-25T17:58:00Z',
+              is_expired: false,
+              scope: 'provider_shared',
+            },
+          },
+        ],
+      },
+      gemini: {
+        ...base.gemini,
+        model_limits: [
+          {
+            model_id: 'gemini-3.1-pro',
+            display_name: 'Gemini 3.1 Pro',
+            provider: 'gemini',
+            last_used_epoch: null,
+            five_hour: {
+              requests: 0,
+              tokens: 0,
+              status: 'unavailable',
+              used_percent: null,
+              resets_at_epoch: null,
+              resets_at_iso: null,
+              observed_at_epoch: null,
+              observed_at_iso: null,
+              is_expired: false,
+              scope: 'activity_only',
+            },
+            seven_day: {
+              requests: 0,
+              tokens: 0,
+              status: 'unavailable',
+              used_percent: null,
+              resets_at_epoch: null,
+              resets_at_iso: null,
+              observed_at_epoch: null,
+              observed_at_iso: null,
+              is_expired: false,
+              scope: 'activity_only',
+            },
+          },
+          {
+            model_id: 'gemini-3.5-flash',
+            display_name: 'Gemini 3.5 Flash',
+            provider: 'gemini',
+            last_used_epoch: null,
+            five_hour: {
+              requests: 0,
+              tokens: 0,
+              status: 'unavailable',
+              used_percent: null,
+              resets_at_epoch: null,
+              resets_at_iso: null,
+              observed_at_epoch: null,
+              observed_at_iso: null,
+              is_expired: false,
+              scope: 'activity_only',
+            },
+            seven_day: {
+              requests: 0,
+              tokens: 0,
+              status: 'unavailable',
+              used_percent: null,
+              resets_at_epoch: null,
+              resets_at_iso: null,
+              observed_at_epoch: null,
+              observed_at_iso: null,
+              is_expired: false,
+              scope: 'activity_only',
+            },
+          },
+          {
+            model_id: 'gemini-2.5-pro',
+            display_name: 'Gemini 2.5 Pro',
+            provider: 'gemini',
+            last_used_epoch: null,
+            five_hour: {
+              requests: 0,
+              tokens: 0,
+              status: 'unavailable',
+              used_percent: null,
+              resets_at_epoch: null,
+              resets_at_iso: null,
+              observed_at_epoch: null,
+              observed_at_iso: null,
+              is_expired: false,
+              scope: 'activity_only',
+            },
+            seven_day: {
+              requests: 0,
+              tokens: 0,
+              status: 'unavailable',
+              used_percent: null,
+              resets_at_epoch: null,
+              resets_at_iso: null,
+              observed_at_epoch: null,
+              observed_at_iso: null,
+              is_expired: false,
+              scope: 'activity_only',
+            },
+          },
+        ],
+      },
+    })
+
+    renderPanel({ data: withModels, loading: false })
+
+    const claudeCard = screen.getByTestId('provider-card-claude')
+    const claudeModels = within(claudeCard).getByTestId('model-limits-claude')
+    expect(claudeModels).toHaveTextContent('Sonnet 5.5')
+    expect(claudeModels).toHaveTextContent('Shared plan limit')
+    expect(claudeModels).toHaveTextContent('1 request')
+    expect(claudeModels).not.toHaveTextContent('1 requests')
+    expect(claudeModels).toHaveTextContent('12 requests')
+    expect(claudeModels).not.toHaveTextContent('Opus 5.5')
+    expect(within(claudeModels).queryByRole('progressbar')).not.toBeInTheDocument()
+    expect(claudeModels.textContent).not.toMatch(/\$\d/)
+    expect(claudeModels.textContent).not.toContain('\u2014')
+    expect(claudeModels.innerHTML).not.toContain('text-[9px]')
+    expect(claudeModels.innerHTML).not.toContain('text-[10px]')
+
+    const toggleBtn = within(claudeModels).getByRole('button', { name: /Show all models \(2\)/i })
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggleBtn)
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
+    expect(claudeModels).toHaveTextContent('Opus 5.5')
+
+    // Zero-activity provider shows first 2 catalog models + toggle for the 3rd
+    const geminiCard = screen.getByTestId('provider-card-gemini')
+    const geminiModels = within(geminiCard).getByTestId('model-limits-gemini')
+    expect(geminiModels).toHaveTextContent('Gemini 3.1 Pro')
+    expect(geminiModels).toHaveTextContent('Gemini 3.5 Flash')
+    expect(geminiModels).toHaveTextContent('Local activity')
+    expect(geminiModels).not.toHaveTextContent('Gemini 2.5 Pro')
+    fireEvent.click(within(geminiModels).getByRole('button', { name: /Show all models \(3\)/i }))
+    expect(geminiModels).toHaveTextContent('Gemini 2.5 Pro')
+  })
+
+  it('hides external Manage usage links on native iOS for App Store Guideline 3.1.1 compliance', () => {
+    vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+    renderPanel({ data: buildProvidersData(), loading: false })
+    expect(screen.queryAllByRole('link', { name: /Manage usage/i })).toHaveLength(0)
   })
 })

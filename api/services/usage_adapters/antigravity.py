@@ -222,6 +222,8 @@ def parse_antigravity_transcript_batch(
         ts_iso, ts_epoch, local_date = parse_timestamp_utc(d.get("created_at"))
         use_cwd = row_cwd or effective_cwd
         proj_id, proj_label, _ = resolve_project_from_cwd(use_cwd, registered_projects)
+        raw_model = str(d.get("model") or "").strip()
+        resolved_model = raw_model if raw_model else "antigravity-unreported"
 
         events.append(
             NormalizedUsageEvent(
@@ -230,7 +232,7 @@ def parse_antigravity_transcript_batch(
                 runtime="antigravity",
                 origin=origin,
                 event_kind="model_request",
-                model="antigravity-unreported",
+                model=resolved_model,
                 ts_iso=ts_iso,
                 ts_epoch=ts_epoch,
                 local_date=local_date,

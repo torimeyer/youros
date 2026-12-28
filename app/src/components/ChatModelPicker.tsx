@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import { apiFetch } from '../lib/remoteCsrf'
-import { isNativeIos } from '../lib/serverOrigin'
-import { openExternalUrl } from '../lib/nativeBridge'
+import { getSessionEpoch, isNativeIos } from '../lib/serverOrigin'
 import { isDemoMode } from '../lib/demoMode'
+import { formatCountdownUntil } from '../pages/usage/usageFormatters'
+import type { ModelLimitSnapshot, ModelLimitsResponse } from '../pages/usage/types'
 
 export type PickerProvider = 'claude' | 'gemini' | 'codex'
 export type ClaudeTier = 'haiku' | 'sonnet' | 'opus'
@@ -214,6 +215,106 @@ export function resetChatOptionsCacheForTests(): void {
   inFlightCatalog = null
 }
 
+const USAGE_CACHE_TTL_MS = 30_000
+
+let cachedUsageLimits: {
+  key: string
+  fetchedAt: number
+  data: ModelLimitsResponse
+} | null = null
+let inFlightUsageLimits: {
+  key: string
+  promise: Promise<ModelLimitsResponse | null>
+} | null = null
+
+export function resetUsageCacheForTest(): void {
+  cachedUsageLimits = null
+  inFlightUsageLimits = null
+}
+
+function getUsageCacheKey(): string {
+  return `${isDemoMode() ? 'demo' : 'live'}:${getSessionEpoch()}`
+}
+
+function loadModelLimitsCached(): Promise<ModelLimitsResponse | null> {
+  const key = getUsageCacheKey()
+  if (
+    cachedUsageLimits &&
+    cachedUsageLimits.key === key &&
+    Date.now() - cachedUsageLimits.fetchedAt < USAGE_CACHE_TTL_MS
+  ) {
+    return Promise.resolve(cachedUsageLimits.data)
+  }
+  if (inFlightUsageLimits && inFlightUsageLimits.key === key) {
+    return inFlightUsageLimits.promise
+  }
+
+  const promise = Promise.resolve(api.get<ModelLimitsResponse>('/usage/model-limits'))
+    .then((res) => {
+      if (res && typeof res === 'object') {
+        cachedUsageLimits = { key, fetchedAt: Date.now(), data: res }
+        return res
+      }
+      return null
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (inFlightUsageLimits?.key === key) {
+        inFlightUsageLimits = null
+      }
+    })
+
+  inFlightUsageLimits = { key, promise }
+  return promise
+}
+
+function formatModelLimitHint(
+  limit: ModelLimitSnapshot | undefined,
+): { text: string; toneClass: string } | null {
+  if (!limit) return null
+  const fiveOk = limit.five_hour.status === 'ok' && limit.five_hour.used_percent != null
+  const sevenOk = limit.seven_day.status === 'ok' && limit.seven_day.used_percent != null
+
+  if (fiveOk || sevenOk) {
+    const parts: string[] = []
+    if (fiveOk) parts.push(`5h ${Math.round(limit.five_hour.used_percent!)}%`)
+    if (sevenOk) parts.push(`7d ${Math.round(limit.seven_day.used_percent!)}%`)
+    if (limit.five_hour.requests > 0) parts.push(`${limit.five_hour.requests} req`)
+    const maxPct = Math.max(
+      fiveOk ? limit.five_hour.used_percent! : 0,
+      sevenOk ? limit.seven_day.used_percent! : 0,
+    )
+    const toneClass =
+      maxPct >= 95
+        ? 'text-red-600 dark:text-red-400'
+        : maxPct >= 80
+          ? 'text-amber-600 dark:text-amber-400'
+          : 'text-slate-500 dark:text-slate-400'
+    return { text: parts.join(' · '), toneClass }
+  }
+
+  if (
+    limit.five_hour.status === 'cooldown_rejected' ||
+    limit.seven_day.status === 'cooldown_rejected'
+  ) {
+    const resetEpoch =
+      limit.five_hour.status === 'cooldown_rejected'
+        ? limit.five_hour.resets_at_epoch
+        : limit.seven_day.resets_at_epoch
+    const text = resetEpoch ? `Cooldown · ${formatCountdownUntil(resetEpoch)}` : 'Cooldown'
+    return { text, toneClass: 'text-amber-700 dark:text-amber-400' }
+  }
+
+  if (limit.five_hour.requests > 0 || limit.seven_day.requests > 0) {
+    return {
+      text: `Last 5h: ${limit.five_hour.requests} req · 7d: ${limit.seven_day.requests} req`,
+      toneClass: 'text-slate-500 dark:text-slate-400',
+    }
+  }
+
+  return null
+}
+
 function formatFallbackModelId(modelId: string): string {
   const trimmed = modelId.trim()
   if (!trimmed) return ''
@@ -368,6 +469,17 @@ export function ChatModelPicker({
   const [catalog, setCatalog] = useState<ChatOptionsCatalog>(
     () => cachedCatalog ?? FALLBACK_CHAT_OPTIONS,
   )
+  const [usageLimits, setUsageLimits] = useState<ModelLimitsResponse | null>(() => {
+    const key = getUsageCacheKey()
+    if (
+      cachedUsageLimits &&
+      cachedUsageLimits.key === key &&
+      Date.now() - cachedUsageLimits.fetchedAt < USAGE_CACHE_TTL_MS
+    ) {
+      return cachedUsageLimits.data
+    }
+    return null
+  })
   const containerRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -387,6 +499,18 @@ export function ChatModelPicker({
     let active = true
     loadChatOptionsOnce().then((loaded) => {
       if (active) setCatalog(loaded)
+    })
+    return () => {
+      active = false
+    }
+  }, [open, hidden])
+
+  // Lazily fetch per-model usage limits only when the popover opens.
+  useEffect(() => {
+    if (!open || hidden) return
+    let active = true
+    loadModelLimitsCached().then((loaded) => {
+      if (active && loaded) setUsageLimits(loaded)
     })
     return () => {
       active = false
@@ -427,6 +551,8 @@ export function ChatModelPicker({
   }
 
   const providerOptions = catalog[provider]
+  const providerModelLimits = usageLimits?.[provider]?.model_limits ?? []
+  const modelLimitsById = new Map(providerModelLimits.map((m) => [m.model_id, m]))
   const effectiveModelId = selectedModelId || providerOptions.default
   const matchedModel =
     providerOptions.models.find((m) => m.id === effectiveModelId) ??
@@ -525,7 +651,7 @@ export function ChatModelPicker({
           role="dialog"
           aria-label="Model and account options"
           data-testid="chat-model-picker-popover"
-          className={`absolute bottom-full ${align === 'right' ? 'right-0' : 'left-0'} mb-1.5 z-50 w-72 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-2.5 text-xs text-slate-700 dark:text-slate-200`}
+          className={`absolute bottom-full ${align === 'right' ? 'right-0' : 'left-0'} mb-1.5 z-50 w-72 sm:w-80 max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-9rem)] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-2.5 text-xs text-slate-700 dark:text-slate-200`}
         >
           {/* Section 1: Model */}
           <div data-testid="chat-model-options">
@@ -539,6 +665,7 @@ export function ChatModelPicker({
             >
               {providerOptions.models.map((option) => {
                 const isSelected = option.id === effectiveModelId
+                const limitHint = formatModelLimitHint(modelLimitsById.get(option.id))
                 return (
                   <button
                     key={option.id}
@@ -547,22 +674,29 @@ export function ChatModelPicker({
                     aria-checked={isSelected}
                     data-testid={`chat-model-option-${option.id}`}
                     onClick={() => handleModelClick(option)}
-                    className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                    className={`w-full min-h-[44px] flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left transition-colors cursor-pointer ${
                       isSelected
                         ? ACTIVE_RADIO_ACCENT[provider]
                         : 'border-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
                     }`}
                   >
-                    <span className="flex items-center gap-2 min-w-0">
+                    <span className="flex items-start gap-2 min-w-0">
                       <span
                         aria-hidden="true"
-                        className={`inline-block w-2 h-2 rounded-full shrink-0 ${
+                        className={`inline-block w-2 h-2 rounded-full shrink-0 mt-1.5 ${
                           isSelected
                             ? 'bg-current'
                             : 'border border-slate-400 dark:border-slate-500'
                         }`}
                       />
-                      <span className="font-medium truncate">{option.label}</span>
+                      <span className="flex flex-col min-w-0">
+                        <span className="font-medium truncate">{option.label}</span>
+                        {limitHint && (
+                          <span className={`text-xs truncate tabular-nums ${limitHint.toneClass}`}>
+                            {limitHint.text}
+                          </span>
+                        )}
+                      </span>
                     </span>
                     {option.tier && option.tier !== 'default' && (
                       <span className="text-[10px] uppercase tracking-wide opacity-70 shrink-0">
@@ -642,20 +776,16 @@ export function ChatModelPicker({
             {provider === 'codex' && (
               <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-amber-800 dark:text-amber-300">
                 <span className="font-medium">ChatGPT plan</span>
-                <a
-                  href="https://chatgpt.com/settings/usage"
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={(e) => {
-                    if (isNativeIos()) {
-                      e.preventDefault()
-                      void openExternalUrl('https://chatgpt.com/settings/usage')
-                    }
-                  }}
-                  className="underline hover:opacity-80 shrink-0"
-                >
-                  Manage usage
-                </a>
+                {!isNativeIos() && (
+                  <a
+                    href="https://chatgpt.com/settings/usage"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline hover:opacity-80 shrink-0"
+                  >
+                    Manage usage
+                  </a>
+                )}
               </div>
             )}
           </div>

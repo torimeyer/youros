@@ -512,3 +512,70 @@ async def test_hidden_source_disappears_from_totals_single_journey_and_exports(c
     assert sum(int(r["total_tokens"]) for r in csv_rows) == 150
     assert "150 total tokens" in md_resp.text
     assert "10,000" not in md_resp.text
+
+
+def test_costs_keeps_live_youros_rows_when_external_import_disabled(tmp_path, monkeypatch):
+    """When external history import is disabled, in-app live:* youros rows remain visible while external rows stay hidden."""
+    from datetime import datetime, timezone
+    from routers import costs as costs_router
+    from services.usage_adapters.models import NormalizedUsageEvent
+    from services.usage_ledger import get_usage_ledger
+
+    audit = tmp_path / "audit.jsonl"
+    audit.write_text("", encoding="utf-8")
+    monkeypatch.setenv("YOUROS_ENABLE_EXTERNAL_USAGE_IMPORT", "0")
+    monkeypatch.setattr(costs_router, "AUDIT_PATH", audit)
+    monkeypatch.setattr(costs_router, "youros_home", lambda: tmp_path / ".youros")
+
+    ledger = get_usage_ledger()
+    now_dt = datetime.now(timezone.utc)
+    ts_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    local_date = now_dt.astimezone().strftime("%Y-%m-%d")
+    ts_epoch = now_dt.timestamp()
+
+    ledger.commit_batch(
+        events=[
+            NormalizedUsageEvent(
+                event_id="codex_live:inapp-1",
+                provider="codex",
+                runtime="codex_cli",
+                origin="youros",
+                event_kind="model_request",
+                model="gpt-5-codex",
+                ts_iso=ts_iso,
+                ts_epoch=ts_epoch,
+                local_date=local_date,
+                billing_method="subscription",
+                auth_evidence="codex_app_server",
+                new_input_tokens=300,
+                output_tokens=100,
+                total_input_tokens=300,
+                total_tokens=400,
+                source_path="live:codex_app_server",
+            ),
+            NormalizedUsageEvent(
+                event_id="codex:ext-hidden-1",
+                provider="codex",
+                runtime="codex_cli",
+                origin="external",
+                event_kind="model_request",
+                model="gpt-5-codex",
+                ts_iso=ts_iso,
+                ts_epoch=ts_epoch,
+                local_date=local_date,
+                billing_method="subscription",
+                auth_evidence="codex_cli_rollout",
+                new_input_tokens=9_000,
+                output_tokens=1_000,
+                total_input_tokens=9_000,
+                total_tokens=10_000,
+                source_path="/Users/alex/.codex/sessions/ext.jsonl",
+            ),
+        ],
+        quotas=[],
+    )
+
+    res = costs_router._get_costs_cached("all", audit_path=audit, refresh=True)
+    assert res["model_request_count"] == 1
+    assert res["total_input_tokens_with_cache"] + res["total_output_tokens"] == 400
+
