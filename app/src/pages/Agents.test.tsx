@@ -326,7 +326,7 @@ describe('Agents page - Nudge feature', () => {
     await waitFor(() => {
       expect(screen.getByTestId('empty-state')).toBeInTheDocument()
       expect(
-        screen.getByText('No agents running right now')
+        screen.getByText('No agents running')
       ).toBeInTheDocument()
     })
 
@@ -2178,7 +2178,7 @@ describe('Agents page - first-load state', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText('No agents running right now')
+        screen.getByText('No agents running')
       ).toBeInTheDocument()
     })
     expect(screen.queryByTestId('active-agents-loading')).not.toBeInTheDocument()
@@ -4202,11 +4202,8 @@ describe('agent filtering (only user-spawned agents on Agents tab)', () => {
     }])
     render(<MemoryRouter><Agents /></MemoryRouter>)
     await waitFor(() => {
-      const btn = screen.getByTestId('cancel-all-agents-btn')
-      expect(btn).toBeDisabled()
-      // No count shown when 0
-      expect(btn).toHaveTextContent('Cancel all')
-      expect(btn).not.toHaveTextContent('(')
+      expect(screen.getByTestId('empty-state')).toBeInTheDocument()
+      expect(screen.queryByTestId('cancel-all-agents-btn')).not.toBeInTheDocument()
     })
   })
 
@@ -4253,7 +4250,7 @@ describe('agent filtering (only user-spawned agents on Agents tab)', () => {
       // no "You" chip
       expect(screen.queryByTestId('you-chip')).not.toBeInTheDocument()
       // start-agent CTA empty state must be shown
-      expect(screen.getByText(/No agents running right now/i)).toBeInTheDocument()
+      expect(screen.getByText(/No agents running/i)).toBeInTheDocument()
       expect(screen.getByRole('button', { name: /Start an agent/i })).toBeInTheDocument()
     })
   })
@@ -4307,7 +4304,7 @@ describe('agent filtering (only user-spawned agents on Agents tab)', () => {
     render(<MemoryRouter><Agents /></MemoryRouter>)
     await waitFor(() => {
       expect(screen.queryByTestId('background-agents-list')).not.toBeInTheDocument()
-      expect(screen.getByText(/No agents running right now/i)).toBeInTheDocument()
+      expect(screen.getByText(/No agents running/i)).toBeInTheDocument()
     })
   })
 
@@ -4326,7 +4323,7 @@ describe('agent filtering (only user-spawned agents on Agents tab)', () => {
     render(<MemoryRouter><Agents /></MemoryRouter>)
     await waitFor(() => {
       expect(screen.queryByTestId('background-agents-list')).not.toBeInTheDocument()
-      expect(screen.getByText(/No agents running right now/i)).toBeInTheDocument()
+      expect(screen.getByText(/No agents running/i)).toBeInTheDocument()
     })
   })
 
@@ -4344,7 +4341,7 @@ describe('agent filtering (only user-spawned agents on Agents tab)', () => {
     render(<MemoryRouter><Agents /></MemoryRouter>)
     await waitFor(() => {
       expect(screen.queryByTestId('background-agents-list')).not.toBeInTheDocument()
-      expect(screen.getByText(/No agents running right now/i)).toBeInTheDocument()
+      expect(screen.getByText(/No agents running/i)).toBeInTheDocument()
     })
   })
 })
@@ -4947,7 +4944,7 @@ describe('Agents page - live Active-to-Recent move (30s safety-net poll)', () =>
       // Switch back to Active — completed agent must be gone.
       const activeTab = screen.getByRole('button', { name: 'Active' })
       fireEvent.click(activeTab)
-      expect(screen.getByText('No agents running right now')).toBeInTheDocument()
+      expect(screen.getByText('No agents running')).toBeInTheDocument()
     } finally {
       vi.useRealTimers()
     }
@@ -5257,7 +5254,7 @@ describe('Agents page - Cancel all agents', () => {
     })
   })
 
-  it('Cancel all button is disabled when no background agents are running', async () => {
+  it('hides Cancel all button when no background agents are running', async () => {
     mockedApiGet.mockImplementation(async (path: string) => {
       if (path === '/agents') {
         return {
@@ -5284,8 +5281,8 @@ describe('Agents page - Cancel all agents', () => {
     renderAgents()
 
     await waitFor(() => {
-      const btn = screen.getByTestId('cancel-all-agents-btn')
-      expect(btn).toBeDisabled()
+      expect(screen.getByTestId('empty-state')).toBeInTheDocument()
+      expect(screen.queryByTestId('cancel-all-agents-btn')).not.toBeInTheDocument()
     })
   })
 })
@@ -5609,7 +5606,7 @@ describe('Agents page - Phase 2 enterprise consistency', () => {
     renderAgents()
 
     await waitFor(() => {
-      expect(screen.getByText('No agents running right now')).toBeInTheDocument()
+      expect(screen.getByText('No agents running')).toBeInTheDocument()
     })
   })
 })
@@ -6799,7 +6796,7 @@ describe('Agents page - AgentStatusBadge (→1510)', () => {
     const badges = screen.getAllByTestId('agent-status-badge')
     const cleanBadge = badges.find(b => b.textContent === 'CLEAN')
     expect(cleanBadge).toBeDefined()
-    expect(cleanBadge).toHaveClass('text-green-600')
+    expect(cleanBadge).toHaveClass('text-emerald-600')
   })
 
   it('shows SALVAGED badge for a rescued agent with badge=salvaged', async () => {
@@ -7627,7 +7624,7 @@ describe('Agents page - Power user retirement, embedded Template Insights, & Ses
     expect(screen.queryByTitle(/^builder-2(\s|$)/)).not.toBeInTheDocument()
   })
 
-  it('shows empty-locks message and empty coordination events message when none exist', async () => {
+  it('hides empty locks and empty coordination sections when no agents are running', async () => {
     useLocksStore.setState({ locks: [], wsConnected: true })
     mockedApiGet.mockImplementation(async (path: string) => {
       if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
@@ -7638,9 +7635,11 @@ describe('Agents page - Power user retirement, embedded Template Insights, & Ses
 
     render(<MemoryRouter initialEntries={['/agents']}><Agents /></MemoryRouter>)
 
-    expect(await screen.findByTestId('locks-coordination-note')).toBeInTheDocument()
-    expect(screen.getByText('No locks held.')).toBeInTheDocument()
-    expect(screen.getByTestId('events-column')).toHaveTextContent('No recent messages between agents.')
+    expect(await screen.findByTestId('empty-state')).toBeInTheDocument()
+    expect(screen.queryByTestId('locks-column')).not.toBeInTheDocument()
+    expect(screen.queryByText('No locks held.')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('events-column')).not.toBeInTheDocument()
+    expect(screen.queryByText('No recent messages between agents.')).not.toBeInTheDocument()
   })
 
   it('distinguishes a filtered miss and prevents a global cancel from a filtered view', async () => {
@@ -8122,5 +8121,181 @@ describe('Agents page - Power user retirement, embedded Template Insights, & Ses
       expect(screen.getByTestId('chat-route-landed')).toBeInTheDocument()
       expect(navigatedTo).toBe('landed')
     })
+  })
+})
+
+describe('Agents page - stale lock separation, reservation details, idle state, and Cyan working status', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    useLocksStore.setState({ locks: [], wsConnected: true })
+    useAppStore.setState({ chatOpen: true, osName: 'yourOS', darkMode: true })
+  })
+
+  it('never lists stale reservations under Agents working on shared items and tucks them into a collapsed disclosure with View details', async () => {
+    useLocksStore.setState({
+      locks: [
+        {
+          name: 'usage-overhaul-3247',
+          holder: 'cli:60680',
+          state: 'stale',
+        } as unknown as { name: string; holder?: string; created_at?: string },
+      ],
+      wsConnected: true,
+    })
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/agents/templates') return { templates: [] }
+      if (path === '/sessions/coordination') return { sessions: [], locks: [], events: [], conflicts: [] }
+      return {}
+    })
+    mockedApiPost.mockResolvedValue({ result: 'released' })
+
+    render(<MemoryRouter initialEntries={['/agents']}><Agents /></MemoryRouter>)
+
+    expect(await screen.findByTestId('empty-state')).toBeInTheDocument()
+    // Stale lock must never appear under "Agents working on shared items"
+    expect(screen.queryByTestId('locks-column')).not.toBeInTheDocument()
+    expect(screen.queryByText('Agents working on shared items')).not.toBeInTheDocument()
+
+    // Tucked inside collapsed secondary disclosure
+    const toggle = screen.getByTestId('stale-locks-toggle')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveTextContent('1 stale reservation')
+    expect(screen.queryByText('Usage overhaul')).not.toBeInTheDocument()
+
+    // Expand stale reservations
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Stale file reservations')).toBeInTheDocument()
+    expect(screen.getByText('Usage overhaul')).toBeInTheDocument()
+    expect(screen.getByText('Reserved by a terminal session')).toBeInTheDocument()
+    // Raw technical ID and Release button stay hidden behind View details
+    expect(screen.queryByText('cli:60680')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('lock-release-usage-overhaul-3247')).not.toBeInTheDocument()
+
+    // Expand View details
+    const detailsToggle = screen.getByTestId('lock-details-toggle-usage-overhaul-3247')
+    expect(detailsToggle).toHaveTextContent('View details')
+    fireEvent.click(detailsToggle)
+    expect(detailsToggle).toHaveTextContent('Hide details')
+    expect(screen.getByText('cli:60680')).toBeInTheDocument()
+    expect(screen.getByTestId('lock-release-usage-overhaul-3247')).toBeInTheDocument()
+  })
+
+  it('shows active reservations separately from stale reservations when both exist', async () => {
+    useLocksStore.setState({
+      locks: [
+        { name: 'design-polish-99', holder: 'cli:12345' },
+        { name: 'old-lease-42', holder: 'cli:99999', expires_at: '2020-01-01T00:00:00Z' } as unknown as {
+          name: string
+          holder?: string
+          created_at?: string
+        },
+      ],
+      wsConnected: true,
+    })
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/agents/templates') return { templates: [] }
+      if (path === '/sessions/coordination') return { sessions: [], locks: [], events: [], conflicts: [] }
+      return {}
+    })
+
+    render(<MemoryRouter initialEntries={['/agents']}><Agents /></MemoryRouter>)
+
+    const locksCol = await screen.findByTestId('locks-column')
+    expect(within(locksCol).getByText('Agents working on shared items')).toBeInTheDocument()
+    expect(within(locksCol).getByText('(1)')).toBeInTheDocument()
+    expect(within(locksCol).getByText('Design polish')).toBeInTheDocument()
+    expect(within(locksCol).getByText('Reserved by a terminal session')).toBeInTheDocument()
+    expect(within(locksCol).queryByText('Old lease')).not.toBeInTheDocument()
+
+    const staleToggle = screen.getByTestId('stale-locks-toggle')
+    expect(staleToggle).toHaveTextContent('1 stale reservation')
+  })
+
+  it('renders clean centered idle empty state with template and tasks links and hides disabled bulk controls', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/agents/templates') return { templates: [] }
+      if (path === '/sessions/coordination') return { sessions: [], locks: [], events: [], conflicts: [] }
+      return {}
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Routes>
+          <Route path="/agents" element={<Agents />} />
+          <Route path="/tasks" element={<div data-testid="tasks-route">Tasks page</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const empty = await screen.findByTestId('empty-state')
+    expect(within(empty).getByText('No agents running')).toBeInTheDocument()
+    expect(within(empty).getByRole('button', { name: /Start an agent/i })).toBeInTheDocument()
+    expect(screen.getByTestId('empty-state-choose-template')).toHaveTextContent('Choose a template')
+    expect(screen.getByTestId('empty-state-browse-tasks')).toHaveTextContent('Browse tasks')
+    expect(screen.queryByTestId('cancel-all-agents-btn')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('events-column')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('empty-state-browse-tasks'))
+    expect(await screen.findByTestId('tasks-route')).toBeInTheDocument()
+  })
+
+  it('uses unified Cyan working-live status indicators and hides percentage progress bar when no measurable usage exists', async () => {
+    preExpandAgents('zero-usage-agent', 'active-usage-agent')
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') {
+        return {
+          daemon_running: true,
+          status: 'ok',
+          active: ['zero-usage-agent', 'active-usage-agent'],
+          agents: [
+            {
+              name: 'zero-usage-agent',
+              status: 'running',
+              source: 'claude-code',
+              model: 'sonnet',
+              spawned_at: new Date(Date.now() - 45_000).toISOString(),
+              last_heartbeat_at: MOCK_HEARTBEAT,
+              tokens_used: 0,
+              token_limit: 100_000,
+            },
+            {
+              name: 'active-usage-agent',
+              status: 'running',
+              source: 'claude-code',
+              model: 'sonnet',
+              spawned_at: new Date(Date.now() - 45_000).toISOString(),
+              last_heartbeat_at: MOCK_HEARTBEAT,
+              tokens_used: 25_000,
+              token_limit: 100_000,
+            },
+          ],
+        }
+      }
+      if (path === '/agents/templates') return { templates: [] }
+      if (path.includes('/nudges')) return { agent: '', nudges: [], session_nudges: [] }
+      return {}
+    })
+
+    render(<MemoryRouter initialEntries={['/agents']}><Agents /></MemoryRouter>)
+
+    const liveDot = await screen.findByTestId('agent-live-dot-zero-usage-agent')
+    expect(liveDot.className).toContain('bg-cyan-500')
+    expect(liveDot.className).toContain('dark:bg-[#22D3EE]')
+    expect(liveDot.className).toContain('motion-reduce:animate-none')
+
+    const aliveBadges = screen.getAllByTestId('alive-badge')
+    expect(aliveBadges[0].className).toContain('text-cyan-600')
+    expect(aliveBadges[0].className).toContain('dark:text-[#22D3EE]')
+
+    // Only active-usage-agent (tokens_used > 0) renders a budget percentage progress bar
+    const budgetBars = screen.getAllByTestId('budget-bar')
+    expect(budgetBars).toHaveLength(1)
+    expect(budgetBars[0]).toHaveTextContent('25.0k / 100k (25%)')
   })
 })

@@ -243,4 +243,15 @@ describe('LiveChatView', () => {
     expect(await screen.findByText('Still readable.')).toBeInTheDocument()
     expect(screen.queryByTestId('live-chat-antigravity-artifacts')).toBeNull()
   })
+
+  it('uses unified Cyan working-live dot with motion-reduce fallback in header when chat is working', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ messages: [], earlier: null } as never)
+    render(<LiveChatView chat={makeChat({ state: 'working' })} />)
+
+    expect(await screen.findByText('No messages to show yet.')).toBeInTheDocument()
+    const dot = screen.getByTestId('live-chat-working-dot')
+    expect(dot.className).toContain('bg-cyan-500')
+    expect(dot.className).toContain('dark:bg-[#22D3EE]')
+    expect(dot.className).toContain('motion-reduce:animate-none')
+  })
 })

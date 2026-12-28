@@ -15,7 +15,7 @@ import { isNativeIos } from "../lib/serverOrigin";
 import { onAgentsChange, addDismissed, isDismissed, clearDismissed } from "../lib/sidebarBus";
 import { useRunningAgentsStore } from "../stores/runningAgents";
 import { useGrantsStore } from "../stores/grantsStore";
-import { useLocksStore } from "../stores/locksStore";
+import { useLocksStore, type LockSnapshot } from "../stores/locksStore";
 import { useNotificationStore } from "../stores/notifications";
 import { useAppStore, type CustomAgentTemplate } from "../stores/app";
 import { AGENT_MARKETPLACE } from "../data/agentMarketplace";
@@ -1298,7 +1298,7 @@ export function AgentStatusBar({ spawnedAt, budget, model, transcriptBytes, tran
       {segments.map((seg, i) => (
         <span key={i} className="flex items-center gap-1">
           {i > 0 && <span className="text-slate-700 mx-0.5">|</span>}
-          <span className={i === 0 ? "text-green-600 dark:text-green-400" : "text-slate-600 dark:text-slate-400"}>{seg}</span>
+          <span className={i === 0 ? "text-cyan-600 dark:text-[#22D3EE]" : "text-slate-600 dark:text-slate-400"}>{seg}</span>
         </span>
       ))}
       {etaText && (
@@ -1380,7 +1380,7 @@ export function AgentCompactSummary({ spawnedAt, budget, model, costEstimate: _c
       {segments.map((seg, i) => (
         <span key={i} className="flex items-center gap-1">
           {i > 0 && <span className="text-slate-700 mx-0.5">|</span>}
-          <span className={i === 0 ? "text-green-600 dark:text-green-400" : "text-slate-600 dark:text-slate-400"}>{seg}</span>
+          <span className={i === 0 ? "text-cyan-600 dark:text-[#22D3EE]" : "text-slate-600 dark:text-slate-400"}>{seg}</span>
         </span>
       ))}
       {etaText && (
@@ -1398,9 +1398,11 @@ function BudgetProgressBar({ tokensUsed, tokenLimit, costEstimate }: {
   tokenLimit: number | null | undefined;
   costEstimate?: number;
 }) {
+  // Only show a percentage progress bar when real measurable usage exists.
+  if (tokensUsed <= 0) return null;
+
   if (!tokenLimit || tokenLimit <= 0) {
     // No limit set, show usage only
-    if (tokensUsed <= 0) return null;
     return (
       <div className="flex items-center gap-2 text-xs" data-testid="budget-bar">
         <span className="text-slate-600 dark:text-slate-400">{(tokensUsed / 1000).toFixed(1)}k used</span>
@@ -1412,8 +1414,18 @@ function BudgetProgressBar({ tokensUsed, tokenLimit, costEstimate }: {
   }
 
   const pct = Math.min(100, Math.round((tokensUsed / tokenLimit) * 100));
-  const barColor = pct < 50 ? "bg-green-500" : pct < 80 ? "bg-yellow-500" : "bg-red-500";
-  const textColor = pct < 50 ? "text-green-600 dark:text-green-400" : pct < 80 ? "text-yellow-600 dark:text-yellow-400" : "text-red-600 dark:text-red-400";
+  const barColor =
+    pct < 50
+      ? "bg-cyan-500 dark:bg-[#22D3EE]"
+      : pct < 80
+        ? "bg-amber-500 dark:bg-[#FBBF24]"
+        : "bg-red-500 dark:bg-[#F87171]";
+  const textColor =
+    pct < 50
+      ? "text-cyan-600 dark:text-[#22D3EE]"
+      : pct < 80
+        ? "text-amber-600 dark:text-[#FBBF24]"
+        : "text-red-600 dark:text-[#F87171]";
 
   return (
     <div className="mt-2" data-testid="budget-bar">
@@ -1438,7 +1450,7 @@ function BudgetProgressBar({ tokensUsed, tokenLimit, costEstimate }: {
 const AGENT_STATUS_BADGE_CONFIG: Record<string, { label: string; className: string; title: string }> = {
   clean: {
     label: "CLEAN",
-    className: "bg-green-500/20 text-green-600 dark:text-green-400",
+    className: "bg-emerald-500/15 text-emerald-600 dark:text-[#34D399]",
     title: "Agent finished and committed its work",
   },
   salvaged: {
@@ -1448,7 +1460,7 @@ const AGENT_STATUS_BADGE_CONFIG: Record<string, { label: string; className: stri
   },
   failed: {
     label: "FAILED",
-    className: "bg-red-500/20 text-red-600 dark:text-red-400",
+    className: "bg-red-500/15 text-red-600 dark:text-[#F87171]",
     title: "Agent produced real output but did not finish",
   },
   "abandoned-no-work": {
@@ -1535,11 +1547,15 @@ function AgentGhostBadge({
   if (state === "alive") {
     return (
       <span
-        className="text-xs px-2 py-0.5 rounded bg-green-500/15 text-green-600 dark:text-green-400 font-semibold"
+        className="inline-flex items-center gap-1.5 text-xs px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-600 dark:text-[#22D3EE] font-semibold"
         data-testid="alive-badge"
         title="Checked in within the last 2 minutes, so it looks healthy."
       >
-        ● Alive
+        <span
+          className="h-1.5 w-1.5 rounded-full bg-cyan-500 dark:bg-[#22D3EE] motion-safe:animate-pulse motion-reduce:animate-none"
+          aria-hidden="true"
+        />
+        Alive
       </span>
     );
   }
@@ -1811,20 +1827,22 @@ const statusColor = (status: string) => {
   switch (status) {
     case "running":
     case "spawned":
-      return "bg-green-500/20 text-green-600 dark:text-green-400";
+    case "starting":
+      return "bg-cyan-500/15 text-cyan-600 dark:text-[#22D3EE]";
     case "completed":
-      return "bg-blue-500/20 text-blue-600 dark:text-blue-400";
+      return "bg-emerald-500/15 text-emerald-600 dark:text-[#34D399]";
     case "failed":
-      return "bg-red-500/20 text-red-600 dark:text-red-400";
+      return "bg-red-500/15 text-red-600 dark:text-[#F87171]";
     case "rate_limited":
-      return "bg-amber-500/20 text-amber-600 dark:text-amber-400";
+    case "needs_approval":
+      return "bg-amber-500/15 text-amber-600 dark:text-[#FBBF24]";
     case "killed":
-      return "bg-orange-500/20 text-orange-600 dark:text-orange-400";
+      return "bg-orange-500/15 text-orange-600 dark:text-orange-400";
     case "recovering":
-      return "bg-yellow-500/20 text-yellow-600 dark:text-yellow-400";
+      return "bg-amber-500/15 text-amber-600 dark:text-[#FBBF24]";
     case "terminated_stale":
     case "abandoned":
-      return "bg-red-500/20 text-red-600 dark:text-red-400";
+      return "bg-red-500/15 text-red-600 dark:text-[#F87171]";
     default:
       return "bg-slate-500/20 text-slate-600 dark:text-slate-400";
   }
@@ -2081,7 +2099,91 @@ function formatCoordinationRelativeTime(iso: string | null): string {
   }
 }
 
+type ExtendedLockSnapshot = LockSnapshot & {
+  stale?: boolean;
+  isStale?: boolean;
+  is_stale?: boolean;
+  expired?: boolean;
+  alive?: boolean;
+  state?: string;
+  status?: string;
+  expires_at?: string;
+  ttl?: number;
+  ttl_seconds?: number;
+};
+
+const STALE_LOCK_AGE_MS = 2 * 60 * 60 * 1000;
+
+function isLockStale(
+  lock: LockSnapshot,
+  activeAgentNames: Set<string>,
+  terminalAgentNames: Set<string>,
+  nowMs = Date.now(),
+): boolean {
+  const lk = lock as ExtendedLockSnapshot;
+  if (lk.stale || lk.isStale || lk.is_stale || lk.expired || lk.alive === false) {
+    return true;
+  }
+  const state = (lk.state || lk.status || "").trim().toLowerCase();
+  if (
+    state === "stale" ||
+    state === "expired" ||
+    state === "dead" ||
+    state === "orphaned" ||
+    state === "released"
+  ) {
+    return true;
+  }
+  if (lk.created_at && /\b(stale|expired|dead|orphaned)\b/i.test(lk.created_at)) {
+    return true;
+  }
+  if (lk.expires_at) {
+    const expMs = Date.parse(lk.expires_at);
+    if (!Number.isNaN(expMs) && expMs <= nowMs) {
+      return true;
+    }
+  }
+  const ttlSec = lk.ttl_seconds ?? lk.ttl;
+  if (lk.created_at && typeof ttlSec === "number" && ttlSec > 0) {
+    const createdMs = Date.parse(lk.created_at);
+    if (!Number.isNaN(createdMs) && createdMs + ttlSec * 1000 <= nowMs) {
+      return true;
+    }
+  }
+  const owner = (lk.holder || "").trim();
+  if (owner && !activeAgentNames.has(owner) && terminalAgentNames.has(owner)) {
+    return true;
+  }
+  if (lk.created_at && (!owner || !activeAgentNames.has(owner))) {
+    const createdMs = Date.parse(lk.created_at);
+    if (!Number.isNaN(createdMs) && nowMs - createdMs > STALE_LOCK_AGE_MS) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatLockTitle(rawName: string): string {
+  const trimmed = rawName.trim();
+  if (!trimmed) return "Shared item";
+  if (trimmed.includes("/") || /\.[a-z0-9]{1,8}$/i.test(trimmed)) {
+    return trimmed;
+  }
+  const withoutNumericSuffix = trimmed.replace(/[-_]\d+$/, "");
+  const words = (withoutNumericSuffix || trimmed)
+    .replace(/[-_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!words) return trimmed;
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function isTerminalSessionHolder(owner: string): boolean {
+  return /^cli(?::|$)/i.test(owner.trim());
+}
+
 function EventsColumn({ events }: { events: CoordinationEventEntry[] }) {
+  if (events.length === 0) return null;
   return (
     <div
       data-testid="events-column"
@@ -2090,22 +2192,18 @@ function EventsColumn({ events }: { events: CoordinationEventEntry[] }) {
       <h2 className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-1">
         Recent coordination
       </h2>
-      {events.length === 0 ? (
-        <p className="text-sm text-slate-500">No recent messages between agents.</p>
-      ) : (
-        events.map((ev, i) => (
-          <div
-            key={`${ev.timestamp}-${i}`}
-            data-testid="event-row"
-            className="bg-white dark:bg-slate-900 rounded-lg px-3 py-2"
-          >
-            <p className="text-xs text-slate-500 mb-0.5">
-              {ev.from_session} → {ev.to_session} · {formatCoordinationRelativeTime(ev.timestamp)}
-            </p>
-            <p className="text-sm text-slate-700 dark:text-slate-300 line-clamp-2">{ev.message}</p>
-          </div>
-        ))
-      )}
+      {events.map((ev, i) => (
+        <div
+          key={`${ev.timestamp}-${i}`}
+          data-testid="event-row"
+          className="bg-white dark:bg-slate-900 rounded-lg px-3 py-2"
+        >
+          <p className="text-xs text-slate-500 mb-0.5">
+            {ev.from_session} → {ev.to_session} · {formatCoordinationRelativeTime(ev.timestamp)}
+          </p>
+          <p className="text-sm text-slate-700 dark:text-slate-300 line-clamp-2">{ev.message}</p>
+        </div>
+      ))}
     </div>
   );
 }
@@ -2423,6 +2521,8 @@ export default function Agents() {
   const locks = useLocksStore((s) => s.locks);
   const setLocks = useLocksStore((s) => s.setLocks);
   const [releasingLock, setReleasingLock] = useState<Record<string, boolean>>({});
+  const [showStaleLocks, setShowStaleLocks] = useState(false);
+  const [expandedLockDetails, setExpandedLockDetails] = useState<Record<string, boolean>>({});
 
   // Session enrichment: label, activity, recent_files, stuck from /sessions/coordination
   const [coordinationConflicts, setCoordinationConflicts] = useState<ConflictEntry[]>([]);
@@ -3851,7 +3951,7 @@ export default function Agents() {
                   role="status"
                   className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-600 dark:text-amber-300"
                 >
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" aria-hidden="true" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500 dark:bg-[#FBBF24] motion-safe:animate-pulse motion-reduce:animate-none" aria-hidden="true" />
                   Reconnecting...
                 </span>
               ) : undefined
@@ -3979,87 +4079,180 @@ export default function Agents() {
 
 
         {/* Tab content */}
-        {activeTab === "Active" && (
-          <>
-            {/* Coordination Locks (needle 338) */}
-            <div data-testid="locks-column" className="mb-4 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-              <div className="flex items-center gap-2 mb-1">
-                <Icon name="lock" className="text-amber-600 dark:text-amber-400" size={18} />
-                <span className="text-sm font-semibold text-slate-900 dark:text-white">Agents working on shared items</span>
-                {locks.length > 0 && <span className="text-xs text-slate-500">({locks.length})</span>}
-              </div>
-              <p
-                data-testid="locks-coordination-note"
-                className="text-xs text-slate-500 dark:text-slate-400 mb-3"
+        {activeTab === "Active" && (() => {
+          const activeAgentNames = new Set(activeRows.map((a) => a.name));
+          const terminalAgentNames = new Set(
+            allAgents.filter((a) => isTerminalAgentStatus(a.status)).map((a) => a.name),
+          );
+          const activeLocks: LockSnapshot[] = [];
+          const staleLocks: LockSnapshot[] = [];
+          for (const lock of locks) {
+            if (isLockStale(lock, activeAgentNames, terminalAgentNames)) {
+              staleLocks.push(lock);
+            } else {
+              activeLocks.push(lock);
+            }
+          }
+
+          const renderReservationCard = (lock: LockSnapshot, stale: boolean) => {
+            const owner = (lock.holder || "").trim();
+            const isTerminal = isTerminalSessionHolder(owner);
+            const hasClickableOwner = Boolean(owner && owner !== "unknown" && !isTerminal);
+            const title = formatLockTitle(lock.name);
+            const detailsOpen = Boolean(expandedLockDetails[lock.name]);
+            const subtitle = isTerminal
+              ? "Reserved by a terminal session"
+              : !owner || owner === "unknown"
+                ? "Reserved by an unknown session"
+                : null;
+
+            return (
+              <div
+                key={lock.name}
+                data-testid={stale ? `stale-lock-item-${lock.name}` : `active-lock-item-${lock.name}`}
+                className={`rounded-lg border px-3 py-2.5 transition-colors ${
+                  stale
+                    ? "bg-slate-50/80 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800"
+                    : "bg-slate-50/80 dark:bg-slate-800/60 border-amber-500/30"
+                }`}
               >
-                File locks are coordination claims between agents, not OS filesystem sandboxing.
-              </p>
-              {locks.length === 0 ? (
-                <p className="text-sm text-slate-500">No locks held.</p>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  {locks.map((lock) => {
-                    const owner = (lock.holder || "").trim();
-                    const hasClickableOwner = Boolean(owner && owner !== "unknown");
-                    return (
-                      <div
-                        key={lock.name}
-                        className="flex items-center gap-2 bg-slate-50/60 dark:bg-slate-800/60 border border-amber-500/30 rounded-lg px-3 py-1.5"
-                      >
-                        <Icon name="lock" className="text-amber-600 dark:text-amber-400" size={14} />
-                        <span className="text-sm text-slate-900 dark:text-white font-mono">{lock.name}</span>
-                        {hasClickableOwner ? (
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <Icon
+                        name="lock"
+                        className={stale ? "text-slate-400 dark:text-slate-500" : "text-amber-600 dark:text-[#FBBF24]"}
+                        size={14}
+                      />
+                      <span className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                        {title}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                      {subtitle ? (
+                        subtitle
+                      ) : hasClickableOwner ? (
+                        <>
+                          Reserved by{" "}
                           <button
                             type="button"
                             data-testid={`lock-owner-link-${owner}`}
                             onClick={() => navigate(`/agents?q=${encodeURIComponent(owner)}`)}
-                            className="text-xs text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                            className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
                           >
                             {owner}
                           </button>
-                        ) : owner ? (
-                          <span className="text-xs text-slate-600 dark:text-slate-400">{owner}</span>
-                        ) : null}
-                        <button
-                          onClick={() => handleReleaseLock(lock.name)}
-                          disabled={releasingLock[lock.name]}
-                          className="ml-1 text-xs text-slate-600 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors disabled:opacity-50"
-                          title="Unstick this"
-                        >
-                          {releasingLock[lock.name] ? "..." : "Release"}
-                        </button>
-                      </div>
-                    );
-                  })}
+                        </>
+                      ) : (
+                        `Reserved by ${owner}`
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-expanded={detailsOpen}
+                    data-testid={`lock-details-toggle-${lock.name}`}
+                    onClick={() =>
+                      setExpandedLockDetails((prev) => ({
+                        ...prev,
+                        [lock.name]: !prev[lock.name],
+                      }))
+                    }
+                    className="shrink-0 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
+                  >
+                    {detailsOpen ? "Hide details" : "View details"}
+                  </button>
                 </div>
-              )}
-            </div>
+
+                {detailsOpen && (
+                  <div
+                    data-testid={`lock-details-panel-${lock.name}`}
+                    className="mt-2 pt-2 border-t border-slate-200/80 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 dark:text-slate-400">
+                      {title !== lock.name && (
+                        <span>
+                          Item: <span className="font-mono text-slate-700 dark:text-slate-300">{lock.name}</span>
+                        </span>
+                      )}
+                      {owner && (
+                        <span>
+                          Session: <span className="font-mono text-slate-700 dark:text-slate-300">{owner}</span>
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleReleaseLock(lock.name)}
+                      disabled={releasingLock[lock.name]}
+                      data-testid={`lock-release-${lock.name}`}
+                      className="text-xs font-medium text-red-600 dark:text-[#F87171] hover:underline transition-colors disabled:opacity-50"
+                      title="Unstick this"
+                    >
+                      {releasingLock[lock.name] ? "..." : "Release"}
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          };
+
+          const rawVisibleAgents = activeRows;
+          const visibleAgents = agentFilterParam
+            ? rawVisibleAgents.filter((a) =>
+                a.name.toLowerCase().includes(agentFilterParam.toLowerCase()),
+              )
+            : rawVisibleAgents;
+          const hasRunningAgents = visibleAgents.length > 0;
+
+          return (
+          <>
+            {/* Coordination Locks: only genuinely active reservations appear here */}
+            {activeLocks.length > 0 && (
+              <div data-testid="locks-column" className="mb-4 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                <div className="flex items-center gap-2 mb-1">
+                  <Icon name="lock" className="text-amber-600 dark:text-[#FBBF24]" size={18} />
+                  <span className="text-sm font-semibold text-slate-900 dark:text-white">Agents working on shared items</span>
+                  <span className="text-xs text-slate-500">({activeLocks.length})</span>
+                </div>
+                <p
+                  data-testid="locks-coordination-note"
+                  className="text-xs text-slate-500 dark:text-slate-400 mb-3"
+                >
+                  File locks are coordination claims between agents, not OS filesystem sandboxing.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {activeLocks.map((lock) => renderReservationCard(lock, false))}
+                </div>
+              </div>
+            )}
 
             {/* Active Sessions */}
-            <h2 className="mb-4 text-lg font-semibold text-slate-900 dark:text-white">
-              Active Sessions
-            </h2>
-            <ConflictsStrip conflicts={coordinationConflicts} />
-            <TodayDigestPanel digest={todayDigest} />
-            <div className="mb-3 flex items-center justify-between gap-4">
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Background agents</h3>
-              {!agentFilterParam && (() => {
-                const runningCount = activeRows.length
-                return (
-                  <button
-                    data-testid="cancel-all-agents-btn"
-                    onClick={handleCancelAll}
-                    disabled={runningCount === 0 || cancelAllPending}
-                    className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed bg-red-900/30 border border-red-700/50 text-red-600 dark:text-red-400 hover:bg-red-900/50 hover:text-red-700 dark:hover:text-red-300"
-                    title={runningCount === 0 ? "No background agents running" : `Cancel all ${runningCount} running agent${runningCount === 1 ? "" : "s"}`}
-                  >
-                    <Icon name="cancel" size={14} />
-                    {cancelAllPending ? "Cancelling..." : `Cancel all${runningCount > 0 ? ` (${runningCount})` : ""}`}
-                  </button>
-                );
-              })()}
-            </div>
-            {cancelError && <p className="mb-3 text-sm text-red-600 dark:text-red-400" role="alert">{cancelError}</p>}
+            {(hasRunningAgents || agentFilterParam || !agentsLoaded) && (
+              <>
+                <h2 className="mb-4 text-lg font-semibold text-slate-900 dark:text-white">
+                  Active Sessions
+                </h2>
+                <ConflictsStrip conflicts={coordinationConflicts} />
+                <TodayDigestPanel digest={todayDigest} />
+                <div className="mb-3 flex items-center justify-between gap-4">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Background agents</h3>
+                  {!agentFilterParam && activeRows.length > 0 && (
+                    <button
+                      data-testid="cancel-all-agents-btn"
+                      onClick={handleCancelAll}
+                      disabled={cancelAllPending}
+                      className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed bg-red-500/10 dark:bg-red-900/30 border border-red-500/30 dark:border-red-700/50 text-red-600 dark:text-[#F87171] hover:bg-red-500/20 dark:hover:bg-red-900/50 hover:text-red-700 dark:hover:text-red-300"
+                      title={`Cancel all ${activeRows.length} running agent${activeRows.length === 1 ? "" : "s"}`}
+                    >
+                      <Icon name="cancel" size={14} />
+                      {cancelAllPending ? "Cancelling..." : `Cancel all (${activeRows.length})`}
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+            {cancelError && <p className="mb-3 text-sm text-red-600 dark:text-[#F87171]" role="alert">{cancelError}</p>}
             {!agentsLoaded ? (
               <div
                 data-testid="active-agents-loading"
@@ -4068,43 +4261,57 @@ export default function Agents() {
                 <LoadingState variant="spinner" message="Loading..." />
               </div>
             ) : (() => {
-              const rawVisibleAgents = activeRows
-              const visibleAgents = agentFilterParam
-                ? rawVisibleAgents.filter((a) =>
-                    a.name.toLowerCase().includes(agentFilterParam.toLowerCase()),
-                  )
-                : rawVisibleAgents;
-
               if (agentFilterParam && !visibleAgents.length) {
                 return <EmptyState icon="search_off" title="No active agents match this filter" action={{label: "Show all agents", onClick: clearAgentFilter}} />
               }
-              // Nothing running: show the start-agent CTA empty state and quick guide
+              // Nothing running: clean, centered, inviting empty state
               if (visibleAgents.length === 0) {
                 return (
-                  <div className="mb-8">
-                    <EmptyState
-                      icon="smart_toy"
-                      title="No agents running right now"
-                      action={{ label: "Start an agent", onClick: () => setShowNewForm(true) }}
-                    />
-                    <div
-                      data-testid="agents-when-to-use"
-                      className="mx-auto max-w-xl rounded-xl border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/50 p-4 text-left"
-                    >
-                      <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-                        When to use an agent
-                      </p>
-                      <ul className="space-y-1.5 text-sm text-slate-600 dark:text-slate-300">
-                        <li>
-                          <span className="font-medium text-slate-900 dark:text-white">Use Chat</span> when you want to brainstorm, ask questions, or talk through a plan together.
-                        </li>
-                        <li>
-                          <span className="font-medium text-slate-900 dark:text-white">Start an Agent</span> when you already know what you want done (fix a bug, write tests, build a feature) and want it handled in the background.
-                        </li>
-                        <li>
-                          <span className="font-medium text-slate-900 dark:text-white">Run several at once</span> to work on multiple tasks in parallel without their file edits colliding.
-                        </li>
-                      </ul>
+                  <div
+                    data-testid="empty-state"
+                    className="mb-8 flex flex-col items-center justify-center rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white/50 dark:bg-slate-900/40 px-6 py-16 text-center"
+                  >
+                    <div className="mb-4 rounded-full bg-slate-100 dark:bg-slate-800/90 p-4">
+                      <Icon name="smart_toy" size={32} className="text-slate-600 dark:text-slate-300" />
+                    </div>
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                      No agents running
+                    </h2>
+                    <p className="mt-1.5 max-w-md text-sm text-slate-600 dark:text-slate-400">
+                      Start a background agent to edit files, run tests, or finish a task while you work elsewhere.
+                    </p>
+                    <div className="mt-6">
+                      <Button
+                        variant="primary"
+                        size="md"
+                        icon="add"
+                        onClick={() => setShowNewForm(true)}
+                      >
+                        Start an agent
+                      </Button>
+                    </div>
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-slate-600 dark:text-slate-400">
+                      <button
+                        type="button"
+                        data-testid="empty-state-choose-template"
+                        onClick={() => {
+                          const next = new URLSearchParams(searchParams);
+                          next.set("tab", "templates");
+                          setSearchParams(next);
+                        }}
+                        className="hover:text-slate-900 dark:hover:text-white underline-offset-4 hover:underline transition-colors"
+                      >
+                        Choose a template
+                      </button>
+                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                      <button
+                        type="button"
+                        data-testid="empty-state-browse-tasks"
+                        onClick={() => navigate("/tasks")}
+                        className="hover:text-slate-900 dark:hover:text-white underline-offset-4 hover:underline transition-colors"
+                      >
+                        Browse tasks
+                      </button>
                     </div>
                   </div>
                 );
@@ -4141,12 +4348,19 @@ export default function Agents() {
                             <span className="text-slate-600 dark:text-slate-400 text-xs leading-tight line-clamp-1">{agentTitleParts(agent).secondary}</span>
                           )}
                         </span>
-                        <span className={`text-xs font-bold px-2 py-0.5 rounded ${statusColor(agent.status)}`}>
+                        <span className={`inline-flex items-center gap-1.5 text-xs font-bold px-2 py-0.5 rounded ${statusColor(agent.status)}`}>
+                          {(agent.status === "running" || agent.status === "spawned" || agent.status === "starting") && (
+                            <span
+                              data-testid={`agent-live-dot-${agent.name}`}
+                              className="h-1.5 w-1.5 rounded-full bg-cyan-500 dark:bg-[#22D3EE] motion-safe:animate-pulse motion-reduce:animate-none"
+                              aria-hidden="true"
+                            />
+                          )}
                           {statusLabel(agent.status)}
                         </span>
                         <AgentStatusBadge badge={agent.badge} />
                         {pendingGrants.length > 0 && (
-                          <span className="text-xs font-bold px-2 py-0.5 rounded bg-yellow-500/20 text-yellow-600 dark:text-yellow-400">
+                          <span className="text-xs font-bold px-2 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-[#FBBF24]">
                             {pendingGrants.length} pending
                           </span>
                         )}
@@ -4317,13 +4531,13 @@ export default function Agents() {
                             {pendingGrants.map((grant) => (
                               <div
                                 key={grant.id}
-                                className="bg-yellow-500/10 border border-yellow-500/30 rounded-lg p-3 flex items-start justify-between gap-3"
+                                className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3 flex items-start justify-between gap-3"
                               >
                                 <div className="flex items-start gap-2 flex-1 min-w-0">
-                                  <Icon name="lock_open" className="text-yellow-600 dark:text-yellow-400 mt-0.5" size={18} />
+                                  <Icon name="lock_open" className="text-amber-600 dark:text-[#FBBF24] mt-0.5" size={18} />
                                   <div className="flex-1 min-w-0">
                                     <p className="text-sm text-slate-900 dark:text-white">
-                                      Wants to {grant.type === "secret" ? "access a stored password" : grant.type === "file_access" ? "read a file" : grant.type === "tool" ? "use a tool" : grant.type === "budget" ? "increase its spending limit" : grant.type === "model_upgrade" ? "use a more powerful AI model" : grant.type}: <span className="font-mono text-yellow-700 dark:text-yellow-300">{grant.target}</span>
+                                      Wants to {grant.type === "secret" ? "access a stored password" : grant.type === "file_access" ? "read a file" : grant.type === "tool" ? "use a tool" : grant.type === "budget" ? "increase its spending limit" : grant.type === "model_upgrade" ? "use a more powerful AI model" : grant.type}: <span className="font-mono text-amber-700 dark:text-[#FBBF24]">{grant.target}</span>
                                     </p>
                                     {grant.detail && (
                                       <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 break-words">{grant.detail}</p>
@@ -4514,8 +4728,44 @@ export default function Agents() {
               );
             })()}
             <EventsColumn events={coordinationEvents} />
+            {staleLocks.length > 0 && (
+              <div
+                data-testid="stale-locks-section"
+                className="mt-4 rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-slate-50/60 dark:bg-slate-900/30 px-4 py-3"
+              >
+                <button
+                  type="button"
+                  data-testid="stale-locks-toggle"
+                  aria-expanded={showStaleLocks}
+                  onClick={() => setShowStaleLocks((prev) => !prev)}
+                  className="flex w-full items-center justify-between gap-2 text-left text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Icon name="history_toggle_off" size={15} className="text-slate-400 dark:text-slate-500" />
+                    <span>
+                      {staleLocks.length} stale {staleLocks.length === 1 ? "reservation" : "reservations"}
+                    </span>
+                  </span>
+                  <Icon name={showStaleLocks ? "expand_less" : "expand_more"} size={16} />
+                </button>
+                {showStaleLocks && (
+                  <div className="mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-800/80">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Stale file reservations
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+                      Left behind by a finished or disconnected session. You can safely release them.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {staleLocks.map((lock) => renderReservationCard(lock, true))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </>
-        )}
+          );
+        })()}
 
         {activeTab === "Recent" && (() => {
           // Statuses the "Hiding cancelled" chip hides from the Recent
@@ -5549,7 +5799,7 @@ export default function Agents() {
             <div className="flex-1 overflow-y-auto px-6 py-4">
               {transcriptModal.loading ? (
                 <div className="flex items-center gap-2 text-slate-600 dark:text-slate-400 text-sm" role="status" aria-label="Loading transcript">
-                  <div className="w-4 h-4 border-2 border-slate-600 border-t-blue-400 rounded-full animate-spin" />
+                  <div className="w-4 h-4 border-2 border-slate-600 border-t-blue-400 rounded-full animate-spin motion-reduce:animate-none" />
                   Loading transcript...
                 </div>
               ) : transcriptModal.error ? (

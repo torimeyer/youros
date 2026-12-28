@@ -858,7 +858,7 @@ export function Sidebar() {
               }
               onClick={() => setMobileOpen(false)}
               className={({ isActive }) =>
-                `${linkClass(isActive)}${isDraggingThis ? ' opacity-50' : ''}${isDragOverThis ? ' ring-2 ring-blue-500/70 bg-blue-500/10' : ''}`
+                `relative ${linkClass(isActive)}${isDraggingThis ? ' opacity-50' : ''}${isDragOverThis ? ' ring-2 ring-blue-500/70 bg-blue-500/10' : ''}`
               }
             >
               {({ isActive }) => (
@@ -867,9 +867,9 @@ export function Sidebar() {
                     <span
                       aria-hidden="true"
                       data-testid={`core-nav-grip-${item.to === '/' ? 'dashboard' : item.to.slice(1)}`}
-                      className="opacity-0 group-hover:opacity-60 transition-opacity duration-150 -ml-2 -mr-1 text-slate-500 cursor-grab active:cursor-grabbing shrink-0 flex items-center"
+                      className="pointer-events-none absolute left-0.5 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-60 transition-opacity duration-150 text-slate-500 flex items-center"
                     >
-                      <Icon name="drag_indicator" className="text-sm" />
+                      <Icon name="drag_indicator" className="text-xs" />
                     </span>
                   )}
                   <Icon name={item.icon} filled={iconStyle === 'filled' ? true : isActive} className={`text-xl ${!isActive && item.iconColor ? item.iconColor : ''}`} />

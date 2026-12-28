@@ -236,4 +236,26 @@ describe('ChatList', () => {
     fireEvent.click(newBtn)
     expect(props.onNewChat).toHaveBeenCalledTimes(1)
   })
+
+  it('uses unified Cyan working-live dots and motion-reduce classes for Working now group and rows', () => {
+    renderList()
+
+    const workingGroup = screen.getByTestId('chat-group-working')
+    const groupDot = workingGroup.querySelector('h3 span[aria-hidden="true"]')
+    expect(groupDot?.className).toContain('bg-cyan-500')
+    expect(groupDot?.className).toContain('dark:bg-[#22D3EE]')
+    expect(groupDot?.className).toContain('motion-reduce:animate-none')
+
+    const workingRow = screen.getByTestId('tab-tab-working')
+    const rowDot = workingRow.querySelector('span[aria-hidden="true"]')
+    expect(rowDot?.className).toContain('bg-cyan-500')
+    expect(rowDot?.className).toContain('dark:bg-[#22D3EE]')
+    expect(rowDot?.className).toContain('motion-reduce:animate-none')
+
+    const externalWorkingRow = screen.getByTestId('external-chat-codex:ext-working')
+    const extDot = externalWorkingRow.querySelector('span[aria-hidden="true"]')
+    expect(extDot?.className).toContain('bg-cyan-500')
+    expect(extDot?.className).toContain('dark:bg-[#22D3EE]')
+    expect(extDot?.className).toContain('motion-reduce:animate-none')
+  })
 })

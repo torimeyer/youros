@@ -341,7 +341,8 @@ export default function LiveChatView({
             <p className="flex items-center gap-1.5 truncate text-xs text-slate-600 dark:text-slate-400">
               {working && (
                 <span
-                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 motion-safe:animate-pulse"
+                  data-testid="live-chat-working-dot"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-cyan-500 dark:bg-[#22D3EE] motion-safe:animate-pulse motion-reduce:animate-none"
                   aria-hidden="true"
                 />
               )}

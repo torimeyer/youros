@@ -1820,7 +1820,13 @@ def _tracked_plan_spec_ids() -> dict[str, str]:
 
 _PLAN_BODY_MAX_CHARS = 4_000
 _LOCAL_PLANS_DEFAULT_LIMIT = 30
-_LOCAL_PLANS_INCLUDE_ALL_LIMIT = 200
+_LOCAL_PLANS_INCLUDE_ALL_LIMIT = 2_000
+
+
+def _read_plan_preview(path: Path, max_chars: int = _PLAN_BODY_MAX_CHARS + 2_048) -> str:
+    """Read only the leading preview slice of a markdown plan file."""
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        return fh.read(max_chars)
 
 
 def _collect_plan_candidates(
@@ -1872,7 +1878,7 @@ def _hydrate_plan_candidates(
     items: list[dict] = []
     for mtime, md, resolved_md, resolved_str, plan_type, repo_name in candidates:
         try:
-            text = resolved_md.read_text(encoding="utf-8", errors="replace")
+            text = _read_plan_preview(resolved_md)
         except OSError:
             continue
         fallback_title = md.stem.replace("-", " ").replace("_", " ").strip() or md.stem
@@ -1897,6 +1903,83 @@ def _hydrate_plan_candidates(
     return items
 
 
+def _select_and_hydrate_plan_candidates(
+    candidates: list[tuple[float, Path, Path, str, str, Optional[str]]],
+    *,
+    tracked: dict[str, str],
+    include_body: bool,
+    limit: int,
+    query: str = "",
+) -> tuple[list[dict], int, int]:
+    """Filter sorted candidates by optional query, apply limit, and hydrate previews.
+
+    Returns (hydrated_items, total_matching, truncated_count).
+    """
+    norm_query = query.strip().lower()
+    if not norm_query:
+        total_matching = len(candidates)
+        selected = candidates[:limit]
+        truncated_count = max(0, total_matching - len(selected))
+        hydrated = _hydrate_plan_candidates(
+            selected,
+            tracked=tracked,
+            include_body=include_body,
+        )
+        return hydrated, total_matching, truncated_count
+
+    hydrated: list[dict] = []
+    matched_total = 0
+    for mtime, md, resolved_md, resolved_str, plan_type, repo_name in candidates:
+        meta_match = (
+            norm_query in md.name.lower()
+            or norm_query in resolved_str.lower()
+            or (repo_name is not None and norm_query in repo_name.lower())
+        )
+        text: Optional[str] = None
+        title: Optional[str] = None
+        fallback_title = md.stem.replace("-", " ").replace("_", " ").strip() or md.stem
+
+        if not meta_match:
+            try:
+                text = _read_plan_preview(resolved_md)
+            except OSError:
+                continue
+            title = _extract_markdown_title(text, fallback_title)
+            if norm_query not in title.lower():
+                continue
+        elif len(hydrated) < limit:
+            try:
+                text = _read_plan_preview(resolved_md)
+            except OSError:
+                continue
+            title = _extract_markdown_title(text, fallback_title)
+
+        matched_total += 1
+        if len(hydrated) >= limit or text is None or title is None:
+            continue
+
+        modified_at = (
+            datetime.fromtimestamp(mtime, tz=timezone.utc)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+        item: dict = {
+            "filename": md.name,
+            "path": resolved_str,
+            "title": title,
+            "modified_at": modified_at,
+            "already_tracked_spec_id": tracked.get(resolved_str),
+        }
+        if include_body:
+            item["plan_type"] = plan_type
+            item["repo_name"] = repo_name
+            item["body"] = text[:_PLAN_BODY_MAX_CHARS]
+        hydrated.append(item)
+
+    truncated_count = max(0, matched_total - len(hydrated))
+    return hydrated, matched_total, truncated_count
+
+
 def _read_task_plan_body(rel_path: str, fallback_body: str) -> tuple[str, Optional[float]]:
     """Read full task plan markdown from disk (capped) and return (body, mtime)."""
     if rel_path and "\x00" not in rel_path:
@@ -1913,7 +1996,11 @@ def _read_task_plan_body(rel_path: str, fallback_body: str) -> tuple[str, Option
 
 
 @router.get("/specs/plans")
-async def list_spec_plans(include_all: bool = False):
+async def list_spec_plans(
+    include_all: bool = False,
+    limit: Optional[int] = None,
+    q: str = "",
+):
     """List recent markdown plan files.
 
     When include_all is False (default), returns only ~/.youros/plans/*.md
@@ -1921,6 +2008,8 @@ async def list_spec_plans(include_all: bool = False):
     When include_all is True, returns saved plans, active/authorized repo
     plans/*.md (deduplicated by resolved path), and non-orphan task plans
     from transcripts/plan-*.md.
+    Optional ``limit`` caps returned local plans (up to 2,000), and optional
+    ``q`` filters all matching local plans and task plans before truncation.
     """
     resolved_home = youros_home().expanduser().resolve()
     raw_plans_dir = resolved_home / "plans"
@@ -1930,6 +2019,16 @@ async def list_spec_plans(include_all: bool = False):
     except OSError:
         plans_dir = raw_plans_dir
         saved_dir_contained = False
+
+    norm_query = (q or "").strip().lower()
+    default_limit = (
+        _LOCAL_PLANS_INCLUDE_ALL_LIMIT if include_all else _LOCAL_PLANS_DEFAULT_LIMIT
+    )
+    effective_limit = (
+        default_limit
+        if limit is None
+        else max(1, min(int(limit), _LOCAL_PLANS_INCLUDE_ALL_LIMIT))
+    )
 
     if not include_all:
         if not saved_dir_contained or not plans_dir.is_dir():
@@ -1943,10 +2042,12 @@ async def list_spec_plans(include_all: bool = False):
             seen_resolved=seen_resolved,
         )
         candidates.sort(key=lambda item: item[0], reverse=True)
-        plans = _hydrate_plan_candidates(
-            candidates[:_LOCAL_PLANS_DEFAULT_LIMIT],
+        plans, _total, _truncated = _select_and_hydrate_plan_candidates(
+            candidates,
             tracked=tracked,
             include_body=False,
+            limit=effective_limit,
+            query=norm_query,
         )
         return {"plans": plans}
 
@@ -2018,15 +2119,13 @@ async def list_spec_plans(include_all: bool = False):
                 )
             )
         candidates.sort(key=lambda item: item[0], reverse=True)
-        total_local = len(candidates)
-        selected = candidates[:_LOCAL_PLANS_INCLUDE_ALL_LIMIT]
-        truncated_count = max(0, total_local - len(selected))
-        hydrated = _hydrate_plan_candidates(
-            selected,
+        return _select_and_hydrate_plan_candidates(
+            candidates,
             tracked=tracked,
             include_body=True,
+            limit=effective_limit,
+            query=norm_query,
         )
-        return hydrated, total_local, truncated_count
 
     plans, total_local_plans, truncated_count = await asyncio.to_thread(
         _collect_local_plans_sync
@@ -2052,6 +2151,15 @@ async def list_spec_plans(include_all: bool = False):
                 first_tid = str(task_ids[0]).strip()
                 if first_tid:
                     task_id = first_tid
+            title = str(doc.get("title") or "").strip() or (
+                Path(filename).stem.replace("-", " ").replace("_", " ").strip()
+            )
+            if norm_query:
+                haystack = " ".join(
+                    part for part in (title, filename, rel_path, task_id or "") if part
+                ).lower()
+                if norm_query not in haystack:
+                    continue
             body_text, disk_mtime = _read_task_plan_body(
                 rel_path, str(doc.get("body") or "")
             )
@@ -2074,9 +2182,6 @@ async def list_spec_plans(include_all: bool = False):
                 )
             elif doc.get("created_at"):
                 modified_at = str(doc["created_at"]).replace("+00:00", "Z")
-            title = str(doc.get("title") or "").strip() or (
-                Path(filename).stem.replace("-", " ").replace("_", " ").strip()
-            )
             task_entries.append(
                 (
                     sort_ts,
@@ -2098,7 +2203,9 @@ async def list_spec_plans(include_all: bool = False):
     return {
         "plans": plans,
         "task_plans": task_plans,
+        "total_plans": total_local_plans,
         "total_local_plans": total_local_plans,
+        "truncated": truncated_count > 0,
         "truncated_count": truncated_count,
     }
 

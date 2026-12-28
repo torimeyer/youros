@@ -156,10 +156,10 @@ function parseExternalSortMs(chat: LiveChat, nowMs: number): { ms: number; dayBu
 
 function getStatusDotClass(tab: ChatSessionItem): string | null {
   if (tab.status === 'working') {
-    return 'bg-emerald-500 dark:bg-emerald-400 motion-safe:animate-pulse'
+    return 'bg-cyan-500 dark:bg-[#22D3EE] motion-safe:animate-pulse motion-reduce:animate-none'
   }
   if (tabNeedsUser(tab)) {
-    return 'bg-amber-500 dark:bg-amber-400'
+    return 'bg-amber-500 dark:bg-[#FBBF24]'
   }
   return null
 }
@@ -533,9 +533,9 @@ export function ChatList({
                 <span
                   className={
                     session.status === 'working'
-                      ? 'font-medium text-emerald-600 dark:text-emerald-400'
+                      ? 'font-medium text-cyan-600 dark:text-[#22D3EE]'
                       : needsUser
-                        ? 'font-medium text-amber-600 dark:text-amber-400'
+                        ? 'font-medium text-amber-600 dark:text-[#FBBF24]'
                         : ''
                   }
                 >
@@ -669,7 +669,7 @@ export function ChatList({
         <div className="flex items-start gap-2">
           {working && (
             <span
-              className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400 motion-safe:animate-pulse"
+              className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-cyan-500 dark:bg-[#22D3EE] motion-safe:animate-pulse motion-reduce:animate-none"
               aria-hidden="true"
             />
           )}
@@ -690,7 +690,7 @@ export function ChatList({
               {chat.project && <span className="truncate max-w-[120px]">{chat.project}</span>}
               <span
                 className={
-                  working ? 'font-medium text-emerald-600 dark:text-emerald-400' : ''
+                  working ? 'font-medium text-cyan-600 dark:text-[#22D3EE]' : ''
                 }
               >
                 {statusLabel}
@@ -787,11 +787,11 @@ export function ChatList({
         {hasAnyVisibleMain ? (
           <>
             {renderGroup('Working now', 'chat-group-working', grouped.workingNow, {
-              dotClass: 'bg-emerald-500 dark:bg-emerald-400',
+              dotClass: 'bg-cyan-500 dark:bg-[#22D3EE] motion-reduce:animate-none',
               showCount: true,
             })}
             {renderGroup('Needs you', 'chat-group-needs-you', grouped.needsYou, {
-              dotClass: 'bg-amber-500 dark:bg-amber-400',
+              dotClass: 'bg-amber-500 dark:bg-[#FBBF24]',
               showCount: true,
             })}
             {renderGroup('Today', 'chat-group-today', grouped.today)}

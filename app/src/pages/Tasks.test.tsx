@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import Tasks, { getFirstSentence } from './Tasks'
+import Tasks, { getFirstSentence, formatRestingTaskTitle, formatTaskNumber } from './Tasks'
 import { useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 
@@ -542,7 +542,7 @@ describe('Tasks page', () => {
       expect(screen.getByText('Fix login bug')).toBeInTheDocument()
     })
 
-    const input = screen.getByPlaceholderText('What needs to be done?')
+    const input = screen.getByTestId('quick-add-task-input')
     fireEvent.change(input, { target: { value: 'New test task' } })
 
     const addButtons = screen.getAllByText('add')
@@ -561,7 +561,7 @@ describe('Tasks page', () => {
       expect(screen.getByText('Fix login bug')).toBeInTheDocument()
     })
 
-    const input = screen.getByPlaceholderText('What needs to be done?') as HTMLInputElement
+    const input = screen.getByTestId('quick-add-task-input') as HTMLInputElement
     fireEvent.change(input, { target: { value: 'New test task' } })
     expect(input.value).toBe('New test task')
 
@@ -593,7 +593,7 @@ describe('Tasks page', () => {
       expect(screen.getByText('Fix login bug')).toBeInTheDocument()
     })
 
-    const input = screen.getByPlaceholderText('What needs to be done?')
+    const input = screen.getByTestId('quick-add-task-input')
     fireEvent.change(input, { target: { value: 'Enter key task' } })
     fireEvent.keyDown(input, { key: 'Enter' })
 
@@ -2723,7 +2723,7 @@ describe('Tasks page - simplified toolbar (2-layer layout)', () => {
     expect(screen.getByTestId('new-task-btn')).toHaveTextContent('New Task')
   })
 
-  it('clicking New Task switches back to Tasks tab and focuses the quick-add input', async () => {
+  it('clicking New Task switches back to Tasks tab and opens the new task modal', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
@@ -2731,8 +2731,8 @@ describe('Tasks page - simplified toolbar (2-layer layout)', () => {
 
     fireEvent.click(screen.getByTestId('new-task-btn'))
     await waitFor(() => {
-      const input = screen.getByPlaceholderText('What needs to be done?')
-      expect(input).toHaveFocus()
+      expect(screen.getByTestId('new-task-modal')).toBeInTheDocument()
+      expect(screen.getByTestId('new-task-modal-title-input')).toHaveFocus()
     })
   })
 
@@ -3160,12 +3160,9 @@ describe('Tasks page - live updates (bus + 3s poll)', () => {
       expect(screen.getByText('Delete me please')).toBeInTheDocument()
     })
 
-    // Scope to the row containing "Delete me please" so we don't hit
-    // the sibling task's delete button.
-    const row = screen.getByText('Delete me please').closest('[data-testid^="task-row"], [role="listitem"], li, div')!
-    const deleteBtn = Array.from(row.querySelectorAll('button')).find(
-      (b) => b.getAttribute('title') === 'Delete task permanently'
-    ) ?? screen.getAllByTitle('Delete task permanently')[0]
+    // Open the row overflow menu (...) for "Delete me please" and click Delete task.
+    fireEvent.click(screen.getByTestId('task-actions-btn-del1'))
+    const deleteBtn = screen.getByTestId('delete-task-btn-del1')
     // Stop the test clock from following real time. On a slow machine the extra
     // seconds ran out the 5s undo window, so the DELETE fired mid-test.
     vi.setTimerTickMode('manual')
@@ -3208,7 +3205,8 @@ describe('Tasks page - live updates (bus + 3s poll)', () => {
       expect(screen.getByText('Task to undo delete')).toBeInTheDocument()
     })
 
-    const deleteBtn = screen.getByTitle('Delete task permanently')
+    fireEvent.click(screen.getByTestId('task-actions-btn-undo1'))
+    const deleteBtn = screen.getByTestId('delete-task-btn-undo1')
     fireEvent.click(deleteBtn)
 
     // Undo toast appears immediately after clicking delete.
@@ -4156,7 +4154,7 @@ describe('→2982 filter/sort memoization', () => {
       if (stack.includes('/src/pages/Tasks.tsx')) appSorts.push(stack)
       return origSort.call(this, cmp as never) as never
     })
-    const input = screen.getByPlaceholderText('What needs to be done?')
+    const input = screen.getByTestId('quick-add-task-input')
     fireEvent.change(input, { target: { value: 'n' } })
     fireEvent.change(input, { target: { value: 'ne' } })
     fireEvent.change(input, { target: { value: 'new' } })
@@ -4171,5 +4169,234 @@ describe('→2982 filter/sort memoization', () => {
     selectOnlyStatus('closed')
     await waitFor(() => expect(screen.getByText('Old completed task')).toBeInTheDocument())
     expect(screen.queryByText('Fix login bug')).not.toBeInTheDocument()
+  })
+})
+
+describe('Tasks page - quiet rows, priority styling, dependency badges, and overflow menu', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.localStorage.clear()
+    useAppStore.setState({ chatOpen: true, osName: 'yourOS', darkMode: true })
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/tasks' || path.startsWith('/tasks?')) {
+        return Promise.resolve({
+          tasks: [
+            {
+              id: '→3280',
+              title: 'Ship auth middleware in /Users/alex/projects/yourOS/app/src/pages/Tasks.tsx',
+              priority: 'P0',
+              status: 'open',
+              created_at: '2026-05-11T12:00:04.000Z',
+              blocks: ['→3283'],
+              label_ids: [],
+            },
+            {
+              id: '→3283',
+              title: 'Add billing webhook handler',
+              priority: 'P1',
+              status: 'open',
+              created_at: '2026-05-11T12:00:03.000Z',
+              depends_on: ['→3280'],
+              label_ids: [],
+            },
+            {
+              id: '3284',
+              title: 'Routine docs refresh',
+              priority: 'P2',
+              status: 'open',
+              created_at: '2026-05-11T12:00:02.000Z',
+              label_ids: [],
+            },
+            {
+              id: '3285',
+              title: 'Optional color tweak',
+              priority: 'P3',
+              status: 'open',
+              created_at: '2026-05-11T12:00:01.000Z',
+              label_ids: [],
+            },
+          ],
+        })
+      }
+      if (path === '/labels') return Promise.resolve({ labels: mockLabels })
+      return Promise.resolve({})
+    })
+    mockedApiPost.mockResolvedValue({ task_id: '→3299' })
+  })
+
+  it('styles P0 red (Urgent), P1 orange (High), P2 quiet slate (Normal), and P3 subtle gray (Low)', async () => {
+    renderTasks()
+    await waitFor(() => {
+      expect(screen.getByTestId('priority-badge-→3280')).toBeInTheDocument()
+    })
+
+    const p0 = screen.getByTestId('priority-badge-→3280')
+    expect(p0.className).toContain('text-red-600')
+    expect(p0.className).toContain('dark:text-[#F87171]')
+    expect(p0.getAttribute('title')).toContain('Urgent')
+
+    const p1 = screen.getByTestId('priority-badge-→3283')
+    expect(p1.className).toContain('text-orange-600')
+    expect(p1.className).toContain('dark:text-orange-400')
+    expect(p1.getAttribute('title')).toContain('High')
+
+    const p2 = screen.getByTestId('priority-badge-3284')
+    expect(p2.className).toContain('text-slate-500')
+    expect(p2.className).toContain('dark:text-slate-400')
+    expect(p2.getAttribute('title')).toContain('Normal')
+
+    const p3 = screen.getByTestId('priority-badge-3285')
+    expect(p3.className).toContain('text-slate-400')
+    expect(p3.className).toContain('dark:text-slate-500')
+    expect(p3.getAttribute('title')).toContain('Low')
+  })
+
+  it('keeps resting rows quiet (no inline delete, label, auto-label, or dependency triggers) and shortens inline file paths', async () => {
+    renderTasks()
+    await waitFor(() => {
+      expect(screen.getByTestId('task-row-→3280')).toBeInTheDocument()
+    })
+
+    // Resting rows do not render inline permanent delete or secondary action buttons
+    expect(screen.queryByTestId('delete-task-btn-→3280')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('auto-label-btn-→3280')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Add a label')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Add a dependency')).not.toBeInTheDocument()
+
+    // Resting row shortens full POSIX path to basename, while full title is preserved in tooltip and expanded drawer
+    const restingTitle = screen.getByTestId('task-title-→3280')
+    expect(restingTitle).toHaveTextContent('Ship auth middleware in Tasks.tsx')
+    expect(restingTitle.getAttribute('title')).toBe(
+      'Ship auth middleware in /Users/alex/projects/yourOS/app/src/pages/Tasks.tsx'
+    )
+
+    // Consistent task numbers: →3280 stays →3280 (not #→3280), 3284 becomes #3284
+    expect(screen.getByText('→3280')).toBeInTheDocument()
+    expect(screen.getByText('#3284')).toBeInTheDocument()
+
+    // Expanding the row preserves the full untruncated title
+    fireEvent.click(screen.getByTestId('task-row-→3280'))
+    await waitFor(() => {
+      expect(screen.getByTestId('task-detail-full-title-→3280')).toHaveTextContent(
+        'Ship auth middleware in /Users/alex/projects/yourOS/app/src/pages/Tasks.tsx'
+      )
+    })
+  })
+
+  it('clearly distinguishes amber Blocks vs rose Blocked by pills and jumps to referenced task on click', async () => {
+    const mockedDelete = vi.mocked(api.delete)
+    mockedDelete.mockResolvedValue({})
+
+    renderTasks()
+    await waitFor(() => {
+      expect(screen.getByTestId('dep-blocks-→3280-→3283')).toBeInTheDocument()
+    })
+
+    const blocksPill = screen.getByTestId('dep-blocks-→3280-→3283')
+    expect(blocksPill).toHaveTextContent('Blocks →3283')
+    expect(blocksPill.className).toContain('bg-amber-500/15')
+
+    const blockedByPill = screen.getByTestId('dep-blocked-by-→3283-→3280')
+    expect(blockedByPill).toHaveTextContent('Blocked by →3280')
+    expect(blockedByPill.className).toContain('bg-rose-500/12')
+
+    // Clicking the pill body jumps to/expands the referenced task instead of deleting the link
+    fireEvent.click(within(blockedByPill).getByText('Blocked by →3280'))
+    await waitFor(() => {
+      expect(screen.getByTestId('task-detail-full-title-→3280')).toBeInTheDocument()
+    })
+    expect(mockedDelete).not.toHaveBeenCalled()
+
+    // Clicking the explicit remove button unlinks the dependency
+    fireEvent.click(within(blockedByPill).getByRole('button', { name: 'Remove blocked by →3280' }))
+    await waitFor(() => {
+      expect(mockedDelete).toHaveBeenCalledWith('/tasks/→3283/link?target=→3280&relation=depends-on')
+    })
+  })
+
+  it('exposes label, auto-label, dependency, and permanent delete inside the row overflow menu', async () => {
+    renderTasks()
+    await waitFor(() => {
+      expect(screen.getByTestId('task-actions-btn-3284')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByTestId('task-actions-btn-3284'))
+    expect(screen.getByTestId('task-actions-menu-3284')).toBeInTheDocument()
+    expect(screen.getByTestId('menu-add-label-3284')).toBeInTheDocument()
+    expect(screen.getByTestId('auto-label-btn-3284')).toBeInTheDocument()
+    expect(screen.getByTestId('menu-add-dependency-3284')).toBeInTheDocument()
+    expect(screen.getByTestId('delete-task-btn-3284')).toBeInTheDocument()
+
+    // Add label opens the label picker popover
+    fireEvent.click(screen.getByTestId('menu-add-label-3284'))
+    expect(screen.getByTestId('label-picker-popover-3284')).toBeInTheDocument()
+
+    // Reopen menu and open dependency picker popover
+    fireEvent.click(screen.getByTestId('task-actions-btn-3284'))
+    fireEvent.click(screen.getByTestId('menu-add-dependency-3284'))
+    expect(screen.getByTestId('link-picker-popover-3284')).toBeInTheDocument()
+  })
+
+  it('trims intro copy to a 1-line helper with a ? help toggle and supports full creation via New Task modal', async () => {
+    renderTasks()
+    await waitFor(() => {
+      expect(screen.getByTestId('tasks-explainer')).toBeInTheDocument()
+    })
+
+    expect(screen.queryByTestId('tasks-help-details')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('tasks-help-toggle'))
+    expect(screen.getByTestId('tasks-help-details')).toBeInTheDocument()
+
+    // Full task creation via + New Task modal
+    fireEvent.click(screen.getByTestId('new-task-btn'))
+    expect(screen.getByTestId('new-task-modal')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId('new-task-modal-title-input'), {
+      target: { value: 'Implement audit log export' },
+    })
+    fireEvent.change(screen.getByTestId('new-task-modal-description-input'), {
+      target: { value: 'Include CSV and JSON formats.' },
+    })
+    fireEvent.change(screen.getByTestId('new-task-modal-priority-select'), {
+      target: { value: 'P0' },
+    })
+    fireEvent.change(screen.getByTestId('new-task-modal-dep-relation'), {
+      target: { value: 'depends-on' },
+    })
+    fireEvent.change(screen.getByTestId('new-task-modal-dep-target'), {
+      target: { value: '→3280' },
+    })
+
+    fireEvent.click(screen.getByTestId('new-task-modal-submit'))
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/tasks', {
+        title: 'Implement audit log export',
+        priority: 'P0',
+        description: 'Include CSV and JSON formats.',
+      })
+    })
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/tasks/→3299/link', {
+        target: '→3280',
+        relation: 'depends-on',
+      })
+    })
+  })
+
+  it('formatRestingTaskTitle and formatTaskNumber handle paths, URLs, and prefixes safely', () => {
+    expect(formatTaskNumber('3286')).toBe('#3286')
+    expect(formatTaskNumber('→3286')).toBe('→3286')
+    expect(formatTaskNumber('#3286')).toBe('#3286')
+
+    expect(
+      formatRestingTaskTitle('Fix /Users/alex/projects/yourOS/app/src/pages/Tasks.tsx layout')
+    ).toBe('Fix Tasks.tsx layout')
+    expect(
+      formatRestingTaskTitle('Update app/src/components/ui/PageHeader.tsx spacing')
+    ).toBe('Update PageHeader.tsx spacing')
+    expect(
+      formatRestingTaskTitle('Check https://example.com/a/b/c/index.html for redirects')
+    ).toBe('Check https://example.com/a/b/c/index.html for redirects')
   })
 })

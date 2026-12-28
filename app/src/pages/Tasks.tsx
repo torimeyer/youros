@@ -20,7 +20,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import Icon from "../components/Icon";
 import PageShell from "../components/PageShell";
-import { LoadingState, EmptyState, PageHeader, PageExplainer, FilterTabs, Button, ErrorBanner } from "../components/ui";
+import { LoadingState, EmptyState, PageHeader, FilterTabs, Button, ErrorBanner } from "../components/ui";
 import LabelsView from "../components/LabelsView";
 import HealthCheckView from "../components/HealthCheckView";
 import type { Label } from "../components/LabelsView";
@@ -211,20 +211,56 @@ interface LabelsResponse {
 }
 
 const priorityStyles: Record<string, string> = {
-  P0: "bg-pink-500/20 text-pink-500",
-  P1: "bg-orange-500/20 text-orange-500",
-  P2: "bg-blue-500/20 text-blue-500",
-  P3: "bg-slate-500/20 text-slate-600 dark:text-slate-400",
+  P0: "bg-red-500/15 text-red-600 dark:text-[#F87171] border border-red-500/25",
+  P1: "bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/25",
+  P2: "bg-slate-500/10 text-slate-500 dark:text-slate-400 border border-slate-300/60 dark:border-slate-700/60",
+  P3: "bg-slate-500/5 text-slate-400 dark:text-slate-500 border border-slate-200/70 dark:border-slate-800/70",
 };
 
 const priorityDotColors: Record<string, string> = {
-  P0: "bg-pink-500",
-  P1: "bg-orange-500",
-  P2: "bg-blue-500",
-  P3: "bg-slate-500",
+  P0: "bg-red-500 dark:bg-[#F87171]",
+  P1: "bg-orange-500 dark:bg-orange-400",
+  P2: "bg-slate-400 dark:bg-slate-500",
+  P3: "bg-slate-300 dark:bg-slate-600",
+};
+
+const priorityLabels: Record<string, string> = {
+  P0: "Urgent",
+  P1: "High",
+  P2: "Normal",
+  P3: "Low",
 };
 
 const PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
+
+// Format a task ID consistently without doubling prefixes (e.g. "→3286" stays "→3286", "3286" becomes "#3286").
+export function formatTaskNumber(id: string): string {
+  if (!id) return "";
+  if (id.startsWith("→") || id.startsWith("#")) return id;
+  return `#${id}`;
+}
+
+// Shorten redundant inline full file paths in resting task titles so rows stay readable,
+// while preserving the full title in tooltips, inline editing, and the expanded detail drawer.
+export function formatRestingTaskTitle(title: string): string {
+  if (!title) return title;
+  // 1. Shorten absolute POSIX paths like /Users/foo/bar/src/pages/Tasks.tsx -> Tasks.tsx
+  let cleaned = title.replace(
+    /(^|[\s([{"'`])\/(?:Users|home|var|tmp|opt|etc|Volumes)\/[^\s)\]}"'`,;]+/g,
+    (match, prefix: string) => {
+      const pathPart = match.slice(prefix.length);
+      const segments = pathPart.split("/").filter(Boolean);
+      const base = segments[segments.length - 1];
+      return base ? `${prefix}${base}` : match;
+    }
+  );
+  // 2. Shorten deep relative file paths (3+ directory segments ending in a filename.ext), skipping URLs
+  cleaned = cleaned.replace(
+    /(^|[\s([{"'`])(?!https?:\/\/)(?:[A-Za-z0-9_.-]+\/){3,}([A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8})(?=[\s)\]}"'`,;:]|$)/g,
+    (_match, prefix: string, filename: string) => `${prefix}${filename}`
+  );
+  return cleaned;
+}
 
 // Returns text up to (and including) the first sentence boundary ("." or ":").
 // Used to show a short summary in the collapsed row; full text appears in the
@@ -443,6 +479,14 @@ export default function Tasks() {
   const overflowMenuRef = useRef<HTMLDivElement | null>(null);
   const [deleteAllConfirmOpen, setDeleteAllConfirmOpen] = useState(false);
   const [deleteAllLoading, setDeleteAllLoading] = useState(false);
+  const [showTasksHelp, setShowTasksHelp] = useState(false);
+  const [newTaskModalOpen, setNewTaskModalOpen] = useState(false);
+  const [modalTitle, setModalTitle] = useState("");
+  const [modalDescription, setModalDescription] = useState("");
+  const [modalPriority, setModalPriority] = useState<string>("P2");
+  const [modalDepRelation, setModalDepRelation] = useState<"depends-on" | "blocks">("depends-on");
+  const [modalDepTarget, setModalDepTarget] = useState("");
+  const [modalSubmitting, setModalSubmitting] = useState(false);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
   );
@@ -852,6 +896,78 @@ export default function Tasks() {
       reportError('Failed to add task', e);
     }
   };
+
+  const createFullTask = async () => {
+    const title = modalTitle.trim();
+    if (!title || modalSubmitting) return;
+    setModalSubmitting(true);
+    try {
+      const payload: { title: string; priority: string; description?: string } = {
+        title,
+        priority: modalPriority,
+      };
+      const trimmedDesc = modalDescription.trim();
+      if (trimmedDesc) {
+        payload.description = trimmedDesc;
+      }
+      const res = await api.post<{ task_id?: string | null }>("/tasks", payload);
+      const depRaw = modalDepTarget.trim();
+      if (depRaw && res?.task_id) {
+        const cleanTarget = depRaw.replace(/^#/, "");
+        const normalizedTarget = cleanTarget.startsWith("→")
+          ? cleanTarget
+          : tasks.some((t) => t.id === cleanTarget)
+          ? cleanTarget
+          : `→${cleanTarget.replace(/^0+/, "").padStart(3, "0")}`;
+        await api.post(`/tasks/${res.task_id}/link`, {
+          target: normalizedTarget,
+          relation: modalDepRelation,
+        });
+      }
+      setModalTitle("");
+      setModalDescription("");
+      setModalPriority("P2");
+      setModalDepRelation("depends-on");
+      setModalDepTarget("");
+      setNewTaskModalOpen(false);
+      await fetchTasks();
+    } catch (e) {
+      reportError("Failed to create task", e);
+      setBanner("Could not create the task. Please try again.");
+      setTimeout(() => setBanner(null), 4000);
+    } finally {
+      setModalSubmitting(false);
+    }
+  };
+
+  const focusAndScrollToTask = useCallback((targetId: string) => {
+    const bare = targetId.replace(/^[#→]/, "");
+    const match = tasks.find(
+      (t) =>
+        t.id === targetId ||
+        t.id === bare ||
+        t.id === `→${bare}` ||
+        t.id.replace(/^[#→]/, "") === bare
+    );
+    if (!match) return;
+    setActiveTab("tasks");
+    if (match.status === "closed" && !selectedStatuses.has("closed") && selectedStatuses.size > 0) {
+      setSelectedStatuses(new Set());
+    }
+    setSelectedTaskId(match.id);
+    setDetailTab("context");
+    fetchBriefing(match.id);
+    fetchTrace(match.id);
+    fetchLinkedContext(match.id);
+    setNotesValue(match.notes ?? "");
+    setNotesSaved(false);
+    setTimeout(() => {
+      const node = taskRowRefs.current[match.id];
+      if (node && typeof node.scrollIntoView === "function") {
+        node.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 60);
+  }, [tasks, selectedStatuses, fetchBriefing, fetchTrace, fetchLinkedContext]);
 
   const closeTask = async (id: string) => {
     try {
@@ -1698,40 +1814,84 @@ export default function Tasks() {
     const dependsOn = task.depends_on || [];
     if (blocks.length === 0 && dependsOn.length === 0) return null;
     return (
-      <div className="flex items-center gap-1 flex-shrink-0">
+      <div className="flex items-center flex-wrap gap-1.5 flex-shrink-0">
         {dependsOn.map((depId) => {
           const dep = tasksById.get(depId);
+          const refLabel = formatTaskNumber(depId);
           return (
             <span
               key={`dep-${depId}`}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium cursor-pointer hover:opacity-80 bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
-              onClick={(e) => {
-                e.stopPropagation();
-                unlinkTask(task.id, "depends-on", depId);
-              }}
-              title={`Needs ${depId} done first. Click to remove.`}
+              data-testid={`dep-blocked-by-${task.id}-${depId}`}
+              className="group/dep inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-[11px] font-medium bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/30 transition-colors"
             >
-              <Icon name="block" className="text-[9px]" />
-              {dep ? `${depId}` : depId}
-              <Icon name="close" className="text-[9px]" />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  focusAndScrollToTask(depId);
+                }}
+                className="inline-flex items-center gap-1 hover:underline focus-visible:outline-none"
+                title={
+                  dep
+                    ? `Blocked by ${refLabel}: ${dep.title}. Click to view task.`
+                    : `Blocked by ${refLabel}. Click to view task.`
+                }
+              >
+                <Icon name="block" className="text-[10px]" />
+                <span>Blocked by {refLabel}</span>
+              </button>
+              <button
+                type="button"
+                aria-label={`Remove blocked by ${refLabel}`}
+                title={`Remove dependency on ${refLabel}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  unlinkTask(task.id, "depends-on", depId);
+                }}
+                className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full opacity-55 hover:opacity-100 hover:bg-rose-500/20 transition-opacity"
+              >
+                <Icon name="close" className="text-[10px]" />
+              </button>
             </span>
           );
         })}
         {blocks.map((blockId) => {
           const blocked = tasksById.get(blockId);
+          const refLabel = formatTaskNumber(blockId);
           return (
             <span
               key={`blk-${blockId}`}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium cursor-pointer hover:opacity-80 bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/30"
-              onClick={(e) => {
-                e.stopPropagation();
-                unlinkTask(task.id, "blocks", blockId);
-              }}
-              title={`Blocks ${blockId}. Click to remove.`}
+              data-testid={`dep-blocks-${task.id}-${blockId}`}
+              className="group/dep inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 transition-colors"
             >
-              <Icon name="lock" className="text-[9px]" />
-              {blocked ? `${blockId}` : blockId}
-              <Icon name="close" className="text-[9px]" />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  focusAndScrollToTask(blockId);
+                }}
+                className="inline-flex items-center gap-1 hover:underline focus-visible:outline-none"
+                title={
+                  blocked
+                    ? `Blocks ${refLabel}: ${blocked.title}. Click to view task.`
+                    : `Blocks ${refLabel}. Click to view task.`
+                }
+              >
+                <Icon name="lock" className="text-[10px]" />
+                <span>Blocks {refLabel}</span>
+              </button>
+              <button
+                type="button"
+                aria-label={`Remove blocks ${refLabel}`}
+                title={`Remove link blocking ${refLabel}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  unlinkTask(task.id, "blocks", blockId);
+                }}
+                className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full opacity-55 hover:opacity-100 hover:bg-amber-500/20 transition-opacity"
+              >
+                <Icon name="close" className="text-[10px]" />
+              </button>
             </span>
           );
         })}
@@ -1793,140 +1953,113 @@ export default function Tasks() {
     );
   };
 
-  /** Render a dropdown to assign labels to a task */
-  const renderLabelDropdown = (task: Task) => {
+  /** Render the label picker popover for a task */
+  const renderLabelPickerPopover = (task: Task) => {
     const taskLabelIds = task.label_ids || [];
     const availableLabels = labels.filter((l) => !taskLabelIds.includes(l.id));
-
     return (
-      <div className="relative flex items-center">
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            setOpenLabelDropdown(openLabelDropdown === task.id ? null : task.id);
-          }}
-          className="flex items-center justify-center w-7 h-7 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
-          title="Add a label"
-        >
-          <Icon name="label" className="text-sm" />
-        </button>
-        {openLabelDropdown === task.id && (
-          <div className="absolute right-0 top-full mt-1 z-50 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-1 min-w-[140px]">
-            {availableLabels.length === 0 ? (
-              <p className="px-3 py-2 text-xs text-slate-500">
-                {labels.length === 0 ? "No labels created yet" : "All labels assigned"}
-              </p>
-            ) : (
-              availableLabels.map((label) => (
-                <button
-                  key={label.id}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    assignLabel(task.id, label.id);
-                  }}
-                  className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
-                >
-                  <span
-                    className="w-2.5 h-2.5 rounded-full flex-shrink-0"
-                    style={{ backgroundColor: label.color }}
-                  />
-                  <span className="text-slate-700 dark:text-slate-300">{label.name}</span>
-                </button>
-              ))
-            )}
-          </div>
+      <div
+        data-testid={`label-picker-popover-${task.id}`}
+        className="absolute right-0 top-full mt-1 z-50 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-1 min-w-[160px]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {availableLabels.length === 0 ? (
+          <p className="px-3 py-2 text-xs text-slate-500">
+            {labels.length === 0 ? "No labels created yet" : "All labels assigned"}
+          </p>
+        ) : (
+          availableLabels.map((label) => (
+            <button
+              key={label.id}
+              onClick={(e) => {
+                e.stopPropagation();
+                assignLabel(task.id, label.id);
+              }}
+              className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+            >
+              <span
+                className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                style={{ backgroundColor: label.color }}
+              />
+              <span className="text-slate-700 dark:text-slate-300">{label.name}</span>
+            </button>
+          ))
         )}
       </div>
     );
   };
 
-
-  /** Render a dropdown to add a dependency link */
-  const renderLinkDropdown = (task: Task) => {
+  /** Render the dependency linker popover for a task */
+  const renderLinkPickerPopover = (task: Task) => {
     const otherTasks = tasks.filter(
       (t) =>
         t.id !== task.id &&
         !(task.blocks || []).includes(t.id) &&
         !(task.depends_on || []).includes(t.id)
     );
-
     return (
-      <div className="relative flex items-center">
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            setOpenLinkDropdown(openLinkDropdown === task.id ? null : task.id);
-            setLinkTarget("");
-          }}
-          className="flex items-center justify-center w-7 h-7 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
-          title="Add a dependency"
-        >
-          <Icon name="account_tree" className="text-sm" />
-        </button>
-        {openLinkDropdown === task.id && (
-          <div
-            className="absolute right-0 top-full mt-1 z-50 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-2 min-w-[240px]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <p className="px-3 pb-1.5 text-[10px] font-semibold text-slate-500 uppercase tracking-wide">
-              Link to another task
-            </p>
-            <div className="px-3 pb-2">
-              <input
-                type="text"
-                value={linkTarget}
-                onChange={(e) => setLinkTarget(e.target.value)}
-                placeholder="Type a task ID..."
-                className="w-full bg-white dark:bg-slate-900 border border-slate-600 rounded px-2 py-1 text-xs text-slate-700 dark:text-slate-300 placeholder-slate-600 focus:outline-none focus:border-slate-500"
-                autoFocus
-              />
-            </div>
-            {linkTarget.trim() && (
-              <div className="border-t border-slate-200 dark:border-slate-700 pt-1">
-                {(() => {
-                  const targetId = linkTarget.trim().replace(/^#/, "");
-                  const normalizedTarget = targetId.startsWith("→") ? targetId : `→${targetId.replace(/^0+/, "").padStart(3, "0")}`;
-                  const targetTask = tasksById.get(normalizedTarget);
-                  return (
-                    <>
-                      {targetTask && (
-                        <p className="px-3 py-1 text-[10px] text-slate-500 truncate">
-                          {normalizedTarget}: {targetTask.title}
-                        </p>
-                      )}
-                      <button
-                        onClick={() => linkTask(task.id, "blocks", normalizedTarget)}
-                        className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-blue-600 dark:text-blue-400"
-                      >
-                        <Icon name="lock" className="text-sm" />
-                        This task blocks {normalizedTarget}
-                      </button>
-                      <button
-                        onClick={() => linkTask(task.id, "depends-on", normalizedTarget)}
-                        className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-amber-600 dark:text-amber-400"
-                      >
-                        <Icon name="block" className="text-sm" />
-                        This task needs {normalizedTarget} first
-                      </button>
-                    </>
-                  );
-                })()}
-              </div>
-            )}
-            {!linkTarget.trim() && otherTasks.length > 0 && (
-              <div className="max-h-32 overflow-y-auto">
-                {otherTasks.slice(0, 8).map((t) => (
+      <div
+        data-testid={`link-picker-popover-${task.id}`}
+        className="absolute right-0 top-full mt-1 z-50 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-2 min-w-[250px]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <p className="px-3 pb-1.5 text-[10px] font-semibold text-slate-500 uppercase tracking-wide">
+          Link to another task
+        </p>
+        <div className="px-3 pb-2">
+          <input
+            type="text"
+            value={linkTarget}
+            onChange={(e) => setLinkTarget(e.target.value)}
+            placeholder="Type a task ID..."
+            className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded px-2 py-1 text-xs text-slate-700 dark:text-slate-300 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-500"
+            autoFocus
+          />
+        </div>
+        {linkTarget.trim() && (
+          <div className="border-t border-slate-200 dark:border-slate-700 pt-1">
+            {(() => {
+              const targetId = linkTarget.trim().replace(/^#/, "");
+              const normalizedTarget = targetId.startsWith("→") ? targetId : `→${targetId.replace(/^0+/, "").padStart(3, "0")}`;
+              const targetTask = tasksById.get(normalizedTarget);
+              return (
+                <>
+                  {targetTask && (
+                    <p className="px-3 py-1 text-[10px] text-slate-500 truncate">
+                      {normalizedTarget}: {targetTask.title}
+                    </p>
+                  )}
                   <button
-                    key={t.id}
-                    onClick={() => setLinkTarget(t.id)}
-                    className="w-full text-left px-3 py-1 text-xs flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+                    onClick={() => linkTask(task.id, "blocks", normalizedTarget)}
+                    className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors text-amber-700 dark:text-amber-300"
                   >
-                    <span className="text-slate-500 font-mono">{t.id}</span>
-                    <span className="text-slate-700 dark:text-slate-300 truncate">{t.title}</span>
+                    <Icon name="lock" className="text-sm" />
+                    Blocks {normalizedTarget}
                   </button>
-                ))}
-              </div>
-            )}
+                  <button
+                    onClick={() => linkTask(task.id, "depends-on", normalizedTarget)}
+                    className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors text-rose-700 dark:text-rose-300"
+                  >
+                    <Icon name="block" className="text-sm" />
+                    Blocked by {normalizedTarget}
+                  </button>
+                </>
+              );
+            })()}
+          </div>
+        )}
+        {!linkTarget.trim() && otherTasks.length > 0 && (
+          <div className="max-h-32 overflow-y-auto">
+            {otherTasks.slice(0, 8).map((t) => (
+              <button
+                key={t.id}
+                onClick={() => setLinkTarget(t.id)}
+                className="w-full text-left px-3 py-1 text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+              >
+                <span className="text-slate-500 font-mono">{formatTaskNumber(t.id)}</span>
+                <span className="text-slate-700 dark:text-slate-300 truncate">{t.title}</span>
+              </button>
+            ))}
           </div>
         )}
       </div>
@@ -1969,14 +2102,8 @@ export default function Tasks() {
                 onClick={() => {
                   if (activeTab !== "tasks") {
                     setActiveTab("tasks");
-                    setTimeout(() => {
-                      inputRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" });
-                      inputRef.current?.focus();
-                    }, 50);
-                  } else {
-                    inputRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" });
-                    inputRef.current?.focus();
                   }
+                  setNewTaskModalOpen(true);
                 }}
               >
                 New Task
@@ -2076,12 +2203,30 @@ export default function Tasks() {
           />
         </div>
 
-        <PageExplainer
-          testId="tasks-explainer"
-          description="Your shared project backlog across Claude, Gemini, and Codex. Unlike temporary checklists inside a single chat, tasks here stay saved between sessions and can be handed off to background agents."
-          chatHint="Add them here or tell an AI to in chat."
-          className="mb-5"
-        />
+        <div data-testid="tasks-explainer" className="mb-3">
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+            <span className="truncate">Shared backlog saved across sessions and background agents.</span>
+            <button
+              type="button"
+              data-testid="tasks-help-toggle"
+              aria-label="How tasks work"
+              aria-expanded={showTasksHelp}
+              onClick={() => setShowTasksHelp((v) => !v)}
+              className="inline-flex items-center justify-center w-4 h-4 rounded-full border border-slate-300 dark:border-slate-700 text-[10px] font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:border-slate-400 dark:hover:border-slate-500 shrink-0 transition-colors"
+              title="How tasks work"
+            >
+              ?
+            </button>
+          </div>
+          {showTasksHelp && (
+            <p
+              data-testid="tasks-help-details"
+              className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 bg-slate-100/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2"
+            >
+              Your shared project backlog across Claude, Gemini, and Codex. Unlike temporary checklists inside a single chat, tasks here stay saved between sessions and can be handed off to background agents. Add them here or ask an AI in chat.
+            </p>
+          )}
+        </div>
 
         {/* View tabs */}
         <FilterTabs
@@ -2094,7 +2239,7 @@ export default function Tasks() {
             { id: "health", label: "Health" },
             { id: "kanban", label: "Kanban" },
           ]}
-          className="mb-5"
+          className="mb-4"
         />
 
         {/* Label all result toast */}
@@ -2134,10 +2279,13 @@ export default function Tasks() {
                             data-testid={`kanban-card-id-${t.id}`}
                             className="text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-700/60 rounded px-1.5 py-0.5"
                           >
-                            #{t.id}
+                            {formatTaskNumber(t.id)}
                           </span>
                           {t.priority && priorityStyles[t.priority] && (
-                            <span className={`text-[10px] font-medium rounded-full px-1.5 py-0.5 ${priorityStyles[t.priority]}`}>
+                            <span
+                              title={priorityLabels[t.priority] ? `${t.priority} (${priorityLabels[t.priority]})` : t.priority}
+                              className={`text-[10px] font-medium rounded-full px-1.5 py-0.5 ${priorityStyles[t.priority]}`}
+                            >
                               {t.priority}
                             </span>
                           )}
@@ -2181,25 +2329,30 @@ export default function Tasks() {
         ) : (
           <>
             {/* Quick add input */}
-            <div className="flex items-center gap-2 sm:gap-3 mb-4 sm:mb-6">
-              <div className="flex-1 relative">
+            <div className="flex items-center gap-2 sm:gap-2.5 mb-3 sm:mb-4">
+              <div className="flex-1 relative flex items-center">
+                <span className="pointer-events-none absolute left-3 inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 dark:text-slate-500 select-none">
+                  <Icon name="bolt" className="text-xs" />
+                  <span className="hidden sm:inline">Quick add</span>
+                </span>
                 <input
                   ref={inputRef}
                   type="text"
                   data-testid="quick-add-task-input"
-                  aria-label="New task title"
+                  aria-label="Quick add task"
                   value={newTaskTitle}
                   onChange={(e) => setNewTaskTitle(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder="What needs to be done?"
-                  className="w-full bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg px-4 py-2.5 text-sm text-slate-700 dark:text-slate-300 placeholder-slate-600 focus:outline-none focus:border-slate-600"
+                  placeholder="Quick add: type a title and press Enter..."
+                  className="w-full bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg pl-8 sm:pl-[88px] pr-3 py-2 text-sm text-slate-700 dark:text-slate-300 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-500/60 transition-colors"
                 />
               </div>
               <button
                 onClick={addTask}
                 data-testid="quick-add-task-submit"
-                aria-label="Add task"
-                className="w-11 h-11 sm:w-9 sm:h-9 flex items-center justify-center bg-blue-600 hover:bg-blue-500 rounded-lg text-white shrink-0 transition-colors"
+                aria-label="Quick add task"
+                title="Quick add task"
+                className="w-10 h-10 sm:w-9 sm:h-9 flex items-center justify-center bg-blue-600 hover:bg-blue-500 rounded-lg text-white shrink-0 transition-colors"
               >
                 <Icon name="add" className="text-lg" />
               </button>
@@ -2438,7 +2591,11 @@ export default function Tasks() {
                       ? taskVirtualizer.getVirtualItems().map(vItem => ({ task: flatTasks[vItem.index], vItem }))
                       : groupTasks.map(task => ({ task, vItem: null as ReturnType<typeof taskVirtualizer.getVirtualItems>[0] | null }))
                     ).map(({ task, vItem }) => {
-                      const rowHasOpenMenu = openActionMenu === task.id;
+                      const rowHasOpenMenu =
+                        openActionMenu === task.id ||
+                        openPriorityDropdown === task.id ||
+                        openLabelDropdown === task.id ||
+                        openLinkDropdown === task.id;
                       return (
                       <div
                         key={task.id}
@@ -2501,10 +2658,10 @@ export default function Tasks() {
                     <span
                       {...dragHandleProps}
                       onClick={(e) => e.stopPropagation()}
-                      className="text-slate-500 text-sm font-mono cursor-grab touch-none select-none"
+                      className="text-slate-500 dark:text-slate-400 text-xs sm:text-sm font-mono cursor-grab touch-none select-none shrink-0"
                       title="Drag to reorder"
                     >
-                      #{task.id}
+                      {formatTaskNumber(task.id)}
                     </span>
                     <div className="flex-1 min-w-[200px] sm:min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -2538,7 +2695,7 @@ export default function Tasks() {
                           <span className="flex items-center gap-1.5 min-w-0 max-w-full">
                             <span
                               data-testid={`task-title-${task.id}`}
-                              className={`text-sm line-clamp-2 break-words min-w-0 cursor-text ${task.status === "closed" ? "line-through text-slate-500" : ""} ${task.status === "shelved" ? "text-slate-500" : ""}`}
+                              className={`text-sm line-clamp-2 break-words min-w-0 cursor-text ${task.status === "closed" ? "line-through text-slate-500" : "text-slate-800 dark:text-slate-100"} ${task.status === "shelved" ? "text-slate-500 dark:text-slate-400" : ""}`}
                               title={task.title}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -2547,7 +2704,7 @@ export default function Tasks() {
                                 setEditingTitleDraft(task.title);
                               }}
                             >
-                              {task.title}
+                              {formatRestingTaskTitle(task.title)}
                             </span>
                             <button
                               data-testid={`edit-title-btn-${task.id}`}
@@ -2557,7 +2714,7 @@ export default function Tasks() {
                                 setEditingTaskId(task.id);
                                 setEditingTitleDraft(task.title);
                               }}
-                              className="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-opacity flex-shrink-0"
+                              className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 transition-opacity flex-shrink-0"
                               title="Edit title"
                               aria-label={`edit title of ${task.title}`}
                             >
@@ -2665,61 +2822,104 @@ export default function Tasks() {
                       )}
 
                     </div>
-                    {renderLinkDropdown(task)}
-                    {renderLabelDropdown(task)}
-                    {(task.label_ids || []).length === 0 && (
+                    <div className="relative flex flex-col items-center justify-center gap-1 shrink-0">
+                      {isOldTask(task) && (
+                        <span
+                          role="img"
+                          className="flex text-amber-600 dark:text-amber-400"
+                          title={`Over ${OLD_TASK_DAYS} days old, time to review`}
+                          aria-label={`Over ${OLD_TASK_DAYS} days old, time to review`}
+                        >
+                          <Icon name="error" className="text-base" />
+                        </span>
+                      )}
                       <button
-                        data-testid={`auto-label-btn-${task.id}`}
+                        type="button"
+                        data-testid={`priority-badge-${task.id}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          autoLabelTask(task.id);
+                          setOpenPriorityDropdown(
+                            openPriorityDropdown === task.id ? null : task.id
+                          );
                         }}
-                        disabled={autoLabelingTaskId === task.id}
-                        className="flex items-center justify-center w-7 h-7 shrink-0 text-slate-600 hover:text-purple-600 dark:hover:text-purple-400 disabled:opacity-50 transition-colors"
-                        title="Auto-label this task"
+                        className={`text-xs font-medium px-2 py-0.5 rounded cursor-pointer hover:ring-1 hover:ring-slate-400/40 dark:hover:ring-white/25 transition-all ${priorityStyles[task.priority] ?? priorityStyles.P2}`}
+                        title={`${task.priority} (${priorityLabels[task.priority] ?? "Normal"}): click to change priority`}
+                        aria-label={`Priority ${task.priority} ${priorityLabels[task.priority] ?? "Normal"}`}
                       >
-                        {autoLabelingTaskId === task.id ? (
-                          <Icon name="hourglass_empty" className="text-sm animate-spin" />
-                        ) : (
-                          <Icon name="auto_awesome" className="text-sm" />
-                        )}
+                        {task.priority}
                       </button>
-                    )}
-                    {/* Action menu (plan / implement / break down) */}
-                    <div className="relative flex items-center">
+                      {openPriorityDropdown === task.id && (
+                        <div className="absolute right-0 top-full mt-1 z-50 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-1 min-w-[130px]">
+                          {PRIORITIES.map((p) => (
+                            <button
+                              key={p}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                updatePriority(task.id, p);
+                              }}
+                              className={`w-full text-left px-3 py-1.5 text-xs font-medium flex items-center justify-between gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors ${
+                                task.priority === p ? "opacity-50" : ""
+                              }`}
+                            >
+                              <span className="flex items-center gap-2">
+                                <span className={`w-2 h-2 rounded-full ${priorityDotColors[p]}`} />
+                                <span className={`px-1.5 py-0.5 rounded text-[11px] ${priorityStyles[p]}`}>{p}</span>
+                              </span>
+                              <span className="text-slate-500 dark:text-slate-400 font-normal">{priorityLabels[p]}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    {/* Compact row overflow menu (...) */}
+                    <div className="relative flex items-center shrink-0">
                       <button
+                        type="button"
+                        data-testid={`task-actions-btn-${task.id}`}
                         onClick={(e) => {
                           e.stopPropagation();
+                          setOpenLabelDropdown(null);
+                          setOpenLinkDropdown(null);
                           setOpenActionMenu(openActionMenu === task.id ? null : task.id);
                         }}
-                        className="flex items-center justify-center w-7 h-7 text-slate-600 hover:text-slate-600 dark:hover:text-slate-400 transition-colors"
+                        className={`flex items-center justify-center w-7 h-7 rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-200 transition-all ${
+                          openActionMenu === task.id || openLabelDropdown === task.id || openLinkDropdown === task.id
+                            ? "opacity-100 bg-slate-100 dark:bg-slate-800"
+                            : "opacity-100 sm:opacity-50 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                        }`}
                         title="Actions"
+                        aria-label={`Actions for ${task.title}`}
                       >
-                        <Icon name="more_vert" className="text-sm text-slate-600 dark:text-slate-400" />
+                        <Icon name="more_horiz" className="text-base" />
                       </button>
                       {openActionMenu === task.id && (
                         <div
-                          className="absolute right-0 top-full mt-1 z-50 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-1 min-w-[180px]"
+                          data-testid={`task-actions-menu-${task.id}`}
+                          className="absolute right-0 top-full mt-1 z-50 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-1 min-w-[195px]"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <button
+                            type="button"
                             onClick={() => handleSpawnWithGate(task.id, "plan")}
                             disabled={actionLoading === task.id}
-                            className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
+                            className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
                           >
                             <Icon name="description" className="text-sm text-purple-600 dark:text-purple-400" />
                             Plan with an agent
                           </button>
                           <button
+                            type="button"
                             onClick={() => handleSpawnWithGate(task.id, "quick")}
                             disabled={actionLoading === task.id}
-                            className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
+                            className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
                           >
                             <Icon name="bolt" className="text-sm text-amber-600 dark:text-amber-400" />
                             Quick build
                           </button>
-                          <div className="flex items-center w-full hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors">
+                          <div className="flex items-center w-full hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors">
                             <button
+                              type="button"
                               onClick={() => handleSpawnWithGate(task.id, "comprehensive")}
                               disabled={actionLoading === task.id}
                               className="flex-1 text-left px-3 py-1.5 text-xs flex items-center gap-2 text-slate-700 dark:text-slate-300"
@@ -2728,6 +2928,7 @@ export default function Tasks() {
                               Comprehensive build
                             </button>
                             <button
+                              type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setOpenBuildHelp(openBuildHelp === task.id ? null : task.id);
@@ -2762,17 +2963,19 @@ export default function Tasks() {
                           )}
                           {task.status !== 'in_progress' && (
                             <button
+                              type="button"
                               onClick={async () => {
                                 setOpenActionMenu(null);
                                 await api.patch(`/tasks/${task.id}`, { status: 'in_progress' });
                               }}
-                              className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
+                              className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
                             >
                               <Icon name="play_arrow" className="text-sm text-green-600 dark:text-green-400" />
                               Set to in progress
                             </button>
                           )}
                           <button
+                            type="button"
                             data-testid="task-action-create-spec"
                             onClick={async () => {
                               setOpenActionMenu(null);
@@ -2784,10 +2987,6 @@ export default function Tasks() {
                                 );
                                 setBanner(`Spec created from "${task.title}". Opening it…`);
                                 setTimeout(() => setBanner(null), 3000);
-                                // Land on the new draft (the endpoint returns its
-                                // path); the Specs page reads ?highlight= to expand
-                                // and scroll to it. Fall back to the list if the
-                                // path is missing.
                                 navigate(
                                   res?.result
                                     ? `/specs?highlight=${encodeURIComponent(res.result)}`
@@ -2798,31 +2997,92 @@ export default function Tasks() {
                                 setTimeout(() => setBanner(null), 4000);
                               }
                             }}
-                            className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
+                            className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
                           >
                             <Icon name="article" className="text-sm text-blue-600 dark:text-blue-400" />
                             Create Spec
                           </button>
                           <div className="border-t border-slate-200 dark:border-slate-700 my-1" />
+                          <button
+                            type="button"
+                            data-testid={`menu-add-label-${task.id}`}
+                            onClick={() => {
+                              setOpenActionMenu(null);
+                              setOpenLabelDropdown(task.id);
+                            }}
+                            className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
+                          >
+                            <Icon name="label" className="text-sm text-slate-500 dark:text-slate-400" />
+                            Add label
+                          </button>
+                          {(task.label_ids || []).length === 0 && (
+                            <button
+                              type="button"
+                              data-testid={`auto-label-btn-${task.id}`}
+                              onClick={() => {
+                                setOpenActionMenu(null);
+                                autoLabelTask(task.id);
+                              }}
+                              disabled={autoLabelingTaskId === task.id}
+                              className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300 disabled:opacity-50"
+                            >
+                              {autoLabelingTaskId === task.id ? (
+                                <Icon name="hourglass_empty" className="text-sm text-purple-600 dark:text-purple-400 animate-spin" />
+                              ) : (
+                                <Icon name="auto_awesome" className="text-sm text-purple-600 dark:text-purple-400" />
+                              )}
+                              Auto-label
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            data-testid={`menu-add-dependency-${task.id}`}
+                            onClick={() => {
+                              setOpenActionMenu(null);
+                              setLinkTarget("");
+                              setOpenLinkDropdown(task.id);
+                            }}
+                            className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
+                          >
+                            <Icon name="account_tree" className="text-sm text-slate-500 dark:text-slate-400" />
+                            Add dependency
+                          </button>
                           {task.status === "shelved" ? (
                             <button
+                              type="button"
                               data-testid="task-action-resume"
                               onClick={() => unshelveTask(task.id)}
-                              className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
+                              className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
                             >
                               <Icon name="play_arrow" className="text-sm text-green-600 dark:text-green-400" />
                               Resume
                             </button>
                           ) : task.status === "in_progress" ? (
                             <button
+                              type="button"
                               data-testid="task-action-pause"
                               onClick={() => shelveTask(task.id)}
-                              className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
+                              className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
                             >
                               <Icon name="pause" className="text-sm text-slate-600 dark:text-slate-400" />
                               Pause
                             </button>
                           ) : null}
+                          <div className="border-t border-slate-200 dark:border-slate-700 my-1" />
+                          <button
+                            type="button"
+                            data-testid={`delete-task-btn-${task.id}`}
+                            onClick={() => {
+                              setOpenActionMenu(null);
+                              deleteTask(task.id);
+                            }}
+                            className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-red-500/10 transition-colors text-red-600 dark:text-red-400"
+                            title="Delete task permanently"
+                            aria-label={`Delete task ${task.title}`}
+                          >
+                            <Icon name="delete" className="text-sm" />
+                            Delete task
+                          </button>
                           {actionLoading === task.id && (
                             <div className="px-3 py-1 flex items-center gap-2 text-xs text-slate-500">
                               <Icon name="hourglass_empty" className="text-sm animate-spin" />
@@ -2831,75 +3091,56 @@ export default function Tasks() {
                           )}
                         </div>
                       )}
+                      {openLabelDropdown === task.id && renderLabelPickerPopover(task)}
+                      {openLinkDropdown === task.id && renderLinkPickerPopover(task)}
                     </div>
-                    <div className="relative flex flex-col items-center justify-center gap-1 w-8 shrink-0">
-                      {isOldTask(task) && (
-                        <span
-                          role="img"
-                          className="flex text-amber-600 dark:text-amber-400"
-                          title={`Over ${OLD_TASK_DAYS} days old, time to review`}
-                          aria-label={`Over ${OLD_TASK_DAYS} days old, time to review`}
-                        >
-                          <Icon name="error" className="text-base" />
-                        </span>
-                      )}
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setOpenPriorityDropdown(
-                            openPriorityDropdown === task.id ? null : task.id
-                          );
-                        }}
-                        className={`text-xs font-medium px-2 py-0.5 rounded cursor-pointer hover:ring-1 hover:ring-white/30 transition-all ${priorityStyles[task.priority] ?? "bg-slate-500/20 text-slate-600 dark:text-slate-400"}`}
-                        title="Change priority"
-                      >
-                        {task.priority}
-                      </button>
-                      {openPriorityDropdown === task.id && (
-                        <div className="absolute right-0 top-full mt-1 z-50 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-1 min-w-[80px]">
-                          {PRIORITIES.map((p) => (
-                            <button
-                              key={p}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                updatePriority(task.id, p);
-                              }}
-                              className={`w-full text-left px-3 py-1.5 text-xs font-medium flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors ${
-                                task.priority === p ? "opacity-50" : ""
-                              }`}
-                            >
-                              <span className={`w-2 h-2 rounded-full ${priorityDotColors[p]}`} />
-                              <span className={priorityStyles[p]}>{p}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                    <span
-                      aria-hidden="true"
-                      data-testid={`task-delete-divider-${task.id}`}
-                      className="h-4 w-px bg-slate-200 dark:bg-slate-700/80 mx-1 shrink-0"
-                    />
-                    <button
-                      type="button"
-                      data-testid={`delete-task-btn-${task.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        deleteTask(task.id);
-                      }}
-                      className="flex items-center justify-center w-7 h-7 rounded text-slate-500 opacity-60 hover:opacity-100 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors shrink-0"
-                      title="Delete task permanently"
-                      aria-label={`Delete task ${task.title}`}
-                    >
-                      <Icon name="delete" className="text-sm" />
-                    </button>
                   </div>
 
                   {/* Detail panel (Context + Changelog tabs) */}
                   {selectedTaskId === task.id && (
                     <div data-testid="briefing-panel" className="ml-0 sm:ml-8 mt-1 mb-2 bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-blue-500/30 rounded-lg p-3 sm:p-4 text-sm text-slate-700 dark:text-slate-300">
+                      {/* Full untruncated title */}
+                      <div className="flex items-start justify-between gap-3 mb-3">
+                        <h3
+                          data-testid={`task-detail-full-title-${task.id}`}
+                          className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-words leading-snug"
+                        >
+                          {task.title}
+                        </h3>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenActionMenu(null);
+                              setOpenLinkDropdown(null);
+                              setOpenLabelDropdown(openLabelDropdown === task.id ? null : task.id);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-md text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                            title="Add a label"
+                          >
+                            <Icon name="label" className="text-xs" />
+                            <span className="hidden sm:inline">Label</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenActionMenu(null);
+                              setOpenLabelDropdown(null);
+                              setLinkTarget("");
+                              setOpenLinkDropdown(openLinkDropdown === task.id ? null : task.id);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-md text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                            title="Add a dependency"
+                          >
+                            <Icon name="account_tree" className="text-xs" />
+                            <span className="hidden sm:inline">Dependency</span>
+                          </button>
+                        </div>
+                      </div>
                       {/* Action buttons */}
-                      <div className="flex items-center gap-2 mb-3">
+                      <div className="flex items-center flex-wrap gap-2 mb-3">
                         <button
                           onClick={() => handleSpawnWithGate(task.id, "comprehensive")}
                           disabled={actionLoading === task.id}
@@ -3613,6 +3854,146 @@ export default function Tasks() {
                 spawnAgentForTask(taskId, spawnMode);
               }}
             />
+          </div>
+        </div>
+      )}
+
+      {newTaskModalOpen && (
+        <div
+          data-testid="new-task-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="new-task-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !modalSubmitting) setNewTaskModalOpen(false);
+          }}
+        >
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl w-full max-w-lg p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 id="new-task-modal-title" className="text-base font-semibold text-slate-900 dark:text-white">
+                New Task
+              </h2>
+              <button
+                type="button"
+                onClick={() => setNewTaskModalOpen(false)}
+                className="text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white transition-colors"
+                aria-label="Close new task modal"
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="new-task-title-input"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
+                  Title
+                </label>
+                <input
+                  id="new-task-title-input"
+                  data-testid="new-task-modal-title-input"
+                  type="text"
+                  autoFocus
+                  value={modalTitle}
+                  onChange={(e) => setModalTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setNewTaskModalOpen(false);
+                  }}
+                  placeholder="Short, clear task title"
+                  className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="new-task-desc-input"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
+                  Description <span className="font-normal text-slate-400 dark:text-slate-500">(optional)</span>
+                </label>
+                <textarea
+                  id="new-task-desc-input"
+                  data-testid="new-task-modal-description-input"
+                  rows={3}
+                  value={modalDescription}
+                  onChange={(e) => setModalDescription(e.target.value)}
+                  placeholder="Context, acceptance criteria, or notes for an agent..."
+                  className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="new-task-priority-select"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                  >
+                    Priority
+                  </label>
+                  <select
+                    id="new-task-priority-select"
+                    data-testid="new-task-modal-priority-select"
+                    value={modalPriority}
+                    onChange={(e) => setModalPriority(e.target.value)}
+                    className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
+                  >
+                    {PRIORITIES.map((p) => (
+                      <option key={p} value={p}>
+                        {p} ({priorityLabels[p]})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="new-task-dep-input"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                  >
+                    Dependency <span className="font-normal text-slate-400 dark:text-slate-500">(optional)</span>
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label="Dependency relation"
+                      data-testid="new-task-modal-dep-relation"
+                      value={modalDepRelation}
+                      onChange={(e) => setModalDepRelation(e.target.value as "depends-on" | "blocks")}
+                      className="px-2 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:border-blue-500 shrink-0"
+                    >
+                      <option value="depends-on">Blocked by</option>
+                      <option value="blocks">Blocks</option>
+                    </select>
+                    <input
+                      id="new-task-dep-input"
+                      data-testid="new-task-modal-dep-target"
+                      type="text"
+                      value={modalDepTarget}
+                      onChange={(e) => setModalDepTarget(e.target.value)}
+                      placeholder="#3280"
+                      className="w-full min-w-0 px-2.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setNewTaskModalOpen(false)}
+                disabled={modalSubmitting}
+                className="px-3 py-1.5 text-sm text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="new-task-modal-submit"
+                onClick={createFullTask}
+                disabled={modalSubmitting || !modalTitle.trim()}
+                className="px-4 py-1.5 text-sm font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white rounded-lg transition-colors"
+              >
+                {modalSubmitting ? "Creating..." : "Create task"}
+              </button>
+            </div>
           </div>
         </div>
       )}

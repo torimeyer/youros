@@ -1,6 +1,7 @@
 """Tests for unified plan listing on GET /api/specs/plans."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -115,8 +116,17 @@ async def test_list_plans_include_all_returns_saved_repo_and_task_plans_deduped(
     resp = await client.get("/api/specs/plans?include_all=true")
     assert resp.status_code == 200
     data = resp.json()
-    assert set(data.keys()) == {"plans", "task_plans", "total_local_plans", "truncated_count"}
+    assert set(data.keys()) == {
+        "plans",
+        "task_plans",
+        "total_plans",
+        "total_local_plans",
+        "truncated",
+        "truncated_count",
+    }
+    assert data["total_plans"] == 3
     assert data["total_local_plans"] == 3
+    assert data["truncated"] is False
     assert data["truncated_count"] == 0
 
     plans_by_path = {p["path"]: p for p in data["plans"]}
@@ -380,3 +390,132 @@ def test_review_gate_requires_explicit_read_only_flag(monkeypatch):
     assert ro_cmd[pm_idx + 1] == "plan"
     dt_idx = ro_cmd.index("--disallowedTools")
     assert ro_cmd[dt_idx + 1] == "Edit,Write,NotebookEdit"
+
+
+@pytest.mark.asyncio
+async def test_list_plans_include_all_returns_over_200_plans_and_honors_limit(
+    client, tmp_path, monkeypatch
+):
+    """GET /api/specs/plans?include_all=true returns all 215 local plans without a silent 200 cap."""
+    fake_home = tmp_path / "youros_home"
+    saved_dir = fake_home / "plans"
+    saved_dir.mkdir(parents=True)
+
+    base_ts = 1700000000
+    for idx in range(215):
+        plan_file = saved_dir / f"2026-12-28-plan-{idx:03d}.md"
+        plan_file.write_text(f"# Plan Number {idx:03d}\n\nDetails for {idx}.\n", encoding="utf-8")
+        ts = base_ts + idx * 10
+        os.utime(plan_file, (ts, ts))
+
+    monkeypatch.setattr(specs_router, "youros_home", lambda: fake_home)
+    monkeypatch.setattr(projects_router, "get_active_repo_path", lambda: None)
+    monkeypatch.setattr(
+        projects_router, "list_git_repos", AsyncMock(return_value={"repos": []})
+    )
+    monkeypatch.setattr(ostk_module.ostk, "list_docs", AsyncMock(return_value=[]))
+
+    resp = await client.get("/api/specs/plans?include_all=true")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["plans"]) == 215
+    assert data["total_plans"] == 215
+    assert data["total_local_plans"] == 215
+    assert data["truncated"] is False
+    assert data["truncated_count"] == 0
+    # Sorted newest-first by mtime
+    assert data["plans"][0]["filename"] == "2026-12-28-plan-214.md"
+    assert data["plans"][-1]["filename"] == "2026-12-28-plan-000.md"
+
+    # Explicit limit returns top-N newest plans and reports true total and truncation
+    limited_resp = await client.get("/api/specs/plans?include_all=true&limit=25")
+    assert limited_resp.status_code == 200
+    limited = limited_resp.json()
+    assert len(limited["plans"]) == 25
+    assert limited["total_plans"] == 215
+    assert limited["total_local_plans"] == 215
+    assert limited["truncated"] is True
+    assert limited["truncated_count"] == 190
+    assert limited["plans"][0]["filename"] == "2026-12-28-plan-214.md"
+    assert limited["plans"][-1]["filename"] == "2026-12-28-plan-190.md"
+
+
+@pytest.mark.asyncio
+async def test_list_plans_include_all_query_searches_all_local_and_task_plans(
+    client, tmp_path, monkeypatch
+):
+    """GET /api/specs/plans?include_all=true&q=... searches across all plans before applying limits."""
+    fake_home = tmp_path / "youros_home"
+    saved_dir = fake_home / "plans"
+    saved_dir.mkdir(parents=True)
+
+    # Create 210 filler plans with newer mtimes so the target plan is older than position 200.
+    base_ts = 1700000000
+    oldest_target = saved_dir / "2026-01-01-archive-entry.md"
+    oldest_target.write_text(
+        "# Dragonfruit Migration Checklist\n\nLegacy plan body.\n", encoding="utf-8"
+    )
+    os.utime(oldest_target, (base_ts, base_ts))
+
+    for idx in range(210):
+        filler = saved_dir / f"2026-12-28-filler-{idx:03d}.md"
+        filler.write_text(f"# Filler Plan {idx:03d}\n\nRoutine notes.\n", encoding="utf-8")
+        ts = base_ts + (idx + 1) * 10
+        os.utime(filler, (ts, ts))
+
+    repo_dir = tmp_path / "starlight-repo"
+    (repo_dir / "plans").mkdir(parents=True)
+    repo_plan = repo_dir / "plans" / "2026-12-28-roadmap.md"
+    repo_plan.write_text("# Quarterly Roadmap\n\nRepo body.\n", encoding="utf-8")
+    os.utime(repo_plan, (base_ts + 5000, base_ts + 5000))
+
+    transcripts_dir = tmp_path / "ostk_cwd" / "transcripts"
+    transcripts_dir.mkdir(parents=True)
+    (transcripts_dir / "plan-9001.md").write_text(
+        "# Dragonfruit Task Plan\n\nTask body.\n", encoding="utf-8"
+    )
+    (transcripts_dir / "plan-9002.md").write_text(
+        "# Unrelated Task Plan\n\nOther task body.\n", encoding="utf-8"
+    )
+
+    monkeypatch.setattr(specs_router, "youros_home", lambda: fake_home)
+    monkeypatch.setattr(projects_router, "get_active_repo_path", lambda: repo_dir)
+    monkeypatch.setattr(
+        projects_router,
+        "list_git_repos",
+        AsyncMock(
+            return_value={
+                "repos": [
+                    {
+                        "name": "starlight-repo",
+                        "path": str(repo_dir),
+                        "canonical_repo_path": str(repo_dir),
+                    }
+                ]
+            }
+        ),
+    )
+    monkeypatch.setattr(ostk_module.ostk, "cwd", str(tmp_path / "ostk_cwd"))
+    monkeypatch.setattr(ostk_module.ostk, "list_tasks", AsyncMock(return_value=[]))
+
+    # Search by title matches the oldest local plan (past index 200) and matching task plan, even with limit=5.
+    resp = await client.get("/api/specs/plans?include_all=true&q=dragonfruit&limit=5")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["plans"]) == 1
+    assert data["plans"][0]["filename"] == "2026-01-01-archive-entry.md"
+    assert data["plans"][0]["title"] == "Dragonfruit Migration Checklist"
+    assert data["total_plans"] == 1
+    assert data["truncated"] is False
+    assert data["truncated_count"] == 0
+    assert len(data["task_plans"]) == 1
+    assert data["task_plans"][0]["task_id"] == "9001"
+
+    # Search by repo name matches only the repo plan.
+    repo_resp = await client.get("/api/specs/plans?include_all=true&q=starlight-repo")
+    assert repo_resp.status_code == 200
+    repo_data = repo_resp.json()
+    assert len(repo_data["plans"]) == 1
+    assert repo_data["plans"][0]["repo_name"] == "starlight-repo"
+    assert repo_data["total_plans"] == 1
+    assert repo_data["task_plans"] == []

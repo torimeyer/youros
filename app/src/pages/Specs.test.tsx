@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
-import Specs, { displayStatus, SpecBody } from './Specs'
+import Specs, { displayStatus, SpecBody, cleanPreviewSnippet } from './Specs'
 
 vi.mock('../lib/api', () => ({
   api: {
@@ -99,6 +99,22 @@ function renderSpecs() {
   )
 }
 
+function switchToSpecsTab() {
+  fireEvent.click(screen.getByTestId('plan-type-filter-specs'))
+}
+
+function openSpecOverflow(card: Element) {
+  const btn = card.querySelector('[data-testid="spec-overflow-button"]') as HTMLElement
+  expect(btn).not.toBeNull()
+  fireEvent.click(btn)
+}
+
+function openPlanOverflow(card: Element) {
+  const btn = card.querySelector('[data-testid="plan-overflow-button"]') as HTMLElement
+  expect(btn).not.toBeNull()
+  fireEvent.click(btn)
+}
+
 describe('Specs page', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -119,6 +135,7 @@ describe('Specs page', () => {
   it('renders specs from API data', async () => {
     renderSpecs()
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => {
       expect(screen.getByText('onboarding flow')).toBeInTheDocument()
@@ -172,9 +189,12 @@ describe('Specs page', () => {
     })
   })
 
-  it('shows filter tabs with all status counts', async () => {
+  it('shows filter tabs with all status counts on the Specs tab', async () => {
     renderSpecs()
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    // Status pills only appear on the Specs tab
+    expect(screen.queryByTestId('stage-filter-draft')).not.toBeInTheDocument()
+    switchToSpecsTab()
     // Stage filter pills: All, Draft, Ready, In Progress
     expect(screen.getByTestId('stage-filter-all')).toBeInTheDocument()
     expect(screen.getByTestId('stage-filter-draft')).toBeInTheDocument()
@@ -184,8 +204,9 @@ describe('Specs page', () => {
 
   it('complete spec renders StageChip with "Done" not "In Progress"', async () => {
     renderSpecs()
-    // Done specs live behind the history button (→2624).
+    // Done specs live behind the Completed specs button on the Specs tab (→2624).
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('show-history-button'))
     await waitFor(() => expect(screen.getByText('settings page')).toBeInTheDocument())
     const cards = screen.getAllByTestId('spec-card')
@@ -196,11 +217,13 @@ describe('Specs page', () => {
     expect(chip!.textContent).not.toBe('In Progress')
   })
 
-  it('replaces the Done filter pill with the history button (→2624)', async () => {
+  it('replaces the Done filter pill with the Completed specs button (→2624)', async () => {
     renderSpecs()
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    switchToSpecsTab()
     expect(screen.queryByTestId('stage-filter-complete')).not.toBeInTheDocument()
     expect(screen.getByTestId('show-history-button')).toBeInTheDocument()
+    expect(screen.getByTestId('show-history-button').textContent).toContain('Completed specs')
   })
 
   it('New Spec button is always enabled', async () => {
@@ -254,8 +277,9 @@ describe('Specs page', () => {
     renderSpecs()
 
     // settings page has all criteria checked; it is done, so it lives
-    // behind the history button (→2624)
+    // behind the Completed specs button on the Specs tab (→2624)
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('show-history-button'))
     await waitFor(() => expect(screen.getByText('settings page')).toBeInTheDocument())
     const cards = screen.getAllByTestId('spec-card')
@@ -371,7 +395,8 @@ describe('Specs page', () => {
     // now render no action button at all.
     renderSpecs()
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
-    // Done specs live behind the history button (→2624).
+    // Done specs live behind the Completed specs button on the Specs tab (→2624).
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('show-history-button'))
     await waitFor(() => {
       expect(screen.getByText('settings page')).toBeInTheDocument()
@@ -393,6 +418,7 @@ describe('Specs page', () => {
   it('draft card has Promote to Spec button in expanded view', async () => {
     renderSpecs()
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => {
       expect(screen.getByText('onboarding flow')).toBeInTheDocument()
@@ -413,6 +439,7 @@ describe('Specs page', () => {
   it('Promote to Spec calls POST /specs/promote', async () => {
     renderSpecs()
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => {
       expect(screen.getByText('onboarding flow')).toBeInTheDocument()
@@ -464,6 +491,7 @@ describe('Specs page', () => {
 
     renderSpecs()
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => {
       expect(screen.getByText('no ac draft')).toBeInTheDocument()
@@ -515,6 +543,7 @@ describe('Specs page', () => {
 
     renderSpecs()
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => {
       expect(screen.getByText('has ac draft')).toBeInTheDocument()
@@ -556,6 +585,7 @@ describe('Specs page', () => {
 
     renderSpecs()
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => expect(screen.getByText('empty draft')).toBeInTheDocument())
 
@@ -819,7 +849,8 @@ describe('Specs page', () => {
     expect(screen.getByText('onboarding flow')).toBeInTheDocument()
     expect(screen.queryByText('settings page')).not.toBeInTheDocument()
 
-    // Click Draft stage pill
+    // Switch to Specs tab for stage pills, then click Draft stage pill
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-draft'))
     await waitFor(() => expect(screen.getByText('onboarding flow')).toBeInTheDocument())
     expect(screen.queryByText('auth system')).not.toBeInTheDocument()
@@ -861,6 +892,7 @@ describe('Specs page', () => {
 
     renderSpecs()
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => {
       expect(screen.getByText('onboarding flow')).toBeInTheDocument()
@@ -945,10 +977,11 @@ describe('Specs page', () => {
       expect(screen.getByText('auth system')).toBeInTheDocument()
     })
 
-    // Find the trash icon on the auth system card and click it directly.
+    // Open the overflow menu on the auth system card and click Delete.
     const specCards = screen.getAllByTestId('spec-card')
     const authCard = specCards.find((c) => c.textContent?.includes('auth system'))!
-    const deleteBtn = authCard.querySelector('[data-testid="delete-spec-button"]') as HTMLElement
+    openSpecOverflow(authCard)
+    const deleteBtn = screen.getByTestId('delete-spec-button')
     fireEvent.click(deleteBtn)
 
     expect(confirmSpy).not.toHaveBeenCalled()
@@ -973,10 +1006,11 @@ describe('Specs page', () => {
       expect(screen.getByText('auth system')).toBeInTheDocument()
     })
 
-    // Click the pencil icon on the auth system card.
+    // Open the overflow menu on the auth system card and click Rename.
     const specCards = screen.getAllByTestId('spec-card')
     const authCard = specCards.find((c) => c.textContent?.includes('auth system'))!
-    const renameBtn = authCard.querySelector('[data-testid="rename-spec-button"]') as HTMLElement
+    openSpecOverflow(authCard)
+    const renameBtn = screen.getByTestId('rename-spec-button')
     fireEvent.click(renameBtn)
 
     // Input should appear with current title.
@@ -1013,7 +1047,8 @@ describe('Specs page', () => {
 
     const specCards = screen.getAllByTestId('spec-card')
     const authCard = specCards.find((c) => c.textContent?.includes('auth system'))!
-    const renameBtn = authCard.querySelector('[data-testid="rename-spec-button"]') as HTMLElement
+    openSpecOverflow(authCard)
+    const renameBtn = screen.getByTestId('rename-spec-button')
     fireEvent.click(renameBtn)
 
     const input = await screen.findByTestId('rename-spec-input')
@@ -1039,7 +1074,8 @@ describe('Specs page', () => {
     })
     const specCards = screen.getAllByTestId('spec-card')
     const authCard = specCards.find((c) => c.textContent?.includes('auth system'))!
-    const deleteBtn = authCard.querySelector('[data-testid="delete-spec-button"]') as HTMLElement
+    openSpecOverflow(authCard)
+    const deleteBtn = screen.getByTestId('delete-spec-button')
 
     vi.useFakeTimers()
     try {
@@ -1490,14 +1526,11 @@ describe('Specs page', () => {
       expect(screen.getByText('auth system')).toBeInTheDocument()
     })
 
-    // The delete button is directly on each card, reachable by its accessible name.
-    const deleteBtns = screen.getAllByRole('button', { name: 'Delete spec' })
-    expect(deleteBtns.length).toBeGreaterThan(0)
-
-    // Find the one on the auth system card.
-    const authDeleteBtn = deleteBtns.find((b) =>
-      b.closest('[data-testid="spec-card"]')?.textContent?.includes('auth system')
-    )!
+    // Open the overflow menu on the auth system card and click Delete spec.
+    const specCards = screen.getAllByTestId('spec-card')
+    const authCard = specCards.find((c) => c.textContent?.includes('auth system'))!
+    openSpecOverflow(authCard)
+    const authDeleteBtn = screen.getByRole('menuitem', { name: 'Delete spec' })
     fireEvent.click(authDeleteBtn)
 
     // window.confirm was never called. The in-app Undo toast appears.
@@ -1579,7 +1612,8 @@ describe('Specs page real-time bus', () => {
 
     const specCards = screen.getAllByTestId('spec-card')
     const authCard = specCards.find((c) => c.textContent?.includes('auth system'))!
-    const deleteBtn = authCard.querySelector('[data-testid="delete-spec-button"]') as HTMLElement
+    openSpecOverflow(authCard)
+    const deleteBtn = screen.getByTestId('delete-spec-button')
     fireEvent.click(deleteBtn)
 
     // Optimistic removal: spec is gone from the list.
@@ -1659,8 +1693,9 @@ describe('Specs page real-time bus', () => {
       expect(screen.getByText('auth system')).toBeInTheDocument()
     })
 
-    // Default stage filter is "all". Confirm the In Progress pill does NOT yet
+    // Switch to Specs tab; default stage filter is "all". Confirm the In Progress pill does NOT yet
     // have selected styling before Build fires.
+    switchToSpecsTab()
     const inProgressTabBefore = screen.getByTestId('stage-filter-in_progress')
     expect(inProgressTabBefore.className).not.toContain('bg-blue-600')
     expect(inProgressTabBefore).toHaveAttribute('aria-pressed', 'false')
@@ -1863,9 +1898,10 @@ function renderSpecsWithStageData(extraDocs: object[] = []) {
 describe('FR-008: stage filter pills', () => {
   beforeEach(() => { vi.clearAllMocks() })
 
-  it('renders stage filter pills for all four stages', async () => {
+  it('renders stage filter pills for all four stages on the Specs tab', async () => {
     renderSpecsWithStageData()
     await waitFor(() => expect(screen.getByText('payment flow')).toBeInTheDocument())
+    switchToSpecsTab()
     expect(screen.getByTestId('stage-filter-all')).toBeInTheDocument()
     expect(screen.getByTestId('stage-filter-draft')).toBeInTheDocument()
     expect(screen.getByTestId('stage-filter-ready')).toBeInTheDocument()
@@ -1883,6 +1919,7 @@ describe('FR-008: stage filter pills', () => {
   it('clicking All shows every spec', async () => {
     renderSpecsWithStageData()
     await waitFor(() => expect(screen.getByText('payment flow')).toBeInTheDocument())
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => {
       expect(screen.getByText('empty idea')).toBeInTheDocument()
@@ -1893,6 +1930,7 @@ describe('FR-008: stage filter pills', () => {
   it('clicking Draft shows only draft-stage specs', async () => {
     renderSpecsWithStageData()
     await waitFor(() => expect(screen.getByText('payment flow')).toBeInTheDocument())
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-draft'))
     await waitFor(() => expect(screen.getByText('empty idea')).toBeInTheDocument())
     expect(screen.queryByText('payment flow')).not.toBeInTheDocument()
@@ -1901,6 +1939,7 @@ describe('FR-008: stage filter pills', () => {
 
   it('each spec card renders a stage chip with the doc stage', async () => {
     renderSpecsWithStageData()
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => expect(screen.getAllByTestId('stage-chip').length).toBeGreaterThan(0))
     const chips = screen.getAllByTestId('stage-chip').map(c => c.textContent)
@@ -1916,6 +1955,7 @@ describe('FR-010: empty draft tag', () => {
 
   it('shows Empty draft tag on an empty spec', async () => {
     renderSpecsWithStageData([mockHusk1])
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => expect(screen.getByText('stale draft a')).toBeInTheDocument())
     expect(screen.getByTestId('husk-tag')).toBeInTheDocument()
@@ -1923,6 +1963,7 @@ describe('FR-010: empty draft tag', () => {
 
   it('Empty draft tag title shows husk_reason', async () => {
     renderSpecsWithStageData([mockHusk1])
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => expect(screen.getByTestId('husk-tag')).toBeInTheDocument())
     expect(screen.getByTestId('husk-tag').getAttribute('title')).toBe('no acceptance criteria found')
@@ -1934,12 +1975,14 @@ describe('FR-011: bulk delete empty drafts', () => {
 
   it('shows delete empty drafts button when 2 or more empty drafts are visible', async () => {
     renderSpecsWithStageData([mockHusk1, mockHusk2])
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => expect(screen.getByTestId('delete-all-husks-button')).toBeInTheDocument())
   })
 
   it('does NOT show delete empty drafts button when fewer than 2 empty drafts are visible', async () => {
     renderSpecsWithStageData([mockHusk1])
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => expect(screen.getByText('stale draft a')).toBeInTheDocument())
     expect(screen.queryByTestId('delete-all-husks-button')).not.toBeInTheDocument()
@@ -1949,6 +1992,7 @@ describe('FR-011: bulk delete empty drafts', () => {
     const mockedApiDelete = vi.mocked(api.delete)
     mockedApiDelete.mockResolvedValue(undefined)
     renderSpecsWithStageData([mockHusk1, mockHusk2])
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => expect(screen.getByTestId('delete-all-husks-button')).toBeInTheDocument())
     fireEvent.click(screen.getByTestId('delete-all-husks-button'))
@@ -2591,6 +2635,7 @@ describe('E2E journey: specs list → pick → build (→1925 →1926 →1927)',
     renderSpecs()
 
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
 
     // auth-system has task_summary: { total: 2, open: 2, closed: 0 }
@@ -2614,6 +2659,7 @@ describe('E2E journey: specs list → pick → build (→1925 →1926 →1927)',
     })
     renderSpecs()
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
     await waitFor(() => expect(screen.getByText('auth system')).toBeInTheDocument())
 
@@ -2633,6 +2679,7 @@ describe('E2E journey: specs list → pick → build (→1925 →1926 →1927)',
 
     // Wait for API to load, then show all stages
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('stage-filter-all'))
 
     await waitFor(() => expect(screen.getByText('auth system')).toBeInTheDocument())
@@ -2641,7 +2688,8 @@ describe('E2E journey: specs list → pick → build (→1925 →1926 →1927)',
     const authCard = cards.find(c => c.textContent?.includes('auth system'))!
     expect(authCard).toBeDefined()
 
-    const reviewBtn = authCard.querySelector('[data-testid="review-spec-button"]') as HTMLButtonElement
+    openSpecOverflow(authCard)
+    const reviewBtn = screen.getByTestId('review-spec-button') as HTMLButtonElement
     expect(reviewBtn).not.toBeNull()
 
     // Modal is not visible yet
@@ -2686,6 +2734,7 @@ describe('E2E journey: specs list → pick → build (→1925 →1926 →1927)',
     it('shows drift action buttons when spec has unacknowledged drift', async () => {
       renderSpecs()
       await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+      switchToSpecsTab()
       fireEvent.click(screen.getByTestId('stage-filter-all'))
       await waitFor(() => expect(screen.getByText('auth system')).toBeInTheDocument())
 
@@ -2708,6 +2757,7 @@ describe('E2E journey: specs list → pick → build (→1925 →1926 →1927)',
 
       renderSpecs()
       await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+      switchToSpecsTab()
       fireEvent.click(screen.getByTestId('stage-filter-all'))
       await waitFor(() => expect(screen.getByText('auth system')).toBeInTheDocument())
 
@@ -2734,6 +2784,7 @@ describe('E2E journey: specs list → pick → build (→1925 →1926 →1927)',
 
       renderSpecs()
       await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+      switchToSpecsTab()
       fireEvent.click(screen.getByTestId('stage-filter-all'))
       await waitFor(() => expect(screen.getByText('auth system')).toBeInTheDocument())
 
@@ -2875,7 +2926,8 @@ describe('Done with unchecked criteria (→2231-→2234)', () => {
   })
 
   async function expandCard(title: string) {
-    // Done specs live behind the history button (→2624).
+    // Done specs live behind the Completed specs button on the Specs tab (→2624).
+    switchToSpecsTab()
     fireEvent.click(await screen.findByTestId('show-history-button'))
     await waitFor(() => {
       expect(screen.getByText(title)).toBeInTheDocument()
@@ -2918,6 +2970,7 @@ describe('Done with unchecked criteria (→2231-→2234)', () => {
   // done-with-unchecked, and there is exactly one such indicator.
   it('collapsed card shows one unchecked-count warning only for done-with-unchecked (→2232, →2966)', async () => {
     renderSpecs()
+    switchToSpecsTab()
     fireEvent.click(await screen.findByTestId('show-history-button'))
     await waitFor(() => {
       expect(screen.getByText('half done spec')).toBeInTheDocument()
@@ -2940,6 +2993,7 @@ describe('Done with unchecked criteria (→2231-→2234)', () => {
   // →2234: information, never a refusal. The spec still reads as Done.
   it('stage chip still says Done even with unchecked criteria (→2234)', async () => {
     renderSpecs()
+    switchToSpecsTab()
     fireEvent.click(await screen.findByTestId('show-history-button'))
     await waitFor(() => {
       expect(screen.getByText('half done spec')).toBeInTheDocument()
@@ -3035,7 +3089,8 @@ describe('→2601: Resume from end on completed specs', () => {
 
   async function expandCompletedCard() {
     renderSpecs()
-    // Done specs live behind the history button (→2624).
+    // Done specs live behind the Completed specs button on the Specs tab (→2624).
+    switchToSpecsTab()
     fireEvent.click(await screen.findByTestId('show-history-button'))
     await waitFor(() => expect(screen.getByText('settings page')).toBeInTheDocument())
     const cards = screen.getAllByTestId('spec-card')
@@ -3111,35 +3166,39 @@ describe('→2624: done specs behind the history button', () => {
     expect(screen.queryByTestId('stage-filter-complete')).not.toBeInTheDocument()
   })
 
-  it('Show history reveals done specs and flips to Hide history', async () => {
+  it('Completed specs toggles done specs on and off', async () => {
     renderSpecs()
     await waitFor(() => expect(screen.getByText('auth system')).toBeInTheDocument())
+    switchToSpecsTab()
     const btn = screen.getByTestId('show-history-button')
-    expect(btn.textContent).toContain('Show history')
+    expect(btn.textContent).toContain('Completed specs')
+    expect(btn).toHaveAttribute('aria-pressed', 'false')
 
     fireEvent.click(btn)
     await waitFor(() => expect(screen.getByText('settings page')).toBeInTheDocument())
     // Only done specs render while history is shown.
     expect(screen.queryByText('auth system')).not.toBeInTheDocument()
-    // The same button now offers the way back.
-    expect(btn.textContent).toContain('Hide history')
+    // The same button now shows active state.
+    expect(btn.textContent).toContain('Completed specs')
+    expect(btn).toHaveAttribute('aria-pressed', 'true')
 
     fireEvent.click(btn)
     await waitFor(() => expect(screen.getByText('auth system')).toBeInTheDocument())
     expect(screen.queryByText('settings page')).not.toBeInTheDocument()
+    expect(btn).toHaveAttribute('aria-pressed', 'false')
   })
 
-  it('deep link (?focus=) to a done spec opens the history view automatically', async () => {
+  it('deep link (?focus=) to a done spec opens the Completed specs view automatically', async () => {
     render(
       <MemoryRouter initialEntries={['/specs?focus=docs%2Fspec%2Fsettings-page.md']}>
         <Specs />
       </MemoryRouter>
     )
     await waitFor(() => expect(screen.getByText('settings page')).toBeInTheDocument())
-    expect(screen.getByTestId('show-history-button').textContent).toContain('Hide history')
+    expect(screen.getByTestId('show-history-button')).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('deep link (?expand=) to a done spec opens history and expands it', async () => {
+  it('deep link (?expand=) to a done spec opens Completed specs and expands it', async () => {
     render(
       <MemoryRouter initialEntries={['/specs?expand=docs%2Fspec%2Fsettings-page.md']}>
         <Specs />
@@ -3147,7 +3206,7 @@ describe('→2624: done specs behind the history button', () => {
     )
     await waitFor(() => expect(screen.getByText('settings page')).toBeInTheDocument())
     await waitFor(() => expect(screen.getByTestId('spec-detail')).toBeInTheDocument())
-    expect(screen.getByTestId('show-history-button').textContent).toContain('Hide history')
+    expect(screen.getByTestId('show-history-button')).toHaveAttribute('aria-pressed', 'true')
   })
 })
 
@@ -3205,7 +3264,8 @@ describe('→2959: API status warning on done specs', () => {
 
   it('shows the API status_warning sentence verbatim, in warning styling', async () => {
     renderSpecs()
-    // Done specs live behind the history button (→2624).
+    // Done specs live behind the Completed specs button on the Specs tab (→2624).
+    switchToSpecsTab()
     fireEvent.click(await screen.findByTestId('show-history-button'))
     await waitFor(() => expect(screen.getByText('contradicted spec')).toBeInTheDocument())
     const cards = screen.getAllByTestId('spec-card')
@@ -3222,6 +3282,7 @@ describe('→2959: API status warning on done specs', () => {
 
   it('renders no warning for a spec without the field', async () => {
     renderSpecs()
+    switchToSpecsTab()
     fireEvent.click(await screen.findByTestId('show-history-button'))
     await waitFor(() => expect(screen.getByText('clean done spec')).toBeInTheDocument())
     const cards = screen.getAllByTestId('spec-card')
@@ -3300,6 +3361,7 @@ describe('→3107: Specs History shows all completed specs across statuses and d
     expect(screen.queryByText('Finished Done Spec')).not.toBeInTheDocument()
     expect(screen.queryByText('Finished Shipped Spec')).not.toBeInTheDocument()
 
+    switchToSpecsTab()
     const historyBtn = screen.getByTestId('show-history-button')
     expect(historyBtn.textContent).toContain('7')
 
@@ -3339,6 +3401,7 @@ describe('→3107: Specs History shows all completed specs across statuses and d
     })
 
     renderSpecs()
+    switchToSpecsTab()
     const historyBtn = await screen.findByTestId('show-history-button')
     await waitFor(() => expect(historyBtn.textContent).toContain('30'))
 
@@ -3537,6 +3600,7 @@ describe('Specs cross-session delivery sync and receipt polish', () => {
     expect(deliveryBadge.className).toContain('text-amber-800')
 
     // Completed spec in history should NOT show Ready for review badge
+    switchToSpecsTab()
     fireEvent.click(screen.getByTestId('show-history-button'))
     await waitFor(() => expect(screen.getByText('Completed Repo Spec')).toBeInTheDocument())
     expect(screen.getByTestId('spec-repo-pill')).toHaveTextContent('web-app')
@@ -3574,6 +3638,7 @@ describe('Specs cross-session delivery sync and receipt polish', () => {
     renderSpecs()
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
 
+    fireEvent.click(screen.getByTestId('import-menu-button'))
     fireEvent.click(screen.getByTestId('import-from-plan-button'))
 
     await waitFor(() => {
@@ -3754,7 +3819,7 @@ describe('Unified Plans view', () => {
     expect(screen.queryByText('Fix login redirect loop')).not.toBeInTheDocument()
   })
 
-  it('renders Task plan and Local plan badges, expandable markdown body, Track as Spec, and Open in Workspace link', async () => {
+  it('renders distinct plan-type icons, expandable markdown body, overflow menu Track as Spec, and direct title click to Workspace', async () => {
     function ChatLocationProbe() {
       const loc = useLocation()
       return <div data-testid="chat-route-probe">{`${loc.pathname}${loc.search}`}</div>
@@ -3774,11 +3839,13 @@ describe('Unified Plans view', () => {
       expect(screen.getByText('Unified Plans View Rollout')).toBeInTheDocument()
     })
 
-    const badges = screen.getAllByTestId('plan-type-badge').map((el) => el.textContent)
-    expect(badges).toContain('Task plan')
-    expect(badges).toContain('Local plan')
+    // Distinct non-clashing icons replace repeated pill badges
+    expect(screen.queryAllByTestId('plan-type-badge')).toHaveLength(0)
+    expect(screen.getAllByTestId('plan-type-icon-spec').length).toBeGreaterThan(0)
+    expect(screen.getByTestId('plan-type-icon-task_plan')).toBeInTheDocument()
+    expect(screen.getByTestId('plan-type-icon-local_plan')).toBeInTheDocument()
 
-    // Expand the Task plan card and verify markdown body renders
+    // Expand the Task plan row and verify markdown body renders
     const planCards = screen.getAllByTestId('plan-card')
     const taskPlanCard = planCards.find((c) => c.textContent?.includes('Fix login redirect loop'))!
     const localPlanCard = planCards.find((c) => c.textContent?.includes('Unified Plans View Rollout'))!
@@ -3786,10 +3853,11 @@ describe('Unified Plans view', () => {
     fireEvent.click(taskPlanCard.querySelector('[data-testid="plan-card-header"]')!)
     expect(screen.getByText('Inspect auth middleware')).toBeInTheDocument()
 
-    // Local plan has Track as Spec button; clicking posts to /specs/from-plan
-    const trackBtn = localPlanCard.querySelector('[data-testid="track-plan-as-spec-button"]') as HTMLButtonElement
+    // Local plan overflow menu has Track as Spec; clicking posts to /specs/from-plan
+    openPlanOverflow(localPlanCard)
+    const trackBtn = screen.getByTestId('track-plan-as-spec-button') as HTMLButtonElement
     expect(trackBtn).not.toBeNull()
-    expect(trackBtn.textContent).toBe('Track as Spec')
+    expect(trackBtn.textContent).toContain('Track as Spec')
     fireEvent.click(trackBtn)
 
     await waitFor(() => {
@@ -3799,16 +3867,209 @@ describe('Unified Plans view', () => {
       })
     })
 
-    // Clicking Open in Workspace navigates to /chat?file=<encoded path>
-    const openBtn = taskPlanCard.querySelector('[data-testid="open-plan-workspace-button"]') as HTMLButtonElement
-    expect(openBtn).not.toBeNull()
-    expect(openBtn.textContent).toContain('Open in Workspace')
-    fireEvent.click(openBtn)
+    // Clicking the plan title navigates directly to /chat?file=<encoded path>
+    const titleBtn = taskPlanCard.querySelector('[data-testid="plan-title-button"]') as HTMLButtonElement
+    expect(titleBtn).not.toBeNull()
+    fireEvent.click(titleBtn)
 
     await waitFor(() => {
       expect(screen.getByTestId('chat-route-probe')).toHaveTextContent(
         `/chat?file=${encodeURIComponent('transcripts/plan-fix-login.md')}`
       )
     })
+  })
+})
+
+describe('Plans page redesign', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  it('shows a loading skeleton instead of flashing "No specs yet" while plans are loading', async () => {
+    let resolveSpecs!: (val: unknown) => void
+    let resolvePlans!: (val: unknown) => void
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs') return new Promise((r) => { resolveSpecs = r })
+      if (path === '/specs/plans?include_all=true') return new Promise((r) => { resolvePlans = r })
+      if (path === '/specs/templates') return Promise.resolve({ templates: [] })
+      return Promise.resolve({})
+    })
+
+    renderSpecs()
+
+    // While both requests are pending, skeleton is visible and empty state never flashes
+    expect(screen.getByTestId('plans-loading-skeleton')).toBeInTheDocument()
+    expect(screen.queryByText('No specs yet')).not.toBeInTheDocument()
+
+    // Even if /specs resolves empty while /specs/plans is still loading, still no flash
+    resolveSpecs({ docs: [] })
+    await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+    expect(screen.getByTestId('plans-loading-skeleton')).toBeInTheDocument()
+    expect(screen.queryByText('No specs yet')).not.toBeInTheDocument()
+
+    // Once /specs/plans resolves empty too, empty state appears
+    resolvePlans({ plans: [], task_plans: [] })
+    await waitFor(() => expect(screen.getByText('No specs yet')).toBeInTheDocument())
+    expect(screen.queryByTestId('plans-loading-skeleton')).not.toBeInTheDocument()
+  })
+
+  it('scopes status filter pills and Completed specs toggle strictly to the Specs tab', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs') return Promise.resolve(mockDocsResponse)
+      if (path === '/specs/plans?include_all=true') {
+        return Promise.resolve({
+          plans: [
+            {
+              filename: '2026-04-12-local.md',
+              path: '/workspace/plans/2026-04-12-local.md',
+              title: 'Local Plan Alpha',
+              modified_at: '2026-04-12T10:00:00Z',
+              plan_type: 'local_plan',
+            },
+          ],
+          task_plans: [],
+        })
+      }
+      if (path === '/specs/templates') return Promise.resolve({ templates: [] })
+      return Promise.resolve({})
+    })
+
+    renderSpecs()
+    await waitFor(() => expect(screen.getByText('Local Plan Alpha')).toBeInTheDocument())
+
+    // Hidden on All tab
+    expect(screen.queryByTestId('stage-filter-draft')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('stage-filter-ready')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('stage-filter-in_progress')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('show-history-button')).not.toBeInTheDocument()
+
+    // Visible on Specs tab
+    switchToSpecsTab()
+    expect(screen.getByTestId('stage-filter-draft')).toBeInTheDocument()
+    expect(screen.getByTestId('stage-filter-ready')).toBeInTheDocument()
+    expect(screen.getByTestId('stage-filter-in_progress')).toBeInTheDocument()
+    expect(screen.getByTestId('show-history-button')).toHaveTextContent('Completed specs')
+
+    // Hidden on Task plans and Local plans tabs
+    fireEvent.click(screen.getByTestId('plan-type-filter-task_plans'))
+    expect(screen.queryByTestId('stage-filter-draft')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('plan-type-filter-local_plans'))
+    expect(screen.queryByTestId('stage-filter-draft')).not.toBeInTheDocument()
+  })
+
+  it('supports searching plans, sorting (Last updated, Created, A to Z), and date grouping', async () => {
+    const now = new Date()
+    const todayIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0).toISOString()
+    const yesterdayIso = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12, 0, 0).toISOString()
+    const olderIso = '2025-01-10T12:00:00Z'
+
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs') {
+        return Promise.resolve({
+          docs: [
+            {
+              path: 'docs/draft/zebra.md',
+              filename: 'zebra.md',
+              title: 'Zebra Migration',
+              status: 'draft',
+              created_at: todayIso,
+              promoted_at: '',
+              body: '> **Goal:** Clean up `app/src/pages/Specs.tsx` and `/Users/dev/notes.md` quickly.',
+            },
+          ],
+        })
+      }
+      if (path === '/specs/plans?include_all=true') {
+        return Promise.resolve({
+          plans: [
+            {
+              filename: 'alpha.md',
+              path: '/workspace/plans/alpha.md',
+              title: 'Alpha Rollout',
+              created_at: olderIso,
+              modified_at: yesterdayIso,
+              plan_type: 'local_plan',
+              body: '## Summary\nShip the alpha build.',
+            },
+            {
+              filename: 'middle.md',
+              path: '/workspace/plans/middle.md',
+              title: 'Middle Cleanup',
+              created_at: olderIso,
+              modified_at: olderIso,
+              plan_type: 'local_plan',
+              body: 'Archive stale scripts.',
+            },
+          ],
+          task_plans: [],
+          total_plans: 18,
+        })
+      }
+      if (path === '/specs/templates') return Promise.resolve({ templates: [] })
+      return Promise.resolve({})
+    })
+
+    renderSpecs()
+    await waitFor(() => expect(screen.getByText('Zebra Migration')).toBeInTheDocument())
+
+    // Real total counts in tabs use total_plans when provided
+    expect(screen.getByTestId('plan-type-filter-local_plans')).toHaveTextContent('18')
+    expect(screen.getByTestId('plan-type-filter-specs')).toHaveTextContent('1')
+    expect(screen.getByTestId('plan-type-filter-all')).toHaveTextContent('19')
+
+    // Date groups render non-empty buckets (Today, Yesterday, Earlier) and omit empty This week
+    expect(screen.getByTestId('plan-date-group-today')).toBeInTheDocument()
+    expect(screen.getByTestId('plan-date-group-yesterday')).toBeInTheDocument()
+    expect(screen.queryByTestId('plan-date-group-this_week')).not.toBeInTheDocument()
+    expect(screen.getByTestId('plan-date-group-earlier')).toBeInTheDocument()
+
+    // Preview strips markdown markers and file paths
+    expect(screen.getByText('Goal: Clean up and quickly.')).toBeInTheDocument()
+
+    // Switching sort to A to Z renders a flat list without date headings in alphabetical order
+    fireEvent.change(screen.getByTestId('plans-sort-select'), { target: { value: 'alpha' } })
+    expect(screen.getByTestId('plans-flat-list')).toBeInTheDocument()
+    expect(screen.queryByTestId('plan-date-group-today')).not.toBeInTheDocument()
+
+    const flatText = screen.getByTestId('plans-flat-list').textContent || ''
+    expect(flatText.indexOf('Alpha Rollout')).toBeLessThan(flatText.indexOf('Middle Cleanup'))
+    expect(flatText.indexOf('Middle Cleanup')).toBeLessThan(flatText.indexOf('Zebra Migration'))
+
+    // Search filters across all visible plan types
+    const searchInput = screen.getByTestId('plans-search-input')
+    fireEvent.change(searchInput, { target: { value: 'Alpha' } })
+    expect(screen.getByText('Alpha Rollout')).toBeInTheDocument()
+    expect(screen.queryByText('Zebra Migration')).not.toBeInTheDocument()
+    expect(screen.queryByText('Middle Cleanup')).not.toBeInTheDocument()
+
+    // Zero matches shows search empty state
+    fireEvent.change(searchInput, { target: { value: 'no-such-plan-xyz' } })
+    expect(screen.getByText('No matching plans')).toBeInTheDocument()
+  })
+
+  it('combines Import from plan and Import spec file into one Import dropdown menu', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs') return Promise.resolve({ docs: [] })
+      if (path === '/specs/plans?include_all=true') return Promise.resolve({ plans: [], task_plans: [] })
+      if (path === '/specs/templates') return Promise.resolve({ templates: [] })
+      return Promise.resolve({})
+    })
+
+    renderSpecs()
+    await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/specs'))
+
+    expect(screen.queryByTestId('import-menu')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('import-menu-button'))
+    expect(screen.getByTestId('import-menu')).toBeInTheDocument()
+    expect(screen.getByTestId('import-from-plan-button')).toBeInTheDocument()
+    expect(screen.getByTestId('import-spec-button')).toBeInTheDocument()
+  })
+
+  it('cleanPreviewSnippet strips raw markdown and file paths cleanly', () => {
+    expect(
+      cleanPreviewSnippet('> **Heads up:** Check `app/src/pages/Specs.tsx:42` and [docs](https://example.com).')
+    ).toBe('Heads up: Check and docs.')
+    expect(cleanPreviewSnippet('### Simple Heading')).toBe('Simple Heading')
   })
 })

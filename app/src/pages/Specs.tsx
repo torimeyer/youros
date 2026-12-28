@@ -105,6 +105,7 @@ interface PlanCandidate {
   name?: string;
   path: string;
   title?: string;
+  created_at?: string;
   modified_at?: string;
   updated_at?: string;
   already_tracked_spec_id?: string | null;
@@ -122,6 +123,44 @@ interface PlanCandidate {
 }
 
 type PlanTypeFilter = "all" | "specs" | "task_plans" | "local_plans";
+type PlanSortBy = "updated" | "created" | "alpha";
+type DateGroupId = "today" | "yesterday" | "this_week" | "earlier";
+
+const DATE_GROUP_ORDER: { id: DateGroupId; label: string }[] = [
+  { id: "today", label: "Today" },
+  { id: "yesterday", label: "Yesterday" },
+  { id: "this_week", label: "This week" },
+  { id: "earlier", label: "Earlier" },
+];
+
+export function cleanPreviewSnippet(raw: string): string {
+  if (!raw) return "";
+  return raw
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)+/, "")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/(^|\s)\*([^*\s][^*]*?)\*(?=\s|[.,;:!?]|$)/g, "$1$2")
+    .replace(/[#`>]+/g, " ")
+    .replace(/(?:~\/|\/|[a-zA-Z0-9_.-]+\/)[a-zA-Z0-9_./-]+\.[a-zA-Z0-9]{1,8}(?::\d+(?:-\d+)?)?/g, " ")
+    .replace(/(?:~\/|\/(?:Users|home|var|tmp|etc|opt|workspace)\/)[^\s,.;:!?)]+/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .trim();
+}
+
+function getDateGroupId(timestampMs: number, now: Date = new Date()): DateGroupId {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return "earlier";
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterdayStart = todayStart - 24 * 60 * 60 * 1000;
+  const thisWeekStart = todayStart - 6 * 24 * 60 * 60 * 1000;
+  if (timestampMs >= todayStart) return "today";
+  if (timestampMs >= yesterdayStart) return "yesterday";
+  if (timestampMs >= thisWeekStart) return "this_week";
+  return "earlier";
+}
 
 function getPlanCategory(plan: PlanCandidate): "task_plan" | "local_plan" {
   const hint = (plan.plan_type || plan.kind || plan.category || plan.source || "").toLowerCase();
@@ -137,9 +176,50 @@ function getPlanCategory(plan: PlanCandidate): "task_plan" | "local_plan" {
   return "local_plan";
 }
 
+function PlanTypeIcon({ kind }: { kind: "spec" | "task_plan" | "local_plan" }) {
+  if (kind === "spec") {
+    return (
+      <span
+        className="inline-flex items-center justify-center flex-shrink-0 text-pink-500 dark:text-[#F472B6]"
+        title="Spec"
+        aria-label="Spec"
+        data-testid="plan-type-icon-spec"
+      >
+        <Icon name="fact_check" size={16} />
+      </span>
+    );
+  }
+  if (kind === "task_plan") {
+    return (
+      <span
+        className="inline-flex items-center justify-center flex-shrink-0 text-purple-500 dark:text-[#A78BFA]"
+        title="Task plan"
+        aria-label="Task plan"
+        data-testid="plan-type-icon-task_plan"
+      >
+        <Icon name="account_tree" size={16} />
+      </span>
+    );
+  }
+  return (
+    <span
+      className="inline-flex items-center justify-center flex-shrink-0 text-slate-400 dark:text-[#94A3B8]"
+      title="Local plan"
+      aria-label="Local plan"
+      data-testid="plan-type-icon-local_plan"
+    >
+      <Icon name="description" size={16} />
+    </span>
+  );
+}
+
 interface SpecPlansResponse {
   plans?: PlanCandidate[];
   task_plans?: PlanCandidate[];
+  total_plans?: number;
+  total_local_plans?: number;
+  total_task_plans?: number;
+  truncated_count?: number;
 }
 
 function getRepoBasename(repoPath?: string): string {
@@ -208,6 +288,31 @@ function getSpecSortTimeMs(doc: Spec): number {
   const created = doc.created_at ? Date.parse(doc.created_at) : NaN;
   if (Number.isFinite(created) && created > 0) return created;
   return doc.updated_at_ms ?? 0;
+}
+
+function getSpecUpdatedMs(doc: Spec): number {
+  if (typeof doc.updated_at_ms === "number" && Number.isFinite(doc.updated_at_ms) && doc.updated_at_ms > 0) {
+    return doc.updated_at_ms;
+  }
+  return getSpecSortTimeMs(doc);
+}
+
+function getSpecCreatedMs(doc: Spec): number {
+  const created = doc.created_at ? Date.parse(doc.created_at) : NaN;
+  if (Number.isFinite(created) && created > 0) return created;
+  return getSpecUpdatedMs(doc);
+}
+
+function getPlanUpdatedMs(plan: PlanCandidate): number {
+  const raw = plan.modified_at || plan.updated_at || plan.created_at || "";
+  const parsed = raw ? Date.parse(raw) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function getPlanCreatedMs(plan: PlanCandidate): number {
+  const raw = plan.created_at || plan.modified_at || plan.updated_at || "";
+  const parsed = raw ? Date.parse(raw) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
 // Map legacy "spec" status to "ready" and all completed synonyms to "complete"
@@ -730,11 +835,54 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const [editRevision, setEditRevision] = useState<number | undefined>(undefined);
   const [editSaving, setEditSaving] = useState(false);
   const [historyQuery, setHistoryQuery] = useState("");
+  const [plansQuery, setPlansQuery] = useState("");
+  const [sortBy, setSortBy] = useState<PlanSortBy>("updated");
+  const [showImportMenu, setShowImportMenu] = useState(false);
+  const importMenuRef = useRef<HTMLDivElement | null>(null);
+  const [openOverflowKey, setOpenOverflowKey] = useState<string | null>(null);
+  const [loadingDocs, setLoadingDocs] = useState(() => readSpecsCache().length === 0);
+  const [loadingInitialPlans, setLoadingInitialPlans] = useState(true);
+  const [planCountsMeta, setPlanCountsMeta] = useState<{
+    total_plans?: number;
+    total_local_plans?: number;
+    total_task_plans?: number;
+  }>({});
   const [showPlanImport, setShowPlanImport] = useState(false);
   const [planCandidates, setPlanCandidates] = useState<PlanCandidate[]>([]);
   const [loadingPlans, setLoadingPlans] = useState(false);
   const [importingPlanPath, setImportingPlanPath] = useState<string | null>(null);
   const [planImportError, setPlanImportError] = useState("");
+
+  useEffect(() => {
+    if (!showImportMenu && !openOverflowKey) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (
+        showImportMenu &&
+        importMenuRef.current &&
+        !importMenuRef.current.contains(e.target as Node)
+      ) {
+        setShowImportMenu(false);
+      }
+      if (openOverflowKey) {
+        const target = e.target as HTMLElement | null;
+        if (!target?.closest('[data-overflow-container="true"]')) {
+          setOpenOverflowKey(null);
+        }
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowImportMenu(false);
+        setOpenOverflowKey(null);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showImportMenu, openOverflowKey]);
 
   // Release-notes modal moved to a global watcher in Layout
   // (ReleaseNotesWatcher). Keeping the detection in this page meant
@@ -943,6 +1091,8 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
       writeSpecsCache(normalized);
     } catch {
       // API not available, keep empty state
+    } finally {
+      setLoadingDocs(false);
     }
   };
 
@@ -957,8 +1107,17 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
           }))
         : [];
       setExternalPlans([...regularPlans, ...taskPlans]);
+      setPlanCountsMeta({
+        total_plans: typeof data?.total_plans === "number" ? data.total_plans : undefined,
+        total_local_plans:
+          typeof data?.total_local_plans === "number" ? data.total_local_plans : undefined,
+        total_task_plans:
+          typeof data?.total_task_plans === "number" ? data.total_task_plans : undefined,
+      });
     } catch {
       setExternalPlans([]);
+    } finally {
+      setLoadingInitialPlans(false);
     }
   };
 
@@ -1014,7 +1173,10 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     const hit = docs.find(
       (d) => targets.includes(d.path) && getDocStage(d) === "complete"
     );
-    if (hit) setShowHistory(true);
+    if (hit) {
+      setPlanTypeFilter("specs");
+      setShowHistory(true);
+    }
   }, [focusParam, expandedPath, docs]);
 
   useEffect(() => {
@@ -1297,6 +1459,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
         // spec's status flips to "in-progress" on the backend when
         // agents spawn, so leaving the user on "all" or "drafts"
         // would hide the card they were just interacting with.
+        setPlanTypeFilter("specs");
         setShowHistory(false);
         setStageFilter("in_progress");
         // Fetch immediately so spinners and agent chips appear without
@@ -1519,7 +1682,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const pendingList = Object.values(pendingSpecsMap);
 
   // Stage-based filtering. Done specs never show in the tabs: they live
-  // behind the history button, and "All" adds up to Draft + Ready +
+  // behind the Completed specs button, and "All" adds up to Draft + Ready +
   // In Progress, the same set the sidebar badge counts (→2624, →2623).
   const notDoneDocs = docs.filter((d) => getDocStage(d) !== "complete");
   const doneDocs = docs
@@ -1543,11 +1706,15 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
         );
       })
     : doneDocs;
-  const stageFiltered = showHistory
-    ? visibleDoneDocs
-    : stageFilter === "all"
-      ? notDoneDocs
-      : docs.filter((d) => getDocStage(d) === stageFilter);
+
+  const showSpecStageFilters = planTypeFilter === "specs";
+  const stageFiltered = !showSpecStageFilters
+    ? notDoneDocs
+    : showHistory
+      ? visibleDoneDocs
+      : stageFilter === "all"
+        ? notDoneDocs
+        : docs.filter((d) => getDocStage(d) === stageFilter);
 
   const stageCountByKey = (key: string) =>
     key === "all"
@@ -1568,7 +1735,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const showExternalPlans =
     planTypeFilter === "task_plans" ||
     planTypeFilter === "local_plans" ||
-    (planTypeFilter === "all" && !showHistory && stageFilter === "all");
+    planTypeFilter === "all";
 
   const visibleSpecs = showSpecsList ? stageFiltered : [];
   const visibleExternalPlans =
@@ -1580,34 +1747,117 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
           ? externalPlans
           : [];
 
-  const totalActivePlansCount = notDoneDocs.length + externalPlans.length;
+  const taskPlansTotal =
+    typeof planCountsMeta.total_task_plans === "number"
+      ? Math.max(taskPlans.length, planCountsMeta.total_task_plans)
+      : taskPlans.length;
+  const localPlansTotal =
+    typeof planCountsMeta.total_local_plans === "number"
+      ? Math.max(localPlans.length, planCountsMeta.total_local_plans)
+      : typeof planCountsMeta.total_plans === "number"
+        ? Math.max(localPlans.length, planCountsMeta.total_plans)
+        : localPlans.length;
+  const totalActivePlansCount = notDoneDocs.length + taskPlansTotal + localPlansTotal;
 
   const planTypeTabItems = [
     {
       id: "all",
       label: "All",
-      count: totalActivePlansCount > 0 ? totalActivePlansCount : undefined,
+      count: !loadingDocs || !loadingInitialPlans ? totalActivePlansCount : undefined,
       testId: "plan-type-filter-all",
     },
     {
       id: "specs",
       label: "Specs",
-      count: notDoneDocs.length > 0 ? notDoneDocs.length : undefined,
+      count: !loadingDocs ? notDoneDocs.length : undefined,
       testId: "plan-type-filter-specs",
     },
     {
       id: "task_plans",
       label: "Task plans",
-      count: taskPlans.length > 0 ? taskPlans.length : undefined,
+      count: !loadingInitialPlans ? taskPlansTotal : undefined,
       testId: "plan-type-filter-task_plans",
     },
     {
       id: "local_plans",
       label: "Local plans",
-      count: localPlans.length > 0 ? localPlans.length : undefined,
+      count: !loadingInitialPlans ? localPlansTotal : undefined,
       testId: "plan-type-filter-local_plans",
     },
   ];
+
+  // Unified items for search, sort, and date grouping
+  type UnifiedPlanItem =
+    | { kind: "spec"; key: string; title: string; updatedMs: number; createdMs: number; doc: Spec }
+    | { kind: "external"; key: string; title: string; updatedMs: number; createdMs: number; plan: PlanCandidate };
+
+  const normalizedPlansQuery = !showHistory ? plansQuery.trim().toLowerCase() : "";
+
+  const unifiedItems: UnifiedPlanItem[] = [
+    ...visibleSpecs.map((doc): UnifiedPlanItem => ({
+      kind: "spec",
+      key: `spec:${doc.path}`,
+      title: doc.title || doc.filename || doc.path,
+      updatedMs: getSpecUpdatedMs(doc),
+      createdMs: getSpecCreatedMs(doc),
+      doc,
+    })),
+    ...visibleExternalPlans.map((plan): UnifiedPlanItem => ({
+      kind: "external",
+      key: `plan:${plan.path}`,
+      title: plan.title || plan.filename || plan.name || getRepoBasename(plan.path),
+      updatedMs: getPlanUpdatedMs(plan),
+      createdMs: getPlanCreatedMs(plan),
+      plan,
+    })),
+  ];
+
+  const searchedUnifiedItems = normalizedPlansQuery
+    ? unifiedItems.filter((item) => {
+        if (item.kind === "spec") {
+          const d = item.doc;
+          return [d.title, d.spec_id, d.filename, d.path, getRepoBasename(d.repo_path), d.body].some(
+            (val) => val && val.toLowerCase().includes(normalizedPlansQuery)
+          );
+        }
+        const p = item.plan;
+        return [item.title, p.filename, p.name, p.path, p.repo_name, p.preview, p.body].some(
+          (val) => val && val.toLowerCase().includes(normalizedPlansQuery)
+        );
+      })
+    : unifiedItems;
+
+  const sortedUnifiedItems = [...searchedUnifiedItems].sort((a, b) => {
+    if (sortBy === "alpha") {
+      return a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+    }
+    const diff = sortBy === "created" ? b.createdMs - a.createdMs : b.updatedMs - a.updatedMs;
+    if (diff !== 0) return diff;
+    return a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+  });
+
+  const groupedUnifiedItems = (() => {
+    const now = new Date();
+    const buckets: Record<DateGroupId, UnifiedPlanItem[]> = {
+      today: [],
+      yesterday: [],
+      this_week: [],
+      earlier: [],
+    };
+    for (const item of sortedUnifiedItems) {
+      const ts = sortBy === "created" ? item.createdMs : item.updatedMs;
+      buckets[getDateGroupId(ts, now)].push(item);
+    }
+    return DATE_GROUP_ORDER
+      .map((g) => ({ ...g, items: buckets[g.id] }))
+      .filter((g) => g.items.length > 0);
+  })();
+
+  const isListLoading =
+    loading ||
+    (planTypeFilter === "all" && (loadingDocs || loadingInitialPlans)) ||
+    (planTypeFilter === "specs" && loadingDocs) ||
+    ((planTypeFilter === "task_plans" || planTypeFilter === "local_plans") && loadingInitialPlans);
 
   // Husks in the current stage-filtered view
   const visibleHusks = visibleSpecs.filter((d) => d.husk);
@@ -1626,21 +1876,22 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     <button
       type="button"
       data-testid="show-history-button"
+      aria-pressed={showHistory}
       onClick={() => setShowHistory((v) => !v)}
       title={
         showHistory
           ? "Go back to the specs you are still working on."
           : "See the specs you already finished."
       }
-      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors border ${
+      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors border ${
         showHistory
           ? "bg-blue-600 border-blue-600 text-white"
           : "bg-slate-100/90 dark:bg-slate-900/70 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
       }`}
     >
-      {showHistory ? "Hide history" : "Show history"}
+      Completed specs
       {doneDocs.length > 0 && (
-        <span className="ml-1 text-xs opacity-80">{doneDocs.length}</span>
+        <span className="ml-0.5 text-xs opacity-80 tabular-nums">{doneDocs.length}</span>
       )}
     </button>
   );
@@ -1650,27 +1901,60 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
         <PageHeader
           title="Plans"
           badge={
-            <span className="bg-blue-500 text-white text-xs rounded-full px-2">
+            <span className="bg-blue-500 text-white text-xs rounded-full px-2 tabular-nums">
               {totalActivePlansCount}
             </span>
           }
           secondaryActions={
-            <div className="flex items-center gap-2">
+            <div className="relative" ref={importMenuRef}>
               <Button
                 variant="secondary"
                 size="md"
-                data-testid="import-from-plan-button"
-                onClick={handleOpenPlanImport}
+                data-testid="import-menu-button"
+                aria-haspopup="menu"
+                aria-expanded={showImportMenu}
+                onClick={() => setShowImportMenu((v) => !v)}
               >
-                Import from plan
+                <span className="inline-flex items-center gap-1">
+                  Import
+                  <Icon name="expand_more" size={16} />
+                </span>
               </Button>
-              <Button
-                variant="secondary"
-                size="md"
-                onClick={() => navigate("/specs/import")}
-              >
-                Import
-              </Button>
+              {showImportMenu && (
+                <div
+                  role="menu"
+                  aria-label="Import options"
+                  data-testid="import-menu"
+                  className="absolute right-0 mt-1.5 w-52 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1 z-30"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="import-from-plan-button"
+                    onClick={() => {
+                      setShowImportMenu(false);
+                      void handleOpenPlanImport();
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <Icon name="description" size={16} className="text-slate-400 dark:text-slate-500" />
+                    Import from plan
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="import-spec-button"
+                    onClick={() => {
+                      setShowImportMenu(false);
+                      navigate("/specs/import");
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <Icon name="upload_file" size={16} className="text-slate-400 dark:text-slate-500" />
+                    Import spec file
+                  </button>
+                </div>
+              )}
             </div>
           }
           primaryAction={
@@ -1695,7 +1979,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
           learnMoreTo="/specs/faq"
           dismissKey={SPECS_ONBOARDING_KEY}
           variant="card"
-          className="mb-6"
+          className="mb-5"
         />
 
         {/* Plan-type filter tabs */}
@@ -1709,15 +1993,74 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
           onChange={(id) => {
             const next = id as PlanTypeFilter;
             setPlanTypeFilter(next);
-            if (next === "task_plans" || next === "local_plans") {
+            if (next !== "specs") {
               setShowHistory(false);
+              setStageFilter("all");
             }
           }}
-          className={showSpecsList ? "mb-4" : "mb-6"}
+          className="mb-3"
         />
 
-        {/* Stage filter pills + history toggle (for Specs) */}
-        {showSpecsList && (
+        {/* Toolbar: search + sort */}
+        <div className="flex flex-wrap items-center gap-2.5 mb-3" data-testid="plans-toolbar">
+          {showHistory && doneDocs.length > 0 ? (
+            <div className="relative flex-1 min-w-[200px]">
+              <Icon
+                name="search"
+                size={16}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500"
+              />
+              <input
+                type="search"
+                data-testid="history-search-input"
+                value={historyQuery}
+                onChange={(e) => setHistoryQuery(e.target.value)}
+                placeholder="Search finished specs..."
+                aria-label="Search finished specs"
+                className="w-full pl-9 pr-3 py-1.5 rounded-lg text-sm bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+              />
+            </div>
+          ) : (
+            <div className="relative flex-1 min-w-[200px]">
+              <Icon
+                name="search"
+                size={16}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500"
+              />
+              <input
+                type="search"
+                data-testid="plans-search-input"
+                value={plansQuery}
+                onChange={(e) => setPlansQuery(e.target.value)}
+                placeholder="Search plans..."
+                aria-label="Search plans"
+                className="w-full pl-9 pr-3 py-1.5 rounded-lg text-sm bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+              />
+            </div>
+          )}
+          {showHistory && normalizedHistoryQuery && (
+            <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
+              {visibleDoneDocs.length} of {doneDocs.length}
+            </span>
+          )}
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 shrink-0">
+            <span className="sr-only">Sort plans</span>
+            <select
+              data-testid="plans-sort-select"
+              aria-label="Sort plans"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as PlanSortBy)}
+              className="px-2.5 py-1.5 rounded-lg text-sm bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-blue-500 cursor-pointer"
+            >
+              <option value="updated">Last updated</option>
+              <option value="created">Created</option>
+              <option value="alpha">A to Z</option>
+            </select>
+          </label>
+        </div>
+
+        {/* Stage filter pills + Completed specs toggle (shown ONLY on Specs tab) */}
+        {showSpecStageFilters && (
           <FilterTabs
             variant="pills"
             accent="blue"
@@ -1728,7 +2071,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
               setStageFilter(id as StageFilter);
             }}
             trailing={showHistoryButton}
-            className="mb-6"
+            className="mb-4"
           />
         )}
 
@@ -1780,18 +2123,13 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
           </div>
         )}
 
-        {/* Pending skeleton rows (optimistic "Make spec" clicks).
-            Rendered above the real list in the "all" and "drafts" tabs
-            so the user arrives here from FilePreviewPane and immediately
-            sees the in-flight spec instead of an empty list. Each row
-            shows the initiative title, a shimmer, and a generating
-            message so the wait feels grounded. */}
+        {/* Pending skeleton rows (optimistic "Make spec" clicks). */}
         {pendingList.length > 0 && (
-          <div className="space-y-3 mb-3" data-testid="pending-specs-list">
+          <div className="divide-y divide-slate-200/70 dark:divide-slate-800/70 mb-3" data-testid="pending-specs-list">
             {pendingList.map((p) => (
               <div
                 key={p.tempId}
-                className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-5"
+                className="py-3 px-3 bg-slate-50/60 dark:bg-slate-900/40"
                 data-testid="pending-spec-card"
                 data-status={p.status}
               >
@@ -1807,16 +2145,16 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                     <Icon name="error" className="text-red-600 dark:text-red-400" size={18} />
                   )}
                   <div className="flex-1 min-w-0">
-                    <p className="text-white text-base font-medium truncate">
+                    <p className="text-slate-900 dark:text-white text-sm font-medium truncate">
                       {p.title}
                     </p>
                     {p.status === "generating" && (
-                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
                         Generating acceptance criteria...
                       </p>
                     )}
                     {p.status === "error" && (
-                      <p className="text-xs text-red-700 dark:text-red-300 mt-1">
+                      <p className="text-xs text-red-700 dark:text-red-300 mt-0.5">
                         {p.errorMsg || "Could not create the spec. Try again."}
                       </p>
                     )}
@@ -1845,301 +2183,324 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
           </div>
         )}
 
-        {/* History search input (→3107) */}
-        {showHistory && doneDocs.length > 0 && (
-          <div className="mb-4 flex items-center gap-3">
-            <input
-              type="search"
-              data-testid="history-search-input"
-              value={historyQuery}
-              onChange={(e) => setHistoryQuery(e.target.value)}
-              placeholder="Search finished specs..."
-              aria-label="Search finished specs"
-              className="w-full sm:max-w-md px-3.5 py-2 rounded-lg text-sm bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
-            />
-            {normalizedHistoryQuery && (
-              <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                {visibleDoneDocs.length} of {doneDocs.length}
-              </span>
-            )}
-          </div>
-        )}
-
         {/* Spec & plan list */}
-        {visibleSpecs.length === 0 && visibleExternalPlans.length === 0 && pendingList.length === 0 ? (
-          <EmptyState
-            icon="description"
-            title={
-              planTypeFilter === "task_plans"
-                ? "No task plans yet"
-                : planTypeFilter === "local_plans"
-                  ? "No local plans yet"
-                  : showHistory && doneDocs.length > 0 && normalizedHistoryQuery
-                    ? "No matching finished specs"
-                    : showHistory
-                      ? "No finished specs yet"
-                      : "No specs yet"
-            }
-            description={
-              planTypeFilter === "task_plans"
-                ? 'Plans created with "Plan with an agent" will show up here.'
-                : planTypeFilter === "local_plans"
-                  ? "Markdown plans in your project's plans/ folder or ~/.youros/plans/ will show up here."
-                  : showHistory && doneDocs.length > 0 && normalizedHistoryQuery
-                    ? "Try a different search term."
-                    : showHistory
-                      ? "Specs you finish will show up here."
-                      : "Create a draft to start planning."
-            }
-          />
-        ) : visibleSpecs.length === 0 && visibleExternalPlans.length === 0 ? null : (
-          <div className="space-y-3">
-            {visibleSpecs.map((doc) => {
-              const isExpanded = expandedPath === doc.path;
-              const criteria = getAcceptanceCriteria(doc);
-              const tasks = linkedTasks[doc.path] || [];
-              const hasTaskSummary = doc.task_summary && doc.task_summary.total > 0;
+        {sortedUnifiedItems.length === 0 && pendingList.length === 0 ? (
+          isListLoading ? (
+            <div
+              role="status"
+              aria-label="Loading plans"
+              data-testid="plans-loading-skeleton"
+              className="divide-y divide-slate-200/70 dark:divide-slate-800/70"
+            >
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div key={idx} className="py-3 px-3 flex items-center gap-3 animate-pulse">
+                  <div className="w-4 h-4 rounded bg-slate-200 dark:bg-slate-800 flex-shrink-0" />
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    <div className="h-3.5 w-1/3 rounded bg-slate-200 dark:bg-slate-800" />
+                    <div className="h-3 w-2/3 rounded bg-slate-100 dark:bg-slate-800/70" />
+                  </div>
+                  <div className="h-3 w-14 rounded bg-slate-200 dark:bg-slate-800 hidden sm:block" />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              icon={normalizedPlansQuery ? "search" : "description"}
+              title={
+                normalizedPlansQuery
+                  ? "No matching plans"
+                  : planTypeFilter === "task_plans"
+                    ? "No task plans yet"
+                    : planTypeFilter === "local_plans"
+                      ? "No local plans yet"
+                      : showHistory && doneDocs.length > 0 && normalizedHistoryQuery
+                        ? "No matching finished specs"
+                        : showHistory
+                          ? "No finished specs yet"
+                          : "No specs yet"
+              }
+              description={
+                normalizedPlansQuery
+                  ? "Try a different search term."
+                  : planTypeFilter === "task_plans"
+                    ? 'Plans created with "Plan with an agent" will show up here.'
+                    : planTypeFilter === "local_plans"
+                      ? "Markdown plans in your project's plans/ folder or ~/.youros/plans/ will show up here."
+                      : showHistory && doneDocs.length > 0 && normalizedHistoryQuery
+                        ? "Try a different search term."
+                        : showHistory
+                          ? "Specs you finish will show up here."
+                          : "Create a draft to start planning."
+              }
+            />
+          )
+        ) : sortedUnifiedItems.length === 0 ? null : (
+          (() => {
+            const renderUnifiedItem = (item: UnifiedPlanItem) => {
+              if (item.kind === "spec") {
+                const doc = item.doc;
+                const isExpanded = expandedPath === doc.path;
+                const criteria = getAcceptanceCriteria(doc);
+                const tasks = linkedTasks[doc.path] || [];
+                const hasTaskSummary = doc.task_summary && doc.task_summary.total > 0;
+                const specPreview = doc.body ? cleanPreviewSnippet(specPreviewLine(doc.body)) : "";
+                const isOverflowOpen = openOverflowKey === item.key;
 
-              return (
-                <div
-                  key={doc.path}
-                  ref={(el) => { specRowRefs.current[doc.path] = el; }}
-                  className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
-                >
-                  {/* Card header (always visible, clickable) */}
+                return (
                   <div
-                    className="p-5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800/30 transition-colors"
-                    onClick={() => handleToggleExpand(doc.path)}
-                    data-testid="spec-card"
+                    key={doc.path}
+                    ref={(el) => { specRowRefs.current[doc.path] = el; }}
+                    className="group transition-colors"
                   >
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <Icon
-                          name={isExpanded ? "expand_more" : "chevron_right"}
-                          className="text-slate-500 flex-shrink-0"
-                          size={20}
-                        />
-                        {doc.spec_id && (
-                          <span
-                            className="flex-shrink-0 font-mono text-xs font-medium text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded"
-                            data-testid="spec-id-badge"
-                          >
-                            {doc.spec_id}
-                          </span>
-                        )}
-                        {renamingPath === doc.path ? (
-                          <input
-                            autoFocus
-                            data-testid="rename-spec-input"
-                            className="text-white text-lg font-medium bg-transparent border-b border-blue-400 focus:outline-none min-w-0 flex-1"
-                            value={renameTitle}
-                            onChange={(e) => setRenameTitle(e.target.value)}
-                            onBlur={(e) => { e.stopPropagation(); handleRename(doc); }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); handleRename(doc); }
-                              if (e.key === "Escape") { e.stopPropagation(); setRenamingPath(null); }
-                            }}
-                            onClick={(e) => e.stopPropagation()}
+                    {/* Compact borderless row header */}
+                    <div
+                      className="py-2.5 px-3 cursor-pointer hover:bg-slate-50/90 dark:hover:bg-slate-800/40 transition-colors rounded-lg"
+                      onClick={() => handleToggleExpand(doc.path)}
+                      data-testid="spec-card"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          <Icon
+                            name={isExpanded ? "expand_more" : "chevron_right"}
+                            className="text-slate-400 dark:text-slate-500 flex-shrink-0 mt-0.5"
+                            size={18}
                           />
-                        ) : (
-                          <p className="text-white text-lg font-medium truncate">
-                            {doc.title}
-                          </p>
-                        )}
-                        <StageChip
-                          stage={getDocStage(doc)}
-                          title={(() => {
-                            const active = (claimsMap[doc.path] ?? []).filter(c => c.source !== 'build');
-                            if (active.length === 0) return undefined;
-                            const header = active.length === 1 ? '1 active claim:' : `${active.length} active claims:`;
-                            const lines = active.map(c => `• ${c.agent} in ${c.source} · ${formatRelative(c.started_at)}`);
-                            return [header, ...lines].join('\n');
-                          })()}
-                        />
-                        {planTypeFilter === "all" && (
-                          <span
-                            className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-500/30 flex-shrink-0"
-                            data-testid="spec-type-badge"
-                          >
-                            Spec
-                          </span>
-                        )}
-                        {(claimsMap[doc.path] ?? [])
-                          .filter((c) => c.source !== "build")
-                          .map((c, i) => (
-                            <ClaimSourceChip key={i} agent={c.agent} source={c.source} started_at={c.started_at} />
-                          ))}
-                        {/* →2232 added a local "N unconfirmed" chip here; →2966
-                            merged it into the API-driven status warning below
-                            (spec-status-warning) so a contradicted done spec
-                            shows one clear note, not two. The spec still keeps
-                            its Done chip: nothing blocks (→2234). */}
-                        {doc.needs_clarity && (
-                          <NeedsClarityChip
-                            mode="spec"
-                            checks={doc.clear_to_build_checks}
-                            specPath={doc.path}
-                            stage={getDocStage(doc)}
-                          />
-                        )}
-                        {doc.husk && (
-                          <span
-                            className="px-2 py-0.5 rounded-full text-xs font-medium bg-amber-500/20 text-amber-600 dark:text-amber-400"
-                            data-testid="husk-tag"
-                            title={doc.husk_reason ?? "empty or placeholder draft"}
-                          >
-                            Empty draft
-                          </span>
-                        )}
-
-                      </div>
-                      <div className="flex items-center gap-4 flex-shrink-0">
-                        {doc.no_ac_needed ? (
-                          <span className="text-slate-500 text-[11px] font-medium hidden md:block">
-                            No AC
-                          </span>
-                        ) : (criteria.length > 0 || hasTaskSummary) ? (
-                          <div
-                            className="hidden md:flex items-center gap-1.5 text-[11px] font-medium text-slate-500"
-                            data-testid="spec-progress-strip"
-                          >
-                            {criteria.length > 0 && criteria.every((c) => c.checked) && (
-                              <>
+                          <div className="mt-0.5">
+                            <PlanTypeIcon kind="spec" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              {doc.spec_id && (
                                 <span
-                                  className="text-emerald-500"
-                                  data-testid="ready-to-build-label"
+                                  className="flex-shrink-0 font-mono text-[11px] font-medium text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded"
+                                  data-testid="spec-id-badge"
                                 >
-                                  Ready
+                                  {doc.spec_id}
                                 </span>
-                                <span>·</span>
-                              </>
+                              )}
+                              {renamingPath === doc.path ? (
+                                <input
+                                  autoFocus
+                                  data-testid="rename-spec-input"
+                                  className="text-slate-900 dark:text-white text-sm font-medium bg-transparent border-b border-blue-400 focus:outline-none min-w-0 flex-1"
+                                  value={renameTitle}
+                                  onChange={(e) => setRenameTitle(e.target.value)}
+                                  onBlur={(e) => { e.stopPropagation(); handleRename(doc); }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); handleRename(doc); }
+                                    if (e.key === "Escape") { e.stopPropagation(); setRenamingPath(null); }
+                                  }}
+                                  onClick={(e) => e.stopPropagation()}
+                                />
+                              ) : (
+                                <p className="text-slate-900 dark:text-slate-100 text-sm font-medium leading-snug line-clamp-2">
+                                  {doc.title}
+                                </p>
+                              )}
+                              <StageChip
+                                stage={getDocStage(doc)}
+                                title={(() => {
+                                  const active = (claimsMap[doc.path] ?? []).filter(c => c.source !== 'build');
+                                  if (active.length === 0) return undefined;
+                                  const header = active.length === 1 ? '1 active claim:' : `${active.length} active claims:`;
+                                  const lines = active.map(c => `• ${c.agent} in ${c.source} · ${formatRelative(c.started_at)}`);
+                                  return [header, ...lines].join('\n');
+                                })()}
+                              />
+                              {(claimsMap[doc.path] ?? [])
+                                .filter((c) => c.source !== "build")
+                                .map((c, i) => (
+                                  <ClaimSourceChip key={i} agent={c.agent} source={c.source} started_at={c.started_at} />
+                                ))}
+                              {doc.needs_clarity && (
+                                <NeedsClarityChip
+                                  mode="spec"
+                                  checks={doc.clear_to_build_checks}
+                                  specPath={doc.path}
+                                  stage={getDocStage(doc)}
+                                />
+                              )}
+                              {doc.husk && (
+                                <span
+                                  className="px-2 py-0.5 rounded-full text-xs font-medium bg-amber-500/20 text-amber-600 dark:text-amber-400"
+                                  data-testid="husk-tag"
+                                  title={doc.husk_reason ?? "empty or placeholder draft"}
+                                >
+                                  Empty draft
+                                </span>
+                              )}
+                              {doc.repo_path && getRepoBasename(doc.repo_path) && (
+                                <span
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 flex-shrink-0"
+                                  data-testid="spec-repo-pill"
+                                  title={doc.repo_path}
+                                >
+                                  <Icon name="folder" size={11} className="text-slate-500 dark:text-slate-400" />
+                                  {getRepoBasename(doc.repo_path)}
+                                </span>
+                              )}
+                              {(doc.delivery_state === "ready_for_review" ||
+                                doc.delivery_state === "merged") &&
+                                getDocStage(doc) !== "complete" && (
+                                  <span
+                                    className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30 flex-shrink-0"
+                                    data-testid="spec-delivery-state-badge"
+                                  >
+                                    Ready for review
+                                  </span>
+                                )}
+                            </div>
+
+                            {doc.status_warning && (
+                              <p
+                                className="mt-1 w-fit px-2 py-0.5 rounded-full text-xs font-medium bg-amber-500/20 text-amber-600 dark:text-amber-400"
+                                data-testid="spec-status-warning"
+                                title="Informational only, nothing is blocked."
+                              >
+                                {doc.status_warning}
+                              </p>
                             )}
-                            {criteria.length > 0 && (
-                              <span>✓ {criteria.filter((c) => c.checked).length}/{criteria.length} verified</span>
-                            )}
-                            {criteria.length > 0 && hasTaskSummary && <span>·</span>}
-                            {hasTaskSummary && (
-                              <span>🔨 {doc.task_summary!.closed}/{doc.task_summary!.total} built</span>
+
+                            {/* Collapsed preview */}
+                            {!isExpanded && specPreview && (
+                              <p className="text-slate-500 dark:text-slate-400 text-xs mt-0.5 line-clamp-1">
+                                {specPreview}
+                              </p>
                             )}
                           </div>
-                        ) : (
-                          <span className="text-slate-500 text-[11px] font-medium hidden md:block">
-                            No criteria yet
-                          </span>
-                        )}
-                        {doc.created_at && (
-                          <span className="text-slate-600 text-xs hidden sm:block">
-                            {(() => {
-                              const d = new Date(doc.created_at)
-                              return isNaN(d.getTime()) ? '' : d.toLocaleDateString()
-                            })()}
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          aria-label="Review spec"
-                          data-testid="review-spec-button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSpawnAgentSpec({ path: doc.path, title: doc.title, checks: doc.clear_to_build_checks });
-                          }}
-                          className="text-slate-500 hover:text-violet-400 rounded-lg p-1 transition-colors"
-                        >
-                          <Icon name="rate_review" size={18} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Copy spec"
-                          data-testid="copy-spec-button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleCopySpec(doc);
-                          }}
-                          className="text-slate-500 hover:text-white rounded-lg p-1 transition-colors"
-                        >
-                          <Icon name="content_copy" size={18} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Rename spec"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setRenamingPath(doc.path);
-                            setRenameTitle(doc.title);
-                          }}
-                          data-testid="rename-spec-button"
-                          className="text-slate-500 hover:text-white rounded-lg p-1 transition-colors"
-                        >
-                          <Icon name="edit" size={18} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Delete spec"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            deleteSpec(doc);
-                          }}
-                          data-testid="delete-spec-button"
-                          className="text-slate-500 hover:text-red-400 rounded-lg p-1 transition-colors"
-                        >
-                          <Icon name="delete" size={18} />
-                        </button>
-                      </div>
-                    </div>
+                        </div>
 
-                    {/* Repository and review state sit on their own line so they
-                        never squeeze the title out of a narrow card. */}
-                    {(getRepoBasename(doc.repo_path) ||
-                      doc.delivery_state === "ready_for_review" ||
-                      doc.delivery_state === "merged") && (
-                      <div className="mt-2 ml-8 flex flex-wrap items-center gap-2">
-                        {doc.repo_path && getRepoBasename(doc.repo_path) && (
-                          <span
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 flex-shrink-0"
-                            data-testid="spec-repo-pill"
-                            title={doc.repo_path}
-                          >
-                            <Icon name="folder" size={12} className="text-slate-500 dark:text-slate-400" />
-                            {getRepoBasename(doc.repo_path)}
-                          </span>
-                        )}
-                        {(doc.delivery_state === "ready_for_review" ||
-                          doc.delivery_state === "merged") &&
-                          getDocStage(doc) !== "complete" && (
-                            <span
-                              className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30 flex-shrink-0"
-                              data-testid="spec-delivery-state-badge"
+                        <div className="flex items-center gap-3 flex-shrink-0 pt-0.5">
+                          {doc.no_ac_needed ? (
+                            <span className="text-slate-500 text-[11px] font-medium hidden md:block">
+                              No AC
+                            </span>
+                          ) : (criteria.length > 0 || hasTaskSummary) ? (
+                            <div
+                              className="hidden md:flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400"
+                              data-testid="spec-progress-strip"
                             >
-                              Ready for review
+                              {criteria.length > 0 && criteria.every((c) => c.checked) && (
+                                <>
+                                  <span
+                                    className="text-emerald-600 dark:text-emerald-400"
+                                    data-testid="ready-to-build-label"
+                                  >
+                                    Ready
+                                  </span>
+                                  <span>·</span>
+                                </>
+                              )}
+                              {criteria.length > 0 && (
+                                <span>✓ {criteria.filter((c) => c.checked).length}/{criteria.length} verified</span>
+                              )}
+                              {criteria.length > 0 && hasTaskSummary && <span>·</span>}
+                              {hasTaskSummary && (
+                                <span>🔨 {doc.task_summary!.closed}/{doc.task_summary!.total} built</span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-slate-400 dark:text-slate-500 text-[11px] font-medium hidden md:block">
+                              No criteria yet
                             </span>
                           )}
+                          {doc.created_at && (
+                            <span className="text-slate-500 dark:text-slate-400 text-xs hidden sm:block tabular-nums">
+                              {(() => {
+                                const d = new Date(doc.created_at)
+                                return isNaN(d.getTime()) ? '' : d.toLocaleDateString()
+                              })()}
+                            </span>
+                          )}
+                          <div className="relative" data-overflow-container="true">
+                            <button
+                              type="button"
+                              aria-label="More actions"
+                              aria-haspopup="menu"
+                              aria-expanded={isOverflowOpen}
+                              data-testid="spec-overflow-button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpenOverflowKey((prev) => (prev === item.key ? null : item.key));
+                              }}
+                              className="p-1 rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-700/70 opacity-100 sm:opacity-60 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                            >
+                              <Icon name="more_horiz" size={18} />
+                            </button>
+                            {isOverflowOpen && (
+                              <div
+                                role="menu"
+                                data-testid="row-overflow-menu"
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute right-0 mt-1 w-44 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1 z-30"
+                              >
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  aria-label="Review spec"
+                                  data-testid="review-spec-button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOpenOverflowKey(null);
+                                    setSpawnAgentSpec({ path: doc.path, title: doc.title, checks: doc.clear_to_build_checks });
+                                  }}
+                                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                                >
+                                  <Icon name="rate_review" size={15} className="text-slate-400" />
+                                  Review spec
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  aria-label="Copy spec"
+                                  data-testid="copy-spec-button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOpenOverflowKey(null);
+                                    handleCopySpec(doc);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                                >
+                                  <Icon name="content_copy" size={15} className="text-slate-400" />
+                                  Copy spec
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  aria-label="Rename spec"
+                                  data-testid="rename-spec-button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOpenOverflowKey(null);
+                                    setRenamingPath(doc.path);
+                                    setRenameTitle(doc.title);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                                >
+                                  <Icon name="edit" size={15} className="text-slate-400" />
+                                  Rename spec
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  aria-label="Delete spec"
+                                  data-testid="delete-spec-button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOpenOverflowKey(null);
+                                    deleteSpec(doc);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors"
+                                >
+                                  <Icon name="delete" size={15} />
+                                  Delete spec
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                    )}
-
-                    {/* →2959: the backend attaches a ready-to-show sentence when
-                        a done spec's file still has unchecked boxes (→2955).
-                        Shown verbatim. Informs, never blocks: nothing else on the
-                        card changes, and specs without the field render exactly
-                        as before. Since →2966 this is the single unchecked-boxes
-                        indicator on the card (it absorbed the old "N unconfirmed"
-                        chip, whose amber styling it kept). */}
-                    {doc.status_warning && (
-                      <p
-                        className="mt-2 ml-8 w-fit px-2 py-0.5 rounded-full text-xs font-medium bg-amber-500/20 text-amber-600 dark:text-amber-400"
-                        data-testid="spec-status-warning"
-                        title="Informational only, nothing is blocked."
-                      >
-                        {doc.status_warning}
-                      </p>
-                    )}
-
-                    {/* Collapsed preview */}
-                    {!isExpanded && doc.body && (
-                      <p className="text-slate-600 dark:text-slate-400 text-sm mt-2 ml-8 line-clamp-1">
-                        {specPreviewLine(doc.body)}
-                      </p>
-                    )}
-                  </div>
+                    </div>
 
                   {/* Expanded detail view */}
                   {isExpanded && (
@@ -2630,8 +2991,9 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                   )}
                 </div>
               );
-            })}
-            {visibleExternalPlans.map((plan) => {
+              }
+
+              const plan = item.plan;
               const category = getPlanCategory(plan);
               const isTaskPlan = category === "task_plan";
               const isExpanded = expandedPath === plan.path;
@@ -2641,119 +3003,149 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                 plan.spec_id ||
                 null;
               const isTracked = Boolean(trackedId || plan.already_tracked);
-              const displayName =
-                plan.title ||
-                plan.filename ||
-                plan.name ||
-                getRepoBasename(plan.path);
-              const previewText =
-                plan.preview || (plan.body ? specPreviewLine(plan.body) : "");
-              const dateRaw = plan.modified_at || plan.updated_at;
+              const displayName = item.title;
+              const rawPreview = plan.preview || (plan.body ? specPreviewLine(plan.body) : "");
+              const previewText = cleanPreviewSnippet(rawPreview);
+              const dateRaw = plan.modified_at || plan.updated_at || plan.created_at;
               const isTracking = trackingPlanPath === plan.path;
+              const isOverflowOpen = openOverflowKey === item.key;
 
               return (
                 <div
                   key={plan.path}
-                  className="bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
+                  className="group transition-colors"
                   data-testid="plan-card"
                   data-plan-type={category}
                 >
                   <div
-                    className="p-5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800/30 transition-colors"
+                    className="py-2.5 px-3 cursor-pointer hover:bg-slate-50/90 dark:hover:bg-slate-800/40 transition-colors rounded-lg"
                     onClick={() =>
                       setExpandedPath((prev) => (prev === plan.path ? null : plan.path))
                     }
                     data-testid="plan-card-header"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
                         <Icon
                           name={isExpanded ? "expand_more" : "chevron_right"}
-                          className="text-slate-500 flex-shrink-0"
-                          size={20}
+                          className="text-slate-400 dark:text-slate-500 flex-shrink-0 mt-0.5"
+                          size={18}
                         />
-                        <p className="text-slate-900 dark:text-white text-lg font-medium truncate">
-                          {displayName}
-                        </p>
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium flex-shrink-0 ${
-                            isTaskPlan
-                              ? "bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30"
-                              : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
-                          }`}
-                          data-testid="plan-type-badge"
-                        >
-                          {isTaskPlan ? "Task plan" : "Local plan"}
-                        </span>
-                        {isTracked && (
-                          <span
-                            className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 flex-shrink-0"
-                            data-testid="plan-tracked-badge"
-                          >
-                            {trackedId ? `Tracked (${trackedId})` : "Tracked"}
-                          </span>
-                        )}
+                        <div className="mt-0.5">
+                          <PlanTypeIcon kind={category} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <button
+                              type="button"
+                              data-testid="plan-title-button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate(`/chat?file=${encodeURIComponent(plan.path)}`);
+                              }}
+                              className="text-left text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 text-sm font-medium leading-snug line-clamp-2 transition-colors cursor-pointer"
+                            >
+                              {displayName}
+                            </button>
+                            {isTracked && (
+                              <span
+                                className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 flex-shrink-0"
+                                data-testid="plan-tracked-badge"
+                              >
+                                {trackedId ? `Tracked (${trackedId})` : "Tracked"}
+                              </span>
+                            )}
+                            {plan.repo_name && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 flex-shrink-0">
+                                <Icon name="folder" size={11} className="text-slate-500 dark:text-slate-400" />
+                                {plan.repo_name}
+                              </span>
+                            )}
+                          </div>
+
+                          {!isExpanded && previewText && (
+                            <p className="text-slate-500 dark:text-slate-400 text-xs mt-0.5 line-clamp-1">
+                              {previewText}
+                            </p>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2 flex-shrink-0">
+
+                      <div className="flex items-center gap-2 flex-shrink-0 pt-0.5">
                         {dateRaw && (
-                          <span className="text-slate-500 dark:text-slate-400 text-xs hidden sm:block mr-1">
+                          <span className="text-slate-500 dark:text-slate-400 text-xs hidden sm:block tabular-nums">
                             {(() => {
                               const d = new Date(dateRaw);
                               return isNaN(d.getTime()) ? "" : d.toLocaleDateString();
                             })()}
                           </span>
                         )}
-                        <button
-                          type="button"
-                          data-testid="open-plan-workspace-button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            navigate(`/chat?file=${encodeURIComponent(plan.path)}`);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
-                        >
-                          <Icon name="open_in_new" size={14} />
-                          Open in Workspace
-                        </button>
-                        {!isTaskPlan && !isTracked && (
+                        <div className="relative" data-overflow-container="true">
                           <button
                             type="button"
-                            data-testid="track-plan-as-spec-button"
-                            disabled={trackingPlanPath !== null}
+                            aria-label="More actions"
+                            aria-haspopup="menu"
+                            aria-expanded={isOverflowOpen}
+                            data-testid="plan-overflow-button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              void handleTrackPlanAsSpec(plan);
+                              setOpenOverflowKey((prev) => (prev === item.key ? null : item.key));
                             }}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white dark:bg-blue-500 dark:hover:bg-blue-400 dark:text-slate-950 transition-colors disabled:opacity-50 cursor-pointer"
+                            className="p-1 rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-700/70 opacity-100 sm:opacity-60 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
                           >
-                            {isTracking ? "Tracking..." : "Track as Spec"}
+                            <Icon name="more_horiz" size={18} />
                           </button>
-                        )}
+                          {isOverflowOpen && (
+                            <div
+                              role="menu"
+                              data-testid="row-overflow-menu"
+                              onClick={(e) => e.stopPropagation()}
+                              className="absolute right-0 mt-1 w-48 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1 z-30"
+                            >
+                              <button
+                                type="button"
+                                role="menuitem"
+                                data-testid="open-plan-workspace-button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenOverflowKey(null);
+                                  navigate(`/chat?file=${encodeURIComponent(plan.path)}`);
+                                }}
+                                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                              >
+                                <Icon name="open_in_new" size={15} className="text-slate-400" />
+                                Open in Workspace
+                              </button>
+                              {!isTaskPlan && !isTracked && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  data-testid="track-plan-as-spec-button"
+                                  disabled={trackingPlanPath !== null}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOpenOverflowKey(null);
+                                    void handleTrackPlanAsSpec(plan);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-50 cursor-pointer"
+                                >
+                                  <Icon name="fact_check" size={15} />
+                                  {isTracking ? "Tracking..." : "Track as Spec"}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
-
-                    {plan.repo_name && (
-                      <div className="mt-2 ml-8 flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 flex-shrink-0">
-                          <Icon name="folder" size={12} className="text-slate-500 dark:text-slate-400" />
-                          {plan.repo_name}
-                        </span>
-                      </div>
-                    )}
-
-                    {!isExpanded && previewText && (
-                      <p className="text-slate-600 dark:text-slate-400 text-sm mt-2 ml-8 line-clamp-1">
-                        {previewText}
-                      </p>
-                    )}
                   </div>
 
                   {isExpanded && (
                     <div
-                      className="border-t border-slate-200 dark:border-slate-800 px-5 pb-5"
+                      className="border-t border-slate-200/70 dark:border-slate-800/70 px-5 pb-4 pt-3 bg-slate-50/40 dark:bg-slate-900/30"
                       data-testid="plan-detail"
                     >
-                      <div className="mt-4">
+                      <div>
                         {plan.body ? (
                           <SpecBody body={plan.body} />
                         ) : (
@@ -2762,16 +3154,70 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                           </p>
                         )}
                       </div>
-                      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-4">
-                        <Icon name="folder" className="text-sm" />
-                        <span className="font-mono break-all">{plan.path}</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mt-4">
+                        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 min-w-0">
+                          <Icon name="folder" className="text-sm flex-shrink-0" />
+                          <span className="font-mono break-all">{plan.path}</span>
+                        </div>
+                        <div className="flex items-center gap-2 flex-shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              navigate(`/chat?file=${encodeURIComponent(plan.path)}`);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                          >
+                            <Icon name="open_in_new" size={13} />
+                            Open in Workspace
+                          </button>
+                          {!isTaskPlan && !isTracked && (
+                            <button
+                              type="button"
+                              disabled={trackingPlanPath !== null}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleTrackPlanAsSpec(plan);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white dark:bg-blue-500 dark:hover:bg-blue-400 dark:text-slate-950 transition-colors disabled:opacity-50 cursor-pointer"
+                            >
+                              {isTracking ? "Tracking..." : "Track as Spec"}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   )}
                 </div>
               );
-            })}
-          </div>
+            };
+
+            if (sortBy === "alpha") {
+              return (
+                <div
+                  className="divide-y divide-slate-200/70 dark:divide-slate-800/70"
+                  data-testid="plans-flat-list"
+                >
+                  {sortedUnifiedItems.map(renderUnifiedItem)}
+                </div>
+              );
+            }
+
+            return (
+              <div className="space-y-4" data-testid="plans-grouped-list">
+                {groupedUnifiedItems.map((group) => (
+                  <section key={group.id} data-testid={`plan-date-group-${group.id}`}>
+                    <h3 className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {group.label}
+                    </h3>
+                    <div className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
+                      {group.items.map(renderUnifiedItem)}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            );
+          })()
         )}
 
         {/* Start from a template grid.
