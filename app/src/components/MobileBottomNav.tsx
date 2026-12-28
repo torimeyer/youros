@@ -1,6 +1,6 @@
 import { useLocation, useNavigate } from 'react-router-dom'
 import Icon from './Icon'
-import { useAppStore } from '../stores/app'
+import { DEFAULT_MOBILE_NAV_PINS, useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 import { useMobileKeyboardOpen } from '../hooks/useMobileKeyboardOpen'
 
@@ -27,6 +27,45 @@ export const ALL_MOBILE_NAV_ITEMS: MobileNavItem[] = [
   { id: 'home', label: 'Home', icon: 'dashboard', path: '/' },
 ]
 
+const MAX_MOBILE_NAV_PINS = 5
+
+const GRID_COLS_CLASS: Record<number, string> = {
+  1: 'grid-cols-1',
+  2: 'grid-cols-2',
+  3: 'grid-cols-3',
+  4: 'grid-cols-4',
+  5: 'grid-cols-5',
+}
+
+const MOBILE_NAV_BY_ID = new Map(ALL_MOBILE_NAV_ITEMS.map((item) => [item.id, item]))
+
+function resolveValidPins(rawPins: unknown): MobileNavItem[] {
+  const result: MobileNavItem[] = []
+  const seen = new Set<string>()
+  if (Array.isArray(rawPins)) {
+    for (const id of rawPins) {
+      if (typeof id !== 'string' || seen.has(id)) continue
+      const item = MOBILE_NAV_BY_ID.get(id)
+      if (!item) continue
+      seen.add(id)
+      result.push(item)
+      if (result.length >= MAX_MOBILE_NAV_PINS) break
+    }
+  }
+  if (result.length > 0) return result
+
+  // Fall back to default pins when stored pins are empty or invalid.
+  for (const id of DEFAULT_MOBILE_NAV_PINS) {
+    if (seen.has(id)) continue
+    const item = MOBILE_NAV_BY_ID.get(id)
+    if (!item) continue
+    seen.add(id)
+    result.push(item)
+    if (result.length >= MAX_MOBILE_NAV_PINS) break
+  }
+  return result
+}
+
 export function MobileBottomNav() {
   const location = useLocation()
   const navigate = useNavigate()
@@ -37,6 +76,10 @@ export function MobileBottomNav() {
   const mobileNavPins = useAppStore((s) => s.mobileNavPins)
 
   if (keyboardOpen) return null
+
+  const pins = resolveValidPins(mobileNavPins)
+  if (pins.length === 0) return null
+  const gridColsClass = GRID_COLS_CLASS[pins.length] ?? 'grid-cols-5'
 
   const goTo = (path: string) => {
     setChatOpen(false)
@@ -58,16 +101,16 @@ export function MobileBottomNav() {
         : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
     }`
 
-  const byId = new Map(ALL_MOBILE_NAV_ITEMS.map((i) => [i.id, i]))
-  const pins = mobileNavPins.map((id) => byId.get(id)).filter(Boolean) as MobileNavItem[]
-
   return (
     <nav
       aria-label="Mobile navigation"
       data-testid="mobile-bottom-nav"
-      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md pb-[env(safe-area-inset-bottom,0px)]"
+      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]"
     >
-      <div className={`grid grid-cols-${pins.length} h-14 max-w-lg mx-auto`}>
+      <div
+        data-testid="mobile-bottom-nav-grid"
+        className={`grid ${gridColsClass} h-14 max-w-lg mx-auto`}
+      >
         {pins.map((item) => {
           const active = isActive(item)
           return (

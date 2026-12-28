@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { api } from '../lib/api'
+import { isDemoMode, subscribeDemoMode } from '../lib/demoMode'
 import { fetchedSettingsValueIsStale } from '../lib/settingsWriteBarrier'
 import { useNotificationStore } from './notifications'
 
@@ -387,8 +388,10 @@ function clampChatWidth(width: number, viewportWidth: number): number {
   return Math.max(CHAT_WIDTH_MIN, Math.min(ceiling, Math.round(width)))
 }
 
-// Safe localStorage wrappers. Guard against non-browser environments (tests).
+// Safe localStorage wrappers. Guard against non-browser environments (tests)
+// and enforce complete localStorage isolation while Demo Mode is active.
 function lsGet(key: string): string | null {
+  if (isDemoMode()) return null
   try {
     if (typeof localStorage === 'undefined') return null
     return localStorage.getItem(key)
@@ -398,6 +401,7 @@ function lsGet(key: string): string | null {
 }
 
 function lsSet(key: string, value: string): void {
+  if (isDemoMode()) return
   try {
     if (typeof localStorage === 'undefined') return
     localStorage.setItem(key, value)
@@ -407,6 +411,7 @@ function lsSet(key: string, value: string): void {
 }
 
 function lsRemove(key: string): void {
+  if (isDemoMode()) return
   try {
     if (typeof localStorage === 'undefined') return
     localStorage.removeItem(key)
@@ -986,6 +991,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     // with this prefix auto-clears on reset without needing another
     // edit here.
     if (
+      !isDemoMode() &&
       server.onboarded === false &&
       !ignoreServerReset &&
       !fetchedSettingsValueIsStale('onboarded', fetchStartedAt)
@@ -1344,3 +1350,114 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 }))
+
+function buildDemoWorkspaceStoreState(): Partial<AppState> {
+  return {
+    hydrated: true,
+    onboarded: true,
+    osName: 'yourOS',
+    instanceName: 'Demo Workspace',
+    defaultChatModel: 'claude',
+    sideBySideEnabled: false,
+    tourComplete: true,
+    showTour: false,
+    commandPaletteOpen: false,
+    enterpriseEnabled: false,
+    enterpriseSaving: false,
+    enterpriseRuntimeReady: false,
+    enterpriseUser: null,
+    activeRepoPath: null,
+    whatsNewLastSeen: '',
+    agentsLastViewed: '',
+    customAgentTemplates: [],
+    dashboardWidgets: [...FIRST_RUN_DASHBOARD_WIDGETS],
+    dashboardWidgetSizes: {},
+    navOrder: [],
+    mobileNavPins: [...DEFAULT_MOBILE_NAV_PINS],
+    features: DEFAULT_FEATURE_TOGGLES.map((f) => ({ ...f })),
+    instanceMode: 'personal',
+    orgName: '',
+    chatPrefill: null,
+    pendingSpecs: {},
+  }
+}
+
+function buildRestoredStoreStateFromStorage(): Partial<AppState> {
+  return {
+    hydrated: false,
+    onboarded: lsGet(LS_KEYS.onboarded) === 'true',
+    darkMode: lsGet(LS_KEYS.darkMode) !== 'false',
+    accentColor: (lsGet(LS_KEYS.accentColor) as AccentColor) || 'blue',
+    osName: lsGet(LS_KEYS.osName) || 'yourOS',
+    instanceName: lsGet(LS_KEYS.instanceName) || 'yourOS',
+    defaultChatModel: lsGet(LS_KEYS.defaultChatModel) || 'claude',
+    sideBySideEnabled: lsGet(LS_KEYS.sideBySideEnabled) === 'true',
+    tourComplete: lsGet(LS_KEYS.tourComplete) === 'true',
+    showTour: false,
+    commandPaletteOpen: false,
+    enterpriseEnabled: lsGet(LS_KEYS.enterpriseEnabled) === 'true',
+    enterpriseSaving: false,
+    enterpriseRuntimeReady: lsGet(LS_KEYS.enterpriseEnabled) === 'true',
+    enterpriseUser: null,
+    activeRepoPath: lsGet(LS_KEYS.activeRepoPath) || null,
+    whatsNewLastSeen: lsGet(LS_KEYS.whatsNewLastSeen) || '',
+    agentsLastViewed: lsGet(LS_KEYS.agentsLastViewed) || '',
+    customAgentTemplates: readInitialCustomTemplates(),
+    dashboardWidgets: readInitialDashboardWidgets(),
+    dashboardWidgetSizes: readInitialDashboardWidgetSizes(),
+    navOrder: readInitialNavOrder(),
+    mobileNavPins: readInitialMobileNavPins(),
+    features: applyFeatureOrder(DEFAULT_FEATURE_TOGGLES.map((f) => ({ ...f }))),
+    gmailUnreadAtTop: lsGet(LS_KEYS.gmailUnreadAtTop) !== 'false',
+    sidebarPosition: (lsGet(LS_KEYS.sidebarPosition) as SidebarPosition) || 'left',
+    compactMode: lsGet(LS_KEYS.compactMode) === 'true',
+    fontSize: (lsGet(LS_KEYS.fontSize) as FontSize) || 'medium',
+    iconStyle: (lsGet(LS_KEYS.iconStyle) as IconStyle) || 'filled',
+    cardStyle: (lsGet(LS_KEYS.cardStyle) as CardStyle) || 'glass',
+    dashboardLayout: (lsGet(LS_KEYS.dashboardLayout) as DashboardLayout) || 'full',
+    statusDotStyle: (lsGet(LS_KEYS.statusDotStyle) as StatusDotStyle) || 'dots',
+    greetingStyle: (lsGet(LS_KEYS.greetingStyle) as GreetingStyle) || 'time',
+    showBudgetCaps: lsGet(LS_KEYS.showBudgetCaps) === 'true',
+    instanceMode: (lsGet(LS_KEYS.instanceMode) as InstanceMode) || 'personal',
+    orgName: lsGet(LS_KEYS.orgName) || '',
+    teamAccentColor: lsGet(LS_KEYS.teamAccentColor) || '#6366f1',
+    chatPrefill: null,
+    pendingSpecs: {},
+  }
+}
+
+// Keep in-memory workspace state strictly isolated when entering or exiting Demo Mode.
+subscribeDemoMode((active) => {
+  cancelHydrationRetry()
+  if (active) {
+    useAppStore.setState(buildDemoWorkspaceStoreState())
+  } else {
+    useAppStore.setState(buildRestoredStoreStateFromStorage())
+  }
+})
+
+// Clear in-memory per-Mac workspace, repo, and session state when switching Macs.
+if (typeof window !== 'undefined') {
+  window.addEventListener('youros-session-switch', () => {
+    cancelHydrationRetry()
+    useAppStore.setState({
+      hydrated: false,
+      osName: 'yourOS',
+      instanceName: 'yourOS',
+      activeRepoPath: null,
+      orgName: '',
+      instanceMode: 'personal',
+      enterpriseEnabled: false,
+      enterpriseSaving: false,
+      enterpriseRuntimeReady: false,
+      enterpriseUser: null,
+      whatsNewLastSeen: '',
+      agentsLastViewed: '',
+      customAgentTemplates: [],
+      chatPrefill: null,
+      pendingSpecs: {},
+      commandPaletteOpen: false,
+      showTour: false,
+    })
+  })
+}

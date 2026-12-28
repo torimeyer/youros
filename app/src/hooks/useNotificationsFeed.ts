@@ -1,5 +1,6 @@
 import { useNotificationsStore, type Notification } from '../stores/notificationsStore'
 import { useLiveFeed } from './useLiveFeed'
+import { apiFetch } from '../lib/remoteCsrf'
 
 const POLL_MS = 5000
 
@@ -32,7 +33,8 @@ export function useNotificationsFeed() {
       return false
     },
     fetchFallback: async (signal) => {
-      const res = await fetch('/api/notifications', { signal })
+      const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
+      const res = await doFetch('/api/notifications', { signal })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       return (await res.json()) as unknown
     },

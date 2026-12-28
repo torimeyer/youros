@@ -4,7 +4,11 @@ import Icon from '../components/Icon'
 import PageShell from '../components/PageShell'
 import RepoSwitcher from '../components/RepoSwitcher'
 import { PageHeader } from '../components/ui'
-import { isLikelyRemoteOrigin, isRemoteSessionActive } from '../lib/remoteCsrf'
+import { apiFetch, isLikelyRemoteOrigin, isRemoteSessionActive } from '../lib/remoteCsrf'
+import { clearAllRemoteClientState } from '../lib/remoteSessionCleanup'
+import { isNativeIos } from '../lib/serverOrigin'
+import { unregisterNativeApnsPush } from '../lib/nativeBridge'
+import { isDemoMode } from '../lib/demoMode'
 import { useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 
@@ -46,9 +50,33 @@ export default function MorePage() {
   )
   const [backendReachable, setBackendReachable] = useState<boolean | null>(null)
   const [pendingApprovals, setPendingApprovals] = useState(0)
+  const [disconnecting, setDisconnecting] = useState(false)
 
-  const isRemote = isRemoteSessionActive() || isLikelyRemoteOrigin()
+  const nativeIos = isNativeIos()
+  const isRemote = isRemoteSessionActive() || isLikelyRemoteOrigin() || nativeIos
+  const showDisconnectCard = isRemote && !isDemoMode()
   const tiles = isRemote ? CORE_TILES : [...CORE_TILES, PHONE_ACCESS_TILE]
+
+  const handleDisconnectDevice = async () => {
+    if (disconnecting) return
+    setDisconnecting(true)
+    try {
+      if (isNativeIos()) {
+        await unregisterNativeApnsPush(async (apnsToken) => {
+          await apiFetch('/api/push/unregister-apns', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ apns_token: apnsToken }),
+          })
+        }).catch(() => {})
+      }
+      await apiFetch('/api/remote-access/logout', { method: 'POST' }).catch(() => {})
+      await clearAllRemoteClientState()
+      window.dispatchEvent(new CustomEvent('youros-session-switch', { detail: { reason: 'disconnect' } }))
+    } finally {
+      setDisconnecting(false)
+    }
+  }
 
   useEffect(() => {
     const onOnline = () => setBrowserOnline(true)
@@ -65,7 +93,7 @@ export default function MorePage() {
     let cancelled = false
     if (typeof fetch !== 'function') return () => { cancelled = true }
 
-    fetch('/api/health', { method: 'GET', credentials: 'include' })
+    apiFetch('/api/health', { method: 'GET' })
       .then((res) => {
         if (!cancelled) setBackendReachable(res.ok)
       })
@@ -73,7 +101,7 @@ export default function MorePage() {
         if (!cancelled) setBackendReachable(false)
       })
 
-    fetch('/api/chat/tool-approvals/pending', { method: 'GET', credentials: 'include' })
+    apiFetch('/api/chat/tool-approvals/pending', { method: 'GET' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { approvals?: unknown[] } | null) => {
         if (!cancelled && data && Array.isArray(data.approvals)) {
@@ -209,6 +237,33 @@ export default function MorePage() {
             ))}
           </div>
         </section>
+
+        {showDisconnectCard && (
+          <section
+            aria-label={nativeIos ? 'This iPhone' : 'This device'}
+            data-testid="more-disconnect-card"
+            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+          >
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                {nativeIos ? 'This iPhone' : 'This device'}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Disconnect this device from your Mac. Your Mac data stays untouched.
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="more-disconnect-button"
+              disabled={disconnecting}
+              onClick={() => void handleDisconnectDevice()}
+              className="shrink-0 min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70 px-4 py-2 text-sm font-medium text-red-700 dark:text-red-300 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Icon name="logout" size={18} />
+              <span>{disconnecting ? 'Disconnecting...' : 'Disconnect this device'}</span>
+            </button>
+          </section>
+        )}
       </div>
     </PageShell>
   )

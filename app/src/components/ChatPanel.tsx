@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { flushSync } from 'react-dom'
 import ParkedTaskPill, { type ParkedTask } from './ParkedTaskPill'
 import TackAutocomplete from './TackAutocomplete'
 import Icon from './Icon'
@@ -24,7 +25,11 @@ import { useAppStore } from '../stores/app'
 import { useNotificationStore } from '../stores/notifications'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 import { useMemoryToastStore } from '../stores/memoryToast'
-import { useWebSocket } from '../hooks/useWebSocket'
+import { useWebSocket, type WSMessage } from '../hooks/useWebSocket'
+import { apiFetch } from '../lib/remoteCsrf'
+import { isNativeIos } from '../lib/serverOrigin'
+import { isDemoMode, useDemoMode } from '../lib/demoMode'
+import { createDemoChatTurn } from '../lib/demoFixtures'
 import { renderMarkdown, renderTextWithMarkdown } from '../lib/markdown'
 import { PRReviewCard, type PRReviewData } from './PRReviewCard'
 import { formatTime, formatElapsed, formatTokenCount } from '../lib/time'
@@ -67,6 +72,102 @@ const ALL_PILL_PULSE_KEY = 'myos-ephemeral-all-pill-pulsed-for'
 // How long the All pill pulses + shows the "New" badge after a Build-it
 // landing. 5 seconds matches the auto-dismiss window of the toast.
 const ALL_PILL_PULSE_MS = 5000
+
+// Demo Mode safe storage wrappers: never touch localStorage or sessionStorage while Demo Mode is active.
+function safeChatLsGet(key: string): string | null {
+  if (isDemoMode() || typeof localStorage === 'undefined') return null
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function safeChatLsSet(key: string, value: string): void {
+  if (isDemoMode() || typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // ignore quota or storage access errors
+  }
+}
+
+function safeChatLsRemove(key: string): void {
+  if (isDemoMode() || typeof localStorage === 'undefined') return
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+function safeChatSsGet(key: string): string | null {
+  if (isDemoMode() || typeof sessionStorage === 'undefined') return null
+  try {
+    return sessionStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function safeChatSsSet(key: string, value: string): void {
+  if (isDemoMode() || typeof sessionStorage === 'undefined') return
+  try {
+    sessionStorage.setItem(key, value)
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+function safeChatSsRemove(key: string): void {
+  if (isDemoMode() || typeof sessionStorage === 'undefined') return
+  try {
+    sessionStorage.removeItem(key)
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+type AiConsentCompanyKey = 'anthropic' | 'google' | 'openai'
+
+interface AiConsentProviderInfo {
+  companyKey: AiConsentCompanyKey
+  companyName: string
+  assistantLabel: string
+}
+
+const AI_CONSENT_PROVIDERS: Record<string, AiConsentProviderInfo> = {
+  claude: { companyKey: 'anthropic', companyName: 'Anthropic', assistantLabel: 'Claude' },
+  gemini: { companyKey: 'google', companyName: 'Google', assistantLabel: 'Gemini' },
+  codex: { companyKey: 'openai', companyName: 'OpenAI', assistantLabel: 'Codex' },
+}
+
+const AI_CONSENT_LS_PREFIX = 'youros_ai_consent_'
+
+function resolveAiConsentProviders(
+  targetProviderKey: string,
+  effectiveSideBySide: boolean,
+  allModelKeys: string[],
+): AiConsentProviderInfo[] {
+  const keys = effectiveSideBySide && allModelKeys.length > 0 ? allModelKeys : [targetProviderKey]
+  const seen = new Set<AiConsentCompanyKey>()
+  const providers: AiConsentProviderInfo[] = []
+  for (const rawKey of keys) {
+    const info = AI_CONSENT_PROVIDERS[rawKey.trim().toLowerCase()]
+    if (info && !seen.has(info.companyKey)) {
+      seen.add(info.companyKey)
+      providers.push(info)
+    }
+  }
+  return providers
+}
+
+function formatConsentCompanyList(providers: AiConsentProviderInfo[]): string {
+  const names = providers.map((p) => p.companyName)
+  if (names.length <= 1) return names[0] ?? 'this AI provider'
+  if (names.length === 2) return `${names[0]} and ${names[1]}`
+  return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`
+}
 
 interface ChatHistoryPayload {
   tabs: ChatTab[]
@@ -788,7 +889,7 @@ function GiphyPicker({ initialSearch, onSelect, onClose }: {
       }, GIPHY_TIMEOUT_MS)
 
       try {
-        const resp = await fetch(
+        const resp = await apiFetch(
           `/api/giphy/search?q=${encodeURIComponent(trimmed)}&limit=12`,
           { signal: controller.signal },
         )
@@ -938,23 +1039,24 @@ export function ChatPanel() {
   const [allPillPulse, setAllPillPulse] = useState(false)
   useEffect(() => {
     if (!lastFeatureLive) return
-    let alreadyPulsed: string | null = null
-    try {
-      alreadyPulsed = window.localStorage.getItem(ALL_PILL_PULSE_KEY)
-    } catch {
-      // storage unavailable; fall through and pulse anyway so the user
-      // still sees the signal.
-    }
+    const alreadyPulsed = safeChatLsGet(ALL_PILL_PULSE_KEY)
     if (alreadyPulsed === lastFeatureLive.id) return
     setAllPillPulse(true)
-    try {
-      window.localStorage.setItem(ALL_PILL_PULSE_KEY, lastFeatureLive.id)
-    } catch {
-      // ignore
-    }
+    safeChatLsSet(ALL_PILL_PULSE_KEY, lastFeatureLive.id)
     const t = window.setTimeout(() => setAllPillPulse(false), ALL_PILL_PULSE_MS)
     return () => window.clearTimeout(t)
   }, [lastFeatureLive])
+
+  const demoMode = useDemoMode()
+  const [demoLastMessage, setDemoLastMessage] = useState<WSMessage | null>(null)
+  const demoTurnCancelRef = useRef<(() => void) | null>(null)
+  const demoConsentedProvidersRef = useRef<Set<AiConsentCompanyKey>>(new Set())
+  const [pendingAiConsent, setPendingAiConsent] = useState<{
+    text: string
+    options?: { modelOverride?: string; forceSingleModel?: boolean }
+    providers: AiConsentProviderInfo[]
+    fromComposer?: boolean
+  } | null>(null)
 
   // --- Tab state ---
   // First paint reads cached messages from localStorage so the panel is
@@ -962,7 +1064,7 @@ export function ChatPanel() {
   // copy from the server and replaces it.
   const [tabs, setTabs] = useState<ChatTab[]>(() => {
     try {
-      const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(CHAT_CACHE_KEY) : null
+      const saved = safeChatLsGet(CHAT_CACHE_KEY)
       const msgs: Message[] = saved ? normalizeMessages(JSON.parse(saved)) : []
       const firstTab: ChatTab = { id: genId(), name: deriveTabName(msgs), messages: msgs }
       return [firstTab]
@@ -1010,19 +1112,17 @@ export function ChatPanel() {
   const [queuedMessages, setQueuedMessages] = useState<string[]>([])
 
   useEffect(() => {
-    const seed = localStorage.getItem('myos-onboarding-seed')
+    const seed = safeChatLsGet('myos-onboarding-seed')
     if (seed) {
       setInput(seed)
-      localStorage.removeItem('myos-onboarding-seed')
+      safeChatLsRemove('myos-onboarding-seed')
       return
     }
-    try {
-      const pending = sessionStorage.getItem('chat_pending_input')
-      if (pending) {
-        setInput(pending)
-        sessionStorage.removeItem('chat_pending_input')
-      }
-    } catch { /* ignore */ }
+    const pending = safeChatSsGet('chat_pending_input')
+    if (pending) {
+      setInput(pending)
+      safeChatSsRemove('chat_pending_input')
+    }
   }, [])
 
   useEffect(() => {
@@ -1034,6 +1134,7 @@ export function ChatPanel() {
   const [isListening, setIsListening] = useState(false)
   const speechRecRef = useRef<SpeechRecognition | null>(null)
   const [speechSupported] = useState(() =>
+    !isNativeIos() &&
     typeof window !== 'undefined' &&
     ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window)
   )
@@ -1210,36 +1311,28 @@ export function ChatPanel() {
   const selectedModelsUserEditedRef = useRef<Set<string>>(new Set())
   const [selectedModels, setSelectedModels] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = { claude: '', gemini: '', codex: '' }
-    try {
-      const savedClaude = localStorage.getItem(getModelStorageKey('claude'))
-      if (savedClaude) {
-        initial.claude = savedClaude
-      } else {
-        const legacyTier = sessionStorage.getItem('chatClaudeTier') as ClaudeTier | null
-        if (legacyTier && legacyTier in LEGACY_CLAUDE_TIER_MODELS) {
-          initial.claude = LEGACY_CLAUDE_TIER_MODELS[legacyTier]
-        }
+    const savedClaude = safeChatLsGet(getModelStorageKey('claude'))
+    if (savedClaude) {
+      initial.claude = savedClaude
+    } else {
+      const legacyTier = safeChatSsGet('chatClaudeTier') as ClaudeTier | null
+      if (legacyTier && legacyTier in LEGACY_CLAUDE_TIER_MODELS) {
+        initial.claude = LEGACY_CLAUDE_TIER_MODELS[legacyTier]
       }
-      const savedGemini = localStorage.getItem(getModelStorageKey('gemini'))
-      if (savedGemini) initial.gemini = savedGemini
-      const savedCodex = localStorage.getItem(getModelStorageKey('codex'))
-      if (savedCodex) initial.codex = savedCodex
-    } catch {
-      /* ignore */
     }
+    const savedGemini = safeChatLsGet(getModelStorageKey('gemini'))
+    if (savedGemini) initial.gemini = savedGemini
+    const savedCodex = safeChatLsGet(getModelStorageKey('codex'))
+    if (savedCodex) initial.codex = savedCodex
     return initial
   })
 
   // Keep claudeTier derived cleanly from the selected Claude model for backwards compatibility.
   const [claudeTier, setClaudeTier] = useState<ClaudeTier>(() => {
-    try {
-      const savedClaude = localStorage.getItem(getModelStorageKey('claude'))
-      if (savedClaude) return claudeTierFromModelId(savedClaude)
-      const legacy = sessionStorage.getItem('chatClaudeTier') as ClaudeTier | null
-      if (legacy === 'haiku' || legacy === 'sonnet' || legacy === 'opus') return legacy
-    } catch {
-      /* ignore */
-    }
+    const savedClaude = safeChatLsGet(getModelStorageKey('claude'))
+    if (savedClaude) return claudeTierFromModelId(savedClaude)
+    const legacy = safeChatSsGet('chatClaudeTier') as ClaudeTier | null
+    if (legacy === 'haiku' || legacy === 'sonnet' || legacy === 'opus') return legacy
     return 'sonnet'
   })
 
@@ -1250,23 +1343,15 @@ export function ChatPanel() {
     if (provider === 'claude') {
       const derivedTier = claudeTierFromModelId(modelId, tier)
       setClaudeTier(derivedTier)
-      try {
-        sessionStorage.setItem('chatClaudeTier', derivedTier)
-      } catch {
-        /* ignore */
-      }
+      safeChatSsSet('chatClaudeTier', derivedTier)
     }
   }
 
   // In-chat Claude pathway selection. Persists via ChatModelPicker to localStorage and /settings.
   const claudePathwayUserEditedRef = useRef(false)
   const [claudePathway, setClaudePathway] = useState<ClaudePathway>(() => {
-    try {
-      const saved = localStorage.getItem(CLAUDE_PATHWAY_STORAGE_KEY)
-      return isClaudePathway(saved) ? saved : 'auto'
-    } catch {
-      return 'auto'
-    }
+    const saved = safeChatLsGet(CLAUDE_PATHWAY_STORAGE_KEY)
+    return isClaudePathway(saved) ? saved : 'auto'
   })
   const handleSetClaudePathway = (p: ClaudePathway) => {
     claudePathwayUserEditedRef.current = true
@@ -1276,12 +1361,8 @@ export function ChatPanel() {
   // In-chat Gemini pathway selection. Persists via ChatModelPicker to localStorage and /settings.
   const geminiPathwayUserEditedRef = useRef(false)
   const [geminiPathway, setGeminiPathway] = useState<GeminiPathway>(() => {
-    try {
-      const saved = localStorage.getItem(GEMINI_PATHWAY_STORAGE_KEY)
-      return isGeminiPathway(saved) ? saved : 'auto'
-    } catch {
-      return 'auto'
-    }
+    const saved = safeChatLsGet(GEMINI_PATHWAY_STORAGE_KEY)
+    return isGeminiPathway(saved) ? saved : 'auto'
   })
   const handleSetGeminiPathway = (p: GeminiPathway) => {
     geminiPathwayUserEditedRef.current = true
@@ -1451,7 +1532,9 @@ export function ChatPanel() {
   // before it ever appeared in the next push.
   const seenRunningRef = useRef<Set<string>>(new Set())
 
-  const { connect, disconnect, send, lastMessage, isConnected } = useWebSocket('/ws/chat')
+  const { connect, disconnect, send, lastMessage: wsLastMessage, isConnected: wsConnected } = useWebSocket('/ws/chat')
+  const lastMessage = demoMode ? demoLastMessage : wsLastMessage
+  const isConnected = demoMode ? true : wsConnected
   const { confirm, confirmProps } = useConfirm()
   const chatModels = useChatModels()
 
@@ -1467,6 +1550,14 @@ export function ChatPanel() {
 
   const findMessage = useCallback((id: string) => messages.find(m => m.id === id), [messages])
 
+  // Cancel any active Demo Mode turn timer on unmount.
+  useEffect(() => {
+    return () => {
+      demoTurnCancelRef.current?.()
+      demoTurnCancelRef.current = null
+    }
+  }, [])
+
   // Connect when the chat panel opens and keep the live WebSocket connected
   // when chatOpen becomes false so switching to Agents, Tasks, or Home never
   // drops an in-flight AI reply.
@@ -1474,11 +1565,15 @@ export function ChatPanel() {
   // on every failed attempt and create an immediate-retry storm.
   // The hook's own exponential backoff handles reconnects after errors.
   useEffect(() => {
+    if (demoMode) {
+      disconnect()
+      return
+    }
     if (chatOpen) {
       connect()
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatOpen])
+  }, [chatOpen, demoMode])
 
   useEffect(() => {
     if (!lastMessage) return
@@ -1897,7 +1992,7 @@ export function ChatPanel() {
       })
       setIsStreaming(false)
       setPlaceholderAwaitingServer(false)
-      const storedTurns = localStorage.getItem('peer_chat_last_turns')
+      const storedTurns = safeChatLsGet('peer_chat_last_turns')
       const preSelected = preSelectedTurnsRef.current ?? (storedTurns ? parseInt(storedTurns, 10) : null)
       if (preSelected !== null) {
         preSelectedTurnsRef.current = null
@@ -2933,19 +3028,11 @@ export function ChatPanel() {
         if (cancelled || !data) return
         if (!geminiPathwayUserEditedRef.current && isGeminiPathway(data.gemini_pathway)) {
           setGeminiPathway(data.gemini_pathway)
-          try {
-            localStorage.setItem(GEMINI_PATHWAY_STORAGE_KEY, data.gemini_pathway)
-          } catch {
-            /* ignore */
-          }
+          safeChatLsSet(GEMINI_PATHWAY_STORAGE_KEY, data.gemini_pathway)
         }
         if (!claudePathwayUserEditedRef.current && isClaudePathway(data.claude_pathway)) {
           setClaudePathway(data.claude_pathway)
-          try {
-            localStorage.setItem(CLAUDE_PATHWAY_STORAGE_KEY, data.claude_pathway)
-          } catch {
-            /* ignore */
-          }
+          safeChatLsSet(CLAUDE_PATHWAY_STORAGE_KEY, data.claude_pathway)
         }
         const modelUpdates: Record<string, string> = {}
         const entries: Array<['claude' | 'gemini' | 'codex', unknown]> = [
@@ -2961,11 +3048,7 @@ export function ChatPanel() {
           ) {
             const val = rawVal.trim()
             modelUpdates[provider] = val
-            try {
-              localStorage.setItem(getModelStorageKey(provider), val)
-            } catch {
-              /* ignore */
-            }
+            safeChatLsSet(getModelStorageKey(provider), val)
           }
         }
         if (Object.keys(modelUpdates).length > 0) {
@@ -2981,17 +3064,90 @@ export function ChatPanel() {
     }
   }, [])
 
+  // Reset in-memory chat state when toggling Demo Mode or switching paired Macs
+  // so no messages, drafts, or consent decisions cross session boundaries.
+  const prevDemoModeRef = useRef(demoMode)
+  useEffect(() => {
+    if (prevDemoModeRef.current === demoMode) return
+    prevDemoModeRef.current = demoMode
+    demoTurnCancelRef.current?.()
+    demoTurnCancelRef.current = null
+    demoConsentedProvidersRef.current.clear()
+    setPendingAiConsent(null)
+    setDemoLastMessage(null)
+    turnInFlightRef.current = false
+    turnQueueRef.current = []
+    setQueuedMessages([])
+    setStreamingByTab({})
+    setQueuedByTab({})
+    setAwaitingServerByTab({})
+    setDraftByTab({})
+    setInput('')
+    clearAllDoneGraceTimers()
+
+    const freshTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
+    setTabs([freshTab])
+    setActiveTabId(freshTab.id)
+    setHistoryHydrated(false)
+
+    let cancelled = false
+    api
+      .get<ChatHistoryPayload>('/chat/history')
+      .then((data) => {
+        if (cancelled) return
+        const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
+        if (serverTabs.length > 0) {
+          setTabs(serverTabs.map(tab => ({ ...tab, messages: normalizeMessages(tab.messages ?? []) })))
+          const activeId = data.active_tab_id && serverTabs.some((t) => t.id === data.active_tab_id)
+            ? data.active_tab_id
+            : serverTabs[0].id
+          setActiveTabId(activeId)
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setHistoryHydrated(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [demoMode, clearAllDoneGraceTimers])
+
+  useEffect(() => {
+    const handleSessionSwitch = () => {
+      demoTurnCancelRef.current?.()
+      demoTurnCancelRef.current = null
+      demoConsentedProvidersRef.current.clear()
+      setPendingAiConsent(null)
+      setDemoLastMessage(null)
+      turnInFlightRef.current = false
+      turnQueueRef.current = []
+      setQueuedMessages([])
+      setStreamingByTab({})
+      setQueuedByTab({})
+      setAwaitingServerByTab({})
+      setDraftByTab({})
+      setInput('')
+      clearAllDoneGraceTimers()
+      const freshTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
+      setTabs([freshTab])
+      setActiveTabId(freshTab.id)
+      setHistoryHydrated(false)
+    }
+    window.addEventListener('youros-session-switch', handleSessionSwitch)
+    return () => window.removeEventListener('youros-session-switch', handleSessionSwitch)
+  }, [clearAllDoneGraceTimers])
+
   // Persist tabs. Cache the active tab in localStorage for fast first
   // paint, and write the full set of tabs to the server (debounced) so it
   // survives cache clears and device switches. We only start writing to
   // the server after the initial hydrate completes so we never overwrite
   // server state with stale local state.
   useEffect(() => {
+    if (isDemoMode()) return
     try {
       const toSave = messages.map((m) => (m.imageUrl ? { ...m, imageUrl: undefined } : m))
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(CHAT_CACHE_KEY, JSON.stringify(toSave))
-      }
+      safeChatLsSet(CHAT_CACHE_KEY, JSON.stringify(toSave))
     } catch {
       /* quota exceeded, skip */
     }
@@ -3244,8 +3400,8 @@ export function ChatPanel() {
     openSpecModal: () => setShowSpecWizard(true),
     openGiphy: () => { setShowGiphy(true); setGiphyInitialSearch('') },
     togglePlanMode: () => {
-      const current = localStorage.getItem('plan_mode') === '1'
-      localStorage.setItem('plan_mode', current ? '0' : '1')
+      const current = safeChatLsGet('plan_mode') === '1'
+      safeChatLsSet('plan_mode', current ? '0' : '1')
       const sysMsg = { id: genId(), role: 'assistant' as const, content: current ? 'Plan mode off.' : 'Plan mode on. Describe what you want to build.', model: 'myos' }
       setMessages(prev => [...prev, sysMsg])
     },
@@ -3312,14 +3468,19 @@ export function ChatPanel() {
 
   const sendMessage = (
     text: string,
-    options?: { modelOverride?: string; forceSingleModel?: boolean },
-  ) => {
+    options?: {
+      modelOverride?: string
+      forceSingleModel?: boolean
+      skipConsentCheck?: boolean
+      fromComposer?: boolean
+    },
+  ): boolean => {
     // Handle /giphy command
     if (text.trim().toLowerCase().startsWith('/giphy')) {
       const searchTerm = text.trim().slice(6).trim()
       setGiphyInitialSearch(searchTerm)
       setShowGiphy(true)
-      return
+      return true
     }
 
     // Handle "create tasks from this roadmap" and its variants. The
@@ -3328,15 +3489,64 @@ export function ChatPanel() {
     // without the WebSocket round-trip so the model cost is zero.
     if (isRoadmapToTasksRequest(text)) {
       handleRoadmapToTasks(text.trim())
-      return
+      return true
     }
 
-    if (!text.trim() && !pendingImage && !pendingAttachment) return
+    if (!text.trim() && !pendingImage && !pendingAttachment) return false
+
+    const effectiveReplyingToPreview = options?.modelOverride ? null : replyingTo
+    const repliedToPreview = effectiveReplyingToPreview
+      ? messages.find(m => m.id === effectiveReplyingToPreview)
+      : undefined
+    const replyTargetPreview = repliedToPreview && isChatModel(repliedToPreview.model)
+      ? repliedToPreview.model
+      : null
+    const effectiveSideBySidePreview = options?.forceSingleModel
+      ? false
+      : (sideBySideEnabled && !replyTargetPreview)
+    const mentionPreview = options?.modelOverride ? null : text.match(/@(\w+)/i)
+    const providerKeyPreview = (
+      options?.modelOverride
+        ? options.modelOverride
+        : mentionPreview
+          ? mentionPreview[1]
+          : (replyTargetPreview ?? defaultChatModel)
+    ).toLowerCase()
+
+    // Apple Guideline 5.1.2: before sending the first chat message to a given
+    // third-party AI provider on native iOS, require explicit per-provider
+    // consent naming the exact company receiving the message.
+    if (isNativeIos() && !options?.skipConsentCheck) {
+      const targetProviders = resolveAiConsentProviders(
+        providerKeyPreview,
+        effectiveSideBySidePreview,
+        modelsForAll(chatModels),
+      )
+      const unconsented = targetProviders.filter((p) => {
+        if (isDemoMode()) {
+          return !demoConsentedProvidersRef.current.has(p.companyKey)
+        }
+        return safeChatLsGet(`${AI_CONSENT_LS_PREFIX}${p.companyKey}`) !== '1'
+      })
+      if (unconsented.length > 0) {
+        setPendingAiConsent({
+          text,
+          options: {
+            modelOverride: options?.modelOverride,
+            forceSingleModel: options?.forceSingleModel,
+          },
+          providers: unconsented,
+          fromComposer: options?.fromComposer,
+        })
+        return false
+      }
+    }
+
     // If a turn is already in flight, hold this message until done fires.
     if (turnInFlightRef.current) {
       turnQueueRef.current.push(text)
       setQueuedMessages([...turnQueueRef.current])  // UAT item 11: reflect enqueue
-      return
+      return true
     }
     turnInFlightRef.current = true
     // Clear any prior template badge so the next response shows its own.
@@ -3474,6 +3684,20 @@ export function ChatPanel() {
       }
     }
 
+    if (isDemoMode()) {
+      demoTurnCancelRef.current?.()
+      const demoTabId = activeTabId
+      demoTurnCancelRef.current = createDemoChatTurn(msgContent, optimisticProvider, (ev) => {
+        flushSync(() => {
+          setDemoLastMessage({
+            ...(ev as unknown as WSMessage),
+            tab_id: demoTabId,
+          })
+        })
+      })
+      return true
+    }
+
     send({
       model: wsModel,
       messages: apiMessages,
@@ -3495,8 +3719,9 @@ export function ChatPanel() {
       // Gemini pathway selection: auto / antigravity / gemini_cli / api_key
       gemini_pathway: geminiPathway,
       // Plan mode: when on, backend asks model to write a plan first.
-      plan_mode: localStorage.getItem('plan_mode') === '1',
+      plan_mode: safeChatLsGet('plan_mode') === '1',
     })
+    return true
   }
 
   const allModeLabels = modelsForAll(chatModels).map((k) => describeModel(k)?.label ?? k)
@@ -3600,7 +3825,7 @@ export function ChatPanel() {
     if (!peerChatPending) return
     const { pendingId } = peerChatPending
     setPeerChatPending(null)
-    localStorage.setItem('peer_chat_last_turns', String(turns))
+    safeChatLsSet('peer_chat_last_turns', String(turns))
     api.post('/chat/peer/start', { pending_id: pendingId, turns }).catch(() => {
       // If the session expired, surface a short error bubble.
       setMessages(prev => [
@@ -3612,7 +3837,7 @@ export function ChatPanel() {
 
   const handlePreSelectTurns = (turns: number) => {
     preSelectedTurnsRef.current = turns
-    localStorage.setItem('peer_chat_last_turns', String(turns))
+    safeChatLsSet('peer_chat_last_turns', String(turns))
     if (pendingPeerChatText) {
       sendMessage(pendingPeerChatText)
       setPendingPeerChatText(null)
@@ -3759,6 +3984,30 @@ export function ChatPanel() {
 
   // --------------- end slash command surface ---------------
 
+  const handleAiConsentContinue = () => {
+    if (!pendingAiConsent) return
+    const pending = pendingAiConsent
+    for (const provider of pending.providers) {
+      if (isDemoMode()) {
+        demoConsentedProvidersRef.current.add(provider.companyKey)
+      } else {
+        safeChatLsSet(`${AI_CONSENT_LS_PREFIX}${provider.companyKey}`, '1')
+      }
+    }
+    setPendingAiConsent(null)
+    const sent = sendMessage(pending.text, {
+      ...pending.options,
+      skipConsentCheck: true,
+    })
+    if (sent && pending.fromComposer) {
+      setInputForActiveTab('')
+    }
+  }
+
+  const handleAiConsentCancel = () => {
+    setPendingAiConsent(null)
+  }
+
   const handleSend = () => {
     if (!input.trim() && !pendingImage && !pendingAttachment) return
     if (input.trim()) {
@@ -3766,29 +4015,36 @@ export function ChatPanel() {
       setHistoryIndex(-1)
     }
     if (isPeerChatIntent(input)) {
-      const savedTurns = localStorage.getItem('peer_chat_last_turns')
+      const savedTurns = safeChatLsGet('peer_chat_last_turns')
       if (savedTurns) {
         preSelectedTurnsRef.current = parseInt(savedTurns, 10)
-        sendMessage(input.trim())
-        setInputForActiveTab('')
+        const sent = sendMessage(input.trim(), { fromComposer: true })
+        if (sent) setInputForActiveTab('')
         return
       }
       setPendingPeerChatText(input.trim())
       setInputForActiveTab('')
       return
     }
-    sendMessage(input)
-    setInputForActiveTab('')
+    const sent = sendMessage(input, { fromComposer: true })
+    if (sent) {
+      setInputForActiveTab('')
+    }
   }
 
   const handleStopTab = (tabId: string) => {
-    // Scope the stop to this tab so the server only cancels this tab's turn,
-    // and remember that one cancelled-done ack is still on its way.
-    send({ type: 'cancel', tab_id: tabId })
-    pendingCancelAcksRef.current.set(
-      tabId,
-      (pendingCancelAcksRef.current.get(tabId) ?? 0) + 1,
-    )
+    if (isDemoMode()) {
+      demoTurnCancelRef.current?.()
+      demoTurnCancelRef.current = null
+    } else {
+      // Scope the stop to this tab so the server only cancels this tab's turn,
+      // and remember that one cancelled-done ack is still on its way.
+      send({ type: 'cancel', tab_id: tabId })
+      pendingCancelAcksRef.current.set(
+        tabId,
+        (pendingCancelAcksRef.current.get(tabId) ?? 0) + 1,
+      )
+    }
     setTabStreaming(tabId, false)
     setTabQueued(tabId, false)
     setTabAwaitingServer(tabId, false)
@@ -3977,11 +4233,7 @@ export function ChatPanel() {
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
-    try {
-      localStorage.removeItem(CHAT_CACHE_KEY)
-    } catch {
-      /* ignore */
-    }
+    safeChatLsRemove(CHAT_CACHE_KEY)
     api.delete('/chat/history').catch(() => {
       /* best effort */
     })
@@ -4199,16 +4451,19 @@ export function ChatPanel() {
   return (
     <div
       data-tour="chat"
-      className={`fixed top-0 left-0 right-0 ${
+      className={`fixed top-0 left-0 right-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] lg:pl-0 lg:pr-0 ${
         mobileKeyboardOpen
-          ? 'bottom-0'
-          : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))]'
-      } lg:bottom-0 lg:inset-auto lg:top-0 lg:h-dvh bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 z-50 flex flex-col ${
+          ? 'bottom-[var(--keyboard-height,0px)] lg:bottom-[var(--keyboard-height,0px)]'
+          : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-0 lg:h-dvh'
+      } lg:inset-auto lg:top-0 bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 z-50 flex flex-col ${
         sidebarPosition === 'right'
           ? 'lg:left-0 lg:right-auto lg:border-r lg:border-l-0'
           : 'lg:right-0 lg:border-l'
       }`}
-      style={{ ['--chat-w' as string]: `${chatWidth}px` }}
+      style={{
+        ['--chat-w' as string]: `${chatWidth}px`,
+        ...(mobileKeyboardOpen ? { bottom: 'var(--keyboard-height, 0px)' } : {}),
+      }}
     >
       <style>{`@media (min-width: 1024px) { [data-tour="chat"] { width: var(--chat-w) !important; } }`}</style>
       {/* Resize handle (hidden on mobile where chat is full-screen) */}
@@ -4217,7 +4472,10 @@ export function ChatPanel() {
         className={`hidden lg:block absolute ${sidebarPosition === 'right' ? 'right-0' : 'left-0'} top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/30 transition-colors z-10`}
       />
 
-      <div className="pt-[env(safe-area-inset-top,0px)] lg:pt-0 border-b border-slate-200 dark:border-slate-800">
+      <div
+        data-testid="chat-header-bar"
+        className={`${isNativeIos() ? 'pt-[env(safe-area-inset-top,0px)]' : 'pt-[env(safe-area-inset-top,0px)] lg:pt-0'} border-b border-slate-200 dark:border-slate-800`}
+      >
         <div className="flex items-center justify-between px-4 py-2 sm:py-3 [@media(max-height:500px)]:py-1.5">
           <div className="flex items-center gap-2">
             <Icon name="chat" className="text-blue-600 dark:text-blue-400" />
@@ -5073,6 +5331,41 @@ export function ChatPanel() {
               ))}
             </div>
           )}
+          {pendingAiConsent && (
+            <div
+              role="dialog"
+              aria-label="Third-party AI data sharing consent"
+              data-testid="ai-provider-consent-prompt"
+              className="mb-2 rounded-xl border border-amber-300 dark:border-amber-700/80 bg-amber-50/95 dark:bg-amber-950/60 p-3 text-xs text-slate-800 dark:text-slate-100 shadow-sm"
+            >
+              <div className="font-semibold text-slate-900 dark:text-white mb-1">
+                Send chats to {formatConsentCompanyList(pendingAiConsent.providers)}?
+              </div>
+              <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                {pendingAiConsent.providers.length === 1
+                  ? `Sending messages with ${pendingAiConsent.providers[0].assistantLabel} sends your chat text and any attached context to ${pendingAiConsent.providers[0].companyName} so they can generate a reply.`
+                  : `Sending messages in this mode sends your chat text and any attached context to ${formatConsentCompanyList(pendingAiConsent.providers)} so they can generate replies.`}
+              </p>
+              <div className="mt-2.5 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={handleAiConsentCancel}
+                  data-testid="ai-consent-cancel"
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAiConsentContinue}
+                  data-testid="ai-consent-continue"
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors cursor-pointer"
+                >
+                  Continue
+                </button>
+              </div>
+            </div>
+          )}
           {/* Row 2: stacked composer card (full-width input above action toolbar) */}
           <div
             data-testid="chat-composer"
@@ -5142,7 +5435,7 @@ export function ChatPanel() {
                 >
                   <Icon name="add_photo_alternate" className="text-lg" />
                 </button>
-                {speechSupported && (
+                {speechSupported && !isNativeIos() && (
                   <button
                     type="button"
                     onClick={toggleSpeech}

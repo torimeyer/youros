@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import UsageHistory from '../UsageHistory'
 import type { CostData, CostEntry, LocalSourcesSettings } from '../types'
@@ -144,6 +144,7 @@ function buildHistoryData(overrides?: Partial<CostData>): CostData {
 describe('UsageHistory', () => {
   let clickedHrefs: string[] = []
   let originalCreateElement: typeof document.createElement
+  let fetchMock: ReturnType<typeof vi.fn>
 
   beforeEach(() => {
     clickedHrefs = []
@@ -157,6 +158,23 @@ describe('UsageHistory', () => {
       }
       return el
     }) as typeof document.createElement)
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: vi.fn(() => 'blob:usage-export'),
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: vi.fn(),
+      configurable: true,
+      writable: true,
+    })
+    fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      blob: async () => new Blob(['csv-data'], { type: 'text/csv' }),
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
   })
 
   afterEach(() => {
@@ -201,7 +219,7 @@ describe('UsageHistory', () => {
     expect(journeySection).toHaveTextContent('2.4M')
   })
 
-  it('enforces iOS Safari zoom-safe 16px and 44px classes on every select and input and exports scoped query params', () => {
+  it('enforces iOS Safari zoom-safe 16px and 44px classes on every select and input and exports scoped query params', async () => {
     renderHistory({ period: 'month', scope: 'youros' })
 
     const providerSelect = screen.getByTestId('filter-provider')
@@ -229,8 +247,11 @@ describe('UsageHistory', () => {
     fireEvent.click(screen.getByTestId('export-button'))
     fireEvent.click(screen.getByTestId('export-option-csv'))
 
-    expect(clickedHrefs).toHaveLength(1)
-    const exportUrl = new URL(clickedHrefs[0])
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(clickedHrefs).toHaveLength(1)
+    })
+    const exportUrl = new URL(String(fetchMock.mock.calls[0][0]), 'http://localhost')
     expect(exportUrl.pathname).toBe('/api/export/usage')
     expect(exportUrl.searchParams.get('format')).toBe('csv')
     expect(exportUrl.searchParams.get('period')).toBe('month')

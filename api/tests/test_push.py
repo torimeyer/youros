@@ -14,28 +14,14 @@ import pytest
 
 def make_push_service(tmp_path: Path):
     """Return a PushService backed by a temp directory."""
-    import services.push as mod
     from services.push import PushService
 
     class PatchedPushService(PushService):
         def _ensure_dir(self):
             tmp_path.mkdir(parents=True, exist_ok=True)
 
-        def _load_subscriptions(self):
-            f = tmp_path / "push_subscriptions.json"
-            if not f.exists():
-                return []
-            try:
-                data = json.loads(f.read_text())
-                return data if isinstance(data, list) else []
-            except (json.JSONDecodeError, OSError):
-                return []
-
-        def _save_subscriptions(self, subs):
-            tmp_path.mkdir(parents=True, exist_ok=True)
-            (tmp_path / "push_subscriptions.json").write_text(
-                json.dumps(subs, indent=2)
-            )
+        def _subscriptions_path(self) -> Path:
+            return tmp_path / "push_subscriptions.json"
 
     return PatchedPushService()
 
@@ -441,3 +427,327 @@ def test_notify_approval_required_links_to_root(tmp_path):
         assert kwargs["url"] == "/"
         assert kwargs["tag"] == "approval_needed"
         assert kwargs["urgent"] is True
+
+
+# ---------------------------------------------------------------------------
+# Hardened APNs Push Backend tests
+# ---------------------------------------------------------------------------
+
+
+class TestApnsPushBackend:
+    def test_separate_apns_storage_multi_device_and_remove_for_device(self, tmp_path):
+        """A 2nd iPhone never deletes the 1st; remove_for_device clears BOTH Web Push and APNs."""
+        svc = make_push_service(tmp_path)
+
+        # Legacy list format on disk upgrades cleanly when APNs is registered
+        (tmp_path / "push_subscriptions.json").write_text(
+            json.dumps([{"endpoint": "https://push.example.com/web-1", "keys": {}, "device_id": "dev-1"}])
+        )
+
+        tok1 = "aa" * 32
+        tok2 = "bb" * 32
+        tok3 = "cc" * 32
+
+        svc.register_apns(tok1, "relay-1", environment="production", device_id="dev-1")
+        svc.register_apns(tok2, "relay-2", environment="sandbox", device_id="dev-2")
+        # Updating same (dev-1, tok1) replaces in place without removing dev-2
+        svc.register_apns(tok1.upper(), "relay-1-updated", environment="sandbox", device_id="dev-1")
+        # Second token on dev-1 is kept separately
+        svc.register_apns(tok3, "relay-3", environment="production", device_id="dev-1")
+
+        # Disk file stores separate subscriptions and apns_subscriptions lists
+        raw = json.loads((tmp_path / "push_subscriptions.json").read_text())
+        assert isinstance(raw, dict)
+        assert len(raw["subscriptions"]) == 1
+        assert len(raw["apns_subscriptions"]) == 3
+
+        dev1_entry = next(
+            s for s in raw["apns_subscriptions"] if s["device_id"] == "dev-1" and s["apns_token"] == tok1
+        )
+        assert dev1_entry["relay_token"] == "relay-1-updated"
+        assert dev1_entry["environment"] == "sandbox"
+
+        # remove_for_device deletes BOTH Web Push and APNs entries for dev-1, keeps dev-2
+        removed = svc.remove_for_device("dev-1")
+        assert removed == 3  # 1 Web Push + 2 APNs
+        assert svc.list_subscriptions() == []
+        remaining_apns = svc.list_apns_subscriptions()
+        assert len(remaining_apns) == 1
+        assert remaining_apns[0]["device_id"] == "dev-2"
+        assert remaining_apns[0]["apns_token"] == tok2
+
+    def test_apns_delivery_with_zero_browser_subs_and_missing_pywebpush_and_410_pruning(
+        self, tmp_path
+    ):
+        """iPhone-only users (0 browser subs, missing pywebpush) receive stripped fixed-enum APNs pushes."""
+        import builtins
+        import httpx
+
+        svc = make_push_service(tmp_path)
+        assert svc.list_subscriptions() == []
+
+        tok_healthy = "11" * 32
+        tok_stale = "22" * 32
+        tok_500 = "33" * 32
+        svc.register_apns(tok_healthy, "relay-ok", environment="production", device_id="dev-a")
+        svc.register_apns(tok_stale, "relay-stale", environment="sandbox", device_id="dev-a")
+        svc.register_apns(tok_500, "relay-500", environment="production", device_id="dev-b")
+
+        captured: list[tuple[str, dict, dict]] = []
+
+        class _FakeResponse:
+            def __init__(self, status_code: int) -> None:
+                self.status_code = status_code
+
+        class _FakeHttpxClient:
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def post(self, url, headers=None, json=None):
+                captured.append((url, dict(headers or {}), dict(json or {})))
+                if json["apns_token"] == tok_stale:
+                    return _FakeResponse(410)
+                if json["apns_token"] == tok_500:
+                    return _FakeResponse(500)
+                return _FakeResponse(200)
+
+        real_import = builtins.__import__
+
+        def block_pywebpush(name, *args, **kwargs):
+            if name == "pywebpush":
+                raise ImportError("pywebpush not installed")
+            return real_import(name, *args, **kwargs)
+
+        with patch.object(httpx, "Client", _FakeHttpxClient), patch(
+            "builtins.__import__", side_effect=block_pywebpush
+        ):
+            delivered = svc.send_to_all(
+                title="SUPER SECRET COMMAND rm -rf /",
+                body="API_KEY=sk-live-secret-9999",
+                url="/secret/path/123",
+                tag="approval:appr-7",
+                urgent=True,
+            )
+
+        assert delivered == 1
+        assert len(captured) == 3
+
+        # Verify STRICT payload stripping: zero title/body/url/private text sent to relay!
+        for url, headers, payload in captured:
+            assert url == "https://push.getyouros.com/v1/push"
+            assert headers["Authorization"].startswith("Bearer ")
+            assert set(payload.keys()) == {"apns_token", "event_type", "environment"}
+            assert payload["event_type"] == "approval_needed"
+            raw_dump = json.dumps(payload)
+            assert "SECRET" not in raw_dump
+            assert "sk-live" not in raw_dump
+            assert "/secret/path" not in raw_dump
+
+        # Verify HTTP 410 pruned ONLY (dev-a, tok_stale), keeping (dev-a, tok_healthy) and (dev-b, tok_500)!
+        remaining_pairs = [
+            (s["device_id"], s["apns_token"]) for s in svc.list_apns_subscriptions()
+        ]
+        assert remaining_pairs == [
+            ("dev-a", tok_healthy),
+            ("dev-b", tok_500),
+        ]
+
+    def test_apns_respects_quiet_hours_when_non_urgent_and_bypasses_when_urgent(self, tmp_path):
+        """Quiet hours suppress non-urgent APNs even with 0 browser subs; urgent bypasses."""
+        from datetime import datetime
+        import httpx
+
+        svc = make_push_service(tmp_path)
+        svc.register_apns("44" * 32, "relay-qh", environment="production", device_id="dev-qh")
+
+        sent_events: list[str] = []
+
+        class _FakeResp:
+            status_code = 200
+
+        class _FakeClient:
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def post(self, url, headers=None, json=None):
+                sent_events.append(json["event_type"])
+                return _FakeResp()
+
+        qh = {
+            "quiet_hours_enabled": True,
+            "quiet_hours_start": "22:00",
+            "quiet_hours_end": "07:00",
+        }
+        late_night = datetime(2026, 5, 1, 23, 30)
+
+        with patch.object(httpx, "Client", _FakeClient):
+            # Non-urgent during quiet hours -> suppressed
+            assert (
+                svc.send_to_all(
+                    title="Finished",
+                    body="Done",
+                    tag="agent_completed",
+                    urgent=False,
+                    respect_quiet_hours=True,
+                    now=late_night,
+                    settings=qh,
+                )
+                == 0
+            )
+            assert sent_events == []
+
+            # Urgent during quiet hours -> delivered
+            assert (
+                svc.send_to_all(
+                    title="Failed",
+                    body="Boom",
+                    tag="agent_failed",
+                    urgent=True,
+                    respect_quiet_hours=True,
+                    now=late_night,
+                    settings=qh,
+                )
+                == 1
+            )
+            assert sent_events == ["agent_error"]
+
+    def test_map_to_apns_event_type_strict_enum(self):
+        from services.push import APNS_ALLOWED_EVENT_TYPES, map_to_apns_event_type
+
+        assert map_to_apns_event_type("approval:123") == "approval_needed"
+        assert map_to_apns_event_type("approval_needed") == "approval_needed"
+        assert map_to_apns_event_type("agent_completed") == "agent_done"
+        assert map_to_apns_event_type("agent_complete") == "agent_done"
+        assert map_to_apns_event_type("agent_failed") == "agent_error"
+        assert map_to_apns_event_type("agent_error") == "agent_error"
+        assert map_to_apns_event_type("agent_question") == "agent_attention"
+        assert map_to_apns_event_type("agent_attention") == "agent_attention"
+        assert map_to_apns_event_type("test") == "test"
+        assert map_to_apns_event_type("arbitrary-tag", urgent=True) == "agent_attention"
+        assert map_to_apns_event_type("arbitrary-tag", urgent=False) == "agent_done"
+        for sample in (None, "", "weird", "test", "approval:x", "agent_failed", "agent_question"):
+            assert map_to_apns_event_type(sample) in APNS_ALLOWED_EVENT_TYPES
+
+
+@pytest.mark.asyncio
+async def test_register_and_unregister_apns_endpoints_validation_and_remote_binding(
+    client, tmp_path, monkeypatch
+):
+    from services import push as push_mod
+    from services.remote_access import REMOTE_REQUEST_CTX
+
+    svc = make_push_service(tmp_path)
+    valid_token = "ab" * 32
+
+    with patch("routers.push.push_service", svc):
+        # Invalid hex token -> 400
+        bad_tok = await client.post(
+            "/api/push/register-apns",
+            json={"apns_token": "not-hex!", "relay_token": "rt-1"},
+        )
+        assert bad_tok.status_code == 400
+
+        # Too-short hex token -> 400
+        short_tok = await client.post(
+            "/api/push/register-apns",
+            json={"apns_token": "abcd" * 4, "relay_token": "rt-1"},
+        )
+        assert short_tok.status_code == 400
+
+        # Empty relay_token -> 400
+        empty_rt = await client.post(
+            "/api/push/register-apns",
+            json={"apns_token": valid_token, "relay_token": "   "},
+        )
+        assert empty_rt.status_code == 400
+
+        # Non-HTTPS relay_url -> 400
+        bad_url = await client.post(
+            "/api/push/register-apns",
+            json={
+                "apns_token": valid_token,
+                "relay_token": "rt-1",
+                "relay_url": "http://insecure.example.com",
+            },
+        )
+        assert bad_url.status_code == 400
+
+        # Local call binds to device_id="local"
+        local_ok = await client.post(
+            "/api/push/register-apns",
+            json={
+                "apns_token": valid_token,
+                "relay_token": "rt-local",
+                "environment": "sandbox",
+            },
+        )
+        assert local_ok.status_code == 200
+        assert local_ok.json() == {
+            "result": "ok",
+            "device_id": "local",
+            "environment": "sandbox",
+        }
+
+        # Remote call binds to REMOTE_REQUEST_CTX["device_id"]
+        ctx_tok = REMOTE_REQUEST_CTX.set(
+            {
+                "is_remote": True,
+                "device_id": "dev_ios_99",
+                "device_label": "Tori iPhone",
+                "permission": "interact",
+            }
+        )
+        try:
+            remote_ok = await client.post(
+                "/api/push/register-apns",
+                json={
+                    "apns_token": valid_token,
+                    "relay_token": "rt-remote",
+                    "environment": "production",
+                    "relay_url": "https://relay.example.com/",
+                },
+            )
+            assert remote_ok.status_code == 200
+            assert remote_ok.json() == {
+                "result": "ok",
+                "device_id": "dev_ios_99",
+                "environment": "production",
+            }
+            # Both local and dev_ios_99 entries coexist (keyed by (device_id, apns_token))
+            assert len(svc.list_apns_subscriptions()) == 2
+
+            # Unregister from remote device removes ONLY dev_ios_99 entry
+            unreg_remote = await client.post(
+                "/api/push/unregister-apns",
+                json={"apns_token": valid_token},
+            )
+            assert unreg_remote.status_code == 200
+            assert unreg_remote.json() == {"result": "ok", "found": True}
+        finally:
+            REMOTE_REQUEST_CTX.reset(ctx_tok)
+
+        # Local entry is still intact
+        remaining = svc.list_apns_subscriptions()
+        assert len(remaining) == 1
+        assert remaining[0]["device_id"] == "local"
+
+        # Unregister from local removes the local entry
+        unreg_local = await client.post(
+            "/api/push/unregister-apns",
+            json={"apns_token": valid_token},
+        )
+        assert unreg_local.status_code == 200
+        assert unreg_local.json() == {"result": "ok", "found": True}
+        assert svc.list_apns_subscriptions() == []

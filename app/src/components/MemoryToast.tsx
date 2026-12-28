@@ -1,18 +1,19 @@
 import { useEffect, useCallback } from 'react'
 import { useMemoryToastStore } from '../stores/memoryToast'
-import { remoteCsrfHeaders } from '../lib/remoteCsrf'
+import { apiFetch, remoteCsrfHeaders } from '../lib/remoteCsrf'
 
 async function callUndoRemove() {
+  const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
   const csrfHeaders = remoteCsrfHeaders()
   if (Object.keys(csrfHeaders).length > 0) {
-    await fetch('/api/memory/user/undo-remove', {
+    await doFetch('/api/memory/user/undo-remove', {
       method: 'POST',
       credentials: 'include',
       headers: { ...csrfHeaders },
     })
     return
   }
-  await fetch('/api/memory/user/undo-remove', { method: 'POST' })
+  await doFetch('/api/memory/user/undo-remove', { method: 'POST' })
 }
 
 function RememberedToast({ bullet, onDismiss }: { bullet: string; onDismiss: () => void }) {

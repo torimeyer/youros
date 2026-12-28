@@ -348,4 +348,15 @@ describe('Layout', () => {
       expect(document.querySelector('.z-\\[9999\\]')).toBeNull()
     })
   })
+
+  describe('mobile safe-area clearance', () => {
+    it('main clears the bottom nav plus home indicator and landscape side safe areas', () => {
+      renderLayout()
+      const main = document.querySelector('main')
+      expect(main?.className).toContain('pb-[calc(4rem+env(safe-area-inset-bottom,0px))]')
+      expect(main?.className).toContain('lg:pb-0')
+      expect(main?.className).toContain('pl-[env(safe-area-inset-left,0px)]')
+      expect(main?.className).toContain('pr-[env(safe-area-inset-right,0px)]')
+    })
+  })
 })

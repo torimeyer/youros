@@ -1,7 +1,36 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const capMock = vi.hoisted(() => ({
+  isNativePlatform: false,
+  keychainStore: new Map<string, string>(),
+}));
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => capMock.isNativePlatform,
+  },
+  registerPlugin: (name: string) => {
+    if (name === 'Keychain') {
+      return {
+        get: async ({ key }: { key: string }) => ({
+          value: capMock.keychainStore.get(key) ?? null,
+        }),
+        set: async ({ key, value }: { key: string; value: string }) => {
+          capMock.keychainStore.set(key, value);
+        },
+        delete: async ({ key }: { key: string }) => {
+          capMock.keychainStore.delete(key);
+        },
+      };
+    }
+    return {};
+  },
+}));
+
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import PendingApprovalsBanner from './PendingApprovalsBanner';
 import { REMOTE_CSRF_STORAGE_KEY } from './RemotePairingScreen';
+import { resetNativeAuthForTests, saveNativePairing } from '../lib/serverOrigin';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -238,5 +267,36 @@ describe('PendingApprovalsBanner', () => {
     expect(fullActionBlock).toHaveTextContent(tailMarker);
     expect(fullActionBlock.textContent).toBe(longCommand);
     expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+  });
+
+  it('routes pending approvals through apiFetch with Bearer auth on native iOS', async () => {
+    resetNativeAuthForTests();
+    capMock.isNativePlatform = true;
+    capMock.keychainStore.clear();
+    await saveNativePairing('https://mac-a.tail123.ts.net', 'tok-approvals-1');
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ approvals: [] }));
+
+    try {
+      render(<PendingApprovalsBanner pollIntervalMs={0} />);
+
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(
+          'https://mac-a.tail123.ts.net/api/chat/tool-approvals/pending',
+          expect.objectContaining({
+            method: 'GET',
+            credentials: 'omit',
+            redirect: 'error',
+            headers: expect.objectContaining({
+              Authorization: 'Bearer tok-approvals-1',
+            }),
+          }),
+        );
+      });
+    } finally {
+      capMock.isNativePlatform = false;
+      capMock.keychainStore.clear();
+      resetNativeAuthForTests();
+    }
   });
 });

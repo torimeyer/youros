@@ -6,6 +6,37 @@ import { useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 import { setRemoteSessionActive } from '../lib/remoteCsrf'
 
+const mockIsNativeIos = vi.hoisted(() => vi.fn(() => false))
+const mockUnregisterNativeApnsPush = vi.hoisted(() => vi.fn(async () => {}))
+const mockClearAllRemoteClientState = vi.hoisted(() => vi.fn(async () => {}))
+
+vi.mock('../lib/serverOrigin', async () => {
+  const actual = await vi.importActual<typeof import('../lib/serverOrigin')>('../lib/serverOrigin')
+  return {
+    ...actual,
+    isNativeIos: () => mockIsNativeIos(),
+  }
+})
+
+vi.mock('../lib/nativeBridge', async () => {
+  const actual = await vi.importActual<typeof import('../lib/nativeBridge')>('../lib/nativeBridge')
+  return {
+    ...actual,
+    unregisterNativeApnsPush: (fn: Parameters<typeof actual.unregisterNativeApnsPush>[0]) =>
+      mockUnregisterNativeApnsPush(fn),
+  }
+})
+
+vi.mock('../lib/remoteSessionCleanup', async () => {
+  const actual = await vi.importActual<typeof import('../lib/remoteSessionCleanup')>(
+    './remoteSessionCleanup',
+  ).catch(() => vi.importActual<typeof import('../lib/remoteSessionCleanup')>('../lib/remoteSessionCleanup'))
+  return {
+    ...actual,
+    clearAllRemoteClientState: () => mockClearAllRemoteClientState(),
+  }
+})
+
 vi.mock('../lib/api', () => ({
   api: {
     get: vi.fn().mockResolvedValue({}),
@@ -43,6 +74,9 @@ describe('MorePage', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mockIsNativeIos.mockReturnValue(false)
+    mockUnregisterNativeApnsPush.mockResolvedValue(undefined)
+    mockClearAllRemoteClientState.mockResolvedValue(undefined)
     setRemoteSessionActive(false)
     useAppStore.setState({ darkMode: true, activeRepoPath: '/Users/dev/yourOS' })
     useRunningAgentsStore.setState({ connected: true, count: 0, agents: [], lastUpdatedAt: null })
@@ -145,5 +179,50 @@ describe('MorePage', () => {
     expect(screen.queryByTestId('more-tile-phone-access')).not.toBeInTheDocument()
     expect(screen.getByTestId('more-tile-settings')).toBeInTheDocument()
     expect(screen.getByTestId('more-tile-memory')).toBeInTheDocument()
+  })
+
+  it('hides disconnect card on local Mac and shows disconnect flow on remote/native iOS session', async () => {
+    const { unmount } = renderMorePage()
+    expect(screen.queryByTestId('more-disconnect-card')).not.toBeInTheDocument()
+    unmount()
+
+    mockIsNativeIos.mockReturnValue(true)
+    setRemoteSessionActive(true)
+    const fetchSpy = vi.fn().mockImplementation((url: string) => {
+      if (String(url).includes('/api/remote-access/logout')) {
+        return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+      }
+      if (String(url).includes('/api/health')) {
+        return Promise.resolve(new Response(JSON.stringify({ status: 'ok' }), { status: 200 }))
+      }
+      if (String(url).includes('/api/chat/tool-approvals/pending')) {
+        return Promise.resolve(new Response(JSON.stringify({ approvals: [] }), { status: 200 }))
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }))
+    })
+    globalThis.fetch = fetchSpy as unknown as typeof fetch
+
+    const switchListener = vi.fn()
+    window.addEventListener('youros-session-switch', switchListener)
+
+    try {
+      renderMorePage()
+      expect(screen.getByTestId('more-disconnect-card')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('more-disconnect-button'))
+
+      await waitFor(() => {
+        expect(mockClearAllRemoteClientState).toHaveBeenCalledTimes(1)
+        expect(switchListener).toHaveBeenCalledTimes(1)
+      })
+      expect(mockUnregisterNativeApnsPush).toHaveBeenCalledTimes(1)
+      expect(
+        fetchSpy.mock.calls.some(
+          ([url, init]) =>
+            String(url).includes('/api/remote-access/logout') && init?.method === 'POST',
+        ),
+      ).toBe(true)
+    } finally {
+      window.removeEventListener('youros-session-switch', switchListener)
+    }
   })
 })

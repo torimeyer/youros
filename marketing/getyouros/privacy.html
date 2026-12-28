@@ -110,7 +110,7 @@
     <div class="container container-narrow">
       <span class="section-eyebrow">Privacy Architecture</span>
       <h1>Privacy: what stays on your laptop and what leaves</h1>
-      <p>yourOS is a local-first workspace that runs on your own computer with no hosted yourOS server, no yourOS account, and zero telemetry. AI requests go only to the providers you connect. This page lists every connection the app makes.</p>
+      <p>yourOS is a local-first workspace that runs on your own computer with no yourOS account, no cloud data storage, and zero telemetry. AI requests go only to the providers you connect. Optional iOS push notifications use a minimal stateless push relay (<code>push.getyouros.com</code>) that forwards only fixed generic event codes (never chat text, task titles, or private content). This page lists every connection the app makes.</p>
     </div>
   </section>
 
@@ -258,6 +258,10 @@
       <h3>Automatic startup upgrade check</h3>
       <p>On backend startup (and when you open the Settings upgrade panel), yourOS checks <code>api.github.com/repos/os-tack/ostk.ai/releases/latest</code> and git remote tags to see if a newer version of ostk or yourOS is available. The result is cached in <code>~/.youros/upgrade_cache.json</code> for one hour, with zero personal data or installation details sent outbound in that request.</p>
 
+      <h3>Optional iOS Companion &amp; push notifications</h3>
+      <p>When you pair the optional iOS Companion app (<code>com.getyouros.companion</code>) with your Mac, the iPhone connects directly to your Mac's private HTTPS remote address over your own private network and stores its pairing session credential in the iOS Keychain (<code>WhenUnlockedThisDeviceOnly</code>). Your Mac never sends chat messages, tasks, specs, or repo data to any yourOS server.</p>
+      <p>If you opt in to iOS push notifications, the iPhone registers its Apple Push Notification service (APNs) token with a minimal stateless push relay (<code>push.getyouros.com</code>, verified with Apple DeviceCheck) to receive a device-bound relay credential. When your Mac triggers a notification, it strips all private details locally and sends only a fixed generic event code (<code>approval_needed</code>, <code>agent_done</code>, <code>agent_error</code>, <code>agent_attention</code>, or <code>test</code>) to the relay, which forwards a generic alert to Apple APNs without storing messages or logging tokens. Revoking or disconnecting a phone removes its session and push registrations immediately.</p>
+
       <h3>UI fonts and icons</h3>
       <p>The app bundles its text font (Inter) and icon font (Material Symbols Outlined) locally. Startup makes zero requests to Google Fonts (<code>fonts.googleapis.com</code> or <code>fonts.gstatic.com</code>).</p>
 
@@ -320,6 +324,8 @@ yourOS backend (localhost:8000; Host-header validated against DNS rebinding)
      +---&gt; web pages you ask chat to read
      |
      +---&gt; your own git location (only if you set up settings sync)
+     |
+     +---&gt; push.getyouros.com -&gt; Apple APNs (only if iOS push notifications are enabled; fixed generic event codes only, zero message text)
      |
      x    (nowhere else)
 

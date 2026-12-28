@@ -1,30 +1,89 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+
+const capMock = vi.hoisted(() => ({
+  isNativePlatform: false,
+  keychainStore: new Map<string, string>(),
+}));
+
+vi.mock("@capacitor/core", () => ({
+  Capacitor: {
+    isNativePlatform: () => capMock.isNativePlatform,
+  },
+  registerPlugin: (name: string) => {
+    if (name === "Keychain") {
+      return {
+        get: async ({ key }: { key: string }) => ({
+          value: capMock.keychainStore.get(key) ?? null,
+        }),
+        set: async ({ key, value }: { key: string; value: string }) => {
+          capMock.keychainStore.set(key, value);
+        },
+        delete: async ({ key }: { key: string }) => {
+          capMock.keychainStore.delete(key);
+        },
+      };
+    }
+    return {};
+  },
+}));
+
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import ExportButton from "./ExportButton";
+import { resetNativeAuthForTests, saveNativePairing } from "../lib/serverOrigin";
 
 describe("ExportButton", () => {
-  let clickedHrefs: string[] = [];
+  let clickedDownloads: Array<{ href: string; download: string }> = [];
   let originalCreateElement: typeof document.createElement;
+  let fetchMock: ReturnType<typeof vi.fn>;
+  let createObjectUrlMock: ReturnType<typeof vi.fn>;
+  let revokeObjectUrlMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
-    clickedHrefs = [];
+    resetNativeAuthForTests();
+    capMock.isNativePlatform = false;
+    capMock.keychainStore.clear();
+    clickedDownloads = [];
     originalCreateElement = document.createElement.bind(document);
-    // Intercept anchor clicks so the test can record the URL without
-    // actually navigating.
     vi.spyOn(document, "createElement").mockImplementation(
       ((tag: string) => {
         const el = originalCreateElement(tag) as HTMLAnchorElement;
         if (tag === "a") {
           el.click = () => {
-            clickedHrefs.push(el.href);
+            clickedDownloads.push({ href: el.href, download: el.download });
           };
         }
         return el;
       }) as typeof document.createElement
     );
+
+    createObjectUrlMock = vi.fn(() => "blob:mock-export-url");
+    revokeObjectUrlMock = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectUrlMock,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: revokeObjectUrlMock,
+      configurable: true,
+      writable: true,
+    });
+
+    fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      blob: async () => new Blob(["col1,col2\na,b"], { type: "text/csv" }),
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
   });
 
   afterEach(() => {
+    resetNativeAuthForTests();
+    capMock.isNativePlatform = false;
+    capMock.keychainStore.clear();
+    Reflect.deleteProperty(navigator, "share");
+    Reflect.deleteProperty(navigator, "canShare");
     vi.restoreAllMocks();
   });
 
@@ -47,7 +106,7 @@ describe("ExportButton", () => {
     expect(screen.getByText("As CSV")).toBeInTheDocument();
   });
 
-  it("triggers a download with the correct URL when a format is picked", () => {
+  it("fetches via apiFetch and triggers a Blob download with the correct URL when a format is picked", async () => {
     render(
       <ExportButton
         contentLabel="tasks"
@@ -56,11 +115,20 @@ describe("ExportButton", () => {
     );
     fireEvent.click(screen.getByTestId("export-button"));
     fireEvent.click(screen.getByTestId("export-option-csv"));
-    expect(clickedHrefs).toHaveLength(1);
-    expect(clickedHrefs[0]).toContain("/api/export/tasks?format=csv&status=open");
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/export/tasks?format=csv&status=open",
+        expect.objectContaining({ method: "GET" })
+      );
+      expect(clickedDownloads).toHaveLength(1);
+    });
+    expect(clickedDownloads[0].href).toBe("blob:mock-export-url");
+    expect(clickedDownloads[0].download).toBe("tasks.csv");
+    expect(revokeObjectUrlMock).toHaveBeenCalledWith("blob:mock-export-url");
   });
 
-  it("shows a confirmation message after triggering a download", () => {
+  it("shows a confirmation message after triggering a download", async () => {
     render(
       <ExportButton
         contentLabel="tasks"
@@ -69,9 +137,11 @@ describe("ExportButton", () => {
     );
     fireEvent.click(screen.getByTestId("export-button"));
     fireEvent.click(screen.getByTestId("export-option-markdown"));
-    expect(screen.getByTestId("export-confirmation")).toHaveTextContent(
-      "Downloaded tasks.md"
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId("export-confirmation")).toHaveTextContent(
+        "Downloaded tasks.md"
+      );
+    });
   });
 
   it("only renders the formats requested via props", () => {
@@ -92,7 +162,7 @@ describe("ExportButton", () => {
     expect(screen.getByTestId("export-button")).toHaveClass("w-full");
   });
 
-  it("renders a bordered toolbar button with w-auto wrapper when variant is button", () => {
+  it("renders a bordered toolbar button with w-auto wrapper when variant is button", async () => {
     render(
       <ExportButton
         variant="button"
@@ -110,11 +180,16 @@ describe("ExportButton", () => {
 
     fireEvent.click(btn);
     fireEvent.click(screen.getByTestId("export-option-csv"));
-    expect(clickedHrefs).toHaveLength(1);
-    expect(clickedHrefs[0]).toContain("/api/export/usage?format=csv");
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/export/usage?format=csv",
+        expect.objectContaining({ method: "GET" })
+      );
+      expect(clickedDownloads).toHaveLength(1);
+    });
   });
 
-  it("uses readable light-mode and dark-mode contrast classes on export confirmation", () => {
+  it("uses readable light-mode and dark-mode contrast classes on export confirmation", async () => {
     render(
       <ExportButton
         variant="button"
@@ -124,9 +199,54 @@ describe("ExportButton", () => {
     );
     fireEvent.click(screen.getByTestId("export-button"));
     fireEvent.click(screen.getByTestId("export-option-csv"));
-    const toast = screen.getByTestId("export-confirmation");
+    const toast = await screen.findByTestId("export-confirmation");
     expect(toast).toHaveClass("text-emerald-800");
     expect(toast).toHaveClass("dark:text-emerald-300");
     expect(toast).toHaveClass("bg-emerald-500/15");
+  });
+
+  it("fetches with Bearer auth and uses navigator.share on native iOS", async () => {
+    capMock.isNativePlatform = true;
+    await saveNativePairing("https://mac-a.tail123.ts.net", "tok-export-1");
+
+    const shareMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "share", {
+      value: shareMock,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(navigator, "canShare", {
+      value: vi.fn(() => true),
+      configurable: true,
+      writable: true,
+    });
+
+    render(
+      <ExportButton
+        contentLabel="timeline"
+        formats={["markdown"]}
+        buildUrl={(f) => `/api/export/timeline?format=${f}&days=30`}
+      />
+    );
+    fireEvent.click(screen.getByTestId("export-button"));
+    fireEvent.click(screen.getByTestId("export-option-markdown"));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://mac-a.tail123.ts.net/api/export/timeline?format=markdown&days=30",
+        expect.objectContaining({
+          credentials: "omit",
+          redirect: "error",
+          headers: expect.objectContaining({
+            Authorization: "Bearer tok-export-1",
+          }),
+        })
+      );
+      expect(shareMock).toHaveBeenCalledTimes(1);
+    });
+    expect(clickedDownloads).toHaveLength(0);
+    expect(screen.getByTestId("export-confirmation")).toHaveTextContent(
+      "Shared timeline.md"
+    );
   });
 });

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Icon from "./Icon";
 import { api } from "../lib/api";
+import { getServerOrigin } from "../lib/serverOrigin";
 import { formatRelative } from "../lib/time";
 
 export interface SpecDeliveryCriterion {
@@ -474,7 +475,7 @@ export default function SpecDeliveryPanel({
           typeof res.spec_revision === "number" ? res.spec_revision : specRevision,
         criteria: liveCriteria,
         token,
-        origin: window.location.origin,
+        origin: getServerOrigin() || window.location.origin,
       });
       await navigator.clipboard.writeText(promptText);
       setCopiedHandoff(true);

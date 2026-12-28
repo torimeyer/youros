@@ -9,6 +9,8 @@ import ConfirmModal from "../components/ConfirmModal";
 import { useConfirm } from "../hooks/useConfirm";
 import { useNowTick } from "../hooks/useNowTick";
 import { api, ApiError, ApiTimeoutError } from "../lib/api";
+import { apiFetch } from "../lib/remoteCsrf";
+import { isDemoMode, useDemoMode } from "../lib/demoMode";
 import { onAgentsChange, addDismissed, isDismissed, clearDismissed } from "../lib/sidebarBus";
 import { useRunningAgentsStore } from "../stores/runningAgents";
 import { useGrantsStore } from "../stores/grantsStore";
@@ -935,6 +937,7 @@ const RECENT_SHOW_CANCELLED_KEY = "myos.recentShowCancelled.v1";
 const RECENT_SHOW_E2E_KEY = "myos.recentShowE2e.v1";
 
 function readShowCancelledPref(): boolean {
+  if (isDemoMode()) return false;
   try {
     if (typeof window === "undefined" || !window.localStorage) return false;
     return window.localStorage.getItem(RECENT_SHOW_CANCELLED_KEY) === "1";
@@ -944,6 +947,7 @@ function readShowCancelledPref(): boolean {
 }
 
 function writeShowCancelledPref(show: boolean) {
+  if (isDemoMode()) return;
   try {
     if (typeof window === "undefined" || !window.localStorage) return;
     if (show) {
@@ -957,6 +961,7 @@ function writeShowCancelledPref(show: boolean) {
 }
 
 function readShowE2ePref(): boolean {
+  if (isDemoMode()) return false;
   try {
     if (typeof window === "undefined" || !window.localStorage) return false;
     return window.localStorage.getItem(RECENT_SHOW_E2E_KEY) === "1";
@@ -966,6 +971,7 @@ function readShowE2ePref(): boolean {
 }
 
 function writeShowE2ePref(show: boolean) {
+  if (isDemoMode()) return;
   try {
     if (typeof window === "undefined" || !window.localStorage) return;
     if (show) {
@@ -986,6 +992,7 @@ function writeShowE2ePref(show: boolean) {
 const ACTIVE_EXPANDED_KEY = "myos.agents.activeExpanded.v1";
 
 function readActiveExpandedMap(): Record<string, boolean> {
+  if (isDemoMode()) return {};
   try {
     if (typeof window === "undefined" || !window.sessionStorage) return {};
     const raw = window.sessionStorage.getItem(ACTIVE_EXPANDED_KEY);
@@ -1005,6 +1012,7 @@ function readActiveExpandedMap(): Record<string, boolean> {
 }
 
 function writeActiveExpandedMap(map: Record<string, boolean>) {
+  if (isDemoMode()) return;
   try {
     if (typeof window === "undefined" || !window.sessionStorage) return;
     // Drop false entries so the blob does not grow forever.
@@ -1019,6 +1027,7 @@ function writeActiveExpandedMap(map: Record<string, boolean>) {
 }
 
 function readAgentsCache(): AgentInfo[] {
+  if (isDemoMode()) return [];
   try {
     if (typeof window === "undefined" || !window.localStorage) return [];
     const raw = window.localStorage.getItem(AGENTS_CACHE_KEY);
@@ -1031,6 +1040,7 @@ function readAgentsCache(): AgentInfo[] {
 }
 
 function writeAgentsCache(agents: AgentInfo[]) {
+  if (isDemoMode()) return;
   try {
     if (typeof window === "undefined" || !window.localStorage) return;
     window.localStorage.setItem(AGENTS_CACHE_KEY, JSON.stringify(agents));
@@ -1042,6 +1052,7 @@ function writeAgentsCache(agents: AgentInfo[]) {
 // Generic reader for template list caches. Returns [] on any error so
 // a corrupt cache never blocks the page.
 function readTemplatesCache<T>(key: string): T[] {
+  if (isDemoMode()) return [];
   try {
     if (typeof window === "undefined" || !window.localStorage) return [];
     const raw = window.localStorage.getItem(key);
@@ -1054,6 +1065,7 @@ function readTemplatesCache<T>(key: string): T[] {
 }
 
 function writeTemplatesCache<T>(key: string, list: T[]): void {
+  if (isDemoMode()) return;
   try {
     if (typeof window === "undefined" || !window.localStorage) return;
     window.localStorage.setItem(key, JSON.stringify(list));
@@ -3201,6 +3213,26 @@ export default function Agents() {
     }
   };
 
+  const demoMode = useDemoMode();
+  const prevDemoModeRef = useRef(demoMode);
+  useEffect(() => {
+    if (prevDemoModeRef.current === demoMode) return;
+    prevDemoModeRef.current = demoMode;
+    setAllAgents(readAgentsCache().filter((a) => a.name !== 'daemon'));
+    void fetchAgents({ force: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [demoMode]);
+
+  useEffect(() => {
+    const handleSessionSwitch = () => {
+      setAllAgents([]);
+      void fetchAgents({ force: true });
+    };
+    window.addEventListener("youros-session-switch", handleSessionSwitch);
+    return () => window.removeEventListener("youros-session-switch", handleSessionSwitch);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     fetchAgents({ force: true });
     fetchTemplates();
@@ -4637,7 +4669,7 @@ export default function Agents() {
                                     }
                                     let context = '';
                                     try {
-                                      const data = await fetch(`/api/agents/${encodeURIComponent(agent.name)}/transcript`).then(r => r.json());
+                                      const data = await apiFetch(`/api/agents/${encodeURIComponent(agent.name)}/transcript`).then(r => r.json());
                                       if (!data.empty && data.content) context = data.content;
                                     } catch { /* proceed without transcript */ }
                                     const agentName = action.label.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') + '-' + Date.now();
@@ -4659,7 +4691,7 @@ export default function Agents() {
                               const pick = async (google: boolean) => {
                                 let context = '';
                                 try {
-                                  const data = await fetch(`/api/agents/${encodeURIComponent(agent.name)}/transcript`).then(r => r.json());
+                                  const data = await apiFetch(`/api/agents/${encodeURIComponent(agent.name)}/transcript`).then(r => r.json());
                                   if (!data.empty && data.content) context = data.content;
                                 } catch { /* proceed without transcript */ }
                                 const agentName = pickerAction.label.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') + '-' + Date.now();

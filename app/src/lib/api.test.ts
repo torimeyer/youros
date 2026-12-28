@@ -1,6 +1,37 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+const capMock = vi.hoisted(() => ({
+  isNativePlatform: false,
+  keychainStore: new Map<string, string>(),
+  keychainDeleteSpy: vi.fn(),
+}))
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => capMock.isNativePlatform,
+  },
+  registerPlugin: (name: string) => {
+    if (name === 'Keychain') {
+      return {
+        get: async ({ key }: { key: string }) => ({
+          value: capMock.keychainStore.get(key) ?? null,
+        }),
+        set: async ({ key, value }: { key: string; value: string }) => {
+          capMock.keychainStore.set(key, value)
+        },
+        delete: async ({ key }: { key: string }) => {
+          capMock.keychainDeleteSpy(key)
+          capMock.keychainStore.delete(key)
+        },
+      }
+    }
+    return {}
+  },
+}))
+
 import {
   api,
+  apiFetch,
   ApiError,
   ApiTimeoutError,
   DEFAULT_GET_RETRIES,
@@ -8,6 +39,20 @@ import {
   resolveDefaultRetries,
 } from './api'
 import { fetchedSettingsValueIsStale, resetSettingsWriteBarrier } from './settingsWriteBarrier'
+import {
+  bumpSessionEpoch,
+  getNativeBearerToken,
+  getServerOrigin,
+  resetNativeAuthForTests,
+  saveNativePairing,
+} from './serverOrigin'
+import {
+  clearRemoteCsrfToken,
+  REMOTE_REVOKED_EVENT,
+  setRemoteCsrfToken,
+  setRemoteSessionActive,
+} from './remoteCsrf'
+import { enterDemoMode, exitDemoMode } from './demoMode'
 
 describe('api client', () => {
   beforeEach(() => {
@@ -813,6 +858,268 @@ describe('api client', () => {
       const queryStarted = Date.now()
       await api.patch('/settings?source=wizard', { onboarded: true })
       expect(fetchedSettingsValueIsStale('onboarded', queryStarted)).toBe(true)
+    })
+  })
+
+  describe('apiFetch native iOS, Demo Mode, 401 revocation, and Mac-switch isolation', () => {
+    beforeEach(() => {
+      exitDemoMode()
+      resetNativeAuthForTests()
+      clearRemoteCsrfToken()
+      setRemoteSessionActive(false)
+      capMock.isNativePlatform = false
+      capMock.keychainStore.clear()
+      capMock.keychainDeleteSpy.mockClear()
+    })
+
+    afterEach(() => {
+      exitDemoMode()
+      resetNativeAuthForTests()
+      clearRemoteCsrfToken()
+      setRemoteSessionActive(false)
+      capMock.isNativePlatform = false
+      capMock.keychainStore.clear()
+      vi.restoreAllMocks()
+    })
+
+    async function enableNativePairing(
+      origin = 'https://mac-a.tail123.ts.net',
+      token = 'secret-bearer-token',
+    ) {
+      capMock.isNativePlatform = true
+      await saveNativePairing(origin, token)
+    }
+
+    it('uses credentials omit, redirect error, and Bearer header on native iOS', async () => {
+      await enableNativePairing('https://mac-a.tail123.ts.net', 'tok-ios-1')
+      setRemoteCsrfToken('csrf-ios-1')
+      const fetchMock = mockFetch({ ok: true })
+
+      await apiFetch('/api/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'From iOS' }),
+      })
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://mac-a.tail123.ts.net/api/tasks',
+        expect.objectContaining({
+          method: 'POST',
+          credentials: 'omit',
+          redirect: 'error',
+          headers: expect.objectContaining({
+            Authorization: 'Bearer tok-ios-1',
+            'X-YourOS-CSRF': 'csrf-ios-1',
+            'Content-Type': 'application/json',
+          }),
+        }),
+      )
+    })
+
+    it('omits Bearer header on native iOS when skipAuth is true', async () => {
+      await enableNativePairing('https://mac-a.tail123.ts.net', 'tok-ios-1')
+      const fetchMock = mockFetch({ authenticated: true })
+
+      await apiFetch('/api/remote-access/pair', {
+        method: 'POST',
+        skipAuth: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: '123456', client_type: 'native' }),
+      })
+
+      const callInit = fetchMock.mock.calls[0][1] as RequestInit
+      expect(callInit.credentials).toBe('omit')
+      expect(callInit.redirect).toBe('error')
+      expect((callInit.headers as Record<string, string>)['Authorization']).toBeUndefined()
+    })
+
+    it('preserves FormData body without forcing Content-Type, preserves X-YourOS-Confirm, Blob, and AbortSignal', async () => {
+      await enableNativePairing('https://mac-a.tail123.ts.net', 'tok-ios-2')
+      let capturedSignal: AbortSignal | undefined
+      const fetchMock = vi.fn().mockImplementation((_url: string, init: RequestInit) => {
+        capturedSignal = init.signal as AbortSignal
+        return Promise.resolve(
+          new Response('export,csv\n1,2', { status: 200, headers: { 'Content-Type': 'text/csv' } }),
+        )
+      })
+      global.fetch = fetchMock as unknown as typeof fetch
+
+      const form = new FormData()
+      form.append('file', new Blob(['hello'], { type: 'text/plain' }), 'notes.txt')
+      const callerController = new AbortController()
+
+      const res = await apiFetch('/api/agents/templates/t1/upload', {
+        method: 'POST',
+        headers: { 'X-YourOS-Confirm': '1' },
+        body: form,
+        signal: callerController.signal,
+      })
+
+      const [, callInit] = fetchMock.mock.calls[0]
+      expect(callInit.body).toBe(form)
+      expect((callInit.headers as Record<string, string>)['Content-Type']).toBeUndefined()
+      expect((callInit.headers as Record<string, string>)['X-YourOS-Confirm']).toBe('1')
+      expect((callInit.headers as Record<string, string>)['Authorization']).toBe('Bearer tok-ios-2')
+      expect(capturedSignal).toBeDefined()
+      expect(capturedSignal?.aborted).toBe(false)
+      const blob = await res.blob()
+      expect(blob.size).toBeGreaterThan(0)
+      expect(blob.type).toContain('text/csv')
+    })
+
+    it('delegates directly to Demo Mode fixtures with zero real network calls', async () => {
+      enterDemoMode()
+      const fetchSpy = vi.fn()
+      global.fetch = fetchSpy as unknown as typeof fetch
+
+      const res = await apiFetch('/api/tasks')
+      expect(res.ok).toBe(true)
+      const data = await res.json()
+      expect(Array.isArray(data.tasks)).toBe(true)
+      expect(fetchSpy).not.toHaveBeenCalled()
+    })
+
+    it('preserves active Keychain session on Calendar 401, Slack 401, and invalid pairing code 401', async () => {
+      await enableNativePairing('https://mac-a.tail123.ts.net', 'live-token')
+      const revokedListener = vi.fn()
+      window.addEventListener(REMOTE_REVOKED_EVENT, revokedListener)
+
+      try {
+        const cases = [
+          { path: '/api/calendar/events', detail: 'Google Calendar token expired' },
+          { path: '/api/slack/channels', detail: 'Slack unauthorized' },
+          { path: '/api/remote-access/pair', detail: 'Invalid pairing code' },
+        ]
+        for (const c of cases) {
+          global.fetch = vi.fn().mockResolvedValue(
+            new Response(JSON.stringify({ detail: c.detail }), {
+              status: 401,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          ) as unknown as typeof fetch
+
+          const res = await apiFetch(c.path)
+          expect(res.status).toBe(401)
+          expect(getNativeBearerToken()).toBe('live-token')
+          expect(getServerOrigin()).toBe('https://mac-a.tail123.ts.net')
+          expect(revokedListener).not.toHaveBeenCalled()
+        }
+      } finally {
+        window.removeEventListener(REMOTE_REVOKED_EVENT, revokedListener)
+      }
+    })
+
+    it('wipes Keychain and dispatches REMOTE_REVOKED_EVENT on X-YourOS-Remote-Auth-Error header 401', async () => {
+      await enableNativePairing('https://mac-a.tail123.ts.net', 'revoked-token')
+      const revokedListener = vi.fn()
+      window.addEventListener(REMOTE_REVOKED_EVENT, revokedListener)
+
+      try {
+        global.fetch = vi.fn().mockResolvedValue(
+          new Response(JSON.stringify({ detail: 'Authentication required' }), {
+            status: 401,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-YourOS-Remote-Auth-Error': 'invalid_session',
+            },
+          }),
+        ) as unknown as typeof fetch
+
+        await expect(api.get('/tasks')).rejects.toBeInstanceOf(ApiError)
+        await vi.waitFor(() => {
+          expect(getNativeBearerToken()).toBeNull()
+          expect(getServerOrigin()).toBeNull()
+        })
+        expect(capMock.keychainDeleteSpy).toHaveBeenCalled()
+        expect(capMock.keychainStore.size).toBe(0)
+        expect(revokedListener).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener(REMOTE_REVOKED_EVENT, revokedListener)
+      }
+    })
+
+    it('wipes Keychain and dispatches REMOTE_REVOKED_EVENT on JSON code remote_session_invalid 401', async () => {
+      await enableNativePairing('https://mac-a.tail123.ts.net', 'revoked-token-2')
+      const revokedListener = vi.fn()
+      window.addEventListener(REMOTE_REVOKED_EVENT, revokedListener)
+
+      try {
+        global.fetch = vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({ detail: 'Session revoked', code: 'remote_session_invalid' }),
+            {
+              status: 401,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          ),
+        ) as unknown as typeof fetch
+
+        const res = await apiFetch('/api/tasks')
+        expect(res.status).toBe(401)
+        // Caller can still read body because apiFetch inspected res.clone()
+        expect(await res.json()).toEqual({
+          detail: 'Session revoked',
+          code: 'remote_session_invalid',
+        })
+        await vi.waitFor(() => {
+          expect(getNativeBearerToken()).toBeNull()
+        })
+        expect(revokedListener).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener(REMOTE_REVOKED_EVENT, revokedListener)
+      }
+    })
+
+    it('rejects a delayed Mac A response after switching to Mac B (bumpSessionEpoch)', async () => {
+      await enableNativePairing('https://mac-a.tail123.ts.net', 'tok-mac-a')
+      let resolveMacA!: (res: Response) => void
+      let macASignal: AbortSignal | undefined
+
+      global.fetch = vi.fn().mockImplementation((_url: string, init: RequestInit) => {
+        macASignal = init.signal as AbortSignal
+        return new Promise<Response>((resolve) => {
+          resolveMacA = resolve
+        })
+      }) as unknown as typeof fetch
+
+      const macARequest = apiFetch('/api/tasks')
+      expect(macASignal?.aborted).toBe(false)
+
+      // Switch to Mac B: session epoch increments and Mac A signal aborts.
+      bumpSessionEpoch()
+      expect(macASignal?.aborted).toBe(true)
+
+      // Even if Mac A's mock promise resolves late anyway, apiFetch MUST reject it.
+      resolveMacA(
+        new Response(JSON.stringify({ tasks: [{ id: 'stale-mac-a' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+
+      await expect(macARequest).rejects.toMatchObject({ name: 'AbortError' })
+    })
+
+    it('cancels queued api.get retries immediately when switching Macs', async () => {
+      await enableNativePairing('https://mac-a.tail123.ts.net', 'tok-mac-a')
+      let calls = 0
+      global.fetch = vi.fn().mockImplementation(() => {
+        calls += 1
+        return Promise.resolve(
+          new Response('Bad Gateway', { status: 502 }),
+        )
+      }) as unknown as typeof fetch
+
+      const req = api.get('/tasks', { retryOn502: 3, retryDelayMs: 500 })
+      // Wait for first attempt to settle into retry sleep
+      await new Promise((r) => setTimeout(r, 20))
+      expect(calls).toBe(1)
+
+      // Switch to Mac B while waiting to retry
+      bumpSessionEpoch()
+
+      await expect(req).rejects.toMatchObject({ name: 'AbortError' })
+      expect(calls).toBe(1)
     })
   })
 })

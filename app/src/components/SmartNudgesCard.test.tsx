@@ -28,7 +28,10 @@ describe('SmartNudgesCard', () => {
     const { container } = render(<SmartNudgesCard />)
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith('/api/nudges', { credentials: 'same-origin' })
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/nudges',
+        expect.objectContaining({ credentials: 'same-origin' }),
+      )
     })
     expect(screen.queryByTestId('smart-nudges-card')).toBeNull()
     expect(container.firstChild).toBeNull()
@@ -41,7 +44,10 @@ describe('SmartNudgesCard', () => {
     const { container: c1, unmount } = render(<SmartNudgesCard />)
 
     await waitFor(() => {
-      expect(rejectFetch).toHaveBeenCalledWith('/api/nudges', { credentials: 'same-origin' })
+      expect(rejectFetch).toHaveBeenCalledWith(
+        '/api/nudges',
+        expect.objectContaining({ credentials: 'same-origin' }),
+      )
     })
     expect(screen.queryByTestId('smart-nudges-card')).toBeNull()
     expect(c1.firstChild).toBeNull()
@@ -53,7 +59,10 @@ describe('SmartNudgesCard', () => {
     const { container: c2 } = render(<SmartNudgesCard />)
 
     await waitFor(() => {
-      expect(errorFetch).toHaveBeenCalledWith('/api/nudges', { credentials: 'same-origin' })
+      expect(errorFetch).toHaveBeenCalledWith(
+        '/api/nudges',
+        expect.objectContaining({ credentials: 'same-origin' }),
+      )
     })
     expect(screen.queryByTestId('smart-nudges-card')).toBeNull()
     expect(c2.firstChild).toBeNull()

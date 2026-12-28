@@ -213,9 +213,10 @@ def test_extension_token_created_0600(tmp_path, loose_umask):
 
 
 def test_startup_tighten_covers_settings_slack_and_extension(tmp_path):
-    from services.secret_files import tighten_secret_file_modes
+    from services.secret_files import SECRET_FILE_NAMES, tighten_secret_file_modes
 
-    names = ("settings.json", "slack_token.json", "extension_token")
+    assert "remote_devices.json" in SECRET_FILE_NAMES
+    names = ("settings.json", "slack_token.json", "extension_token", "remote_devices.json")
     for name in names:
         p = tmp_path / name
         p.write_text("{}")

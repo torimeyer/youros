@@ -5,6 +5,7 @@ import Icon from "../components/Icon";
 import InlineDiff from "../components/InlineDiff";
 import PageShell from "../components/PageShell";
 import { api } from "../lib/api";
+import { apiFetch } from "../lib/remoteCsrf";
 import { useWebSocket } from "../hooks/useWebSocket";
 import { reportError } from '../lib/reportError';
 import {
@@ -923,7 +924,8 @@ export default function Activity() {
 
   const fetchRecentTurns = useCallback(async () => {
     try {
-      const res = await fetch("/api/turn_audit/recent?limit=20", {
+      const doFetch = typeof apiFetch === "function" ? apiFetch : fetch;
+      const res = await doFetch("/api/turn_audit/recent?limit=20", {
         credentials: "include",
       });
       if (!res || !res.ok) return;

@@ -1,6 +1,6 @@
 // →1070 agent template file uploads
 import { useCallback, useRef, useState } from "react";
-import { remoteCsrfHeaders } from "../lib/remoteCsrf";
+import { apiFetch, remoteCsrfHeaders } from "../lib/remoteCsrf";
 
 interface AgentTemplateFileUploadProps {
   templateId: string;
@@ -38,7 +38,8 @@ export default function AgentTemplateFileUpload({
       try {
         const form = new FormData();
         form.append("file", file);
-        const res = await fetch(`/api/agents/templates/${templateId}/upload`, {
+        const doFetch = typeof apiFetch === "function" ? apiFetch : fetch;
+        const res = await doFetch(`/api/agents/templates/${templateId}/upload`, {
           method: "POST",
           headers: { ...remoteCsrfHeaders() },
           body: form,
@@ -86,7 +87,8 @@ export default function AgentTemplateFileUpload({
   const handleRemove = async (filename: string) => {
     setError("");
     try {
-      const res = await fetch(
+      const doFetch = typeof apiFetch === "function" ? apiFetch : fetch;
+      const res = await doFetch(
         `/api/agents/templates/${templateId}/upload/${encodeURIComponent(filename)}`,
         { method: "DELETE", headers: { ...remoteCsrfHeaders() }, credentials: "include" }
       );

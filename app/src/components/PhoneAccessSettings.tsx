@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
+import QRCode from 'qrcode';
+import { apiFetch } from '../lib/remoteCsrf';
 
 export type RemoteDevicePermission = 'view' | 'interact' | 'control';
 
@@ -30,6 +32,8 @@ interface PairingCodeResponse {
   created_at: string;
   expires_at: string;
   ttl_seconds: number;
+  qr_payload?: string | null;
+  funnel_public?: boolean;
 }
 
 const PERMISSION_OPTIONS: { value: RemoteDevicePermission; label: string }[] = [
@@ -83,6 +87,7 @@ export function PhoneAccessSettings() {
     useState<RemoteDevicePermission>('control');
   const [generatingCode, setGeneratingCode] = useState(false);
   const [activeCode, setActiveCode] = useState<PairingCodeResponse | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
 
   const [busyDevices, setBusyDevices] = useState<Record<string, boolean>>({});
@@ -92,8 +97,8 @@ export function PhoneAccessSettings() {
     setStatusMessage(null);
     try {
       const [statusRes, devicesRes] = await Promise.all([
-        fetch('/api/remote-access/status', { credentials: 'include' }),
-        fetch('/api/remote-access/devices', { credentials: 'include' }),
+        apiFetch('/api/remote-access/status'),
+        apiFetch('/api/remote-access/devices'),
       ]);
 
       if (!statusRes.ok || !devicesRes.ok) {
@@ -130,6 +135,29 @@ export function PhoneAccessSettings() {
     return () => clearInterval(timer);
   }, [activeCode, secondsLeft]);
 
+  useEffect(() => {
+    const payload = activeCode?.qr_payload?.trim();
+    if (!payload) {
+      setQrDataUrl(null);
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(payload, {
+      width: 220,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCode?.qr_payload]);
+
   const handleToggleEnabled = async () => {
     if (savingConfig) return;
     const nextEnabled = !status.enabled;
@@ -145,9 +173,8 @@ export function PhoneAccessSettings() {
       const payload: { enabled: boolean; tailscale_host?: string } = nextEnabled
         ? { enabled: true, tailscale_host: resolvedHost }
         : { enabled: false };
-      const res = await fetch('/api/remote-access/config', {
+      const res = await apiFetch('/api/remote-access/config', {
         method: 'PUT',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
@@ -209,9 +236,8 @@ export function PhoneAccessSettings() {
     setStatusMessage(null);
 
     try {
-      const res = await fetch('/api/remote-access/config', {
+      const res = await apiFetch('/api/remote-access/config', {
         method: 'PUT',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tailscale_host: hostnameInput.trim() }),
       });
@@ -259,9 +285,8 @@ export function PhoneAccessSettings() {
     setStatusMessage(null);
 
     try {
-      const res = await fetch('/api/remote-access/pairing-code', {
+      const res = await apiFetch('/api/remote-access/pairing-code', {
         method: 'POST',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           label: pairingLabel.trim() || 'Phone',
@@ -285,6 +310,8 @@ export function PhoneAccessSettings() {
         created_at: body.created_at ?? '',
         expires_at: body.expires_at ?? '',
         ttl_seconds: body.ttl_seconds ?? 300,
+        qr_payload: typeof body.qr_payload === 'string' ? body.qr_payload : null,
+        funnel_public: Boolean(body.funnel_public),
       };
       setActiveCode(nextCode);
       setSecondsLeft(nextCode.ttl_seconds);
@@ -306,11 +333,10 @@ export function PhoneAccessSettings() {
     setStatusMessage(null);
 
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/remote-access/devices/${encodeURIComponent(deviceId)}/permission`,
         {
           method: 'PATCH',
-          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ permission }),
         },
@@ -352,11 +378,10 @@ export function PhoneAccessSettings() {
     setStatusMessage(null);
 
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/remote-access/devices/${encodeURIComponent(deviceId)}/revoke`,
         {
           method: 'POST',
-          credentials: 'include',
         },
       );
       const body = (await res.json().catch(() => ({}))) as { detail?: unknown };
@@ -567,28 +592,53 @@ export function PhoneAccessSettings() {
         {activeCode && (
           <div
             data-testid="pairing-code-display"
-            className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+            className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 p-4 space-y-3"
           >
-            <div>
-              <p className="text-xs text-blue-900 dark:text-blue-200 font-medium">
-                Enter this code on your phone or iPad:
-              </p>
-              <p
-                data-testid="pairing-code-value"
-                className="text-3xl font-mono font-bold tracking-[0.25em] text-slate-900 dark:text-white mt-1"
+            {activeCode.funnel_public && (
+              <div
+                role="alert"
+                data-testid="pairing-funnel-warning"
+                className="rounded-lg border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/50 px-3 py-2 text-xs font-medium text-amber-900 dark:text-amber-200"
               >
-                {activeCode.code}
-              </p>
-            </div>
-            <div className="text-xs font-medium text-blue-900 dark:text-blue-200">
-              {secondsLeft > 0 ? (
-                <span data-testid="pairing-code-countdown">
-                  Expires in {formatCountdown(secondsLeft)}
-                </span>
-              ) : (
-                <span className="text-red-600 dark:text-red-400">
-                  Code expired. Generate a new code.
-                </span>
+                Tailscale Funnel is public. Private Tailscale Serve is recommended for Phone Access so yourOS stays private to your own devices.
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div className="space-y-1">
+                <p className="text-xs text-blue-900 dark:text-blue-200 font-medium">
+                  {qrDataUrl
+                    ? 'Scan this QR code with the yourOS iOS app, or enter the code below:'
+                    : 'Enter this code on your phone or iPad:'}
+                </p>
+                <p
+                  data-testid="pairing-code-value"
+                  className="text-3xl font-mono font-bold tracking-[0.25em] text-slate-900 dark:text-white mt-1"
+                >
+                  {activeCode.code}
+                </p>
+                <div className="text-xs font-medium text-blue-900 dark:text-blue-200 pt-1">
+                  {secondsLeft > 0 ? (
+                    <span data-testid="pairing-code-countdown">
+                      Expires in {formatCountdown(secondsLeft)}
+                    </span>
+                  ) : (
+                    <span className="text-red-600 dark:text-red-400">
+                      Code expired. Generate a new code.
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {qrDataUrl && (
+                <div className="shrink-0 flex justify-center sm:justify-end">
+                  <img
+                    src={qrDataUrl}
+                    alt="Pairing QR code for yourOS iOS app"
+                    data-testid="pairing-qr-code"
+                    className="w-40 h-40 rounded-xl bg-white p-2 border border-blue-200 dark:border-blue-800 shadow-xs"
+                  />
+                </div>
               )}
             </div>
           </div>

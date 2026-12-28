@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import Icon from './Icon'
-import { remoteCsrfHeaders } from '../lib/remoteCsrf'
+import { apiFetch, remoteCsrfHeaders } from '../lib/remoteCsrf'
 
 export interface TrustSignResult {
   signed: boolean
@@ -62,7 +62,8 @@ export default function TrustSignModal({
     setSignError(null)
     setShowFullFile(false)
 
-    fetch('/api/secrets/trust-preview', { method: 'GET' })
+    const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
+    doFetch('/api/secrets/trust-preview', { method: 'GET' })
       .then(async (res) => {
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`)
@@ -108,7 +109,8 @@ export default function TrustSignModal({
     setSigning(true)
     setSignError(null)
     try {
-      const res = await fetch('/api/secrets/trust-sign', {
+      const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
+      const res = await doFetch('/api/secrets/trust-sign', {
         method: 'POST',
         credentials: 'include',
         headers: {

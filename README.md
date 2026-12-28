@@ -16,7 +16,7 @@ Claude Code, Codex, and Antigravity can each remember things and run agents, but
 
 ## How it works
 
-yourOS runs entirely on your computer with no hosted yourOS server, no cloud account, and zero telemetry. You open it in your browser at `https://localhost:8000` (protected by Host-header validation to block cross-origin DNS rebinding requests on localhost).
+yourOS runs on your own computer with no cloud account, no cloud data storage, and zero telemetry. You open it in your browser at `https://localhost:8000` (protected by Host-header validation to block cross-origin DNS rebinding requests on localhost). Optional iOS push notifications use a minimal stateless push relay (`push.getyouros.com`) that forwards only fixed generic event codes with zero chat text or private details.
 
 All of your personal data (settings, chat history, specs, drafts, and local task state) lives in `~/.youros/` (owner-only `0700` directory with `0600` credential files), outside the repository directory. Pulling updates never touches your data. Nothing leaves your machine except messages sent to the AI provider you selected and requests to external tools you explicitly connect and enable. See [PRIVACY.md](PRIVACY.md) for the full breakdown.
 

@@ -21,6 +21,7 @@ import { SpecDriveSync } from "../components/SpecDriveSync";
 import SpecWizard from "../components/SpecWizard";
 import ReceiptPanel from "../components/ReceiptPanel";
 import SpecDeliveryPanel from "../components/SpecDeliveryPanel";
+import { downloadAuthenticatedExport } from "../components/ExportButton";
 
 // --- Data types ---
 
@@ -2274,7 +2275,13 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    window.open(`/api/specs/${doc.path}/export?format=speckit`);
+                                    const fallbackName = `${doc.spec_id || doc.filename || "spec"}.yaml`;
+                                    void downloadAuthenticatedExport(
+                                      `/api/specs/${doc.path}/export?format=speckit`,
+                                      fallbackName
+                                    ).catch((err) => {
+                                      reportError("Failed to export spec YAML", err);
+                                    });
                                   }}
                                   className="border border-slate-600 text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 text-xs font-medium px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
                                   data-testid="export-spec-button"

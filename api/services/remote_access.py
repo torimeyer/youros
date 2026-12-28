@@ -33,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from services.atomic_io import SECRET_FILE_MODE, atomic_write_json, locked_json_load
 from services.host_guard import parse_host_header
@@ -48,6 +48,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_REMOTE_PORT = 8010
 SESSION_COOKIE_NAME = "youros_remote_session"
 CSRF_HEADER_NAME = "X-YourOS-CSRF"
+REMOTE_NATIVE_ORIGIN = "capacitor://localhost"
+NATIVE_PROTOCOL_VERSION = 1
+MIN_IOS_VERSION = "1.0.0"
 
 VALID_PERMISSIONS = ("view", "interact", "control")
 DEFAULT_PERMISSION = "control"
@@ -56,12 +59,14 @@ PAIRING_CODE_TTL_SECONDS = 300  # 5 minutes
 PAIRING_MAX_FAILURES = 5
 PAIRING_RATE_WINDOW_SECONDS = 300  # 5 minutes
 SESSION_TTL_DAYS = 30
+WS_TICKET_TTL_SECONDS = 30
 _LAST_SEEN_PERSIST_INTERVAL_S = 60.0
 
 _POLICY_VIOLATION = 1008
 _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
-_UNAUTH_BODY = b'{"detail":"Authentication required"}'
+_UNAUTH_BODY = b'{"detail":"Authentication required","code":"remote_session_invalid"}'
+_REMOTE_AUTH_ERROR_HEADER = (b"x-youros-remote-auth-error", b"invalid_session")
 _FORBIDDEN_BODY = b'{"detail":"Forbidden for remote device"}'
 _NOT_FOUND_BODY = b'{"detail":"Not Found"}'
 _CSRF_BODY = b'{"detail":"Invalid or missing CSRF token"}'
@@ -75,6 +80,7 @@ _DISABLED_BODY = b'{"detail":"Phone access is turned off"}'
 _DEFAULT_REMOTE_CTX: dict[str, Any] = {
     "is_remote": False,
     "device_id": None,
+    "device_label": None,
     "permission": None,
 }
 
@@ -97,6 +103,12 @@ def is_remote_request() -> bool:
 def remote_device_id() -> str | None:
     """Return the authenticated remote device_id, or None for local/unauth."""
     val = REMOTE_REQUEST_CTX.get().get("device_id")
+    return str(val) if val else None
+
+
+def remote_device_label() -> str | None:
+    """Return the authenticated remote device label, or None for local/unauth."""
+    val = REMOTE_REQUEST_CTX.get().get("device_label")
     return str(val) if val else None
 
 
@@ -158,6 +170,7 @@ _UNAUTH_EXACT_GET_PATHS = frozenset(
         "/favicon.svg",
         "/api/health",
         "/api/remote-access/session",
+        "/api/remote-access/capabilities",
     }
 )
 
@@ -170,6 +183,7 @@ _MAC_ONLY_PATH_PATTERNS = (
     re.compile(r"^/api/remote-access/config/?$"),
     re.compile(r"^/api/remote-access/pairing-code/?$"),
     re.compile(r"^/api/remote-access/devices(?:/.*)?$"),
+    re.compile(r"^/api/settings/data/?$"),
     re.compile(r"^/api/engine(?:/.*)?$"),
     re.compile(r"^/api/internal(?:/.*)?$"),
 )
@@ -177,6 +191,7 @@ _MAC_ONLY_PATH_PATTERNS = (
 _VIEW_GET_PATTERNS = (
     re.compile(r"^/api/health/?$"),
     re.compile(r"^/api/settings/?$"),
+    re.compile(r"^/api/events/?$"),
     re.compile(r"^/api/dashboard(?:/.*)?$"),
     re.compile(r"^/api/tasks(?:/[^/]+)?/?$"),
     re.compile(r"^/api/agents(?:/[^/]+)?/?$"),
@@ -191,6 +206,7 @@ _VIEW_GET_PATTERNS = (
 
 _VIEW_POST_PATTERNS = (
     re.compile(r"^/api/remote-access/logout/?$"),
+    re.compile(r"^/api/remote-access/ws-ticket/?$"),
 )
 
 _INTERACT_POST_PATTERNS = (
@@ -201,7 +217,11 @@ _INTERACT_POST_PATTERNS = (
     re.compile(r"^/api/tasks/[^/]+/shelve/?$"),
     re.compile(r"^/api/tasks/[^/]+/unshelve/?$"),
     re.compile(r"^/api/push/subscribe/?$"),
+    re.compile(r"^/api/push/unsubscribe/?$"),
+    re.compile(r"^/api/push/register-apns/?$"),
+    re.compile(r"^/api/push/unregister-apns/?$"),
     re.compile(r"^/api/remote-access/logout/?$"),
+    re.compile(r"^/api/remote-access/ws-ticket/?$"),
     re.compile(r"^/api/notifications/[^/]+/read/?$"),
 )
 
@@ -210,9 +230,7 @@ _INTERACT_PATCH_PUT_PATTERNS = (
     re.compile(r"^/api/chat/history/?$"),
 )
 
-_INTERACT_DELETE_PATTERNS = (
-    re.compile(r"^/api/push/subscribe/?$"),
-)
+_INTERACT_DELETE_PATTERNS: tuple[re.Pattern[str], ...] = ()
 
 _INTERACT_GET_PATTERNS = (
     re.compile(r"^/api/push/vapid-public-key/?$"),
@@ -386,6 +404,43 @@ def _header(scope: dict[str, Any], name: bytes) -> str | None:
     return None
 
 
+def parse_bearer_authorization(auth_header: str | None) -> tuple[bool, str | None]:
+    """Parse an Authorization header for a Bearer token.
+
+    Returns ``(is_bearer, raw_token)``. When ``is_bearer`` is True (any header
+    starting with ``Bearer `` case-insensitively), callers must authenticate
+    strictly against ``raw_token`` with zero fallback to session cookies.
+    """
+    if not auth_header or not isinstance(auth_header, str):
+        return False, None
+    if len(auth_header) >= 7 and auth_header[:7].lower() == "bearer ":
+        token = auth_header[7:].strip()
+        return True, (token or None)
+    return False, None
+
+
+def _extract_query_param(scope: dict[str, Any], name: str) -> tuple[bool, str | None]:
+    """Return ``(present, value)`` for query parameter ``name`` on an ASGI scope."""
+    raw_qs = scope.get("query_string") or b""
+    if isinstance(raw_qs, bytes):
+        qs = raw_qs.decode("latin-1")
+    else:
+        qs = str(raw_qs)
+    if not qs:
+        return False, None
+    parsed = parse_qs(qs, keep_blank_values=True)
+    if name not in parsed:
+        return False, None
+    values = parsed[name]
+    first = (values[0] if values else "").strip()
+    return True, (first or None)
+
+
+def _is_sse_events_path(path: str) -> bool:
+    """Return True when ``path`` targets the SSE events endpoint."""
+    return (path.rstrip("/") or "/") == "/api/events"
+
+
 def _extract_cookie(scope: dict[str, Any], cookie_name: str) -> str | None:
     raw_cookie = _header(scope, b"cookie")
     if not raw_cookie:
@@ -402,10 +457,12 @@ def _extract_cookie(scope: dict[str, Any], cookie_name: str) -> str | None:
     return val or None
 
 
-def _normalize_origin(origin: str) -> str | None:
+def _normalize_origin(origin: str, *, allow_capacitor: bool = False) -> str | None:
     cleaned = origin.strip()
     if not cleaned:
         return None
+    if allow_capacitor and cleaned.lower() == REMOTE_NATIVE_ORIGIN:
+        return REMOTE_NATIVE_ORIGIN
     try:
         parsed = urlsplit(cleaned)
     except ValueError:
@@ -552,13 +609,18 @@ class RemoteAccessService:
     def __init__(self, clock: Callable[[], float] | None = None) -> None:
         self._lock = threading.RLock()
         self._ws_lock = threading.Lock()
+        self._sse_lock = threading.Lock()
         self._clock: Callable[[], float] = clock or time.time
         # Pending single-use pairing codes: code -> metadata dict
         self._pending_codes: dict[str, dict[str, Any]] = {}
+        # Single-use short-lived WS/SSE tickets: ticket -> metadata dict
+        self._ws_tickets: dict[str, dict[str, Any]] = {}
         # Failed pairing attempt timestamps (epoch floats)
         self._failed_pair_attempts: list[float] = []
         # Active remote WebSockets keyed by device_id
         self._active_ws: dict[str, set[Any]] = {}
+        # Active remote SSE cancellation events keyed by device_id -> {event: loop}
+        self._active_sse: dict[str, dict[asyncio.Event, asyncio.AbstractEventLoop | None]] = {}
         # Throttle last_seen_at disk writes per device_id
         self._last_seen_persisted: dict[str, float] = {}
 
@@ -645,7 +707,11 @@ class RemoteAccessService:
                     raise ValueError("Port must be between 1024 and 65535")
                 cfg["port"] = int(port)
             self._save_store(store)
-            return self.get_status()
+            status = self.get_status()
+        if enabled is False:
+            self.revoke_all_tickets()
+            self.close_all_sse_streams()
+        return status
 
     # ------------------------------------------------------------------
     # Pairing codes & rate limiting
@@ -845,10 +911,183 @@ class RemoteAccessService:
                     break
         if updated is None:
             return None
+        self.revoke_tickets_for_device(device_id)
+        self.close_device_sse_streams(device_id)
         await self._close_device_websockets(
             device_id, code=_POLICY_VIOLATION, reason="Permission updated"
         )
         return updated
+
+    # ------------------------------------------------------------------
+    # Permission-scoped single-use WS/SSE tickets (30s TTL)
+    # ------------------------------------------------------------------
+
+    def _prune_expired_tickets_locked(self, now: float) -> None:
+        expired = [
+            tok
+            for tok, meta in self._ws_tickets.items()
+            if meta["expires_at"] <= now
+        ]
+        for tok in expired:
+            self._ws_tickets.pop(tok, None)
+
+    def issue_ws_ticket(
+        self,
+        *,
+        device_id: str,
+        permission: str,
+        label: str = "",
+    ) -> dict[str, Any]:
+        """Mint a 30-second single-use ticket scoped to ``(device_id, permission)``."""
+        if permission not in VALID_PERMISSIONS:
+            raise InvalidPermissionError(
+                f"Invalid permission '{permission}'. Must be one of {VALID_PERMISSIONS}."
+            )
+        with self._lock:
+            now = self._now()
+            self._prune_expired_tickets_locked(now)
+            ticket = secrets.token_urlsafe(32)
+            self._ws_tickets[ticket] = {
+                "device_id": device_id,
+                "permission": permission,
+                "label": label,
+                "expires_at": now + WS_TICKET_TTL_SECONDS,
+            }
+            return {
+                "ticket": ticket,
+                "expires_in": WS_TICKET_TTL_SECONDS,
+            }
+
+    def consume_ws_ticket(self, ticket: str | None) -> dict[str, Any] | None:
+        """Atomically consume a single-use WS/SSE ticket and return device info."""
+        if not ticket or not isinstance(ticket, str):
+            return None
+        with self._lock:
+            now = self._now()
+            self._prune_expired_tickets_locked(now)
+            meta = self._ws_tickets.pop(ticket, None)
+            if meta is None:
+                return None
+            if meta["expires_at"] <= now:
+                return None
+            device_id = meta["device_id"]
+            # Defense in depth: verify the device still exists, is active, and not expired.
+            store = self._load_store()
+            matched: dict[str, Any] | None = None
+            for record in store["devices"]:
+                if record.get("device_id") == device_id:
+                    matched = record
+                    break
+            if matched is None or matched.get("revoked"):
+                return None
+            exp_ts = _parse_iso_utc(matched.get("expires_at"))
+            if exp_ts is not None and exp_ts <= now:
+                return None
+            return {
+                "device_id": device_id,
+                "label": meta.get("label") or matched.get("label", ""),
+                "permission": meta["permission"],
+            }
+
+    def revoke_tickets_for_device(self, device_id: str) -> int:
+        """Invalidate all outstanding WS/SSE tickets belonging to ``device_id``."""
+        with self._lock:
+            to_remove = [
+                tok
+                for tok, meta in self._ws_tickets.items()
+                if meta.get("device_id") == device_id
+            ]
+            for tok in to_remove:
+                self._ws_tickets.pop(tok, None)
+            return len(to_remove)
+
+    def revoke_all_tickets(self) -> int:
+        """Invalidate all outstanding WS/SSE tickets across all devices."""
+        with self._lock:
+            count = len(self._ws_tickets)
+            self._ws_tickets.clear()
+            return count
+
+    # ------------------------------------------------------------------
+    # Active SSE stream registry & instant revocation
+    # ------------------------------------------------------------------
+
+    def register_remote_sse(
+        self, device_id: str, cancel_event: asyncio.Event
+    ) -> None:
+        """Track an active remote SSE cancellation event for ``device_id``."""
+        if not device_id or cancel_event is None:
+            return
+        try:
+            loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        with self._sse_lock:
+            bucket = self._active_sse.setdefault(device_id, {})
+            bucket[cancel_event] = loop
+
+    def unregister_remote_sse(
+        self, device_id: str, cancel_event: asyncio.Event
+    ) -> None:
+        """Stop tracking a remote SSE cancellation event."""
+        if not device_id or cancel_event is None:
+            return
+        with self._sse_lock:
+            bucket = self._active_sse.get(device_id)
+            if bucket is not None:
+                bucket.pop(cancel_event, None)
+                if not bucket:
+                    self._active_sse.pop(device_id, None)
+
+    def get_active_remote_sse_count(self, device_id: str | None = None) -> int:
+        """Return active remote SSE stream count (for one device or all)."""
+        with self._sse_lock:
+            if device_id is not None:
+                return len(self._active_sse.get(device_id, ()))
+            return sum(len(bucket) for bucket in self._active_sse.values())
+
+    @staticmethod
+    def _signal_sse_event(
+        ev: asyncio.Event, loop: asyncio.AbstractEventLoop | None
+    ) -> None:
+        if loop is not None and loop.is_running():
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is loop:
+                ev.set()
+            else:
+                loop.call_soon_threadsafe(ev.set)
+        else:
+            ev.set()
+
+    def close_device_sse_streams(self, device_id: str) -> int:
+        """Signal all active SSE streams for ``device_id`` to close immediately."""
+        with self._sse_lock:
+            entries = list((self._active_sse.pop(device_id, {})).items())
+        for ev, loop in entries:
+            try:
+                self._signal_sse_event(ev, loop)
+            except Exception as exc:
+                logger.debug("Error closing remote SSE for %s: %s", device_id, exc)
+        return len(entries)
+
+    def close_all_sse_streams(self) -> int:
+        """Signal all active remote SSE streams across all devices to close."""
+        with self._sse_lock:
+            entries = [
+                item
+                for bucket in self._active_sse.values()
+                for item in bucket.items()
+            ]
+            self._active_sse.clear()
+        for ev, loop in entries:
+            try:
+                self._signal_sse_event(ev, loop)
+            except Exception as exc:
+                logger.debug("Error closing remote SSE stream: %s", exc)
+        return len(entries)
 
     # ------------------------------------------------------------------
     # Active WebSocket registry & instant revocation
@@ -945,6 +1184,8 @@ class RemoteAccessService:
         if not found:
             return False
 
+        self.revoke_tickets_for_device(device_id)
+        self.close_device_sse_streams(device_id)
         await self._close_device_websockets(
             device_id, code=_POLICY_VIOLATION, reason="Device revoked"
         )
@@ -959,13 +1200,16 @@ class RemoteAccessService:
         return await self.revoke_device(session["device_id"])
 
     def reset_runtime_state(self) -> None:
-        """Clear in-memory pairing codes, rate limits, and WS registry (for tests)."""
+        """Clear in-memory pairing codes, tickets, rate limits, WS, and SSE registries (for tests)."""
         with self._lock:
             self._pending_codes.clear()
+            self._ws_tickets.clear()
             self._failed_pair_attempts.clear()
             self._last_seen_persisted.clear()
         with self._ws_lock:
             self._active_ws.clear()
+        with self._sse_lock:
+            self._active_sse.clear()
 
 
 # Singleton instance used by middleware and router
@@ -980,6 +1224,16 @@ def register_remote_ws(device_id: str, ws: Any) -> None:
 def unregister_remote_ws(device_id: str, ws: Any) -> None:
     """Module-level convenience wrapper for ``remote_access_service.unregister_remote_ws``."""
     remote_access_service.unregister_remote_ws(device_id, ws)
+
+
+def register_remote_sse(device_id: str, cancel_event: asyncio.Event) -> None:
+    """Module-level convenience wrapper for ``remote_access_service.register_remote_sse``."""
+    remote_access_service.register_remote_sse(device_id, cancel_event)
+
+
+def unregister_remote_sse(device_id: str, cancel_event: asyncio.Event) -> None:
+    """Module-level convenience wrapper for ``remote_access_service.unregister_remote_sse``."""
+    remote_access_service.unregister_remote_sse(device_id, cancel_event)
 
 
 # ---------------------------------------------------------------------------
@@ -1000,15 +1254,23 @@ class ListenerTagMiddleware:
         await self.app(tagged, receive, send)
 
 
-async def _send_json_error(send, status: int, body: bytes) -> None:
+async def _send_json_error(
+    send,
+    status: int,
+    body: bytes,
+    extra_headers: list[tuple[bytes, bytes]] | None = None,
+) -> None:
+    headers = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(body)).encode("ascii")),
+    ]
+    if extra_headers:
+        headers.extend(extra_headers)
     await send(
         {
             "type": "http.response.start",
             "status": status,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"content-length", str(len(body)).encode("ascii")),
-            ],
+            "headers": headers,
         }
     )
     await send({"type": "http.response.body", "body": body})
@@ -1092,9 +1354,12 @@ class RemoteDeviceAuthMiddleware:
         raw_origin = _header(scope, b"origin")
         if raw_origin is None:
             return not require_origin
-        norm_origin = _normalize_origin(raw_origin)
+        allow_cap = scope.get("youros_listener") == "remote"
+        norm_origin = _normalize_origin(raw_origin, allow_capacitor=allow_cap)
         if norm_origin is None:
             return False
+        if allow_cap and norm_origin == REMOTE_NATIVE_ORIGIN:
+            return True
         cfg = self.service.get_config()
         expected = _expected_origins_for_scope(
             scope, tailscale_host=cfg.get("tailscale_host", "")
@@ -1128,10 +1393,16 @@ class RemoteDeviceAuthMiddleware:
                 await _send_json_error(send, 403, _FORBIDDEN_BODY)
                 return
             if method == "GET" and (
-                path == "/api/remote-access/session" or _is_spa_or_static_path(path)
+                path in ("/api/remote-access/session", "/api/remote-access/capabilities")
+                or _is_spa_or_static_path(path)
             ):
                 ctx_token = REMOTE_REQUEST_CTX.set(
-                    {"is_remote": True, "device_id": None, "permission": None}
+                    {
+                        "is_remote": True,
+                        "device_id": None,
+                        "device_label": None,
+                        "permission": None,
+                    }
                 )
                 try:
                     await self.app(scope, receive, send)
@@ -1141,14 +1412,29 @@ class RemoteDeviceAuthMiddleware:
             await _send_json_error(send, 503, _DISABLED_BODY)
             return
 
-        raw_cookie = _extract_cookie(scope, SESSION_COOKIE_NAME)
-        device = self.service.authenticate_session_token(raw_cookie)
+        is_bearer, bearer_token = parse_bearer_authorization(
+            _header(scope, b"authorization")
+        )
 
         if kind == "websocket":
+            has_ticket, ticket_val = _extract_query_param(scope, "ticket")
+            if has_ticket:
+                device = self.service.consume_ws_ticket(ticket_val)
+                auth_mode = "ticket"
+            elif is_bearer:
+                device = self.service.authenticate_session_token(bearer_token)
+                auth_mode = "bearer"
+            else:
+                raw_cookie = _extract_cookie(scope, SESSION_COOKIE_NAME)
+                device = self.service.authenticate_session_token(raw_cookie)
+                auth_mode = "cookie"
+
             if device is None:
                 await _reject_websocket(receive, send, "Authentication required")
                 return
-            if not self._is_origin_valid(scope, require_origin=True):
+            if not self._is_origin_valid(
+                scope, require_origin=(auth_mode == "cookie")
+            ):
                 await _reject_websocket(receive, send, "Origin not allowed")
                 return
             if not is_remote_ws_route_allowed(path, device["permission"]):
@@ -1191,6 +1477,7 @@ class RemoteDeviceAuthMiddleware:
                 {
                     "is_remote": True,
                     "device_id": device["device_id"],
+                    "device_label": device.get("label") or None,
                     "permission": device["permission"],
                 }
             )
@@ -1216,21 +1503,32 @@ class RemoteDeviceAuthMiddleware:
             await _send_json_error(send, 403, _FORBIDDEN_BODY)
             return
 
-        # Unauthenticated pairing / static / SPA shell surface
+        # Unauthenticated pairing / session / capabilities / static / SPA shell surface.
+        # Checked BEFORE rejecting stale/expired Bearer headers so expired devices can
+        # always query /session (returns 200 paired=False), /capabilities, or re-pair
+        # via POST /pair without being trapped by an old Authorization header.
         if is_unauthenticated_remote_route(method, path):
             if method in _STATE_CHANGING_METHODS and not self._is_origin_valid(scope):
                 await _send_json_error(send, 403, _ORIGIN_BODY)
                 return
+            if is_bearer:
+                # Strict: never fall back to cookie when Bearer header is present.
+                device = self.service.authenticate_session_token(bearer_token)
+            else:
+                raw_cookie = _extract_cookie(scope, SESSION_COOKIE_NAME)
+                device = self.service.authenticate_session_token(raw_cookie)
             ctx_val = (
                 {
                     "is_remote": True,
                     "device_id": device["device_id"],
+                    "device_label": device.get("label") or None,
                     "permission": device["permission"],
                 }
                 if device is not None
                 else {
                     "is_remote": True,
                     "device_id": None,
+                    "device_label": None,
                     "permission": None,
                 }
             )
@@ -1241,9 +1539,37 @@ class RemoteDeviceAuthMiddleware:
                 REMOTE_REQUEST_CTX.reset(ctx_token)
             return
 
+        # Authenticate protected HTTP request: SSE ticket (GET /api/events only),
+        # strict Bearer (zero cookie fallback), or session cookie.
+        has_sse_ticket = False
+        if method == "GET" and _is_sse_events_path(path):
+            has_sse_ticket, sse_ticket_val = _extract_query_param(scope, "ticket")
+            if has_sse_ticket:
+                device = self.service.consume_ws_ticket(sse_ticket_val)
+                if device is None:
+                    await _send_json_error(
+                        send, 401, _UNAUTH_BODY, [_REMOTE_AUTH_ERROR_HEADER]
+                    )
+                    return
+
+        if not has_sse_ticket:
+            if is_bearer:
+                device = self.service.authenticate_session_token(bearer_token)
+                if device is None:
+                    # Strict rejection: invalid/expired/revoked Bearer NEVER falls back to cookies.
+                    await _send_json_error(
+                        send, 401, _UNAUTH_BODY, [_REMOTE_AUTH_ERROR_HEADER]
+                    )
+                    return
+            else:
+                raw_cookie = _extract_cookie(scope, SESSION_COOKIE_NAME)
+                device = self.service.authenticate_session_token(raw_cookie)
+
         # Everything outside the unauthenticated surface requires a valid session
         if device is None:
-            await _send_json_error(send, 401, _UNAUTH_BODY)
+            await _send_json_error(
+                send, 401, _UNAUTH_BODY, [_REMOTE_AUTH_ERROR_HEADER]
+            )
             return
 
         # Permission-level allowlist / Mac-only blocklist
@@ -1266,6 +1592,7 @@ class RemoteDeviceAuthMiddleware:
             {
                 "is_remote": True,
                 "device_id": device["device_id"],
+                "device_label": device.get("label") or None,
                 "permission": device["permission"],
             }
         )

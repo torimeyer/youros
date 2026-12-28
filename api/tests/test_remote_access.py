@@ -26,15 +26,20 @@ from services.remote_access import (
     PAIRING_MAX_FAILURES,
     PAIRING_RATE_WINDOW_SECONDS,
     SESSION_COOKIE_NAME,
+    SESSION_TTL_DAYS,
+    WS_TICKET_TTL_SECONDS,
     ListenerTagMiddleware,
     RemoteDeviceAuthMiddleware,
     REMOTE_REQUEST_CTX,
     is_remote_request,
+    register_remote_sse,
     register_remote_ws,
     remote_access_service,
     remote_device_id,
+    remote_device_label,
     remote_permission,
     remote_tools_allowed,
+    unregister_remote_sse,
     unregister_remote_ws,
 )
 
@@ -122,9 +127,20 @@ def _build_test_app(*, remote_listener: bool = False):
                 "path": p,
                 "is_remote": is_remote_request(),
                 "device_id": remote_device_id(),
+                "device_label": remote_device_label(),
                 "permission": remote_permission(),
                 "tools_allowed": remote_tools_allowed(),
             }
+
+    @app.get("/api/events")
+    async def _events_probe():
+        return {
+            "channel": "sse",
+            "is_remote": is_remote_request(),
+            "device_id": remote_device_id(),
+            "device_label": remote_device_label(),
+            "permission": remote_permission(),
+        }
 
     # Interact write routes
     @app.post("/api/tasks")
@@ -150,8 +166,15 @@ def _build_test_app(*, remote_listener: bool = False):
         return {"ok": True}
 
     @app.post("/api/push/subscribe")
+    @app.post("/api/push/unsubscribe")
+    @app.post("/api/push/register-apns")
+    @app.post("/api/push/unregister-apns")
     @app.delete("/api/push/subscribe")
     async def _push_sub():
+        return {"ok": True}
+
+    @app.delete("/api/settings/data")
+    async def _settings_delete_data():
         return {"ok": True}
 
     @app.post("/api/notifications/n1/read")
@@ -205,6 +228,7 @@ def _build_test_app(*, remote_listener: bool = False):
                 "channel": "notifications",
                 "is_remote": is_remote_request(),
                 "device_id": remote_device_id(),
+                "device_label": remote_device_label(),
                 "permission": remote_permission(),
             }
         )
@@ -356,7 +380,10 @@ def test_remote_unauthenticated_session_returns_is_remote_and_false():
     assert resp.json() == {
         "enabled": True,
         "authenticated": False,
+        "paired": False,
         "is_remote": True,
+        "remote": True,
+        "native_protocol_version": 1,
         "device_id": None,
         "label": None,
         "permission": None,
@@ -710,7 +737,11 @@ def test_view_permission_allowlist_and_blocks():
         ("POST", "/api/agents/spawn"),
         ("POST", "/api/agents/a1/kill"),
         ("POST", "/api/push/subscribe"),
+        ("POST", "/api/push/unsubscribe"),
+        ("POST", "/api/push/register-apns"),
+        ("POST", "/api/push/unregister-apns"),
         ("DELETE", "/api/push/subscribe"),
+        ("DELETE", "/api/settings/data"),
         ("POST", "/api/notifications/n1/read"),
         ("POST", "/api/chat/tool-approvals/a1/approve"),
         ("POST", "/api/chat/tool-approvals/a1/deny"),
@@ -740,7 +771,9 @@ def test_interact_permission_tightened_allowlist_and_tools_disabled():
         ("POST", "/api/tasks/reorder"),
         ("PUT", "/api/chat/history"),
         ("POST", "/api/push/subscribe"),
-        ("DELETE", "/api/push/subscribe"),
+        ("POST", "/api/push/unsubscribe"),
+        ("POST", "/api/push/register-apns"),
+        ("POST", "/api/push/unregister-apns"),
         ("POST", "/api/notifications/n1/read"),
     ):
         resp = remote_client.request(method, path, headers=csrf)
@@ -759,6 +792,8 @@ def test_interact_permission_tightened_allowlist_and_tools_disabled():
         ("POST", "/api/tasks/t1/commit"),
         ("POST", "/api/tasks/t1/handoff-runtime"),
         ("PUT", "/api/settings"),
+        ("DELETE", "/api/settings/data"),
+        ("DELETE", "/api/push/subscribe"),
         ("POST", "/api/agents/spawn"),
         ("POST", "/api/agents/a1/kill"),
         ("POST", "/api/chat/tool-approvals/a1/approve"),
@@ -818,6 +853,7 @@ def test_control_permission_full_app_access_except_mac_only_blocklist():
         ("POST", "/api/engine/adopt-check"),
         ("POST", "/api/internal/reload-state"),
         ("POST", "/api/internal/promote-standby"),
+        ("DELETE", "/api/settings/data"),
     ):
         resp = remote_client.request(method, path, headers=csrf)
         assert resp.status_code == 403, f"control must still deny Mac-only {method} {path}"
@@ -1382,3 +1418,486 @@ def test_remote_status_and_config_expose_listener_state(monkeypatch):
     assert ok_resp.status_code == 200
     assert ok_resp.json()["listening"] is True
     assert ok_resp.json()["listener_error"] is None
+
+
+# ---------------------------------------------------------------------------
+# 10. Track A: Native Bearer auth, WS/SSE tickets, SSE revocation/filtering,
+#     capabilities, compact JSON QR payload, device_label, and log redaction
+# ---------------------------------------------------------------------------
+
+
+def test_native_vs_browser_pairing_and_strict_bearer_auth(isolated_remote_access):
+    _tmp_path, clock = isolated_remote_access
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    remote_client = TestClient(_build_test_app(remote_listener=True))
+    _enable_remote_access(local_client, tailscale_host="mymac.tail123.ts.net")
+
+    # 1. Browser default never returns session_token and sets HttpOnly cookie
+    browser_code = local_client.post(
+        "/api/remote-access/pairing-code",
+        json={"label": "Safari iPad", "permission": "interact"},
+    ).json()["code"]
+    browser_pair = remote_client.post(
+        "/api/remote-access/pair",
+        json={"code": browser_code},
+    )
+    assert browser_pair.status_code == 200
+    browser_data = browser_pair.json()
+    assert "session_token" not in browser_data
+    assert browser_data["expires_at"]
+    browser_cookie = browser_pair.cookies.get(SESSION_COOKIE_NAME)
+    assert browser_cookie
+
+    # 2. Native pairing returns session_token + expires_at and sets no cookie
+    native_client = TestClient(_build_test_app(remote_listener=True))
+    native_code = local_client.post(
+        "/api/remote-access/pairing-code",
+        json={"label": "Tori iPhone 16", "permission": "control"},
+    ).json()["code"]
+    native_pair = native_client.post(
+        "/api/remote-access/pair",
+        json={"code": native_code, "client_type": "native"},
+    )
+    assert native_pair.status_code == 200
+    native_data = native_pair.json()
+    assert native_data["authenticated"] is True
+    assert native_data["label"] == "Tori iPhone 16"
+    assert native_data["permission"] == "control"
+    assert native_data["csrf_token"]
+    assert native_data["expires_at"]
+    raw_bearer = native_data["session_token"]
+    assert isinstance(raw_bearer, str) and len(raw_bearer) >= 20
+    assert native_pair.cookies.get(SESSION_COOKIE_NAME) is None
+
+    # 3. Valid Bearer (case-insensitive prefix) authenticates HTTP and populates device_label
+    dash = native_client.get(
+        "/api/dashboard",
+        headers={"Authorization": f"bearer {raw_bearer}"},
+    )
+    assert dash.status_code == 200
+    dash_json = dash.json()
+    assert dash_json["is_remote"] is True
+    assert dash_json["device_id"] == native_data["device_id"]
+    assert dash_json["device_label"] == "Tori iPhone 16"
+    assert dash_json["permission"] == "control"
+
+    # GET /api/remote-access/session with valid Bearer includes expires_at & protocol fields
+    sess = native_client.get(
+        "/api/remote-access/session",
+        headers={"Authorization": f"Bearer {raw_bearer}"},
+    )
+    assert sess.status_code == 200
+    sess_json = sess.json()
+    assert sess_json["authenticated"] is True
+    assert sess_json["paired"] is True
+    assert sess_json["remote"] is True
+    assert sess_json["native_protocol_version"] == 1
+    assert sess_json["expires_at"] == native_data["expires_at"]
+    assert sess_json["device_id"] == native_data["device_id"]
+
+    # 4. CRITICAL: invalid Bearer MUST return 401 with code+header and ZERO cookie fallback!
+    for bad_auth in ("Bearer invalid-token", "bearer wrong", "Bearer "):
+        bad_resp = remote_client.get(
+            "/api/dashboard",
+            headers={"Authorization": bad_auth},
+        )
+        assert bad_resp.status_code == 401
+        assert bad_resp.json()["code"] == "remote_session_invalid"
+        assert bad_resp.headers.get("x-youros-remote-auth-error") == "invalid_session"
+
+    # 5. Stale/invalid Bearer on GET /api/remote-access/session returns HTTP 200 paired=False
+    #    (NEVER 401 and ZERO fallback to the browser cookie stored on remote_client!)
+    stale_sess = remote_client.get(
+        "/api/remote-access/session",
+        headers={"Authorization": "Bearer stale-expired-token"},
+    )
+    assert stale_sess.status_code == 200
+    stale_json = stale_sess.json()
+    assert stale_json["authenticated"] is False
+    assert stale_json["paired"] is False
+    assert stale_json["is_remote"] is True
+    assert stale_json["remote"] is True
+    assert stale_json["native_protocol_version"] == 1
+    assert stale_json["device_id"] is None
+
+    # 6. Stale/expired Bearer on POST /api/remote-access/pair is IGNORED so re-pairing works!
+    repair_code = local_client.post(
+        "/api/remote-access/pairing-code",
+        json={"label": "Re-paired iPhone", "permission": "interact"},
+    ).json()["code"]
+    repair_resp = native_client.post(
+        "/api/remote-access/pair",
+        json={"code": repair_code, "client_type": "native"},
+        headers={"Authorization": "Bearer expired-old-token"},
+    )
+    assert repair_resp.status_code == 200
+    assert repair_resp.json()["label"] == "Re-paired iPhone"
+    assert repair_resp.json()["session_token"]
+
+    # 7. Fixed 30-day expiry: advancing past 30 days invalidates Bearer with 401 + code + header
+    clock.advance(SESSION_TTL_DAYS * 86400 + 5)
+    expired_resp = native_client.get(
+        "/api/dashboard",
+        headers={"Authorization": f"Bearer {raw_bearer}"},
+    )
+    assert expired_resp.status_code == 401
+    assert expired_resp.json()["code"] == "remote_session_invalid"
+    assert expired_resp.headers.get("x-youros-remote-auth-error") == "invalid_session"
+
+    # Expired Bearer on /session still returns 200 paired=False (not trapped)
+    expired_sess = native_client.get(
+        "/api/remote-access/session",
+        headers={"Authorization": f"Bearer {raw_bearer}"},
+    )
+    assert expired_sess.status_code == 200
+    assert expired_sess.json()["paired"] is False
+    assert expired_sess.json()["authenticated"] is False
+
+
+def test_bearer_logout_revokes_device_and_cleans_up_apns(tmp_path, monkeypatch):
+    from services import push as push_mod
+
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    native_client = TestClient(_build_test_app(remote_listener=True))
+    _enable_remote_access(local_client)
+
+    code = local_client.post(
+        "/api/remote-access/pairing-code",
+        json={"label": "Logout Phone", "permission": "control"},
+    ).json()["code"]
+    pair_data = native_client.post(
+        "/api/remote-access/pair",
+        json={"code": code, "client_type": "native"},
+    ).json()
+    token = pair_data["session_token"]
+    csrf = pair_data["csrf_token"]
+    device_id = pair_data["device_id"]
+
+    # Register an APNs token for this device in an isolated push_subscriptions.json
+    monkeypatch.setattr(push_mod, "SUBSCRIPTIONS_FILE", tmp_path / "push_subscriptions.json")
+    monkeypatch.setattr(push_mod, "MYOS_DIR", tmp_path)
+    push_mod.push_service.register_apns(
+        "a" * 64,
+        "relay-secret-1",
+        environment="production",
+        device_id=device_id,
+    )
+    assert len(push_mod.push_service.list_apns_subscriptions()) == 1
+
+    # Logout via Bearer token revokes device AND removes its APNs registration
+    logout_resp = native_client.post(
+        "/api/remote-access/logout",
+        headers={
+            "Authorization": f"Bearer {token}",
+            CSRF_HEADER_NAME: csrf,
+        },
+    )
+    assert logout_resp.status_code == 200
+    assert logout_resp.json() == {"ok": True, "logged_out": True}
+    assert push_mod.push_service.list_apns_subscriptions() == []
+
+    # Subsequent call with revoked Bearer gets 401 + code + header
+    after = native_client.get(
+        "/api/dashboard",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert after.status_code == 401
+    assert after.json()["code"] == "remote_session_invalid"
+    assert after.headers.get("x-youros-remote-auth-error") == "invalid_session"
+
+
+def test_capabilities_endpoint_and_compact_json_qr_payload(monkeypatch):
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    remote_client = TestClient(_build_test_app(remote_listener=True))
+
+    # Capabilities works unauthenticated on :8010 even while disabled
+    cap_off = remote_client.get("/api/remote-access/capabilities")
+    assert cap_off.status_code == 200
+    cap_off_data = cap_off.json()
+    assert cap_off_data["remote_access_enabled"] is False
+    assert cap_off_data["native_protocol_version"] == 1
+    assert cap_off_data["min_ios_version"] == "1.0.0"
+    assert isinstance(cap_off_data["mac_version"], str) and cap_off_data["mac_version"]
+
+    # Without tailscale_host configured, qr_payload is None and funnel_public is False
+    no_ts = local_client.post("/api/remote-access/pairing-code", json={}).json()
+    assert no_ts["qr_payload"] is None
+    assert no_ts["funnel_public"] is False
+
+    # Configure tailscale_host (even with :8010 port) and enable remote access
+    _enable_remote_access(local_client, tailscale_host="mymac.tail123.ts.net:8010")
+    cap_on = remote_client.get("/api/remote-access/capabilities")
+    assert cap_on.status_code == 200
+    assert cap_on.json()["remote_access_enabled"] is True
+
+    monkeypatch.setattr(
+        remote_access_router,
+        "detect_tailscale_status",
+        lambda: {"detected_tailscale_host": "mymac.tail123.ts.net", "funnel_enabled": True},
+    )
+    with_ts = local_client.post("/api/remote-access/pairing-code", json={}).json()
+    assert with_ts["funnel_public"] is True
+    qr_raw = with_ts["qr_payload"]
+    assert isinstance(qr_raw, str)
+    # Compact JSON only, NO youros:// URL scheme, NO :8010 port
+    assert not qr_raw.startswith("youros://")
+    assert ":8010" not in qr_raw
+    qr_obj = json.loads(qr_raw)
+    assert qr_obj == {
+        "v": 1,
+        "type": "youros-pair",
+        "origin": "https://mymac.tail123.ts.net",
+        "code": with_ts["code"],
+        "mac": "mymac.tail123.ts.net",
+    }
+
+
+def test_ws_and_sse_single_use_tickets_expiry_scope_and_invalidation(isolated_remote_access):
+    _tmp_path, clock = isolated_remote_access
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    native_client = TestClient(_build_test_app(remote_listener=True))
+    _enable_remote_access(local_client, tailscale_host="mymac.tail123.ts.net")
+
+    # Pair a view-permission native device
+    code = local_client.post(
+        "/api/remote-access/pairing-code",
+        json={"label": "View iPhone", "permission": "view"},
+    ).json()["code"]
+    paired = native_client.post(
+        "/api/remote-access/pair",
+        json={"code": code, "client_type": "native"},
+    ).json()
+    headers = {
+        "Authorization": f"Bearer {paired['session_token']}",
+        CSRF_HEADER_NAME: paired["csrf_token"],
+        "Origin": "capacitor://localhost",
+    }
+
+    # 1. Mint a 30s single-use ticket (allowed for view)
+    t_resp = native_client.post("/api/remote-access/ws-ticket", headers=headers)
+    assert t_resp.status_code == 200
+    t_data = t_resp.json()
+    assert t_data["expires_in"] == WS_TICKET_TTL_SECONDS
+    ticket1 = t_data["ticket"]
+    assert ticket1
+
+    # 2. Ticket authenticates allowed WS with capacitor://localhost or missing Origin, populates device_label
+    with native_client.websocket_connect(
+        f"/api/ws/notifications?ticket={ticket1}",
+        headers={"Origin": "capacitor://localhost"},
+    ) as ws:
+        msg = ws.receive_json()
+        assert msg["channel"] == "notifications"
+        assert msg["device_id"] == paired["device_id"]
+        assert msg["device_label"] == "View iPhone"
+        assert msg["permission"] == "view"
+
+    # 3. Single-use: reusing ticket1 is rejected with 1008
+    with pytest.raises(WebSocketDisconnect) as exc_reuse:
+        with native_client.websocket_connect(
+            f"/api/ws/notifications?ticket={ticket1}",
+            headers={"Origin": "capacitor://localhost"},
+        ):
+            pass
+    assert exc_reuse.value.code == 1008
+
+    # 4. Ticket enforces permission scope: view ticket cannot open /ws/chat
+    ticket2 = native_client.post("/api/remote-access/ws-ticket", headers=headers).json()["ticket"]
+    with pytest.raises(WebSocketDisconnect) as exc_scope:
+        with native_client.websocket_connect(f"/ws/chat?ticket={ticket2}"):
+            pass
+    assert exc_scope.value.code == 1008
+
+    # 5. Ticket authenticates GET /api/events SSE (single-use) and NOT arbitrary HTTP routes
+    ticket3 = native_client.post("/api/remote-access/ws-ticket", headers=headers).json()["ticket"]
+    assert native_client.get(f"/api/tasks?ticket={ticket3}").status_code == 401
+    sse_ok = native_client.get(f"/api/events?ticket={ticket3}")
+    assert sse_ok.status_code == 200
+    assert sse_ok.json()["device_id"] == paired["device_id"]
+    assert sse_ok.json()["device_label"] == "View iPhone"
+    # Reusing SSE ticket fails with 401 + auth error header
+    sse_reuse = native_client.get(f"/api/events?ticket={ticket3}")
+    assert sse_reuse.status_code == 401
+    assert sse_reuse.headers.get("x-youros-remote-auth-error") == "invalid_session"
+
+    # 6. Ticket expires after 30s
+    ticket_exp = native_client.post("/api/remote-access/ws-ticket", headers=headers).json()["ticket"]
+    clock.advance(WS_TICKET_TTL_SECONDS + 1)
+    assert native_client.get(f"/api/events?ticket={ticket_exp}").status_code == 401
+
+    # 7. Permission change invalidates outstanding tickets for that device
+    ticket_perm = native_client.post("/api/remote-access/ws-ticket", headers=headers).json()["ticket"]
+    assert (
+        local_client.patch(
+            f"/api/remote-access/devices/{paired['device_id']}/permission",
+            json={"permission": "interact"},
+        ).status_code
+        == 200
+    )
+    assert native_client.get(f"/api/events?ticket={ticket_perm}").status_code == 401
+
+    # 8. Disable remote access invalidates all outstanding tickets
+    ticket_dis = native_client.post("/api/remote-access/ws-ticket", headers=headers).json()["ticket"]
+    assert local_client.put("/api/remote-access/config", json={"enabled": False}).status_code == 200
+    assert local_client.put("/api/remote-access/config", json={"enabled": True}).status_code == 200
+    assert native_client.get(f"/api/events?ticket={ticket_dis}").status_code == 401
+
+    # 9. Device revoke invalidates all outstanding tickets
+    ticket_rev = native_client.post("/api/remote-access/ws-ticket", headers=headers).json()["ticket"]
+    assert (
+        local_client.post(f"/api/remote-access/devices/{paired['device_id']}/revoke").status_code
+        == 200
+    )
+    assert native_client.get(f"/api/events?ticket={ticket_rev}").status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_remote_sse_view_filtering_and_instant_revocation():
+    from routers import events as events_router
+    from services.event_bus import bus
+
+    remote_access_service.update_config(enabled=True)
+    code = remote_access_service.generate_pairing_code(
+        label="View Phone", permission="view"
+    )["code"]
+    session_info, _raw = remote_access_service.pair_device(code)
+    device_id = session_info["device_id"]
+
+    class _FakeSSERequest:
+        def __init__(self) -> None:
+            self._disconnected = False
+
+        async def is_disconnected(self) -> bool:
+            return self._disconnected
+
+    req = _FakeSSERequest()
+    ctx = {
+        "is_remote": True,
+        "device_id": device_id,
+        "device_label": "View Phone",
+        "permission": "view",
+    }
+    gen = events_router._event_stream(req, remote_ctx=ctx)
+
+    # Start waiting for the next SSE frame
+    next_task = asyncio.ensure_future(gen.__anext__())
+    await asyncio.sleep(0.05)
+    assert remote_access_service.get_active_remote_sse_count(device_id) == 1
+
+    # Publish disallowed internal/approval/channel events: view MUST drop them
+    await bus.publish("tool_approval.requested", {"approval_secret": "s3cr3t", "command": "rm -rf"})
+    await bus.publish("internal.debug", {"token": "abc"})
+    await bus.publish("channel.message_received", {"body": "private DM"})
+
+    # Publish an allowed status event carrying sensitive keys: view gets safe fields only
+    await bus.publish(
+        "agent.delta",
+        {
+            "name": "worker-1",
+            "status": "running",
+            "terminal": False,
+            "terminal_output": "SECRET_ENV_VALUE",
+            "stdout": "private stdout",
+            "approval_secret": "top-secret",
+        },
+    )
+    frame = await asyncio.wait_for(next_task, timeout=2.0)
+    payload = json.loads(frame[len("data:") :].strip())
+    assert payload["type"] == "agent.delta"
+    assert payload["payload"] == {"name": "worker-1", "status": "running", "terminal": False}
+
+    # Waiting on next frame -> revoking device closes SSE immediately (no 15s wait)
+    wait_close = asyncio.ensure_future(gen.__anext__())
+    await asyncio.sleep(0.05)
+    assert await remote_access_service.revoke_device(device_id) is True
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(wait_close, timeout=2.0)
+    assert remote_access_service.get_active_remote_sse_count(device_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_remote_sse_closed_on_permission_downgrade_and_disable():
+    from routers import events as events_router
+
+    remote_access_service.update_config(enabled=True)
+    code1 = remote_access_service.generate_pairing_code(permission="control")["code"]
+    dev1, _ = remote_access_service.pair_device(code1)
+
+    class _FakeReq:
+        async def is_disconnected(self) -> bool:
+            return False
+
+    gen1 = events_router._event_stream(
+        _FakeReq(),
+        remote_ctx={"is_remote": True, "device_id": dev1["device_id"], "permission": "control"},
+    )
+    t1 = asyncio.ensure_future(gen1.__anext__())
+    await asyncio.sleep(0.05)
+    assert remote_access_service.get_active_remote_sse_count(dev1["device_id"]) == 1
+
+    # Permission downgrade closes SSE stream immediately
+    await remote_access_service.update_device_permission(dev1["device_id"], "view")
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(t1, timeout=2.0)
+    assert remote_access_service.get_active_remote_sse_count(dev1["device_id"]) == 0
+
+    # Open another stream, then disable remote access -> closes all SSE streams immediately
+    gen2 = events_router._event_stream(
+        _FakeReq(),
+        remote_ctx={"is_remote": True, "device_id": dev1["device_id"], "permission": "view"},
+    )
+    t2 = asyncio.ensure_future(gen2.__anext__())
+    await asyncio.sleep(0.05)
+    assert remote_access_service.get_active_remote_sse_count() == 1
+
+    remote_access_service.update_config(enabled=False)
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(t2, timeout=2.0)
+    assert remote_access_service.get_active_remote_sse_count() == 0
+
+
+def test_normalize_origin_capacitor_and_ticket_log_redaction():
+    import logging
+    from main import _TicketQueryRedactionFilter, redact_ticket_query
+
+    # _normalize_origin rejects capacitor://localhost by default, allows only with allow_capacitor=True
+    assert ra_svc._normalize_origin("capacitor://localhost") is None
+    assert (
+        ra_svc._normalize_origin("capacitor://localhost", allow_capacitor=True)
+        == "capacitor://localhost"
+    )
+    assert (
+        ra_svc._normalize_origin("CAPACITOR://LOCALHOST", allow_capacitor=True)
+        == "capacitor://localhost"
+    )
+    assert ra_svc._normalize_origin("capacitor://evil", allow_capacitor=True) is None
+    assert ra_svc._normalize_origin("capacitor://localhost:8080", allow_capacitor=True) is None
+
+    # Ticket redaction helper strips raw ticket values in both ?ticket= and &ticket= forms
+    assert (
+        redact_ticket_query("GET /api/events?ticket=supersecret123&foo=bar HTTP/1.1")
+        == "GET /api/events?ticket=[REDACTED]&foo=bar HTTP/1.1"
+    )
+    assert (
+        redact_ticket_query("GET /ws/chat?foo=1&ticket=tok_xyz HTTP/1.1")
+        == "GET /ws/chat?foo=1&ticket=[REDACTED] HTTP/1.1"
+    )
+
+    # Filter installed on uvicorn.access redacts record.msg and record.args
+    access_logger = logging.getLogger("uvicorn.access")
+    assert any(isinstance(f, _TicketQueryRedactionFilter) for f in access_logger.filters)
+
+    flt = _TicketQueryRedactionFilter()
+    rec = logging.LogRecord(
+        name="uvicorn.access",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg='%s - "%s %s HTTP/%s" %d',
+        args=("127.0.0.1:1234", "GET", "/api/events?ticket=my_raw_ticket_999", "1.1", 200),
+        exc_info=None,
+    )
+    assert flt.filter(rec) is True
+    formatted = rec.getMessage()
+    assert "my_raw_ticket_999" not in formatted
+    assert "ticket=[REDACTED]" in formatted

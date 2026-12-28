@@ -102,7 +102,12 @@ describe('ChatModelPicker', () => {
     expect(trigger).toHaveTextContent('Plan')
     expect(screen.queryByTestId('chat-model-picker-popover')).toBeNull()
 
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('/api/models/chat-options'))
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/models/chat-options',
+        expect.objectContaining({ method: 'GET' }),
+      ),
+    )
     expect(api.get).not.toHaveBeenCalled()
 
     fireEvent.click(trigger)
@@ -265,7 +270,12 @@ describe('ChatModelPicker', () => {
       />,
     )
 
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('/api/models/chat-options'))
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/models/chat-options',
+        expect.objectContaining({ method: 'GET' }),
+      ),
+    )
 
     const trigger = screen.getByTestId('chat-model-picker-trigger')
     expect(trigger.className).toContain('max-w-[200px]')

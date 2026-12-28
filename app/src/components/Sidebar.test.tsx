@@ -1902,4 +1902,21 @@ describe('Sidebar RepoSwitcher (Phase 2A)', () => {
     })
     expect(screen.getByTestId('repo-switcher').textContent).toContain('platform-core')
   })
+
+  it('positions the mobile hamburger button with portrait and landscape safe-area offsets', () => {
+    renderSidebar()
+    const hamburger = screen.getByRole('button', { name: 'Open menu' })
+    expect(hamburger.className).toContain('top-[calc(0.625rem+env(safe-area-inset-top,0px))]')
+    expect(hamburger.className).toContain('sm:top-[calc(0.875rem+env(safe-area-inset-top,0px))]')
+    expect(hamburger.className).toContain('left-[max(0.75rem,env(safe-area-inset-left,0px))]')
+
+    act(() => {
+      useAppStore.setState({ sidebarPosition: 'right' })
+    })
+    const rightHamburger = screen.getByRole('button', { name: 'Open menu' })
+    expect(rightHamburger.className).toContain('right-[max(0.75rem,env(safe-area-inset-right,0px))]')
+    act(() => {
+      useAppStore.setState({ sidebarPosition: 'left' })
+    })
+  })
 })

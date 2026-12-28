@@ -1,5 +1,24 @@
-import { describe, it, expect } from 'vitest'
-import { render } from '@testing-library/react'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+
+const capMock = vi.hoisted(() => ({
+  isNativePlatform: false,
+  browserOpen: vi.fn().mockResolvedValue(undefined),
+}))
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => capMock.isNativePlatform,
+  },
+  registerPlugin: () => ({}),
+}))
+
+vi.mock('@capacitor/browser', () => ({
+  Browser: {
+    open: (opts: { url: string }) => capMock.browserOpen(opts),
+  },
+}))
+
+import { render, fireEvent } from '@testing-library/react'
 import React from 'react'
 import { renderMarkdown, renderTextWithMarkdown } from './markdown'
 
@@ -478,5 +497,28 @@ describe('→1578: fenced code blocks are constrained to parent width', () => {
     const pre = container.querySelector('pre')
     expect(pre).not.toBeNull()
     expect(pre!.className).toContain('whitespace-pre')
+  })
+})
+
+describe('native iOS external link routing in markdown', () => {
+  afterEach(() => {
+    capMock.isNativePlatform = false
+    capMock.browserOpen.mockClear()
+  })
+
+  it('opens external https links via nativeBrowser on native iOS and leaves relative links alone', () => {
+    capMock.isNativePlatform = true
+    const { container } = renderNodes(
+      renderMarkdown('Visit [Docs](https://getyouros.com/docs) or [Task](/tasks/42)'),
+    )
+    const anchors = container.querySelectorAll('a')
+    expect(anchors).toHaveLength(2)
+
+    fireEvent.click(anchors[0])
+    expect(capMock.browserOpen).toHaveBeenCalledTimes(1)
+    expect(capMock.browserOpen).toHaveBeenCalledWith({ url: 'https://getyouros.com/docs' })
+
+    fireEvent.click(anchors[1])
+    expect(capMock.browserOpen).toHaveBeenCalledTimes(1)
   })
 })

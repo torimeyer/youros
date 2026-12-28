@@ -187,3 +187,102 @@ def test_backend_served_app_origin_allowed_on_configured_port(monkeypatch):
 
     monkeypatch.setenv("CORS_ALLOWED_ORIGINS", " https://team.example.com ,")
     assert "https://team.example.com" in build_local_allowed_origins()
+
+
+def test_capacitor_origin_blocked_on_local_8000(client):
+    """Local :8000 must NEVER allow capacitor://localhost on HTTP, CORS preflight, or WS."""
+    cap_origin = "capacitor://localhost"
+
+    # Normal HTTP request refused with 403 by OriginGuard
+    resp = client.get("/api/health", headers={"origin": cap_origin})
+    assert resp.status_code == 403
+    assert resp.headers.get("access-control-allow-origin") is None
+
+    # CORS preflight refused by local CORSMiddleware
+    preflight = client.options(
+        "/api/tasks",
+        headers={
+            "origin": cap_origin,
+            "access-control-request-method": "POST",
+            "access-control-request-headers": "Authorization, Content-Type, X-YourOS-CSRF",
+        },
+    )
+    assert preflight.status_code == 400
+    assert preflight.headers.get("access-control-allow-origin") is None
+
+    # WebSocket refused with 1008
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect("/ws/chat", headers={"origin": cap_origin}):
+            pass
+    assert exc.value.code == 1008
+
+
+def test_capacitor_origin_cors_and_guard_allowed_only_on_remote_8010(tmp_path, monkeypatch):
+    """Remote :8010 allows capacitor://localhost with explicit CORS methods/headers and no credentials."""
+    from main import app
+    from services.remote_access import ListenerTagMiddleware, remote_access_service
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    remote_access_service.reset_runtime_state()
+    remote_access_service.update_config(enabled=True, tailscale_host="mymac.tail123.ts.net")
+
+    remote_client = TestClient(ListenerTagMiddleware(app, listener="remote"))
+    cap_origin = "capacitor://localhost"
+
+    # Preflight OPTIONS with allowed method and headers succeeds with explicit policy
+    preflight = remote_client.options(
+        "/api/tasks",
+        headers={
+            "host": "mymac.tail123.ts.net",
+            "origin": cap_origin,
+            "access-control-request-method": "POST",
+            "access-control-request-headers": "Authorization, Content-Type, X-YourOS-CSRF, X-YourOS-Confirm",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") == cap_origin
+    assert preflight.headers.get("access-control-allow-credentials") is None
+    allowed_methods = {
+        m.strip().upper()
+        for m in (preflight.headers.get("access-control-allow-methods") or "").split(",")
+        if m.strip()
+    }
+    assert allowed_methods == {"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+
+    # Disallowed header in preflight is rejected on :8010
+    bad_hdr = remote_client.options(
+        "/api/tasks",
+        headers={
+            "host": "mymac.tail123.ts.net",
+            "origin": cap_origin,
+            "access-control-request-method": "POST",
+            "access-control-request-headers": "X-Disallowed-Header",
+        },
+    )
+    assert bad_hdr.status_code == 400
+
+    # Actual GET /api/health returns 200 with CORS allow-origin and expose-headers
+    health = remote_client.get(
+        "/api/health",
+        headers={"host": "mymac.tail123.ts.net", "origin": cap_origin},
+    )
+    assert health.status_code == 200
+    assert health.headers.get("access-control-allow-origin") == cap_origin
+    assert health.headers.get("access-control-allow-credentials") is None
+    exposed = {
+        h.strip().lower()
+        for h in (health.headers.get("access-control-expose-headers") or "").split(",")
+        if h.strip()
+    }
+    assert "x-youros-restarting" in exposed
+    assert "retry-after" in exposed
+    assert "x-youros-remote-auth-error" in exposed
+
+    # Non-exact capacitor origins are still rejected even on :8010
+    for bad_cap in ("capacitor://evil.example", "capacitor://localhost:8080"):
+        bad = remote_client.get(
+            "/api/health",
+            headers={"host": "mymac.tail123.ts.net", "origin": bad_cap},
+        )
+        assert bad.status_code == 403
+        assert bad.headers.get("access-control-allow-origin") is None

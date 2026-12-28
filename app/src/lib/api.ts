@@ -1,15 +1,44 @@
 import { bumpAgents, bumpTasks, bumpSpecs, bumpCalendar } from './sidebarBus'
 import { recordSettingsWriteStart, recordSettingsWriteSettled } from './settingsWriteBarrier'
 import {
+  apiFetch,
+  buildFetchHeaders,
+  createAbortError,
   getRemoteCsrfToken,
-  clearRemoteCsrfToken,
+  isAbortError,
+  isNonSession401Path,
   isRemoteSessionActive,
-  REMOTE_REVOKED_EVENT,
+  isWebRemoteAuthFallbackMessage,
+  triggerRemoteSessionRevoked,
+  _revocationHandledResponses,
+  type ApiFetchInit,
 } from './remoteCsrf'
-import { clearRemoteSessionData } from './remoteSessionCleanup'
+import {
+  getSessionAbortSignal,
+  getSessionEpoch,
+  isNativeIos,
+} from './serverOrigin'
+
+export { apiFetch, type ApiFetchInit }
 
 const BASE = '/api'
-const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+
+function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(createAbortError('Session changed'))
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(createAbortError('Session changed'))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 // Hard upper bound on how long any API call can hang before the UI
 // treats it as a failure. A stuck fetch (proxy timeout, dropped socket,
@@ -146,70 +175,6 @@ function normalizePath(path: string): string {
   return path
 }
 
-function buildRequestHeaders(
-  method: string,
-  body: unknown,
-  customHeaders?: HeadersInit,
-): Record<string, string> | undefined {
-  const isMutating = MUTATING_METHODS.has(method.toUpperCase())
-  const csrfToken = isMutating ? getRemoteCsrfToken() : null
-  if (!body && !customHeaders && !csrfToken) return undefined
-  const merged: Record<string, string> = {}
-  let hasContentType = false
-  let hasCsrfHeader = false
-  if (customHeaders) {
-    if (customHeaders instanceof Headers) {
-      customHeaders.forEach((value, key) => {
-        merged[key] = value
-        const lower = key.toLowerCase()
-        if (lower === 'content-type') hasContentType = true
-        if (lower === 'x-youros-csrf') hasCsrfHeader = true
-      })
-    } else if (Array.isArray(customHeaders)) {
-      for (const [key, value] of customHeaders) {
-        merged[key] = value
-        const lower = key.toLowerCase()
-        if (lower === 'content-type') hasContentType = true
-        if (lower === 'x-youros-csrf') hasCsrfHeader = true
-      }
-    } else {
-      for (const [key, value] of Object.entries(customHeaders)) {
-        merged[key] = value
-        const lower = key.toLowerCase()
-        if (lower === 'content-type') hasContentType = true
-        if (lower === 'x-youros-csrf') hasCsrfHeader = true
-      }
-    }
-  }
-  if (csrfToken && !hasCsrfHeader) {
-    merged['X-YourOS-CSRF'] = csrfToken
-  }
-  if (body && !hasContentType) {
-    merged['Content-Type'] = 'application/json'
-  }
-  return Object.keys(merged).length > 0 ? merged : undefined
-}
-
-function isRemoteAuthRevokedError(err: ApiError): boolean {
-  if (err.status !== 401) return false
-  if (isRemoteSessionActive()) return true
-  const msg = (err.message || '').toLowerCase()
-  if (!msg) return true
-  return (
-    msg.includes('authentication required') ||
-    msg.includes('revok') ||
-    msg.includes('session expired') ||
-    msg.includes('invalid session') ||
-    msg.includes('remote') ||
-    msg.includes('session') ||
-    msg.includes('pair') ||
-    msg.includes('unauth') ||
-    msg.includes('expired') ||
-    msg.includes('disabled') ||
-    msg.includes('http 401')
-  )
-}
-
 function isRestarting503(err: ApiError): boolean {
   if (err.status !== 503) return false
   if (!err.headers || typeof err.headers.get !== 'function') return false
@@ -231,15 +196,23 @@ async function requestOnce<T>(
   body?: unknown,
   timeoutMs = REQUEST_TIMEOUT_MS,
   customHeaders?: HeadersInit,
+  epoch = getSessionEpoch(),
 ): Promise<T> {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
   const normalizedPath = normalizePath(path)
+  const apiPath = `${BASE}${normalizedPath}`
+  const serializedBody = body ? JSON.stringify(body) : undefined
+  const mergedHeaders = buildFetchHeaders(method, serializedBody, customHeaders, {
+    isNative: false,
+    defaultJsonContentType: true,
+  })
+
   try {
-    const res = await fetch(`${BASE}${normalizedPath}`, {
+    const res = await apiFetch(apiPath, {
       method,
-      headers: buildRequestHeaders(method, body, customHeaders),
-      body: body ? JSON.stringify(body) : undefined,
+      headers: mergedHeaders,
+      body: serializedBody,
       signal: controller.signal,
       credentials: 'include',
     })
@@ -248,18 +221,13 @@ async function requestOnce<T>(
       const apiErr = new ApiError(res.status, text, res.headers)
       if (
         res.status === 401 &&
+        !isNativeIos() &&
+        !_revocationHandledResponses.has(res) &&
+        !isNonSession401Path(apiPath) &&
         (isRemoteSessionActive() || Boolean(getRemoteCsrfToken())) &&
-        isRemoteAuthRevokedError(apiErr)
+        isWebRemoteAuthFallbackMessage(apiErr.message)
       ) {
-        clearRemoteCsrfToken()
-        void clearRemoteSessionData()
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(
-            new CustomEvent(REMOTE_REVOKED_EVENT, {
-              detail: { message: apiErr.message },
-            }),
-          )
-        }
+        triggerRemoteSessionRevoked(apiErr.message)
       }
       throw apiErr
     }
@@ -271,10 +239,15 @@ async function requestOnce<T>(
     notifySidebarOnWrite(method, normalizedPath)
     return data
   } catch (err) {
+    // If the user switched Macs while this request was in flight, propagate
+    // the AbortError directly so callers discard it and request() never retries.
+    if (isAbortError(err) && getSessionEpoch() !== epoch) {
+      throw err
+    }
     // AbortController.abort() causes fetch to reject with a DOMException
     // whose name is "AbortError". Convert it to our own typed error so
     // the UI can detect timeouts specifically and surface plain language.
-    if (err instanceof DOMException && err.name === 'AbortError') {
+    if (isAbortError(err)) {
       throw new ApiTimeoutError(timeoutMs)
     }
     throw err
@@ -290,16 +263,30 @@ async function request<T>(method: string, path: string, body?: unknown, options:
     options.retryDelayMs !== undefined ? options.retryDelayMs : DEFAULT_GET_RETRY_DELAY_MS
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS
   const retryOnTimeout = Boolean(options.retryOnTimeout)
+  const epoch = getSessionEpoch()
+  const sessionSignal = getSessionAbortSignal()
   let lastErr: unknown
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (getSessionEpoch() !== epoch) {
+      throw createAbortError('Session changed')
+    }
     if (attempt > 0 && options.retryDelayMs !== 0) {
       const delay = attempt === 1 ? baseDelay : Math.min(baseDelay * attempt, 1200)
-      await new Promise<void>((r) => setTimeout(r, delay))
+      await sleepWithAbort(delay, sessionSignal)
+      if (getSessionEpoch() !== epoch) {
+        throw createAbortError('Session changed')
+      }
     }
     try {
-      return await requestOnce<T>(method, path, body, timeoutMs, options.headers)
+      return await requestOnce<T>(method, path, body, timeoutMs, options.headers, epoch)
     } catch (err) {
       lastErr = err
+      if (err instanceof ApiError && err.status === 401) {
+        throw err
+      }
+      if (getSessionEpoch() !== epoch) {
+        throw isAbortError(err) ? err : createAbortError('Session changed')
+      }
       // Only retry transient failures: unmarked proxy 502/504, 503 with
       // X-YourOS-Restarting: 1, raw network errors, and opt-in timeouts.
       // Intentional HTTP errors (4xx, 500, permanent 503) and default GET

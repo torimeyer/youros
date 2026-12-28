@@ -108,4 +108,16 @@ describe('PrivacyPolicy stays aligned with root PRIVACY.md', () => {
       expect(text, `page is missing PRIVACY.md heading: "${heading}"`).toContain(heading)
     }
   })
+
+  it('documents the optional iOS Companion app Keychain storage and generic APNs push relay with zero em-dashes or false encryption claims', () => {
+    const { container } = renderPage()
+    const text = container.textContent ?? ''
+    expect(text).toContain('Optional iOS Companion & push notifications')
+    expect(text).toContain('iOS Keychain')
+    expect(text).toContain('push.getyouros.com')
+    expect(text).toContain('fixed generic event codes')
+    expect(text).toContain('0600')
+    expect(text).not.toContain('\u2014')
+    expect(text.toLowerCase()).not.toContain('encrypted tokens')
+  })
 })

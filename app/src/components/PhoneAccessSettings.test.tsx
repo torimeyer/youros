@@ -362,4 +362,56 @@ describe('PhoneAccessSettings', () => {
     const warning = await screen.findByTestId('remote-listener-error');
     expect(warning).toHaveTextContent('Address already in use on port 8010');
   });
+
+  it('renders a scannable QR code and Funnel warning when pairing-code returns qr_payload and funnel_public', async () => {
+    const qrPayload = JSON.stringify({
+      v: 1,
+      type: 'youros-pair',
+      origin: 'https://my-mac.tail1234.ts.net',
+      code: '739201',
+      mac: 'my-mac.tail1234.ts.net',
+    });
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/remote-access/status') {
+        return jsonResponse({
+          enabled: true,
+          port: 8010,
+          tailscale_host: 'my-mac.tail1234.ts.net',
+          device_count: 0,
+        });
+      }
+      if (url === '/api/remote-access/devices') {
+        return jsonResponse({ devices: [] });
+      }
+      if (url === '/api/remote-access/pairing-code' && init?.method === 'POST') {
+        return jsonResponse({
+          code: '739201',
+          label: 'My iPhone',
+          permission: 'control',
+          created_at: '2026-04-02T12:00:00Z',
+          expires_at: '2026-04-02T12:05:00Z',
+          ttl_seconds: 300,
+          qr_payload: qrPayload,
+          funnel_public: true,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PhoneAccessSettings />);
+    await screen.findByText('No paired devices yet.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pair a device' }));
+
+    expect(await screen.findByTestId('pairing-code-value')).toHaveTextContent('739201');
+    const qrImg = (await screen.findByTestId('pairing-qr-code')) as HTMLImageElement;
+    expect(qrImg.tagName).toBe('IMG');
+    expect(qrImg.src).toMatch(/^data:image\/png;base64,/);
+
+    const funnelWarning = screen.getByTestId('pairing-funnel-warning');
+    expect(funnelWarning).toHaveTextContent(/Tailscale Funnel is public/i);
+    expect(funnelWarning).toHaveTextContent(/Tailscale Serve/i);
+  });
 });

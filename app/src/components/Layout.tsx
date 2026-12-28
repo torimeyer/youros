@@ -15,6 +15,7 @@ import { MobileBottomNav } from './MobileBottomNav'
 import { PendingApprovalsBanner } from './PendingApprovalsBanner'
 import { MacAvailabilityBanner, type MacAvailabilityStatus } from './MacAvailabilityBanner'
 import {
+  apiFetch,
   clearRemoteCsrfToken,
   isRemoteSessionActive,
   REMOTE_REVOKED_EVENT,
@@ -110,7 +111,7 @@ export function Layout() {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
     const timer = controller ? setTimeout(() => controller.abort(), 5000) : null
     try {
-      const res = await fetch('/api/remote-access/session', {
+      const res = await apiFetch('/api/remote-access/session', {
         method: 'GET',
         credentials: 'include',
         signal: controller?.signal,
@@ -339,7 +340,7 @@ export function Layout() {
       <main
         id="main-content"
         data-testid="main-content"
-        className={`min-h-dvh min-w-0 overflow-x-hidden flex flex-col pb-16 lg:pb-0 ${isResizing || isSidebarResizing ? '' : 'transition-[margin] duration-200'}`}
+        className={`min-h-dvh min-w-0 overflow-x-hidden flex flex-col pb-[calc(4rem+env(safe-area-inset-bottom,0px))] lg:pb-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] lg:pl-0 lg:pr-0 ${isResizing || isSidebarResizing ? '' : 'transition-[margin] duration-200'}`}
         style={{
           ...(isDesktop ? (sidebarPosition === 'right' ? { marginRight: sidebarWidth } : { marginLeft: sidebarWidth }) : {}),
           ...(chatOpen && isDesktop ? (sidebarPosition === 'right' ? { marginLeft: chatWidth } : { marginRight: chatWidth }) : {}),

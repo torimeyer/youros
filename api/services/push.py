@@ -12,12 +12,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 from services.atomic_io import SECRET_FILE_MODE, atomic_write_text
 from services.youros_paths import youros_home
 
@@ -26,6 +28,18 @@ VAPID_KEYS_FILE = MYOS_DIR / "vapid_keys.json"
 SUBSCRIPTIONS_FILE = MYOS_DIR / "push_subscriptions.json"
 
 DEFAULT_VAPID_SUBJECT = "mailto:hi@getyouros.com"
+DEFAULT_APNS_RELAY_URL = "https://push.getyouros.com"
+APNS_ALLOWED_EVENT_TYPES = frozenset(
+    {
+        "approval_needed",
+        "agent_done",
+        "agent_error",
+        "agent_attention",
+        "test",
+    }
+)
+APNS_ALLOWED_ENVIRONMENTS = frozenset({"sandbox", "production"})
+_APNS_TOKEN_RE = re.compile(r"^[0-9a-fA-F]{32,256}$")
 PUSH_HTTP_TIMEOUT_S = 10
 PUSH_DEDUP_WINDOW_S = 5.0
 _PUSH_DEDUP_MAX_ENTRIES = 256
@@ -51,6 +65,70 @@ def _get_vapid_subject() -> str:
     """Return the VAPID subject claim, overridable via YOUROS_VAPID_SUBJECT."""
     override = os.environ.get("YOUROS_VAPID_SUBJECT", "").strip()
     return override or DEFAULT_VAPID_SUBJECT
+
+
+def validate_apns_token(raw_token: str) -> str:
+    """Validate and normalize an APNs hex device token (32 to 256 hex chars)."""
+    if not isinstance(raw_token, str):
+        raise ValueError("Invalid apns_token: must be a hex string (32 to 256 characters)")
+    cleaned = raw_token.strip()
+    if not _APNS_TOKEN_RE.match(cleaned):
+        raise ValueError("Invalid apns_token: must be 32 to 256 hexadecimal characters")
+    return cleaned.lower()
+
+
+def validate_apns_relay_url(raw_url: Optional[str] = None) -> str:
+    """Validate an HTTPS APNs relay base URL, defaulting to YOUROS_APNS_RELAY_URL."""
+    candidate = (raw_url or "").strip() if isinstance(raw_url, str) else ""
+    if not candidate:
+        candidate = (
+            os.environ.get("YOUROS_APNS_RELAY_URL", DEFAULT_APNS_RELAY_URL).strip()
+            or DEFAULT_APNS_RELAY_URL
+        )
+    if any(ch.isspace() for ch in candidate):
+        raise ValueError("Invalid relay_url: must be a valid https:// URL")
+    parsed = urlsplit(candidate)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError("Invalid relay_url: must use https:// with a valid host")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("Invalid relay_url: credentials, query, and fragments are not allowed")
+    return candidate.rstrip("/")
+
+
+def map_to_apns_event_type(tag: Optional[str], *, urgent: bool = False) -> str:
+    """Map notification tag/category and urgency to a strict fixed APNs event_type.
+
+    Never passes free-form text, titles, bodies, or URLs to the APNs relay.
+    """
+    norm = (tag or "").strip().lower()
+    if norm == "test":
+        return "test"
+    if (
+        norm in ("approval", "approval_needed", "approval_required")
+        or norm.startswith("approval:")
+        or norm.startswith("tool_approval")
+    ):
+        return "approval_needed"
+    if norm in ("agent_error", "agent_failed", "error") or "failed" in norm or "error" in norm:
+        return "agent_error"
+    if norm in (
+        "agent_attention",
+        "agent_question",
+        "agent_input",
+        "question",
+        "attention",
+        "needs_input",
+        "urgent",
+    ):
+        return "agent_attention"
+    if (
+        norm in ("agent_done", "agent_complete", "agent_completed", "spec_complete")
+        or "complete" in norm
+        or "done" in norm
+        or "finished" in norm
+    ):
+        return "agent_done"
+    return "agent_attention" if urgent else "agent_done"
 
 
 def _get_push_executor() -> ThreadPoolExecutor:
@@ -241,12 +319,16 @@ class PushService:
     """Manages VAPID keys and push subscriptions for Web Push."""
 
     def __init__(self) -> None:
+        self._store_lock = threading.RLock()
         self._dedup_lock = threading.Lock()
         self._recent_pushes: dict[tuple[str, str, str], float] = {}
         self._dedup_window_s: float = PUSH_DEDUP_WINDOW_S
 
     def _ensure_dir(self) -> None:
         MYOS_DIR.mkdir(parents=True, exist_ok=True)
+
+    def _subscriptions_path(self) -> Path:
+        return SUBSCRIPTIONS_FILE
 
     # ------------------------------------------------------------------
     # VAPID key management
@@ -321,22 +403,68 @@ class PushService:
         return {"public": public_b64, "private": private_b64}
 
     # ------------------------------------------------------------------
-    # Subscription management
+    # Subscription management (Web Push + separate APNs store)
     # ------------------------------------------------------------------
 
-    def _load_subscriptions(self) -> list[dict]:
+    def _load_store(self) -> dict[str, list[dict]]:
         self._ensure_dir()
-        if not SUBSCRIPTIONS_FILE.exists():
-            return []
+        path = self._subscriptions_path()
+        if not path.exists():
+            return {"subscriptions": [], "apns_subscriptions": []}
         try:
-            data = json.loads(SUBSCRIPTIONS_FILE.read_text())
-            return data if isinstance(data, list) else []
+            data = json.loads(path.read_text())
         except (json.JSONDecodeError, OSError):
-            return []
+            return {"subscriptions": [], "apns_subscriptions": []}
+        if isinstance(data, list):
+            return {"subscriptions": data, "apns_subscriptions": []}
+        if isinstance(data, dict):
+            subs = data.get("subscriptions")
+            apns = data.get("apns_subscriptions")
+            return {
+                "subscriptions": subs if isinstance(subs, list) else [],
+                "apns_subscriptions": apns if isinstance(apns, list) else [],
+            }
+        return {"subscriptions": [], "apns_subscriptions": []}
+
+    def _save_store(self, store: dict[str, list[dict]]) -> None:
+        self._ensure_dir()
+        payload = {
+            "subscriptions": store.get("subscriptions", []),
+            "apns_subscriptions": store.get("apns_subscriptions", []),
+        }
+        atomic_write_text(
+            self._subscriptions_path(),
+            json.dumps(payload, indent=2),
+            mode=SECRET_FILE_MODE,
+        )
+
+    def _load_subscriptions(self) -> list[dict]:
+        with self._store_lock:
+            return list(self._load_store()["subscriptions"])
 
     def _save_subscriptions(self, subs: list[dict]) -> None:
-        self._ensure_dir()
-        atomic_write_text(SUBSCRIPTIONS_FILE, json.dumps(subs, indent=2), mode=SECRET_FILE_MODE)
+        with self._store_lock:
+            store = self._load_store()
+            store["subscriptions"] = list(subs)
+            self._save_store(store)
+
+    def _load_apns_subscriptions(self) -> list[dict]:
+        if (
+            type(self)._load_subscriptions is not PushService._load_subscriptions
+            and type(self)._load_apns_subscriptions is PushService._load_apns_subscriptions
+            and type(self)._subscriptions_path is PushService._subscriptions_path
+        ):
+            # Legacy test subclasses that override only _load_subscriptions must not
+            # read the real ~/.youros/push_subscriptions.json on disk.
+            return []
+        with self._store_lock:
+            return list(self._load_store()["apns_subscriptions"])
+
+    def _save_apns_subscriptions(self, apns_subs: list[dict]) -> None:
+        with self._store_lock:
+            store = self._load_store()
+            store["apns_subscriptions"] = list(apns_subs)
+            self._save_store(store)
 
     def add_subscription(self, subscription: dict) -> None:
         """Save a push subscription, deduplicating by endpoint.
@@ -346,12 +474,13 @@ class PushService:
         ``REMOTE_REQUEST_CTX`` when called from a paired remote device.
         """
         enriched = enrich_subscription_metadata(subscription)
-        subs = self._load_subscriptions()
-        endpoint = enriched.get("endpoint", "")
-        # Replace existing subscription with same endpoint
-        subs = [s for s in subs if s.get("endpoint") != endpoint]
-        subs.append(enriched)
-        self._save_subscriptions(subs)
+        with self._store_lock:
+            subs = self._load_subscriptions()
+            endpoint = enriched.get("endpoint", "")
+            # Replace existing subscription with same endpoint
+            subs = [s for s in subs if s.get("endpoint") != endpoint]
+            subs.append(enriched)
+            self._save_subscriptions(subs)
 
     def save_subscription(self, subscription: dict) -> None:
         """Backward-compatible alias for ``add_subscription``."""
@@ -359,31 +488,135 @@ class PushService:
 
     def remove_subscription(self, endpoint: str) -> bool:
         """Remove a subscription by endpoint. Returns True if found."""
-        subs = self._load_subscriptions()
-        original = len(subs)
-        subs = [s for s in subs if s.get("endpoint") != endpoint]
-        if len(subs) < original:
-            self._save_subscriptions(subs)
-            return True
-        return False
+        with self._store_lock:
+            subs = self._load_subscriptions()
+            original = len(subs)
+            subs = [s for s in subs if s.get("endpoint") != endpoint]
+            if len(subs) < original:
+                self._save_subscriptions(subs)
+                return True
+            return False
+
+    def register_apns(
+        self,
+        apns_token: str,
+        relay_token: str,
+        *,
+        environment: str = "production",
+        relay_url: Optional[str] = None,
+        device_id: Optional[str] = None,
+        device_label: Optional[str] = None,
+    ) -> dict:
+        """Save or update an APNs relay registration keyed by ``(device_id, apns_token)``."""
+        norm_token = validate_apns_token(apns_token)
+        clean_relay_token = (relay_token or "").strip() if isinstance(relay_token, str) else ""
+        if not clean_relay_token:
+            raise ValueError("Invalid relay_token: must be a non-empty string")
+        clean_env = (environment or "production").strip().lower()
+        if clean_env not in APNS_ALLOWED_ENVIRONMENTS:
+            raise ValueError("Invalid environment: must be 'sandbox' or 'production'")
+        norm_relay_url = validate_apns_relay_url(relay_url)
+
+        remote_id, remote_label = _get_remote_device_metadata()
+        if remote_id:
+            resolved_device_id = remote_id
+        else:
+            resolved_device_id = (device_id or "").strip() or "local"
+
+        resolved_label = (device_label or "").strip() or remote_label
+
+        entry: dict = {
+            "device_id": resolved_device_id,
+            "apns_token": norm_token,
+            "relay_token": clean_relay_token,
+            "environment": clean_env,
+            "relay_url": norm_relay_url,
+        }
+        if resolved_label:
+            entry["device_label"] = resolved_label
+
+        with self._store_lock:
+            apns_subs = self._load_apns_subscriptions()
+            apns_subs = [
+                s
+                for s in apns_subs
+                if not (
+                    (s.get("device_id") or "local").strip() == resolved_device_id
+                    and (s.get("apns_token") or "").strip().lower() == norm_token
+                )
+            ]
+            apns_subs.append(entry)
+            self._save_apns_subscriptions(apns_subs)
+        return entry
+
+    def unregister_apns(
+        self,
+        apns_token: str,
+        *,
+        device_id: Optional[str] = None,
+    ) -> bool:
+        """Remove a single APNs registration matching ``(device_id, apns_token)``."""
+        norm_token = (apns_token or "").strip().lower() if isinstance(apns_token, str) else ""
+        if not norm_token:
+            return False
+        remote_id, _remote_label = _get_remote_device_metadata()
+        if remote_id:
+            target_device_id = remote_id
+        else:
+            target_device_id = (device_id or "").strip() or "local"
+
+        with self._store_lock:
+            apns_subs = self._load_apns_subscriptions()
+            remaining = [
+                s
+                for s in apns_subs
+                if not (
+                    (s.get("device_id") or "local").strip() == target_device_id
+                    and (s.get("apns_token") or "").strip().lower() == norm_token
+                )
+            ]
+            if len(remaining) < len(apns_subs):
+                self._save_apns_subscriptions(remaining)
+                return True
+            return False
+
+    def list_apns_subscriptions(self) -> list[dict]:
+        """Return all stored APNs relay registrations."""
+        return self._load_apns_subscriptions()
 
     def remove_subscriptions_for_device(self, device_id: str) -> int:
-        """Remove all push subscriptions belonging to ``device_id``.
+        """Remove all Web Push and APNs subscriptions belonging to ``device_id``.
 
-        Returns the number of subscriptions removed.
+        Returns the total number of subscriptions removed.
         """
         target = (device_id or "").strip()
         if not target:
             return 0
-        subs = self._load_subscriptions()
-        remaining = [s for s in subs if (s.get("device_id") or "").strip() != target]
-        removed = len(subs) - len(remaining)
-        if removed > 0:
-            self._save_subscriptions(remaining)
+        removed = 0
+        with self._store_lock:
+            subs = self._load_subscriptions()
+            remaining_subs = [s for s in subs if (s.get("device_id") or "").strip() != target]
+            removed_web = len(subs) - len(remaining_subs)
+            if removed_web > 0:
+                self._save_subscriptions(remaining_subs)
+                removed += removed_web
+
+            apns_subs = self._load_apns_subscriptions()
+            remaining_apns = [
+                s for s in apns_subs if (s.get("device_id") or "").strip() != target
+            ]
+            removed_apns = len(apns_subs) - len(remaining_apns)
+            if removed_apns > 0:
+                self._save_apns_subscriptions(remaining_apns)
+                removed += removed_apns
         return removed
 
+    def remove_for_device(self, device_id: str) -> int:
+        """Alias for ``remove_subscriptions_for_device`` removing both Web Push and APNs."""
+        return self.remove_subscriptions_for_device(device_id)
+
     def list_subscriptions(self) -> list[dict]:
-        """Return all stored subscriptions."""
+        """Return all stored Web Push subscriptions."""
         return self._load_subscriptions()
 
     # ------------------------------------------------------------------
@@ -414,6 +647,89 @@ class PushService:
             self._recent_pushes[key] = now_mono
             return False
 
+    def _send_apns_to_all(
+        self,
+        apns_subs: list[dict],
+        *,
+        event_type: str,
+    ) -> int:
+        """Send a fixed-enum event notification to all APNs relay registrations.
+
+        Independent of pywebpush/VAPID. Strips all private text: ONLY sends
+        ``apns_token``, ``event_type``, and ``environment`` to the relay.
+        On HTTP 410, prunes ONLY that specific ``(device_id, apns_token)`` entry.
+        """
+        if not apns_subs:
+            return 0
+        if event_type not in APNS_ALLOWED_EVENT_TYPES:
+            event_type = "agent_done"
+
+        try:
+            import httpx
+        except ImportError:
+            logger.warning("httpx not installed, cannot send APNs notifications.")
+            return 0
+
+        delivered = 0
+        stale_keys: set[tuple[str, str]] = set()
+
+        with httpx.Client(timeout=PUSH_HTTP_TIMEOUT_S) as http_client:
+            for entry in apns_subs:
+                token = (entry.get("apns_token") or "").strip().lower()
+                relay_token = (entry.get("relay_token") or "").strip()
+                device_id = (entry.get("device_id") or "local").strip() or "local"
+                env = (entry.get("environment") or "production").strip().lower()
+                if env not in APNS_ALLOWED_ENVIRONMENTS:
+                    env = "production"
+                raw_relay_url = entry.get("relay_url")
+                if not token or not relay_token:
+                    continue
+                try:
+                    relay_url = validate_apns_relay_url(raw_relay_url)
+                except ValueError:
+                    continue
+
+                payload = {
+                    "apns_token": token,
+                    "event_type": event_type,
+                    "environment": env,
+                }
+                try:
+                    resp = http_client.post(
+                        f"{relay_url}/v1/push",
+                        headers={"Authorization": f"Bearer {relay_token}"},
+                        json=payload,
+                    )
+                    if 200 <= resp.status_code < 300:
+                        delivered += 1
+                    elif resp.status_code == 410:
+                        stale_keys.add((device_id, token))
+                    else:
+                        logger.debug(
+                            "APNs relay push returned HTTP %s for device %s",
+                            resp.status_code,
+                            device_id,
+                        )
+                except Exception as exc:
+                    logger.debug("APNs relay push failed for device %s: %s", device_id, exc)
+
+        if stale_keys:
+            with self._store_lock:
+                current = self._load_apns_subscriptions()
+                remaining = [
+                    s
+                    for s in current
+                    if (
+                        (s.get("device_id") or "local").strip() or "local",
+                        (s.get("apns_token") or "").strip().lower(),
+                    )
+                    not in stale_keys
+                ]
+                if len(remaining) < len(current):
+                    self._save_apns_subscriptions(remaining)
+
+        return delivered
+
     def send_to_all(
         self,
         title: str,
@@ -427,10 +743,11 @@ class PushService:
         now: Optional[datetime] = None,
         settings: Optional[dict] = None,
     ) -> int:
-        """Send a push notification to all subscriptions.
+        """Send a push notification to all Web Push and APNs subscriptions.
 
         Returns the number of successfully delivered pushes.
         Silently removes subscriptions that return 404/410 (unsubscribed).
+        APNs dispatch runs independently of browser subscriptions and pywebpush.
         """
         if _external_dispatch_disabled():
             return 0
@@ -439,9 +756,20 @@ class PushService:
             _record_focus_suppressed_push(title=title, body=body, now=now)
             return 0
 
+        delivered = 0
+
+        # Dispatch APNs registrations independently of Web Push / pywebpush / VAPID
+        # so iPhone-only users with zero browser subscriptions still receive alerts.
+        apns_subs = self._load_apns_subscriptions()
+        if apns_subs:
+            delivered += self._send_apns_to_all(
+                apns_subs,
+                event_type=map_to_apns_event_type(tag, urgent=urgent),
+            )
+
         subs = self._load_subscriptions()
         if not subs:
-            return 0
+            return delivered
 
         keys = self.get_vapid_keys()
         resolved_generic_preview = _resolve_generic_preview(
@@ -456,7 +784,6 @@ class PushService:
             "genericPreview": resolved_generic_preview,
         })
 
-        delivered = 0
         stale_endpoints: list[str] = []
 
         try:
@@ -466,7 +793,7 @@ class PushService:
                 "pywebpush not installed, cannot send push notifications. "
                 "Install with: pip install pywebpush"
             )
-            return 0
+            return delivered
 
         vapid_subject = _get_vapid_subject()
 

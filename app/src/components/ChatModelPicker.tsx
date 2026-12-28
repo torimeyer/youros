@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
+import { apiFetch } from '../lib/remoteCsrf'
+import { isNativeIos } from '../lib/serverOrigin'
+import { openExternalUrl } from '../lib/nativeBridge'
 
 export type PickerProvider = 'claude' | 'gemini' | 'codex'
 export type ClaudeTier = 'haiku' | 'sonnet' | 'opus'
@@ -298,8 +301,9 @@ function loadChatOptionsOnce(): Promise<ChatOptionsCatalog> {
   // Only a real answer from the backend is cached. A failed or non-ok
   // response (for example while the engine is still starting) shows the
   // fallback list for now and the next mount or picker open tries again.
+  const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
   inFlightCatalog = Promise.resolve()
-    .then(() => fetch('/api/models/chat-options'))
+    .then(() => doFetch('/api/models/chat-options'))
     .then(async (res) => {
       if (!res || !res.ok) return null
       const json = await res.json()
@@ -635,6 +639,12 @@ export function ChatModelPicker({
                   href="https://chatgpt.com/settings/usage"
                   target="_blank"
                   rel="noreferrer"
+                  onClick={(e) => {
+                    if (isNativeIos()) {
+                      e.preventDefault()
+                      void openExternalUrl('https://chatgpt.com/settings/usage')
+                    }
+                  }}
                   className="underline hover:opacity-80 shrink-0"
                 >
                   Manage usage

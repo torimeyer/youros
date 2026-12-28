@@ -10,6 +10,7 @@ import { Layout } from '../components/Layout'
 import { Sidebar } from '../components/Sidebar'
 import Settings from './Settings'
 import { api } from '../lib/api'
+import { setRemoteSessionActive } from '../lib/remoteCsrf'
 
 // Mock child components for Layout tests
 vi.mock('../components/ChatPanel', () => ({
@@ -335,5 +336,32 @@ describe('Settings integration: hash navigation and cross-model delegation', () 
     expect(vi.mocked(api.patch)).toHaveBeenCalledWith('/settings', {
       allow_auto_cross_model_delegation: true,
     })
+  })
+
+  it('hides Mac-only Phone Access and Delete All Data in remote sessions while keeping them on local Mac', () => {
+    setRemoteSessionActive(false)
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/settings#memory']}>
+        <Settings />
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('phone-access-settings')).toBeInTheDocument()
+    expect(screen.getByTestId('delete-all-data-button')).toBeInTheDocument()
+    expect(screen.queryByTestId('remote-disconnect-card')).not.toBeInTheDocument()
+    unmount()
+
+    setRemoteSessionActive(true)
+    try {
+      render(
+        <MemoryRouter initialEntries={['/settings#memory']}>
+          <Settings />
+        </MemoryRouter>,
+      )
+      expect(screen.queryByTestId('phone-access-settings')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('delete-all-data-button')).not.toBeInTheDocument()
+      expect(screen.getByTestId('remote-disconnect-card')).toBeInTheDocument()
+    } finally {
+      setRemoteSessionActive(false)
+    }
   })
 })

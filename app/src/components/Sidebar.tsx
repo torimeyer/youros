@@ -22,6 +22,7 @@ import RepoSwitcher from './RepoSwitcher'
 import { useAppStore, TEAM_MODE_VISIBLE } from '../stores/app'
 import AdminSection from './AdminSection'
 import { api } from '../lib/api'
+import { isDemoMode } from '../lib/demoMode'
 import { onTasksChange, onSpecsChange } from '../lib/sidebarBus'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 import { useNotificationStore } from '../stores/notifications'
@@ -109,6 +110,7 @@ const HIDEABLE_NAV_ITEMS: NavItem[] = [
 // ------------- helpers -------------
 
 function loadCollapsedState(): Record<string, boolean> {
+  if (isDemoMode()) return {}
   try {
     return JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '{}')
   } catch {
@@ -117,7 +119,12 @@ function loadCollapsedState(): Record<string, boolean> {
 }
 
 function saveCollapsedState(state: Record<string, boolean>) {
-  localStorage.setItem(COLLAPSED_KEY, JSON.stringify(state))
+  if (isDemoMode()) return
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify(state))
+  } catch {
+    // ignore storage errors
+  }
 }
 
 /** Returns the group id that contains the given pathname, or null. */
@@ -401,7 +408,9 @@ export function Sidebar() {
     // First run (no saved state at all): start groups marked defaultCollapsed
     // tidied away so a brand-new user isn't overwhelmed (G4).
     let hadSaved = false
-    try { hadSaved = localStorage.getItem(COLLAPSED_KEY) != null } catch { hadSaved = false }
+    if (!isDemoMode()) {
+      try { hadSaved = localStorage.getItem(COLLAPSED_KEY) != null } catch { hadSaved = false }
+    }
     if (!hadSaved) {
       for (const g of NAV_GROUPS) if (g.defaultCollapsed) saved[g.id] = true
     }
@@ -416,6 +425,7 @@ export function Sidebar() {
   // Persist the first-run collapsed default once so it survives reloads and
   // the user's own toggles take over from here (G4).
   useEffect(() => {
+    if (isDemoMode()) return
     try {
       if (localStorage.getItem(COLLAPSED_KEY) == null) saveCollapsedState(collapsed)
     } catch { /* ignore */ }
@@ -698,10 +708,10 @@ export function Sidebar() {
 
   return (
     <>
-      {/* Mobile hamburger button, vertically centered inside the h-14 (56px) / sm:h-16 (64px) TopBar */}
+      {/* Mobile hamburger button, vertically centered inside the safe-area-aware TopBar */}
       <button
         onClick={() => setMobileOpen(true)}
-        className={`lg:hidden fixed top-2.5 sm:top-3.5 z-50 h-9 w-9 flex items-center justify-center bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors ${sidebarPosition === 'right' ? 'right-3 sm:right-4' : 'left-3 sm:left-4'}`}
+        className={`lg:hidden fixed top-[calc(0.625rem+env(safe-area-inset-top,0px))] sm:top-[calc(0.875rem+env(safe-area-inset-top,0px))] z-50 h-9 w-9 flex items-center justify-center bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors ${sidebarPosition === 'right' ? 'right-[max(0.75rem,env(safe-area-inset-right,0px))] sm:right-[max(1rem,env(safe-area-inset-right,0px))]' : 'left-[max(0.75rem,env(safe-area-inset-left,0px))] sm:left-[max(1rem,env(safe-area-inset-left,0px))]'}`}
         aria-label="Open menu"
       >
         <Icon name="menu" className="text-lg" />
@@ -715,7 +725,7 @@ export function Sidebar() {
         />
       )}
 
-    <aside data-tour="sidebar" style={{ width: sidebarWidth }} className={`h-dvh fixed top-0 ${sidebarPosition === 'right' ? 'right-0 border-l' : 'left-0 border-r'} border-slate-800 bg-slate-950 shadow-2xl flex flex-col py-6 z-50 transition-transform duration-200 ${mobileOpen ? 'translate-x-0' : sidebarPosition === 'right' ? 'translate-x-full' : '-translate-x-full'} lg:translate-x-0`}>
+    <aside data-tour="sidebar" style={{ width: sidebarWidth }} className={`h-dvh fixed top-0 ${sidebarPosition === 'right' ? 'right-0 border-l' : 'left-0 border-r'} border-slate-800 bg-slate-950 shadow-2xl flex flex-col pt-[calc(1.5rem+env(safe-area-inset-top,0px))] pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] z-50 transition-transform duration-200 ${mobileOpen ? 'translate-x-0' : sidebarPosition === 'right' ? 'translate-x-full' : '-translate-x-full'} lg:translate-x-0`}>
       {/* Resize handle (hidden on mobile) */}
       <div
         onMouseDown={handleSidebarMouseDown}

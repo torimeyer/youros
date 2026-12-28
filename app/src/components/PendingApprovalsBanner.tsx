@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getRemoteCsrfToken } from '../lib/remoteCsrf';
+import { apiFetch, getRemoteCsrfToken } from '../lib/remoteCsrf';
 
 export interface PendingToolApproval {
   approval_id: string;
@@ -79,7 +79,8 @@ export function PendingApprovalsBanner({
     }
 
     try {
-      const res = await fetch('/api/chat/tool-approvals/pending', {
+      const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch;
+      const res = await doFetch('/api/chat/tool-approvals/pending', {
         method: 'GET',
         credentials: 'include',
       });
@@ -136,7 +137,8 @@ export function PendingApprovalsBanner({
     setFeedback(null);
 
     try {
-      const res = await fetch(`/api/chat/tool-approvals/${encodeURIComponent(id)}/approve`, {
+      const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch;
+      const res = await doFetch(`/api/chat/tool-approvals/${encodeURIComponent(id)}/approve`, {
         method: 'POST',
         credentials: 'include',
         headers: buildCsrfHeaders(csrfToken, true),
@@ -205,7 +207,8 @@ export function PendingApprovalsBanner({
     setFeedback(null);
 
     try {
-      const res = await fetch(`/api/chat/tool-approvals/${encodeURIComponent(id)}/deny`, {
+      const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch;
+      const res = await doFetch(`/api/chat/tool-approvals/${encodeURIComponent(id)}/deny`, {
         method: 'POST',
         credentials: 'include',
         headers: buildCsrfHeaders(csrfToken, false),

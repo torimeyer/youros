@@ -1,0 +1,3 @@
+// Copy this file to ios/App/LocalSigning.xcconfig (gitignored) and set your Apple Team ID.
+// Never commit your real DEVELOPMENT_TEAM into tracked repository files.
+DEVELOPMENT_TEAM =

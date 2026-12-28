@@ -3,6 +3,9 @@ import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
 import { ChatPanel } from './ChatPanel'
 import { useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
+import * as serverOrigin from '../lib/serverOrigin'
+import * as nativeBridge from '../lib/nativeBridge'
 
 // Mock the api module so chat history hydration does not hit fetch.
 // We resolve with an empty payload so the component falls back to its
@@ -4295,6 +4298,197 @@ describe('ChatPanel', () => {
       const composer = screen.getByTestId('chat-input')
       expect(composer.className).toContain('text-[16px]')
       expect(composer.className).toContain('lg:text-sm')
+    })
+  })
+
+  describe('Native iOS layout, keyboard, voice, AI consent, and Demo Mode chat', () => {
+    afterEach(() => {
+      exitDemoMode()
+      vi.restoreAllMocks()
+      document.documentElement.style.removeProperty('--keyboard-height')
+    })
+
+    it('preserves top safe-area inset on iPad (native iOS) and hides Web Speech mic button', () => {
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
+      Object.defineProperty(window, 'SpeechRecognition', {
+        configurable: true,
+        writable: true,
+        value: vi.fn(),
+      })
+
+      try {
+        render(<ChatPanel />)
+        const header = screen.getByTestId('chat-header-bar')
+        expect(header.className).toContain('pt-[env(safe-area-inset-top,0px)]')
+        expect(header.className).not.toContain('lg:pt-0')
+        expect(screen.queryByRole('button', { name: 'Voice input' })).toBeNull()
+      } finally {
+        delete (window as unknown as Record<string, unknown>).SpeechRecognition
+      }
+    })
+
+    it('adjusts chat bottom to var(--keyboard-height, 0px) on iPad (>=1024px) when native keyboard opens and reverts on hide', () => {
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      const prevWidth = window.innerWidth
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1180 })
+
+      let emitHeight: ((height: number) => void) | null = null
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation((cb) => {
+        emitHeight = cb
+        return () => {
+          document.documentElement.style.removeProperty('--keyboard-height')
+        }
+      })
+
+      try {
+        const { unmount } = render(<ChatPanel />)
+        const panel = document.querySelector('[data-tour="chat"]') as HTMLElement
+        expect(panel.className).toContain('lg:h-dvh')
+        expect(panel.style.bottom).toBe('')
+
+        act(() => {
+          document.documentElement.style.setProperty('--keyboard-height', '312px')
+          emitHeight?.(312)
+        })
+        expect(panel.className).toContain('bottom-[var(--keyboard-height,0px)]')
+        expect(panel.className).not.toContain('lg:h-dvh')
+        expect(panel.style.bottom).toBe('var(--keyboard-height, 0px)')
+
+        act(() => {
+          document.documentElement.style.removeProperty('--keyboard-height')
+          emitHeight?.(0)
+        })
+        expect(panel.className).toContain('lg:h-dvh')
+        expect(panel.style.bottom).toBe('')
+
+        unmount()
+        expect(document.documentElement.style.getPropertyValue('--keyboard-height')).toBe('')
+      } finally {
+        Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: prevWidth })
+      }
+    })
+
+    it('requires provider-specific AI consent on native iOS for Anthropic, OpenAI, and Google separately', () => {
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
+      useAppStore.setState({ defaultChatModel: 'claude', sideBySideEnabled: false })
+
+      const { rerender } = render(<ChatPanel />)
+      const input = screen.getByTestId('chat-input')
+
+      // 1. First Claude message pauses for Anthropic consent
+      fireEvent.change(input, { target: { value: 'Hello Claude' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      const claudePrompt = screen.getByTestId('ai-provider-consent-prompt')
+      expect(claudePrompt).toHaveTextContent('Anthropic')
+      expect(claudePrompt).toHaveTextContent('Claude')
+      expect(mockSend).not.toHaveBeenCalled()
+
+      // Cancel dismisses prompt without sending
+      fireEvent.click(screen.getByTestId('ai-consent-cancel'))
+      expect(screen.queryByTestId('ai-provider-consent-prompt')).toBeNull()
+      expect(mockSend).not.toHaveBeenCalled()
+
+      // Sending again prompts for Anthropic; Continue consents ONLY to Anthropic and sends
+      fireEvent.keyDown(input, { key: 'Enter' })
+      fireEvent.click(screen.getByTestId('ai-consent-continue'))
+      expect(screen.queryByTestId('ai-provider-consent-prompt')).toBeNull()
+      expect(localStorage.getItem('youros_ai_consent_anthropic')).toBe('1')
+      expect(localStorage.getItem('youros_ai_consent_openai')).toBeNull()
+      expect(localStorage.getItem('youros_ai_consent_google')).toBeNull()
+      expect(mockSend).toHaveBeenCalledTimes(1)
+
+      // Finish turn 1 so next message sends immediately
+      mockLastMessage = { type: 'done' }
+      rerender(<ChatPanel />)
+
+      // 2. Second Claude message sends without re-prompting
+      fireEvent.change(input, { target: { value: 'Second Claude message' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(screen.queryByTestId('ai-provider-consent-prompt')).toBeNull()
+      expect(mockSend).toHaveBeenCalledTimes(2)
+
+      mockLastMessage = { type: 'done' }
+      rerender(<ChatPanel />)
+
+      // 3. Switching to Codex MUST still prompt for OpenAI (Anthropic consent does not carry over)
+      act(() => {
+        useAppStore.setState({ defaultChatModel: 'codex' })
+      })
+      fireEvent.change(input, { target: { value: 'Hello Codex' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      const codexPrompt = screen.getByTestId('ai-provider-consent-prompt')
+      expect(codexPrompt).toHaveTextContent('OpenAI')
+      expect(codexPrompt).toHaveTextContent('Codex')
+      expect(mockSend).toHaveBeenCalledTimes(2)
+
+      fireEvent.click(screen.getByTestId('ai-consent-continue'))
+      expect(localStorage.getItem('youros_ai_consent_openai')).toBe('1')
+      expect(localStorage.getItem('youros_ai_consent_google')).toBeNull()
+      expect(mockSend).toHaveBeenCalledTimes(3)
+
+      mockLastMessage = { type: 'done' }
+      rerender(<ChatPanel />)
+
+      // 4. Switching to Gemini MUST still prompt for Google
+      act(() => {
+        useAppStore.setState({ defaultChatModel: 'gemini' })
+      })
+      fireEvent.change(input, { target: { value: 'Hello Gemini' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      const geminiPrompt = screen.getByTestId('ai-provider-consent-prompt')
+      expect(geminiPrompt).toHaveTextContent('Google')
+      expect(geminiPrompt).toHaveTextContent('Gemini')
+      expect(mockSend).toHaveBeenCalledTimes(3)
+
+      fireEvent.click(screen.getByTestId('ai-consent-continue'))
+      expect(localStorage.getItem('youros_ai_consent_google')).toBe('1')
+      expect(mockSend).toHaveBeenCalledTimes(4)
+    })
+
+    it('keeps AI consent strictly in-memory in Demo Mode without touching localStorage', () => {
+      vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+      vi.spyOn(nativeBridge, 'initNativeKeyboard').mockImplementation(() => () => {})
+      enterDemoMode()
+      const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+
+      render(<ChatPanel />)
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'Summarize my workspace' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      expect(screen.getByTestId('ai-provider-consent-prompt')).toHaveTextContent('Anthropic')
+      fireEvent.click(screen.getByTestId('ai-consent-continue'))
+      expect(screen.queryByTestId('ai-provider-consent-prompt')).toBeNull()
+      expect(setItemSpy).not.toHaveBeenCalled()
+    })
+
+    it('streams realistic tool calls and interactive approval card in Demo Mode with zero WebSocket traffic', async () => {
+      vi.useFakeTimers()
+      enterDemoMode()
+      useAppStore.setState({ defaultChatModel: 'codex' })
+
+      render(<ChatPanel />)
+      expect(mockConnect).not.toHaveBeenCalled()
+
+      const input = screen.getByTestId('chat-input')
+      fireEvent.change(input, { target: { value: 'Please run the test suite now' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      expect(mockSend).not.toHaveBeenCalled()
+
+      await act(async () => {
+        vi.advanceTimersByTime(500)
+      })
+
+      expect(screen.getByText(/paused for your approval/i)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /approve/i })).toBeInTheDocument()
+      expect(mockConnect).not.toHaveBeenCalled()
+      expect(mockSend).not.toHaveBeenCalled()
     })
   })
 

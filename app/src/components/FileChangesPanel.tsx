@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import InlineDiff from './InlineDiff'
-import { remoteCsrfHeaders } from '../lib/remoteCsrf'
+import { apiFetch, remoteCsrfHeaders } from '../lib/remoteCsrf'
 
 export interface FileChange {
   path: string
@@ -24,7 +24,8 @@ export default function FileChangesPanel({ turnId, files }: Props) {
   async function undoFile(path: string) {
     setLoading(prev => ({ ...prev, [path]: true }))
     try {
-      const res = await fetch('/api/turn_audit/undo', {
+      const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
+      const res = await doFetch('/api/turn_audit/undo', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', ...remoteCsrfHeaders() },

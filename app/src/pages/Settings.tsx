@@ -39,6 +39,17 @@ import McpInstaller from '../components/McpInstaller';
 import AiToolImporter from '../components/AiToolImporter';
 import { parseMemoryProvenance } from '../lib/parseMemoryProvenance';
 import { PhoneAccessSettings } from '../components/PhoneAccessSettings';
+import { apiFetch, isLikelyRemoteOrigin, isRemoteSessionActive } from '../lib/remoteCsrf';
+import { clearAllRemoteClientState } from '../lib/remoteSessionCleanup';
+import { isNativeIos } from '../lib/serverOrigin';
+import {
+  APNS_TOKEN_KEYCHAIN_KEY,
+  keychainGet,
+  openExternalUrl,
+  registerNativeApnsPush,
+  unregisterNativeApnsPush,
+} from '../lib/nativeBridge';
+import { isDemoMode } from '../lib/demoMode';
 
 
 type AgentPermissionMode = 'autonomous' | 'ask_before_edits';
@@ -242,7 +253,14 @@ export default function Settings() {
   const [pushToggling, setPushToggling] = useState(false);
   // Plain-language explanation shown when the toggle cannot turn on.
   const [pushMessage, setPushMessage] = useState<string | null>(null);
-  const pushSupported = isPushSupported();
+  const nativeIos = isNativeIos();
+  const isRemotePhone = isRemoteSessionActive() || isLikelyRemoteOrigin() || nativeIos;
+  const demoModeActive = isDemoMode();
+  const pushSupported = !nativeIos && isPushSupported();
+  const [iosPushEnabled, setIosPushEnabled] = useState(false);
+  const [iosPushToggling, setIosPushToggling] = useState(false);
+  const [iosPushMessage, setIosPushMessage] = useState<string | null>(null);
+  const [disconnectingDevice, setDisconnectingDevice] = useState(false);
 
   // Sync state
   const [syncConfigured, setSyncConfigured] = useState(false);
@@ -515,6 +533,11 @@ export default function Settings() {
     if (pushSupported) {
       isSubscribed().then(setSettingsPushEnabled).catch(() => {});
     }
+    if (nativeIos && !demoModeActive) {
+      keychainGet(APNS_TOKEN_KEYCHAIN_KEY)
+        .then((token) => setIosPushEnabled(Boolean(token)))
+        .catch(() => {});
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -600,6 +623,78 @@ export default function Settings() {
       setPushMessage("Couldn't update notifications. Check that the app is running and try again.");
     } finally {
       setPushToggling(false);
+    }
+  };
+
+  const handleIosPushToggle = async () => {
+    if (iosPushToggling) return;
+    setIosPushToggling(true);
+    setIosPushMessage(null);
+    try {
+      if (iosPushEnabled) {
+        await unregisterNativeApnsPush(async (apnsToken) => {
+          await apiFetch('/api/push/unregister-apns', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ apns_token: apnsToken }),
+          });
+        });
+        setIosPushEnabled(false);
+      } else {
+        const result = await registerNativeApnsPush({
+          registerWithMac: async (payload) => {
+            const res = await apiFetch('/api/push/register-apns', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            if (!res.ok) {
+              throw new Error(`APNs registration failed (${res.status})`);
+            }
+          },
+        });
+        if (result.ok) {
+          setIosPushEnabled(true);
+        } else {
+          setIosPushEnabled(false);
+          if (result.reason === 'permission_denied') {
+            setIosPushMessage(
+              'Notifications are turned off for yourOS in iOS Settings. Allow notifications there, then try again.',
+            );
+          } else {
+            setIosPushMessage(
+              'Could not turn on iOS notifications right now. Check your connection and try again.',
+            );
+          }
+        }
+      }
+    } catch {
+      setIosPushMessage('Could not update iOS notifications. Check your connection and try again.');
+    } finally {
+      setIosPushToggling(false);
+    }
+  };
+
+  const handleDisconnectDevice = async () => {
+    if (disconnectingDevice) return;
+    setDisconnectingDevice(true);
+    try {
+      if (isNativeIos()) {
+        await unregisterNativeApnsPush(async (apnsToken) => {
+          await apiFetch('/api/push/unregister-apns', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ apns_token: apnsToken }),
+          });
+        }).catch(() => {});
+      }
+      await apiFetch('/api/remote-access/logout', { method: 'POST' }).catch(() => {});
+      await clearAllRemoteClientState();
+      window.dispatchEvent(
+        new CustomEvent('youros-session-switch', { detail: { reason: 'disconnect' } }),
+      );
+    } finally {
+      setDisconnectingDevice(false);
     }
   };
 
@@ -1249,7 +1344,24 @@ export default function Settings() {
                   if (selectedProvider === 'Codex') {
                     return (
                       <div key="codex-tab" data-testid="codex-account-panel" className="space-y-3">
-                        <ChatGptPlanCard className="" />
+                        {isRemotePhone ? (
+                          <div
+                            data-testid="codex-remote-connect-note"
+                            className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-4 space-y-1.5"
+                          >
+                            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                              Codex on your ChatGPT plan
+                            </h3>
+                            <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                              Connect on your Mac
+                            </p>
+                            <p className="text-xs text-slate-600 dark:text-slate-400">
+                              Open yourOS Settings on your Mac to connect or manage your ChatGPT plan for Codex.
+                            </p>
+                          </div>
+                        ) : (
+                          <ChatGptPlanCard className="" />
+                        )}
                       </div>
                     );
                   }
@@ -1369,7 +1481,13 @@ export default function Settings() {
                           {keyStatusBanner}
                           <button
                             type="button"
-                            onClick={() => window.open('https://console.anthropic.com/settings/keys', '_blank')}
+                            onClick={() => {
+                              if (nativeIos) {
+                                void openExternalUrl('https://console.anthropic.com/settings/keys');
+                              } else {
+                                window.open('https://console.anthropic.com/settings/keys', '_blank');
+                              }
+                            }}
                             className="w-full mb-3 px-4 py-2.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm font-medium text-slate-900 dark:text-white hover:border-blue-500 transition-colors flex items-center gap-2"
                           >
                             <Icon name="open_in_new" size={18} />
@@ -1508,6 +1626,13 @@ export default function Settings() {
                                 <Icon name="check_circle" size={18} className="text-green-600 dark:text-green-400" />
                                 <span className="text-sm text-green-700 dark:text-green-400 font-medium">Connected with Google</span>
                               </div>
+                            ) : isRemotePhone ? (
+                              <p
+                                data-testid="gemini-google-remote-note"
+                                className="text-sm text-slate-600 dark:text-slate-400 mb-3"
+                              >
+                                Connect on your Mac. Open yourOS Settings on your Mac to sign in with Google.
+                              </p>
                             ) : googleOAuthAvailable ? (
                               <button
                                 type="button"
@@ -1703,6 +1828,13 @@ export default function Settings() {
                       Disconnect
                     </button>
                   </div>
+                ) : isRemotePhone ? (
+                  <p
+                    data-testid="google-remote-connect-note"
+                    className="text-sm text-slate-600 dark:text-slate-400"
+                  >
+                    Connect on your Mac. Open yourOS Settings on your Mac to connect Gmail, Calendar, and Drive.
+                  </p>
                 ) : googleOAuthAvailable ? (
                   <button
                     onClick={async () => {
@@ -2440,6 +2572,31 @@ export default function Settings() {
           {/* 3. Notifications */}
           <div id="section-notifications" className={prefCardClass}>
             <h2 className="text-base font-semibold mb-2.5">Notifications</h2>
+            {nativeIos && !demoModeActive && (
+              <div data-testid="ios-push-notifications-row" className="py-1 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <div className="pr-3">
+                    <p className="text-sm text-slate-700 dark:text-slate-300">iOS Push Notifications</p>
+                    <p className="text-xs text-slate-500">Get alerts for approvals and finished agents on this iPhone</p>
+                  </div>
+                  <Toggle
+                    checked={iosPushEnabled}
+                    onChange={() => void handleIosPushToggle()}
+                    testId="ios-push-toggle"
+                    disabled={iosPushToggling}
+                    label="iOS Push Notifications"
+                  />
+                </div>
+                {iosPushMessage && (
+                  <p data-testid="ios-push-help-message" role="alert" className="text-xs text-amber-700 dark:text-amber-400">
+                    {iosPushMessage}
+                  </p>
+                )}
+                <p data-testid="ios-push-pwa-note" className="text-xs text-slate-500 dark:text-slate-400">
+                  If you also use the Home Screen web app on this phone, turn off browser notifications there to avoid duplicate alerts.
+                </p>
+              </div>
+            )}
             {pushSupported && (
               <div className="flex items-center justify-between py-1">
                 <div className="pr-3">
@@ -2454,7 +2611,7 @@ export default function Settings() {
                 {pushMessage}
               </p>
             )}
-            <div className={pushSupported ? 'mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800' : ''}>
+            <div className={pushSupported || (nativeIos && !demoModeActive) ? 'mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800' : ''}>
               <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">What triggers notifications</p>
               <div className="space-y-2">
                 {notifications.map((n, index) => (
@@ -2788,10 +2945,38 @@ export default function Settings() {
             </div>
           </div>
 
-          {/* Phone & iPad Access */}
-          <div id="section-phone-access">
-            <PhoneAccessSettings />
-          </div>
+          {/* Phone & iPad Access (Mac-only) */}
+          {!isRemotePhone && (
+            <div id="section-phone-access">
+              <PhoneAccessSettings />
+            </div>
+          )}
+
+          {/* This iPhone / Disconnect this device (remote phone & native iOS) */}
+          {isRemotePhone && !demoModeActive && (
+            <div id="section-this-device" className={prefCardClass} data-testid="remote-disconnect-card">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                    {nativeIos ? 'This iPhone' : 'This device'}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Disconnect this device from your Mac and return to pairing. Your Mac data stays untouched.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={disconnectingDevice}
+                  onClick={() => void handleDisconnectDevice()}
+                  data-testid="disconnect-device-button"
+                  className="shrink-0 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70 text-sm font-medium text-red-700 dark:text-red-300 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Icon name="logout" size={16} />
+                  {disconnectingDevice ? 'Disconnecting...' : 'Disconnect this device'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* 4. Sidebar Features (2-column compact grid) */}
           <div className={prefCardClass} data-testid="sidebar-features-section">
@@ -2837,29 +3022,31 @@ export default function Settings() {
             </div>
           </div>
 
-          {/* 5. Danger zone */}
-          <div className={prefCardClass}>
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div>
-                <h2 className="text-base font-semibold text-red-600 dark:text-red-400">Danger zone</h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Permanently delete all your tasks, chats, and agent history. Your settings are kept so the app still works after.
-                </p>
-                {wipeDataError && (
-                  <p className="text-xs text-red-600 dark:text-red-400 mt-1">{wipeDataError}</p>
-                )}
+          {/* 5. Danger zone (Mac-only: never expose Mac-wide data deletion to remote phones) */}
+          {!isRemotePhone && (
+            <div className={prefCardClass}>
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-red-600 dark:text-red-400">Danger zone</h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Permanently delete all your tasks, chats, and agent history. Your settings are kept so the app still works after.
+                  </p>
+                  {wipeDataError && (
+                    <p className="text-xs text-red-600 dark:text-red-400 mt-1">{wipeDataError}</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDeleteAllData}
+                  data-testid="delete-all-data-button"
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-900/30 border border-red-800 rounded-lg text-sm text-red-600 dark:text-red-400 hover:bg-red-900/50 hover:text-red-700 dark:hover:text-red-300 transition-colors"
+                >
+                  <Icon name="delete_forever" size={16} />
+                  Delete all data
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={handleDeleteAllData}
-                data-testid="delete-all-data-button"
-                className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-900/30 border border-red-800 rounded-lg text-sm text-red-600 dark:text-red-400 hover:bg-red-900/50 hover:text-red-700 dark:hover:text-red-300 transition-colors"
-              >
-                <Icon name="delete_forever" size={16} />
-                Delete all data
-              </button>
             </div>
-          </div>
+          )}
         </div>
       </div>
       <ConfirmModal {...confirmProps} />

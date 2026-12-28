@@ -23,19 +23,8 @@ def _make_isolated_push_service(tmp_path: Path):
         def get_vapid_keys(self) -> dict:
             return {"public": "test-pub-key", "private": "test-priv-key"}
 
-        def _load_subscriptions(self) -> list[dict]:
-            f = tmp_path / "push_subscriptions.json"
-            if not f.exists():
-                return []
-            try:
-                data = json.loads(f.read_text())
-                return data if isinstance(data, list) else []
-            except (json.JSONDecodeError, OSError):
-                return []
-
-        def _save_subscriptions(self, subs: list[dict]) -> None:
-            tmp_path.mkdir(parents=True, exist_ok=True)
-            (tmp_path / "push_subscriptions.json").write_text(json.dumps(subs, indent=2))
+        def _subscriptions_path(self) -> Path:
+            return tmp_path / "push_subscriptions.json"
 
     return IsolatedPushService()
 
@@ -670,5 +659,55 @@ def test_module_level_notification_helpers_delegate_to_push_service():
         now=None,
         settings=None,
     )
+
+
+def test_dispatch_to_all_apns_honors_dedup_quiet_hours_and_urgent_with_zero_browser_subs(
+    tmp_path,
+):
+    """dispatch_to_all applies 5s dedup, quiet hours, and urgent bypass to APNs-only users."""
+    import httpx
+    import services.push as push_mod
+
+    svc = _make_isolated_push_service(tmp_path)
+    svc.register_apns("99" * 32, "relay-disp", environment="production", device_id="dev-ios")
+
+    calls: list[dict] = []
+
+    class _FakeResp:
+        status_code = 200
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            calls.append(dict(json or {}))
+            return _FakeResp()
+
+    with patch.object(push_mod, "is_in_quiet_hours", return_value=False), patch.object(
+        httpx, "Client", _FakeClient
+    ):
+        fut1 = svc.dispatch_to_all(title="Done", body="Task A", tag="agent_completed")
+        assert fut1 is not None
+        assert fut1.result(timeout=2.0) == 1
+
+        # Immediate duplicate non-urgent push is deduplicated
+        fut2 = svc.dispatch_to_all(title="Done", body="Task A", tag="agent_completed")
+        assert fut2 is None
+
+        # Urgent push bypasses dedup
+        fut3 = svc.dispatch_to_all(
+            title="Done", body="Task A", tag="approval:1", urgent=True
+        )
+        assert fut3 is not None
+        assert fut3.result(timeout=2.0) == 1
+
+    assert [c["event_type"] for c in calls] == ["agent_done", "approval_needed"]
 
 

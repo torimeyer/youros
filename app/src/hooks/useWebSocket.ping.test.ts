@@ -175,7 +175,9 @@ describe('useWebSocket ping keepalives and unexpected onclose reconnect', () => 
 
     // Should have created exactly RECONNECT_MAX_ATTEMPTS sockets (1 initial + 9 retries).
     expect(FakeWebSocket.instances).toHaveLength(RECONNECT_MAX_ATTEMPTS)
-    expect(String(result.current.lastMessage?.data || '')).toMatch(/refresh/i)
+    expect(String(result.current.lastMessage?.data || '')).toBe(
+      'Connection paused. Tap Reconnect or reopen the app.',
+    )
 
     act(() => vi.advanceTimersByTime(60_000))
     expect(FakeWebSocket.instances).toHaveLength(RECONNECT_MAX_ATTEMPTS)

@@ -182,7 +182,11 @@ async def test_remote_listener_passes_loopback_guard_to_remote_auth(tmp_path, mo
     async with httpx.AsyncClient(transport=transport, base_url="http://mymac.tail123.ts.net") as remote_client:
         remote_resp = await remote_client.get("/api/tasks")
     assert remote_resp.status_code == 401
-    assert remote_resp.json() == {"detail": "Authentication required"}
+    assert remote_resp.json() == {
+        "detail": "Authentication required",
+        "code": "remote_session_invalid",
+    }
+    assert remote_resp.headers.get("x-youros-remote-auth-error") == "invalid_session"
 
     # Local :8000 rejects https://<tailscale_host> Origin, while remote :8010 accepts it.
     async with _client_with_host("127.0.0.1") as local_client:

@@ -159,4 +159,94 @@ describe('MobileBottomNav', () => {
 
     expect(screen.queryByTestId('mobile-bottom-nav')).not.toBeInTheDocument()
   })
+
+  it.each([
+    [1, ['chat'], 'grid-cols-1'],
+    [2, ['chat', 'tasks'], 'grid-cols-2'],
+    [3, ['chat', 'agents', 'tasks'], 'grid-cols-3'],
+    [4, ['chat', 'agents', 'tasks', 'settings'], 'grid-cols-4'],
+    [5, ['chat', 'agents', 'tasks', 'settings', 'more'], 'grid-cols-5'],
+  ])('renders %i pinned tab(s) using static Tailwind class %s', (count, pins, expectedGridClass) => {
+    useAppStore.setState({ mobileNavPins: pins })
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <MobileBottomNav />
+      </MemoryRouter>,
+    )
+
+    const buttons = screen.getAllByRole('button')
+    expect(buttons).toHaveLength(count)
+    const grid = screen.getByTestId('mobile-bottom-nav-grid')
+    expect(grid.className).toContain(expectedGridClass)
+  })
+
+  it('deduplicates duplicate pins and filters out invalid pin IDs', () => {
+    useAppStore.setState({
+      mobileNavPins: ['chat', 'invalid-id', 'chat', 'tasks', 'tasks', 'also-invalid'],
+    })
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <MobileBottomNav />
+      </MemoryRouter>,
+    )
+
+    const buttons = screen.getAllByRole('button')
+    expect(buttons.map((b) => b.getAttribute('data-testid'))).toEqual([
+      'mobile-nav-chat',
+      'mobile-nav-tasks',
+    ])
+    expect(screen.getByTestId('mobile-bottom-nav-grid').className).toContain('grid-cols-2')
+  })
+
+  it('clamps more than 5 valid pins to 5 items with grid-cols-5', () => {
+    useAppStore.setState({
+      mobileNavPins: ['chat', 'agents', 'tasks', 'settings', 'more', 'specs', 'activity'],
+    })
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <MobileBottomNav />
+      </MemoryRouter>,
+    )
+
+    const buttons = screen.getAllByRole('button')
+    expect(buttons).toHaveLength(5)
+    expect(screen.getByTestId('mobile-bottom-nav-grid').className).toContain('grid-cols-5')
+  })
+
+  it('falls back to default pins when pin array is empty or all invalid', () => {
+    useAppStore.setState({ mobileNavPins: [] })
+    const { rerender } = render(
+      <MemoryRouter initialEntries={['/']}>
+        <MobileBottomNav />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getAllByRole('button')).toHaveLength(5)
+    expect(screen.getByTestId('mobile-bottom-nav-grid').className).toContain('grid-cols-5')
+
+    act(() => {
+      useAppStore.setState({ mobileNavPins: ['does-not-exist', 'nope'] })
+    })
+    rerender(
+      <MemoryRouter initialEntries={['/']}>
+        <MobileBottomNav />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getAllByRole('button')).toHaveLength(5)
+    expect(screen.getByTestId('mobile-bottom-nav-grid').className).toContain('grid-cols-5')
+  })
+
+  it('applies horizontal safe-area padding for landscape iPhone viewports', () => {
+    useAppStore.setState({ mobileNavPins: ['chat', 'agents', 'tasks', 'settings', 'more'] })
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <MobileBottomNav />
+      </MemoryRouter>,
+    )
+
+    const nav = screen.getByTestId('mobile-bottom-nav')
+    expect(nav.className).toContain('pl-[env(safe-area-inset-left,0px)]')
+    expect(nav.className).toContain('pr-[env(safe-area-inset-right,0px)]')
+  })
 })

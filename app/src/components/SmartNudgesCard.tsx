@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useInRouterContext, useNavigate } from 'react-router-dom'
 import Icon from './Icon'
 import { Card } from './ui'
-import { remoteCsrfHeaders } from '../lib/remoteCsrf'
+import { apiFetch, remoteCsrfHeaders } from '../lib/remoteCsrf'
 
 function RouterRedirect({ to, onDone }: { to: string; onDone: () => void }) {
   const navigate = useNavigate()
@@ -64,8 +64,9 @@ export default function SmartNudgesCard() {
     let cancelled = false
 
     if (typeof fetch === 'function') {
+      const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
       Promise.resolve()
-        .then(() => fetch('/api/nudges', { credentials: 'same-origin' }))
+        .then(() => doFetch('/api/nudges', { credentials: 'same-origin' }))
         .then((res) => {
           if (!res || !res.ok) return null
           return res.json()
@@ -121,9 +122,10 @@ export default function SmartNudgesCard() {
     removeNudge(nudge.id)
     showFeedback(`Applied: ${nudge.title}`)
     if (typeof fetch !== 'function') return
+    const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
     Promise.resolve()
       .then(() =>
-        fetch(`/api/nudges/${encodeURIComponent(nudge.id)}/apply`, {
+        doFetch(`/api/nudges/${encodeURIComponent(nudge.id)}/apply`, {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', ...remoteCsrfHeaders() },
@@ -158,9 +160,10 @@ export default function SmartNudgesCard() {
     removeNudge(nudge.id)
     clearFeedback()
     if (typeof fetch !== 'function') return
+    const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
     Promise.resolve()
       .then(() =>
-        fetch(`/api/nudges/${encodeURIComponent(nudge.id)}/snooze`, {
+        doFetch(`/api/nudges/${encodeURIComponent(nudge.id)}/snooze`, {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', ...remoteCsrfHeaders() },
@@ -176,9 +179,10 @@ export default function SmartNudgesCard() {
     removeNudge(nudge.id)
     clearFeedback()
     if (typeof fetch !== 'function') return
+    const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
     Promise.resolve()
       .then(() =>
-        fetch(`/api/nudges/${encodeURIComponent(nudge.id)}/dismiss`, {
+        doFetch(`/api/nudges/${encodeURIComponent(nudge.id)}/dismiss`, {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', ...remoteCsrfHeaders() },

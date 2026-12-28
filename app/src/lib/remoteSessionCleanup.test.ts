@@ -1,5 +1,45 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { clearRemoteSessionData } from './remoteSessionCleanup'
+
+const capMock = vi.hoisted(() => ({
+  isNativePlatform: false,
+  keychainStore: new Map<string, string>(),
+  keychainDeleteSpy: vi.fn(),
+}))
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => capMock.isNativePlatform,
+  },
+  registerPlugin: (name: string) => {
+    if (name === 'Keychain') {
+      return {
+        get: async ({ key }: { key: string }) => ({
+          value: capMock.keychainStore.get(key) ?? null,
+        }),
+        set: async ({ key, value }: { key: string; value: string }) => {
+          capMock.keychainStore.set(key, value)
+        },
+        delete: async ({ key }: { key: string }) => {
+          capMock.keychainDeleteSpy(key)
+          capMock.keychainStore.delete(key)
+        },
+      }
+    }
+    return {}
+  },
+}))
+
+import { clearAllRemoteClientState, clearRemoteSessionData } from './remoteSessionCleanup'
+import {
+  getNativeBearerToken,
+  getServerOrigin,
+  getSessionAbortSignal,
+  getSessionEpoch,
+  resetNativeAuthForTests,
+  saveNativePairing,
+} from './serverOrigin'
+import { getRemoteCsrfToken, setRemoteCsrfToken } from './remoteCsrf'
+import { _activeChannelCount, _resetSharedSockets, subscribeSharedSocket } from './sharedSocket'
 
 describe('clearRemoteSessionData', () => {
   const originalCaches = globalThis.caches
@@ -113,5 +153,56 @@ describe('clearRemoteSessionData', () => {
     await expect(clearRemoteSessionData()).resolves.toBeUndefined()
     expect(localStorage.length).toBe(0)
     expect(sessionStorage.length).toBe(0)
+  })
+
+  it('clearAllRemoteClientState bumps session epoch, closes shared sockets, wipes Keychain, and clears CSRF token', async () => {
+    resetNativeAuthForTests()
+    capMock.keychainStore.clear()
+    capMock.keychainDeleteSpy.mockClear()
+    capMock.isNativePlatform = true
+
+    await saveNativePairing('https://mac-a.tail123.ts.net', 'tok-mac-a')
+    setRemoteCsrfToken('csrf-mac-a')
+
+    // Open a mock shared WebSocket (web mode path for synchronous open)
+    capMock.isNativePlatform = false
+    const closeSpy = vi.fn()
+    class StubWs {
+      static OPEN = 1
+      static CONNECTING = 0
+      readyState = 1
+      onopen: (() => void) | null = null
+      onclose: (() => void) | null = null
+      onerror: (() => void) | null = null
+      onmessage: (() => void) | null = null
+      close() {
+        closeSpy()
+      }
+    }
+    vi.stubGlobal('WebSocket', StubWs)
+    subscribeSharedSocket('/api/ws/notifications', {})
+    expect(_activeChannelCount()).toBe(1)
+
+    capMock.isNativePlatform = true
+    const epochBefore = getSessionEpoch()
+    const signalBefore = getSessionAbortSignal()
+    expect(signalBefore.aborted).toBe(false)
+
+    await clearAllRemoteClientState()
+
+    expect(signalBefore.aborted).toBe(true)
+    expect(getSessionEpoch()).toBeGreaterThan(epochBefore)
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(_activeChannelCount()).toBe(0)
+    expect(getRemoteCsrfToken()).toBeNull()
+    expect(getServerOrigin()).toBeNull()
+    expect(getNativeBearerToken()).toBeNull()
+    expect(capMock.keychainDeleteSpy).toHaveBeenCalled()
+    expect(capMock.keychainStore.size).toBe(0)
+
+    capMock.isNativePlatform = false
+    _resetSharedSockets()
+    resetNativeAuthForTests()
+    vi.unstubAllGlobals()
   })
 })

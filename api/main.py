@@ -42,6 +42,7 @@ from services.host_guard import HostGuardMiddleware, parse_host_header
 from services.origin_guard import OriginGuardMiddleware, _header as _origin_header
 from services.remote_access import (
     DEFAULT_REMOTE_PORT,
+    REMOTE_NATIVE_ORIGIN,
     ListenerTagMiddleware,
     RemoteDeviceAuthMiddleware,
     _normalize_origin as _normalize_remote_origin,
@@ -130,8 +131,53 @@ async def ensure_work_schedulers_started(target_app: FastAPI | None) -> bool:
     return True
 
 
+import logging as _logging
 import os as _os
 import re as _re
+
+_TICKET_QS_RE = _re.compile(r"([?&]ticket=)[^&\s\"'<>]+", _re.IGNORECASE)
+
+
+def redact_ticket_query(text: str) -> str:
+    """Replace any ?ticket=... or &ticket=... query parameter value with [REDACTED]."""
+    return _TICKET_QS_RE.sub(r"\1[REDACTED]", text)
+
+
+class _TicketQueryRedactionFilter(_logging.Filter):
+    """Logging filter that strips raw single-use WS/SSE tickets from log messages."""
+
+    def filter(self, record: _logging.LogRecord) -> bool:
+        if isinstance(record.msg, str) and "ticket=" in record.msg.lower():
+            record.msg = redact_ticket_query(record.msg)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    redact_ticket_query(arg)
+                    if isinstance(arg, str) and "ticket=" in arg.lower()
+                    else arg
+                    for arg in record.args
+                )
+            elif isinstance(record.args, dict):
+                record.args = {
+                    k: (
+                        redact_ticket_query(v)
+                        if isinstance(v, str) and "ticket=" in v.lower()
+                        else v
+                    )
+                    for k, v in record.args.items()
+                }
+        return True
+
+
+def install_ticket_log_redaction() -> None:
+    """Attach _TicketQueryRedactionFilter idempotently to access and app loggers."""
+    for logger_name in ("uvicorn.access", "uvicorn.error", "uvicorn", ""):
+        target_logger = _logging.getLogger(logger_name)
+        if not any(isinstance(f, _TicketQueryRedactionFilter) for f in target_logger.filters):
+            target_logger.addFilter(_TicketQueryRedactionFilter())
+
+
+install_ticket_log_redaction()
 
 _STARTUP_TASKS: set = set()
 _standby_override: bool | None = None
@@ -397,6 +443,7 @@ async def lifespan(app: FastAPI):
     # write while holding the global logging lock, freezing the whole loop.
     from services.nonblocking_logging import install_nonblocking_logging
     install_nonblocking_logging()
+    install_ticket_log_redaction()
     # Before anything calls out: a dead IPv6 route must not stall startup
     # sweeps or the first chat.
     from services import network_route
@@ -527,11 +574,54 @@ from config import build_local_allowed_origins as _build_local_allowed_origins
 # app it serves itself is never refused as a foreign origin.
 _CORS_ORIGINS = _build_local_allowed_origins()
 
+_REMOTE_CORS_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+_REMOTE_CORS_HEADERS = [
+    "Authorization",
+    "Content-Type",
+    "X-YourOS-CSRF",
+    "X-YourOS-Confirm",
+]
+_REMOTE_CORS_EXPOSE_HEADERS = [
+    "X-YourOS-Restarting",
+    "Retry-After",
+    "X-YourOS-Remote-Auth-Error",
+]
+
+
+class _ListenerAwareCORSMiddleware:
+    """Apply standard local CORS on :8000 and allow capacitor://localhost ONLY on :8010."""
+
+    def __init__(self, inner_app, *, local_origins: list[str]) -> None:
+        self.local_cors = CORSMiddleware(
+            inner_app,
+            allow_origins=local_origins,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=["X-YourOS-Restarting"],
+        )
+        self.remote_native_cors = CORSMiddleware(
+            inner_app,
+            allow_origins=[REMOTE_NATIVE_ORIGIN],
+            allow_methods=_REMOTE_CORS_METHODS,
+            allow_headers=_REMOTE_CORS_HEADERS,
+            allow_credentials=False,
+            expose_headers=_REMOTE_CORS_EXPOSE_HEADERS,
+        )
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and scope.get("youros_listener") == "remote":
+            origin = (_origin_header(scope, b"origin") or "").strip().lower()
+            if origin == REMOTE_NATIVE_ORIGIN:
+                await self.remote_native_cors(scope, receive, send)
+                return
+        await self.local_cors(scope, receive, send)
+
+
 class _ListenerAwareOriginGuardMiddleware(OriginGuardMiddleware):
-    """Allow https://<tailscale_host> Origin ONLY on the remote listener."""
+    """Allow https://<tailscale_host> and capacitor://localhost Origin ONLY on the remote listener."""
 
     def _remote_allowed_origins(self) -> set[str]:
-        origins: set[str] = set()
+        origins: set[str] = {REMOTE_NATIVE_ORIGIN}
         try:
             cfg = remote_access_service.get_config()
             raw = str(cfg.get("tailscale_host") or "").strip()
@@ -563,7 +653,7 @@ class _ListenerAwareOriginGuardMiddleware(OriginGuardMiddleware):
         if self.is_allowed(origin, path):
             return True
         if scope.get("youros_listener") == "remote" and origin is not None:
-            norm = _normalize_remote_origin(origin)
+            norm = _normalize_remote_origin(origin, allow_capacitor=True)
             if norm and norm in self._remote_allowed_origins():
                 return True
         return False
@@ -586,18 +676,12 @@ app.add_middleware(RemoteDeviceAuthMiddleware)
 # →3190: CORS does not cover websockets or body-less "simple" POSTs, so
 # refuse any HTTP request or websocket handshake that carries an Origin
 # header not on this same list. No Origin (curl, agents) passes through.
-# Remote :8010 additionally permits https://<configured tailscale_host>.
+# Remote :8010 additionally permits https://<configured tailscale_host> and capacitor://localhost.
 app.add_middleware(_ListenerAwareOriginGuardMiddleware, allowed_origins=_CORS_ORIGINS)
 # Defense-in-depth against DNS rebinding and unexpected proxy passthrough:
 # reject HTTP requests and websocket handshakes with unrecognized Host headers.
 app.add_middleware(HostGuardMiddleware, allowed_origins=_CORS_ORIGINS)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_CORS_ORIGINS,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["X-YourOS-Restarting"],
-)
+app.add_middleware(_ListenerAwareCORSMiddleware, local_origins=_CORS_ORIGINS)
 app.add_middleware(TraceMiddleware)
 app.add_middleware(SlowCallMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)

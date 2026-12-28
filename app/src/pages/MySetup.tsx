@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
+import { apiFetch } from '../lib/remoteCsrf'
 import Icon from '../components/Icon'
+import { downloadAuthenticatedExport } from '../components/ExportButton'
 
 interface SetupSummary {
   provider: string
@@ -47,7 +49,8 @@ export default function MySetup() {
   async function handleCopyMarkdown() {
     setExportError(null)
     try {
-      const resp = await fetch('/api/my-setup/export?format=markdown')
+      const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
+      const resp = await doFetch('/api/my-setup/export?format=markdown')
       if (!resp.ok) {
         throw new Error('Export failed')
       }
@@ -64,17 +67,13 @@ export default function MySetup() {
     setDownloading(true)
     setExportError(null)
     try {
-      const resp = await fetch('/api/my-setup/export?format=json')
-      if (!resp.ok) {
+      const result = await downloadAuthenticatedExport(
+        '/api/my-setup/export?format=json',
+        'my-setup.json',
+      )
+      if (!result.ok) {
         throw new Error('Export failed')
       }
-      const blob = await resp.blob()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = 'my-setup.json'
-      a.click()
-      URL.revokeObjectURL(url)
     } catch {
       setExportError('Could not export your setup right now. Try again.')
     } finally {

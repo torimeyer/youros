@@ -1,6 +1,6 @@
 # Privacy: what stays on your laptop and what leaves
 
-yourOS is a local-first workspace that runs on your own computer with no hosted yourOS server, no yourOS account, and zero telemetry. AI requests go only to the providers you connect.
+yourOS is a local-first workspace that runs on your own computer with no yourOS account, no cloud data storage, and zero telemetry. AI requests go only to the providers you connect. Optional iOS push notifications use a minimal stateless push relay (`push.getyouros.com`) that forwards only fixed generic event codes (never chat text, task titles, or private content).
 
 ---
 
@@ -22,6 +22,8 @@ All user data is stored in `~/.youros/` (owner-only `0700` directory; credential
 | `~/.youros/drafts/` | Draft documents |
 | `~/.youros/cache/conversations.db` | Search index of what was said in your saved Claude Code conversations (owner-only `0600`; built from `~/.claude/projects/`, never sent anywhere, and safe to delete because it rebuilds itself) |
 | `~/.youros/upgrade_cache.json` | Cached version-check result (1-hour TTL) |
+| `~/.youros/remote_devices.json` | Paired phone device records and hashed session identifiers (owner-only `0600`) |
+| `~/.youros/push_subscriptions.json` | Optional browser Web Push and iOS Apple Push registrations tied to paired devices (owner-only `0600`) |
 
 The repo directory holds code, configuration, and ostk state in `.ostk/`. Local fleet metrics (agent run history, token counts, and savings summaries) stay strictly on disk in `~/.youros/` and `.ostk/` with zero outbound telemetry. The pre-commit hook in this repo blocks any accidental commit of session content.
 
@@ -90,6 +92,12 @@ This is off until you set it up. Once it is on, yourOS checks the git location y
 
 On backend startup (and when you open the Settings upgrade panel), yourOS runs an automatic upgrade check for `ostk` and `yourOS` releases (querying `api.github.com/repos/os-tack/ostk.ai/releases/latest` and git remote tags). The result is cached in `~/.youros/upgrade_cache.json` for one hour. No personal data or installation details are sent outbound in that request.
 
+### Optional iOS Companion & push notifications
+
+When you pair the optional iOS Companion app (`com.getyouros.companion`) with your Mac, the iPhone talks directly to your Mac's private HTTPS remote address over your own private network (such as Tailscale Serve), and stores its pairing session credential in the iOS Keychain (`WhenUnlockedThisDeviceOnly`). Your Mac never sends chat messages, tasks, specs, or repo data to any yourOS server.
+
+If you opt in to iOS push notifications, the iPhone registers its Apple Push Notification service (APNs) token with a minimal stateless push relay (`push.getyouros.com`, verified with Apple DeviceCheck) to receive a device-bound relay credential. When your Mac triggers a notification, it strips all private details locally and sends only a fixed generic event code (`approval_needed`, `agent_done`, `agent_error`, `agent_attention`, or `test`) to the relay, which forwards a generic alert to Apple APNs without storing messages or logging tokens. Revoking or disconnecting a phone removes its session and push registrations immediately.
+
 ### UI fonts and icons
 
 The app bundles its text font (Inter) and icon font (Material Symbols Outlined) locally. Startup makes zero requests to Google Fonts (`fonts.googleapis.com` or `fonts.gstatic.com`).
@@ -151,6 +159,8 @@ yourOS backend (localhost:8000; Host-header validated against DNS rebinding)
      +---> web pages you ask chat to read
      |
      +---> your own git location (only if you set up settings sync)
+     |
+     +---> push.getyouros.com -> Apple APNs (only if iOS push notifications are enabled; fixed generic event codes only, zero message text)
      |
      x    (nowhere else)
 

@@ -1,4 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const capMock = vi.hoisted(() => ({
+  isNativePlatform: false,
+  browserOpen: vi.fn().mockResolvedValue(undefined),
+}))
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => capMock.isNativePlatform,
+  },
+  registerPlugin: () => ({}),
+}))
+
+vi.mock('@capacitor/browser', () => ({
+  Browser: {
+    open: (opts: { url: string }) => capMock.browserOpen(opts),
+  },
+}))
+
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ChatGptPlanCard } from './ChatGptPlanCard'
 import { api } from '../lib/api'
@@ -57,5 +76,22 @@ describe('ChatGptPlanCard', () => {
   it('shows why the last sign-in failed', async () => {
     show({ state: 'needs_sign_in', problem: 'You chose not to connect ChatGPT.' })
     expect(await screen.findByRole('alert')).toHaveTextContent('chose not to connect')
+  })
+
+  it('opens ChatGPT sign-in via native Browser on native iOS without calling window.open', async () => {
+    capMock.isNativePlatform = true
+    capMock.browserOpen.mockClear()
+    const openSpy = vi.spyOn(window, 'open')
+    try {
+      show({ state: 'needs_sign_in' })
+      vi.mocked(api.post).mockResolvedValue({ url: 'https://auth.openai.com/ios' })
+      fireEvent.click(await screen.findByText('Continue with ChatGPT'))
+      await waitFor(() =>
+        expect(capMock.browserOpen).toHaveBeenCalledWith({ url: 'https://auth.openai.com/ios' }),
+      )
+      expect(openSpy).not.toHaveBeenCalled()
+    } finally {
+      capMock.isNativePlatform = false
+    }
   })
 })

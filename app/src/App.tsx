@@ -11,6 +11,7 @@ import { useGrantsFeed } from './hooks/useGrantsFeed'
 import { useLocksFeed } from './hooks/useLocksFeed'
 import { useTaskFinishedSound } from './hooks/useTaskFinishedSound'
 import {
+  apiFetch,
   fetchRemoteSession,
   setRemoteCsrfToken,
   setRemoteSessionActive,
@@ -18,7 +19,11 @@ import {
   REMOTE_REVOKED_EVENT,
   type RemoteSessionState,
 } from './lib/remoteCsrf'
-import { clearRemoteSessionData } from './lib/remoteSessionCleanup'
+import { clearAllRemoteClientState } from './lib/remoteSessionCleanup'
+import { hydrateNativeAuth, isNativeIos } from './lib/serverOrigin'
+import { registerNativeApnsPush, unregisterNativeApnsPush } from './lib/nativeBridge'
+import { enterDemoMode, exitDemoMode, isDemoMode, subscribeDemoMode } from './lib/demoMode'
+import { DemoModeBanner } from './components/DemoModeBanner'
 import type { PairedSessionInfo } from './components/RemotePairingScreen'
 
 const OnboardingWizard = lazy(() => import('./components/OnboardingWizard'))
@@ -101,6 +106,28 @@ function RouteNotFound() {
   )
 }
 
+const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000
+
+function getExpiringSoonDays(expiresAt: string | null | undefined): number | null {
+  if (!expiresAt) return null
+  const expiresMs = Date.parse(expiresAt)
+  if (!Number.isFinite(expiresMs)) return null
+  const remainingMs = expiresMs - Date.now()
+  if (remainingMs <= 0 || remainingMs > THREE_DAYS_MS) return null
+  return Math.max(1, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)))
+}
+
+function NativeNavigateBridge({ navigateRef }: { navigateRef: { current: ((to: string) => void) | null } }) {
+  const navigate = useNavigate()
+  useEffect(() => {
+    navigateRef.current = (to: string) => navigate(to)
+    return () => {
+      navigateRef.current = null
+    }
+  }, [navigate, navigateRef])
+  return null
+}
+
 const AppFeeds = memo(function AppFeeds() {
   useRunningAgentsFeed()
   useDashboardFeed()
@@ -124,7 +151,11 @@ export default function App() {
   const bootText = darkMode ? '#9ca3af' : '#475569'
   const [remoteSession, setRemoteSession] = useState<RemoteSessionState | null>(null)
   const [remoteRevokedMessage, setRemoteRevokedMessage] = useState<string | null>(null)
+  const [demoActive, setDemoActive] = useState<boolean>(() => isDemoMode())
+  const [expiryNoticeDismissed, setExpiryNoticeDismissed] = useState(false)
   const autoOpenedMobileChatRef = useRef(false)
+  const apnsRegisteredKeyRef = useRef<string | null>(null)
+  const navigateRef = useRef<((to: string) => void) | null>(null)
 
   const maybeAutoOpenMobileChat = useCallback((allowPairPath = false) => {
     if (autoOpenedMobileChatRef.current) return
@@ -136,16 +167,20 @@ export default function App() {
   }, [])
 
   const checkRemoteAndHydrate = useCallback(async () => {
+    if (isNativeIos()) {
+      await hydrateNativeAuth()
+    }
     const session = await fetchRemoteSession()
     if (session?.is_remote) {
       setRemoteSession(session)
-      if (session.connection_error) {
-        return
-      }
-      if (session.enabled === false) {
-        return
-      }
-      if (!session.authenticated) {
+      if (
+        session.unconfigured ||
+        session.connection_error ||
+        session.incompatible ||
+        session.enabled === false ||
+        !session.authenticated ||
+        session.paired === false
+      ) {
         return
       }
       if (session.csrf_token) {
@@ -159,32 +194,145 @@ export default function App() {
     hydrateFromServer()
   }, [hydrateFromServer, maybeAutoOpenMobileChat])
 
-  // Check remote companion session first on boot (fail-open for local Mac),
-  // then pull the latest settings from the server so the server is the source
-  // of truth.
+  // Check remote companion session first on boot (hydrating native Keychain
+  // credentials first on iOS, fail-open for local Mac), then pull the latest
+  // settings from the server so the server is the source of truth.
   useEffect(() => {
     void checkRemoteAndHydrate()
   }, [checkRemoteAndHydrate])
+
+  // Subscribe to Demo Mode so entering or exiting Demo Mode re-renders cleanly.
+  useEffect(() => {
+    return subscribeDemoMode((active) => {
+      setDemoActive(active)
+      if (active) {
+        setRemoteRevokedMessage(null)
+        hydrateFromServer()
+      }
+    })
+  }, [hydrateFromServer])
+
+  // Register APNs push notifications on native iOS when paired with interact or control permission.
+  useEffect(() => {
+    if (demoActive || !isNativeIos()) return
+    if (!remoteSession?.is_remote || !remoteSession.authenticated) return
+    const permission = remoteSession.permission
+    if (permission !== 'interact' && permission !== 'control') return
+
+    const regKey = `${remoteSession.device_id ?? 'native'}:${permission}`
+    if (apnsRegisteredKeyRef.current === regKey) return
+    apnsRegisteredKeyRef.current = regKey
+
+    void registerNativeApnsPush({
+      registerWithMac: async (payload) => {
+        const res = await apiFetch('/api/push/register-apns', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+        if (!res.ok) {
+          throw new Error(`APNs registration failed (${res.status})`)
+        }
+      },
+      onNotificationTap: (eventType) => {
+        useAppStore.getState().setChatOpen(true)
+        const target =
+          eventType === 'agent_done' || eventType === 'agent_error' ? '/agents' : '/'
+        if (navigateRef.current) {
+          navigateRef.current(target)
+        } else if (typeof window !== 'undefined') {
+          window.history.pushState({}, '', target)
+        }
+      },
+    })
+  }, [demoActive, remoteSession])
+
+  const handleSwitchMac = useCallback(async () => {
+    apnsRegisteredKeyRef.current = null
+    if (isNativeIos()) {
+      await unregisterNativeApnsPush(async (apnsToken) => {
+        await apiFetch('/api/push/unregister-apns', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ apns_token: apnsToken }),
+        })
+      }).catch(() => {})
+    }
+    await clearAllRemoteClientState()
+    window.dispatchEvent(new Event('youros-session-switch'))
+    setRemoteRevokedMessage(null)
+    setExpiryNoticeDismissed(false)
+    setRemoteSession({
+      is_remote: true,
+      remote: true,
+      enabled: true,
+      authenticated: false,
+      paired: false,
+      unconfigured: isNativeIos(),
+    })
+  }, [])
+
+  const handleDemoPairMac = useCallback(() => {
+    exitDemoMode()
+    apnsRegisteredKeyRef.current = null
+    setRemoteRevokedMessage(null)
+    setExpiryNoticeDismissed(false)
+    window.dispatchEvent(new Event('youros-session-switch'))
+    setRemoteSession({
+      is_remote: true,
+      remote: true,
+      enabled: true,
+      authenticated: false,
+      paired: false,
+      unconfigured: isNativeIos(),
+    })
+  }, [])
 
   // If a paired phone is revoked mid-session, clear local cached data and
   // return immediately to the pairing screen without requiring an address bar.
   useEffect(() => {
     const handleRemoteRevoked = (event: Event) => {
       const detail = (event as CustomEvent<{ message?: string }>).detail
+      apnsRegisteredKeyRef.current = null
       clearRemoteCsrfToken()
-      void clearRemoteSessionData()
+      void clearAllRemoteClientState().then(() => {
+        window.dispatchEvent(new Event('youros-session-switch'))
+      })
       setRemoteRevokedMessage(
         detail?.message ||
           'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your Mac.',
       )
       setRemoteSession({
         is_remote: true,
+        remote: true,
         enabled: true,
         authenticated: false,
+        paired: false,
+        unconfigured: isNativeIos(),
       })
     }
+    const handleSessionSwitch = (event: Event) => {
+      const detail = (event as CustomEvent<{ reason?: string }>).detail
+      if (detail?.reason === 'disconnect') {
+        apnsRegisteredKeyRef.current = null
+        setRemoteRevokedMessage(null)
+        setExpiryNoticeDismissed(false)
+        setRemoteSession({
+          is_remote: true,
+          remote: true,
+          enabled: true,
+          authenticated: false,
+          paired: false,
+          unconfigured: isNativeIos(),
+        })
+      }
+    }
     window.addEventListener(REMOTE_REVOKED_EVENT, handleRemoteRevoked)
-    return () => window.removeEventListener(REMOTE_REVOKED_EVENT, handleRemoteRevoked)
+    window.addEventListener('youros-session-switch', handleSessionSwitch)
+    return () => {
+      window.removeEventListener(REMOTE_REVOKED_EVENT, handleRemoteRevoked)
+      window.removeEventListener('youros-session-switch', handleSessionSwitch)
+    }
   }, [])
 
   const handleRemotePaired = useCallback(
@@ -194,14 +342,19 @@ export default function App() {
       }
       setRemoteSessionActive(true)
       setRemoteRevokedMessage(null)
+      setExpiryNoticeDismissed(false)
       setRemoteSession({
         is_remote: true,
+        remote: true,
         enabled: true,
         authenticated: true,
+        paired: true,
         csrf_token: paired.csrf_token,
         device_id: paired.device_id,
         label: paired.label,
         permission: paired.permission,
+        expires_at: paired.expires_at ?? null,
+        incompatible: null,
       })
       maybeAutoOpenMobileChat(true)
       hydrateFromServer()
@@ -233,10 +386,23 @@ export default function App() {
     }
   }, [])
 
-  // Remote companion gate: when opened through the phone listener, never
-  // fall back to the desktop OnboardingWizard. Handle disabled and unpaired
-  // states right at `/` so the iOS Home Screen app needs no address bar.
-  if (remoteSession?.is_remote) {
+  // Remote companion gate: when opened through the phone listener or native iOS,
+  // never fall back to the desktop OnboardingWizard. Handle unconfigured,
+  // connection error, protocol mismatch, disabled, and unpaired states right at `/`.
+  if (!demoActive && remoteSession?.is_remote) {
+    if (remoteSession.unconfigured === true) {
+      return (
+        <ErrorBoundary>
+          <Suspense fallback={null}>
+            <RemotePairingScreen
+              initialError={remoteRevokedMessage}
+              onPaired={handleRemotePaired}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )
+    }
+
     if (remoteSession.connection_error) {
       return (
         <div
@@ -250,13 +416,73 @@ export default function App() {
             <p className="text-sm text-slate-600 dark:text-slate-400">
               Your Mac is taking longer than usual to respond. Check that Tailscale is connected and your Mac is awake, then try again.
             </p>
-            <button
-              type="button"
-              onClick={() => void checkRemoteAndHydrate()}
-              className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
-            >
-              Try again
-            </button>
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => void checkRemoteAndHydrate()}
+                className="w-full min-h-[44px] rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
+              >
+                Try again
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSwitchMac()}
+                className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
+              >
+                Switch Mac
+              </button>
+              <button
+                type="button"
+                onClick={() => enterDemoMode()}
+                className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
+              >
+                Try Demo Mode
+              </button>
+            </div>
+          </div>
+        </div>
+      )
+    }
+
+    if (remoteSession.incompatible === 'mac_outdated' || remoteSession.incompatible === 'app_outdated') {
+      const isMacOutdated = remoteSession.incompatible === 'mac_outdated'
+      return (
+        <div
+          data-testid="remote-incompatible-screen"
+          className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-6 sm:p-8 space-y-4 text-center">
+            <h1 className="text-xl font-semibold text-slate-900 dark:text-white">
+              {isMacOutdated ? 'Update yourOS on your Mac' : 'Update this app'}
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              {isMacOutdated
+                ? 'Your Mac is running an older version of yourOS that does not match this iOS app yet. Update yourOS on your Mac, then try connecting again.'
+                : 'Your Mac is running a newer version of yourOS. Update this app from the App Store to stay connected.'}
+            </p>
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => void checkRemoteAndHydrate()}
+                className="w-full min-h-[44px] rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
+              >
+                Try again
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSwitchMac()}
+                className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
+              >
+                Switch Mac
+              </button>
+              <button
+                type="button"
+                onClick={() => enterDemoMode()}
+                className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
+              >
+                Try Demo Mode
+              </button>
+            </div>
           </div>
         </div>
       )
@@ -275,19 +501,35 @@ export default function App() {
             <p className="text-sm text-slate-600 dark:text-slate-400">
               Open yourOS Settings on your Mac and turn on Phone &amp; iPad Access to reconnect from this device.
             </p>
-            <button
-              type="button"
-              onClick={() => void checkRemoteAndHydrate()}
-              className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
-            >
-              Check again
-            </button>
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => void checkRemoteAndHydrate()}
+                className="w-full min-h-[44px] rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
+              >
+                Check again
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSwitchMac()}
+                className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
+              >
+                Switch Mac
+              </button>
+              <button
+                type="button"
+                onClick={() => enterDemoMode()}
+                className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
+              >
+                Try Demo Mode
+              </button>
+            </div>
           </div>
         </div>
       )
     }
 
-    if (!remoteSession.authenticated) {
+    if (!remoteSession.authenticated || remoteSession.paired === false) {
       return (
         <ErrorBoundary>
           <Suspense fallback={null}>
@@ -369,10 +611,36 @@ export default function App() {
     )
   }
 
+  const expiringSoonDays =
+    !demoActive && remoteSession?.is_remote && remoteSession.authenticated
+      ? getExpiringSoonDays(remoteSession.expires_at)
+      : null
+
   return (
     <>
+      {demoActive && <DemoModeBanner onPairMac={handleDemoPairMac} />}
+      {expiringSoonDays !== null && !expiryNoticeDismissed && (
+        <div
+          role="status"
+          data-testid="pairing-expiry-notice"
+          className="w-full border-b border-amber-200 dark:border-amber-800/70 bg-amber-50/95 dark:bg-amber-950/90 text-amber-900 dark:text-amber-100 px-4 py-2 text-xs flex items-center justify-center gap-3"
+        >
+          <span>
+            Your pairing expires in {expiringSoonDays === 1 ? '1 day' : `${expiringSoonDays} days`}. Generate a new pairing code on your Mac soon to stay connected.
+          </span>
+          <button
+            type="button"
+            onClick={() => setExpiryNoticeDismissed(true)}
+            aria-label="Dismiss pairing expiry notice"
+            className="shrink-0 rounded-md px-2 py-0.5 font-semibold text-amber-900 dark:text-amber-100 hover:bg-amber-200/70 dark:hover:bg-amber-900/60 transition-colors cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       <AppFeeds />
       <BrowserRouter key="main-app">
+        <NativeNavigateBridge navigateRef={navigateRef} />
         <Suspense fallback={
           <div
             style={{

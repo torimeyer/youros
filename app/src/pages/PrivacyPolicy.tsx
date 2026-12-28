@@ -1,5 +1,7 @@
 import { Fragment, type ReactNode } from 'react'
 import PageShell from '../components/PageShell'
+import { isNativeIos } from '../lib/serverOrigin'
+import { openExternalUrl } from '../lib/nativeBridge'
 // Root PRIVACY.md is the single source of truth. It is inlined at build time,
 // so this page can never drift from the document (PrivacyPolicy.test.tsx
 // verifies every heading in PRIVACY.md renders here).
@@ -146,8 +148,22 @@ function renderInline(text: string): ReactNode[] {
         </em>
       )
     } else if (match[4] !== undefined && match[5] !== undefined) {
+      const href = match[5]
+      const isHttp = /^https?:\/\//i.test(href)
       nodes.push(
-        <a key={key++} href={match[5]} className="underline text-slate-700 dark:text-slate-300">
+        <a
+          key={key++}
+          href={href}
+          target={isHttp ? '_blank' : undefined}
+          rel={isHttp ? 'noreferrer' : undefined}
+          onClick={(e) => {
+            if (isHttp && isNativeIos()) {
+              e.preventDefault()
+              void openExternalUrl(href)
+            }
+          }}
+          className="underline text-slate-700 dark:text-slate-300"
+        >
           {renderInline(match[4])}
         </a>
       )

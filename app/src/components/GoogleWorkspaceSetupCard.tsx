@@ -2,7 +2,9 @@ import { useState, useEffect, useRef } from 'react'
 import Icon from './Icon'
 import { api } from '../lib/api'
 import { reportError } from '../lib/reportError'
-import { remoteCsrfHeaders } from '../lib/remoteCsrf'
+import { apiFetch, remoteCsrfHeaders } from '../lib/remoteCsrf'
+import { isNativeIos } from '../lib/serverOrigin'
+import { openExternalUrl } from '../lib/nativeBridge'
 
 interface DriveAuthStatus {
   authenticated: boolean
@@ -57,7 +59,13 @@ export function GoogleAccountSetupCard({
   const startOAuth = () => {
     if (stepIndex !== undefined) api.patch('/settings', { onboarding_step: stepIndex }).catch(() => {})
     api.get<{ url: string }>('/drive/auth/url?return_to=%2F')
-      .then((res) => { window.location.href = res.url })
+      .then((res) => {
+        if (isNativeIos()) {
+          void openExternalUrl(res.url)
+        } else {
+          window.location.href = res.url
+        }
+      })
       .catch((e) => reportError('Google account OAuth failed to start', e))
   }
 
@@ -67,7 +75,8 @@ export function GoogleAccountSetupCard({
     try {
       const formData = new FormData()
       formData.append('file', file)
-      const resp = await fetch('/api/drive/credentials', {
+      const doFetch = typeof apiFetch === 'function' ? apiFetch : fetch
+      const resp = await doFetch('/api/drive/credentials', {
         method: 'POST',
         credentials: 'include',
         headers: { ...remoteCsrfHeaders() },
@@ -229,6 +238,12 @@ export function GoogleAccountSetupCard({
           href="https://console.cloud.google.com"
           target="_blank"
           rel="noreferrer"
+          onClick={(e) => {
+            if (isNativeIos()) {
+              e.preventDefault()
+              void openExternalUrl('https://console.cloud.google.com')
+            }
+          }}
           className="underline text-blue-600 dark:text-blue-400"
         >
           Open Google Cloud Console

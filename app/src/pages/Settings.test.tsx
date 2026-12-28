@@ -24,6 +24,66 @@ vi.mock('../lib/pushNotifications', () => ({
   unsubscribe: vi.fn().mockResolvedValue(false),
 }))
 
+const {
+  mockIsNativeIos,
+  mockIsLikelyRemoteOrigin,
+  mockApiFetch,
+  mockRegisterNativeApnsPush,
+  mockUnregisterNativeApnsPush,
+  mockKeychainGet,
+  mockClearAllRemoteClientState,
+} = vi.hoisted(() => ({
+  mockIsNativeIos: vi.fn(() => false),
+  mockIsLikelyRemoteOrigin: vi.fn(() => false),
+  mockApiFetch: vi.fn(),
+  mockRegisterNativeApnsPush: vi.fn(async () => ({ ok: true })),
+  mockUnregisterNativeApnsPush: vi.fn(async () => {}),
+  mockKeychainGet: vi.fn(async () => null as string | null),
+  mockClearAllRemoteClientState: vi.fn(async () => {}),
+}))
+
+vi.mock('../lib/serverOrigin', async () => {
+  const actual = await vi.importActual<typeof import('../lib/serverOrigin')>('../lib/serverOrigin')
+  return {
+    ...actual,
+    isNativeIos: () => mockIsNativeIos(),
+  }
+})
+
+vi.mock('../lib/remoteCsrf', async () => {
+  const actual = await vi.importActual<typeof import('../lib/remoteCsrf')>('../lib/remoteCsrf')
+  return {
+    ...actual,
+    isLikelyRemoteOrigin: () => mockIsLikelyRemoteOrigin(),
+    apiFetch: (...args: unknown[]) =>
+      mockApiFetch.getMockImplementation()
+        ? mockApiFetch(...args)
+        : actual.apiFetch(...(args as [string, RequestInit?])),
+  }
+})
+
+vi.mock('../lib/nativeBridge', async () => {
+  const actual = await vi.importActual<typeof import('../lib/nativeBridge')>('../lib/nativeBridge')
+  return {
+    ...actual,
+    registerNativeApnsPush: (opts: Parameters<typeof actual.registerNativeApnsPush>[0]) =>
+      mockRegisterNativeApnsPush(opts),
+    unregisterNativeApnsPush: (fn: Parameters<typeof actual.unregisterNativeApnsPush>[0]) =>
+      mockUnregisterNativeApnsPush(fn),
+    keychainGet: (key: string) => mockKeychainGet(key),
+  }
+})
+
+vi.mock('../lib/remoteSessionCleanup', async () => {
+  const actual = await vi.importActual<typeof import('../lib/remoteSessionCleanup')>(
+    '../lib/remoteSessionCleanup',
+  )
+  return {
+    ...actual,
+    clearAllRemoteClientState: () => mockClearAllRemoteClientState(),
+  }
+})
+
 // Mock notification store so Settings handler error toasts are observable (→2777 CHANGE 2).
 // The mock must be CALLABLE: TopBar (rendered inside Settings) uses it as a
 // hook with a selector, while the handlers reach it via getState(). A plain
@@ -2197,5 +2257,116 @@ describe('Settings: paid use is opt-in', () => {
   it('shows a saved choice', async () => {
     const toggle = await renderWith({ allow_paid_fallback: true })
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'))
+  })
+})
+
+describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS push', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockIsNativeIos.mockReturnValue(false)
+    mockIsLikelyRemoteOrigin.mockReturnValue(false)
+    mockApiFetch.mockReset()
+    mockRegisterNativeApnsPush.mockResolvedValue({ ok: true })
+    mockUnregisterNativeApnsPush.mockResolvedValue(undefined)
+    mockKeychainGet.mockResolvedValue(null)
+    mockClearAllRemoteClientState.mockResolvedValue(undefined)
+    vi.mocked(api.get).mockImplementation((path: string) => {
+      if (path === '/secrets/key-status') {
+        return Promise.resolve({ google_oauth_available: true, google_connected: false })
+      }
+      if (path === '/chatgpt/status') {
+        return Promise.resolve({ state: 'needs_sign_in' })
+      }
+      return Promise.resolve({})
+    })
+  })
+
+  it('hides PhoneAccessSettings and Delete all data, replaces Mac OAuth buttons with Connect on your Mac, and runs safe Disconnect on remote phone', async () => {
+    mockIsLikelyRemoteOrigin.mockReturnValue(true)
+    mockApiFetch.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+
+    const switchListener = vi.fn()
+    window.addEventListener('youros-session-switch', switchListener)
+
+    try {
+      renderSettings()
+
+      // Codex tab replaces ChatGPT plan OAuth with Connect on your Mac
+      fireEvent.click(screen.getByTestId('provider-tab-codex'))
+      expect(screen.getByTestId('codex-remote-connect-note')).toHaveTextContent('Connect on your Mac')
+      expect(screen.queryByRole('button', { name: 'Continue with ChatGPT' })).not.toBeInTheDocument()
+
+      // Connected Apps -> Google replaces Connect Google with Connect on your Mac
+      fireEvent.click(screen.getByTestId('pill-google'))
+      expect(await screen.findByTestId('google-remote-connect-note')).toHaveTextContent('Connect on your Mac')
+      expect(screen.queryByTestId('google-connect-btn')).not.toBeInTheDocument()
+
+      // Preferences tab hides PhoneAccessSettings and Delete all data, shows Disconnect card
+      const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+      if (prefBtn) fireEvent.click(prefBtn)
+
+      expect(screen.queryByTestId('phone-access-settings')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('delete-all-data-button')).not.toBeInTheDocument()
+      expect(screen.getByTestId('remote-disconnect-card')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId('disconnect-device-button'))
+
+      await waitFor(() => {
+        expect(mockClearAllRemoteClientState).toHaveBeenCalledTimes(1)
+        expect(switchListener).toHaveBeenCalledTimes(1)
+      })
+      expect(mockApiFetch).toHaveBeenCalledWith('/api/remote-access/logout', { method: 'POST' })
+      expect(api.delete).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('youros-session-switch', switchListener)
+    }
+  })
+
+  it('shows This iPhone disconnect (with APNs unregister) and iOS Push Notifications toggle with PWA duplicate note on native iOS', async () => {
+    mockIsNativeIos.mockReturnValue(true)
+    mockIsLikelyRemoteOrigin.mockReturnValue(true)
+    mockKeychainGet.mockResolvedValue(null)
+    mockApiFetch.mockResolvedValue(new Response(JSON.stringify({ result: 'ok' }), { status: 200 }))
+
+    const switchListener = vi.fn()
+    window.addEventListener('youros-session-switch', switchListener)
+
+    try {
+      renderSettings()
+      const prefBtn = screen.getAllByRole('button').find((b) => b.textContent?.trim() === 'Preferences')
+      if (prefBtn) fireEvent.click(prefBtn)
+
+      expect(screen.queryByTestId('phone-access-settings')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('delete-all-data-button')).not.toBeInTheDocument()
+      expect(screen.getByTestId('remote-disconnect-card')).toHaveTextContent('This iPhone')
+
+      const iosPushToggle = await screen.findByTestId('ios-push-toggle')
+      expect(iosPushToggle).toHaveAttribute('aria-checked', 'false')
+      expect(screen.getByTestId('ios-push-pwa-note')).toHaveTextContent(/Home Screen web app/i)
+
+      // Turn iOS Push ON
+      fireEvent.click(iosPushToggle)
+      await waitFor(() => {
+        expect(mockRegisterNativeApnsPush).toHaveBeenCalledTimes(1)
+        expect(iosPushToggle).toHaveAttribute('aria-checked', 'true')
+      })
+
+      // Turn iOS Push OFF
+      fireEvent.click(iosPushToggle)
+      await waitFor(() => {
+        expect(mockUnregisterNativeApnsPush).toHaveBeenCalledTimes(1)
+        expect(iosPushToggle).toHaveAttribute('aria-checked', 'false')
+      })
+
+      // Disconnect device unregisters APNs, calls logout, clears state, dispatches session switch
+      fireEvent.click(screen.getByTestId('disconnect-device-button'))
+      await waitFor(() => {
+        expect(mockUnregisterNativeApnsPush).toHaveBeenCalledTimes(2)
+        expect(mockClearAllRemoteClientState).toHaveBeenCalledTimes(1)
+        expect(switchListener).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      window.removeEventListener('youros-session-switch', switchListener)
+    }
   })
 })

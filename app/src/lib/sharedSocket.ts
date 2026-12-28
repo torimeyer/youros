@@ -1,4 +1,13 @@
 import { reportError } from './reportError'
+import { isDemoMode } from './demoMode'
+import {
+  getServerOrigin,
+  getSessionEpoch,
+  isNativeIos,
+  resolveWsUrl,
+} from './serverOrigin'
+import { onAppResume } from './nativeBridge'
+import { apiFetch } from './remoteCsrf'
 
 /**
  * Shared, reference-counted WebSocket manager.
@@ -13,7 +22,7 @@ import { reportError } from './reportError'
  * sockets plus their keepalive traffic were enough to saturate the
  * single-threaded backend and stop it answering new requests.
  *
- * The fix: there is exactly ONE socket per channel (keyed by its path).
+ * The fix: there is exactly ONE socket per (origin, channelPath).
  * The first listener opens it, every later listener shares it, and it is
  * closed only when the last listener goes away. Reconnect timing lives
  * here too, so a reconnect can never leak a second live socket for the
@@ -27,11 +36,17 @@ type Listener = {
 }
 
 type Channel = {
-  url: string
+  key: string
+  path: string
+  epoch: number
   ws: WebSocket | null
   listeners: Set<Listener>
   reconnectTimer: ReturnType<typeof setTimeout> | null
   needsReconnect: boolean
+  // Single shared in-flight ticket fetch promise for this channel + epoch
+  // so simultaneous subscribers never request duplicate WS tickets.
+  pendingTicket: Promise<string | null> | null
+  connectGen: number
   // True once the last listener has unsubscribed and the channel is being
   // torn down. Guards against a queued reconnect re-opening a dead channel.
   closing: boolean
@@ -56,10 +71,30 @@ function isDocumentHidden(): boolean {
   return typeof document !== 'undefined' && Boolean(document.hidden)
 }
 
-// One entry per channel path. A channel exists only while it has at least
+function buildChannelKey(path: string): string {
+  return `${getServerOrigin() || 'web'}|${path}`
+}
+
+// One entry per "${origin}|${channelPath}". A channel exists only while it has at least
 // one listener; it is deleted from the map when the final listener leaves.
 const channels = new Map<string, Channel>()
 let visibilityListenerAttached = false
+let appResumeUnsubscribe: (() => void) | null = null
+
+function resumeChannels() {
+  for (const ch of channels.values()) {
+    if (
+      !ch.closing &&
+      ch.listeners.size > 0 &&
+      ch.ws === null &&
+      ch.pendingTicket === null &&
+      (ch.needsReconnect || ch.reconnectTimer !== null)
+    ) {
+      ch.needsReconnect = false
+      openSocket(ch)
+    }
+  }
+}
 
 function onDocumentVisibilityChange() {
   if (isDocumentHidden()) {
@@ -74,28 +109,70 @@ function onDocumentVisibilityChange() {
   }
 
   for (const ch of channels.values()) {
-    if (!ch.closing && ch.listeners.size > 0 && ch.ws === null && ch.needsReconnect) {
+    if (
+      !ch.closing &&
+      ch.listeners.size > 0 &&
+      ch.ws === null &&
+      ch.pendingTicket === null &&
+      ch.needsReconnect
+    ) {
       ch.needsReconnect = false
       openSocket(ch)
     }
   }
 }
 
-function ensureVisibilityListener() {
-  if (visibilityListenerAttached || typeof document === 'undefined') return
-  document.addEventListener('visibilitychange', onDocumentVisibilityChange)
-  visibilityListenerAttached = true
+function ensureLifecycleListeners() {
+  if (!visibilityListenerAttached && typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onDocumentVisibilityChange)
+    visibilityListenerAttached = true
+  }
+  if (!appResumeUnsubscribe && isNativeIos()) {
+    appResumeUnsubscribe = onAppResume(() => {
+      resumeChannels()
+    })
+  }
 }
 
-function removeVisibilityListenerIfIdle() {
-  if (!visibilityListenerAttached || channels.size > 0 || typeof document === 'undefined') return
-  document.removeEventListener('visibilitychange', onDocumentVisibilityChange)
-  visibilityListenerAttached = false
+function removeLifecycleListenersIfIdle() {
+  if (channels.size > 0) return
+  if (visibilityListenerAttached && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onDocumentVisibilityChange)
+    visibilityListenerAttached = false
+  }
+  if (appResumeUnsubscribe) {
+    appResumeUnsubscribe()
+    appResumeUnsubscribe = null
+  }
 }
 
-function wsUrl(path: string): string {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${protocol}//${window.location.host}${path}`
+async function fetchWsTicketForChannel(channel: Channel): Promise<string | null> {
+  if (channel.pendingTicket) {
+    return channel.pendingTicket
+  }
+  const requestPromise = (async (): Promise<string | null> => {
+    const res = await apiFetch('/api/remote-access/ws-ticket', {
+      method: 'POST',
+    })
+    if (!res.ok) {
+      throw new Error(`WS ticket HTTP ${res.status}`)
+    }
+    const data = (await res.json()) as { ticket?: unknown }
+    const ticket = typeof data?.ticket === 'string' ? data.ticket.trim() : ''
+    if (!ticket) {
+      throw new Error('Missing WS ticket')
+    }
+    return ticket
+  })()
+
+  channel.pendingTicket = requestPromise
+  try {
+    return await requestPromise
+  } finally {
+    if (channel.pendingTicket === requestPromise) {
+      channel.pendingTicket = null
+    }
+  }
 }
 
 function scheduleReconnect(channel: Channel) {
@@ -104,7 +181,8 @@ function scheduleReconnect(channel: Channel) {
   // can be pending per channel, so a reconnect can never spawn a second
   // socket.
   if (channel.closing || channel.listeners.size === 0) return
-  ensureVisibilityListener()
+  if (channel.epoch !== getSessionEpoch() || channels.get(channel.key) !== channel) return
+  ensureLifecycleListeners()
   if (isDocumentHidden()) {
     if (channel.reconnectTimer !== null) {
       clearTimeout(channel.reconnectTimer)
@@ -125,29 +203,20 @@ function scheduleReconnect(channel: Channel) {
   }, RECONNECT_MS)
 }
 
-function openSocket(channel: Channel) {
-  if (channel.closing) return
-  // Never hold two live sockets for one channel. If one already exists in
-  // a non-closed state, reuse it.
+function attachSocket(channel: Channel, socketUrl: string) {
   if (
-    channel.ws &&
-    (channel.ws.readyState === wsOpenState() ||
-      channel.ws.readyState === wsConnectingState())
+    channel.closing ||
+    channel.epoch !== getSessionEpoch() ||
+    channels.get(channel.key) !== channel
   ) {
     return
   }
 
-  if (channel.reconnectTimer !== null) {
-    clearTimeout(channel.reconnectTimer)
-    channel.reconnectTimer = null
-  }
-  channel.needsReconnect = false
-
   let ws: WebSocket
   try {
-    ws = new WebSocket(wsUrl(channel.url))
+    ws = new WebSocket(socketUrl)
   } catch (e) {
-    reportError(`Shared socket connect error (${channel.url})`, e)
+    reportError(`Shared socket connect error (${channel.path})`, e)
     for (const l of Array.from(channel.listeners)) l.onClose?.()
     scheduleReconnect(channel)
     return
@@ -157,7 +226,12 @@ function openSocket(channel: Channel) {
   ws.onopen = () => {
     // A late-arriving open for a socket we already replaced or are tearing
     // down should not notify listeners.
-    if (channel.ws !== ws || channel.closing) {
+    if (
+      channel.ws !== ws ||
+      channel.closing ||
+      channel.epoch !== getSessionEpoch() ||
+      channels.get(channel.key) !== channel
+    ) {
       try {
         ws.close()
       } catch {
@@ -169,7 +243,7 @@ function openSocket(channel: Channel) {
   }
 
   ws.onmessage = (event: MessageEvent) => {
-    if (channel.ws !== ws) return
+    if (channel.ws !== ws || channel.epoch !== getSessionEpoch()) return
     let parsed: unknown
     try {
       parsed = JSON.parse(event.data)
@@ -195,9 +269,73 @@ function openSocket(channel: Channel) {
   }
 }
 
+function openSocket(channel: Channel) {
+  if (channel.closing || isDemoMode()) return
+  if (channel.epoch !== getSessionEpoch() || channels.get(channel.key) !== channel) return
+  // Never hold two live sockets for one channel. If one already exists in
+  // a non-closed state, reuse it.
+  if (
+    channel.ws &&
+    (channel.ws.readyState === wsOpenState() ||
+      channel.ws.readyState === wsConnectingState())
+  ) {
+    return
+  }
+  // If a WS ticket fetch is already in flight for this channel, wait for it
+  // instead of issuing a second ticket or opening a duplicate socket.
+  if (channel.pendingTicket !== null) {
+    return
+  }
+
+  if (channel.reconnectTimer !== null) {
+    clearTimeout(channel.reconnectTimer)
+    channel.reconnectTimer = null
+  }
+  channel.needsReconnect = false
+
+  if (!isNativeIos()) {
+    attachSocket(channel, resolveWsUrl(channel.path))
+    return
+  }
+
+  if (!getServerOrigin()) {
+    return
+  }
+
+  const gen = ++channel.connectGen
+  const epoch = channel.epoch
+  void fetchWsTicketForChannel(channel)
+    .then((ticket) => {
+      if (
+        channel.closing ||
+        channel.connectGen !== gen ||
+        getSessionEpoch() !== epoch ||
+        channels.get(channel.key) !== channel
+      ) {
+        return
+      }
+      attachSocket(channel, resolveWsUrl(channel.path, ticket))
+    })
+    .catch((e) => {
+      if (
+        channel.closing ||
+        channel.connectGen !== gen ||
+        getSessionEpoch() !== epoch ||
+        channels.get(channel.key) !== channel
+      ) {
+        return
+      }
+      reportError(`Shared socket ticket error (${channel.path})`, e)
+      for (const l of Array.from(channel.listeners)) l.onClose?.()
+      scheduleReconnect(channel)
+    })
+}
+
 function teardownChannel(channel: Channel) {
   channel.closing = true
   channel.needsReconnect = false
+  channel.connectGen += 1
+  channel.pendingTicket = null
   if (channel.reconnectTimer !== null) {
     clearTimeout(channel.reconnectTimer)
     channel.reconnectTimer = null
@@ -223,29 +361,58 @@ function teardownChannel(channel: Channel) {
       }
     }
   }
-  channels.delete(channel.url)
-  removeVisibilityListenerIfIdle()
+  if (channels.get(channel.key) === channel) {
+    channels.delete(channel.key)
+  }
+  removeLifecycleListenersIfIdle()
+}
+
+/**
+ * Immediately close every shared WebSocket, cancel all reconnect timers,
+ * and discard any pending ticket fetches (used on Mac switch or revocation).
+ */
+export function closeAllSharedSockets(): void {
+  for (const ch of Array.from(channels.values())) {
+    teardownChannel(ch)
+  }
+  channels.clear()
+  removeLifecycleListenersIfIdle()
 }
 
 /**
  * Subscribe to a shared channel. Returns an unsubscribe function.
  *
- * The first subscriber to a path opens the socket; later subscribers
+ * The first subscriber to a (origin, path) opens the socket; later subscribers
  * share it. The socket closes when the last subscriber unsubscribes.
  */
 export function subscribeSharedSocket(path: string, listener: Listener): () => void {
-  let channel = channels.get(path)
+  if (isDemoMode()) {
+    return () => {}
+  }
+
+  const key = buildChannelKey(path)
+  const epoch = getSessionEpoch()
+  let channel = channels.get(key)
+  if (channel && channel.epoch !== epoch) {
+    teardownChannel(channel)
+    channel = undefined
+  }
+
   if (!channel) {
     channel = {
-      url: path,
+      key,
+      path,
+      epoch,
       ws: null,
       listeners: new Set(),
       reconnectTimer: null,
       needsReconnect: false,
+      pendingTicket: null,
+      connectGen: 0,
       closing: false,
     }
-    channels.set(path, channel)
-    ensureVisibilityListener()
+    channels.set(key, channel)
+    ensureLifecycleListeners()
     channel.listeners.add(listener)
     openSocket(channel)
   } else {
@@ -264,15 +431,14 @@ export function subscribeSharedSocket(path: string, listener: Listener): () => v
     }
   }
 
+  const subscribedChannel = channel
   let unsubscribed = false
   return () => {
     if (unsubscribed) return
     unsubscribed = true
-    const ch = channels.get(path)
-    if (!ch) return
-    ch.listeners.delete(listener)
-    if (ch.listeners.size === 0) {
-      teardownChannel(ch)
+    subscribedChannel.listeners.delete(listener)
+    if (subscribedChannel.listeners.size === 0) {
+      teardownChannel(subscribedChannel)
     }
   }
 }
@@ -285,9 +451,5 @@ export function _activeChannelCount(): number {
 
 // Test-only: reset all channel state between tests.
 export function _resetSharedSockets(): void {
-  for (const ch of Array.from(channels.values())) {
-    teardownChannel(ch)
-  }
-  channels.clear()
-  removeVisibilityListenerIfIdle()
+  closeAllSharedSockets()
 }

@@ -4,6 +4,7 @@ import FocusDigestModal from './FocusDigestModal'
 import type { FocusDigestData } from './FocusDigestModal'
 import QuickCaptureModal from './QuickCaptureModal'
 import { api } from '../lib/api'
+import { apiFetch } from '../lib/remoteCsrf'
 import { useAppStore } from '../stores/app'
 import { useNotificationStore } from '../stores/notifications'
 import { useNotificationsStore } from '../stores/notificationsStore'
@@ -151,8 +152,7 @@ export default function TopBar() {
     let cancelled = false
     async function loadFocusStatus() {
       try {
-        if (typeof fetch !== 'function') return
-        const res = await fetch('/api/focus/status', { credentials: 'same-origin' })
+        const res = await apiFetch('/api/focus/status', { credentials: 'same-origin' })
         if (!res || !res.ok) return
         const status = (await res.json()) as FocusStatus
         if (cancelled || !status || typeof status !== 'object') return
@@ -376,12 +376,12 @@ export default function TopBar() {
     {/* Flow spacer: same height as the fixed header so page content never
         slides underneath it. Pages must NOT add their own top padding for
         the TopBar offset. This spacer is the single source of truth. */}
-    <div className="h-14 sm:h-16 shrink-0" aria-hidden="true" data-testid="topbar-spacer" />
+    <div className="h-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:h-[calc(4rem+env(safe-area-inset-top,0px))] shrink-0" aria-hidden="true" data-testid="topbar-spacer" />
     <header
-      className={`fixed top-0 h-14 sm:h-16 bg-white dark:bg-slate-950/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/50 flex items-center justify-between z-40 ${
+      className={`fixed top-0 h-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:h-[calc(4rem+env(safe-area-inset-top,0px))] pt-[env(safe-area-inset-top,0px)] bg-white dark:bg-slate-950/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/50 flex items-center justify-between z-40 ${
         sidebarPosition === 'right'
-          ? 'pl-4 sm:pl-8 pr-16 lg:pr-8'
-          : 'pl-16 pr-4 sm:pr-8 lg:pl-8'
+          ? 'pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pl-[max(2rem,env(safe-area-inset-left,0px))] pr-[max(4rem,calc(1rem+env(safe-area-inset-right,0px)))] lg:pr-8'
+          : 'pl-[max(4rem,calc(1rem+env(safe-area-inset-left,0px)))] lg:pl-8 pr-[max(1rem,env(safe-area-inset-right,0px))] sm:pr-[max(2rem,env(safe-area-inset-right,0px))]'
       } ${isResizing || isSidebarResizing ? '' : 'transition-[left,right] duration-200'}`}
       style={{
         left: isDesktop

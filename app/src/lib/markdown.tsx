@@ -1,4 +1,6 @@
 import React from 'react'
+import { isNativeIos } from './serverOrigin'
+import { openExternalUrl } from './nativeBridge'
 
 // Only allow links we know are safe to click. Prevents javascript: and data:
 // URLs from slipping into the rendered DOM when a model produces suspicious
@@ -9,6 +11,10 @@ function isSafeLinkHref(href: string): boolean {
   if (/^(https?:|mailto:|tel:)/i.test(trimmed)) return true
   if (trimmed.startsWith('/') || trimmed.startsWith('#')) return true
   return false
+}
+
+function isExternalLinkHref(href: string): boolean {
+  return /^(https?:|mailto:|tel:)/i.test(href.trim())
 }
 
 // Apply inline markdown: [text](url), **bold**, *italic*, `code`
@@ -24,12 +30,23 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       if (linkMatch) {
         const [, label, href] = linkMatch
         if (isSafeLinkHref(href)) {
+          const isExternal = isExternalLinkHref(href)
           return (
             <a
               key={`${keyPrefix}-a${i}`}
               href={href}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={
+                isExternal
+                  ? (e) => {
+                      if (isNativeIos()) {
+                        e.preventDefault()
+                        void openExternalUrl(href)
+                      }
+                    }
+                  : undefined
+              }
               className="text-blue-400 hover:text-blue-300 underline"
             >
               {label}
