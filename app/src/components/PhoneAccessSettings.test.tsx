@@ -54,7 +54,7 @@ describe('PhoneAccessSettings', () => {
 
     expect(screen.getByText('Phone & iPad Access')).toBeInTheDocument();
     expect(
-      screen.getByText(/Turning on Tailscale HTTPS lists your Mac's tailnet name/i),
+      screen.getByText(/Turning on Tailscale HTTPS lists your computer's tailnet name/i),
     ).toBeInTheDocument();
     expect(
       screen.getByText(/tailscale serve --bg http:\/\/127\.0\.0\.1:8010/),

@@ -43,7 +43,7 @@ export function DemoModeBanner({ onPairMac, className = '' }: DemoModeBannerProp
           onClick={handlePair}
           className="inline-flex min-h-[24px] items-center rounded-full bg-amber-600 px-2.5 py-0.5 text-xs font-semibold text-white transition-colors hover:bg-amber-700 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400 cursor-pointer"
         >
-          Pair your Mac
+          Pair your computer
         </button>
       </div>
     </div>

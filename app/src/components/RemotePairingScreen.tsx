@@ -51,13 +51,13 @@ function storeCsrfToken(token: string): void {
 function capabilityErrorMessage(status: Exclude<MacCapabilitiesStatus, 'ok'>): string {
   switch (status) {
     case 'unreachable':
-      return 'Your Mac may be asleep, Phone Access may be off, or yourOS on your Mac may need an update.';
+      return 'Your computer may be asleep, Phone Access may be off, or yourOS on your computer may need an update.';
     case 'mac_outdated':
-      return 'Update yourOS on your Mac to pair with the iOS app.';
+      return 'Update yourOS on your computer to pair with the iOS app.';
     case 'app_outdated':
-      return 'Update the yourOS iOS app from the App Store to match your Mac.';
+      return 'Update the yourOS iOS app from the App Store to match your computer.';
     case 'disabled':
-      return 'Turn on Phone Access in Settings on your Mac first.';
+      return 'Turn on Phone Access in Settings on your computer first.';
   }
 }
 
@@ -162,7 +162,7 @@ export function RemotePairingScreen({
         }
 
         if (res.status === 401) {
-          setError('That pairing code is invalid or expired. Generate a new code on your Mac.');
+          setError('That pairing code is invalid or expired. Generate a new code on your computer.');
           return;
         }
 
@@ -174,7 +174,7 @@ export function RemotePairingScreen({
       const sessionToken =
         typeof session.session_token === 'string' ? session.session_token.trim() : '';
       if (!sessionToken) {
-        setError('Update yourOS on your Mac to pair with the iOS app.');
+        setError('Update yourOS on your computer to pair with the iOS app.');
         return;
       }
 
@@ -183,7 +183,7 @@ export function RemotePairingScreen({
       storeCsrfToken(session.csrf_token);
       onPaired?.(session);
     } catch {
-      setError('Your Mac may be asleep, Phone Access may be off, or yourOS on your Mac may need an update.');
+      setError('Your computer may be asleep, Phone Access may be off, or yourOS on your computer may need an update.');
     } finally {
       setSubmitting(false);
     }
@@ -200,7 +200,7 @@ export function RemotePairingScreen({
       const parsed = parsePairingPayload(raw);
       if (!parsed) {
         setError(
-          'That QR code is not a valid yourOS pairing code. Generate a new code in Settings on your Mac.',
+          'That QR code is not a valid yourOS pairing code. Generate a new code in Settings on your computer.',
         );
         return;
       }
@@ -299,7 +299,7 @@ export function RemotePairingScreen({
         if (res.status === 401) {
           setError(
             detail ||
-              'That pairing code is invalid or expired. Generate a new code on your Mac.',
+              'That pairing code is invalid or expired. Generate a new code on your computer.',
           );
           return;
         }
@@ -313,7 +313,7 @@ export function RemotePairingScreen({
       onPaired?.(session);
     } catch {
       setError(
-        'Could not reach your Mac. Make sure your Mac is awake and Tailscale is connected.',
+        'Could not reach your computer. Make sure your computer is awake and Tailscale is connected.',
       );
     } finally {
       setSubmitting(false);
@@ -350,8 +350,8 @@ export function RemotePairingScreen({
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400">
               {nativeIos
-                ? 'Scan the QR code in yourOS Settings on your Mac, or enter your Mac address and 6-digit pairing code.'
-                : 'Enter the 6-digit single-use pairing code shown in yourOS Settings on your Mac.'}
+                ? 'Scan the QR code in yourOS Settings on your computer, or enter your computer address and 6-digit pairing code.'
+                : 'Enter the 6-digit single-use pairing code shown in yourOS Settings on your computer.'}
             </p>
           </div>
         </div>
@@ -384,7 +384,7 @@ export function RemotePairingScreen({
               >
                 <div className="space-y-1">
                   <p className="text-xs font-semibold uppercase tracking-wide text-indigo-800 dark:text-indigo-300">
-                    Confirm your Mac
+                    Confirm your computer
                   </p>
                   <p className="text-sm font-semibold text-slate-900 dark:text-white">
                     {pendingQr.macName}
@@ -412,7 +412,7 @@ export function RemotePairingScreen({
                     onClick={() => void handleConfirmQrPair()}
                     className="flex-1 min-h-[44px] rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 text-white text-sm font-semibold px-4 py-2 shadow-sm shadow-blue-600/20 transition-all cursor-pointer disabled:cursor-not-allowed"
                   >
-                    {submitting ? 'Pairing...' : 'Pair with this Mac'}
+                    {submitting ? 'Pairing...' : 'Pair with this computer'}
                   </button>
                   <button
                     type="button"
@@ -443,7 +443,7 @@ export function RemotePairingScreen({
                 htmlFor="remote-mac-origin"
                 className="block text-sm font-medium text-slate-700 dark:text-slate-300"
               >
-                Mac Tailscale HTTPS address
+                Tailscale HTTPS address
               </label>
               <input
                 id="remote-mac-origin"
@@ -460,7 +460,7 @@ export function RemotePairingScreen({
                   if (error) setError(null);
                 }}
                 disabled={submitting}
-                aria-label="Mac Tailscale HTTPS address"
+                aria-label="Tailscale HTTPS address"
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-base text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60 transition-colors"
               />
             </div>
@@ -547,7 +547,7 @@ export function RemotePairingScreen({
             <span>Try Demo Mode</span>
           </button>
           <p className="text-xs text-slate-600 dark:text-slate-400">
-            Explore yourOS with sample tasks, agents, and chat without connecting a Mac.
+            Explore yourOS with sample tasks, agents, and chat without connecting a computer.
           </p>
         </div>
       </div>

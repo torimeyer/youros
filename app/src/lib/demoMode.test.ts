@@ -223,7 +223,7 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(JSON.stringify(snapshotLocalStorage())).toBe(beforeStorage)
   })
 
-  it('renders DemoModeBanner as a slim full-width top bar, sets --demo-banner-offset, and exits Demo Mode when Pair your Mac is clicked', () => {
+  it('renders DemoModeBanner as a slim full-width top bar, sets --demo-banner-offset, and exits Demo Mode when Pair your computer is clicked', () => {
     const beforeStorage = JSON.stringify(snapshotLocalStorage())
     const onPairMac = vi.fn()
     enterDemoMode()

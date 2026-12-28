@@ -454,7 +454,7 @@ export default function App() {
       })
       setRemoteRevokedMessage(
         detail?.message ||
-          'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your Mac.',
+          'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your computer.',
       )
       setRemoteSession({
         is_remote: true,
@@ -559,10 +559,10 @@ export default function App() {
       >
         <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-6 sm:p-8 space-y-4 text-center">
           <h1 className="text-xl font-semibold text-slate-900 dark:text-white">
-            Could not read your saved Mac connection
+            Could not read your saved computer connection
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Unlock your device and try again, pair a Mac again, or explore Demo Mode while offline.
+            Unlock your device and try again, pair a computer again, or explore Demo Mode while offline.
           </p>
           <div className="flex flex-col gap-2 pt-1">
             <button
@@ -577,7 +577,7 @@ export default function App() {
               onClick={() => void handleKeychainPairMac()}
               className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
             >
-              Pair a Mac
+              Pair a computer
             </button>
             <button
               type="button"
@@ -620,10 +620,10 @@ export default function App() {
         >
           <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-6 sm:p-8 space-y-4 text-center">
             <h1 className="text-xl font-semibold text-slate-900 dark:text-white">
-              Connecting to your Mac...
+              Connecting to your computer...
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              Your Mac is taking longer than usual to respond. Check that Tailscale is connected and your Mac is awake, then try again.
+              Your computer is taking longer than usual to respond. Check that Tailscale is connected and your computer is awake, then try again.
             </p>
             <div className="flex flex-col gap-2 pt-1">
               <button
@@ -638,7 +638,7 @@ export default function App() {
                 onClick={() => void handleSwitchMac()}
                 className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
               >
-                Switch Mac
+                Switch computer
               </button>
               <button
                 type="button"
@@ -662,12 +662,12 @@ export default function App() {
         >
           <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-6 sm:p-8 space-y-4 text-center">
             <h1 className="text-xl font-semibold text-slate-900 dark:text-white">
-              {isMacOutdated ? 'Update yourOS on your Mac' : 'Update this app'}
+              {isMacOutdated ? 'Update yourOS on your computer' : 'Update this app'}
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400">
               {isMacOutdated
-                ? 'Your Mac is running an older version of yourOS that does not match this iOS app yet. Update yourOS on your Mac, then try connecting again.'
-                : 'Your Mac is running a newer version of yourOS. Update this app from the App Store to stay connected.'}
+                ? 'Your computer is running an older version of yourOS that does not match this iOS app yet. Update yourOS on your computer, then try connecting again.'
+                : 'Your computer is running a newer version of yourOS. Update this app from the App Store to stay connected.'}
             </p>
             <div className="flex flex-col gap-2 pt-1">
               <button
@@ -682,7 +682,7 @@ export default function App() {
                 onClick={() => void handleSwitchMac()}
                 className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
               >
-                Switch Mac
+                Switch computer
               </button>
               <button
                 type="button"
@@ -705,10 +705,10 @@ export default function App() {
         >
           <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-6 sm:p-8 space-y-4 text-center">
             <h1 className="text-xl font-semibold text-slate-900 dark:text-white">
-              Phone access is turned off on your Mac
+              Phone access is turned off on your computer
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              Open yourOS Settings on your Mac and turn on Phone &amp; iPad Access to reconnect from this device.
+              Open yourOS Settings on your computer and turn on Phone &amp; iPad Access to reconnect from this device.
             </p>
             <div className="flex flex-col gap-2 pt-1">
               <button
@@ -723,7 +723,7 @@ export default function App() {
                 onClick={() => void handleSwitchMac()}
                 className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
               >
-                Switch Mac
+                Switch computer
               </button>
               <button
                 type="button"
@@ -835,7 +835,7 @@ export default function App() {
           className="fixed top-[calc(env(safe-area-inset-top,0px)+0.35rem)] left-1/2 -translate-x-1/2 z-[70] max-w-[calc(100vw-1.5rem)] shadow-lg rounded-full border border-amber-300 dark:border-amber-700/80 bg-amber-50/95 dark:bg-amber-950/95 backdrop-blur-md text-amber-900 dark:text-amber-100 px-3.5 py-1.5 text-xs flex items-center justify-center gap-2"
         >
           <span className="truncate">
-            Your pairing expires in {expiringSoonDays === 1 ? '1 day' : `${expiringSoonDays} days`}. Generate a new pairing code on your Mac soon to stay connected.
+            Your pairing expires in {expiringSoonDays === 1 ? '1 day' : `${expiringSoonDays} days`}. Generate a new pairing code on your computer soon to stay connected.
           </span>
           <button
             type="button"

@@ -48,32 +48,32 @@ export function MacAvailabilityBanner({
 
   switch (status) {
     case 'mac_asleep':
-      title = 'Your Mac appears to be asleep or offline';
+      title = 'Your computer appears to be asleep or offline';
       description = formattedLastSeen
-        ? `Last seen ${formattedLastSeen}. Wake your Mac to reconnect.`
-        : 'Wake your Mac to reconnect and resume live updates.';
+        ? `Last seen ${formattedLastSeen}. Wake your computer to reconnect.`
+        : 'Wake your computer to reconnect and resume live updates.';
       break;
     case 'reconnecting':
-      title = 'Reconnecting to your Mac...';
+      title = 'Reconnecting to your computer...';
       description =
-        'yourOS may be restarting on your Mac. This usually takes a few seconds.';
+        'yourOS may be restarting on your computer. This usually takes a few seconds.';
       toneClasses =
         'border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 text-blue-950 dark:text-blue-100';
       break;
     case 'backend_stopped':
-      title = 'yourOS is not running on your Mac';
+      title = 'yourOS is not running on your computer';
       description =
-        'Open your Mac and start yourOS, then check again once the app is running.';
+        'Open your computer and start yourOS, then check again once the app is running.';
       break;
     case 'tailscale_disconnected':
       title = 'Tailscale is not connected';
       description =
-        'Open the Tailscale app on this device and on your Mac, confirm both are connected, and try again.';
+        'Open the Tailscale app on this device and on your computer, confirm both are connected, and try again.';
       break;
     case 'revoked':
       title = 'This device was disconnected';
       description =
-        'Access for this device was revoked from yourOS Settings on your Mac. Pair again to reconnect.';
+        'Access for this device was revoked from yourOS Settings on your computer. Pair again to reconnect.';
       toneClasses =
         'border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-red-950 dark:text-red-100';
       break;

@@ -238,19 +238,19 @@ describe('RemotePairingScreen', () => {
   it.each([
     [
       'unreachable',
-      'Your Mac may be asleep, Phone Access may be off, or yourOS on your Mac may need an update.',
+      'Your computer may be asleep, Phone Access may be off, or yourOS on your computer may need an update.',
     ],
     [
       'mac_outdated',
-      'Update yourOS on your Mac to pair with the iOS app.',
+      'Update yourOS on your computer to pair with the iOS app.',
     ],
     [
       'app_outdated',
-      'Update the yourOS iOS app from the App Store to match your Mac.',
+      'Update the yourOS iOS app from the App Store to match your computer.',
     ],
     [
       'disabled',
-      'Turn on Phone Access in Settings on your Mac first.',
+      'Turn on Phone Access in Settings on your computer first.',
     ],
   ] as const)(
     'shows exact plain-English capability error for status=%s on native iOS',
@@ -286,7 +286,7 @@ describe('RemotePairingScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pair device' }))
 
     expect(await screen.findByTestId('remote-pairing-error')).toHaveTextContent(
-      'That pairing code is invalid or expired. Generate a new code on your Mac.',
+      'That pairing code is invalid or expired. Generate a new code on your computer.',
     )
     expect(mockSaveNativePairing).not.toHaveBeenCalled()
   })

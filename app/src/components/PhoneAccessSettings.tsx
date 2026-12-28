@@ -424,7 +424,7 @@ export function PhoneAccessSettings() {
             Phone &amp; iPad Access
           </h3>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-            Your Mac hosts yourOS. Connect privately from your iPhone or iPad through Tailscale, without running a separate yourOS cloud server. Turning on Tailscale HTTPS lists your Mac&apos;s tailnet name in a public certificate log.
+            Your computer hosts yourOS. Connect privately from your iPhone or iPad through Tailscale, without running a separate yourOS cloud server. Turning on Tailscale HTTPS lists your computer&apos;s tailnet name in a public certificate log.
           </p>
         </div>
 
@@ -489,7 +489,7 @@ export function PhoneAccessSettings() {
           htmlFor="tailscale-hostname-input"
           className="block text-sm font-medium text-slate-800 dark:text-slate-200"
         >
-          Mac Tailscale hostname
+          Tailscale hostname
         </label>
         <div className="flex flex-col sm:flex-row gap-2">
           <input
@@ -519,10 +519,10 @@ export function PhoneAccessSettings() {
         </h4>
         <ol className="list-decimal list-inside space-y-2 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
           <li>
-            Install Tailscale on your Mac and iPhone or iPad, and enable MagicDNS and HTTPS certificates in Tailscale settings.
+            Install Tailscale on your computer and iPhone or iPad, and enable MagicDNS and HTTPS certificates in Tailscale settings.
           </li>
           <li>
-            On your Mac, run{' '}
+            On your computer, run{' '}
             <code className="rounded bg-slate-200/80 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[11px]">
               tailscale serve --bg http://127.0.0.1:{remotePort}
             </code>{' '}

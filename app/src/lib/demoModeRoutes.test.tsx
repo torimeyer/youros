@@ -147,7 +147,7 @@ describe('Demo Mode route smoke test', () => {
     globalThis.fetch = originalFetch
   })
 
-  it('renders DemoModeBanner as a fixed z-[70] overlay and exits Demo Mode cleanly on Pair your Mac', () => {
+  it('renders DemoModeBanner as a fixed z-[70] overlay and exits Demo Mode cleanly on Pair your computer', () => {
     enterDemoMode()
     expect(isDemoMode()).toBe(true)
 

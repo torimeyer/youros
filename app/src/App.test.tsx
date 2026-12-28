@@ -423,7 +423,7 @@ describe('App native iOS boot, compatibility, Demo Mode, expiry notice, and APNs
     expect(callOrder).toEqual(['hydrateNativeAuth', 'fetchRemoteSession'])
   })
 
-  it('shows Switch Mac and Try Demo Mode buttons on connection_error screen and dispatches youros-session-switch on Switch Mac', async () => {
+  it('shows Switch computer and Try Demo Mode buttons on connection_error screen and dispatches youros-session-switch on Switch computer', async () => {
     mockIsNativeIos.mockReturnValue(true)
     mockFetchRemoteSession.mockResolvedValue({
       is_remote: true,
@@ -442,10 +442,10 @@ describe('App native iOS boot, compatibility, Demo Mode, expiry notice, and APNs
 
       expect(await screen.findByTestId('remote-connecting-screen')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Switch Mac' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Switch computer' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Try Demo Mode' })).toBeInTheDocument()
 
-      fireEvent.click(screen.getByRole('button', { name: 'Switch Mac' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Switch computer' }))
 
       expect(await screen.findByTestId('remote-pairing-screen')).toBeInTheDocument()
       expect(mockClearAllRemoteClientState).toHaveBeenCalledTimes(1)
@@ -468,8 +468,8 @@ describe('App native iOS boot, compatibility, Demo Mode, expiry notice, and APNs
 
     const { unmount } = render(<App />)
     const macScreen = await screen.findByTestId('remote-incompatible-screen')
-    expect(macScreen).toHaveTextContent('Update yourOS on your Mac')
-    expect(screen.getByRole('button', { name: 'Switch Mac' })).toBeInTheDocument()
+    expect(macScreen).toHaveTextContent('Update yourOS on your computer')
+    expect(screen.getByRole('button', { name: 'Switch computer' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Try Demo Mode' })).toBeInTheDocument()
     unmount()
 
@@ -511,7 +511,7 @@ describe('App native iOS boot, compatibility, Demo Mode, expiry notice, and APNs
     expect(screen.queryByTestId('pairing-expiry-notice')).not.toBeInTheDocument()
   })
 
-  it('mounts DemoModeBanner when entering Demo Mode and returns to Pairing on Pair your Mac', async () => {
+  it('mounts DemoModeBanner when entering Demo Mode and returns to Pairing on Pair your computer', async () => {
     mockIsNativeIos.mockReturnValue(true)
     mockFetchRemoteSession.mockImplementation(async () => ({
       is_remote: true,
@@ -647,13 +647,13 @@ describe('App native iOS boot, compatibility, Demo Mode, expiry notice, and APNs
 
     const { unmount } = render(<App />)
     const screenEl = await screen.findByTestId('keychain-error-screen')
-    expect(screenEl).toHaveTextContent('Could not read your saved Mac connection')
+    expect(screenEl).toHaveTextContent('Could not read your saved computer connection')
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Pair a Mac' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Pair a computer' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Try Demo Mode' })).toBeInTheDocument()
 
-    // Clicking Pair a Mac recovers cleanly to RemotePairingScreen
-    fireEvent.click(screen.getByRole('button', { name: 'Pair a Mac' }))
+    // Clicking Pair a computer recovers cleanly to RemotePairingScreen
+    fireEvent.click(screen.getByRole('button', { name: 'Pair a computer' }))
     expect(await screen.findByTestId('remote-pairing-screen')).toBeInTheDocument()
     unmount()
 
@@ -665,7 +665,7 @@ describe('App native iOS boot, compatibility, Demo Mode, expiry notice, and APNs
     } as never)
     render(<App />)
     expect(await screen.findByTestId('keychain-error-screen')).toHaveTextContent(
-      'Could not read your saved Mac connection',
+      'Could not read your saved computer connection',
     )
   })
 
@@ -693,7 +693,7 @@ describe('App native iOS boot, compatibility, Demo Mode, expiry notice, and APNs
     }
   })
 
-  it('calls POST /api/remote-access/logout, unregisters APNs, and clears per-Mac chat caches on Switch Mac', async () => {
+  it('calls POST /api/remote-access/logout, unregisters APNs, and clears per-host chat caches on Switch computer', async () => {
     mockIsNativeIos.mockReturnValue(true)
     mockApiFetch.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }))
     localStorage.setItem('myos-chat-messages', JSON.stringify([{ id: '1', role: 'user', content: 'old' }]))
@@ -713,7 +713,7 @@ describe('App native iOS boot, compatibility, Demo Mode, expiry notice, and APNs
     render(<App />)
     expect(await screen.findByTestId('remote-connecting-screen')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Switch Mac' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Switch computer' }))
 
     expect(await screen.findByTestId('remote-pairing-screen')).toBeInTheDocument()
     expect(mockUnregisterNativeApnsPush).toHaveBeenCalledTimes(1)

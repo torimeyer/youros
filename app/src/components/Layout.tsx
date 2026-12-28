@@ -133,7 +133,7 @@ export function Layout() {
               new CustomEvent(REMOTE_REVOKED_EVENT, {
                 detail: {
                   message:
-                    'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your Mac.',
+                    'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your computer.',
                 },
               }),
             )
@@ -161,8 +161,8 @@ export function Layout() {
                 detail: {
                   message:
                     data.enabled === false
-                      ? 'Phone access was turned off on your Mac.'
-                      : 'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your Mac.',
+                      ? 'Phone access was turned off on your computer.'
+                      : 'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your computer.',
                 },
               }),
             )
