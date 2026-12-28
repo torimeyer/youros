@@ -83,7 +83,7 @@ const baseUrl = `http://127.0.0.1:${port}`;
 
 const ROUTES = [
   '/', '/install', '/about', '/claude-code-memory', '/parallel-claude-code-agents',
-  '/claude-and-gemini-together', '/youros-vs-claude-code', '/privacy', '/roadmap',
+  '/claude-and-gemini-together', '/youros-vs-claude-code', '/privacy', '/roadmap', '/support',
 ];
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900 },
@@ -314,6 +314,114 @@ try {
     const copiedText = (await copyBtn.textContent())?.trim();
     fail(`Quick-install Copy button expected "Copied", got "${copiedText}"`);
   }
+
+  // Test homepage quick-start OS switcher (macOS/Linux <-> Windows PowerShell)
+  const winOsBtn = page.locator('[data-os-switch] [data-os-btn="windows"]');
+  await winOsBtn.click();
+  const winCmdVisible = await page.locator('#hero-install-win-cmd').isVisible();
+  const winCmdText = (await page.locator('#hero-install-win-cmd').textContent()) || '';
+  if (winCmdVisible && winCmdText.includes('install.ps1')) {
+    pass('Homepage quick-start switches to Windows PowerShell command');
+  } else {
+    fail('Homepage quick-start Windows switcher failed');
+  }
+  await page.locator('[data-os-switch] [data-os-btn="unix"]').click();
+
+  // Test interactive 5-tab iPhone Companion demo on /
+  const demoErrors = [];
+  const onDemoConsole = (msg) => {
+    if (msg.type() === 'error') demoErrors.push(msg.text());
+  };
+  const onDemoPageError = (err) => demoErrors.push(String(err));
+  page.on('console', onDemoConsole);
+  page.on('pageerror', onDemoPageError);
+
+  const phoneDemo = page.locator('[data-phone-demo]');
+  if (await phoneDemo.isVisible()) {
+    // 1. Chat tab: switch model, quick prompt, approve tool card + toast, reset
+    await phoneDemo.locator('[data-phone-model="codex"]').click();
+    const activeModel = (await phoneDemo.locator('[data-phone-active-model]').textContent())?.trim();
+    if (activeModel === 'Codex') pass('iPhone demo Chat switches active model to Codex');
+    else fail(`iPhone demo Chat expected active model Codex, got "${activeModel}"`);
+
+    const beforeMsgs = await phoneDemo.locator('[data-phone-chat-log] .phone-bubble').count();
+    await phoneDemo.locator('[data-phone-prompt="status"]').click();
+    const afterMsgs = await phoneDemo.locator('[data-phone-chat-log] .phone-bubble').count();
+    if (afterMsgs >= beforeMsgs + 2) pass('iPhone demo Chat quick prompt appends reply');
+    else fail(`iPhone demo Chat quick prompt did not append reply (${beforeMsgs} -> ${afterMsgs})`);
+
+    await phoneDemo.locator('[data-phone-approve]').click();
+    const approvalText = (await phoneDemo.locator('[data-phone-approval-status]').textContent())?.trim() || '';
+    const toastVisible = await phoneDemo.locator('[data-phone-toast]').isVisible();
+    if (approvalText.includes('Approved') && toastVisible) {
+      pass('iPhone demo Chat Tool Approval updates card and shows push toast');
+    } else {
+      fail(`iPhone demo Chat approval failed (status="${approvalText}", toast=${toastVisible})`);
+    }
+    await phoneDemo.locator('[data-phone-reset]').click();
+
+    // 2. Agents tab: Inspect diff, Confirm check, Merge
+    await phoneDemo.locator('[data-phone-tab="agents"]').click();
+    const agentsVisible = await phoneDemo.locator('[data-phone-panel="agents"]').isVisible();
+    await phoneDemo.locator('[data-phone-diff-toggle]').click();
+    const diffVisible = await phoneDemo.locator('[data-phone-diff-view]').isVisible();
+    await phoneDemo.locator('[data-phone-confirm-check]').click();
+    const confirmedText = (await phoneDemo.locator('[data-phone-review-badge]').textContent())?.trim() || '';
+    await phoneDemo.locator('[data-phone-merge]').click();
+    const mergedText = (await phoneDemo.locator('[data-phone-review-badge]').textContent())?.trim() || '';
+    if (agentsVisible && diffVisible && confirmedText.includes('Confirmed by you') && mergedText.includes('Merged')) {
+      pass('iPhone demo Agents tab inspects diff, confirms check, and merges cleanly');
+    } else {
+      fail(`iPhone demo Agents check failed (agents=${agentsVisible}, diff=${diffVisible}, confirmed="${confirmedText}", merged="${mergedText}")`);
+    }
+
+    // 3. Tasks tab: toggle checkbox + add sample task
+    await phoneDemo.locator('[data-phone-tab="tasks"]').click();
+    const counterBefore = (await phoneDemo.locator('[data-phone-task-counter]').textContent())?.trim() || '';
+    await phoneDemo.locator('[data-phone-task-item]').first().click();
+    const counterToggled = (await phoneDemo.locator('[data-phone-task-counter]').textContent())?.trim() || '';
+    const countBeforeAdd = await phoneDemo.locator('[data-phone-task-item]').count();
+    await phoneDemo.locator('[data-phone-add-task]').click();
+    const countAfterAdd = await phoneDemo.locator('[data-phone-task-item]').count();
+    if (counterBefore !== counterToggled && countAfterAdd === countBeforeAdd + 1) {
+      pass('iPhone demo Tasks tab toggles checkboxes and adds sample tasks');
+    } else {
+      fail(`iPhone demo Tasks check failed (counter "${counterBefore}" -> "${counterToggled}", items ${countBeforeAdd} -> ${countAfterAdd})`);
+    }
+
+    // 4. Settings tab: push toggle
+    await phoneDemo.locator('[data-phone-tab="settings"]').click();
+    const pushSwitch = phoneDemo.locator('[data-phone-push-toggle]');
+    const pushBefore = await pushSwitch.getAttribute('aria-checked');
+    await pushSwitch.click();
+    const pushAfter = await pushSwitch.getAttribute('aria-checked');
+    if (pushBefore === 'true' && pushAfter === 'false') {
+      pass('iPhone demo Settings tab toggles Apple Push Notifications');
+    } else {
+      fail(`iPhone demo Settings push toggle failed (${pushBefore} -> ${pushAfter})`);
+    }
+
+    // 5. More tab: tile preview
+    await phoneDemo.locator('[data-phone-tab="more"]').click();
+    await phoneDemo.locator('[data-phone-more-tile="usage"]').click();
+    const previewText = (await phoneDemo.locator('[data-phone-more-preview]').textContent()) || '';
+    if (previewText.includes('Usage')) {
+      pass('iPhone demo More tab updates preview tile cleanly');
+    } else {
+      fail(`iPhone demo More tab preview failed: "${previewText}"`);
+    }
+
+    // Switch back to Chat tab
+    await phoneDemo.locator('[data-phone-tab="chat"]').click();
+  } else {
+    fail('Interactive iPhone Companion demo [data-phone-demo] is missing on /');
+  }
+
+  if (demoErrors.length === 0) pass('iPhone demo interaction produced zero console errors');
+  else fail(`iPhone demo console errors: ${demoErrors.join('; ')}`);
+
+  page.off('console', onDemoConsole);
+  page.off('pageerror', onDemoPageError);
 
   // macOS and Linux share an installer, with distro-specific package help.
   await page.goto(`${baseUrl}/install`, { waitUntil: 'networkidle' });

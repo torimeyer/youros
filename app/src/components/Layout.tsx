@@ -22,6 +22,7 @@ import {
   type RemoteSessionState,
 } from '../lib/remoteCsrf'
 import { clearRemoteSessionData } from '../lib/remoteSessionCleanup'
+import { useDemoMode } from '../lib/demoMode'
 
 const ChatPanel = lazy(() =>
   import('./ChatPanel').then((m) => ({ default: m.ChatPanel }))
@@ -71,6 +72,7 @@ export function Layout() {
   const setChatOpen = useAppStore((s) => s.setChatOpen)
   const showTour = useAppStore((s) => s.showTour)
   const setShowTour = useAppStore((s) => s.setShowTour)
+  const demoMode = useDemoMode()
   const navigate = useNavigate()
 
   useUserActivity()
@@ -340,7 +342,9 @@ export function Layout() {
       <main
         id="main-content"
         data-testid="main-content"
-        className={`min-h-dvh min-w-0 overflow-x-hidden flex flex-col pb-[calc(4rem+env(safe-area-inset-bottom,0px))] lg:pb-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] lg:pl-0 lg:pr-0 ${isResizing || isSidebarResizing ? '' : 'transition-[margin] duration-200'}`}
+        className={`min-h-dvh min-w-0 overflow-x-hidden flex flex-col ${
+          demoMode ? 'pt-[calc(2rem+env(safe-area-inset-top,0px))] ' : ''
+        }pb-[calc(4rem+env(safe-area-inset-bottom,0px))] lg:pb-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] lg:pl-0 lg:pr-0 ${isResizing || isSidebarResizing ? '' : 'transition-[margin] duration-200'}`}
         style={{
           ...(isDesktop ? (sidebarPosition === 'right' ? { marginRight: sidebarWidth } : { marginLeft: sidebarWidth }) : {}),
           ...(chatOpen && isDesktop ? (sidebarPosition === 'right' ? { marginLeft: chatWidth } : { marginRight: chatWidth }) : {}),
@@ -351,7 +355,11 @@ export function Layout() {
             data-testid="layout-banners"
             className={
               !isDesktop && chatOpen
-                ? 'fixed top-[calc(env(safe-area-inset-top,0px)+3.25rem)] left-0 right-0 z-[55] px-3 space-y-2 empty:hidden pointer-events-auto'
+                ? `fixed ${
+                    demoMode
+                      ? 'top-[calc(2rem+env(safe-area-inset-top,0px)+3.25rem)]'
+                      : 'top-[calc(env(safe-area-inset-top,0px)+3.25rem)]'
+                  } left-0 right-0 z-[55] px-3 space-y-2 empty:hidden pointer-events-auto`
                 : 'px-4 pt-3 space-y-2 empty:hidden'
             }
           >

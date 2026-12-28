@@ -70,10 +70,41 @@ export interface DemoChatTab {
 }
 
 interface DemoLockItem {
+  name: string
+  holder: string
+  created_at: string
   lock_name: string
   held_by_session: string
   started_at: string | null
   paths: string[]
+  resource: string
+  path: string
+  label: string
+}
+
+interface DemoTranscriptMessage {
+  role: 'user' | 'assistant'
+  text: string
+  tool_uses?: string[]
+  timestamp: string
+}
+
+interface DemoTranscript {
+  session_id: string
+  name: string
+  friendly_title: string
+  friendly_preview: string
+  repo: string
+  project: string
+  cwd: string
+  started_at: string
+  started_at_iso: string
+  kind: string
+  entrypoint: string
+  first_message: string
+  message_counts: { user: number; assistant: number; tool_calls: number }
+  file_size_bytes: number
+  messages: DemoTranscriptMessage[]
 }
 
 interface DemoWorkspaceState {
@@ -90,6 +121,7 @@ interface DemoWorkspaceState {
     gemini_history: boolean
   }
   locks: DemoLockItem[]
+  transcripts: DemoTranscript[]
   settings: Record<string, unknown>
   tasks: Task[]
   agents: AgentInfo[]
@@ -127,8 +159,17 @@ const DEMO_MODEL_OPTIONS = {
   },
 }
 
+function formatDemoUtcTimestamp(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`
+}
+
 function createInitialState(): DemoWorkspaceState {
-  const nowIso = new Date().toISOString()
+  const now = new Date()
+  const nowIso = now.toISOString()
+  const twoHoursAgo = new Date(now.getTime() - 2 * 60 * 60 * 1000)
+  const oneDayAgo = new Date(now.getTime() - 26 * 60 * 60 * 1000)
+  const threeDaysAgo = new Date(now.getTime() - 72 * 60 * 60 * 1000)
   return {
     nextTaskSeq: 5,
     nextMemorySeq: 4,
@@ -144,10 +185,142 @@ function createInitialState(): DemoWorkspaceState {
     },
     locks: [
       {
-        lock_name: 'release-notes',
+        name: 'CHANGELOG.md (release-notes)',
+        holder: 'release-notes-drafter',
+        created_at: '2026-04-16T14:00:00Z',
+        lock_name: 'CHANGELOG.md (release-notes)',
         held_by_session: 'release-notes-drafter',
         started_at: '2026-04-16T14:00:00Z',
         paths: ['CHANGELOG.md'],
+        resource: 'CHANGELOG.md',
+        path: 'CHANGELOG.md',
+        label: 'CHANGELOG.md (release-notes)',
+      },
+    ],
+    transcripts: [
+      {
+        session_id: 'demo-transcript-1',
+        name: 'Draft weekly release highlights for companion sync',
+        friendly_title: 'Draft weekly release highlights for companion sync',
+        friendly_preview:
+          'Grouped merged fixes into plain-language highlights and checked mobile header wrapping.',
+        repo: 'demo-workspace',
+        project: 'demo-workspace',
+        cwd: '/demo/workspace',
+        started_at: formatDemoUtcTimestamp(twoHoursAgo),
+        started_at_iso: twoHoursAgo.toISOString(),
+        kind: 'chat',
+        entrypoint: 'yourOS Chat',
+        first_message:
+          'Draft weekly release highlights from merged changes and verify the mobile header wraps cleanly.',
+        message_counts: { user: 2, assistant: 2, tool_calls: 3 },
+        file_size_bytes: 18420,
+        messages: [
+          {
+            role: 'user',
+            text: 'Draft weekly release highlights from merged changes and verify the mobile header wraps cleanly.',
+            timestamp: formatDemoUtcTimestamp(twoHoursAgo),
+          },
+          {
+            role: 'assistant',
+            text: 'I grouped this week\'s merged changes into three plain-language highlights: faster task sync on resume, inline tool approval cards, and cleaner mobile header wrapping at 390px.',
+            tool_uses: ['list_tasks', 'read_file(CHANGELOG.md)'],
+            timestamp: formatDemoUtcTimestamp(twoHoursAgo),
+          },
+          {
+            role: 'user',
+            text: 'Can you note that the release notes file is locked while we finalize the wording?',
+            timestamp: formatDemoUtcTimestamp(twoHoursAgo),
+          },
+          {
+            role: 'assistant',
+            text: 'Done. `CHANGELOG.md` is locked under `release-notes-drafter` until the final review is approved.',
+            tool_uses: ['acquire_lock(CHANGELOG.md)'],
+            timestamp: formatDemoUtcTimestamp(twoHoursAgo),
+          },
+        ],
+      },
+      {
+        session_id: 'demo-transcript-2',
+        name: 'Audit webhook retry timing under slow connections',
+        friendly_title: 'Audit webhook retry timing under slow connections',
+        friendly_preview:
+          'Verified exponential backoff caps cleanly at 16 seconds without creating duplicate tasks.',
+        repo: 'demo-workspace',
+        project: 'demo-workspace',
+        cwd: '/demo/workspace',
+        started_at: formatDemoUtcTimestamp(oneDayAgo),
+        started_at_iso: oneDayAgo.toISOString(),
+        kind: 'agent',
+        entrypoint: 'Background agent',
+        first_message:
+          'Check webhook retry backoff intervals and confirm duplicate delivery IDs are skipped.',
+        message_counts: { user: 2, assistant: 2, tool_calls: 2 },
+        file_size_bytes: 14110,
+        messages: [
+          {
+            role: 'user',
+            text: 'Check webhook retry backoff intervals and confirm duplicate delivery IDs are skipped.',
+            timestamp: formatDemoUtcTimestamp(oneDayAgo),
+          },
+          {
+            role: 'assistant',
+            text: 'Retry delays step through 1s, 2s, 4s, 8s, and cap at 16s. Delivery IDs are deduplicated before task creation, so retried webhooks never spawn duplicate tasks.',
+            tool_uses: ['search_code(retry_backoff)', 'run_tests(webhooks)'],
+            timestamp: formatDemoUtcTimestamp(oneDayAgo),
+          },
+          {
+            role: 'user',
+            text: 'Great, add a note on the reliability task so we remember it passed.',
+            timestamp: formatDemoUtcTimestamp(oneDayAgo),
+          },
+          {
+            role: 'assistant',
+            text: 'Updated task `demo-task-2` with the verified backoff ceiling and test summary.',
+            timestamp: formatDemoUtcTimestamp(oneDayAgo),
+          },
+        ],
+      },
+      {
+        session_id: 'demo-transcript-3',
+        name: 'Simplify onboarding checklist copy for first-time setup',
+        friendly_title: 'Simplify onboarding checklist copy for first-time setup',
+        friendly_preview:
+          'Replaced technical setup wording with short scannable steps and plain-language guidance.',
+        repo: 'demo-workspace',
+        project: 'demo-workspace',
+        cwd: '/demo/workspace',
+        started_at: formatDemoUtcTimestamp(threeDaysAgo),
+        started_at_iso: threeDaysAgo.toISOString(),
+        kind: 'chat',
+        entrypoint: 'yourOS Chat',
+        first_message:
+          'Review our onboarding checklist copy and shorten any step that takes more than two lines on a phone.',
+        message_counts: { user: 2, assistant: 2, tool_calls: 1 },
+        file_size_bytes: 11280,
+        messages: [
+          {
+            role: 'user',
+            text: 'Review our onboarding checklist copy and shorten any step that takes more than two lines on a phone.',
+            timestamp: formatDemoUtcTimestamp(threeDaysAgo),
+          },
+          {
+            role: 'assistant',
+            text: 'I trimmed each setup step to one clear sentence with direct action labels so first-time users can scan the entire checklist without scrolling.',
+            tool_uses: ['read_file(docs/spec/companion-sync.md)'],
+            timestamp: formatDemoUtcTimestamp(threeDaysAgo),
+          },
+          {
+            role: 'user',
+            text: 'Keep the tone friendly and practical across every empty state too.',
+            timestamp: formatDemoUtcTimestamp(threeDaysAgo),
+          },
+          {
+            role: 'assistant',
+            text: 'Saved that preference in workspace memory and verified empty-state copy across Tasks, Specs, and Recall.',
+            timestamp: formatDemoUtcTimestamp(threeDaysAgo),
+          },
+        ],
       },
     ],
     settings: {
@@ -669,6 +842,133 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
     })
   }
 
+  // Connected provider status endpoints (must match BEFORE /settings/* catch-all)
+  if (pathname === '/settings/chat-backend-status' || pathname === '/chat/backend-status') {
+    return jsonResponse({
+      claude_code_available: true,
+      claude_cli_available: true,
+      claude_logged_in: true,
+      gemini_cli_available: true,
+      antigravity: 'ready',
+      antigravity_available: true,
+      codex_installed: true,
+      codex_signed_in: true,
+      chatgpt_signed_in: true,
+    })
+  }
+  if (pathname === '/settings/mcp-servers') {
+    return jsonResponse({ ostk_servers: [] })
+  }
+  if (pathname === '/chatgpt/status') {
+    return jsonResponse({
+      state: 'ready',
+      email: 'demo@example.com',
+      waiting: false,
+    })
+  }
+  if (pathname === '/chatgpt/sign-in' && method === 'POST') {
+    return jsonResponse({ url: 'https://chatgpt.com' })
+  }
+  if (pathname === '/chatgpt/sign-out' && method === 'POST') {
+    return jsonResponse({ confirmed: true })
+  }
+  if (pathname === '/gemini/status') {
+    return jsonResponse({
+      available: true,
+      email: 'demo@example.com',
+      api_error: null,
+    })
+  }
+  if (pathname === '/models/anthropic') {
+    return jsonResponse({
+      default: 'claude-sonnet',
+      models: [
+        { id: 'claude-sonnet', label: 'Claude Sonnet', tier: 'sonnet' },
+        { id: 'claude-opus', label: 'Claude Opus', tier: 'opus' },
+      ],
+    })
+  }
+  if (pathname === '/models/gemini') {
+    return jsonResponse({
+      default: 'gemini-2.5-pro',
+      models: [
+        { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', tier: 'pro' },
+        { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', tier: 'flash' },
+      ],
+    })
+  }
+
+  // AI tool importer (/api/import/*)
+  if (pathname === '/import/sources') {
+    return jsonResponse({
+      sources: [
+        {
+          id: 'claude',
+          name: 'Claude',
+          available: true,
+          path_hint: '~/.claude',
+          item_count: 3,
+          summary: '3 workspace items ready to import',
+        },
+        {
+          id: 'antigravity',
+          name: 'Antigravity',
+          available: true,
+          path_hint: '~/.gemini',
+          item_count: 2,
+          summary: '2 workspace items ready to import',
+        },
+        {
+          id: 'codex',
+          name: 'Codex',
+          available: true,
+          path_hint: '~/.codex',
+          item_count: 2,
+          summary: '2 workspace items ready to import',
+        },
+      ],
+    })
+  }
+  const importPreviewMatch = /^\/import\/preview\/([^/]+)$/.exec(pathname)
+  if (importPreviewMatch) {
+    const sourceId = decodeURIComponent(importPreviewMatch[1])
+    return jsonResponse({
+      source: sourceId,
+      available: true,
+      skipped_secret_files: 0,
+      items: [
+        {
+          id: `demo-import-${sourceId}-1`,
+          kind: 'instructions',
+          title: `${sourceId.charAt(0).toUpperCase() + sourceId.slice(1)} workspace guidelines`,
+          subtitle: 'Plain-language status updates and release checklist',
+          destination: 'rules',
+          size_bytes: 1240,
+          updated_at: '2026-04-16T12:00:00Z',
+        },
+        {
+          id: `demo-import-${sourceId}-2`,
+          kind: 'plan',
+          title: 'Companion release plan',
+          subtitle: 'Tracked milestones and mobile polish checklist',
+          destination: 'specs',
+          size_bytes: 2180,
+          updated_at: '2026-04-16T13:00:00Z',
+        },
+      ],
+    })
+  }
+  if (pathname === '/import/apply' && method === 'POST') {
+    const selected = Array.isArray(body.item_ids) ? body.item_ids : []
+    return jsonResponse({
+      ok: true,
+      imported_count: Math.max(1, selected.length),
+      redacted_secrets_count: 0,
+      imported: selected.map((id) => ({ id: String(id), destination: 'specs' })),
+      message: 'Imported demo items.',
+    })
+  }
+
   // Settings (/api/settings and /api/settings/*)
   if (pathname === '/settings' || pathname.startsWith('/settings/')) {
     if (method === 'PATCH' || method === 'PUT') {
@@ -787,21 +1087,36 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
   }
   if (pathname === '/agents/locks' || pathname === '/locks') {
     if (method === 'POST') {
-      const lockName =
-        typeof body.lock_name === 'string' && body.lock_name.trim()
-          ? body.lock_name.trim()
-          : 'demo-lock'
-      const paths = Array.isArray(body.paths) ? body.paths.map(String) : []
-      const createdLock: DemoLockItem = {
-        lock_name: lockName,
-        held_by_session:
-          typeof body.held_by_session === 'string' && body.held_by_session.trim()
+      const rawName =
+        typeof body.name === 'string' && body.name.trim()
+          ? body.name.trim()
+          : typeof body.lock_name === 'string' && body.lock_name.trim()
+            ? body.lock_name.trim()
+            : 'demo-lock'
+      const rawHolder =
+        typeof body.holder === 'string' && body.holder.trim()
+          ? body.holder.trim()
+          : typeof body.held_by_session === 'string' && body.held_by_session.trim()
             ? body.held_by_session.trim()
-            : 'companion-workspace',
-        started_at: new Date().toISOString(),
+            : 'companion-workspace'
+      const paths = Array.isArray(body.paths) ? body.paths.map(String) : [rawName]
+      const nowIso = new Date().toISOString()
+      const createdLock: DemoLockItem = {
+        name: rawName,
+        holder: rawHolder,
+        created_at: nowIso,
+        lock_name: rawName,
+        held_by_session: rawHolder,
+        started_at: nowIso,
         paths,
+        resource: paths[0] ?? rawName,
+        path: paths[0] ?? rawName,
+        label: rawName,
       }
-      state.locks = [...state.locks.filter((l) => l.lock_name !== lockName), createdLock]
+      state.locks = [
+        ...state.locks.filter((l) => l.name !== rawName && l.lock_name !== rawName),
+        createdLock,
+      ]
       return jsonResponse({ ok: true, lock: createdLock })
     }
     return jsonResponse({ locks: state.locks })
@@ -809,8 +1124,8 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
   const lockDeleteMatch = /^\/(?:agents\/)?locks\/([^/]+)$/.exec(pathname)
   if (lockDeleteMatch && method === 'DELETE') {
     const lockName = decodeURIComponent(lockDeleteMatch[1])
-    state.locks = state.locks.filter((l) => l.lock_name !== lockName)
-    return jsonResponse({ ok: true, released: true, lock_name: lockName })
+    state.locks = state.locks.filter((l) => l.lock_name !== lockName && l.name !== lockName)
+    return jsonResponse({ ok: true, released: true, lock_name: lockName, name: lockName })
   }
   const agentCancelMatch = /^\/agents\/([^/]+)\/(cancel|kill)$/.exec(pathname)
   if (agentCancelMatch && method === 'POST') {
@@ -1366,12 +1681,12 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
   if (pathname === '/secrets/key-status') {
     return jsonResponse({
       google_oauth_available: false,
-      google_connected: false,
+      google_connected: true,
       anthropic: true,
       gemini: true,
-      openai: false,
-      anthropic_source: 'plan',
-      gemini_source: 'plan',
+      openai: true,
+      anthropic_source: 'keychain',
+      gemini_source: 'keychain',
     })
   }
   if (pathname === '/secrets' || pathname.startsWith('/secrets/')) {
@@ -1700,6 +2015,139 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
         pricing_verified_date: '2026-04-16',
       },
       local_sources: state.localSources,
+    })
+  }
+
+  // Recall / Transcripts (/api/transcripts and /api/transcripts/:id)
+  if (pathname === '/transcripts' && method === 'GET') {
+    const search = (searchParams.get('search') ?? '').trim().toLowerCase()
+    const kind = (searchParams.get('kind') ?? '').trim().toLowerCase()
+    const dateRange = (searchParams.get('date_range') ?? 'all').trim().toLowerCase()
+    const nowMs = Date.now()
+    const maxAgeMs =
+      dateRange === 'today'
+        ? 24 * 60 * 60 * 1000
+        : dateRange === 'week'
+          ? 7 * 24 * 60 * 60 * 1000
+          : dateRange === 'month'
+            ? 30 * 24 * 60 * 60 * 1000
+            : null
+
+    const filtered = state.transcripts.filter((t) => {
+      if (kind && kind !== 'all' && t.kind.toLowerCase() !== kind) {
+        return false
+      }
+      if (maxAgeMs !== null) {
+        const ts = Date.parse(t.started_at_iso)
+        if (Number.isFinite(ts) && nowMs - ts > maxAgeMs) {
+          return false
+        }
+      }
+      if (search) {
+        const haystack = [
+          t.name,
+          t.friendly_title,
+          t.friendly_preview,
+          t.first_message,
+          t.repo,
+          ...t.messages.map((m) => m.text),
+        ]
+          .join(' ')
+          .toLowerCase()
+        if (!haystack.includes(search)) {
+          return false
+        }
+      }
+      return true
+    })
+
+    const summaries = filtered.map((t) => ({
+      session_id: t.session_id,
+      name: t.name,
+      friendly_title: t.friendly_title,
+      friendly_preview: t.friendly_preview,
+      repo: t.repo,
+      project: t.project,
+      cwd: t.cwd,
+      started_at: t.started_at,
+      started_at_iso: t.started_at_iso,
+      kind: t.kind,
+      entrypoint: t.entrypoint,
+      first_message: t.first_message,
+      message_counts: t.message_counts,
+      file_size_bytes: t.file_size_bytes,
+    }))
+    return jsonResponse({ transcripts: summaries, total: summaries.length })
+  }
+  const transcriptDetailMatch = /^\/transcripts\/([^/]+)$/.exec(pathname)
+  if (transcriptDetailMatch && method === 'GET') {
+    const sessionId = decodeURIComponent(transcriptDetailMatch[1])
+    const found = state.transcripts.find((t) => t.session_id === sessionId)
+    if (!found) {
+      return jsonResponse({ detail: 'Transcript not found' }, 404)
+    }
+    return jsonResponse({
+      session_id: found.session_id,
+      name: found.name,
+      cwd: found.cwd,
+      started_at: found.started_at,
+      kind: found.kind,
+      total_messages: found.messages.length,
+      messages: found.messages,
+    })
+  }
+
+  // Universal Search & Recall Search (/api/search, /api/search/recall, /api/docs/recent)
+  if (pathname === '/search' && method === 'GET') {
+    const q = (searchParams.get('q') ?? '').trim().toLowerCase()
+    const matchingTasks = q
+      ? state.tasks.filter((t) =>
+          `${t.title} ${t.description ?? ''} ${(t.tags ?? []).join(' ')} ${t.priority}`
+            .toLowerCase()
+            .includes(q),
+        )
+      : state.tasks
+    return jsonResponse({
+      query: q,
+      tasks: matchingTasks.map((t) => ({
+        id: t.id,
+        priority: t.priority,
+        title: t.title,
+        status: t.status,
+      })),
+    })
+  }
+  if (pathname === '/search/recall' && method === 'GET') {
+    const q = (searchParams.get('q') ?? '').trim().toLowerCase()
+    const hits = state.transcripts
+      .filter((t) => {
+        if (!q) return true
+        const haystack = [
+          t.friendly_title,
+          t.friendly_preview,
+          t.first_message,
+          ...t.messages.map((m) => m.text),
+        ]
+          .join(' ')
+          .toLowerCase()
+        return haystack.includes(q)
+      })
+      .map((t) => ({
+        session_id: t.session_id,
+        title: t.friendly_title,
+        snippet: t.friendly_preview,
+        date: t.started_at_iso,
+      }))
+    return jsonResponse({ hits })
+  }
+  if (pathname === '/docs/recent' && method === 'GET') {
+    return jsonResponse({
+      files: state.specs.map((s) => ({
+        name: s.filename,
+        path: s.path,
+        title: s.title,
+        snippet: s.body.slice(0, 140),
+      })),
     })
   }
 

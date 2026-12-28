@@ -5,6 +5,7 @@ import TopBar from './TopBar'
 import { useNotificationStore } from '../stores/notifications'
 import { useNotificationsStore } from '../stores/notificationsStore'
 import { useAppStore } from '../stores/app'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
 
 // Mock the api module so HTTP endpoints do not hit the network.
 vi.mock('../lib/api', () => ({
@@ -458,6 +459,27 @@ describe('TopBar flow spacer', () => {
     expect(header?.className).toContain('pr-[max(4rem,calc(1rem+env(safe-area-inset-right,0px)))]')
     expect(header?.className).toContain('pl-[max(1rem,env(safe-area-inset-left,0px))]')
     useAppStore.setState({ sidebarPosition: 'left' })
+  })
+
+  it('offsets the fixed header cleanly below DemoModeBanner while in Demo Mode', () => {
+    enterDemoMode()
+    try {
+      render(
+        <BrowserRouter>
+          <TopBar />
+        </BrowserRouter>
+      )
+      const spacer = document.querySelector('[data-testid="topbar-spacer"]')
+      const header = document.querySelector('header')
+      expect(spacer?.className).toContain('h-14')
+      expect(spacer?.className).toContain('sm:h-16')
+      expect(header?.className).toContain('top-[calc(2rem+env(safe-area-inset-top,0px))]')
+      expect(header?.className).toContain('h-14')
+      expect(header?.className).toContain('sm:h-16')
+      expect(header?.className).toContain('pt-0')
+    } finally {
+      exitDemoMode()
+    }
   })
 })
 

@@ -27,7 +27,9 @@ INDEX_HTML_PATH = SITE_DIR / "index.html"
 INSTALL_HTML_PATH = SITE_DIR / "install.html"
 PRIVACY_HTML_PATH = SITE_DIR / "privacy.html"
 ROADMAP_HTML_PATH = SITE_DIR / "roadmap.html"
+SUPPORT_HTML_PATH = SITE_DIR / "support.html"
 LLMS_TXT_PATH = SITE_DIR / "llms.txt"
+SITEMAP_XML_PATH = SITE_DIR / "sitemap.xml"
 
 ASSIGNED_DOC_AND_SITE_FILES = (
     README_PATH,
@@ -36,6 +38,7 @@ ASSIGNED_DOC_AND_SITE_FILES = (
     PRIVACY_HTML_PATH,
     INDEX_HTML_PATH,
     INSTALL_HTML_PATH,
+    SUPPORT_HTML_PATH,
 )
 
 # Void HTML elements plus self-closing SVG primitives used in the site header/icons.
@@ -221,14 +224,16 @@ def _check_milestones(sections: list[str]) -> None:
                 "second opinion",
                 "webhook",
                 "secret proxy",
+                "windows",
             ),
         ),
-        (upcoming, ("mac", "windows", "usage limit")),
-        (later, ("phone", "local models", "project decisions")),
+        (upcoming, ("mac", "iphone", "usage limit")),
+        (later, ("local models", "project decisions")),
     ]:
         for term in terms:
             assert term in section, term
-    assert "phone" not in today + upcoming
+    assert "windows" not in upcoming
+    assert "iphone" not in later
     for term in ("host-header", "self-hosted", "4-bucket", "bundled python",
                  "multi-device chat sync", "tailscale", "team mode"):
         assert term not in "".join(sections), term
@@ -271,12 +276,53 @@ def test_marketing_index_aligns_providers_and_honest_claims() -> None:
 def test_marketing_install_lists_requirements_and_optional_codex() -> None:
     lower = _read_lower(INSTALL_HTML_PATH)
 
-    assert "macos" in lower and "linux" in lower
+    assert "macos" in lower and "linux" in lower and "windows" in lower
     assert "python 3.11" in lower
     assert "node.js 18" in lower or "node 18" in lower
     assert "claude code" in lower
     assert "gemini" in lower
     assert "codex" in lower
+    assert 'id="tab-windows"' in lower
+    assert 'id="panel-windows"' in lower
+    assert "install.ps1" in lower
+
+
+def test_homepage_interactive_iphone_demo_windows_and_honest_privacy_banner() -> None:
+    lower = _read_lower(INDEX_HTML_PATH)
+
+    # Interactive 5-tab iPhone Companion demo uses data-phone-demo (not data-tabs)
+    assert "data-phone-demo" in lower
+    for tab_key in ("chat", "agents", "tasks", "settings", "more"):
+        assert f'data-phone-tab="{tab_key}"' in lower, tab_key
+    assert "data-phone-approve" in lower
+    assert "data-phone-diff-toggle" in lower
+    assert "data-phone-task-item" in lower
+    assert "data-phone-push-toggle" in lower
+
+    # Native Windows quick-start and honest privacy banner
+    assert "windows via wsl2" not in lower
+    assert "install.ps1" in lower
+    assert "there is no hosted youros server" not in lower
+    assert "minimal stateless relay" in lower or "minimal stateless push relay" in lower
+    assert 'href="/support"' in lower
+
+
+def test_support_page_exists_and_covers_app_store_and_desktop_help() -> None:
+    assert SUPPORT_HTML_PATH.exists(), "marketing/getyouros/support.html must exist"
+    lower = _read_lower(SUPPORT_HTML_PATH)
+
+    assert 'rel="canonical" href="https://getyouros.com/support"' in lower
+    assert "qr" in lower and "tailscale" in lower
+    assert "demo mode" in lower
+    assert "push.getyouros.com" in lower
+    assert "macos" in lower and "linux" in lower and "windows" in lower
+    assert "mailto:hi@getyouros.com" in lower
+    assert "github.com/torimeyer/youros/issues" in lower
+
+    sitemap_text = SITEMAP_XML_PATH.read_text(encoding="utf-8")
+    assert "<loc>https://getyouros.com/support</loc>" in sitemap_text
+    llms_text = LLMS_TXT_PATH.read_text(encoding="utf-8")
+    assert "https://getyouros.com/support\n" in llms_text
 
 
 # ---------------------------------------------------------------------------

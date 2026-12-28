@@ -19,8 +19,8 @@
 <meta property="og:image:alt" content="yourOS: close the terminal, keep the plan">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
-<link rel="stylesheet" href="/styles.css?v=4">
-<script src="/site.js?v=4" defer></script>
+<link rel="stylesheet" href="/styles.css?v=5">
+<script src="/site.js?v=5" defer></script>
 </head>
 <body>
 
@@ -95,7 +95,7 @@
     <div class="container">
       <div class="hero-badge">
         <span class="hero-badge-dot" aria-hidden="true"></span>
-        <span>Open source · macOS and Linux · Built on <a href="https://ostk.ai/" target="_blank" rel="noopener noreferrer">ostk</a></span>
+        <span>Open source · macOS, Linux, and Windows · Built on <a href="https://ostk.ai/" target="_blank" rel="noopener noreferrer">ostk</a></span>
       </div>
 
       <h1 class="hero-title">An OS that <span class="hero-title-gradient">works the way you do</span>.</h1>
@@ -125,14 +125,21 @@
 
       <p class="hero-meta">Free and open source (MIT). Works with your existing Claude Code, Gemini (Antigravity or Gemini CLI), and optional Codex (ChatGPT plan) sign-ins. API keys are optional and never used as a silent fallback.</p>
 
-      <div class="quick-install">
+      <div class="quick-install" data-os-switch>
         <div class="quick-install-header">
-          <span class="quick-install-label">Quick start (macOS, Linux, and Windows via WSL2)</span>
-          <button type="button" class="copy-btn" data-copy-target="#hero-install-cmd" aria-label="Copy quick start install commands">Copy</button>
+          <span class="quick-install-label">Quick start (macOS, Linux, and Windows)</span>
+          <div class="quick-install-controls">
+            <div class="os-switch" role="group" aria-label="Select operating system">
+              <button type="button" class="os-switch-btn is-active" data-os-btn="unix" data-os-target="#hero-install-cmd" aria-pressed="true">macOS / Linux</button>
+              <button type="button" class="os-switch-btn" data-os-btn="windows" data-os-target="#hero-install-win-cmd" aria-pressed="false">Windows</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-target="#hero-install-cmd" data-os-copy aria-label="Copy quick start install commands">Copy</button>
+          </div>
         </div>
-        <pre id="hero-install-cmd"><code>git clone https://github.com/torimeyer/youros.git ~/youros
+        <pre id="hero-install-cmd" data-os-panel="unix"><code>git clone https://github.com/torimeyer/youros.git ~/youros
 cd ~/youros
 ./install.sh</code></pre>
+        <pre id="hero-install-win-cmd" data-os-panel="windows" hidden><code>irm https://getyouros.com/install.ps1 | iex</code></pre>
       </div>
     </div>
   </section>
@@ -199,6 +206,300 @@ cd ~/youros
           <source src="/assets/demo/youros-tour-v2.mp4" type="video/mp4">
         </video>
       </figure>
+    </div>
+  </section>
+
+  <section class="section phone-demo-section" id="iphone-demo" aria-labelledby="iphone-demo-title">
+    <div class="container">
+      <div class="phone-demo-grid">
+        <div class="phone-demo-copy">
+          <span class="section-eyebrow">iPhone &amp; iPad Companion</span>
+          <h2 class="section-title" id="iphone-demo-title">Try the iPhone Companion right here</h2>
+          <p class="section-subtitle">Keep an eye on your workspace away from your desk. Tap through all five tabs on the phone to test model switching, live approvals, review diffs, tasks, and push alert settings.</p>
+
+          <ul class="phone-demo-highlights">
+            <li>
+              <strong>Switch models and approve actions live</strong>
+              <span>Jump between Claude, Codex, and Gemini in chat, and approve or decline guarded tool runs with one tap.</span>
+            </li>
+            <li>
+              <strong>Inspect diffs and confirm review gates</strong>
+              <span>Check running Claude Code and Gemini CLI worktrees, inspect unified diffs, and sign off on Codex reviews before merging.</span>
+            </li>
+            <li>
+              <strong>Private direct connection and generic alerts</strong>
+              <span>Pairs straight to your Mac over private HTTPS via QR code. Optional Apple push alerts send only fixed generic event codes.</span>
+            </li>
+            <li>
+              <strong>Built-in Demo Mode on iOS</strong>
+              <span>Explore the entire iPhone and iPad app with local sample data even before connecting a computer.</span>
+            </li>
+          </ul>
+
+          <div class="hero-actions doc-actions">
+            <a class="btn btn-primary" href="/support#pairing">Pairing &amp; Demo Mode guide</a>
+            <a class="btn btn-secondary" href="/privacy">See push alert privacy</a>
+          </div>
+        </div>
+
+        <div class="phone-demo-stage">
+          <div class="iphone-shell" data-phone-demo>
+            <div class="iphone-screen">
+              <div class="iphone-statusbar" aria-hidden="true">
+                <span class="iphone-time">9:41</span>
+                <span class="iphone-island"></span>
+                <span class="iphone-indicators">
+                  <svg width="14" height="10" viewBox="0 0 14 10" fill="currentColor"><rect x="0" y="6" width="2.4" height="4" rx="0.8"/><rect x="3.8" y="4" width="2.4" height="6" rx="0.8"/><rect x="7.6" y="2" width="2.4" height="8" rx="0.8"/><rect x="11.4" y="0" width="2.4" height="10" rx="0.8"/></svg>
+                  <svg width="20" height="10" viewBox="0 0 20 10" fill="none"><rect x="0.7" y="1" width="16.2" height="8" rx="2.2" stroke="currentColor" stroke-width="1.2"/><rect x="2.3" y="2.6" width="12.2" height="4.8" rx="1" fill="currentColor"/><rect x="17.8" y="3.3" width="1.6" height="3.4" rx="0.8" fill="currentColor"/></svg>
+                </span>
+              </div>
+
+              <div class="iphone-toast" data-phone-toast role="status" aria-live="polite" hidden>
+                <span class="iphone-toast-icon" aria-hidden="true"></span>
+                <div class="iphone-toast-body">
+                  <strong class="iphone-toast-app">yourOS</strong>
+                  <span class="iphone-toast-text" data-phone-toast-text>An agent finished its work</span>
+                </div>
+                <button type="button" class="iphone-toast-close" data-phone-toast-close aria-label="Dismiss notification">&times;</button>
+              </div>
+
+              <div class="iphone-content">
+                <!-- 1. Chat tab -->
+                <div class="phone-panel" id="phone-panel-chat" role="tabpanel" aria-labelledby="phone-tab-chat" data-phone-panel="chat">
+                  <div class="phone-topbar">
+                    <div>
+                      <span class="phone-screen-title">Chat</span>
+                      <span class="phone-pill phone-pill-model" data-phone-active-model>Claude</span>
+                    </div>
+                    <button type="button" class="phone-mini-btn" data-phone-reset>Reset</button>
+                  </div>
+
+                  <div class="phone-model-bar" role="group" aria-label="Choose AI model">
+                    <button type="button" class="phone-model-pill is-active" data-phone-model="claude" aria-pressed="true">Claude</button>
+                    <button type="button" class="phone-model-pill" data-phone-model="codex" aria-pressed="false">Codex</button>
+                    <button type="button" class="phone-model-pill" data-phone-model="gemini" aria-pressed="false">Gemini</button>
+                  </div>
+
+                  <div class="phone-chat-log" data-phone-chat-log aria-live="polite">
+                    <div class="phone-bubble phone-bubble-user">Check promo code validation before we merge.</div>
+                    <div class="phone-bubble phone-bubble-ai">
+                      <span class="phone-bubble-meta">Claude</span>
+                      All 4 discount tests pass in the <code>checkout-discounts</code> worktree. Ready to record the commit when you approve.
+                    </div>
+                  </div>
+
+                  <div class="phone-approval-card" data-phone-approval>
+                    <div class="phone-approval-head">
+                      <span class="phone-approval-tag" data-phone-approval-status>Approval required</span>
+                      <span class="phone-approval-tool">git_commit · checkout-discounts</span>
+                    </div>
+                    <p class="phone-approval-desc">Commit promo expiry check and 4 unit tests on branch <code>checkout-discounts</code>.</p>
+                    <div class="phone-approval-actions" data-phone-approval-actions>
+                      <button type="button" class="phone-btn phone-btn-approve" data-phone-approve>Approve</button>
+                      <button type="button" class="phone-btn phone-btn-decline" data-phone-decline>Decline</button>
+                    </div>
+                  </div>
+
+                  <div class="phone-prompt-chips">
+                    <button type="button" class="phone-chip" data-phone-prompt="status">Check agent status</button>
+                    <button type="button" class="phone-chip" data-phone-prompt="codex">Ask Codex for a second opinion</button>
+                  </div>
+                </div>
+
+                <!-- 2. Agents tab -->
+                <div class="phone-panel" id="phone-panel-agents" role="tabpanel" aria-labelledby="phone-tab-agents" data-phone-panel="agents" hidden>
+                  <div class="phone-topbar">
+                    <div>
+                      <span class="phone-screen-title">Agents</span>
+                      <span class="phone-pill phone-pill-live">2 active</span>
+                    </div>
+                    <span class="phone-subtle-meta">Git worktrees</span>
+                  </div>
+
+                  <div class="phone-agent-list">
+                    <div class="phone-agent-card">
+                      <div class="phone-agent-row">
+                        <strong>checkout-discounts</strong>
+                        <span class="phone-status-dot is-green">Passing</span>
+                      </div>
+                      <p class="phone-agent-meta">Claude Code · separate worktree · 4/4 tests green</p>
+                    </div>
+
+                    <div class="phone-agent-card">
+                      <div class="phone-agent-row">
+                        <strong>checkout-tests</strong>
+                        <span class="phone-status-dot is-sky">Running</span>
+                      </div>
+                      <p class="phone-agent-meta">Gemini CLI · separate worktree · edge-case checks</p>
+                    </div>
+                  </div>
+
+                  <div class="phone-review-card" data-phone-review-gate>
+                    <div class="phone-review-head">
+                      <span class="phone-review-title">Review Gate</span>
+                      <span class="phone-review-badge" data-phone-review-badge>Reviewed by Codex · 1 check needs confirmation</span>
+                    </div>
+                    <p class="phone-review-req">Requirement: Reject expired promo codes before checkout total.</p>
+
+                    <div class="phone-diff-box" data-phone-diff-view hidden>
+                      <div class="phone-diff-file">src/checkout/discounts.ts</div>
+                      <pre class="phone-diff-code"><span class="diff-del">- if (!code) return 0;</span>
+<span class="diff-add">+ if (!code || code.expiresAt &lt; now) return 0;</span>
+<span class="diff-ctx">  return Math.min(code.percent, 50);</span></pre>
+                    </div>
+
+                    <div class="phone-review-actions">
+                      <button type="button" class="phone-btn phone-btn-ghost" data-phone-diff-toggle aria-expanded="false">Inspect diff</button>
+                      <button type="button" class="phone-btn phone-btn-confirm" data-phone-confirm-check>Confirm check</button>
+                      <button type="button" class="phone-btn phone-btn-merge" data-phone-merge disabled>Merge</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 3. Tasks tab -->
+                <div class="phone-panel" id="phone-panel-tasks" role="tabpanel" aria-labelledby="phone-tab-tasks" data-phone-panel="tasks" hidden>
+                  <div class="phone-topbar">
+                    <div>
+                      <span class="phone-screen-title">Tasks</span>
+                      <span class="phone-pill" data-phone-task-counter>2 open · 1 done</span>
+                    </div>
+                    <button type="button" class="phone-mini-btn" data-phone-add-task>+ Add sample task</button>
+                  </div>
+
+                  <div class="phone-task-list" data-phone-task-list>
+                    <button type="button" class="phone-task-item" role="checkbox" aria-checked="false" data-phone-task-item>
+                      <span class="phone-check" aria-hidden="true"></span>
+                      <span class="phone-task-text">Review checkout-discounts diff</span>
+                      <span class="phone-task-pri">P1</span>
+                    </button>
+                    <button type="button" class="phone-task-item" role="checkbox" aria-checked="false" data-phone-task-item>
+                      <span class="phone-check" aria-hidden="true"></span>
+                      <span class="phone-task-text">Verify expired promo error copy</span>
+                      <span class="phone-task-pri">P1</span>
+                    </button>
+                    <button type="button" class="phone-task-item is-done" role="checkbox" aria-checked="true" data-phone-task-item>
+                      <span class="phone-check" aria-hidden="true"></span>
+                      <span class="phone-task-text">Run local webhook HMAC check</span>
+                      <span class="phone-task-pri">P2</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 4. Settings tab -->
+                <div class="phone-panel" id="phone-panel-settings" role="tabpanel" aria-labelledby="phone-tab-settings" data-phone-panel="settings" hidden>
+                  <div class="phone-topbar">
+                    <span class="phone-screen-title">Settings</span>
+                    <span class="phone-pill phone-pill-live">QR paired</span>
+                  </div>
+
+                  <div class="phone-setting-card">
+                    <div class="phone-setting-row">
+                      <div>
+                        <strong>MacBook Pro</strong>
+                        <p class="phone-setting-sub">Connected over private HTTPS</p>
+                      </div>
+                      <span class="phone-status-dot is-green">Live</span>
+                    </div>
+                  </div>
+
+                  <div class="phone-setting-card">
+                    <div class="phone-setting-row">
+                      <div>
+                        <strong>Apple Push Notifications</strong>
+                        <p class="phone-setting-sub">Generic alerts via <code>push.getyouros.com</code></p>
+                      </div>
+                      <button type="button" class="phone-switch is-on" role="switch" aria-checked="true" aria-label="Toggle Apple Push Notifications" data-phone-push-toggle>
+                        <span class="phone-switch-knob"></span>
+                      </button>
+                    </div>
+                    <div class="phone-push-preview" data-phone-push-preview>
+                      <span class="phone-push-label">Lock screen preview:</span>
+                      <strong data-phone-push-text>"An agent needs your approval"</strong>
+                      <span class="phone-push-note">Zero chat text, repo names, or code leaves your Mac.</span>
+                    </div>
+                  </div>
+
+                  <div class="phone-setting-card">
+                    <strong class="phone-pin-title">Pinned bottom tabs</strong>
+                    <div class="phone-pin-row">
+                      <button type="button" class="phone-pin-chip is-pinned" data-phone-pin="Chat" aria-pressed="true">Chat</button>
+                      <button type="button" class="phone-pin-chip is-pinned" data-phone-pin="Agents" aria-pressed="true">Agents</button>
+                      <button type="button" class="phone-pin-chip is-pinned" data-phone-pin="Tasks" aria-pressed="true">Tasks</button>
+                      <button type="button" class="phone-pin-chip" data-phone-pin="Specs" aria-pressed="false">Specs</button>
+                      <button type="button" class="phone-pin-chip" data-phone-pin="Recall" aria-pressed="false">Recall</button>
+                    </div>
+                    <p class="phone-setting-sub" data-phone-pin-note>Pinned: Chat, Agents, Tasks</p>
+                  </div>
+                </div>
+
+                <!-- 5. More tab -->
+                <div class="phone-panel" id="phone-panel-more" role="tabpanel" aria-labelledby="phone-tab-more" data-phone-panel="more" hidden>
+                  <div class="phone-topbar">
+                    <span class="phone-screen-title">More</span>
+                    <span class="phone-subtle-meta">Workspace tools</span>
+                  </div>
+
+                  <div class="phone-more-grid">
+                    <button type="button" class="phone-more-tile is-selected" data-phone-more-tile="dashboard">
+                      <strong>Dashboard</strong>
+                      <span>Daily focus</span>
+                    </button>
+                    <button type="button" class="phone-more-tile" data-phone-more-tile="specs">
+                      <strong>Specs</strong>
+                      <span>3 active plans</span>
+                    </button>
+                    <button type="button" class="phone-more-tile" data-phone-more-tile="recall">
+                      <strong>Recall</strong>
+                      <span>Search memory</span>
+                    </button>
+                    <button type="button" class="phone-more-tile" data-phone-more-tile="usage">
+                      <strong>Usage</strong>
+                      <span>Plan &amp; API split</span>
+                    </button>
+                    <button type="button" class="phone-more-tile" data-phone-more-tile="memory">
+                      <strong>Memory</strong>
+                      <span>Saved rules</span>
+                    </button>
+                    <button type="button" class="phone-more-tile phone-more-tile-danger" data-phone-more-tile="disconnect">
+                      <strong>Disconnect this device</strong>
+                      <span>Clear Keychain</span>
+                    </button>
+                  </div>
+
+                  <div class="phone-more-preview" data-phone-more-preview aria-live="polite">
+                    <strong>Dashboard</strong>
+                    <p>Morning summary: 2 active worktrees, 1 Codex review waiting for confirmation, and 2 open P1 tasks.</p>
+                  </div>
+                </div>
+              </div>
+
+              <div class="iphone-tabbar" role="tablist" aria-label="iPhone Companion tabs">
+                <button type="button" class="iphone-tab" role="tab" id="phone-tab-chat" data-phone-tab="chat" aria-selected="true" aria-controls="phone-panel-chat" tabindex="0">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                  <span>Chat</span>
+                </button>
+                <button type="button" class="iphone-tab" role="tab" id="phone-tab-agents" data-phone-tab="agents" aria-selected="false" aria-controls="phone-panel-agents" tabindex="-1">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/><path d="M12 16v4"/></svg>
+                  <span>Agents</span>
+                </button>
+                <button type="button" class="iphone-tab" role="tab" id="phone-tab-tasks" data-phone-tab="tasks" aria-selected="false" aria-controls="phone-panel-tasks" tabindex="-1">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                  <span>Tasks</span>
+                </button>
+                <button type="button" class="iphone-tab" role="tab" id="phone-tab-settings" data-phone-tab="settings" aria-selected="false" aria-controls="phone-panel-settings" tabindex="-1">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                  <span>Settings</span>
+                </button>
+                <button type="button" class="iphone-tab" role="tab" id="phone-tab-more" data-phone-tab="more" aria-selected="false" aria-controls="phone-panel-more" tabindex="-1">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                  <span>More</span>
+                </button>
+              </div>
+              <div class="iphone-homebar" aria-hidden="true"></div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -411,7 +712,7 @@ cd ~/youros
         <div class="banner-copy">
           <span class="section-eyebrow">Privacy by design</span>
           <h2 id="privacy-title">Your data lives in <code>~/.youros/</code> on your machine</h2>
-          <p>When you chat, your messages and the saved details that go with them are sent to the AI you choose. Your settings, chat history, specs, drafts, and local task state live outside the app folder in owner-only permissions (<code>0700</code>/<code>0600</code>), so pulling updates never touches your data. There is no hosted yourOS server, zero telemetry, and zero login wall. Localhost requests are protected by Host-header validation against DNS rebinding, fonts and icons are bundled locally (zero Google Fonts requests), and the privacy page lists every connection the app makes.</p>
+          <p>When you chat, your messages and the saved details that go with them are sent to the AI you choose. Your settings, chat history, specs, drafts, and local task state live outside the app folder in owner-only permissions (<code>0700</code>/<code>0600</code>), so pulling updates never touches your data. There is no yourOS account, no cloud data storage, and zero telemetry (optional iOS push alerts use a minimal stateless relay sending only fixed generic event codes). Localhost requests are protected by Host-header validation against DNS rebinding, fonts and icons are bundled locally (zero Google Fonts requests), and the privacy page lists every connection the app makes.</p>
         </div>
         <a class="btn btn-secondary btn-lg" href="/privacy">Read how privacy works</a>
       </div>
@@ -438,7 +739,7 @@ cd ~/youros
       <div class="section-header">
         <span class="section-eyebrow">Get started</span>
         <h2 class="section-title" id="cta-title">Run your own personal AI workspace today</h2>
-        <p class="section-subtitle">Install yourOS locally on macOS, Linux, or Windows via WSL2 in a few minutes, or explore the source code and documentation on GitHub.</p>
+        <p class="section-subtitle">Install yourOS locally on macOS, Linux, or Windows in a few minutes, or explore the source code and documentation on GitHub.</p>
       </div>
       <div class="hero-actions">
         <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
@@ -461,6 +762,7 @@ cd ~/youros
       <a href="/claude-code-memory">Guides</a>
       <a href="/privacy">Privacy</a>
       <a href="/roadmap">Roadmap</a>
+      <a href="/support">Support</a>
       <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
       <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
       <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>
@@ -477,7 +779,7 @@ cd ~/youros
     "youros"
   ],
   "applicationCategory": "DeveloperApplication",
-  "operatingSystem": "macOS, Linux",
+  "operatingSystem": "macOS, Linux, Windows 10, Windows 11, iOS",
   "url": "https://getyouros.com/",
   "downloadUrl": "https://getyouros.com/install",
   "installUrl": "https://getyouros.com/install",
@@ -511,7 +813,8 @@ cd ~/youros
     "Parallel Claude Code background agents in separate git worktrees",
     "Optional independent AI code review before merge with inline line-by-line diff review, per-requirement visual confirmation, and local-only UI preview screenshots",
     "HMAC-SHA256 signed webhook triggers that default to creating local tasks",
-    "Scoped secret proxy for allowlisted HTTPS hosts on port 443"
+    "Scoped secret proxy for allowlisted HTTPS hosts on port 443",
+    "Optional iPhone and iPad companion app with QR pairing over your private network, mobile approvals, and fixed generic push alerts"
   ]
 }
 </script>

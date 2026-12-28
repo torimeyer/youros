@@ -10,8 +10,13 @@ import Specs from '../pages/Specs'
 import Backlog from '../pages/Backlog'
 import Settings from '../pages/Settings'
 import MorePage from '../pages/MorePage'
+import Transcripts from '../pages/Transcripts'
+import MySetup from '../pages/MySetup'
+import TopBar from '../components/TopBar'
 import { enterDemoMode, exitDemoMode, isDemoMode } from './demoMode'
+import { handleDemoApiFetch } from './demoFixtures'
 import { useAppStore } from '../stores/app'
+import { useLocksStore } from '../stores/locksStore'
 
 const SEEDED_LOCAL_STORAGE: Record<string, string> = {
   'myos-chat-messages': JSON.stringify([
@@ -169,6 +174,8 @@ describe('Demo Mode route smoke test', () => {
       { name: 'Agents', path: '/agents', element: <Agents /> },
       { name: 'Specs', path: '/specs', element: <Specs /> },
       { name: 'Backlog', path: '/backlog', element: <Backlog /> },
+      { name: 'Recall', path: '/transcripts', element: <Transcripts /> },
+      { name: 'MySetup', path: '/my-setup', element: <MySetup /> },
       { name: 'Settings', path: '/settings', element: <Settings /> },
       { name: 'MorePage', path: '/more', element: <MorePage /> },
     ]
@@ -210,5 +217,93 @@ describe('Demo Mode route smoke test', () => {
     // Seeded localStorage keys must remain 100% untouched after browsing every Demo Mode route.
     const afterStorage = snapshotLocalStorage()
     expect(afterStorage).toEqual(beforeStorage)
+  })
+
+  it('populates Recall transcripts, displays named Agents locks, connects all Settings providers, and keeps DemoModeBanner non-overlapping with TopBar', async () => {
+    enterDemoMode()
+
+    // 1. Recall / Transcripts renders non-empty sample conversations
+    const recallView = render(
+      <MemoryRouter initialEntries={['/transcripts']}>
+        <DemoModeBanner />
+        <Transcripts />
+      </MemoryRouter>,
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(
+      screen.getByText(/Draft weekly release highlights for companion sync/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Audit webhook retry timing under slow connections/i),
+    ).toBeInTheDocument()
+    recallView.unmount()
+
+    // 2. Agents renders every locked item with a visible non-empty name
+    const locksJson = await (await handleDemoApiFetch('/api/agents/locks')).json()
+    useLocksStore.setState({ locks: locksJson.locks })
+    const agentsView = render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <DemoModeBanner />
+        <Agents />
+      </MemoryRouter>,
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(screen.getByText('Agents working on shared items')).toBeInTheDocument()
+    expect(screen.getByText('CHANGELOG.md (release-notes)')).toBeInTheDocument()
+    agentsView.unmount()
+    useLocksStore.setState({ locks: [] })
+
+    // 3. Settings reports connected Claude, Gemini, and Codex providers with zero "not found" or Terminal instructions
+    const settingsView = render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <DemoModeBanner />
+        <Settings />
+      </MemoryRouter>,
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(screen.getByTestId('claude-auth-status-signed-in')).toHaveTextContent(
+      'Claude subscription is ready',
+    )
+    expect(screen.queryByTestId('claude-login-instructions')).toBeNull()
+    expect(document.body.textContent ?? '').not.toMatch(/not found on this (mac|computer)/i)
+    expect(document.body.textContent ?? '').not.toMatch(/Open a terminal/i)
+
+    // Switch to Gemini tab
+    fireEvent.click(screen.getByTestId('provider-tab-gemini'))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    expect(screen.getByTestId('gemini-plan-status')).toHaveTextContent('Your Google plan is ready')
+    expect(document.body.textContent ?? '').not.toMatch(/Antigravity is not installed/i)
+
+    // Switch to Codex tab
+    fireEvent.click(screen.getByTestId('provider-tab-codex'))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(screen.getByTestId('chatgpt-plan-card')).toHaveTextContent('Connected as demo@example.com')
+    expect(document.body.textContent ?? '').not.toMatch(/Codex is not installed/i)
+    settingsView.unmount()
+
+    // 4. DemoModeBanner sits at top-0 while TopBar sits immediately below at top-[calc(2rem+env(safe-area-inset-top,0px))]
+    const barView = render(
+      <MemoryRouter initialEntries={['/']}>
+        <DemoModeBanner />
+        <TopBar />
+      </MemoryRouter>,
+    )
+    const banner = screen.getByTestId('demo-mode-banner')
+    const header = document.querySelector('header')
+    expect(banner.className).toContain('top-0')
+    expect(banner.className).toContain('h-[calc(2rem+env(safe-area-inset-top,0px))]')
+    expect(header?.className).toContain('top-[calc(2rem+env(safe-area-inset-top,0px))]')
+    expect(header?.className).toContain('pt-0')
+    barView.unmount()
   })
 })

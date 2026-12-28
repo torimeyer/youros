@@ -4632,6 +4632,43 @@ describe('ChatPanel', () => {
         if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
       }
     })
+
+    it('offsets ChatPanel container and header cleanly below DemoModeBanner in Demo Mode', () => {
+      enterDemoMode()
+      try {
+        render(<ChatPanel />)
+        const container = document.querySelector('[data-tour="chat"]')
+        const headerBar = screen.getByTestId('chat-header-bar')
+        expect(container?.className).toContain('top-[calc(2rem+env(safe-area-inset-top,0px))]')
+        expect(container?.className).toContain('lg:top-[calc(2rem+env(safe-area-inset-top,0px))]')
+        expect(headerBar.className).toContain('pt-0')
+      } finally {
+        exitDemoMode()
+      }
+    })
+
+    it('falls back safely when crypto.randomUUID is unavailable in non-HTTPS contexts', () => {
+      const prevCrypto = globalThis.crypto
+      vi.stubGlobal('crypto', {
+        getRandomValues: (arr: Uint8Array) => {
+          for (let i = 0; i < arr.length; i += 1) arr[i] = (i * 17 + 3) & 0xff
+          return arr
+        },
+      })
+      try {
+        render(<ChatPanel />)
+        const input = screen.getByTestId('chat-input')
+        fireEvent.change(input, { target: { value: 'Hello without randomUUID' } })
+        expect(() => fireEvent.keyDown(input, { key: 'Enter' })).not.toThrow()
+        expect(screen.getAllByText('Hello without randomUUID').length).toBeGreaterThanOrEqual(1)
+        const generatedBubble = document.querySelector('[data-testid^="bubble-"]')
+        expect(generatedBubble?.getAttribute('data-testid')).toMatch(
+          /^bubble-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+        )
+      } finally {
+        vi.stubGlobal('crypto', prevCrypto)
+      }
+    })
   })
 
 })

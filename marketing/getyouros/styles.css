@@ -1300,3 +1300,922 @@ tr:last-child td {
   .requirements-list li:nth-child(-n+2) { flex-basis: 100%; }
   .install-guide .code-block pre { padding: 12px; font-size: .81rem; }
 }
+
+/* Homepage OS quick-start switcher & install tabs */
+.quick-install-header {
+  flex-wrap: wrap;
+}
+
+.quick-install-controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.os-switch {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.os-switch-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  min-height: 30px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.os-switch-btn:hover {
+  color: var(--text);
+}
+
+.os-switch-btn.is-active {
+  background: var(--accent-pink-btn);
+  color: #ffffff;
+}
+
+.install-os-tabs {
+  margin-top: 8px;
+}
+
+.install-os-tabs .tab-list {
+  margin-bottom: 14px;
+}
+
+.install-os-tabs h3 {
+  margin: 4px 0 8px;
+  font-size: 1.05rem;
+  color: var(--text);
+}
+
+.install-os-tabs ul {
+  margin: 10px 0 14px;
+  padding-left: 20px;
+  color: var(--text-secondary);
+}
+
+/* Interactive iPhone Companion Demo */
+.phone-demo-section {
+  position: relative;
+}
+
+.phone-demo-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  align-items: center;
+  gap: 40px;
+}
+
+.phone-demo-copy {
+  min-width: 0;
+}
+
+.phone-demo-copy .section-title {
+  margin-top: 0;
+}
+
+.phone-demo-highlights {
+  list-style: none;
+  padding: 0;
+  margin: 24px 0 0;
+  display: grid;
+  gap: 14px;
+}
+
+.phone-demo-highlights li {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.phone-demo-highlights strong {
+  color: var(--text);
+  font-size: 0.96rem;
+}
+
+.phone-demo-highlights span {
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.phone-demo-stage {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
+
+.iphone-shell {
+  width: 100%;
+  max-width: 356px;
+  padding: 10px;
+  border-radius: 44px;
+  background: linear-gradient(145deg, #334155 0%, #1e293b 45%, #0f172a 100%);
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  box-shadow:
+    0 24px 60px -20px rgba(0, 0, 0, 0.85),
+    0 0 0 1px rgba(255, 255, 255, 0.08) inset,
+    0 0 42px -12px rgba(236, 72, 153, 0.28);
+}
+
+.iphone-screen {
+  position: relative;
+  background: #0f1117;
+  border-radius: 35px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  display: flex;
+  flex-direction: column;
+  min-height: 604px;
+}
+
+.iphone-statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 18px 8px;
+  color: #f8fafc;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.iphone-island {
+  width: 92px;
+  height: 22px;
+  border-radius: 999px;
+  background: #020617;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.iphone-indicators {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.iphone-toast {
+  position: absolute;
+  top: 42px;
+  left: 12px;
+  right: 12px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: rgba(24, 35, 63, 0.96);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  box-shadow: 0 14px 30px -10px rgba(0, 0, 0, 0.8);
+}
+
+.iphone-toast[hidden] {
+  display: none;
+}
+
+.iphone-toast-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  flex-shrink: 0;
+  background: linear-gradient(135deg, #fbbf24, #ec4899 58%, #8b5cf6);
+}
+
+.iphone-toast-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.iphone-toast-app {
+  font-size: 0.74rem;
+  color: #f8fafc;
+  line-height: 1.2;
+}
+
+.iphone-toast-text {
+  font-size: 0.78rem;
+  color: #cbd5e1;
+  line-height: 1.25;
+}
+
+.iphone-toast-close {
+  border: 0;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 4px;
+}
+
+.iphone-content {
+  flex: 1;
+  padding: 6px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.phone-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.phone-panel[hidden] {
+  display: none;
+}
+
+.phone-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.phone-topbar > div {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.phone-screen-title {
+  font-size: 1rem;
+  font-weight: 800;
+  color: #f8fafc;
+  letter-spacing: -0.02em;
+}
+
+.phone-subtle-meta {
+  font-size: 0.74rem;
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.phone-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(148, 163, 184, 0.16);
+  color: #e2e8f0;
+}
+
+.phone-pill-model {
+  background: rgba(236, 72, 153, 0.2);
+  color: #f9a8d4;
+}
+
+.phone-pill-live {
+  background: rgba(52, 211, 153, 0.18);
+  color: #6ee7b7;
+}
+
+.phone-mini-btn {
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  background: #1a2234;
+  color: #e2e8f0;
+  font-family: var(--font-sans);
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.phone-mini-btn:hover {
+  background: #25304a;
+}
+
+.phone-model-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  background: #161b26;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.phone-model-pill {
+  border: 0;
+  background: transparent;
+  color: #94a3b8;
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 6px 4px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.phone-model-pill:hover {
+  color: #f8fafc;
+}
+
+.phone-model-pill.is-active {
+  background: var(--accent-pink-btn);
+  color: #ffffff;
+}
+
+.phone-chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 158px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.phone-bubble {
+  padding: 8px 10px;
+  border-radius: 12px;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.phone-bubble-user {
+  align-self: flex-end;
+  max-width: 88%;
+  background: #312e81;
+  color: #f8fafc;
+}
+
+.phone-bubble-ai {
+  align-self: flex-start;
+  max-width: 94%;
+  background: #171d2b;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: #e2e8f0;
+}
+
+.phone-bubble-meta {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #fbbf24;
+  margin-bottom: 2px;
+}
+
+.phone-approval-card,
+.phone-agent-card,
+.phone-review-card,
+.phone-setting-card,
+.phone-more-preview {
+  background: #161c2a;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+
+.phone-approval-card {
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
+.phone-approval-card.is-approved {
+  border-color: rgba(52, 211, 153, 0.6);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.phone-approval-card.is-declined {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.phone-approval-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  margin-bottom: 6px;
+}
+
+.phone-approval-tag {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #fbbf24;
+}
+
+.phone-approval-card.is-approved .phone-approval-tag {
+  color: #34d399;
+}
+
+.phone-approval-card.is-declined .phone-approval-tag {
+  color: #fca5a5;
+}
+
+.phone-approval-tool {
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  color: #cbd5e1;
+}
+
+.phone-approval-desc {
+  margin: 0 0 8px;
+  font-size: 0.78rem;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+
+.phone-approval-actions,
+.phone-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.phone-approval-actions[hidden] {
+  display: none;
+}
+
+.phone-btn {
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 6px 11px;
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.phone-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.phone-btn-approve {
+  background: #059669;
+  color: #ffffff;
+}
+
+.phone-btn-approve:hover {
+  background: #047857;
+}
+
+.phone-btn-decline {
+  background: #272f44;
+  border-color: rgba(148, 163, 184, 0.35);
+  color: #e2e8f0;
+}
+
+.phone-btn-ghost {
+  background: #222b40;
+  border-color: rgba(148, 163, 184, 0.35);
+  color: #e2e8f0;
+}
+
+.phone-btn-confirm {
+  background: #7c3aed;
+  color: #ffffff;
+}
+
+.phone-btn-merge {
+  background: var(--accent-pink-btn);
+  color: #ffffff;
+}
+
+.phone-prompt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.phone-chip {
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: #171e2f;
+  color: #e2e8f0;
+  font-family: var(--font-sans);
+  font-size: 0.73rem;
+  font-weight: 600;
+  padding: 5px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.phone-chip:hover {
+  border-color: var(--accent-amber);
+  color: #ffffff;
+}
+
+.phone-agent-list {
+  display: grid;
+  gap: 8px;
+}
+
+.phone-agent-row,
+.phone-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.phone-agent-row strong,
+.phone-setting-row strong {
+  font-size: 0.84rem;
+  color: #f8fafc;
+}
+
+.phone-agent-meta,
+.phone-setting-sub {
+  margin: 3px 0 0;
+  font-size: 0.74rem;
+  color: #94a3b8;
+  line-height: 1.35;
+}
+
+.phone-status-dot {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.phone-status-dot.is-green {
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+}
+
+.phone-status-dot.is-sky {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+
+.phone-review-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.phone-review-title {
+  font-size: 0.76rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #c4b5fd;
+}
+
+.phone-review-badge {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #fbbf24;
+}
+
+.phone-review-card.is-confirmed .phone-review-badge,
+.phone-review-card.is-merged .phone-review-badge {
+  color: #34d399;
+}
+
+.phone-review-req {
+  margin: 0 0 8px;
+  font-size: 0.78rem;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+
+.phone-diff-box {
+  margin: 0 0 8px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: #0b0e15;
+}
+
+.phone-diff-box[hidden] {
+  display: none;
+}
+
+.phone-diff-file {
+  padding: 4px 8px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: #94a3b8;
+  background: #141926;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.phone-diff-code {
+  margin: 0;
+  padding: 7px 8px;
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.phone-diff-code .diff-del {
+  display: block;
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.phone-diff-code .diff-add {
+  display: block;
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.14);
+}
+
+.phone-diff-code .diff-ctx {
+  display: block;
+  color: #94a3b8;
+}
+
+.phone-task-list {
+  display: grid;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.phone-task-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: #161c2a;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  color: #f1f5f9;
+  font-family: var(--font-sans);
+  font-size: 0.81rem;
+  cursor: pointer;
+}
+
+.phone-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 2px solid #64748b;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.phone-task-item.is-done .phone-check {
+  background: #059669;
+  border-color: #059669;
+}
+
+.phone-task-item.is-done .phone-check::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 5px;
+  height: 9px;
+  border: solid #ffffff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.phone-task-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.phone-task-item.is-done .phone-task-text {
+  text-decoration: line-through;
+  color: #94a3b8;
+}
+
+.phone-task-pri {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(139, 92, 246, 0.22);
+  color: #ddd6fe;
+}
+
+.phone-switch {
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  background: #334155;
+  padding: 2px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease;
+}
+
+.phone-switch.is-on {
+  background: #059669;
+  border-color: #10b981;
+}
+
+.phone-switch-knob {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 0.15s ease;
+}
+
+.phone-switch.is-on .phone-switch-knob {
+  transform: translateX(20px);
+}
+
+.phone-push-preview {
+  margin-top: 9px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #0f1420;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.phone-push-label {
+  font-size: 0.68rem;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.phone-push-preview strong {
+  font-size: 0.79rem;
+  color: #fde68a;
+}
+
+.phone-push-note {
+  font-size: 0.72rem;
+  color: #94a3b8;
+}
+
+.phone-pin-title {
+  display: block;
+  font-size: 0.82rem;
+  color: #f8fafc;
+  margin-bottom: 8px;
+}
+
+.phone-pin-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.phone-pin-chip {
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  background: #101522;
+  color: #94a3b8;
+  font-family: var(--font-sans);
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.phone-pin-chip.is-pinned {
+  background: rgba(236, 72, 153, 0.22);
+  border-color: var(--accent-pink);
+  color: #fce7f3;
+}
+
+.phone-more-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.phone-more-tile {
+  text-align: left;
+  padding: 10px;
+  border-radius: 12px;
+  background: #161c2a;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  color: #f8fafc;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.phone-more-tile strong {
+  font-size: 0.8rem;
+}
+
+.phone-more-tile span {
+  font-size: 0.7rem;
+  color: #94a3b8;
+}
+
+.phone-more-tile.is-selected {
+  border-color: var(--accent-pink);
+  background: rgba(236, 72, 153, 0.14);
+}
+
+.phone-more-tile-danger strong {
+  color: #fca5a5;
+}
+
+.phone-more-preview strong {
+  display: block;
+  font-size: 0.82rem;
+  color: #fbbf24;
+  margin-bottom: 4px;
+}
+
+.phone-more-preview p {
+  margin: 0;
+  font-size: 0.76rem;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+
+.iphone-tabbar {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+  background: #131824;
+  padding: 6px 4px 4px;
+}
+
+.iphone-tab {
+  border: 0;
+  background: transparent;
+  color: #94a3b8;
+  font-family: var(--font-sans);
+  font-size: 0.65rem;
+  font-weight: 600;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 4px 2px;
+  cursor: pointer;
+  min-height: 44px;
+}
+
+.iphone-tab[aria-selected="true"] {
+  color: #f472b6;
+}
+
+.iphone-homebar {
+  width: 112px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(248, 250, 252, 0.35);
+  margin: 4px auto 8px;
+}
+
+@media (max-width: 960px) {
+  .phone-demo-grid {
+    grid-template-columns: 1fr;
+    gap: 28px;
+  }
+}
+
+@media (max-width: 480px) {
+  .iphone-shell {
+    max-width: 100%;
+    padding: 8px;
+    border-radius: 36px;
+  }
+
+  .iphone-screen {
+    border-radius: 28px;
+    min-height: 580px;
+  }
+}

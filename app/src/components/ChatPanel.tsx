@@ -593,7 +593,18 @@ function mergeServerHistoryTabs(
 }
 
 function genId(): string {
-  return crypto.randomUUID()
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16)
+    crypto.getRandomValues(bytes)
+    bytes[6] = (bytes[6] & 0x0f) | 0x40
+    bytes[8] = (bytes[8] & 0x3f) | 0x80
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+  }
+  return `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 }
 
 function deriveTabName(messages: Message[]): string {
@@ -2115,7 +2126,7 @@ export function ChatPanel() {
         api.post('/chat/peer/start', { pending_id: data.pending_id, turns: preSelected }).catch(() => {
           setMessages(prev => [
             ...prev,
-            { id: crypto.randomUUID(), role: 'assistant', content: 'The chat session expired. Please try again.' },
+            { id: genId(), role: 'assistant', content: 'The chat session expired. Please try again.' },
           ])
         })
       } else {
@@ -3950,7 +3961,7 @@ export function ChatPanel() {
       // If the session expired, surface a short error bubble.
       setMessages(prev => [
         ...prev,
-        { id: crypto.randomUUID(), role: 'assistant', content: 'The chat session expired. Please try again.' },
+        { id: genId(), role: 'assistant', content: 'The chat session expired. Please try again.' },
       ])
     })
   }
@@ -4600,11 +4611,17 @@ export function ChatPanel() {
   return (
     <div
       data-tour="chat"
-      className={`fixed top-0 left-0 right-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] lg:pl-0 lg:pr-0 ${
+      className={`fixed ${
+        demoMode ? 'top-[calc(2rem+env(safe-area-inset-top,0px))]' : 'top-0'
+      } left-0 right-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] lg:pl-0 lg:pr-0 ${
         mobileKeyboardOpen
           ? 'bottom-[var(--keyboard-height,0px)] lg:bottom-[var(--keyboard-height,0px)]'
-          : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-0 lg:h-dvh'
-      } lg:inset-auto lg:top-0 bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 z-50 flex flex-col ${
+          : demoMode
+            ? 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-0'
+            : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-0 lg:h-dvh'
+      } lg:inset-auto ${
+        demoMode ? 'lg:top-[calc(2rem+env(safe-area-inset-top,0px))]' : 'lg:top-0'
+      } bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 z-50 flex flex-col ${
         sidebarPosition === 'right'
           ? 'lg:left-0 lg:right-auto lg:border-r lg:border-l-0'
           : 'lg:right-0 lg:border-l'
@@ -4623,7 +4640,13 @@ export function ChatPanel() {
 
       <div
         data-testid="chat-header-bar"
-        className={`${isNativeIos() ? 'pt-[env(safe-area-inset-top,0px)]' : 'pt-[env(safe-area-inset-top,0px)] lg:pt-0'} border-b border-slate-200 dark:border-slate-800`}
+        className={`${
+          demoMode
+            ? 'pt-0'
+            : isNativeIos()
+              ? 'pt-[env(safe-area-inset-top,0px)]'
+              : 'pt-[env(safe-area-inset-top,0px)] lg:pt-0'
+        } border-b border-slate-200 dark:border-slate-800`}
       >
         <div className="flex items-center justify-between px-4 py-2 sm:py-3 [@media(max-height:500px)]:py-1.5">
           <div className="flex items-center gap-2">

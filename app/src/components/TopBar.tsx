@@ -9,6 +9,7 @@ import { useAppStore } from '../stores/app'
 import { useNotificationStore } from '../stores/notifications'
 import { useNotificationsStore } from '../stores/notificationsStore'
 import { isMacOs, modKeyPrefix } from '../lib/platform'
+import { useDemoMode } from '../lib/demoMode'
 
 const modKey = modKeyPrefix()
 
@@ -114,6 +115,7 @@ export default function TopBar() {
   const isSidebarResizing = useAppStore((s) => s.isSidebarResizing)
   const tourComplete = useAppStore((s) => s.tourComplete)
   const setShowTour = useAppStore((s) => s.setShowTour)
+  const demoMode = useDemoMode()
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   )
@@ -376,9 +378,21 @@ export default function TopBar() {
     {/* Flow spacer: same height as the fixed header so page content never
         slides underneath it. Pages must NOT add their own top padding for
         the TopBar offset. This spacer is the single source of truth. */}
-    <div className="h-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:h-[calc(4rem+env(safe-area-inset-top,0px))] shrink-0" aria-hidden="true" data-testid="topbar-spacer" />
+    <div
+      className={`${
+        demoMode
+          ? 'h-14 sm:h-16'
+          : 'h-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:h-[calc(4rem+env(safe-area-inset-top,0px))]'
+      } shrink-0`}
+      aria-hidden="true"
+      data-testid="topbar-spacer"
+    />
     <header
-      className={`fixed top-0 h-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:h-[calc(4rem+env(safe-area-inset-top,0px))] pt-[env(safe-area-inset-top,0px)] bg-white dark:bg-slate-950/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/50 flex items-center justify-between z-40 ${
+      className={`fixed ${
+        demoMode
+          ? 'top-[calc(2rem+env(safe-area-inset-top,0px))] h-14 sm:h-16 pt-0'
+          : 'top-0 h-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:h-[calc(4rem+env(safe-area-inset-top,0px))] pt-[env(safe-area-inset-top,0px)]'
+      } bg-white dark:bg-slate-950/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/50 flex items-center justify-between z-40 ${
         sidebarPosition === 'right'
           ? 'pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pl-[max(2rem,env(safe-area-inset-left,0px))] pr-[max(4rem,calc(1rem+env(safe-area-inset-right,0px)))] lg:pr-8'
           : 'pl-[max(4rem,calc(1rem+env(safe-area-inset-left,0px)))] lg:pl-8 pr-[max(1rem,env(safe-area-inset-right,0px))] sm:pr-[max(2rem,env(safe-area-inset-right,0px))]'

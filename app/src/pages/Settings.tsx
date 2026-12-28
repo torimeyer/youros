@@ -53,7 +53,7 @@ import {
   registerNativeApnsPush,
   unregisterNativeApnsPush,
 } from '../lib/nativeBridge';
-import { isDemoMode } from '../lib/demoMode';
+import { isDemoMode, useDemoMode } from '../lib/demoMode';
 
 const PUSH_OPT_OUT_FALLBACK_KEY = 'youros_native_push_opted_out';
 const DISCONNECT_OFFLINE_WARNING =
@@ -341,7 +341,7 @@ export default function Settings() {
   const [pushMessage, setPushMessage] = useState<string | null>(null);
   const nativeIos = isNativeIos();
   const isRemotePhone = isRemoteSessionActive() || isLikelyRemoteOrigin() || nativeIos;
-  const demoModeActive = isDemoMode();
+  const demoModeActive = useDemoMode();
   const pushSupported = !nativeIos && isPushSupported();
   const [iosPushEnabled, setIosPushEnabled] = useState(false);
   const [iosPushToggling, setIosPushToggling] = useState(false);
@@ -1570,7 +1570,7 @@ export default function Settings() {
                   if (selectedProvider === 'Codex') {
                     return (
                       <div key="codex-tab" data-testid="codex-account-panel" className="space-y-3">
-                        {isRemotePhone ? (
+                        {isRemotePhone && !demoModeActive ? (
                           <div
                             data-testid="codex-remote-connect-note"
                             className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-4 space-y-1.5"
@@ -1852,7 +1852,7 @@ export default function Settings() {
                                 <Icon name="check_circle" size={18} className="text-green-600 dark:text-green-400" />
                                 <span className="text-sm text-green-700 dark:text-green-400 font-medium">Connected with Google</span>
                               </div>
-                            ) : isRemotePhone ? (
+                            ) : isRemotePhone && !demoModeActive ? (
                               <p
                                 data-testid="gemini-google-remote-note"
                                 className="text-sm text-slate-600 dark:text-slate-400 mb-3"

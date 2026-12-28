@@ -22,7 +22,7 @@ import RepoSwitcher from './RepoSwitcher'
 import { useAppStore, TEAM_MODE_VISIBLE } from '../stores/app'
 import AdminSection from './AdminSection'
 import { api } from '../lib/api'
-import { isDemoMode } from '../lib/demoMode'
+import { isDemoMode, useDemoMode } from '../lib/demoMode'
 import { onTasksChange, onSpecsChange } from '../lib/sidebarBus'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 import { useNotificationStore } from '../stores/notifications'
@@ -370,6 +370,7 @@ export function Sidebar() {
   const darkMode = useAppStore((s) => s.darkMode)
   const toggleDarkMode = useAppStore((s) => s.toggleDarkMode)
   const setShowTour = useAppStore((s) => s.setShowTour)
+  const demoMode = useDemoMode()
   const [mobileOpen, setMobileOpen] = useState(false)
   // Restore row for hidden nav items (→2886). Starts collapsed.
   const [hiddenItemsOpen, setHiddenItemsOpen] = useState(false)
@@ -711,7 +712,11 @@ export function Sidebar() {
       {/* Mobile hamburger button, vertically centered inside the safe-area-aware TopBar */}
       <button
         onClick={() => setMobileOpen(true)}
-        className={`lg:hidden fixed top-[calc(0.625rem+env(safe-area-inset-top,0px))] sm:top-[calc(0.875rem+env(safe-area-inset-top,0px))] z-50 h-9 w-9 flex items-center justify-center bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors ${sidebarPosition === 'right' ? 'right-[max(0.75rem,env(safe-area-inset-right,0px))] sm:right-[max(1rem,env(safe-area-inset-right,0px))]' : 'left-[max(0.75rem,env(safe-area-inset-left,0px))] sm:left-[max(1rem,env(safe-area-inset-left,0px))]'}`}
+        className={`lg:hidden fixed ${
+          demoMode
+            ? 'top-[calc(2.625rem+env(safe-area-inset-top,0px))] sm:top-[calc(2.875rem+env(safe-area-inset-top,0px))]'
+            : 'top-[calc(0.625rem+env(safe-area-inset-top,0px))] sm:top-[calc(0.875rem+env(safe-area-inset-top,0px))]'
+        } z-50 h-9 w-9 flex items-center justify-center bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors ${sidebarPosition === 'right' ? 'right-[max(0.75rem,env(safe-area-inset-right,0px))] sm:right-[max(1rem,env(safe-area-inset-right,0px))]' : 'left-[max(0.75rem,env(safe-area-inset-left,0px))] sm:left-[max(1rem,env(safe-area-inset-left,0px))]'}`}
         aria-label="Open menu"
       >
         <Icon name="menu" className="text-lg" />
@@ -725,7 +730,11 @@ export function Sidebar() {
         />
       )}
 
-    <aside data-tour="sidebar" style={{ width: sidebarWidth }} className={`h-dvh fixed top-0 ${sidebarPosition === 'right' ? 'right-0 border-l' : 'left-0 border-r'} border-slate-800 bg-slate-950 shadow-2xl flex flex-col pt-[calc(1.5rem+env(safe-area-inset-top,0px))] pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] z-50 transition-transform duration-200 ${mobileOpen ? 'translate-x-0' : sidebarPosition === 'right' ? 'translate-x-full' : '-translate-x-full'} lg:translate-x-0`}>
+    <aside data-tour="sidebar" style={{ width: sidebarWidth }} className={`${
+      demoMode
+        ? 'h-[calc(100dvh-2rem-env(safe-area-inset-top,0px))] fixed top-[calc(2rem+env(safe-area-inset-top,0px))] pt-6'
+        : 'h-dvh fixed top-0 pt-[calc(1.5rem+env(safe-area-inset-top,0px))]'
+    } ${sidebarPosition === 'right' ? 'right-0 border-l' : 'left-0 border-r'} border-slate-800 bg-slate-950 shadow-2xl flex flex-col pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] z-50 transition-transform duration-200 ${mobileOpen ? 'translate-x-0' : sidebarPosition === 'right' ? 'translate-x-full' : '-translate-x-full'} lg:translate-x-0`}>
       {/* Resize handle (hidden on mobile) */}
       <div
         onMouseDown={handleSidebarMouseDown}

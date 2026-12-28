@@ -222,20 +222,28 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(JSON.stringify(snapshotLocalStorage())).toBe(beforeStorage)
   })
 
-  it('renders DemoModeBanner and exits Demo Mode when Pair your Mac is clicked', () => {
+  it('renders DemoModeBanner as a slim full-width top bar, sets --demo-banner-offset, and exits Demo Mode when Pair your Mac is clicked', () => {
     const beforeStorage = JSON.stringify(snapshotLocalStorage())
     const onPairMac = vi.fn()
     enterDemoMode()
 
-    render(createElement(DemoModeBanner, { onPairMac }))
+    const { unmount } = render(createElement(DemoModeBanner, { onPairMac }))
     const banner = screen.getByTestId('demo-mode-banner')
     expect(banner).toHaveTextContent('Demo Mode')
-    expect(banner.className).toContain('top-[calc(env(safe-area-inset-top,0px)+0.35rem)]')
-    expect(banner.className).toContain('rounded-full')
+    expect(banner.className).toContain('fixed')
+    expect(banner.className).toContain('top-0')
+    expect(banner.className).toContain('left-0')
+    expect(banner.className).toContain('right-0')
+    expect(banner.className).toContain('h-[calc(2rem+env(safe-area-inset-top,0px))]')
+    expect(banner.className).toContain('pt-[env(safe-area-inset-top,0px)]')
+    expect(document.documentElement.style.getPropertyValue('--demo-banner-offset')).toBe('2rem')
 
     fireEvent.click(screen.getByTestId('demo-mode-pair-button'))
     expect(isDemoMode()).toBe(false)
     expect(onPairMac).toHaveBeenCalledTimes(1)
+
+    unmount()
+    expect(document.documentElement.style.getPropertyValue('--demo-banner-offset')).toBe('')
     expect(fetchSpy).not.toHaveBeenCalled()
     expect(JSON.stringify(snapshotLocalStorage())).toBe(beforeStorage)
   })
@@ -592,6 +600,64 @@ describe('Demo Mode (strictly in-memory)', () => {
       method: 'DELETE',
     })
     expect(deletedRule.status).toBe(200)
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('serves connected providers, named locks, and populated Recall transcripts in Demo Mode', async () => {
+    enterDemoMode()
+
+    // Connected AI providers & import sources
+    const backendStatus = await (await handleDemoApiFetch('/api/settings/chat-backend-status')).json()
+    expect(backendStatus.claude_code_available).toBe(true)
+    expect(backendStatus.gemini_cli_available).toBe(true)
+    expect(backendStatus.antigravity).toBe('ready')
+    expect(backendStatus.codex_installed).toBe(true)
+    expect(backendStatus.codex_signed_in).toBe(true)
+
+    const chatgptStatus = await (await handleDemoApiFetch('/api/chatgpt/status')).json()
+    expect(chatgptStatus.state).toBe('ready')
+
+    const geminiStatus = await (await handleDemoApiFetch('/api/gemini/status')).json()
+    expect(geminiStatus.available).toBe(true)
+
+    const importSources = await (await handleDemoApiFetch('/api/import/sources')).json()
+    expect(importSources.sources).toHaveLength(3)
+    for (const src of importSources.sources) {
+      expect(src.available).toBe(true)
+      expect(src.item_count).toBeGreaterThan(0)
+    }
+
+    // Named locks for both Agents (/api/agents/locks) and Sessions (/api/sessions/coordination)
+    const locksBody = await (await handleDemoApiFetch('/api/agents/locks')).json()
+    expect(locksBody.locks.length).toBeGreaterThan(0)
+    for (const lock of locksBody.locks) {
+      expect(typeof lock.name).toBe('string')
+      expect(lock.name.trim().length).toBeGreaterThan(0)
+      expect(typeof lock.holder).toBe('string')
+      expect(lock.holder.trim().length).toBeGreaterThan(0)
+      expect(typeof lock.lock_name).toBe('string')
+      expect(lock.lock_name.trim().length).toBeGreaterThan(0)
+    }
+
+    // Recall transcripts list, detail, and search
+    const transcriptsBody = await (await handleDemoApiFetch('/api/transcripts')).json()
+    expect(transcriptsBody.transcripts.length).toBeGreaterThanOrEqual(3)
+    expect(transcriptsBody.total).toBe(transcriptsBody.transcripts.length)
+
+    const firstId = transcriptsBody.transcripts[0].session_id
+    const detailBody = await (await handleDemoApiFetch(`/api/transcripts/${firstId}?limit=200`)).json()
+    expect(detailBody.session_id).toBe(firstId)
+    expect(detailBody.messages.length).toBeGreaterThan(0)
+
+    const filteredBody = await (await handleDemoApiFetch('/api/transcripts?search=webhook')).json()
+    expect(filteredBody.transcripts.length).toBeGreaterThan(0)
+
+    const recallHits = await (await handleDemoApiFetch('/api/search/recall?q=release')).json()
+    expect(recallHits.hits.length).toBeGreaterThan(0)
+
+    const taskSearch = await (await handleDemoApiFetch('/api/search?q=webhook')).json()
+    expect(taskSearch.tasks.length).toBeGreaterThan(0)
 
     expect(fetchSpy).not.toHaveBeenCalled()
   })

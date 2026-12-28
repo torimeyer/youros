@@ -2,7 +2,7 @@
 
 Your local-first personal AI operating system for macOS, Linux, and Windows, built on [ostk](https://ostk.ai).
 
-Website: [getyouros.com](https://getyouros.com) · [Install guide](https://getyouros.com/install) · [Privacy](https://getyouros.com/privacy) · [Roadmap](https://getyouros.com/roadmap)
+Website: [getyouros.com](https://getyouros.com) · [Install guide](https://getyouros.com/install) · [Privacy](https://getyouros.com/privacy) · [Roadmap](https://getyouros.com/roadmap) · [Support](https://getyouros.com/support)
 
 ## Why yourOS if you already use Claude Code?
 
@@ -317,9 +317,9 @@ Run `scripts/youros-doctor.sh` (on Windows, `youros-doctor`) for an automated he
 
 ## Roadmap & Status
 
-- **Available today:** Chat with Claude, Gemini, or Codex, reuse chat rules and connect tools, find past conversations with Recall, turn specs into tasks, run Claude Code agents in parallel, review changes line by line before merging with an independent second opinion from another AI and optional local preview screenshots, trigger tasks from signed webhooks, keep tokens out of agent prompts with a scoped secret proxy, and track usage and costs.
-- **Next up:** Install the Mac app, check progress from the menu bar, run yourOS on Windows, and resume work after a usage limit resets.
-- **Later:** Ideas under consideration include Codex background tasks, local models, shared project decisions across agents, scheduled reviews, and approvals from your phone.
+- **Available today:** Run natively on macOS, Linux, and Windows 10 and 11, chat with Claude, Gemini, or Codex, reuse chat rules and connect tools, find past conversations with Recall, turn specs into tasks, run Claude Code agents in parallel, review changes line by line before merging with an independent second opinion from another AI and optional local preview screenshots, trigger tasks from signed webhooks, keep tokens out of agent prompts with a scoped secret proxy, and track usage and costs.
+- **Next up:** Install the Mac app without Terminal, check progress from the menu bar, finish App Store launch for the iPhone and iPad companion (already in TestFlight with QR pairing, approvals, and generic push alerts), and resume work after a usage limit resets.
+- **Later:** Ideas under consideration include Codex background tasks, local models, shared project decisions across agents, and scheduled reviews.
 
 View the live roadmap at [getyouros.com/roadmap](https://getyouros.com/roadmap).
 

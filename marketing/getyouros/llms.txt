@@ -2,11 +2,11 @@
 
 > A free, open source workspace for Claude, Gemini, and Codex. Keep your plans, tasks, and saved memory on your own computer, whichever AI you use.
 
-yourOS (formerly toriOS) is an app that works with Claude Code, Gemini, and Codex. It is not a replacement for macOS or Linux. It opens in a web browser at https://localhost:8000 and runs on the user's own computer.
+yourOS (formerly toriOS) is an app that works with Claude Code, Gemini, and Codex. It is not a replacement for macOS, Linux, or Windows. It opens in a web browser at https://localhost:8000 (or http://localhost:8000 on Windows) and runs on the user's own computer.
 
 ## Key facts
 - Price: free, MIT license. Users pay only for the AI they use.
-- Platforms: macOS and Linux natively; Windows only via the WSL2 Ubuntu workaround (install inside WSL2 Ubuntu and open http://localhost:8000 in Windows). Native Windows installer and public Mac .dmg download are still in development and not yet released. No phone app.
+- Platforms: macOS, Linux, and Windows 10 and 11 natively (PowerShell installer, no WSL2 required; WSL2 remains supported as an option). Public Mac .dmg download is in development. Optional iPhone and iPad companion app (in TestFlight ahead of App Store launch) pairs with your computer over your private network via QR code, supports Demo Mode without a Mac, and offers optional generic push alerts via push.getyouros.com.
 - Needs: Python 3.11 or newer, Node 18 or newer, git, and curl (on Debian/Ubuntu, also python3-venv).
 - Claude: uses an existing Claude Code sign-in, or an optional Anthropic API key. Runs chat and parallel background agents.
 - Gemini: uses a Google plan through Google's Antigravity program, Gemini CLI with a Gemini Code Assist license, or an optional Gemini API key.
@@ -34,6 +34,7 @@ yourOS (formerly toriOS) is an app that works with Claude Code, Gemini, and Code
 - About and common questions: https://getyouros.com/about
 - Privacy: https://getyouros.com/privacy
 - Roadmap: https://getyouros.com/roadmap
+- Support: https://getyouros.com/support
 - Source code: https://github.com/torimeyer/youros
 
 ## Guides

@@ -17,6 +17,7 @@ import { api } from '../lib/api'
 import { _resetSidebarBus } from '../lib/sidebarBus'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 import { useNotificationStore } from '../stores/notifications'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
 
 const mockedApiGet = vi.mocked(api.get)
 
@@ -1918,5 +1919,19 @@ describe('Sidebar RepoSwitcher (Phase 2A)', () => {
     act(() => {
       useAppStore.setState({ sidebarPosition: 'left' })
     })
+  })
+
+  it('shifts the mobile hamburger button and sidebar drawer below DemoModeBanner in Demo Mode', () => {
+    enterDemoMode()
+    try {
+      renderSidebar()
+      const hamburger = screen.getByRole('button', { name: 'Open menu' })
+      expect(hamburger.className).toContain('top-[calc(2.625rem+env(safe-area-inset-top,0px))]')
+      expect(hamburger.className).toContain('sm:top-[calc(2.875rem+env(safe-area-inset-top,0px))]')
+      const aside = document.querySelector('aside')
+      expect(aside?.className).toContain('top-[calc(2rem+env(safe-area-inset-top,0px))]')
+    } finally {
+      exitDemoMode()
+    }
   })
 })
