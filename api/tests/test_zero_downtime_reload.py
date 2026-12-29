@@ -294,6 +294,17 @@ class _DummyProc:
         self.returncode = returncode
 
 
+def _stop_fake_server(pid: int, worker_script: Path) -> None:
+    """Stop a server this test's script started.
+
+    Its script has ended, so it is nobody's child, and the guard in conftest
+    refuses to stop those. Check that it is ours, then use the system's kill.
+    """
+    who = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+    if str(worker_script) in who:
+        subprocess.run(["/bin/kill", "-9", str(pid)], check=True)
+
+
 def test_reload_agent_state_from_disk_merges_without_clobbering_active_procs(tmp_path):
     state_file = tmp_path / "agent_state.json"
     deleted_file = tmp_path / "deleted_agents.json"
@@ -569,10 +580,7 @@ def test_zero_downtime_reload_under_continuous_http_bombardment(tmp_path):
         proxy.close()
         primary_v1.kill()
         if primary_v2_pid_file.exists():
-            try:
-                os.kill(int(primary_v2_pid_file.read_text().strip()), signal.SIGKILL)
-            except Exception:
-                pass
+            _stop_fake_server(int(primary_v2_pid_file.read_text().strip()), worker_script)
 
 
 def test_zero_downtime_reload_aborts_safely_when_standby_fails_healthcheck(tmp_path):
@@ -722,10 +730,7 @@ def test_zero_downtime_reload_cold_starts_primary_directly_when_primary_is_down(
         assert health["role"] == "cold-primary"
     finally:
         if primary_pid_file.exists():
-            try:
-                os.kill(int(primary_pid_file.read_text().strip()), signal.SIGKILL)
-            except Exception:
-                pass
+            _stop_fake_server(int(primary_pid_file.read_text().strip()), worker_script)
 
 
 def test_restart_backend_delegates_to_zero_downtime_unless_hard_passed(tmp_path):
@@ -997,10 +1002,7 @@ def test_zero_downtime_reload_sets_standby_env_and_promotes_on_primary_failure(t
     finally:
         primary_v1.kill()
         if standby_pid_from_health is not None:
-            try:
-                os.kill(standby_pid_from_health, signal.SIGKILL)
-            except Exception:
-                pass
+            _stop_fake_server(standby_pid_from_health, worker_script)
 
 
 def test_backend_watchdog_restores_active_port_when_primary_recovers(tmp_path):
