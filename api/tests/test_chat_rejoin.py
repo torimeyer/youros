@@ -1001,10 +1001,12 @@ async def test_cancelling_group_broadcast_and_multi_ai_never_emits_bare_done(mon
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["plan_confirm", "plan_revise"])
-async def test_plan_preserves_saved_model_and_pathway_across_settings_changes(tmp_path, monkeypatch, action):
+@pytest.mark.parametrize("explicit_model", [True, False])
+async def test_plan_preserves_saved_model_and_uses_live_pathway_across_settings_changes(
+    tmp_path, monkeypatch, action, explicit_model
+):
     import routers.chat as router
     from services.chat_history_store import ChatHistoryStore
-    from services.plan_mode_store import plan_mode_store
 
     store = ChatHistoryStore(tmp_path / "chat_history.json")
     captured: list[dict] = []
@@ -1018,8 +1020,10 @@ async def test_plan_preserves_saved_model_and_pathway_across_settings_changes(tm
     monkeypatch.setattr(router.chat_service, "stream_anthropic", fake_stream_anthropic)
     monkeypatch.setattr(router, "remote_tools_allowed", lambda: True)
     monkeypatch.delenv("YOUROS_MOCK_LLM", raising=False)
+    monkeypatch.setattr(router, "_resolve_ws_model_id", lambda raw, provider: "claude-opus-4-6")
 
-    # 1. Propose a plan with explicit model_id, claude_tier, and pathways.
+    # 1. Propose a plan with either an explicit model_id or the default model (None)
+    #    while paid api_key is active.
     propose_ws = _AsyncFakeWS()
     await router.call_model(
         "claude",
@@ -1027,18 +1031,19 @@ async def test_plan_preserves_saved_model_and_pathway_across_settings_changes(tm
         propose_ws,
         tab_id="tab-saved",
         plan_mode=True,
-        model_id="claude-opus-4-6",
+        model_id="claude-opus-4-6" if explicit_model else None,
         claude_tier="opus",
-        claude_pathway="api",
-        gemini_pathway="cli",
+        claude_pathway="api_key",
+        gemini_pathway="api_key",
     )
     banner = next(f for f in propose_ws.sent if f.get("type") == "plan_banner")
     plan_id = banner["data"]["id"]
 
-    # 2. Change global default settings before Approve / Revise.
+    # 2. Change global default model and switch from paid api_key to subscription pathways
+    #    before Approve / Revise.
     monkeypatch.setattr(router, "_resolve_ws_model_id", lambda raw, provider: "claude-sonnet-4-6")
-    monkeypatch.setattr(router, "_resolve_ws_claude_pathway", lambda raw: "cli")
-    monkeypatch.setattr(router, "_resolve_ws_gemini_pathway", lambda raw: "api")
+    monkeypatch.setattr(router, "_resolve_ws_claude_pathway", lambda raw: "claude_plan")
+    monkeypatch.setattr(router, "_resolve_ws_gemini_pathway", lambda raw: "gemini_cli")
 
     answered: dict = {}
 
@@ -1069,8 +1074,83 @@ async def test_plan_preserves_saved_model_and_pathway_across_settings_changes(tm
     assert answered["provider"] == "claude"
     assert answered["kwargs"]["model_id"] == "claude-opus-4-6"
     assert answered["kwargs"]["claude_tier"] == "opus"
-    assert answered["kwargs"]["claude_pathway"] == "api"
-    assert answered["kwargs"]["gemini_pathway"] == "cli"
+    assert answered["kwargs"]["claude_pathway"] == "claude_plan"
+    assert answered["kwargs"]["gemini_pathway"] == "gemini_cli"
+
+
+@pytest.mark.asyncio
+async def test_rejoin_finds_running_reply_by_reply_id_when_tab_id_changed(chat):
+    router, turn, store = chat
+    first, back, second = await _drop_mid_reply(router, turn)
+
+    # Group bubble suffix also resolves by reply_id under a re-keyed tab_id.
+    probe = _AsyncFakeWS()
+    await router._rejoin_turn(probe, "tab-rekeyed", "a1-2")
+    assert probe.sent[-1] == {
+        "type": "rejoin",
+        "tab_id": "tab-rekeyed",
+        "reply_id": "a1-2",
+        "data": {"running": True, "live": False, "message_id": "a1"},
+    }
+
+    # Exact reply_id hands over live and echoes the requested re-keyed tab_id.
+    await back.inbox.put({"type": "rejoin", "tab_id": "tab-rekeyed", "assistant_message_id": "a1"})
+    await asyncio.sleep(0.02)
+    assert back.sent[0] == {
+        "type": "rejoin",
+        "tab_id": "tab-rekeyed",
+        "reply_id": "a1",
+        "data": {"running": True, "live": True, "message_id": "a1", "text": "Part 1. "},
+    }
+    turn.release.set()
+    await asyncio.wait_for(first, 2)
+    assert [f["type"] for f in back.sent[1:]][:2] == ["token", "done"]
+    assert back.sent[1]["data"] == "Part 2."
+    assert _saved(store)[0]["content"] == "Part 1. Part 2."
+    await back.inbox.put(None)
+    await second
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_socket", [True, False])
+@pytest.mark.parametrize("cancel_reply_id", ["a1", "a1-2"])
+async def test_stop_cancels_running_reply_by_reply_id_when_tab_id_changed(
+    chat, same_socket, cancel_reply_id
+):
+    router, turn, store = chat
+    mac = _AsyncFakeWS()
+    first = asyncio.create_task(router.chat_websocket(mac))
+    await mac.inbox.put(_ask(tab="tab-old", reply_id="a1"))
+    await asyncio.wait_for(turn.started.wait(), 2)
+
+    if same_socket:
+        stopper = mac
+        await mac.inbox.put({
+            "type": "cancel",
+            "tab_id": "tab-rekeyed",
+            "assistant_message_id": cancel_reply_id,
+        })
+        await asyncio.sleep(0.05)
+        await mac.inbox.put(None)
+        await asyncio.wait_for(first, 2)
+    else:
+        phone = _AsyncFakeWS()
+        stopper = phone
+        second = asyncio.create_task(router.chat_websocket(phone))
+        await phone.inbox.put({
+            "type": "cancel",
+            "tab_id": "tab-rekeyed",
+            "assistant_message_id": cancel_reply_id,
+        })
+        await asyncio.sleep(0.05)
+        for screen in (mac, phone):
+            await screen.inbox.put(None)
+        await asyncio.wait_for(asyncio.gather(first, second), 2)
+
+    assert [f["type"] for f in stopper.sent][-2:] == ["cancelled", "done"]
+    assert router._running_turns == {} and router._turns_by_reply == {}
+    saved = _saved(store)[0]
+    assert saved["content"] == "Part 1. " and saved["cancelled"] is True
 
 
 @pytest.mark.asyncio

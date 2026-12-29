@@ -770,3 +770,63 @@ def test_next_prefix_never_consumes_one_medical_or_next_steps():
     assert agent_context._pick("Next Steps", [terminate]) == agent_context._NOT_FOUND
     next_steps = ev(5, 10, "Next Steps", [alex])
     assert agent_context._pick("Next Steps", [terminate, next_steps])[0]["summary"] == "Next Steps"
+
+
+def test_structured_with_clause_clock_times_and_strict_next_prefix():
+    from services import agent_context
+
+    alex = {"displayName": "Alex Chen", "email": "alex@acme.com"}
+    sam = {"displayName": "Sam Lee", "email": "sam@corp.example"}
+    local_tz = datetime.now().astimezone().tzinfo
+
+    def ev(day, hour, minute, summary, guests):
+        return (
+            {
+                "summary": summary,
+                "start": {"dateTime": datetime(2027, 1, day, hour, minute, tzinfo=local_tz).isoformat()},
+            },
+            list(guests),
+        )
+
+    # "with Alex" requires Alex as an actual guest, never just mentioned in the title.
+    about_alex_call = ev(4, 9, 0, "Confidential call about Alex", [sam])
+    alex_call = ev(4, 11, 0, "Product sync", [alex])
+    assert agent_context._pick("next call with Alex", [about_alex_call, alex_call])[0]["summary"] == "Product sync"
+    assert agent_context._pick("next call with Alex", [about_alex_call]) == agent_context._NOT_FOUND
+
+    about_alex_1on1 = ev(4, 9, 0, "1:1 about Alex", [sam])
+    alex_1on1 = ev(4, 14, 0, "Alex 1:1", [alex])
+    assert agent_context._pick("my next one-on-one with Alex", [about_alex_1on1, alex_call, alex_1on1])[0]["summary"] == "Alex 1:1"
+    assert agent_context._pick("my next one-on-one with Alex", [about_alex_1on1]) == agent_context._NOT_FOUND
+
+    # Clock tokens match only the real event time, never times mentioned in the title.
+    moved_from_10 = ev(4, 9, 0, "Moved from 10:00", [alex])
+    actual_10 = ev(4, 10, 0, "Design review", [alex])
+    assert agent_context._pick("my next meeting with Alex at 10:00", [moved_from_10, actual_10])[0]["summary"] == "Design review"
+    assert agent_context._pick("my next meeting with Alex at 10:00", [moved_from_10]) == agent_context._NOT_FOUND
+
+    # Bare 1:00..7:59 afternoon times match PM meetings, and stay unclear if AM also exists.
+    three_am = ev(4, 3, 0, "Early 3am", [alex])
+    three_pm = ev(4, 15, 0, "Afternoon sync", [alex])
+    three_thirty_pm = ev(4, 15, 30, "Design chat", [alex])
+    assert agent_context._pick("Alex 3:00", [three_pm])[0]["summary"] == "Afternoon sync"
+    assert agent_context._pick("my 3:00 with Alex", [three_pm])[0]["summary"] == "Afternoon sync"
+    assert agent_context._pick("3:30 with Alex", [three_pm, three_thirty_pm])[0]["summary"] == "Design chat"
+    assert agent_context._pick("Alex 3:00", [three_am, three_pm]) == agent_context._UNCLEAR
+
+    # "Next.js", "our next chapter", and "my next move" never strip "next".
+    js_private = ev(4, 9, 0, "JS personnel discussion", [sam])
+    nextjs_plan = ev(4, 10, 0, "Next.js planning", [alex])
+    assert agent_context._pick("Next.js", [js_private, nextjs_plan])[0]["summary"] == "Next.js planning"
+    assert agent_context._pick("Next.js", [js_private]) == agent_context._NOT_FOUND
+
+    chapter_private = ev(4, 9, 0, "Chapter 7 bankruptcy: Alex (private)", [sam])
+    move_private = ev(4, 10, 0, "Move Alex off the team (private)", [sam])
+    assert agent_context._pick("our next chapter", [chapter_private]) == agent_context._NOT_FOUND
+    assert agent_context._pick("my next move", [move_private]) == agent_context._NOT_FOUND
+
+    # "My next one Thursday with Alex" (2027-01-07 is a Thursday).
+    wed_alex = ev(6, 10, 0, "Wednesday sync", [alex])
+    thu_sam = ev(7, 9, 0, "Thursday call", [sam])
+    thu_alex = ev(7, 14, 0, "Thursday roadmap", [alex])
+    assert agent_context._pick("My next one Thursday with Alex", [wed_alex, thu_sam, thu_alex])[0]["summary"] == "Thursday roadmap"

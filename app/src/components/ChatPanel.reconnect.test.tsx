@@ -437,6 +437,7 @@ describe('ChatPanel when the connection drops', () => {
     await act(async () => arrive({
       active_tab_id: 'other-tab',
       tabs: [{ id: 'other-tab', name: 'Other', messages: [{ id: 'o1', role: 'user', content: 'other msg' }] }],
+      deleted_tab_ids: { 'deleted-elsewhere': '2026-01-01T00:00:00.000Z' },
     }))
     // Sending now must use a brand new ID, never the deleted server tab ID, and keep cached + new messages.
     expect(screen.getByTestId('chat-input')).toHaveValue('unsent draft to rescue')
@@ -507,6 +508,197 @@ describe('ChatPanel when the connection drops', () => {
     expect(screen.getByText('Turn one.')).toBeInTheDocument()
     expect(screen.getByText('Turn two.')).toBeInTheDocument()
     expect(screen.getByText('Turn three tail.')).toBeInTheDocument()
+  })
+
+  it('replaces a cached tab deleted on another device with a fresh ID even when server tabs are empty', async () => {
+    localStorage.setItem(
+      'myos-chat-messages',
+      JSON.stringify({
+        origin: 'local',
+        tabId: 'last-deleted-tab',
+        messages: [{ id: 'old-1', role: 'user', content: 'old message' }],
+      }),
+    )
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history'
+        ? Promise.resolve({
+            tabs: [],
+            active_tab_id: '',
+            deleted_tab_ids: { 'last-deleted-tab': '2026-01-01T00:00:00.000Z' },
+          })
+        : Promise.resolve({}),
+    )
+
+    render(<ChatPanel />)
+    await waitFor(() => expect(screen.queryByText('old message')).toBeNull())
+
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'brand new message' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const msg = sent().at(-1)!
+    expect(msg.tab_id).not.toBe('last-deleted-tab')
+    expect(msg.messages.map((m) => m.content)).toEqual(['brand new message'])
+  })
+
+  it('rescues an open chat onto a fresh ID when deleted on another device before live sync', async () => {
+    let historyResponse: Record<string, unknown> = {
+      active_tab_id: 'open-tab',
+      tabs: [
+        { id: 'open-tab', name: 'Open Tab', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'm1', role: 'user', content: 'earlier' }] },
+        { id: 'other-tab', name: 'Other Tab', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'm2', role: 'user', content: 'other' }] },
+      ],
+      deleted_tab_ids: {},
+    }
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history' ? Promise.resolve(historyResponse) : Promise.resolve({}),
+    )
+
+    render(<ChatPanel />)
+    await screen.findByText('earlier')
+
+    // User starts typing a draft while another device deletes open-tab.
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'draft after delete' } })
+    historyResponse = {
+      active_tab_id: 'other-tab',
+      tabs: [
+        { id: 'other-tab', name: 'Other Tab', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'm2', role: 'user', content: 'other' }] },
+      ],
+      deleted_tab_ids: { 'open-tab': '2026-01-02T00:00:00.000Z' },
+    }
+
+    // Trigger syncHistoryFromServer by toggling panel visibility off -> on.
+    act(() => { useAppStore.setState({ chatOpen: false }) })
+    await act(async () => { useAppStore.setState({ chatOpen: true }) })
+
+    expect(screen.getByTestId('chat-input')).toHaveValue('draft after delete')
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const msg = sent().at(-1)!
+    expect(msg.tab_id).not.toBe('open-tab')
+    expect(msg.tab_id).not.toBe('other-tab')
+    expect(msg.messages.map((m) => m.content)).toEqual(['earlier', 'draft after delete'])
+  })
+
+  it('discards a slow-loading image whose FileReader finishes after switching to another chat', async () => {
+    mockGet.mockResolvedValue({
+      active_tab_id: 'chat-a',
+      tabs: [
+        { id: 'chat-a', name: 'Chat A', messages: [{ id: 'a1', role: 'user', content: 'from A' }] },
+        { id: 'chat-b', name: 'Chat B', messages: [{ id: 'b1', role: 'user', content: 'from B' }] },
+      ],
+    })
+    const pendingReaders: Array<{ result: string | null; onload: (() => void) | null }> = []
+    const OriginalFileReader = globalThis.FileReader
+    class SlowFileReader {
+      result: string | null = null
+      onload: (() => void) | null = null
+      readAsDataURL() {
+        pendingReaders.push(this)
+      }
+    }
+    vi.stubGlobal('FileReader', SlowFileReader)
+    try {
+      render(<ChatPanel />)
+      await screen.findByText('from A')
+
+      // Start reading a private image in Chat A, but switch to Chat B before onload fires.
+      const file = new File(['secret'], 'private.png', { type: 'image/png' })
+      const picker = document.querySelector<HTMLInputElement>('input[type="file"][accept="image/*"]')!
+      fireEvent.change(picker, { target: { files: [file] } })
+      expect(pendingReaders).toHaveLength(1)
+
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      fireEvent.click(screen.getByTestId('tab-chat-b'))
+      await screen.findByText('from B')
+
+      // Now the slow FileReader from Chat A finally finishes.
+      act(() => {
+        pendingReaders[0].result = 'data:image/png;base64,SECRET'
+        pendingReaders[0].onload?.()
+      })
+
+      expect(screen.queryByAltText('Pasted')).toBeNull()
+      fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'clean message in B' } })
+      fireEvent.click(screen.getByTestId('chat-send-btn'))
+      const msg = sent().at(-1)!
+      expect(msg.tab_id).toBe('chat-b')
+      expect(msg.messages.at(-1)!.content).toBe('clean message in B')
+      expect(msg.messages.at(-1)!.image).toBeUndefined()
+    } finally {
+      vi.stubGlobal('FileReader', OriginalFileReader)
+    }
+  })
+
+  it('clearing history also clears any pending image attachment', async () => {
+    mockGet.mockResolvedValue({
+      active_tab_id: 'chat-a',
+      tabs: [{ id: 'chat-a', name: 'Chat A', messages: [{ id: 'a1', role: 'user', content: 'from A' }] }],
+    })
+    render(<ChatPanel />)
+    await screen.findByText('from A')
+
+    const file = new File(['secret'], 'private.png', { type: 'image/png' })
+    const picker = document.querySelector<HTMLInputElement>('input[type="file"][accept="image/*"]')!
+    await act(async () => {
+      fireEvent.change(picker, { target: { files: [file] } })
+    })
+    await screen.findByAltText('Pasted')
+
+    fireEvent.click(screen.getByTestId('clear-history-button'))
+    await waitFor(() => expect(screen.getByTestId('confirm-modal-confirm')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('confirm-modal-confirm'))
+
+    await waitFor(() => expect(screen.queryByAltText('Pasted')).toBeNull())
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'fresh after clear' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const msg = sent().at(-1)!
+    expect(msg.messages.at(-1)!.content).toBe('fresh after clear')
+    expect(msg.messages.at(-1)!.image).toBeUndefined()
+  })
+
+  it('lets a newer rename from another device beat an older local rename', async () => {
+    let historyResponse: Record<string, unknown> = {
+      active_tab_id: 'sync-tab',
+      tabs: [
+        {
+          id: 'sync-tab',
+          name: 'Original',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+          messages: [{ id: 's1', role: 'user', content: 'hello' }],
+        },
+      ],
+    }
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history' ? Promise.resolve(historyResponse) : Promise.resolve({}),
+    )
+
+    render(<ChatPanel />)
+    await screen.findByText('hello')
+
+    // Rename locally on Mac.
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    fireEvent.click(screen.getByTestId('chat-row-menu-sync-tab'))
+    fireEvent.click(screen.getByTestId('rename-session-sync-tab'))
+    const renameInput = screen.getByTestId('rename-input-sync-tab')
+    fireEvent.change(renameInput, { target: { value: 'Mac Rename' } })
+    fireEvent.keyDown(renameInput, { key: 'Enter' })
+    expect(screen.getByTestId('tab-sync-tab')).toHaveTextContent('Mac Rename')
+
+    // A newer rename arrives from the phone.
+    historyResponse = {
+      active_tab_id: 'sync-tab',
+      tabs: [
+        {
+          id: 'sync-tab',
+          name: 'Phone Newer Name',
+          updatedAt: '2099-01-01T00:00:00.000Z',
+          messages: [{ id: 's1', role: 'user', content: 'hello' }],
+        },
+      ],
+    }
+    act(() => { useAppStore.setState({ chatOpen: false }) })
+    await act(async () => { useAppStore.setState({ chatOpen: true }) })
+
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    await waitFor(() => expect(screen.getByTestId('tab-sync-tab')).toHaveTextContent('Phone Newer Name'))
   })
 })
 

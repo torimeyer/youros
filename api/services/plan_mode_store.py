@@ -65,8 +65,6 @@ class PlanModeStore:
         plan: str = "",
         model_id: Optional[str] = None,
         claude_tier: str = "",
-        claude_pathway: Optional[str] = None,
-        gemini_pathway: Optional[str] = None,
     ) -> None:
         # A chat has one plan to answer. A newer one takes the older one's place.
         if tab_id:
@@ -81,10 +79,6 @@ class PlanModeStore:
             entry["model_id"] = model_id
         if claude_tier:
             entry["claude_tier"] = claude_tier
-        if claude_pathway is not None:
-            entry["claude_pathway"] = claude_pathway
-        if gemini_pathway is not None:
-            entry["gemini_pathway"] = gemini_pathway
         self._plans[plan_id] = entry
 
     def came_with(self, plan_id: str, reply_id: str) -> None:

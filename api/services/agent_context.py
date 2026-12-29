@@ -128,14 +128,15 @@ async def _calendar() -> str:
 _FILLER = frozenset("a an the my our with for about on at in and to of meeting".split())
 
 # The only ways to ask for whichever meeting is next. "with Sam" may follow.
+_DAYS = r"(?:today|tomorrow|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
+_PREPS = r"(?:with|about|for|on|at)"
+_NEXT_TYPES = r"(?:oneonone|standup|sync|review|check[\s-]?in|chat|session|appointment)"
 _NEXT = re.compile(
-    r"\s*(?:"
-    r"(?:my|the|our)\s+(?:next|upcoming)(?!\s+steps?\b)"
-    r"(?:\s+(?:meeting|call|event)(?=\s|$|[.!?,])|\s+one(?=\s*(?:$|[.!?,])|\s+(?:with|about|for|on|at|today|tomorrow)\b))?(?=\s|$|[.!?,])"
-    r"|(?:next|upcoming)(?!\s+steps?\b)\s+(?:meeting|call|event)(?=\s|$|[.!?,])"
-    r"|(?:next|upcoming)(?!\s+steps?\b)\s+one(?=\s*(?:$|[.!?,])|\s+(?:with|about|for|on|at|today|tomorrow)\b)"
-    r"|(?:next|upcoming)(?!\s+steps?\b)(?=\s*(?:$|[.!?,])|\s+(?:with|about|for|on|at|oneonone|one)\b)"
-    r")",
+    rf"\s*(?:(?:my|the|our)\s+)?(?:next|upcoming)(?!\.)(?:"
+    rf"\s+(?:meeting|call|event)(?=\s|$|[.!?,])"
+    rf"|\s+one(?=\s*(?:$|[.!?,])|\s+(?:{_PREPS}|{_DAYS})\b)"
+    rf"|(?=\s*(?:$|[.!?,])|\s+(?:{_PREPS}|{_DAYS}|{_NEXT_TYPES}|one)\b)"
+    rf")",
     re.IGNORECASE,
 )
 
@@ -146,20 +147,20 @@ _PERSONAL_MAIL = frozenset(
 
 
 _CLOCK = re.compile(r"\b(\d{1,2})(?:[:.](\d{2}))?\s*(?:([ap])\.?\s?m\b\.?)|\b(\d{1,2}):(\d{2})\b", re.IGNORECASE)
+_CLOCK_TOKEN = re.compile(r"^\d+h\d+[ap]?$")
 _ONE_ON_ONE = re.compile(r"\b(?:1|one)\s*(?:[:x-]|on|to|-on-|-to-)\s*(?:1|one)\b(?!\s*:|\d)", re.IGNORECASE)
 _DATE = re.compile(
     r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|"
     r"nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?!\s*[:.]\d|\s*[ap]\.?m)",
     re.IGNORECASE,
 )
+_WITH_CLAUSE = re.compile(
+    rf"\bwith\b(.*?)(?=[.,;?!]|\b(?:at|on|about|for|{_DAYS}|\d+h\d+[ap]?|[a-z]{{3}}d\d{{1,2}})\b|$)",
+    re.IGNORECASE,
+)
 
 
-def _every_word(text: Any) -> set[str]:
-    """The words, with what belongs together as one word.
-
-    Times ("3 pm", "3pm", "3:00 PM"), dates ("January 5th", "Jan 5") and every
-    way to write one on one. A loose "1" never stands for any of them.
-    """
+def _normalize(text: Any) -> str:
     def clock(found: re.Match) -> str:
         hour, minute, half = found[1] or found[4], found[2] or found[5] or "00", (found[3] or "").lower()
         if not half and len(hour) == 2 and hour.startswith("0") and hour != "00":
@@ -169,7 +170,16 @@ def _every_word(text: Any) -> set[str]:
     said = re.sub(r"['’]s\b", "", str(text or "").lower())
     said = _ONE_ON_ONE.sub(" oneonone ", said)
     said = _DATE.sub(lambda d: f" {d[1][:3]}d{int(d[2])} ", said)
-    return set(re.findall(r"[^\W_]+", _CLOCK.sub(clock, said)))
+    return _CLOCK.sub(clock, said)
+
+
+def _every_word(text: Any) -> set[str]:
+    """The words, with what belongs together as one word.
+
+    Times ("3 pm", "3pm", "3:00 PM"), dates ("January 5th", "Jan 5") and every
+    way to write one on one. A loose "1" never stands for any of them.
+    """
+    return set(re.findall(r"[^\W_]+", _normalize(text)))
 
 
 def _day_and_time(event: dict) -> str:
@@ -181,7 +191,10 @@ def _day_and_time(event: dict) -> str:
     except ValueError:
         return ""
     near = {0: "today", 1: "tomorrow"}.get((day - datetime.now().astimezone().date()).days, "")
-    clock = f"{begins:%-I:%M%p} {begins:%-H:%M}" if begins else ""
+    clock = (
+        f"{begins:%-I:%M%p} {begins:%-H:%M}" + (f" {begins:%-I:%M}" if 13 <= begins.hour <= 19 else "")
+        if begins else ""
+    )
     return f"{day:%A} {day:%a} {day:%b} {day:%-d}, {near} {clock}"
 
 
@@ -220,7 +233,12 @@ def _pick(asked: str, coming: list[tuple[dict, list[dict]]]) -> "tuple[dict, lis
 
     def fits(event: dict, guests: list[dict]) -> bool:
         people = " ".join(f"{g.get('displayName', '')} {g.get('email', '')}" for g in guests)
-        return wanted <= _every_word(f"{title(event)} {people} {_day_and_time(event)}")
+        when = _day_and_time(event)
+        if clock_wanted and not (clock_wanted <= _every_word(when)):
+            return False
+        if guest_wanted and not (guest_wanted <= _every_word(people)):
+            return False
+        return other_wanted <= _every_word(f"{title(event)} {people} {when}")
 
     named = " ".join(asked.lower().split())
     exact = [m for m in coming if named and title(m[0]) == named]
@@ -233,8 +251,14 @@ def _pick(asked: str, coming: list[tuple[dict, list[dict]]]) -> "tuple[dict, lis
             "No meeting with other people in the next 7 days.",
         )
     # What is left after "my next meeting" says who or what it is with.
-    typed = _every_word(re.sub(r"\bthe one(?=\s+(with|about|for|on|at)\b)", " ", tail))
+    normalized_tail = _normalize(re.sub(r"\bthe one(?=\s+(with|about|for|on|at)\b)", " ", tail))
+    typed = set(re.findall(r"[^\W_]+", normalized_tail))
     wanted = typed - _FILLER
+    clock_wanted = {w for w in wanted if _CLOCK_TOKEN.match(w)}
+    guest_wanted = {
+        w for clause in _WITH_CLAUSE.findall(normalized_tail) for w in re.findall(r"[^\W_]+", clause)
+    } - _FILLER - clock_wanted
+    other_wanted = wanted - clock_wanted
     matches = exact or ([m for m in coming if fits(*m)] if wanted else [])
     if not matches:
         return _NOT_FOUND

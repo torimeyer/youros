@@ -1043,16 +1043,19 @@ async def call_model(
                 raw_plan_text = plan_ws.text or raw_plan_reply or ""
                 plan_text = extract_plan(raw_plan_text) or raw_plan_text.strip()
                 plan_id = str(uuid.uuid4())
+                effective_model_id = (
+                    model_id
+                    if isinstance(model_id, str) and model_id.strip()
+                    else _resolve_ws_model_id(None, provider)
+                )
                 plan_mode_store.store(
                     plan_id=plan_id,
                     messages=original_messages,
                     tab_id=tab_id,
                     model=provider,
                     plan=plan_text,
-                    model_id=model_id,
+                    model_id=effective_model_id,
                     claude_tier=claude_tier,
-                    claude_pathway=claude_pathway,
-                    gemini_pathway=gemini_pathway,
                 )
                 await websocket.send_json({
                     "type": "plan_banner",
@@ -1843,9 +1846,28 @@ _HAND_OVER_LIMIT = 10  # seconds for a new connection to take the reply so far
 _WATCHER_LIMIT = 2  # a second screen this slow is dropped, not waited for
 
 
+def _turn_matches_reply(turn: _RunningTurn, message_id: str) -> bool:
+    return bool(
+        turn.message_id
+        and (turn.message_id == message_id or message_id.startswith(f"{turn.message_id}-"))
+    )
+
+
+def _find_running_turn(tab_id: str, message_id: str) -> Optional[_RunningTurn]:
+    """Find a running turn by reply ID even if tab_id changed, falling back to tab_id."""
+    tab_turn = _running_turns.get(tab_id) if tab_id else None
+    if message_id:
+        if tab_turn is not None and _turn_matches_reply(tab_turn, message_id):
+            return tab_turn
+        for turn in _running_turns.values():
+            if _turn_matches_reply(turn, message_id):
+                return turn
+    return tab_turn
+
+
 async def _rejoin_turn(websocket: WebSocket, tab_id: str, message_id: str) -> None:
     """Point a reply in progress at a new connection, or say it is over."""
-    turn = _running_turns.get(tab_id)
+    turn = _find_running_turn(tab_id, message_id)
     if _find_not_started(message_id) is not None:
         # Its turn has not come yet, so there is nothing to join. Ask again soon.
         await websocket.send_json({
@@ -1871,11 +1893,11 @@ async def _rejoin_turn(websocket: WebSocket, tab_id: str, message_id: str) -> No
             "data": {
                 "running": True, "live": False,
                 # A group reply shows as several bubbles, "a1", "a1-2" and so on.
-                **({"message_id": turn.message_id} if message_id.startswith(f"{turn.message_id}-") else {}),
+                **({"message_id": turn.message_id} if turn.message_id and message_id.startswith(f"{turn.message_id}-") else {}),
             },
         })
         return
-    await turn.ws.hand_over(websocket, message_id)
+    await turn.ws.hand_over(websocket, message_id, tab_id=tab_id)
 
 
 async def _stop_reply(websocket: WebSocket, tab_id: str, message_id: str) -> None:
@@ -1884,7 +1906,11 @@ async def _stop_reply(websocket: WebSocket, tab_id: str, message_id: str) -> Non
     When it already ended there is nothing to stop. Another reply may be
     running in the same chat by now, and nobody asked to stop that one.
     """
-    turn = _turns_by_reply.get(message_id)
+    turn = _turns_by_reply.get(message_id) if message_id else None
+    if turn is None:
+        candidate = _find_running_turn(tab_id, message_id)
+        if candidate is not None and (not message_id or _turn_matches_reply(candidate, message_id)):
+            turn = candidate
     if turn is not None and not turn.task.done():
         # Its own loop reports the stop, on this connection.
         turn.ws.move_to(websocket)
@@ -1973,7 +1999,7 @@ class _TerminalTrackingWS:
         self._inner = websocket
         self.client_gone = False
 
-    async def hand_over(self, websocket: WebSocket, message_id: str) -> None:
+    async def hand_over(self, websocket: WebSocket, message_id: str, tab_id: str = "") -> None:
         """Show another connection the reply so far, then continue there.
 
         Anything written meanwhile waits, so no word is lost, repeated or out
@@ -1986,7 +2012,7 @@ class _TerminalTrackingWS:
             await asyncio.wait_for(
                 websocket.send_json({
                     "type": "rejoin",
-                    "tab_id": self._tab_id,
+                    "tab_id": tab_id or self._tab_id,
                     "reply_id": message_id,
                     "data": {"running": True, "live": True, "message_id": message_id, "text": self.collected_text},
                 }),
@@ -2563,7 +2589,12 @@ async def chat_websocket(websocket: WebSocket):
                         if cancel_reply and cancel_reply != message_id:
                             await _stop_reply(websocket, cancel_tab, cancel_reply)
                             continue
-                        if not cancel_tab or not active_tab_id or cancel_tab == active_tab_id:
+                        if (
+                            (cancel_reply and cancel_reply == message_id)
+                            or not cancel_tab
+                            or not active_tab_id
+                            or cancel_tab == active_tab_id
+                        ):
                             turn.stop_requested = True
                             turn_task.cancel()
                             try:
@@ -2633,21 +2664,11 @@ async def chat_websocket(websocket: WebSocket):
             if "model_id" in plan and plan["model_id"] is not None
             else _resolve_ws_model_id(None, provider)
         )
-        saved_gemini_pathway = (
-            plan["gemini_pathway"]
-            if "gemini_pathway" in plan and plan["gemini_pathway"] is not None
-            else _resolve_ws_gemini_pathway(None)
-        )
-        saved_claude_pathway = (
-            plan["claude_pathway"]
-            if "claude_pathway" in plan and plan["claude_pathway"] is not None
-            else _resolve_ws_claude_pathway(None)
-        )
         saved_claude_tier = str(plan.get("claude_tier") or "")
         extras: dict[str, Any] = {
             "model_id": saved_model_id,
-            "gemini_pathway": saved_gemini_pathway,
-            "claude_pathway": saved_claude_pathway,
+            "gemini_pathway": _resolve_ws_gemini_pathway(None),
+            "claude_pathway": _resolve_ws_claude_pathway(None),
         }
         if saved_claude_tier:
             extras["claude_tier"] = saved_claude_tier
