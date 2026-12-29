@@ -41,7 +41,8 @@ async function seed(page: Page, dark = true) {
 }
 
 async function openChatList(page: Page, width: number) {
-  if (width >= 1280) {
+  // The chats list stays beside the conversation from 1024px up.
+  if (width >= 1024) {
     const sidebarList = page.getByTestId('chat-list').first()
     await expect(sidebarList).toBeVisible({ timeout: 15_000 })
     return sidebarList

@@ -29,7 +29,7 @@ const API_BASE = resolveApiBase()
 const CORE_ROUTES = [
   { path: '/tasks', heading: 'Tasks' },
   { path: '/agents', heading: 'Agents' },
-  { path: '/specs', heading: 'Specs' },
+  { path: '/specs', heading: 'Plans' },
   { path: '/projects', heading: 'Projects' },
   { path: '/activity', heading: 'Activity' },
   { path: '/settings', heading: 'Settings' },
@@ -119,7 +119,7 @@ for (const dark of [false, true]) {
     }, dark)
 
     const contrastRoutes = [
-      { path: '/specs', heading: 'Specs' },
+      { path: '/specs', heading: 'Plans' },
       { path: '/settings', heading: 'Settings' },
     ] as const
 

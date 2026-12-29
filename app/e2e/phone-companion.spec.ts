@@ -183,7 +183,7 @@ test.describe('Phone Companion flow (390x844)', () => {
 
     await page.getByRole('button', { name: 'Approve' }).click()
     await expect(page.getByTestId('approval-feedback')).toContainText(
-      'Approved: Command completed',
+      'Done: Run command: echo',
       APPEARS,
     )
     expect(capturedApproveCsrf).toBe(expectedCsrf)
@@ -221,7 +221,7 @@ test.describe('Phone Companion flow (390x844)', () => {
     await page.goto('/')
     await expect(page.getByTestId('remote-access-disabled-screen')).toBeVisible(APPEARS)
     await expect(
-      page.getByText('Phone access is turned off on your Mac'),
+      page.getByText('Phone access is turned off on your computer'),
     ).toBeVisible()
     await expect(page.getByText(/Connect your providers/i)).toHaveCount(0)
   })

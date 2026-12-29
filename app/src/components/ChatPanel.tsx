@@ -1335,7 +1335,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const CHAT_LIST_DEFAULT_WIDTH = 260
   const CHAT_LIST_MIN_WIDTH = 200
   const CHAT_LIST_MAX_WIDTH = 440
-  const [chatListOpen, setChatListOpen] = useState<boolean>(true)
+  // Below 768px the list floats over the conversation, so it starts closed there.
+  const [chatListOpen, setChatListOpen] = useState<boolean>(() => typeof window === 'undefined' || window.innerWidth >= 768)
   const [chatListWidth, setChatListWidth] = useState<number>(() => {
     const saved = Number(safeChatLsGet('myos-chat-list-width'))
     if (Number.isFinite(saved) && saved >= CHAT_LIST_MIN_WIDTH && saved <= CHAT_LIST_MAX_WIDTH) {
