@@ -46,31 +46,6 @@ def test_create_subprocess_exec_no_preexec_setsid():
     )
 
 
-def test_retry_spawn_path_uses_start_new_session():
-    """The stale-claude-bin retry path must also pass start_new_session=True.
-
-    The retry path is the FileNotFoundError recovery branch inside spawn_agent
-    that re-tries with a freshly-resolved claude binary.  It is identified by
-    the 'recovery_note' key it writes into agent_metadata.  Without
-    start_new_session=True on this path the retried agent process inherits
-    uvicorn's process group, making silent_kill's killpg a kill vector for the
-    backend.
-    """
-    source = _get_spawn_agent_source()
-    recovery_note_pos = source.find("recovery_note")
-    assert recovery_note_pos != -1, "retry path ('recovery_note' key) not found in spawn_agent"
-
-    exec_pos = source.rfind("create_subprocess_exec", 0, recovery_note_pos)
-    assert exec_pos != -1, "retry create_subprocess_exec not found before 'recovery_note'"
-
-    session_pos = source.find("detached_subprocess_kwargs()", exec_pos)
-    assert session_pos != -1 and session_pos < recovery_note_pos, (
-        "The stale-claude-bin retry spawn path must pass start_new_session=True — "
-        "without it the agent inherits uvicorn's process group and silent_kill "
-        "can take down the backend (→fe2897)"
-    )
-
-
 def test_silent_kill_uses_pgid_safety_guard():
     """silent_kill must guard os.killpg with a pgid != own_pgid check.
 

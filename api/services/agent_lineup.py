@@ -7,14 +7,15 @@ something else. Anything that only rewrites pasted text belongs in chat.
 Two extra fields decide what an agent is given:
 
 ``needs``   what yourOS looks up and hands over before the agent starts:
-            "tasks", "done" (finished this week), "calendar", "email" (unread),
+            "tasks", "done" (the last 7 days), "calendar", "meeting" (only the
+            one to prepare for), "email" (unread),
             "sent" (what you wrote lately, and whether anyone answered).
 ``access``  what the agent may use by itself:
             "none"  nothing. For agents that read your email, so a message
                     that says "do this" has nothing to do it with.
             "search" searching the web, without opening pages it picks itself.
-                    For agents that see your calendar, so an invite cannot
-                    make one send it to an address.
+                    For Meeting Prep, so an invite cannot make it open an
+                    address.
             "web"   searching and reading the web.
             "read"  the web, reading the project and running its commands,
                     but no editing tools.
@@ -25,6 +26,8 @@ told before the agent starts. The others work with whatever is connected.
 """
 
 from __future__ import annotations
+
+import json
 
 
 def _ask(key: str, label: str, placeholder: str = "", *, required: bool = False, kind: str = "text", **extra) -> dict:
@@ -66,12 +69,12 @@ LINEUP: list[dict] = [
     _agent(
         "meeting-prep", "Meeting Prep", "groups",
         "Finds your next meeting, looks up the people and company, and writes a one-page brief.",
-        f"""Prepare the person for a meeting. If they named one, use that. Otherwise use the next meeting with other people
-        in the calendar you were given, and say which one you picked. Search the web for the company and the people. Then
-        write one page: what the meeting is for, who will be there with one useful line each, recent news worth knowing with
+        f"""Prepare the person for the meeting you were given, and start by saying which one it is. If they named a different
+        one, say you could not find it. Search the web for the companies and the people, using only public names in your
+        searches. Then write one page: what the meeting is for, who will be there with one useful line each, recent news worth knowing with
         links, three questions to ask, and what a good outcome looks like. Mark anything you could not confirm as not
         confirmed. Leave out private details about people. {_PLAIN}""",
-        group="daily", access="search", needs=("calendar",),
+        group="daily", access="search", needs=("meeting",),
         inputs=(
             _ask("meeting", "Which meeting?", "Leave empty for your next one"),
             _ask("goal", "What do you want out of it?", "Optional"),
@@ -109,13 +112,13 @@ LINEUP: list[dict] = [
         should prepare for. Finish with what they can safely ignore, as a count. Only use what falls inside the time they
         chose, and say so if you were given less than that. {_PLAIN}""",
         group="daily", access="none", needs=("email", "done", "tasks", "calendar"),
-        inputs=(_ask("since", "How long were you away?", kind="chips", options=["This afternoon", "A day", "A few days", "A week"]),),
+        inputs=(_ask("since", "How long were you away?", kind="chips", options=["This afternoon", "A day", "A few days", "A week"], default="A day"),),
     ),
     _agent(
         "weekly-update", "Weekly Update", "campaign",
-        "Writes your update from what you really finished this week, ready to send.",
-        f"""Write a weekly update from the finished work, open tasks and calendar you were given. Use this shape: one
-        headline sentence, then Finished, In progress, At risk, and Next week, with two to four bullets each. Group small
+        "Writes your update from what you really finished in the last 7 days, ready to send.",
+        f"""Write a weekly update from the finished work, open tasks and calendar you were given. It covers the last 7 days,
+        not the calendar week, so say which dates. Use this shape: one headline sentence, then Finished, In progress, At risk, and Next week, with two to four bullets each. Group small
         items together and say what changed for people, not which file changed. Leave a section out when there is nothing
         true to put in it. Keep it under 200 words and ready to paste. {_PLAIN}""",
         group="daily", access="none", needs=("done", "tasks", "calendar"),
@@ -127,8 +130,8 @@ LINEUP: list[dict] = [
     _agent(
         "deep-research", "Deep Research", "travel_explore",
         "Answers a question from several real sources, with links and what they disagree on.",
-        f"""Research the person's question on the web. Read at least five good sources and prefer original ones. Then
-        write: the short answer first, what supports it with a link after every claim, where the sources disagree, how sure
+        f"""Research the person's question on the web. Read as many good sources as the question needs, at least two, and
+        prefer original ones. Then write: the short answer first, what supports it with a link after every claim, where the sources disagree, how sure
         you are and why, and one next step. Check dates and say when something may be out of date. {_PLAIN}""",
         group="research", access="web",
         inputs=(
@@ -152,8 +155,8 @@ LINEUP: list[dict] = [
         ),
     ),
     _agent(
-        "competitor-watch", "Competitor Watch", "monitoring",
-        "Finds what your competitors changed lately and what it means for you.",
+        "competitor-check", "Competitor Check", "monitoring",
+        "Looks up what your competitors changed lately and what it means for you.",
         f"""Find what changed at the companies the person named in the time they chose: launches, prices, messaging, hiring
         and reviews. Search the web and read their own pages first. For each company write what changed with a date and a
         link, and why it matters. End with the biggest opening for the person and one thing to do about it. If nothing
@@ -162,7 +165,7 @@ LINEUP: list[dict] = [
         inputs=(
             _ask("companies", "Which companies?", "Names or websites, separated by commas", required=True),
             _ask("you", "What do you make?", "One line, so it can say what matters to you"),
-            _ask("period", "How far back?", kind="chips", options=["Last week", "Last month", "Last 3 months"]),
+            _ask("period", "How far back?", kind="chips", options=["Last week", "Last month", "Last 3 months"], default="Last month"),
         ),
     ),
     _agent(
@@ -170,11 +173,13 @@ LINEUP: list[dict] = [
         "Plans a trip day by day, with a rough budget and what to book first.",
         f"""Plan the trip using the web for opening days, travel times and typical prices. Write a day by day plan with
         morning, afternoon and evening, travel time between places, and at least one easy stretch each day. Then list what
-        to book now with links, a rough total against the budget, and a rainy day option. Call every price an estimate unless you
+        to book now with links, a rainy day option, and a rough total against the budget. Give the total in the person's own
+        currency, and say whether getting there and back is in it. Call every price an estimate unless you
         saw it on the seller's own page today. Do not book anything. {_PLAIN}""",
         group="research", access="web",
         inputs=(
             _ask("where", "Where and when?", "For example: Lisbon, May 3 to 8", required=True),
+            _ask("start", "Where are you leaving from?", "Optional. Adds getting there and back to the budget"),
             _ask("who", "Who is going, and what is the budget?", "For example: 2 adults and a 6 year old, $3,000"),
             _ask("style", "What kind of trip?", kind="chips", options=["Relaxed", "See everything", "Food", "Outdoors", "Kids first"]),
         ),
@@ -196,8 +201,8 @@ LINEUP: list[dict] = [
         "fix-a-bug", "Fix a Bug", "bug_report",
         "Finds the real cause, fixes it, and adds a test so it stays fixed.",
         f"""Fix the problem the person described. (1) Make it happen yourself first, and say how. (2) Find the real cause,
-        not a way around it. (3) Make the smallest change that fixes it. (4) Add a test that fails without the fix, then run
-        the project's tests. (5) Report what was wrong, what you changed, and the real test results. If you cannot make it
+        not a way around it. (3) Write a test that fails because of the problem, and run it to see it fail. (4) Make the
+        smallest change that fixes it, then run that test and the project's other tests. (5) Report what was wrong, what you changed, and the real test results. If you cannot make it
         happen, stop and say what you tried. Never weaken a test to make it pass. {_PLAIN}""",
         group="projects", access="full", budget=3.0,
         inputs=(
@@ -206,7 +211,7 @@ LINEUP: list[dict] = [
     ),
     _agent(
         "check-my-changes", "Check My Changes", "fact_check",
-        "Reviews the changes you have not shipped yet and runs the tests. It never edits your files.",
+        "Reviews the changes you have not shipped yet, runs the tests, and tells you what to fix.",
         f"""Check the project's unshipped changes: what is not committed yet, and what the current branch adds to the main
         branch. Read the code around each change. Look for bugs, lost data, and security problems, and run the project's
         tests. Name each missing test exactly: what it should do and what it should expect. Report the problems that matter first, each with the file and line, what a person would see, and how
@@ -226,3 +231,10 @@ LINEUP: list[dict] = [
 ]
 
 LINEUP_IDS = frozenset(t["id"] for t in LINEUP)
+
+
+def page_copy() -> str:
+    """app/src/data/agentLineup.json, so the page has the agents and their
+    questions before the computer answers, and in Demo Mode."""
+    shown = ("id", "group", "name", "icon", "description", "user_inputs")
+    return json.dumps([{key: t[key] for key in shown} for t in LINEUP], indent=2) + "\n"

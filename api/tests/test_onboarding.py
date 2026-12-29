@@ -129,9 +129,9 @@ async def test_intent_marketing_returns_marketing_agents(client):
     pack = resp.json()["starter_pack"]
     assert len(pack) > 0
     ids = [item["id"] for item in pack]
-    assert "builtin-competitor-watch" in ids
+    assert "builtin-competitor-check" in ids
     by_id = {item["id"]: item for item in pack}
-    assert by_id["builtin-competitor-watch"]["default_selected"] is True
+    assert by_id["builtin-competitor-check"]["default_selected"] is True
 
 
 @pytest.mark.asyncio

@@ -228,6 +228,19 @@ def _parse_message(msg: dict) -> dict:
 
 
 def _fetch_unread_sync(max_results: int = 20) -> list[dict]:
+    return _fetch_unread_counted_sync(max_results)[0]
+
+
+async def get_unread_or_fail(max_results: int) -> tuple[list[dict], int]:
+    """Unread email, and how many could not be read. Raises when Gmail is down.
+
+    The inbox card shows nothing on a failure. Someone asking "what needs me?"
+    must never hear "nothing" because of one.
+    """
+    return await run_network(lambda: _fetch_unread_counted_sync(max_results))
+
+
+def _fetch_unread_counted_sync(max_results: int = 20) -> tuple[list[dict], int]:
     """Synchronous call to the Gmail API to fetch unread inbox messages.
 
     The per-message metadata gets are fanned out across a thread pool so
@@ -251,7 +264,7 @@ def _fetch_unread_sync(max_results: int = 20) -> list[dict]:
 
     message_refs = list_result.get("messages", [])
     if not message_refs:
-        return []
+        return [], 0
 
     def _get_one(ref: dict) -> dict | None:
         try:
@@ -281,7 +294,7 @@ def _fetch_unread_sync(max_results: int = 20) -> list[dict]:
             if raw is not None:
                 messages.append(_parse_message(raw))
 
-    return messages
+    return messages, len(message_refs) - len(messages)
 
 
 async def get_unread_summary(max_results: int = 20) -> list[dict]:
@@ -485,7 +498,7 @@ def _fetch_thread_sync(thread_id: str) -> dict:
             userId="me",
             id=thread_id,
             format="metadata",
-            metadataHeaders=["subject", "from", "date"],
+            metadataHeaders=["subject", "from", "date", "auto-submitted", "precedence"],
         )
         .execute()
     )
@@ -496,8 +509,19 @@ async def get_thread(thread_id: str) -> dict:
     return await run_network(lambda: _fetch_thread_sync(thread_id))
 
 
-def _recent_sent_sync(days: int, limit: int) -> list[dict]:
-    """The person's last message in each recent conversation, and whether anyone answered it."""
+def _is_an_answer(message: dict) -> bool:
+    """True for a message a person sent back. Not a draft, and not an "I am away" reply."""
+    if {"SENT", "DRAFT"} & set(message.get("labelIds") or []):
+        return False
+    headers = {h["name"].lower(): h["value"].lower() for h in message.get("payload", {}).get("headers", [])}
+    return headers.get("auto-submitted", "no") == "no" and headers.get("precedence") not in ("auto_reply", "bulk", "junk")
+
+
+def _recent_sent_sync(days: int, limit: int) -> tuple[list[dict], int]:
+    """The person's last message in each recent conversation, and whether anyone answered it.
+
+    The number is how many conversations could not be read.
+    """
     from concurrent.futures import ThreadPoolExecutor
 
     thread_ids = list(dict.fromkeys(
@@ -507,24 +531,26 @@ def _recent_sent_sync(days: int, limit: int) -> list[dict]:
     def _read(thread_id: str) -> dict | None:
         try:
             messages = _fetch_thread_sync(thread_id).get("messages") or []
-            mine = next((m for m in reversed(messages) if "SENT" in (m.get("labelIds") or [])), None)
-            if mine is None:
-                return None
+            at = next((i for i in range(len(messages) - 1, -1, -1) if "SENT" in (messages[i].get("labelIds") or [])), None)
+            if at is None:
+                return {}
+            mine = messages[at]
             full = _fetch_message_full_sync(mine["id"])
             to = next((h["value"] for h in full["payload"]["headers"] if h["name"].lower() == "to"), "")
             return {
                 **_parse_message(full), "to": to, "body": _extract_body_text(full),
-                "answered": messages[-1]["id"] != mine["id"],
+                "answered": any(_is_an_answer(m) for m in messages[at + 1:]),
             }
         except Exception:
             return None  # one unreadable conversation must not hide the others
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        return [m for m in pool.map(_read, thread_ids) if m]
+        read = list(pool.map(_read, thread_ids))
+    return [m for m in read if m], sum(m is None for m in read)
 
 
-async def get_recent_sent(days: int = 21, limit: int = 20) -> list[dict]:
-    """Recent conversations the person wrote in, newest first."""
+async def get_recent_sent(days: int = 21, limit: int = 20) -> tuple[list[dict], int]:
+    """Recent conversations the person wrote in, newest first, and how many could not be read."""
     return await run_network(lambda: _recent_sent_sync(days, limit))
 
 

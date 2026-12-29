@@ -394,11 +394,22 @@ def _format_execution_result(result: Any) -> Any:
         return text
 
 
+class Worked(str):
+    """What an action returns when it really happened.
+
+    Every other answer from an action in ``_SAYS_WHEN_IT_WORKED`` is a failure,
+    so a new way to fail can never be reported to the person as done.
+    """
+
+
+_SAYS_WHEN_IT_WORKED = frozenset({"write_file", "edit_file", "git_commit", "send_email", "delete_emails"})
 _EXIT_CODE = re.compile(r"(?:^|\n)Exit code: (-?\d+)\s*$")
 
 
 def _tool_failed(tool: str, result: Any) -> bool:
     """True when a tool came back with a failure instead of raising one."""
+    if tool in _SAYS_WHEN_IT_WORKED:
+        return not isinstance(result, Worked)
     if not isinstance(result, str):
         return False
     text = result.strip()
@@ -407,7 +418,7 @@ def _tool_failed(tool: str, result: Any) -> bool:
             return code[1] != "0"
         if re.search(r"Command timed out after \d+ seconds$", text):
             return True
-    return text.startswith("Error")
+    return text.startswith(("Error", "Delegated model error", "Delegation cannot", "You are already running as"))
 
 
 def _plain_name(entry: dict[str, Any]) -> str:

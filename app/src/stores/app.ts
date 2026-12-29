@@ -1621,6 +1621,8 @@ subscribeDemoMode((active) => {
 if (typeof window !== 'undefined') {
   window.addEventListener('youros-session-switch', () => {
     cancelHydrationRetry()
+    // The other computer's plans, saved so the Plans page opens at once.
+    for (const key of ['myos.specsCache.v1', 'myos.planListCache.v1', 'myos.plansCachePlace.v1']) lsRemove(key)
     useAppStore.setState({
       hydrated: false,
       osName: 'yourOS',

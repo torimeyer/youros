@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
 import Specs, { displayStatus, SpecBody, cleanPreviewSnippet } from './Specs'
 
@@ -30,6 +30,8 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import { api } from '../lib/api'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
+import { bumpSpecs } from '../lib/sidebarBus'
 import { useAppStore } from '../stores/app'
 
 const mockedApiGet = vi.mocked(api.get)
@@ -3901,6 +3903,38 @@ describe('Plans page redesign', () => {
     // The full text is left out, because hundreds of plans would not fit.
     expect(window.localStorage.getItem('myos.planListCache.v1')).not.toContain('"body"')
     window.localStorage.clear()
+  })
+
+  it.each([
+    ['another project opens', () => useAppStore.setState({ activeRepoPath: '/code/two' })],
+    ['Demo Mode turns on', () => enterDemoMode()],
+    ['another computer is chosen', () => { window.dispatchEvent(new Event('youros-session-switch')) }],
+  ])('never mixes plans when %s, also from a late answer', async (_what, change) => {
+    const answer = (title: string) => ({ docs: [], task_plans: [], plans: [{ path: `/p/${title}.md`, filename: `${title}.md`, title, plan_type: 'saved_plan', updated_at: new Date().toISOString() }] })
+    const waiting: ((v: unknown) => void)[] = []
+    let hold = false
+    let title = 'Private plan'
+    mockedApiGet.mockImplementation(((path: string) => {
+      if (!path.startsWith('/specs/plans')) return Promise.resolve({ docs: [] })
+      return hold ? new Promise((resolve) => waiting.push(resolve)) : Promise.resolve(answer(title))
+    }) as never)
+    act(() => useAppStore.setState({ activeRepoPath: '/code/one' }))
+    try {
+      const view = render(<MemoryRouter><Specs /></MemoryRouter>)
+      expect(await screen.findByText('Private plan')).toBeInTheDocument()
+      hold = true
+      act(() => bumpSpecs())
+      hold = false
+      title = 'New place plan'
+      act(change)
+      expect(screen.queryByText('Private plan')).not.toBeInTheDocument()
+      await act(async () => waiting.forEach((resolve) => resolve(answer('Private late plan'))))
+      expect(await screen.findByText('New place plan')).toBeInTheDocument()
+      expect(screen.queryByText('Private late plan')).not.toBeInTheDocument()
+      view.unmount()
+    } finally {
+      act(() => { exitDemoMode(); useAppStore.setState({ activeRepoPath: null }) })
+    }
   })
 
   it('shows a loading skeleton instead of flashing "No specs yet" while plans are loading', async () => {

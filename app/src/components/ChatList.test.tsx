@@ -451,8 +451,27 @@ describe('ChatList search inside chats', () => {
     expect(within(found).getByRole('link')).toHaveAttribute('href', '/transcripts?session=s%201')
     expect(found).toHaveTextContent('we picked the blue kite')
     expect(api.get).toHaveBeenCalledTimes(1)
-    expect(api.get).toHaveBeenCalledWith('/search/recall?limit=20&q=blue%20kite')
+    expect(api.get).toHaveBeenCalledWith('/search/recall?limit=50&q=blue%20kite')
     fireEvent.change(screen.getByTestId('chat-list-search'), { target: { value: '' } })
+    expect(screen.queryByTestId('chat-words-found')).not.toBeInTheDocument()
+  })
+
+  it('keeps to the chosen app and time', async () => {
+    vi.mocked(api.get).mockResolvedValue({ hits: [
+      { session_id: 'new', title: 'New one', snippet: 'kite', date: NOW.toISOString(), app: 'claude' },
+      { session_id: 'mine', title: 'Mine', snippet: 'kite', date: NOW.toISOString(), app: 'youros' },
+      { session_id: 'old', title: 'Old one', snippet: 'kite', date: '2020-01-01T00:00:00Z', app: 'claude' },
+    ] })
+    renderList()
+    fireEvent.change(screen.getByTestId('chat-list-search'), { target: { value: 'kite' } })
+    const names = () => within(screen.getByTestId('chat-words-found')).getAllByRole('link').map((l) => l.textContent)
+    await screen.findByTestId('chat-words-found')
+    expect(names()).toHaveLength(3)
+    fireEvent.change(screen.getByTestId('chat-filter-app'), { target: { value: 'claude' } })
+    expect(names()).toEqual(['New onekite', 'Old onekite'])
+    fireEvent.change(screen.getByTestId('chat-filter-period'), { target: { value: '7d' } })
+    expect(names()).toEqual(['New onekite'])
+    fireEvent.change(screen.getByTestId('chat-filter-app'), { target: { value: 'codex' } })
     expect(screen.queryByTestId('chat-words-found')).not.toBeInTheDocument()
   })
 })

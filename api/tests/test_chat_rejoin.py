@@ -292,6 +292,120 @@ async def test_a_waiting_reply_can_be_stopped_before_it_starts(chat):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("from_phone", [False, True])
+async def test_a_late_stop_never_stops_the_next_reply(chat, from_phone):
+    router, turn, _store = chat
+    mac, phone = _AsyncFakeWS(), _AsyncFakeWS()
+    tasks = [asyncio.create_task(router.chat_websocket(s)) for s in (mac, phone)]
+    await mac.inbox.put(_ask(reply_id="a2"))
+    await asyncio.wait_for(turn.started.wait(), 2)
+    screen = phone if from_phone else mac
+    await screen.inbox.put({"type": "cancel", "tab_id": "tab-1", "assistant_message_id": "a1"})
+    await asyncio.sleep(0.03)
+    assert screen.sent[-1] == {"type": "done", "cancelled": True, "tab_id": "tab-1"}
+    assert router._running_turns["tab-1"].message_id == "a2"
+    # The right name still stops it.
+    await screen.inbox.put({"type": "cancel", "tab_id": "tab-1", "assistant_message_id": "a2"})
+    await asyncio.sleep(0.05)
+    assert router._running_turns == {} and router._turns_by_reply == {}
+    for s in (mac, phone):
+        await s.inbox.put(None)
+    await asyncio.wait_for(asyncio.gather(*tasks), 2)
+
+
+@pytest.mark.asyncio
+async def test_a_question_that_has_not_started_can_be_stopped(chat):
+    """One window has one connection, so a second chat's question waits behind the first."""
+    router, turn, _store = chat
+    mac = _AsyncFakeWS()
+    task = asyncio.create_task(router.chat_websocket(mac))
+    await mac.inbox.put(_ask())
+    await asyncio.wait_for(turn.started.wait(), 2)
+    await mac.inbox.put(_ask(tab="tab-2", reply_id="b1"))
+    await mac.inbox.put({"type": "cancel", "tab_id": "tab-2", "assistant_message_id": "b1"})
+    await asyncio.sleep(0.03)
+    assert mac.sent[-1] == {"type": "done", "cancelled": True, "tab_id": "tab-2"}
+    turn.release.set()
+    await mac.inbox.put(None)
+    await asyncio.wait_for(task, 2)
+    assert turn.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_another_device_can_stop_a_reply_that_is_still_waiting(chat):
+    router, turn, _store = chat
+    mac, phone, tablet = _AsyncFakeWS(), _AsyncFakeWS(), _AsyncFakeWS()
+    tasks = [asyncio.create_task(router.chat_websocket(s)) for s in (mac, phone, tablet)]
+    await mac.inbox.put(_ask())
+    await asyncio.wait_for(turn.started.wait(), 2)
+    await phone.inbox.put(_ask(reply_id="a2", text="and this?"))
+    await asyncio.sleep(0.02)
+    await tablet.inbox.put({"type": "cancel", "tab_id": "tab-1", "assistant_message_id": "a2"})
+    await asyncio.sleep(0.03)
+    assert router._running_turns["tab-1"].message_id == "a1"
+    turn.release.set()
+    await asyncio.sleep(0.05)
+    assert turn.calls == 1 and tablet.sent[-1]["type"] == "done"
+    for s in (mac, phone, tablet):
+        await s.inbox.put(None)
+    await asyncio.wait_for(asyncio.gather(*tasks), 2)
+
+
+@pytest.mark.asyncio
+async def test_a_screen_that_joins_while_another_hears_the_ending_hears_it_too():
+    import routers.chat as router
+
+    mac, tablet, phone = _AsyncFakeWS(), _AsyncFakeWS(), _AsyncFakeWS()
+    reply = router._TerminalTrackingWS(mac, tab_id="tab-1")
+    await reply.hand_over(tablet, "a1")  # the Mac keeps watching
+    on_its_way, gate, plain_send = asyncio.Event(), asyncio.Event(), mac.send_json
+
+    async def slow(frame):
+        on_its_way.set()
+        await gate.wait()
+        await plain_send(frame)
+
+    mac.send_json = slow
+    ending = asyncio.create_task(reply.send_json({"type": "done"}))
+    await on_its_way.wait()
+    await reply.hand_over(phone, "a1")
+    gate.set()
+    await ending
+    for screen in (mac, tablet, phone):
+        assert [f["type"] for f in screen.sent].count("done") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", [
+    {"type": "done"},
+    {"type": "error", "message": "The model is busy"},
+    {"type": "done", "cancelled": True},
+])
+async def test_a_screen_whose_turn_to_join_came_late_gets_the_real_ending(ending):
+    import routers.chat as router
+
+    mac, tablet, phone = _AsyncFakeWS(), _AsyncFakeWS(), _AsyncFakeWS()
+    reply = router._TerminalTrackingWS(mac, tab_id="tab-1")
+    gate, plain_send = asyncio.Event(), tablet.send_json
+
+    async def slow(frame):
+        await gate.wait()
+        await plain_send(frame)
+
+    tablet.send_json = slow
+    joining = [asyncio.create_task(reply.hand_over(tablet, "a1"))]
+    await asyncio.sleep(0)
+    finishing = asyncio.create_task(reply.send_json(dict(ending)))
+    joining.append(asyncio.create_task(reply.hand_over(phone, "a1")))
+    await asyncio.sleep(0)
+    gate.set()
+    await asyncio.gather(finishing, *joining)
+    for screen in (tablet, phone):
+        assert [f["type"] for f in screen.sent] == ["rejoin", ending["type"]]
+        assert screen.sent[-1] == {**ending, "tab_id": "tab-1"}
+
+
+@pytest.mark.asyncio
 async def test_the_same_follow_up_sent_twice_is_answered_once(chat):
     router, turn, _store = chat
     turn.release.set()

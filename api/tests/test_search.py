@@ -134,9 +134,15 @@ async def test_recall_names_dates_and_quotes_the_conversation(client, tmp_path):
             "message": {"content": "Plan the winter festival. Snow should repeat every year."},
         }) + "\n"
     )
+    (folder / "from-youros.jsonl").write_text(json.dumps({
+        "type": "user", "timestamp": "2026-12-02T10:00:00Z", "entrypoint": "sdk-cli",
+        "message": {"content": "Which kite is best?"},
+    }) + "\n")
     with patch("routers.transcripts.PROJECTS_DIR", tmp_path / "projects"), \
          patch("routers.transcripts.SESSIONS_DIR", tmp_path / "sessions"), \
          patch("routers.transcripts.TITLE_CACHE_PATH", tmp_path / "titles.json"):
+        ours = await client.get("/api/search/recall?q=kite")
+        assert ours.json()["hits"][0]["app"] == "youros"
         resp = await client.get("/api/search/recall?q=snow repeat")
         miss = await client.get("/api/search/recall?q=volcano")
 
@@ -145,4 +151,5 @@ async def test_recall_names_dates_and_quotes_the_conversation(client, tmp_path):
     assert "winter festival" in hit["title"]
     assert "Snow should repeat every year" in hit["snippet"]
     assert hit["date"] == "2026-12-01T10:00:00Z"
+    assert hit["app"] == "claude"
     assert miss.json()["hits"] == []

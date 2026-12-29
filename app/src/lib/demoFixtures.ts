@@ -1,3 +1,4 @@
+import { AGENT_LINEUP } from '../data/agentLineup'
 import type { AgentInfo } from './agentUtils'
 import type { ChatModel } from './chatModels'
 import type { Task } from './tasks'
@@ -1313,6 +1314,17 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
   }
   if (pathname === '/agents' && method === 'GET') {
     return jsonResponse({ agents: state.agents })
+  }
+  if (pathname === '/agents/persona-templates') {
+    return jsonResponse({
+      persona: 'pm',
+      templates: AGENT_LINEUP.map((agent) => ({
+        ...agent, prompt_template: agent.description, model: 'sonnet', budget: 2, builtin: true, source: 'builtin', listed: true,
+      })),
+    })
+  }
+  if (pathname === '/agents/user-templates' && method === 'GET') {
+    return jsonResponse({ templates: [] })
   }
   if (pathname === '/agents/templates') {
     return jsonResponse({ templates: [] })

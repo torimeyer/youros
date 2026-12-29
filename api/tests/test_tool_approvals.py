@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from unittest.mock import AsyncMock, patch
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -712,3 +714,44 @@ def test_approval_push_sent_when_approval_needed_enabled(monkeypatch, settings_p
     assert dispatched[0]["title"] == "Approval needed"
     assert dispatched[0]["tag"] == f"approval:{aid}"
     assert dispatched[0]["urgent"] is True
+
+
+async def _approve(tool, args, folder):
+    aid = tool_approvals.request_approval(tool, args, chat_id="tab-1", purpose="It", folder=str(folder))
+    return await tool_approvals.approve_and_run(aid)
+
+
+@pytest.mark.asyncio
+async def test_an_action_that_did_nothing_is_never_called_done(notes, tmp_path):
+    """A changed file, a refused commit and a failed email all used to say Done."""
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for key, value in (("user.name", "T"), ("user.email", "t@example.com")):
+        subprocess.run(["git", "-C", str(tmp_path), "config", key, value], check=True)
+    note = tmp_path / "note.txt"
+    write = {"path": str(note), "content": "one"}
+    edit = {"path": str(note), "old_text": "one", "new_text": "two"}
+    for tool, args, worked in (
+        ("write_file", write, True), ("edit_file", edit, True), ("edit_file", edit, False),
+        ("git_commit", {"message": "Add note"}, True), ("git_commit", {"message": "Again"}, False),
+    ):
+        result = await _approve(tool, args, tmp_path)
+        assert result["succeeded"] is worked, (tool, result)
+        assert notes[-1] == ("Done: It" if worked else "That didn't work: It")
+    assert "nothing to commit" in result["execution_error"]
+
+    email = {"to": "a@example.com", "subject": "Hi", "body": "Hello"}
+    with patch("services.google_auth.is_authenticated", return_value=False):
+        assert (await _approve("send_email", email, tmp_path))["succeeded"] is False
+    google = patch("services.google_auth.is_authenticated", return_value=True), patch(
+        "services.google_auth.get_email", return_value="me@example.com"), patch(
+        "services.gmail_reply.has_send_scope", return_value=True)
+    with google[0], google[1], google[2], patch("services.gmail_reply._build_gmail_service") as service:
+        assert (await _approve("send_email", email, tmp_path))["succeeded"] is True
+        service.return_value.users.side_effect = RuntimeError("offline")
+        assert (await _approve("send_email", email, tmp_path))["succeeded"] is False
+    with google[0], patch("services.gmail.trash_message", new=AsyncMock(side_effect=[None, RuntimeError("no"), None])):
+        two = await _approve("delete_emails", {"ids": ["a", "b"], "permanent": False}, tmp_path)
+        one = await _approve("delete_emails", {"ids": ["c"], "permanent": False}, tmp_path)
+    assert two["succeeded"] is False and one["succeeded"] is True

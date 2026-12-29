@@ -2234,6 +2234,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
+  // The reply each chat last asked for, so Stop names it and can never reach the next one.
+  const replyIdByTabRef = useRef<Record<string, string>>({})
   const rejoinTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   useEffect(() => () => Object.values(rejoinTimersRef.current).forEach(clearTimeout), [])
 
@@ -2241,6 +2243,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const last = tabsRef.current.find(t => t.id === tabId)?.messages.at(-1)
     if (last?.role !== 'assistant') return
     receivedAnyServerEventByTabRef.current[tabId] = true
+    replyIdByTabRef.current[tabId] ??= last.id
     send({ type: 'rejoin', tab_id: tabId, assistant_message_id: last.id })
   }
 
@@ -4531,6 +4534,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return true
     }
 
+    replyIdByTabRef.current[activeTabId] = assistantMessage.id
     send({
       model: wsModel,
       messages: apiMessages,
@@ -4822,6 +4826,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       content: m.gifUrl ? `[gif:${m.gifUrl}]` : (m.content || ''),
     }))
 
+    replyIdByTabRef.current[activeTabId] = assistantMessage.id
     send({
       model: `@${defaultChatModel}`,
       messages: apiMessages,
@@ -4951,7 +4956,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     } else {
       // Scope the stop to this tab so the server only cancels this tab's turn,
       // and remember that one cancelled-done ack is still on its way.
-      send({ type: 'cancel', tab_id: tabId })
+      const replyId = replyIdByTabRef.current[tabId]
+      send({ type: 'cancel', tab_id: tabId, ...(replyId ? { assistant_message_id: replyId } : {}) })
       pendingCancelAcksRef.current.set(
         tabId,
         (pendingCancelAcksRef.current.get(tabId) ?? 0) + 1,

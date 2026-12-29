@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LiveChat } from '../lib/liveChats'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
 import { useOlderChats } from './useOlderChats'
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }))
@@ -43,5 +44,32 @@ describe('useOlderChats', () => {
     await waitFor(() => expect(result.current.chats).toHaveLength(2))
     act(() => { window.dispatchEvent(new Event('youros-session-switch')) })
     expect(result.current.chats).toEqual(recent)
+  })
+
+  it.each([
+    ['Demo Mode turns on', () => enterDemoMode()],
+    ['Demo Mode turns off', () => exitDemoMode()],
+    ['another computer is chosen', () => { window.dispatchEvent(new Event('youros-session-switch')) }],
+  ])('never shows chats from before when %s, even ones that arrive late', async (what, change) => {
+    if (what.endsWith('off')) enterDemoMode()
+    let answerLate: (value: unknown) => void = () => {}
+    get.mockResolvedValueOnce({ chats: [chat('private')] })
+      .mockImplementationOnce(() => new Promise((resolve) => { answerLate = resolve }))
+      .mockResolvedValue({ chats: [chat('new place')] })
+    const seen: string[][] = []
+    const { result } = renderHook(() => {
+      const older = useOlderChats(recent)
+      seen.push(older.chats.map((c) => c.id))
+      return older
+    })
+    act(() => result.current.needDays(7))
+    await waitFor(() => expect(result.current.chats).toHaveLength(2))
+    act(() => result.current.needDays(30))
+    const before = seen.length
+    act(change)
+    await act(async () => answerLate({ chats: [chat('private and late')] }))
+    await waitFor(() => expect(result.current.chats.map((c) => c.id)).toEqual(['today', 'new place']))
+    expect(seen.slice(before).flat().filter((id) => id.startsWith('private'))).toEqual([])
+    exitDemoMode()
   })
 })

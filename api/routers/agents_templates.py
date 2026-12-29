@@ -256,7 +256,7 @@ async def list_templates():
     return {"templates": _build_templates_list()}
 
 
-from services.agent_templates_store import agent_templates_store  # noqa: E402
+from services.agent_templates_store import _name_to_stem, agent_templates_store  # noqa: E402
 
 
 @router.get("/agents/pm-templates")
@@ -281,7 +281,7 @@ async def list_marketplace_templates():
     from services.agentfile_parser import get_agent_config_by_template
     templates = [dict(t) for t in agent_templates_store.list_marketplace()]
     for t in templates:
-        stem = t["name"].lower().replace(" ", "-")
+        stem = _name_to_stem(t["name"])
         config = get_agent_config_by_template(stem)
         if config:
             t["declared_mcps"] = config.mcp_servers
@@ -351,7 +351,7 @@ async def list_persona_templates(persona: str = "pm"):
     effective_persona = (persona or "pm").strip()
     templates = [dict(t) for t in agent_templates_store.list_for_persona(effective_persona)]
     for t in templates:
-        stem = t["name"].lower().replace(" ", "-")
+        stem = _name_to_stem(t["name"])
         config = get_agent_config_by_template(stem)
         if config:
             t["declared_mcps"] = config.mcp_servers

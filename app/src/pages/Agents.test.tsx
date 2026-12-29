@@ -1849,6 +1849,72 @@ describe('Agents page - Templates tab', () => {
     }))
   })
 
+  const spawns = () => mockedApiPost.mock.calls.filter(([path]) => path === '/agents/spawn').map(([, body]) => body as Record<string, unknown>)
+
+  it('never starts an agent while a needed question is unanswered', async () => {
+    // The server never answers, so this is the page's own copy of the questions.
+    mockedApiGet.mockImplementation(((path: string) => path === '/agents'
+      ? Promise.resolve({ daemon_running: true, status: 'ok', active: [], agents: [] })
+      : new Promise(() => {})) as never)
+    mockedApiPost.mockClear()
+    window.localStorage.clear()
+    renderAgents()
+    fireEvent.click(await screen.findByRole('button', { name: 'Templates' }))
+    fireEvent.click(within(await screen.findByTestId('pm-template-card-builtin-home-trip-planner')).getByRole('button', { name: 'Use' }))
+    const where = await screen.findByLabelText(/Where and when/)
+    fireEvent.change(screen.getByLabelText(/Who is going/), { target: { value: '2 adults' } })
+    fireEvent.click(screen.getByTestId('template-spawn-button'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Answer this one first')
+    expect(where).toHaveFocus()
+    fireEvent.change(where, { target: { value: '   ' } })
+    fireEvent.keyDown(where, { key: 'Enter' })
+    expect(spawns()).toEqual([])
+    fireEvent.change(where, { target: { value: 'Lisbon' } })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    fireEvent.keyDown(where, { key: 'Enter' })
+    await waitFor(() => expect(spawns()).toHaveLength(1))
+    expect(spawns()[0].prompt).toContain('Lisbon')
+  })
+
+  it('gives the agent a plain name and the time already chosen', async () => {
+    lineup()
+    mockedApiPost.mockClear()
+    mockedApiGet.mockImplementation(((path: string) => path === '/agents'
+      ? Promise.resolve({ daemon_running: true, status: 'ok', active: [], agents: [] })
+      : new Promise(() => {})) as never)
+    renderAgents()
+    fireEvent.click(await screen.findByRole('button', { name: 'Templates' }))
+    fireEvent.click(within(await screen.findByTestId('pm-template-card-builtin-what-did-i-miss')).getByRole('button', { name: 'Use' }))
+    fireEvent.click(await screen.findByTestId('template-spawn-button'))
+    await waitFor(() => expect(spawns()).toHaveLength(1))
+    expect(spawns()[0]).toMatchObject({ name: 'what-did-i-miss', template: 'What Did I Miss?', prompt: 'How long were you away?: A day' })
+  })
+
+  it.each([
+    ['the same request', 'What do you want to know?: Best kite?'],
+    ['the questions again when the request was not kept', undefined],
+    ['the questions again when only part of it was kept', 'x'.repeat(4000)],
+  ])('Run again uses %s', async (_what, prompt) => {
+    lineup()
+    mockedApiPost.mockClear()
+    const templates = mockedApiGet.getMockImplementation()!
+    mockedApiGet.mockImplementation((async (path: string) => path === '/agents'
+      ? { daemon_running: true, status: 'ok', active: [], agents: [
+          { name: 'deep-research', status: 'completed', source: 'ui', template: 'Deep Research', prompt, spawned_at: new Date().toISOString(), completed_at: new Date().toISOString() },
+        ] }
+      : templates(path)) as never)
+    renderAgents()
+    fireEvent.click(await screen.findByRole('button', { name: 'Recent' }))
+    fireEvent.click(await screen.findByTestId('action-run-again'))
+    if (prompt && prompt.length < 4000) {
+      await waitFor(() => expect(spawns()).toHaveLength(1))
+      expect(spawns()[0]).toMatchObject({ template: 'Deep Research', prompt })
+    } else {
+      expect(await screen.findByTestId('template-spawn-button')).toBeInTheDocument()
+      expect(spawns()).toEqual([])
+    }
+  })
+
   it('a starred agent moves to Favorites at the top, and back to its group', async () => {
     useAppStore.setState({ favoriteAgentTemplates: null, customAgentTemplates: [] })
     lineup()
@@ -1984,7 +2050,7 @@ describe('Agents page - Templates tab', () => {
 
 describe('Agents page - Templates tab instant cache', () => {
   const TEMPLATES_CACHE_KEY = 'myos.templatesCache.v1'
-  const PM_TEMPLATES_CACHE_KEY = 'myos.pmTemplatesCache.v2'
+  const PM_TEMPLATES_CACHE_KEY = 'myos.pmTemplatesCache.v3'
   const USER_TEMPLATES_CACHE_KEY = 'myos.userTemplatesCache.v1'
 
   beforeEach(() => {

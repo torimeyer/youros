@@ -1243,9 +1243,19 @@ def find_conversations(query: str, limit: int = 8) -> list[dict]:
                 "title": name,
                 "snippet": hit["snippet"],
                 "date": hit["ts"],
+                "app": _written_in(path),
             }
         )
     return results
+
+
+def _written_in(path: Path) -> str:
+    """yourOS runs Claude without its screen, and Claude notes that on the first message."""
+    with open(path, errors="replace") as lines:
+        for line in lines:
+            if '"type":"user"' in line.replace(" ", ""):
+                return "youros" if '"entrypoint":"sdk-cli"' in line.replace(" ", "") else "claude"
+    return "claude"
 
 
 @router.get("/transcripts")

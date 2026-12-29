@@ -18,7 +18,7 @@ import { useGrantsStore } from "../stores/grantsStore";
 import { useLocksStore, type LockSnapshot } from "../stores/locksStore";
 import { useNotificationStore } from "../stores/notifications";
 import { useAppStore, type CustomAgentTemplate } from "../stores/app";
-import { AGENT_GROUPS, AGENT_LINEUP } from "../data/agentLineup";
+import { AGENT_GROUPS, AGENT_LINEUP, type AgentQuestion } from "../data/agentLineup";
 import { TimePill } from "../lib/timePill";
 import { type AgentInfo, agentTitleParts, isAgentActive, isUserSpawnedAgent, computeAgentGhostState, isTerminalAgentStatus, formatAgentErrorSummary } from "../lib/agentUtils";
 import { renderMarkdown } from "../lib/markdown";
@@ -360,12 +360,27 @@ function TemplateEditorModal({
   // Structured field values for per-template inputs
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const answers = Object.fromEntries(
+    (userInputs ?? []).map((inp) => [inp.key, fieldValues[inp.key] ?? inp.default ?? ""]),
+  );
+  // The question someone tried to skip.
+  const [unanswered, setUnanswered] = useState<string | null>(null);
+  const submit = () => {
+    const skipped = (userInputs ?? []).find((inp) => inp.required && !answers[inp.key].trim());
+    if (skipped) {
+      setUnanswered(skipped.key);
+      document.getElementById(`template-answer-${skipped.key}`)?.focus();
+      return;
+    }
+    onSpawn(current, userInputs && userInputs.length > 0 ? buildMessage(userInputs, answers) : userMessage);
+  };
   // Legacy single textarea for templates without userInputs
   const [userMessage, setUserMessage] = useState("");
 
   // Reset field values when the template changes
   useEffect(() => {
     setFieldValues({});
+    setUnanswered(null);
     setAdvancedOpen(false);
     setUserMessage("");
   }, [initial?.name]);
@@ -676,12 +691,14 @@ function TemplateEditorModal({
                   {/* Main (non-advanced) fields */}
                   {userInputs.filter((inp) => !inp.advanced).map((inp, idx) => (
                     <div key={inp.key} className="mb-3">
-                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-2">
+                      <label htmlFor={`template-answer-${inp.key}`} className="block text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-2">
                         {inp.label}{inp.required && <span className="text-pink-600 dark:text-pink-400 ml-1">*</span>}
                       </label>
                       {inp.type === "textarea" && (
                         <textarea
-                          value={fieldValues[inp.key] ?? ""}
+                          id={`template-answer-${inp.key}`}
+                          aria-invalid={unanswered === inp.key || undefined}
+                          value={answers[inp.key]}
                           onChange={(e) => setFieldValues((v) => ({ ...v, [inp.key]: e.target.value }))}
                           rows={3}
                           placeholder={inp.placeholder ?? ""}
@@ -692,11 +709,13 @@ function TemplateEditorModal({
                       )}
                       {inp.type === "text" && (
                         <input
+                          id={`template-answer-${inp.key}`}
+                          aria-invalid={unanswered === inp.key || undefined}
                           type="text"
-                          value={fieldValues[inp.key] ?? ""}
+                          value={answers[inp.key]}
                           onChange={(e) => setFieldValues((v) => ({ ...v, [inp.key]: e.target.value }))}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter") { e.preventDefault(); onSpawn(current, buildMessage(userInputs, fieldValues)); }
+                            if (e.key === "Enter") { e.preventDefault(); submit(); }
                           }}
                           placeholder={inp.placeholder ?? ""}
                           className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500"
@@ -705,20 +724,25 @@ function TemplateEditorModal({
                         />
                       )}
                       {inp.type === "chips" && (
-                        <ChipsField input={inp} value={fieldValues[inp.key] ?? ""} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} autoFocus={idx === 0} />
+                        <ChipsField input={inp} value={answers[inp.key]} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} autoFocus={idx === 0} />
                       )}
                       {inp.type === "multi_chips" && (
-                        <MultiChipsField input={inp} value={fieldValues[inp.key] ?? ""} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} />
+                        <MultiChipsField input={inp} value={answers[inp.key]} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} />
                       )}
                       {inp.type === "select" && (
                         <select
-                          value={fieldValues[inp.key] ?? ""}
+                          value={answers[inp.key]}
                           onChange={(e) => setFieldValues((v) => ({ ...v, [inp.key]: e.target.value }))}
                           className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm focus:outline-none focus:border-blue-500"
                         >
                           <option value="">Select...</option>
                           {(inp.options ?? []).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
                         </select>
+                      )}
+                      {unanswered === inp.key && !answers[inp.key].trim() && (
+                        <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">
+                          Answer this one first, so the agent knows what to do.
+                        </p>
                       )}
                     </div>
                   ))}
@@ -742,7 +766,7 @@ function TemplateEditorModal({
                               </label>
                               {inp.type === "textarea" && (
                                 <textarea
-                                  value={fieldValues[inp.key] ?? ""}
+                                  value={answers[inp.key]}
                                   onChange={(e) => setFieldValues((v) => ({ ...v, [inp.key]: e.target.value }))}
                                   rows={2}
                                   placeholder={inp.placeholder ?? ""}
@@ -752,17 +776,17 @@ function TemplateEditorModal({
                               {inp.type === "text" && (
                                 <input
                                   type="text"
-                                  value={fieldValues[inp.key] ?? ""}
+                                  value={answers[inp.key]}
                                   onChange={(e) => setFieldValues((v) => ({ ...v, [inp.key]: e.target.value }))}
                                   placeholder={inp.placeholder ?? ""}
                                   className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500"
                                 />
                               )}
                               {inp.type === "chips" && (
-                                <ChipsField input={inp} value={fieldValues[inp.key] ?? ""} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} />
+                                <ChipsField input={inp} value={answers[inp.key]} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} />
                               )}
                               {inp.type === "multi_chips" && (
-                                <MultiChipsField input={inp} value={fieldValues[inp.key] ?? ""} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} />
+                                <MultiChipsField input={inp} value={answers[inp.key]} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} />
                               )}
                             </div>
                           ))}
@@ -780,7 +804,7 @@ function TemplateEditorModal({
                   <textarea
                     value={userMessage}
                     onChange={(e) => setUserMessage(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onSpawn(current, userMessage); } }}
+                    onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }}
                     rows={3}
                     placeholder="Describe the specific task, provide context, or paste content for the agent to work with... (Enter to spawn, Shift+Enter for newline)"
                     className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
@@ -799,12 +823,7 @@ function TemplateEditorModal({
                 Cancel
               </button>
               <button
-                onClick={() => {
-                  const msg = userInputs && userInputs.length > 0
-                    ? buildMessage(userInputs, fieldValues)
-                    : userMessage;
-                  onSpawn(current, msg);
-                }}
+                onClick={submit}
                 className="bg-pink-500 hover:bg-pink-600 text-white rounded-lg px-5 py-2 text-sm font-medium transition-colors"
                 data-testid="template-spawn-button"
               >
@@ -929,7 +948,7 @@ const AGENTS_CACHE_KEY = "myos.agentsCache.v1";
 // state from localStorage lets the cards appear instantly, then the
 // background fetch reconciles any drift.
 const TEMPLATES_CACHE_KEY = "myos.templatesCache.v1";
-const PM_TEMPLATES_CACHE_KEY = "myos.pmTemplatesCache.v2";
+const PM_TEMPLATES_CACHE_KEY = "myos.pmTemplatesCache.v3";
 const USER_TEMPLATES_CACHE_KEY = "myos.userTemplatesCache.v1";
 
 // Persistence key for the Recent tab's "show cancelled" toggle. Default
@@ -1082,9 +1101,17 @@ function writeTemplatesCache<T>(key: string, list: T[]): void {
 }
 
 /** The agents yourOS comes with, without their questions, for before the computer answers. */
+/** The server keeps this many letters of what an agent was asked (spawn_meta). */
+const SAVED_REQUEST_LIMIT = 4000;
+
+/** An agent's name is used in web addresses and file names. "What Did I Miss?" becomes what-did-i-miss. */
+function agentSlug(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9_]+/g, "-").replace(/^-+|-+$/g, "") || "agent";
+}
+
 function lineupTemplates(): PMAgentTemplate[] {
   return AGENT_LINEUP.map((agent) => ({
-    ...agent, prompt_template: "", model: "sonnet", budget: 2, builtin: true, source: "builtin",
+    ...agent, prompt_template: agent.description, model: "sonnet", budget: 2, builtin: true, source: "builtin",
   }));
 }
 
@@ -1604,15 +1631,7 @@ interface TemplatesResponse {
   templates: AgentfileTemplate[];
 }
 
-interface UserInput {
-  key: string;
-  label: string;
-  placeholder?: string;
-  type: "text" | "textarea" | "select" | "chips" | "multi_chips";
-  options?: string[];
-  required?: boolean;
-  advanced?: boolean;
-}
+type UserInput = AgentQuestion;
 
 interface FollowOnAction {
   label: string;
@@ -2929,7 +2948,7 @@ export default function Agents() {
   useEffect(() => {
     const templateId = searchParams.get('template');
     if (!templateId) return;
-    const tpl = [...pmTemplates, ...userTemplates].find((t) => t.id === templateId);
+    const tpl = [...pmTemplates, ...userTemplates].find((t) => t.id === templateId && t.listed !== false);
     if (!tpl) return;
     setSearchParams({}, { replace: true });
     handleUsePmTemplate(tpl);
@@ -4960,7 +4979,15 @@ export default function Agents() {
                           <RecentAgentActions
                             agent={agent}
                             onRunAgain={(name, template) => {
-                              handleSpawn(name, undefined, undefined, undefined, undefined, template);
+                              const words = agent.prompt?.trim();
+                              const picked = pmTemplates.find((t) => t.name === template && t.listed);
+                              // Only the start of a very long request is kept, so ask again
+                              // instead of quietly running part of it.
+                              if (picked && (!words || words.length >= SAVED_REQUEST_LIMIT)) {
+                                handleUsePmTemplate(picked);
+                                return;
+                              }
+                              handleSpawn(name, words, undefined, undefined, undefined, template);
                               navigate('/agents');
                             }}
                             onSaveGem={async (agentName) => {
@@ -5538,7 +5565,7 @@ export default function Agents() {
               // fall back to the template description so the agent has context.
               const prompt = userMessage.trim() || t.description;
               handleSpawn(
-                t.name.toLowerCase().replace(/\s+/g, "-"),
+                agentSlug(t.name),
                 prompt,
                 t.model,
                 t.budget,

@@ -22,6 +22,7 @@ from urllib.parse import quote_plus, urljoin, urlparse
 import httpx
 
 from services.ostk import ostk
+from services.tool_approvals import Worked
 
 from config import PROJECT_ROOT
 from services.youros_paths import youros_home
@@ -1588,7 +1589,7 @@ async def _write_file(path: str, content: str, approval_id: str = "") -> str:
         record_active_write(str(safe), before_text, content)
     except Exception:
         pass
-    return f"Wrote {len(content)} characters to {safe}"
+    return Worked(f"Wrote {len(content)} characters to {safe}")
 
 
 async def _edit_file(
@@ -1631,7 +1632,7 @@ async def _edit_file(
         record_active_write(str(safe), content, new_content)
     except Exception:
         pass
-    return f"Edited {safe}"
+    return Worked(f"Edited {safe}")
 
 
 def _approval_preview(
@@ -2414,7 +2415,9 @@ async def _git_commit(message: str, approval_id: str = "") -> str:
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             cwd=str(_command_folder()),
         )
-        await asyncio.wait_for(add_proc.communicate(), timeout=10)
+        _, add_err = await asyncio.wait_for(add_proc.communicate(), timeout=10)
+        if add_proc.returncode != 0:
+            return f"Commit failed: {add_err.decode().strip()}"
 
         # Commit
         proc = await asyncio.create_subprocess_exec(
@@ -2426,8 +2429,8 @@ async def _git_commit(message: str, approval_id: str = "") -> str:
         result = stdout.decode().strip()
         if proc.returncode != 0:
             err = stderr.decode().strip()
-            return f"Commit failed: {err}"
-        return result
+            return f"Commit failed: {err or (result.splitlines() or [''])[-1]}"
+        return Worked(result)
     except Exception as e:
         return f"Git commit failed: {e}"
 
@@ -2641,7 +2644,7 @@ async def _send_email(to: str, subject: str, body: str, approval_id: str = "") -
         except Exception:
             pass
 
-        return f"Email sent to {to} with subject \"{subject}\"."
+        return Worked(f"Email sent to {to} with subject \"{subject}\".")
     except Exception as exc:
         return f"Could not send email: {exc}"
 
@@ -2737,12 +2740,12 @@ async def _delete_emails(
                 failed.append((message_id, str(exc)))
 
         verb = "permanently deleted" if permanent else "moved to Trash"
-        parts = [f"{len(succeeded)} messages {verb}."]
-        if failed:
-            parts.append(f"{len(failed)} failed:")
-            for message_id, reason in failed:
-                parts.append(f"- {message_id}: {reason}")
-        return "\n".join(parts)
+        if not failed:
+            return Worked(f"{len(succeeded)} messages {verb}.")
+        return "\n".join([
+            f"{len(succeeded)} of {len(clean_ids)} messages {verb}. {len(failed)} failed:",
+            *(f"- {message_id}: {reason}" for message_id, reason in failed),
+        ])
     except Exception as exc:
         return f"Could not delete emails: {exc}"
 

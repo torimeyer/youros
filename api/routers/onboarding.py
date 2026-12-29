@@ -75,13 +75,13 @@ _INTENT_PACKS: dict[str, list[dict]] = {
         {"id": "builtin-meeting-prep", "default_selected": True},
         {"id": "builtin-weekly-update", "default_selected": True},
         {"id": "builtin-inbox-catch-up", "default_selected": False},
-        {"id": "builtin-competitor-watch", "default_selected": False},
+        {"id": "builtin-competitor-check", "default_selected": False},
     ],
     "sales": [
         {"id": "builtin-meeting-prep", "default_selected": True},
         {"id": "builtin-follow-up-for-me", "default_selected": True},
         {"id": "builtin-inbox-catch-up", "default_selected": True},
-        {"id": "builtin-competitor-watch", "default_selected": False},
+        {"id": "builtin-competitor-check", "default_selected": False},
         {"id": "builtin-deep-research", "default_selected": False},
     ],
     "general": [
@@ -92,7 +92,7 @@ _INTENT_PACKS: dict[str, list[dict]] = {
         {"id": "builtin-compare-my-options", "default_selected": False},
     ],
     "marketing": [
-        {"id": "builtin-competitor-watch", "default_selected": True},
+        {"id": "builtin-competitor-check", "default_selected": True},
         {"id": "builtin-deep-research", "default_selected": True},
         {"id": "builtin-weekly-update", "default_selected": True},
         {"id": "builtin-plan-my-day", "default_selected": False},
@@ -100,7 +100,7 @@ _INTENT_PACKS: dict[str, list[dict]] = {
     "founder": [
         {"id": "builtin-plan-my-day", "default_selected": True},
         {"id": "builtin-follow-up-for-me", "default_selected": True},
-        {"id": "builtin-competitor-watch", "default_selected": True},
+        {"id": "builtin-competitor-check", "default_selected": True},
         {"id": "builtin-weekly-update", "default_selected": True},
         {"id": "builtin-plan-a-feature", "default_selected": False},
     ],

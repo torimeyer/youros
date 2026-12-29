@@ -88,7 +88,7 @@ describe('ChatPanel stop button scoping', () => {
     fireEvent.click(screen.getByTestId('chat-stop-btn'))
     const cancelCall = mockSend.mock.calls.find(c => c[0]?.type === 'cancel')
     expect(cancelCall).toBeTruthy()
-    expect(cancelCall![0]).toEqual({ type: 'cancel', tab_id: tabId })
+    expect(cancelCall![0]).toEqual({ type: 'cancel', tab_id: tabId, assistant_message_id: firstSend![0].assistant_message_id })
 
     // Next turn starts before the server's cancel ack arrives.
     sendPrompt('second question')

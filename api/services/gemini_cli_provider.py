@@ -263,6 +263,26 @@ def _gemini_install_dirs() -> list[Path]:
     return dirs
 
 
+def _limit_flags(access: str) -> list[str]:
+    """Rules that keep an agent from the Templates tab to what it may use.
+
+    They rank above "allow everything", which is only there because nobody can
+    answer a question while an agent runs.
+    """
+    if not access or access == "full":
+        return []
+    from services.youros_paths import youros_home
+
+    rules = '[[rule]]\ntoolName = ["write_file", "replace"]\ndecision = "deny"\npriority = 900\n'
+    if access != "read":
+        rules += '\n[[rule]]\ntoolName = "run_shell_command"\ndecision = "deny"\npriority = 900\n'
+        rules += '\n[[rule]]\nmcpName = "*"\ndecision = "deny"\npriority = 900\n'
+    path = youros_home() / "agent-limits" / f"{'read' if access == 'read' else 'web'}.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(rules)
+    return ["--policy", str(path)]
+
+
 def _build_subprocess_env(api_key: Optional[str] = None) -> dict[str, str]:
     import os
     from services.cli_paths import augmented_subprocess_env
@@ -416,6 +436,7 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
             )
 
         extra = dict(req.extra or {})
+        access = str(extra.get("access") or "")
         repo_root = spawn_pipeline.resolve_target_repo(req.repo_path)
 
         reuse_wt_raw = extra.get("reuse_worktree_path")
@@ -532,9 +553,9 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
                 composed_prompt = f"{wt_header}\n\n{composed_prompt}".strip()
 
             try:
-                from routers.agents import agent_mailbox_instruction_short
+                from routers.agents import _NO_COMMANDS, agent_mailbox_instruction_short
 
-                mailbox_short = agent_mailbox_instruction_short(req.name, model=resolved_model)
+                mailbox_short = "" if access in _NO_COMMANDS else agent_mailbox_instruction_short(req.name, model=resolved_model)
                 if mailbox_short:
                     composed_prompt = f"{composed_prompt}\n\n{mailbox_short}"
             except Exception:
@@ -550,6 +571,7 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
                 "--skip-trust",
                 "--approval-mode",
                 "yolo",
+                *_limit_flags(access),
             ]
             if mapped_cli_model is not None:
                 cmd.extend(["-m", mapped_cli_model])

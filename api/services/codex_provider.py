@@ -748,7 +748,10 @@ def _resolve_codex_exec_model(raw_model: Optional[str]) -> Optional[str]:
     return cleaned
 
 
-def _codex_exec_policy_flags() -> list[str]:
+def _codex_exec_policy_flags(access: str = "") -> list[str]:
+    """How far Codex may go. ``access`` limits an agent from the Templates tab."""
+    if access and access != "full":
+        return ["-s", "read-only", "-c", 'web_search="live"']
     from services.policy_enforcement import get_isolation_level
 
     level = get_isolation_level()
@@ -819,6 +822,7 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
             raise SpawnNotSupportedError(str(exc)) from exc
 
         extra = dict(req.extra or {})
+        access = str(extra.get("access") or "")
         repo_root = spawn_pipeline.resolve_target_repo(req.repo_path)
 
         reuse_wt_raw = extra.get("reuse_worktree_path")
@@ -929,9 +933,9 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
                 composed_prompt = f"{wt_header}\n\n{composed_prompt}".strip()
 
             try:
-                from routers.agents import agent_mailbox_instruction_short
+                from routers.agents import _NO_COMMANDS, agent_mailbox_instruction_short
 
-                mailbox_short = agent_mailbox_instruction_short(req.name, model=resolved_model)
+                mailbox_short = "" if access in _NO_COMMANDS else agent_mailbox_instruction_short(req.name, model=resolved_model)
                 if mailbox_short:
                     composed_prompt = f"{composed_prompt}\n\n{mailbox_short}"
             except Exception:
@@ -943,7 +947,7 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
                 "--json",
                 "-C",
                 str(cwd_path),
-                *_codex_exec_policy_flags(),
+                *_codex_exec_policy_flags(access),
                 *_codex_exec_plan_config_args(),
             ]
             if cli_model is not None:

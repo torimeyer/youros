@@ -156,15 +156,18 @@ def resolve_target_repo(explicit_repo: Optional[str] = None) -> Path:
       1. explicit_repo argument when non-empty
       2. OSTK_PROJECT_ROOT environment variable when pointing to an existing dir
       3. active_repo_path in user settings when pointing to a valid git repo
-      4. config.PROJECT_ROOT fallback
+      4. config.PROJECT_ROOT, or the person's workspace when that is the
+         installed app
     """
     if explicit_repo and str(explicit_repo).strip():
         return Path(str(explicit_repo).strip()).expanduser().resolve()
 
+    from services.app_paths import is_inside_app_bundle
+
     env_root = os.environ.get("OSTK_PROJECT_ROOT", "").strip()
     if env_root:
         env_path = Path(env_root).expanduser().resolve()
-        if env_path.exists() and env_path.is_dir():
+        if env_path.is_dir() and not is_inside_app_bundle(env_path):
             return env_path
 
     try:
@@ -175,14 +178,16 @@ def resolve_target_repo(explicit_repo: Optional[str] = None) -> Path:
         active_raw = (settings_data or {}).get("active_repo_path")
         if active_raw and str(active_raw).strip():
             active_path = Path(str(active_raw).strip()).expanduser().resolve()
-            if _is_valid_git_repo(active_path):
+            if _is_valid_git_repo(active_path) and not is_inside_app_bundle(active_path):
                 return active_path
     except Exception as exc:
         logger.debug("spawn_pipeline.settings_repo_lookup_failed err=%s", exc)
 
     import config
 
-    return Path(config.PROJECT_ROOT).expanduser().resolve()
+    root = Path(config.PROJECT_ROOT).expanduser().resolve()
+    # The installed app's own folder is never the person's project.
+    return Path(config.get_active_repo_path()).resolve() if is_inside_app_bundle(root) else root
 
 
 def provision_agent_worktree(

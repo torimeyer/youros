@@ -302,6 +302,7 @@ const TASK_VIEWS: { id: TaskView; icon: string; label: string }[] = [
 ];
 
 function readTaskView(): TaskView {
+  if (isDemoMode()) return "list";
   try {
     return window.localStorage.getItem(TASK_VIEW_KEY) === "board" ? "board" : "list";
   } catch {
@@ -618,6 +619,7 @@ export default function Tasks() {
     if (prevDemoModeRef.current === demoMode) return;
     prevDemoModeRef.current = demoMode;
     setTasks(readTasksCache());
+    setTaskView(readTaskView());
     setSelectedTaskId(null);
     setLabels([]);
     void fetchTasks();
@@ -811,6 +813,14 @@ export default function Tasks() {
     next.delete("focus");
     setSearchParams(next, { replace: true });
   }, [focusParam, tasks, statusFilter, fetchBriefing, fetchTrace, searchParams, setSearchParams]);
+
+  /** A card opens the task in the list, where everything about it can be changed. */
+  const openFromBoard = (id: string) => {
+    focusAppliedRef.current = false;
+    const next = new URLSearchParams(searchParams);
+    next.set("focus", id);
+    setSearchParams(next, { replace: true });
+  };
 
   // Listen for quick-add-task event from TopBar
   useEffect(() => {
@@ -1628,6 +1638,7 @@ export default function Tasks() {
 
   const chooseTaskView = (view: TaskView) => {
     setTaskView(view);
+    if (isDemoMode()) return;
     try {
       window.localStorage.setItem(TASK_VIEW_KEY, view);
     } catch {
@@ -2586,11 +2597,24 @@ export default function Tasks() {
                                   {t.priority}
                                 </span>
                               )}
+                              <button
+                                type="button"
+                                onClick={() => (t.status === "closed" ? reopenTask(t.id) : closeTask(t.id))}
+                                aria-label={`${t.status === "closed" ? "Reopen" : "Mark done"}: ${t.title}`}
+                                title={t.status === "closed" ? "Reopen" : "Mark done"}
+                                className="relative ml-auto grid h-6 w-6 place-items-center rounded-full text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white after:absolute after:-inset-2.5 lg:after:inset-0"
+                              >
+                                <Icon name={t.status === "closed" ? "undo" : "check_circle"} className="text-base" />
+                              </button>
                             </div>
                             {/* Title, clamped so cards stay uniform height */}
-                            <div className="text-sm font-medium text-slate-800 dark:text-slate-200 line-clamp-2">
+                            <button
+                              type="button"
+                              onClick={() => openFromBoard(t.id)}
+                              className="block w-full min-h-[44px] lg:min-h-0 text-left text-sm font-medium text-slate-800 dark:text-slate-200 line-clamp-2 hover:underline cursor-pointer"
+                            >
                               {t.title}
-                            </div>
+                            </button>
                             {/* Optional description, clamped to two lines */}
                             {t.description && (
                               <div

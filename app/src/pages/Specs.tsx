@@ -1,5 +1,5 @@
 import { specPreviewLine } from "../lib/specPreview";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import PageShell from "../components/PageShell";
 import Icon from "../components/Icon";
@@ -25,6 +25,7 @@ import { normalizeReviewRecord, type ReviewRecord } from "../components/ReviewGa
 import SpecDeliveryPanel from "../components/SpecDeliveryPanel";
 import { downloadAuthenticatedExport } from "../components/ExportButton";
 import { isDemoMode } from "../lib/demoMode";
+import { privacyEpoch, usePrivacyEpoch } from "../hooks/usePrivacyEpoch";
 
 // --- Data types ---
 
@@ -712,8 +713,34 @@ const SPECS_ONBOARDING_KEY = "specs-onboarding-dismissed";
 
 const SPECS_CACHE_KEY = 'myos.specsCache.v1'
 
+const CACHE_PLACE_KEY = 'myos.plansCachePlace.v1'
+
+/** False when the saved lists belong to a different project than the open one. */
+function cacheIsForThisProject(): boolean {
+  try {
+    const saved = window.localStorage.getItem(CACHE_PLACE_KEY)
+    const open = useAppStore.getState().activeRepoPath
+    return !saved || !open || saved === open
+  } catch { return false }
+}
+
+/** The two lists share one note of whose they are, so they always change together. */
+function claimCacheForThisProject(): void {
+  if (!cacheIsForThisProject()) {
+    window.localStorage.removeItem(SPECS_CACHE_KEY)
+    window.localStorage.removeItem(PLANS_CACHE_KEY)
+  }
+  const open = useAppStore.getState().activeRepoPath
+  if (open) window.localStorage.setItem(CACHE_PLACE_KEY, open)
+}
+
+/** Where a list came from. An answer that arrives after a switch is dropped. */
+function currentPlace(): string {
+  return `${privacyEpoch()}|${useAppStore.getState().activeRepoPath ?? ''}`
+}
+
 function readSpecsCache(): Spec[] {
-  if (isDemoMode()) return []
+  if (isDemoMode() || !cacheIsForThisProject()) return []
   try {
     if (typeof window === 'undefined' || !window.localStorage) return []
     const raw = window.localStorage.getItem(SPECS_CACHE_KEY)
@@ -727,6 +754,7 @@ function writeSpecsCache(docs: Spec[]): void {
   if (isDemoMode()) return
   try {
     if (typeof window === 'undefined' || !window.localStorage) return
+    claimCacheForThisProject()
     window.localStorage.setItem(SPECS_CACHE_KEY, JSON.stringify(docs))
   } catch { /* quota errors are not fatal */ }
 }
@@ -735,7 +763,7 @@ const PLANS_CACHE_KEY = 'myos.planListCache.v1'
 
 /** The last plan list, so the page opens with it at once and then refreshes. */
 function readPlansCache(): PlanCandidate[] {
-  if (isDemoMode()) return []
+  if (isDemoMode() || !cacheIsForThisProject()) return []
   try {
     const parsed = JSON.parse(window.localStorage.getItem(PLANS_CACHE_KEY) ?? '[]')
     return Array.isArray(parsed) ? (parsed as PlanCandidate[]) : []
@@ -747,6 +775,7 @@ function writePlansCache(plans: PlanCandidate[]): void {
   try {
     // The full text of every plan is far too big to keep here.
     const list = plans.map(({ body, ...plan }) => ({ ...plan, preview: plan.preview || (body ? specPreviewLine(body) : undefined) }))
+    claimCacheForThisProject()
     window.localStorage.setItem(PLANS_CACHE_KEY, JSON.stringify(list))
   } catch { /* quota errors are not fatal */ }
 }
@@ -1098,8 +1127,10 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   };
 
   const fetchDocs = async () => {
+    const place = currentPlace();
     try {
       const data = await api.get<SpecsResponse>("/specs");
+      if (place !== currentPlace()) return;
       const pending = pendingDeleteSpecPathsRef.current;
       const normalized = (data.docs || [])
         .filter((d) => pending.size === 0 || !pending.has(d.path))
@@ -1112,13 +1143,15 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     } catch {
       // API not available, keep empty state
     } finally {
-      setLoadingDocs(false);
+      if (place === currentPlace()) setLoadingDocs(false);
     }
   };
 
   const fetchPlans = async () => {
+    const place = currentPlace();
     try {
       const data = await api.get<SpecPlansResponse>("/specs/plans?include_all=true");
+      if (place !== currentPlace()) return;
       const regularPlans = Array.isArray(data?.plans) ? data.plans : [];
       const taskPlans = Array.isArray(data?.task_plans)
         ? data.task_plans.map((p) => ({
@@ -1138,9 +1171,30 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     } catch {
       // Keep showing the last list rather than an empty page.
     } finally {
-      setLoadingInitialPlans(false);
+      if (place === currentPlace()) setLoadingInitialPlans(false);
     }
   };
+
+  // Another project, another computer, or Demo Mode: their plans never mix.
+  // Before the screen paints, so the old list is not even seen for a moment.
+  const epoch = usePrivacyEpoch();
+  const openProject = useAppStore((s) => s.activeRepoPath);
+  const shownFor = useRef({ epoch, openProject });
+  useLayoutEffect(() => {
+    const before = shownFor.current;
+    if (before.epoch === epoch && before.openProject === openProject) return;
+    shownFor.current = { epoch, openProject };
+    if (before.epoch !== epoch || before.openProject) {
+      setDocs(readSpecsCache());
+      setExternalPlans(readPlansCache());
+      setExpandedPath(null);
+      setPlanCountsMeta({});
+      setLoadingDocs(true);
+      setLoadingInitialPlans(true);
+    }
+    fetchDocs();
+    fetchPlans();
+  }, [epoch, openProject]);
 
   useEffect(() => {
     fetchDocs();

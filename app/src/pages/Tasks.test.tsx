@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import Tasks, { getFirstSentence, formatRestingTaskTitle, formatTaskNumber } from './Tasks'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
 import { useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 
@@ -949,6 +950,35 @@ describe('Tasks page', () => {
     expect(idChip).toHaveTextContent('#1')
     // The chip carries the id only, not the full title text.
     expect(idChip).not.toHaveTextContent('Fix login bug')
+  })
+
+  it('opens a task from its board card, and can mark it done there', async () => {
+    renderTasks()
+    fireEvent.click(await screen.findByRole('button', { name: 'Board view' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Fix login bug' }))
+    expect(await screen.findByTestId('briefing-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('task-detail-full-title-1')).toHaveTextContent('Fix login bug')
+    fireEvent.click(screen.getByRole('button', { name: 'Board view' }))
+    vi.mocked(api.post).mockClear()
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark done: Fix login bug' }))
+    await waitFor(() => expect(vi.mocked(api.post).mock.calls.some(([path]) => String(path).includes('/tasks/1/close'))).toBe(true))
+    window.localStorage.clear()
+  })
+
+  it('Demo Mode neither reads nor changes the saved view', async () => {
+    window.localStorage.setItem('youros_tasks_view', 'board')
+    enterDemoMode()
+    try {
+      renderTasks()
+      const toggle = await screen.findByRole('button', { name: 'Board view' })
+      expect(screen.queryByTestId('board-view')).not.toBeInTheDocument()
+      fireEvent.click(toggle)
+      fireEvent.click(screen.getByRole('button', { name: 'List view' }))
+      expect(window.localStorage.getItem('youros_tasks_view')).toBe('board')
+    } finally {
+      exitDemoMode()
+      window.localStorage.clear()
+    }
   })
 
   it('clamps a board card description to two lines so it cannot overflow the column', async () => {

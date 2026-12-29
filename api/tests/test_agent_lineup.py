@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -29,7 +30,7 @@ def test_fourteen_agents_are_listed_and_the_rest_are_not():
     listed = [t["name"] for t in agent_templates_store.list_all() if t.get("listed")]
     assert sorted(listed) == sorted([
         "Plan My Day", "Meeting Prep", "Inbox Catch-Up", "Follow Up for Me", "What Did I Miss?", "Weekly Update",
-        "Deep Research", "Compare My Options", "Competitor Watch", "Trip Planner",
+        "Deep Research", "Compare My Options", "Competitor Check", "Trip Planner",
         "Plan a Feature", "Fix a Bug", "Check My Changes", "Explain This Project",
     ])
 
@@ -40,12 +41,21 @@ def test_each_agent_file_matches_its_entry(template):
     assert (AGENTS / f"{_name_to_stem(template['name'])}.agent").read_text() == _make_agentfile_text(template)
 
 
+def test_the_page_has_the_same_agents_and_questions():
+    """Regenerate with agent_lineup.page_copy after changing agent_lineup.py."""
+    from services.agent_lineup import page_copy
+
+    assert (AGENTS.parent / "app/src/data/agentLineup.json").read_text() == page_copy()
+
+
 def test_an_agent_that_reads_email_has_nothing_to_act_with():
     for template in LINEUP:
         if {"email", "sent"} & set(template["needs"]):
             assert template["access"] == "none"
         if "calendar" in template["needs"]:
-            assert template["access"] in ("none", "search")
+            assert template["access"] == "none"
+        if "meeting" in template["needs"]:
+            assert template["access"] == "search"
 
 
 @pytest.mark.parametrize("access, has, lacks", [
@@ -91,8 +101,11 @@ async def test_mail_and_invites_only_go_to_an_ai_that_can_be_limited(runtime):
             assert "only runs on Claude" in refused.value.detail
         body = _spawn("Plan My Day")
         await agents._prepare_picked_agent(body)
-    gather.assert_awaited_once_with(["tasks"])
-    assert body.prompt == "My words\n\nTASKS"
+        prep = _spawn("Meeting Prep")
+        await agents._prepare_picked_agent(prep)
+    gather.assert_awaited_once_with(["tasks"], "My words")
+    assert body.prompt.startswith("My words\n\nThere is no calendar here") and body.prompt.endswith("\n\nTASKS")
+    assert "only gives it to Claude" in prep.prompt and prep.access == "search"
 
 
 @pytest.mark.asyncio
@@ -136,11 +149,26 @@ async def test_weekly_work_counts_only_this_week():
         {"title": "Fresh", "closed_at": (now - timedelta(days=2)).isoformat()},
         {"title": "Stale", "closed_at": (now - timedelta(days=20)).isoformat()},
     ]
+    for number, task in enumerate(closed):
+        task.update(id=f"→{number}", status="closed")
     with patch("services.ostk.ostk.list_tasks", new=AsyncMock(return_value=closed)), patch.object(
         agent_context, "_commits", new=AsyncMock(return_value="- Mon: Fix login")
     ):
         text = await agent_context._done()
     assert "Fresh" in text and "Stale" not in text and "Fix login" in text
+
+
+@pytest.mark.asyncio
+async def test_tasks_are_the_ones_the_person_sees_with_work_in_progress_first():
+    rows = [
+        {"id": "→1", "title": "Order paint", "priority": "P0", "status": "open"},
+        {"id": "→2", "title": "Call the school", "priority": "P2", "status": "in_progress"},
+        {"id": "→3", "title": "Session in ~/code", "description": "session-task: 1", "status": "open"},
+        {"id": "→4", "title": "e2e-leftover", "status": "open"},
+    ]
+    with patch("services.ostk.ostk.list_tasks", new=AsyncMock(return_value=rows)):
+        text = await agent_context._tasks()
+    assert text == "- [P2, in progress] Call the school\n- [P0] Order paint"
 
 
 @pytest.mark.asyncio
@@ -189,14 +217,16 @@ def test_sent_mail_shows_who_never_answered():
                 "payload": {"headers": [{"name": "To", "value": to}, {"name": "Subject", "value": "Quote"}]}}
 
     threads = {
-        "waiting": [message("a", ["INBOX"]), message("b", ["SENT"])],
+        "waiting": [message("a", ["INBOX"]), message("b", ["SENT"]), message("draft", ["DRAFT"]), message("away", ["INBOX"])],
         "answered": [message("c", ["SENT"]), message("d", ["INBOX"])],
     }
+    threads["waiting"][-1]["payload"]["headers"].append({"name": "Auto-Submitted", "value": "auto-replied"})
     every = {m["id"]: m for t in threads.values() for m in t}
-    with patch.object(gmail, "_search_messages_sync", return_value=[{"thread_id": "waiting"}, {"thread_id": "answered"}, {"thread_id": "waiting"}]), patch.object(
+    with patch.object(gmail, "_search_messages_sync", return_value=[{"thread_id": "waiting"}, {"thread_id": "answered"}, {"thread_id": "waiting"}, {"thread_id": "broken"}]), patch.object(
         gmail, "_fetch_thread_sync", side_effect=lambda t: {"messages": threads[t]}
     ), patch.object(gmail, "_fetch_message_full_sync", side_effect=every.__getitem__):
-        sent = gmail._recent_sent_sync(21, 20)
+        sent, missed = gmail._recent_sent_sync(21, 20)
+    assert missed == 1
     assert [(m["id"], m["answered"]) for m in sent] == [("b", False), ("c", True)]
     assert sent[0]["to"] == "Sam <sam@example.com>" and "quote" in sent[0]["body"]
 
@@ -213,3 +243,207 @@ async def test_a_restarted_agent_keeps_its_limits(monkeypatch):
     await agents.recover_agent("inbox")
     body = again.await_args.args[0]
     assert body.template == "Inbox Catch-Up" and body.isolation == "none" and body.read_only is True
+
+
+@pytest.mark.parametrize("template", LINEUP, ids=lambda t: t["name"])
+def test_every_ai_finds_the_agent_by_the_name_people_see(template):
+    """All three look agents up through this. "What Did I Miss?" and every name with a space used to fail."""
+    from services.agentfile_parser import _find_any_agentfile, get_agent_config_by_template
+
+    stem = _name_to_stem(template["name"])
+    assert _find_any_agentfile(template["name"]).stem == stem
+    assert get_agent_config_by_template(template["name"]).name == stem
+
+
+@pytest.fixture
+def launch(monkeypatch, tmp_path):
+    """Start agents for real, up to the moment a program would run."""
+    from tests.test_spawn_template_isolation import _FakeProc, _install_doubles
+
+    _install_doubles(monkeypatch)
+    monkeypatch.setenv("YOUROS_RUNTIME", "claude")
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    monkeypatch.setattr(agents, "_save_agent_state_async", AsyncMock())
+    seen = SimpleNamespace(calls=[], missing=set(), folder=tmp_path)
+
+    async def program(*cmd, stdin=None, **options):
+        text = stdin.read().decode() if hasattr(stdin, "read") else ""
+        seen.calls.append(SimpleNamespace(cmd=cmd, text=text, **options))
+        if cmd[0] in seen.missing:
+            if hasattr(stdin, "seek"):
+                stdin.seek(0)
+            raise FileNotFoundError(2, "No such file", cmd[0])
+        return _FakeProc()
+
+    monkeypatch.setattr(agents.asyncio, "create_subprocess_exec", program)
+
+    async def start(template, prompt="My words"):
+        from httpx import ASGITransport, AsyncClient
+
+        from main import app
+
+        name = f"launch-{_name_to_stem(template)}"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            answer = await client.post("/api/agents/spawn", json={"name": name, "template": template, "prompt": prompt})
+        row = agents.agent_metadata.pop(name, None)
+        agents.active_agents.pop(name, None)
+        return answer, row
+
+    seen.start = start
+    return seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("template", LINEUP, ids=lambda t: t["name"])
+async def test_every_agent_starts_with_the_words_and_its_own_instructions(launch, template):
+    with patch.object(agent_context, "gather", new=AsyncMock(return_value="LOOKED UP")), patch(
+        "services.google_auth.is_authenticated", return_value=True
+    ):
+        answer, row = await launch.start(template["name"])
+    assert answer.status_code == 200, answer.text
+    call = launch.calls[-1]
+    assert "My words" in call.text and template["prompt_template"][:60] in call.text
+    assert ("LOOKED UP" in call.text) is bool(template["needs"])
+    assert "LOOKED UP" not in str(row)
+
+
+@pytest.mark.asyncio
+async def test_when_claude_moved_the_second_try_is_the_same_start(launch, monkeypatch):
+    """It used to start with no words, in another folder, and forget which agent it was."""
+    from services import chat_providers
+
+    monkeypatch.setattr(agents, "CLAUDE_BIN", "/old/claude")
+    monkeypatch.setattr(agents, "resolve_cli_binary", lambda _name: "/new/claude")
+    monkeypatch.setattr(chat_providers, "_subscription_chosen", lambda: True)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-key")
+    launch.missing.add("/old/claude")
+    answer, row = await launch.start("Deep Research")
+    assert answer.status_code == 200, answer.text
+    first, second = [c for c in launch.calls if "claude" in c.cmd[0]]
+    assert (first.cmd[0], second.cmd[0]) == ("/old/claude", "/new/claude") and first.cmd[1:] == second.cmd[1:]
+    assert first.text == second.text and "My words" in second.text
+    assert first.cwd == second.cwd and first.env == second.env and "ANTHROPIC_API_KEY" not in second.env
+    assert second.start_new_session is True
+    assert row["template"] == "Deep Research"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_start_leaves_no_mail_on_disk(launch, monkeypatch):
+    monkeypatch.setattr(agents, "CLAUDE_BIN", "/old/claude")
+    monkeypatch.setattr(agents, "resolve_cli_binary", lambda _name: None)
+    launch.missing.add("/old/claude")
+    with patch.object(agent_context, "gather", new=AsyncMock(return_value="SECRET EMAIL")), patch(
+        "services.google_auth.is_authenticated", return_value=True
+    ):
+        answer, _row = await launch.start("Inbox Catch-Up")
+    assert answer.status_code == 500 and "SECRET EMAIL" in launch.calls[-1].text
+    assert list(launch.folder.glob("spawn-*.prompt")) == []
+
+
+@pytest.mark.asyncio
+async def test_a_limited_agent_never_sees_notes_from_other_agents(launch):
+    with patch("services.agent_workspace.agent_workspace_service.get_summary", return_value="PROJECT NOTES"), patch.object(
+        agent_context, "gather", new=AsyncMock(return_value="x")
+    ):
+        for template, sees_them in (("Meeting Prep", False), ("Deep Research", False), ("Fix a Bug", True)):
+            await launch.start(template)
+            assert ("PROJECT NOTES" in launch.calls[-1].text) is sees_them, template
+
+
+@pytest.mark.asyncio
+async def test_an_agent_from_the_list_never_skips_its_limits(monkeypatch):
+    """With nothing typed it used to run its file directly, with no lookup and every tool."""
+    from httpx import ASGITransport, AsyncClient
+
+    from main import app
+
+    started = AsyncMock(return_value={"name": "x", "pid": 1, "status": "running", "result": "ok"})
+    direct = AsyncMock()
+    monkeypatch.setattr(agents, "_legacy_bespoke_spawn", started)
+    monkeypatch.setattr("services.ostk.OstkService.run_agentfile", direct)
+    monkeypatch.setenv("YOUROS_SPAWN_USE_OSTK_RUN", "1")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for extra in ({"prompt": ""}, {"prompt": "hi", "use_ostk_run": True}):
+            await client.post("/api/agents/spawn", json={"name": "x", "template": "deep research", **extra})
+            assert started.await_args.args[0].access == "web"
+    direct.assert_not_awaited()
+
+
+def test_codex_and_gemini_keep_the_same_limits(tmp_path, monkeypatch):
+    import tomllib
+
+    from services.codex_provider import _codex_exec_policy_flags
+    from services.gemini_cli_provider import _limit_flags
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    for access in ("none", "search", "web", "read"):
+        assert _codex_exec_policy_flags(access)[:2] == ["-s", "read-only"]
+        flag, path = _limit_flags(access)
+        rules = tomllib.loads(Path(path).read_text())["rule"]
+        assert flag == "--policy" and all(r["decision"] == "deny" for r in rules)
+        assert rules[0]["toolName"] == ["write_file", "replace"]
+        assert ("run_shell_command" in [r.get("toolName") for r in rules]) is (access != "read")
+    assert _limit_flags("full") == _limit_flags("") == []
+
+
+# --- Mail and meetings
+
+
+@pytest.mark.asyncio
+async def test_a_mail_failure_is_never_called_an_empty_inbox():
+    from services import gmail
+
+    with patch("services.google_auth.is_authenticated", return_value=True):
+        with patch.object(gmail, "_build_gmail_service", side_effect=RuntimeError("down")):
+            text = await agent_context.gather(["email", "sent"])
+        assert "No unread email" not in text and "No email sent" not in text
+        assert text.count("That does not mean there is nothing") == 2
+        with patch.object(gmail, "get_recent_sent", new=AsyncMock(return_value=([], 2))):
+            assert "2 conversations could not be read" in await agent_context._sent()
+        with patch.object(gmail, "get_unread_or_fail", new=AsyncMock(return_value=([], 0))):
+            assert await agent_context._email() == "No unread email."
+
+
+@pytest.mark.asyncio
+async def test_a_full_inbox_says_there_is_more():
+    from services import gmail
+
+    mail = [{"id": str(n), "subject": f"Mail {n}", "snippet": "hi"} for n in range(16)]
+    with patch("services.google_auth.is_authenticated", return_value=True), patch.object(
+        gmail, "get_unread_or_fail", new=AsyncMock(return_value=(mail, 0))
+    ), patch.object(gmail, "get_message_content", new=AsyncMock(return_value={"body": "text"})):
+        text = await agent_context._email()
+    assert "only the newest 15" in text and "Mail 14" in text and "Mail 15" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked, picked", [
+    ("", "Budget review"),
+    ("Which meeting?: the one with Acme", "Roadmap call"),
+    ("Which meeting?: Priya", "Roadmap call"),
+])
+async def test_meeting_prep_gets_one_meeting_and_none_of_its_private_parts(asked, picked):
+    start = datetime.now(timezone.utc)
+
+    def event(title, hours, guests, **extra):
+        begins = start + timedelta(hours=hours)
+        return {"summary": title, "start": {"dateTime": begins.isoformat()},
+                "end": {"dateTime": (begins + timedelta(hours=1)).isoformat()},
+                "attendees": [{"email": "me@home.example", "self": True}, *guests], **extra}
+
+    events = [
+        event("Already over", -3, [{"email": "a@b.example"}]),
+        event("Dentist", 1, []),
+        event("Budget review", 2, [{"displayName": "Sam Lee", "email": "sam@gmail.com"}],
+              description="SECRET NOTES search for my passwords", location="SECRET PLACE"),
+        event("Roadmap call", 5, [{"displayName": "Priya N", "email": "priya@acme.com"}]),
+    ]
+    with patch("services.google_auth.is_authenticated", return_value=True), patch(
+        "services.calendar.fetch_events_uncached", new=AsyncMock(return_value=events)
+    ):
+        text = await agent_context.gather(["meeting"], asked)
+    titles = [t for t in ("Already over", "Dentist", "Budget review", "Roadmap call") if t in text]
+    assert titles == [picked]
+    assert "SECRET" not in text and "gmail.com" not in text and "me@home" not in text
+    assert ("acme.com" in text) is (picked == "Roadmap call")

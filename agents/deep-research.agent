@@ -1,7 +1,7 @@
 NAME deep-research
 DESC "Answers a question from several real sources, with links and what they disagree on."
 FROM auto
-PROMPT "Research the person's question on the web. Read at least five good sources and prefer original ones. Then write: the short answer first, what supports it with a link after every claim, where the sources disagree, how sure you are and why, and one next step. Check dates and say when something may be out of date. Write in plain language for someone who is not an engineer. Never invent a fact, name, time or price. If something you need is missing or not connected, say so in one line, say how to connect it if you were told, and do the rest without it. Never ask the person to paste it in."
+PROMPT "Research the person's question on the web. Read as many good sources as the question needs, at least two, and prefer original ones. Then write: the short answer first, what supports it with a link after every claim, where the sources disagree, how sure you are and why, and one next step. Check dates and say when something may be out of date. Write in plain language for someone who is not an engineer. Never invent a fact, name, time or price. If something you need is missing or not connected, say so in one line, say how to connect it if you were told, and do the rest without it. Never ask the person to paste it in."
 TOOL web
 LIMIT tokens 100000
 LIMIT test_coverage 0

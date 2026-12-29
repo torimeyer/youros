@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -40,23 +41,27 @@ def _one_line(text: Any, limit: int = 160) -> str:
 
 
 async def _tasks() -> str:
-    from services.ostk import ostk
+    # The same list the Tasks page shows, without the ones yourOS keeps for itself.
+    from routers.tasks import list_tasks
 
-    tasks = [t for t in await ostk.list_tasks(status="open") if t.get("status") != "closed"]
+    tasks = [t for t in (await list_tasks())["tasks"] if t.get("status") not in ("closed", "shelved")]
     order = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
-    tasks.sort(key=lambda t: order.get(str(t.get("priority")), 4))
-    lines = [f"- [{t.get('priority') or 'no priority'}] {_one_line(t.get('title'))}" for t in tasks[:60]]
+    tasks.sort(key=lambda t: (t.get("status") != "in_progress", order.get(str(t.get("priority")), 4)))
+    lines = [
+        f"- [{t.get('priority') or 'no priority'}{', in progress' if t.get('status') == 'in_progress' else ''}] "
+        f"{_one_line(t.get('title'))}" for t in tasks[:60]
+    ]
     if len(tasks) > 60:
         lines.append(f"- and {len(tasks) - 60} more")
     return "\n".join(lines) or "No open tasks."
 
 
 async def _done() -> str:
-    from services.ostk import ostk
+    from routers.tasks import list_tasks
 
     since = datetime.now(timezone.utc) - timedelta(days=7)
     lines = []
-    for task in await ostk.list_tasks(status="closed"):
+    for task in (await list_tasks(status="closed"))["tasks"]:
         closed = _when(task.get("closed_at") or "")
         if closed and closed >= since:
             lines.append(f"- {closed:%a %b %-d}: {_one_line(task.get('title'))}")
@@ -81,6 +86,23 @@ async def _commits(since: datetime) -> str:
         return ""
 
 
+def _event_time(event: dict) -> str:
+    start, end = event.get("start", {}), event.get("end", {})
+    if start.get("date"):
+        return f"{start['date']}, all day"
+    begins, ends = _when(start.get("dateTime") or ""), _when(end.get("dateTime") or "")
+    if not begins:
+        return ""
+    return f"{begins:%a %b %-d}, {begins:%-I:%M %p}" + (f" to {ends:%-I:%M %p}" if ends else "")
+
+
+def _guests(event: dict) -> list[str]:
+    return [
+        _one_line(g.get("displayName") or g.get("email"), 60)
+        for g in event.get("attendees") or [] if not g.get("self") and not g.get("resource")
+    ]
+
+
 async def _calendar() -> str:
     from services import calendar
     from services.google_auth import is_authenticated
@@ -89,18 +111,9 @@ async def _calendar() -> str:
         return _CONNECT.format("Google Calendar")
     lines = []
     for event in await calendar.fetch_events_uncached(days=7, details=True):
-        start, end = event.get("start", {}), event.get("end", {})
-        if start.get("date"):
-            when = f"{start['date']}, all day"
-        else:
-            begins, ends = _when(start.get("dateTime") or ""), _when(end.get("dateTime") or "")
-            if not begins:
-                continue
-            when = f"{begins:%a %b %-d}, {begins:%-I:%M %p}" + (f" to {ends:%-I:%M %p}" if ends else "")
-        guests = [
-            _one_line(g.get("displayName") or g.get("email"), 60)
-            for g in event.get("attendees") or [] if not g.get("self") and not g.get("resource")
-        ]
+        when, guests = _event_time(event), _guests(event)
+        if not when:
+            continue
         lines.append(
             f"- {when}: {_one_line(event.get('summary') or 'Untitled')}"
             + (f" | at {_one_line(event['location'], 80)}" if event.get("location") else "")
@@ -110,15 +123,74 @@ async def _calendar() -> str:
     return "\n".join(lines) or "Nothing on the calendar in the next 7 days."
 
 
+# Words that say nothing about which meeting someone means.
+_COMMON = frozenset(
+    "about after with from the and for meeting meet call sync chat catch weekly daily monthly review check next today "
+    "tomorrow which what want your you out get goal team time monday tuesday wednesday thursday friday".split()
+)
+
+
+def _words(text: Any) -> set[str]:
+    return {w for w in re.findall(r"[^\W_]{3,}", str(text or "").lower()) if w not in _COMMON}
+
+
+async def _one_meeting(asked: str) -> str:
+    """The one meeting to prepare for, chosen here.
+
+    The agent that gets this can search the web. So it is given a title, a time
+    and names to look up, and never the notes, the place or the other meetings.
+    """
+    from services import calendar
+    from services.google_auth import is_authenticated
+
+    if not is_authenticated():
+        return _CONNECT.format("Google Calendar")
+    now = datetime.now(timezone.utc)
+    coming = []
+    for event in await calendar.fetch_events_uncached(days=7, details=True):
+        ends = _when(event.get("end", {}).get("dateTime") or "")
+        if _event_time(event) and (ends is None or ends > now):
+            coming.append(event)
+
+    def match(event: dict) -> int:
+        people = [f"{g.get('displayName', '')} {g.get('email', '')}" for g in event.get("attendees") or [] if not g.get("self")]
+        return len(_words(asked) & _words(" ".join([str(event.get("summary") or ""), *people])))
+
+    best = max(coming, key=match, default=None)  # the first one wins a tie
+    if best is None or not match(best):
+        best = next((e for e in coming if _guests(e) and e.get("start", {}).get("dateTime")), None)
+    if best is None:
+        return "No meeting with other people in the next 7 days."
+    companies = sorted({
+        g["email"].rsplit("@", 1)[-1].lower() for g in best.get("attendees") or []
+        if "@" in str(g.get("email")) and not g.get("self") and not g.get("resource")
+    } - _PERSONAL_MAIL)
+    return (
+        f"{_event_time(best)}: {_one_line(best.get('summary') or 'Untitled')}"
+        f"\nWith: {', '.join(_guests(best)[:12]) or 'nobody else on the invite'}"
+        + (f"\nTheir email addresses end in: {', '.join(companies[:6])}" if companies else "")
+    )
+
+
+_PERSONAL_MAIL = {"gmail.com", "googlemail.com", "icloud.com", "me.com", "outlook.com", "hotmail.com", "yahoo.com", "proton.me"}
+
+
 async def _email() -> str:
     from services import gmail
     from services.google_auth import is_authenticated
 
     if not is_authenticated():
         return _CONNECT.format("Gmail")
-    unread = (await gmail.get_unread_summary(max_results=_EMAILS))[:_EMAILS]
-    if not unread:
+    unread, missed = await gmail.get_unread_or_fail(_EMAILS + 1)
+    more = len(unread) + missed > _EMAILS
+    unread = unread[:_EMAILS]
+    if not unread and not missed:
         return "No unread email."
+    notes = []
+    if more:
+        notes.append(f"These are only the newest {_EMAILS}. There is more unread email. Tell the person that.")
+    if missed:
+        notes.append(f"{missed} unread email{'s' if missed > 1 else ''} could not be read. Tell the person that.")
 
     async def read(message: dict) -> str:
         try:
@@ -130,7 +202,7 @@ async def _email() -> str:
             f"Subject: {_one_line(message.get('subject'))}\nDate: {message.get('date')}\n{_one_line(text, _EMAIL_CHARS)}"
         )
 
-    return "\n\n".join(await asyncio.gather(*(read(m) for m in unread)))
+    return "\n\n".join([*notes, *await asyncio.gather(*(read(m) for m in unread))])
 
 
 async def _sent() -> str:
@@ -140,31 +212,39 @@ async def _sent() -> str:
 
     if not is_authenticated():
         return _CONNECT.format("Gmail")
-    return "\n\n".join(
+    sent, missed = await gmail.get_recent_sent()
+    if not sent and not missed:
+        return "No email sent in the last 3 weeks."
+    note = [f"{missed} conversation{'s' if missed > 1 else ''} could not be read. Tell the person that."] if missed else []
+    return "\n\n".join(note + [
         f"To: {_one_line(m['to'], 120)}\nSubject: {_one_line(m['subject'])}\nSent: {m['date']}\n"
         f"Answered since: {'yes' if m['answered'] else 'no'}\n{_one_line(m['body'], _EMAIL_CHARS)}"
-        for m in await gmail.get_recent_sent()
-    ) or "No email sent in the last 3 weeks."
+        for m in sent
+    ])
 
 
 _SOURCES = {
     "tasks": ("Open tasks", _tasks),
     "done": ("Finished in the last 7 days", _done),
     "calendar": ("Calendar for the next 7 days", _calendar),
+    "meeting": ("The meeting", _one_meeting),
     "email": ("Unread email", _email),
     "sent": ("Email the person sent in the last 3 weeks", _sent),
 }
 
 
-async def gather(needs: list[str]) -> str:
-    """Everything the agent asked for, as one block. A source that fails says so."""
+async def gather(needs: list[str], asked: str = "") -> str:
+    """Everything the agent asked for, as one block. A source that fails says so.
+
+    ``asked`` is what the person typed, which decides which meeting they mean.
+    """
     async def look_up(need: str) -> str:
         title, read = _SOURCES[need]
         try:
-            text = await asyncio.wait_for(read(), timeout=_LOOKUP_SECONDS)
+            text = await asyncio.wait_for(read(asked) if need == "meeting" else read(), timeout=_LOOKUP_SECONDS)
         except Exception as exc:  # noqa: BLE001 - the agent should still do the rest
             logger.warning("Could not read %s for an agent: %s", need, exc)
-            text = "yourOS could not read this right now."
+            text = "yourOS could not read this right now. That does not mean there is nothing. Tell the person."
         return f"## {title}\n{text}"
 
     parts = await asyncio.gather(*(look_up(n) for n in needs if n in _SOURCES))

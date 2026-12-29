@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import type { LiveChat } from '../lib/liveChats'
+import { privacyEpoch, usePrivacyEpoch } from './usePrivacyEpoch'
 
 /**
  * Other apps' chats from further back than the last day, fetched once when a
@@ -8,50 +9,48 @@ import type { LiveChat } from '../lib/liveChats'
  * copy of a chat always wins.
  */
 export function useOlderChats(recent: LiveChat[]) {
-  const [older, setOlder] = useState<LiveChat[]>([])
-  const [loading, setLoading] = useState(false)
-  const haveDays = useRef(1)
+  const epoch = usePrivacyEpoch()
+  const [older, setOlder] = useState<{ epoch: number; days: number; chats: LiveChat[] }>({ epoch, days: 1, chats: [] })
+  const [loadingEpoch, setLoadingEpoch] = useState<number | null>(null)
   const latest = useRef(0)
+  const have = useRef(older)
+  have.current = older
+
+  const wanted = useRef(1)
 
   const needDays = useCallback((days: number) => {
+    wanted.current = days
     const ask = ++latest.current
-    if (days <= haveDays.current) {
-      setLoading(false)
+    const asked = privacyEpoch()
+    if (days <= (have.current.epoch === asked ? have.current.days : 1)) {
+      setLoadingEpoch(null)
       return
     }
-    setLoading(true)
+    setLoadingEpoch(asked)
     api
       .get<{ chats?: LiveChat[] }>(`/sessions/chats?days=${days}`)
       .then((data) => {
         if (ask !== latest.current) return
-        setOlder(Array.isArray(data?.chats) ? data.chats : [])
-        haveDays.current = days
+        setOlder({ epoch: asked, days, chats: Array.isArray(data?.chats) ? data.chats : [] })
       })
       .catch(() => {
         // The recent chats still show, and choosing the filter again retries.
       })
       .finally(() => {
-        if (ask === latest.current) setLoading(false)
+        if (ask === latest.current) setLoadingEpoch(null)
       })
   }, [])
 
-  // Another computer has other chats.
+  // The chosen time still stands after a switch, so load it for the new place.
   useEffect(() => {
-    const forget = () => {
-      latest.current += 1
-      haveDays.current = 1
-      setOlder([])
-      setLoading(false)
-    }
-    window.addEventListener('youros-session-switch', forget)
-    return () => window.removeEventListener('youros-session-switch', forget)
-  }, [])
+    if (wanted.current > 1 && have.current.epoch !== epoch) needDays(wanted.current)
+  }, [epoch, needDays])
 
   const chats = useMemo(() => {
-    if (older.length === 0) return recent
+    if (older.epoch !== epoch || older.chats.length === 0) return recent
     const known = new Set(recent.map((chat) => chat.key))
-    return [...recent, ...older.filter((chat) => !known.has(chat.key))]
-  }, [recent, older])
+    return [...recent, ...older.chats.filter((chat) => !known.has(chat.key))]
+  }, [recent, older, epoch])
 
-  return { chats, needDays, loadingOlder: loading }
+  return { chats, needDays, loadingOlder: loadingEpoch === epoch }
 }

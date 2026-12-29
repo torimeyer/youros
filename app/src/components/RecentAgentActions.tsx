@@ -22,7 +22,7 @@ export function RecentAgentActions({ agent, onRunAgain, onSaveGem }: Props) {
   if (!tpl) return null;
 
   const specific = templateAction(tpl);
-  const runAgainName = `${tpl.replace(/\s+/g, "-")}-${Date.now()}`;
+  const runAgainName = `${tpl.replace(/[^a-z0-9_]+/g, "-").replace(/^-+|-+$/g, "")}-${Date.now()}`;
 
   const handleRunAgain = () => onRunAgain?.(runAgainName, agent.template!);
   const handleSaveGem = () => onSaveGem?.(agent.name);

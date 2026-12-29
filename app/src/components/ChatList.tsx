@@ -270,7 +270,7 @@ export function ChatList({
 }: ChatListProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [filters, setFilters] = useState<ChatFilters>(NO_FILTERS)
-  const wordHits = useWordsInChats(searchQuery)
+  const allWordHits = useWordsInChats(searchQuery)
   const inRouter = useInRouterContext()
   const [showBackground, setShowBackground] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
@@ -378,6 +378,12 @@ export function ChatList({
       chat.provider.toLowerCase().includes(normalizedQuery)
     )
   }
+
+  const wordHits = allWordHits.filter((hit) => {
+    if (filters.app !== 'all' && filters.app !== hit.app) return false
+    const ms = Date.parse(hit.date)
+    return Number.isNaN(ms) ? filters.period === 'recent' || filters.period === 'any' : inPeriod(ms, filters, nowMs)
+  })
 
   const unifiedEntries = useMemo<UnifiedChatEntry[]>(() => {
     const items: UnifiedChatEntry[] = []
