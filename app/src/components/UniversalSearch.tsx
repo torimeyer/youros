@@ -8,6 +8,7 @@ import { formatRelative } from '../lib/time'
 import { AGENT_MARKETPLACE } from '../data/agentMarketplace'
 import { modKeyPrefix } from '../lib/platform'
 import { isNativeIos } from '../lib/serverOrigin'
+import { useDemoMode } from '../lib/demoMode'
 import {
   loadRecentOpens,
   recordRecentOpen,
@@ -210,10 +211,17 @@ interface VisibleSection {
 }
 
 export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
+  const demoMode = useDemoMode()
+  const toggleChat = useAppStore((s) => s.toggleChat)
+  const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled)
+  const activeRepoPath = useAppStore((s) => s.activeRepoPath)
+
   const [query, setQuery] = useState('')
   const [activeCategory, setActiveCategory] = useState<SearchCategory>('all')
   const [selectedIndex, setSelectedIndex] = useState(0)
-  const [recentOpens, setRecentOpens] = useState<RecentOpenItem[]>(() => loadRecentOpens())
+  const [recentOpens, setRecentOpens] = useState<RecentOpenItem[]>(() =>
+    loadRecentOpens(activeRepoPath)
+  )
   const [tasksLoading, setTasksLoading] = useState(false)
   const [conversationsLoading, setConversationsLoading] = useState(false)
   const [tasksResults, setTasksResults] = useState<TaskResult[]>([])
@@ -228,18 +236,16 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
-  const toggleChat = useAppStore((s) => s.toggleChat)
-  const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled)
 
   const q = query.trim()
 
   const openDestination = useCallback(
     (recent: RecentOpenInput) => {
-      setRecentOpens(recordRecentOpen(recent))
+      setRecentOpens(recordRecentOpen(recent, activeRepoPath))
       navigate(recent.to)
       onClose()
     },
-    [navigate, onClose]
+    [navigate, onClose, activeRepoPath]
   )
 
   const selectCategory = useCallback((cat: SearchCategory) => {
@@ -249,11 +255,11 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
   }, [])
 
   const handleClearRecent = useCallback(() => {
-    clearRecentOpens()
+    clearRecentOpens(activeRepoPath)
     setRecentOpens([])
     setSelectedIndex(0)
     inputRef.current?.focus()
-  }, [])
+  }, [activeRepoPath])
 
   const filteredNav = useMemo(() => {
     const nativeIos = isNativeIos()
@@ -368,6 +374,7 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
               title: item.title,
               to: item.to,
               subtitle: item.subtitle,
+              projectKey: item.projectKey,
             }),
         }
         flat.push(entry)
@@ -655,19 +662,30 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
     }
   }, [listsWanted])
 
+  // Reload recents and drop stale results when Demo Mode or active project changes
+  useEffect(() => {
+    setRecentOpens(loadRecentOpens(activeRepoPath))
+    setSelectedIndex(0)
+    setTasksResults([])
+    setConversations([])
+    setAgentsList(null)
+    setSpecsList(null)
+    setDocsList(null)
+  }, [demoMode, activeRepoPath])
+
   // Reset on open
   useEffect(() => {
     if (open) {
       setQuery('')
       setActiveCategory('all')
       setSelectedIndex(0)
-      setRecentOpens(loadRecentOpens())
+      setRecentOpens(loadRecentOpens(activeRepoPath))
       setAgentsList(null)
       setSpecsList(null)
       setDocsList(null)
       requestAnimationFrame(() => inputRef.current?.focus())
     }
-  }, [open])
+  }, [open, activeRepoPath, demoMode])
 
   // Clamp selectedIndex when result counts change
   useEffect(() => {
@@ -766,7 +784,7 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
         const r = entry.item
         return (
           <button
-            key={`recent-${r.kind}-${r.id}`}
+            key={`recent-${r.projectKey ?? 'default'}-${r.kind}-${r.id}`}
             type="button"
             data-us-item
             onClick={entry.activate}

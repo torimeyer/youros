@@ -4,9 +4,16 @@ import { MemoryRouter } from 'react-router-dom'
 import Tasks from '../pages/Tasks'
 import Agents from '../pages/Agents'
 import { ChatPanel } from '../components/ChatPanel'
+import { UniversalSearch } from '../components/UniversalSearch'
 import { useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 import { enterDemoMode, exitDemoMode } from './demoMode'
+import {
+  RECENT_OPENS_STORAGE_KEY,
+  clearRecentOpens,
+  loadRecentOpens,
+  recordRecentOpen,
+} from './recentOpens'
 
 // Provide jsdom stubs used by page layouts.
 Element.prototype.scrollIntoView = vi.fn()
@@ -28,6 +35,7 @@ const PRIVATE_TASK_SECRET = 'PRIVATE_TASK_SECRET_991'
 const PRIVATE_AGENT_SECRET = 'PRIVATE_AGENT_SECRET_992'
 const PRIVATE_REPO_PATH_SECRET = 'PRIVATE_REPO_PATH_SECRET_993'
 const PRIVATE_CHAT_SECRET = 'PRIVATE_CHAT_SECRET_994'
+const PRIVATE_RECENT_SECRET = 'PRIVATE_RECENT_SECRET_995'
 
 const SEEDED_TASKS_JSON = JSON.stringify([
   {
@@ -64,6 +72,28 @@ const SEEDED_CHAT_JSON = JSON.stringify([
   },
 ])
 
+const SEEDED_RECENTS_JSON = JSON.stringify({
+  [PRIVATE_REPO_PATH_SECRET]: [
+    {
+      id: '42',
+      kind: 'task',
+      title: PRIVATE_RECENT_SECRET,
+      to: '/tasks?focus=42',
+      openedAt: 1700000000000,
+      projectKey: PRIVATE_REPO_PATH_SECRET,
+    },
+  ],
+  __default__: [
+    {
+      id: 'priv-page',
+      kind: 'page',
+      title: PRIVATE_RECENT_SECRET,
+      to: '/tasks',
+      openedAt: 1700000000000,
+    },
+  ],
+})
+
 describe('Demo Mode complete storage & network isolation', () => {
   beforeEach(() => {
     exitDemoMode()
@@ -83,6 +113,7 @@ describe('Demo Mode complete storage & network isolation', () => {
     localStorage.setItem('myos-active-repo-path', PRIVATE_REPO_PATH_SECRET)
     localStorage.setItem('myos-os-name', 'PrivateMacOS')
     localStorage.setItem('myos-chat-messages', SEEDED_CHAT_JSON)
+    localStorage.setItem(RECENT_OPENS_STORAGE_KEY, SEEDED_RECENTS_JSON)
 
     // Pre-populate store with private state as if user was previously paired to a real Mac.
     useAppStore.setState({
@@ -126,12 +157,13 @@ describe('Demo Mode complete storage & network isolation', () => {
       useAppStore.setState({ chatOpen: true })
     })
 
-    // Render Tasks, Agents, and ChatPanel in Demo Mode.
+    // Render Tasks, Agents, ChatPanel, and UniversalSearch in Demo Mode.
     const { container, unmount } = render(
       <MemoryRouter>
         <Tasks />
         <Agents />
         <ChatPanel />
+        <UniversalSearch open={true} onClose={() => {}} />
       </MemoryRouter>,
     )
 
@@ -160,6 +192,17 @@ describe('Demo Mode complete storage & network isolation', () => {
     expect(renderedText).not.toContain(PRIVATE_AGENT_SECRET)
     expect(renderedText).not.toContain(PRIVATE_REPO_PATH_SECRET)
     expect(renderedText).not.toContain(PRIVATE_CHAT_SECRET)
+    expect(renderedText).not.toContain(PRIVATE_RECENT_SECRET)
+
+    // Recording and clearing recent opens in Demo Mode must stay strictly in memory.
+    act(() => {
+      recordRecentOpen(
+        { id: 'demo-nav', kind: 'page', title: 'Demo Agents', to: '/agents' },
+        '/demo/sample-repo',
+      )
+      clearRecentOpens('/demo/sample-repo')
+      clearRecentOpens()
+    })
 
     // 2. ZERO real window.fetch calls happened.
     expect(fetchSpy).not.toHaveBeenCalled()
@@ -174,6 +217,7 @@ describe('Demo Mode complete storage & network isolation', () => {
       'myos-active-repo-path',
       'myos-os-name',
       'myos-chat-messages',
+      RECENT_OPENS_STORAGE_KEY,
     ]) {
       expect(demoReadKeys).not.toContain(protectedKey)
       expect(demoWrittenKeys).not.toContain(protectedKey)
@@ -191,6 +235,8 @@ describe('Demo Mode complete storage & network isolation', () => {
     expect(localStorage.getItem('myos-active-repo-path')).toBe(PRIVATE_REPO_PATH_SECRET)
     expect(localStorage.getItem('myos-os-name')).toBe('PrivateMacOS')
     expect(localStorage.getItem('myos-chat-messages')).toBe(SEEDED_CHAT_JSON)
+    expect(localStorage.getItem(RECENT_OPENS_STORAGE_KEY)).toBe(SEEDED_RECENTS_JSON)
+    expect(loadRecentOpens(PRIVATE_REPO_PATH_SECRET)[0]?.title).toBe(PRIVATE_RECENT_SECRET)
     expect(useAppStore.getState().activeRepoPath).toBe(PRIVATE_REPO_PATH_SECRET)
   })
 

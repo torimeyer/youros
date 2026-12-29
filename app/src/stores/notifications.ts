@@ -1,9 +1,124 @@
 import { create } from 'zustand'
+import { api } from '../lib/api'
 import {
   isUserSpawnedAgent,
   isSystemMaintenanceAgent,
   TERMINAL_AGENT_STATUSES,
 } from '../lib/agentUtils'
+
+export type NotificationToggleCategory =
+  | 'agent_complete'
+  | 'agent_failed'
+  | 'agent_needs_input'
+  | 'approval_needed'
+
+export type NotificationPreferences = Record<string, boolean>
+
+const AGENT_STATUS_TO_TOGGLE: Record<string, NotificationToggleCategory> = {
+  completed: 'agent_complete',
+  succeeded: 'agent_complete',
+  agent_complete: 'agent_complete',
+  agent_completed: 'agent_complete',
+  agent_done: 'agent_complete',
+  failed: 'agent_failed',
+  error: 'agent_failed',
+  agent_failed: 'agent_failed',
+  agent_error: 'agent_failed',
+  needs_input: 'agent_needs_input',
+  agent_needs_input: 'agent_needs_input',
+  input_needed: 'agent_needs_input',
+  waiting_for_input: 'agent_needs_input',
+  agent_input: 'agent_needs_input',
+  agent_question: 'agent_needs_input',
+  agent_attention: 'agent_needs_input',
+  approval_needed: 'approval_needed',
+  approval_required: 'approval_needed',
+}
+
+// Persistent toast types mapped to the 4 canonical Settings switches.
+// System/app types like 'error' (e.g. "Couldn't save"), 'info', 'roadmap_ready',
+// 'spec_complete', 'sync', 'upgrade', 'reminder', and 'briefing' are intentionally
+// excluded so turning off agent/approval alerts never hides system errors or
+// non-switch notifications.
+const PERSISTENT_TYPE_TO_TOGGLE: Record<string, NotificationToggleCategory> = {
+  agent: 'agent_complete',
+  agent_complete: 'agent_complete',
+  agent_completed: 'agent_complete',
+  agent_done: 'agent_complete',
+  agent_failed: 'agent_failed',
+  agent_error: 'agent_failed',
+  agent_needs_input: 'agent_needs_input',
+  needs_input: 'agent_needs_input',
+  input_needed: 'agent_needs_input',
+  waiting_for_input: 'agent_needs_input',
+  agent_input: 'agent_needs_input',
+  agent_question: 'agent_needs_input',
+  agent_attention: 'agent_needs_input',
+  approval_needed: 'approval_needed',
+  approval_required: 'approval_needed',
+}
+
+const TOGGLE_CATEGORY_PREF_KEYS: Record<NotificationToggleCategory, readonly string[]> = {
+  agent_complete: ['agent_complete', 'Agent Complete', 'notify_agent_complete'],
+  agent_failed: ['agent_failed', 'Agent Failed', 'notify_agent_failed'],
+  agent_needs_input: [
+    'agent_needs_input',
+    'Agent Needs Input',
+    'needs_input',
+    'notify_agent_needs_input',
+    'notify_needs_input',
+  ],
+  approval_needed: ['approval_needed', 'Approval Needed', 'notify_approval_needed'],
+}
+
+function resolveToggleFromMap(
+  raw: string,
+  map: Record<string, NotificationToggleCategory>,
+): NotificationToggleCategory | null {
+  const normalized = (raw || '').trim().toLowerCase()
+  if (!normalized) return null
+  if (normalized.startsWith('approval:') || normalized.startsWith('tool_approval')) {
+    return 'approval_needed'
+  }
+  return map[normalized] ?? null
+}
+
+function isToggleCategoryEnabled(
+  category: NotificationToggleCategory | null,
+  prefs?: NotificationPreferences | null,
+): boolean {
+  if (!category || !prefs) return true
+  const keys = TOGGLE_CATEGORY_PREF_KEYS[category]
+  for (const key of keys) {
+    if (prefs[key] === false) return false
+  }
+  return true
+}
+
+export function isAgentStatusNotificationEnabled(
+  status: string,
+  prefs?: NotificationPreferences | null,
+): boolean {
+  return isToggleCategoryEnabled(
+    resolveToggleFromMap(status, AGENT_STATUS_TO_TOGGLE),
+    prefs,
+  )
+}
+
+export function isPersistentNotificationTypeEnabled(
+  type: string,
+  prefs?: NotificationPreferences | null,
+): boolean {
+  return isToggleCategoryEnabled(
+    resolveToggleFromMap(type, PERSISTENT_TYPE_TO_TOGGLE),
+    prefs,
+  )
+}
+
+const IS_VITEST = Boolean((import.meta as { env?: { VITEST?: unknown } }).env?.VITEST)
+const PREFS_REFRESH_TTL_MS = 15_000
+let lastPrefsRefreshAt = 0
+let inFlightPrefsRefresh: Promise<NotificationPreferences> | null = null
 
 export interface AppNotification {
   id: string
@@ -93,18 +208,34 @@ interface NotificationStore {
    *  share the same dedup key as the /api/specs polling path and avoid
    *  double-firing the modal. */
   lastFeatureLive: { id: string; title: string; body: string; at: number; action_url?: string | null; specPath?: string } | null
+  /** Cached Settings notification switches (Title Case or snake_case keys).
+   *  Missing keys default to enabled (true). */
+  notificationPreferences: NotificationPreferences
+  setNotificationPreferences: (prefs: NotificationPreferences | null | undefined) => void
+  refreshNotificationPreferences: () => Promise<NotificationPreferences>
   addNotification: (
     agent: NotificationAgent,
     prevStatus: string,
     status: string,
+    prefsOverride?: NotificationPreferences,
   ) => void
   /** Push a backend-persistent notification (e.g. ``roadmap_ready``,
    *  ``agent``) onto the toast stack. Dedupes on ``notif.id`` so the
    *  same row polled twice does not toast twice. */
-  addPersistentToast: (notif: PersistentToastInput) => void
+  addPersistentToast: (
+    notif: PersistentToastInput,
+    prefsOverride?: NotificationPreferences,
+  ) => void
   dismissToast: (id: string) => void
   markAllRead: () => void
   clearAll: () => void
+}
+
+function maybeSchedulePrefsRefresh(refresh: () => Promise<NotificationPreferences>): void {
+  if (IS_VITEST || typeof window === 'undefined') return
+  const now = Date.now()
+  if (now - lastPrefsRefreshAt < PREFS_REFRESH_TTL_MS) return
+  void refresh()
 }
 
 export const useNotificationStore = create<NotificationStore>((set, get) => ({
@@ -113,12 +244,62 @@ export const useNotificationStore = create<NotificationStore>((set, get) => ({
   firedKeys: new Set<string>(),
   persistentToastIds: new Set<string>(),
   lastFeatureLive: null,
+  notificationPreferences: {},
 
-  addNotification: (agent, prevStatus, status) => {
+  setNotificationPreferences: (prefs) =>
+    set({ notificationPreferences: prefs ? { ...prefs } : {} }),
+
+  refreshNotificationPreferences: async () => {
+    if (inFlightPrefsRefresh) return inFlightPrefsRefresh
+    lastPrefsRefreshAt = Date.now()
+    inFlightPrefsRefresh = (async () => {
+      try {
+        const settings = await api.get<{
+          notifications?: Record<string, boolean>
+          notify_agent_complete?: boolean
+          notify_agent_failed?: boolean
+          notify_agent_needs_input?: boolean
+          notify_needs_input?: boolean
+          notify_approval_needed?: boolean
+        }>('/settings')
+        const nextPrefs: NotificationPreferences = { ...(settings.notifications || {}) }
+        if (typeof settings.notify_agent_complete === 'boolean') {
+          nextPrefs.notify_agent_complete = settings.notify_agent_complete
+        }
+        if (typeof settings.notify_agent_failed === 'boolean') {
+          nextPrefs.notify_agent_failed = settings.notify_agent_failed
+        }
+        if (typeof settings.notify_agent_needs_input === 'boolean') {
+          nextPrefs.notify_agent_needs_input = settings.notify_agent_needs_input
+        }
+        if (typeof settings.notify_needs_input === 'boolean') {
+          nextPrefs.notify_needs_input = settings.notify_needs_input
+        }
+        if (typeof settings.notify_approval_needed === 'boolean') {
+          nextPrefs.notify_approval_needed = settings.notify_approval_needed
+        }
+        set({ notificationPreferences: nextPrefs })
+        return nextPrefs
+      } catch {
+        return get().notificationPreferences
+      } finally {
+        inFlightPrefsRefresh = null
+      }
+    })()
+    return inFlightPrefsRefresh
+  },
+
+  addNotification: (agent, prevStatus, status, prefsOverride) => {
+    maybeSchedulePrefsRefresh(get().refreshNotificationPreferences)
+
     // Bug 1: never fire "Agent finished" toasts for chat sessions, audit
     // rows, hook auto-files, or subscription chat rows. They are not
     // user-spawned agents. See feedback_chat_not_agent.md.
     if (shouldSuppressAgentToast(agent)) return
+
+    // Respect the 4 Settings notification switches for in-app pop-up toasts.
+    const activePrefs = prefsOverride ?? get().notificationPreferences
+    if (!isAgentStatusNotificationEnabled(status, activePrefs)) return
 
     // Bug 2: never fire the same terminal toast twice for the same agent.
     // The backend can briefly flap a status or re-send the same row, and
@@ -150,7 +331,17 @@ export const useNotificationStore = create<NotificationStore>((set, get) => ({
     }, 5000)
   },
 
-  addPersistentToast: (notif) => {
+  addPersistentToast: (notif, prefsOverride) => {
+    maybeSchedulePrefsRefresh(get().refreshNotificationPreferences)
+
+    // Respect the 4 Settings notification switches for in-app pop-up toasts.
+    // System errors (type: 'error') and non-switch types (roadmap_ready,
+    // spec_complete, sync, upgrade, info) are unaffected. Mandatory in-app
+    // approval cards in chat are rendered directly from pending approvals and
+    // remain visible even when approval_needed pop-up toasts are switched off.
+    const activePrefs = prefsOverride ?? get().notificationPreferences
+    if (!isPersistentNotificationTypeEnabled(notif.type, activePrefs)) return
+
     // Dedupe on the backend-assigned id so the TopBar poll can call this
     // repeatedly without stacking duplicate toasts. The id is stable
     // across polls for a given notification row.

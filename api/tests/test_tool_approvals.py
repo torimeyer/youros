@@ -465,3 +465,74 @@ def test_the_plain_label_never_replaces_the_real_command():
     shown = tool_approvals.get_status(aid)
     assert shown["purpose"] == "Tidy up" and shown["full_action"] == "rm -rf build"
     assert "rm -rf build" in shown["summary"]
+
+
+@pytest.mark.parametrize(
+    "settings_payload",
+    [
+        {"notifications": {"Approval Needed": False}},
+        {"notifications": {"approval_needed": False}},
+        {"notify_approval_needed": False},
+    ],
+)
+def test_approval_push_suppressed_when_approval_needed_disabled_while_in_app_record_stays(
+    monkeypatch, settings_payload
+):
+    from services import push, settings_store
+
+    dispatched: list[dict] = []
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(settings_store.settings_store, "load", lambda: settings_payload)
+    monkeypatch.setattr(
+        push.push_service,
+        "dispatch_to_all",
+        lambda **kwargs: dispatched.append(kwargs),
+    )
+
+    aid = tool_approvals.request_approval(
+        "run_command",
+        {"command": "rm -rf dist"},
+        chat_id="tab-approval-off",
+    )
+
+    # Phone/push alert is suppressed when Approval Needed is off.
+    assert dispatched == []
+
+    # Mandatory in-app approval card state remains intact and pending.
+    pending = tool_approvals.list_pending()
+    assert len(pending) == 1
+    assert pending[0]["approval_id"] == aid
+    assert pending[0]["status"] == "pending"
+    assert tool_approvals.get_status(aid)["status"] == "pending"
+
+
+@pytest.mark.parametrize(
+    "settings_payload",
+    [
+        {},
+        {"notifications": {"Approval Needed": True}},
+        {"notifications": {"approval_needed": True}},
+    ],
+)
+def test_approval_push_sent_when_approval_needed_enabled(monkeypatch, settings_payload):
+    from services import push, settings_store
+
+    dispatched: list[dict] = []
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(settings_store.settings_store, "load", lambda: settings_payload)
+    monkeypatch.setattr(
+        push.push_service,
+        "dispatch_to_all",
+        lambda **kwargs: dispatched.append(kwargs),
+    )
+
+    aid = tool_approvals.request_approval(
+        "run_command",
+        {"command": "npm run build"},
+        chat_id="tab-approval-on",
+    )
+
+    assert len(dispatched) == 1
+    assert dispatched[0]["title"] == "Approval needed"
+    assert dispatched[0]["tag"] == f"approval:{aid}"
+    assert dispatched[0]["urgent"] is True

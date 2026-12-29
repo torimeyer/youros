@@ -744,7 +744,7 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(liveChats.chats.map((c: { title: string }) => c.title)).toEqual([
       'Build cabin booking calendar',
       'Review booking overlap guard',
-      'Plan Pine & Peak booking flow',
+      'Review mobile calendar layout',
       'Check seasonal cabin rates',
       'Polish cabin photo gallery',
       'Nightly booking link checker',

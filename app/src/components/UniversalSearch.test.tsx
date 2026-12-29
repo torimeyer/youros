@@ -1,9 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { UniversalSearch } from './UniversalSearch'
 import { useAppStore } from '../stores/app'
-import { clearRecentOpens, loadRecentOpens, recordRecentOpen } from '../lib/recentOpens'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
+import {
+  RECENT_OPENS_STORAGE_KEY,
+  clearRecentOpens,
+  loadRecentOpens,
+  recordRecentOpen,
+} from '../lib/recentOpens'
 
 const mockNavigate = vi.fn()
 vi.mock('react-router-dom', async () => {
@@ -846,5 +852,94 @@ describe('UniversalSearch category filter chips and safe highlighting (5b)', () 
     expect(htmlMarks).toHaveLength(2)
     expect(htmlMarks[0].textContent).toBe(htmlPayload)
     expect(htmlMarks[1].textContent).toBe(htmlPayload)
+  })
+})
+
+describe('UniversalSearch Demo Mode and project scoping', () => {
+  beforeEach(() => {
+    exitDemoMode()
+    vi.clearAllMocks()
+    clearRecentOpens()
+    useAppStore.setState({ chatOpen: false, enterpriseEnabled: false, activeRepoPath: null })
+    mockedApiGet.mockResolvedValue({ tasks: [], query: '' })
+  })
+
+  afterEach(() => {
+    exitDemoMode()
+  })
+
+  it('scopes recent tasks by active project so task 42 in Project A never appears in Project B', () => {
+    recordRecentOpen(
+      { id: '42', kind: 'task', title: 'Project A task 42', to: '/tasks?focus=42', subtitle: '#42 · P1' },
+      '/repos/project-a'
+    )
+    recordRecentOpen(
+      { id: '42', kind: 'task', title: 'Project B task 42', to: '/tasks?focus=42', subtitle: '#42 · P0' },
+      '/repos/project-b'
+    )
+
+    useAppStore.setState({ activeRepoPath: '/repos/project-a' })
+    renderSearch(true)
+
+    expect(screen.getByTestId('recent-item-task-42')).toHaveTextContent('Project A task 42')
+    expect(screen.queryByText('Project B task 42')).not.toBeInTheDocument()
+
+    // Switch active project to Project B -> Recent section reloads to Project B's task 42
+    act(() => {
+      useAppStore.setState({ activeRepoPath: '/repos/project-b' })
+    })
+
+    expect(screen.getByTestId('recent-item-task-42')).toHaveTextContent('Project B task 42')
+    expect(screen.queryByText('Project A task 42')).not.toBeInTheDocument()
+  })
+
+  it('drops real recent opens when entering Demo Mode and keeps real localStorage untouched on Clear recent', () => {
+    useAppStore.setState({ activeRepoPath: '/repos/private-project' })
+    recordRecentOpen(
+      { id: '99', kind: 'task', title: 'Confidential Q4 launch', to: '/tasks?focus=99' },
+      '/repos/private-project'
+    )
+    const realRawBefore = window.localStorage.getItem(RECENT_OPENS_STORAGE_KEY)
+    expect(realRawBefore).toContain('Confidential Q4 launch')
+
+    const onClose = vi.fn()
+    const { rerender } = render(
+      <MemoryRouter>
+        <UniversalSearch open={true} onClose={onClose} />
+      </MemoryRouter>
+    )
+
+    expect(screen.getByText('Confidential Q4 launch')).toBeInTheDocument()
+
+    // Enter Demo Mode -> real recent item immediately disappears
+    act(() => {
+      enterDemoMode()
+    })
+    expect(screen.queryByText('Confidential Q4 launch')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('section-recent')).not.toBeInTheDocument()
+
+    // Record a demo recent open and clear it inside Demo Mode
+    fireEvent.click(screen.getByTestId('nav-item-agents'))
+    rerender(
+      <MemoryRouter>
+        <UniversalSearch open={false} onClose={onClose} />
+      </MemoryRouter>
+    )
+    rerender(
+      <MemoryRouter>
+        <UniversalSearch open={true} onClose={onClose} />
+      </MemoryRouter>
+    )
+    expect(screen.getByTestId('recent-item-page-agents')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('clear-recent-btn'))
+    expect(screen.queryByTestId('section-recent')).not.toBeInTheDocument()
+
+    // Exit Demo Mode -> real localStorage recent opens remain byte-for-byte intact
+    act(() => {
+      exitDemoMode()
+    })
+    expect(window.localStorage.getItem(RECENT_OPENS_STORAGE_KEY)).toBe(realRawBefore)
+    expect(loadRecentOpens('/repos/private-project')[0]?.title).toBe('Confidential Q4 launch')
   })
 })

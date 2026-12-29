@@ -1025,6 +1025,7 @@ export default function Settings() {
     updated.forEach((n) => {
       notifObj[n.label] = n.enabled;
     });
+    useNotificationStore.getState().setNotificationPreferences?.(notifObj);
     api.patch('/settings', { notifications: notifObj }).catch(notifySettingsSaveError);
   };
 
