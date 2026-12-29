@@ -428,9 +428,23 @@ class ChatHistoryStore:
         """
         return []
 
-    def clear(self) -> None:
+    def clear(self) -> dict[str, Any]:
+        """Clear all saved tabs and tombstone every cleared tab so stale devices cannot resurrect them."""
+        now_iso = utc_now_iso()
         with self._lock:
-            atomic_write_json(self._path, _default_state())
+            existing = self._read_normalized_unlocked()
+            new_tombstones: dict[str, str] = {}
+            for tab in existing.get("tabs", []):
+                tid = tab.get("id") if isinstance(tab, dict) else None
+                if isinstance(tid, str) and tid.strip():
+                    new_tombstones[tid.strip()] = now_iso
+            merged = merge_chat_history(
+                existing,
+                {"tabs": [], "active_tab_id": "", "deleted_tab_ids": new_tombstones},
+            )
+            payload = _format_state(merged)
+            atomic_write_json(self._path, payload)
+            return payload
 
 
 chat_history_store = ChatHistoryStore()

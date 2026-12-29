@@ -6,7 +6,10 @@ current server process.
 """
 
 import re
-from typing import Optional
+from typing import Any, Optional
+
+
+_UNSET = object()
 
 
 # Action keywords that make a message non-trivial regardless of length.
@@ -63,7 +66,7 @@ class PlanModeStore:
         tab_id: str,
         model: str,
         plan: str = "",
-        model_id: Optional[str] = None,
+        model_id: Any = _UNSET,
         claude_tier: str = "",
     ) -> None:
         # A chat has one plan to answer. A newer one takes the older one's place.
@@ -75,7 +78,7 @@ class PlanModeStore:
             "model": model,
             "plan": plan,
         }
-        if model_id is not None:
+        if model_id is not _UNSET:
             entry["model_id"] = model_id
         if claude_tier:
             entry["claude_tier"] = claude_tier

@@ -126,16 +126,26 @@ async def _calendar() -> str:
 # Small words around a name. Nothing that could be part of one: "Capital One",
 # "Next Steps" and "One Medical" keep all their words.
 _FILLER = frozenset("a an the my our with for about on at in and to of meeting".split())
+_HONORIFICS = frozenset("dr mr mrs ms prof".split())
+_GROUP_WORDS = frozenset("team group org dept department crew squad committee board staff".split())
+_DAY_WORDS = frozenset(
+    "today tomorrow mon monday tue tuesday wed wednesday thu thursday fri friday sat saturday sun sunday".split()
+)
 
 # The only ways to ask for whichever meeting is next. "with Sam" may follow.
 _DAYS = r"(?:today|tomorrow|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
 _PREPS = r"(?:with|about|for|on|at)"
-_NEXT_TYPES = r"(?:oneonone|standup|sync|review|check[\s-]?in|chat|session|appointment)"
+_CORE_MEETING_NOUNS = r"(?:meeting|call|event|oneonone|standup|sync|review|interview|demo|session|appointment)"
+_NEXT_TYPES = (
+    r"(?:oneonone|standup|sync|review|check[\s-]?in|chat|session|appointment|"
+    r"interview|demo|briefing|lunch|dinner|coffee|pitch|retro|planning|workshop|presentation)"
+)
+_NEXT_TIME = r"(?:\d{1,2}(?:[:.]\d{2})?\s*[ap]\.?\s?m\b|\d{1,2}:\d{2}\b)"
 _NEXT = re.compile(
     rf"\s*(?:(?:my|the|our)\s+)?(?:next|upcoming)(?!\.)(?:"
     rf"\s+(?:meeting|call|event)(?=\s|$|[.!?,])"
-    rf"|\s+one(?=\s*(?:$|[.!?,])|\s+(?:{_PREPS}|{_DAYS})\b)"
-    rf"|(?=\s*(?:$|[.!?,])|\s+(?:{_PREPS}|{_DAYS}|{_NEXT_TYPES}|one)\b)"
+    rf"|\s+one(?=\s*(?:$|[.!?,])|\s+(?:{_PREPS}|{_DAYS}|{_NEXT_TIME})\b)"
+    rf"|(?=\s*(?:$|[.!?,])|\s+(?:{_PREPS}|{_DAYS}|{_NEXT_TYPES}|{_NEXT_TIME}|one|(?:(?!one\b)[a-z]+\s+)?{_CORE_MEETING_NOUNS})\b)"
     rf")",
     re.IGNORECASE,
 )
@@ -148,14 +158,16 @@ _PERSONAL_MAIL = frozenset(
 
 _CLOCK = re.compile(r"\b(\d{1,2})(?:[:.](\d{2}))?\s*(?:([ap])\.?\s?m\b\.?)|\b(\d{1,2}):(\d{2})\b", re.IGNORECASE)
 _CLOCK_TOKEN = re.compile(r"^\d+h\d+[ap]?$")
+_DATE_TOKEN = re.compile(r"^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)d\d{1,2}$")
 _ONE_ON_ONE = re.compile(r"\b(?:1|one)\s*(?:[:x-]|on|to|-on-|-to-)\s*(?:1|one)\b(?!\s*:|\d)", re.IGNORECASE)
 _DATE = re.compile(
     r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|"
     r"nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?!\s*[:.]\d|\s*[ap]\.?m)",
     re.IGNORECASE,
 )
+_HONORIFIC_DOT = re.compile(r"\b(dr|mr|mrs|ms|prof)\.\s*", re.IGNORECASE)
 _WITH_CLAUSE = re.compile(
-    rf"\bwith\b(.*?)(?=[.,;?!]|\b(?:at|on|about|for|{_DAYS}|\d+h\d+[ap]?|[a-z]{{3}}d\d{{1,2}})\b|$)",
+    rf"\bwith\b(.*?)(?=[.;?!]|\b(?:at|on|about|for|{_DAYS}|\d+h\d+[ap]?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)d\d{{1,2}})\b|$)",
     re.IGNORECASE,
 )
 
@@ -168,6 +180,7 @@ def _normalize(text: Any) -> str:
         return f" {int(hour)}h{minute}{half} "
 
     said = re.sub(r"['’]s\b", "", str(text or "").lower())
+    said = _HONORIFIC_DOT.sub(r"\1 ", said)
     said = _ONE_ON_ONE.sub(" oneonone ", said)
     said = _DATE.sub(lambda d: f" {d[1][:3]}d{int(d[2])} ", said)
     return _CLOCK.sub(clock, said)
@@ -231,13 +244,24 @@ def _pick(asked: str, coming: list[tuple[dict, list[dict]]]) -> "tuple[dict, lis
     def title(event: dict) -> str:
         return " ".join(str(event.get("summary") or "").lower().split())
 
+    def guest_words(guest: dict, title_words: set[str]) -> set[str]:
+        name = str(guest.get("displayName") or "")
+        email = str(guest.get("email") or "")
+        words = _every_word(f"{name} {email}")
+        if not name.strip() or "@" in name:
+            words |= title_words
+        return words
+
     def fits(event: dict, guests: list[dict]) -> bool:
         people = " ".join(f"{g.get('displayName', '')} {g.get('email', '')}" for g in guests)
         when = _day_and_time(event)
-        if clock_wanted and not (clock_wanted <= _every_word(when)):
+        if when_wanted and not (when_wanted <= _every_word(when)):
             return False
-        if guest_wanted and not (guest_wanted <= _every_word(people)):
-            return False
+        if guest_chunks:
+            title_words = _every_word(title(event))
+            each_guest = [guest_words(g, title_words) for g in guests]
+            if not all(any(chunk <= gw for gw in each_guest) for chunk in guest_chunks):
+                return False
         return other_wanted <= _every_word(f"{title(event)} {people} {when}")
 
     named = " ".join(asked.lower().split())
@@ -254,11 +278,19 @@ def _pick(asked: str, coming: list[tuple[dict, list[dict]]]) -> "tuple[dict, lis
     normalized_tail = _normalize(re.sub(r"\bthe one(?=\s+(with|about|for|on|at)\b)", " ", tail))
     typed = set(re.findall(r"[^\W_]+", normalized_tail))
     wanted = typed - _FILLER
-    clock_wanted = {w for w in wanted if _CLOCK_TOKEN.match(w)}
-    guest_wanted = {
-        w for clause in _WITH_CLAUSE.findall(normalized_tail) for w in re.findall(r"[^\W_]+", clause)
-    } - _FILLER - clock_wanted
-    other_wanted = wanted - clock_wanted
+    when_wanted = {
+        w for w in wanted
+        if _CLOCK_TOKEN.match(w) or _DATE_TOKEN.match(w) or w in _DAY_WORDS
+    }
+    guest_chunks: list[set[str]] = []
+    for clause in _WITH_CLAUSE.findall(normalized_tail):
+        for part in re.split(r"\s*(?:,|\band\b)\s*", clause):
+            words = set(re.findall(r"[^\W_]+", part)) - _FILLER - when_wanted
+            if not words or (words & _GROUP_WORDS):
+                continue
+            core = words - _HONORIFICS
+            guest_chunks.append(core or words)
+    other_wanted = wanted - when_wanted
     matches = exact or ([m for m in coming if fits(*m)] if wanted else [])
     if not matches:
         return _NOT_FOUND

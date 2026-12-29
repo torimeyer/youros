@@ -7,13 +7,17 @@ import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { ChatPanel } from './ChatPanel'
 import { useAppStore } from '../stores/app'
 
-const { mockGet, mockSend } = vi.hoisted(() => ({ mockGet: vi.fn(), mockSend: vi.fn() }))
+const { mockGet, mockPut, mockSend } = vi.hoisted(() => ({
+  mockGet: vi.fn(),
+  mockPut: vi.fn().mockResolvedValue({}),
+  mockSend: vi.fn(),
+}))
 
 vi.mock('../lib/api', () => ({
   api: {
     get: mockGet,
     post: vi.fn().mockResolvedValue({}),
-    put: vi.fn().mockResolvedValue({}),
+    put: mockPut,
     patch: vi.fn().mockResolvedValue({}),
     delete: vi.fn().mockResolvedValue({}),
   },
@@ -51,6 +55,7 @@ describe('ChatPanel when the connection drops', () => {
     localStorage.clear()
     last = null
     mockGet.mockResolvedValue({ tabs: [], active_tab_id: '' })
+    mockPut.mockResolvedValue({})
     useAppStore.setState({ chatOpen: true, chatWidth: 380, isResizing: false, defaultChatModel: 'claude' })
   })
 
@@ -700,6 +705,268 @@ describe('ChatPanel when the connection drops', () => {
     fireEvent.click(screen.getByTestId('session-switcher-trigger'))
     await waitFor(() => expect(screen.getByTestId('tab-sync-tab')).toHaveTextContent('Phone Newer Name'))
   })
+
+  it('rescues a chat onto a fresh ID when PUT /chat/history returns it in deleted_tab_ids', async () => {
+    mockGet.mockResolvedValue({
+      active_tab_id: 'tab-a',
+      tabs: [
+        { id: 'tab-a', name: 'Tab A', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'm1', role: 'user', content: 'old msg' }] },
+        { id: 'tab-b', name: 'Tab B', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'm2', role: 'user', content: 'other msg' }] },
+      ],
+      deleted_tab_ids: {},
+    })
+    render(<ChatPanel />)
+    await screen.findByText('old msg')
+
+    vi.useFakeTimers()
+    try {
+      mockPut.mockClear()
+      mockPut
+        .mockResolvedValueOnce({
+          active_tab_id: 'tab-b',
+          tabs: [{ id: 'tab-b', name: 'Tab B', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'm2', role: 'user', content: 'other msg' }] }],
+          deleted_tab_ids: { 'tab-a': '2026-01-02T00:00:00.000Z' },
+        })
+        .mockImplementation((_path: string, body: { tabs: Array<{ id: string; revision?: number }> }) =>
+          Promise.resolve({ active_tab_id: body.tabs[0]?.id ?? '', tabs: body.tabs, deleted_tab_ids: { 'tab-a': '2026-01-02T00:00:00.000Z' } }),
+        )
+
+      fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'important note' } })
+      fireEvent.click(screen.getByTestId('chat-send-btn'))
+
+      // First debounced PUT gets rejected by server tombstone for tab-a, triggering rescue onto a fresh ID.
+      await act(async () => { await vi.advanceTimersByTimeAsync(550) })
+      // Second debounced PUT persists the rescued tab under its fresh ID.
+      await act(async () => { await vi.advanceTimersByTimeAsync(550) })
+
+      expect(mockPut).toHaveBeenCalledTimes(2)
+      const secondPayload = mockPut.mock.calls[1][1] as { tabs: Array<{ id: string; messages: Array<{ content: string }> }> }
+      const rescued = secondPayload.tabs.find((t) => t.id !== 'tab-a' && t.id !== 'tab-b')
+      expect(rescued).toBeDefined()
+      expect(rescued!.messages.map((m) => m.content)).toContain('old msg')
+      expect(rescued!.messages.map((m) => m.content)).toContain('important note')
+      expect(screen.getByText('important note')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('syncs bumped revision from PUT /chat/history so a second rename sends the latest revision', async () => {
+    mockGet.mockResolvedValue({
+      active_tab_id: 'tab-rev',
+      tabs: [
+        { id: 'tab-rev', name: 'Start', revision: 1, updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'r1', role: 'user', content: 'hi' }] },
+      ],
+    })
+    render(<ChatPanel />)
+    await screen.findByText('hi')
+
+    vi.useFakeTimers()
+    try {
+      mockPut.mockClear()
+      mockPut
+        .mockResolvedValueOnce({
+          active_tab_id: 'tab-rev',
+          tabs: [{ id: 'tab-rev', name: 'First Rename', revision: 2, updatedAt: '2026-01-01T00:00:01.000Z', messages: [{ id: 'r1', role: 'user', content: 'hi' }] }],
+        })
+        .mockResolvedValueOnce({
+          active_tab_id: 'tab-rev',
+          tabs: [{ id: 'tab-rev', name: 'Second Rename', revision: 3, updatedAt: '2026-01-01T00:00:02.000Z', messages: [{ id: 'r1', role: 'user', content: 'hi' }] }],
+        })
+
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      fireEvent.click(screen.getByTestId('chat-row-menu-tab-rev'))
+      fireEvent.click(screen.getByTestId('rename-session-tab-rev'))
+      fireEvent.change(screen.getByTestId('rename-input-tab-rev'), { target: { value: 'First Rename' } })
+      fireEvent.keyDown(screen.getByTestId('rename-input-tab-rev'), { key: 'Enter' })
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(550) })
+      // Updating local revision from the save response must not trigger a redundant PUT loop.
+      await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+      expect(mockPut).toHaveBeenCalledTimes(1)
+      const firstPayload = mockPut.mock.calls[0][1] as { tabs: Array<{ id: string; name: string; revision?: number }> }
+      expect(firstPayload.tabs[0]).toMatchObject({ id: 'tab-rev', name: 'First Rename', revision: 1 })
+
+      fireEvent.click(screen.getByTestId('chat-row-menu-tab-rev'))
+      fireEvent.click(screen.getByTestId('rename-session-tab-rev'))
+      fireEvent.change(screen.getByTestId('rename-input-tab-rev'), { target: { value: 'Second Rename' } })
+      fireEvent.keyDown(screen.getByTestId('rename-input-tab-rev'), { key: 'Enter' })
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(550) })
+      expect(mockPut).toHaveBeenCalledTimes(2)
+      const secondPayload = mockPut.mock.calls[1][1] as { tabs: Array<{ id: string; name: string; revision?: number }> }
+      expect(secondPayload.tabs[0]).toMatchObject({ id: 'tab-rev', name: 'Second Rename', revision: 2 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('preserves a pending local rename made mid-reply when reconnecting after the reply finishes', async () => {
+    let historyResponse: Record<string, unknown> = {
+      active_tab_id: 'mid-tab',
+      tabs: [
+        {
+          id: 'mid-tab',
+          name: 'Original Title',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+          messages: [{ id: 'm1', role: 'user', content: 'start' }],
+        },
+      ],
+    }
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history' ? Promise.resolve(historyResponse) : Promise.resolve({}),
+    )
+    // Keep PUT pending so the local rename has not yet been accepted by the server.
+    mockPut.mockImplementation(() => new Promise(() => {}))
+
+    const { rerender } = render(<ChatPanel />)
+    const frame = (f: Record<string, unknown>) => {
+      last = f
+      rerender(<ChatPanel />)
+    }
+    await screen.findByText('start')
+
+    // Send a message, then rename the chat while the reply is in flight.
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'keep going' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const ask = sent().at(-1)!
+    frame({ type: 'token', tab_id: 'mid-tab', data: 'Working...' })
+
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    fireEvent.click(screen.getByTestId('chat-row-menu-mid-tab'))
+    fireEvent.click(screen.getByTestId('rename-session-mid-tab'))
+    fireEvent.change(screen.getByTestId('rename-input-mid-tab'), { target: { value: 'Renamed Mid-Reply' } })
+    fireEvent.keyDown(screen.getByTestId('rename-input-mid-tab'), { key: 'Enter' })
+    fireEvent.click(screen.getByLabelText('Close chats'))
+
+    // Reply finishes on the server with a newer updatedAt, without changing the server title.
+    historyResponse = {
+      active_tab_id: 'mid-tab',
+      tabs: [
+        {
+          id: 'mid-tab',
+          name: 'Original Title',
+          updatedAt: '2099-01-01T00:00:00.000Z',
+          messages: [
+            { id: 'm1', role: 'user', content: 'start' },
+            { id: ask.assistant_message_id, role: 'assistant', content: 'Finished reply text', server_saved: true, model: 'claude' },
+          ],
+        },
+      ],
+    }
+    frame({ type: 'connection_lost' })
+    frame({ type: 'connection_restored' })
+    frame({ type: 'rejoin', tab_id: 'mid-tab', data: { running: false } })
+
+    expect(await screen.findByText('Finished reply text')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    expect(screen.getByTestId('tab-mid-tab')).toHaveTextContent('Renamed Mid-Reply')
+  })
+
+  it('loads the target tab draft when switching away from a tab deleted on another device', async () => {
+    let historyResponse: Record<string, unknown> = {
+      active_tab_id: 'tab-1',
+      tabs: [
+        { id: 'tab-1', name: 'Tab 1', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'a1', role: 'user', content: 'one' }] },
+        { id: 'tab-2', name: 'Tab 2', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'b1', role: 'user', content: 'two' }] },
+      ],
+      deleted_tab_ids: {},
+    }
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history' ? Promise.resolve(historyResponse) : Promise.resolve({}),
+    )
+
+    render(<ChatPanel />)
+    await screen.findByText('one')
+
+    // Write a draft in Tab 2, then return to Tab 1 without typing in Tab 1.
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    fireEvent.click(screen.getByTestId('tab-tab-2'))
+    await screen.findByText('two')
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'draft in tab 2' } })
+
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    fireEvent.click(screen.getByTestId('tab-tab-1'))
+    await screen.findByText('one')
+    expect(screen.getByTestId('chat-input')).toHaveValue('')
+
+    // Another device deletes Tab 1; live sync switches to Tab 2 and loads its draft.
+    historyResponse = {
+      active_tab_id: 'tab-2',
+      tabs: [
+        { id: 'tab-2', name: 'Tab 2', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'b1', role: 'user', content: 'two' }] },
+      ],
+      deleted_tab_ids: { 'tab-1': '2026-01-02T00:00:00.000Z' },
+    }
+    act(() => { useAppStore.setState({ chatOpen: false }) })
+    await act(async () => { useAppStore.setState({ chatOpen: true }) })
+
+    expect(screen.getByTestId('chat-input')).toHaveValue('draft in tab 2')
+  })
+
+  it('reschedules an active group-reply rejoin timer onto the fresh tab ID when rescuing a deleted tab', async () => {
+    let historyResponse: Record<string, unknown> = {
+      active_tab_id: 'group-tab',
+      tabs: [
+        { id: 'group-tab', name: 'Group', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'g1', role: 'user', content: 'ask team' }] },
+        { id: 'other-tab', name: 'Other', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'o1', role: 'user', content: 'other' }] },
+      ],
+      deleted_tab_ids: {},
+    }
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history' ? Promise.resolve(historyResponse) : Promise.resolve({}),
+    )
+
+    const { rerender } = render(<ChatPanel />)
+    const frame = (f: Record<string, unknown>) => {
+      last = f
+      rerender(<ChatPanel />)
+    }
+    await screen.findByText('ask team')
+
+    vi.useFakeTimers()
+    try {
+      fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'debate this' } })
+      fireEvent.click(screen.getByTestId('chat-send-btn'))
+      frame({ type: 'connection_lost' })
+      frame({ type: 'connection_restored' })
+      // Group reply (live: false) schedules a 3000ms rejoin timer on 'group-tab'.
+      frame({ type: 'rejoin', tab_id: 'group-tab', data: { running: true, live: false, message_id: 'group-reply-1' } })
+
+      // Another device deletes 'group-tab' while its rejoin timer is pending.
+      historyResponse = {
+        active_tab_id: 'other-tab',
+        tabs: [
+          { id: 'other-tab', name: 'Other', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'o1', role: 'user', content: 'other' }] },
+        ],
+        deleted_tab_ids: { 'group-tab': '2026-01-02T00:00:00.000Z' },
+      }
+      mockSend.mockClear()
+      act(() => { useAppStore.setState({ chatOpen: false }) })
+      await act(async () => { useAppStore.setState({ chatOpen: true }) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(3100) })
+
+      const rejoinFrames = sent().filter((m) => m.type === 'rejoin')
+      expect(rejoinFrames.length).toBeGreaterThanOrEqual(1)
+      const rescheduled = rejoinFrames.at(-1)!
+      expect(rescheduled.assistant_message_id).toBe('group-reply-1')
+      expect(rescheduled.tab_id).not.toBe('group-tab')
+      expect(rescheduled.tab_id).not.toBe('other-tab')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels any streaming tabs over WebSocket when clearing history', async () => {
+    const { ask } = start()
+    fireEvent.click(screen.getByTestId('clear-history-button'))
+    await waitFor(() => expect(screen.getByTestId('confirm-modal-confirm')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('confirm-modal-confirm'))
+
+    await waitFor(() =>
+      expect(sent().some((m) => m.type === 'cancel' && m.tab_id === ask.tab_id && m.assistant_message_id === ask.assistant_message_id)).toBe(true),
+    )
+  })
 })
 
 describe('ChatPanel while a reply is running', () => {
@@ -708,6 +975,7 @@ describe('ChatPanel while a reply is running', () => {
     localStorage.clear()
     last = null
     mockGet.mockResolvedValue({ tabs: [], active_tab_id: '' })
+    mockPut.mockResolvedValue({})
     useAppStore.setState({ chatOpen: true, chatWidth: 380, isResizing: false, defaultChatModel: 'claude' })
   })
 

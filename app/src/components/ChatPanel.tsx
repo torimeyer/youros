@@ -463,6 +463,8 @@ export interface ChatTab {
   messages: Message[]
   /** ISO timestamp of the last message or tab creation. Used to prune old tabs. */
   updatedAt?: string
+  /** Server-managed monotonic version used to avoid clobbering newer metadata on another device. */
+  revision?: number
   /** When true, the conversation is hidden from the main list but preserved in history. */
   archived?: boolean
   /** Metadata set when this chat was continued from an outside AI app. */
@@ -577,8 +579,8 @@ function mergeServerHistoryTabs(
   serverTabs: ChatTab[],
   closedTabIds: Record<string, string>,
   streamingByTab: Record<string, boolean>,
-  renamedHere?: Set<string>,
-  archivedHere?: Set<string>,
+  renamedHere?: Map<string, string>,
+  archivedHere?: Map<string, boolean>,
 ): ChatTab[] {
   const localById = new Map(localTabs.map(t => [t.id, t]))
   const merged: ChatTab[] = []
@@ -599,21 +601,30 @@ function mergeServerHistoryTabs(
     const localTime = localTab.updatedAt ? new Date(localTab.updatedAt).getTime() : 0
     const useLocalMeta = localTime > srvTime
     const srvHasCustomName = Boolean(srvTab.name?.trim() && srvTab.name.trim() !== 'New Chat')
-    const mergedName = useLocalMeta
-      ? (!renamedHere || renamedHere.has(srvTab.id)
-          ? localTab.name
-          : (srvHasCustomName ? srvTab.name : (localTab.name || srvTab.name)))
-      : (srvTab.name || localTab.name)
-    const mergedArchived = useLocalMeta
-      ? (!archivedHere || archivedHere.has(srvTab.id)
-          ? localTab.archived
-          : (srvTab.archived ?? localTab.archived))
-      : (srvTab.archived ?? localTab.archived)
+    const hasPendingRename = Boolean(renamedHere?.has(srvTab.id))
+    const serverChangedName = hasPendingRename && srvTab.name !== renamedHere!.get(srvTab.id)
+    const mergedName = hasPendingRename
+      ? (useLocalMeta || !serverChangedName ? localTab.name : (srvTab.name || localTab.name))
+      : useLocalMeta
+        ? (!renamedHere ? localTab.name : (srvHasCustomName ? srvTab.name : (localTab.name || srvTab.name)))
+        : (srvTab.name || localTab.name)
+    const hasPendingArchive = Boolean(archivedHere?.has(srvTab.id))
+    const serverChangedArchive = hasPendingArchive && Boolean(srvTab.archived) !== archivedHere!.get(srvTab.id)
+    const mergedArchived = hasPendingArchive
+      ? (useLocalMeta || !serverChangedArchive ? localTab.archived : (srvTab.archived ?? localTab.archived))
+      : useLocalMeta
+        ? (!archivedHere ? localTab.archived : (srvTab.archived ?? localTab.archived))
+        : (srvTab.archived ?? localTab.archived)
+    const mergedRevision =
+      srvTab.revision !== undefined || localTab.revision !== undefined
+        ? Math.max(localTab.revision ?? 0, srvTab.revision ?? 0)
+        : undefined
     if (streamingByTab[srvTab.id]) {
       // Do not clobber an actively streaming local tab's messages, while still
       // preserving a server-side custom rename or archive flag unless changed locally.
       merged.push({
         ...localTab,
+        ...(mergedRevision !== undefined ? { revision: mergedRevision } : {}),
         name: mergedName,
         archived: mergedArchived,
       })
@@ -623,6 +634,7 @@ function mergeServerHistoryTabs(
     merged.push({
       ...srvTab,
       ...localTab,
+      ...(mergedRevision !== undefined ? { revision: mergedRevision } : {}),
       name: mergedName,
       archived: mergedArchived,
       updatedAt: useLocalMeta ? localTab.updatedAt : (srvTab.updatedAt ?? localTab.updatedAt),
@@ -1718,6 +1730,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const modelByTabRef = useRef<Record<string, string | null>>({})
   modelByTabRef.current = modelByTab
   const [draftByTab, setDraftByTab] = useState<Record<string, string>>({})
+  const draftByTabRef = useRef<Record<string, string>>({})
+  draftByTabRef.current = draftByTab
 
   const isStreaming = Boolean(streamingByTab[activeTabId])
   const isQueued = Boolean(queuedByTab[activeTabId])
@@ -2098,8 +2112,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // Chats started or written in since this screen opened, before or after the
   // saved ones arrived.
   const usedHereRef = useRef<Set<string>>(new Set())
-  const renamedHereRef = useRef<Set<string>>(new Set())
-  const archivedHereRef = useRef<Set<string>>(new Set())
+  const renamedHereRef = useRef<Map<string, string>>(new Map())
+  const archivedHereRef = useRef<Map<string, boolean>>(new Map())
+  const rejoinReplyRef = useRef<(tabId: string) => void>(() => {})
+  const revOnlyTabsRef = useRef<{ tabs: ChatTab[]; activeTabId: string } | null>(null)
   // Alias map from an old deleted cached tab ID to its rescued fresh ID so
   // any in-flight WebSocket frames tagged with the old tab_id still land cleanly.
   const rekeyedTabIdRef = useRef<Record<string, string>>({})
@@ -2140,13 +2156,16 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         usedHereRef.current.add(freshId)
       }
       if (renamedHereRef.current.has(oldId)) {
+        const prevName = renamedHereRef.current.get(oldId)!
         renamedHereRef.current.delete(oldId)
-        renamedHereRef.current.add(freshId)
+        renamedHereRef.current.set(freshId, prevName)
       }
       if (archivedHereRef.current.has(oldId)) {
+        const prevArchived = archivedHereRef.current.get(oldId)!
         archivedHereRef.current.delete(oldId)
-        archivedHereRef.current.add(freshId)
+        archivedHereRef.current.set(freshId, prevArchived)
       }
+      draftByTabRef.current = moveRecordKey(draftByTabRef.current, oldId, freshId)
       setDraftByTab(prev => moveRecordKey(prev, oldId, freshId))
       streamingByTabRef.current = moveRecordKey(streamingByTabRef.current, oldId, freshId)
       setStreamingByTab(prev => moveRecordKey(prev, oldId, freshId))
@@ -2169,9 +2188,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         pendingCancelAcksRef.current.set(freshId, pendingCancelAcksRef.current.get(oldId)!)
         pendingCancelAcksRef.current.delete(oldId)
       }
-      if (rejoinTimersRef.current[oldId]) {
+      const hadRejoinTimer = Boolean(rejoinTimersRef.current[oldId])
+      if (hadRejoinTimer) {
         clearTimeout(rejoinTimersRef.current[oldId])
         delete rejoinTimersRef.current[oldId]
+        rejoinTimersRef.current[freshId] = setTimeout(() => rejoinReplyRef.current(freshId), 3000)
       }
     }
 
@@ -2225,9 +2246,16 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       if (fallbackTab) {
         activeTabIdRef.current = fallbackTab.id
         setActiveTabId(fallbackTab.id)
+        setInput('')
+        setPendingImage(null)
+        setPendingAttachment(null)
       } else if (droppedDeletedIds.has(open)) {
-        activeTabIdRef.current = remaining[0].id
-        setActiveTabId(remaining[0].id)
+        const nextId = remaining[0].id
+        activeTabIdRef.current = nextId
+        setActiveTabId(nextId)
+        setInput(draftByTabRef.current[nextId] ?? '')
+        setPendingImage(null)
+        setPendingAttachment(null)
       } else if (effectiveOpen !== open) {
         setActiveTabId(effectiveOpen)
       }
@@ -2305,6 +2333,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         : (serverTabs.find(t => isThere(t.id)) ?? serverTabs[0]).id
       activeTabIdRef.current = nextActive
       setActiveTabId(nextActive)
+      if (nextActive !== open) {
+        setInput(draftByTabRef.current[nextActive] ?? '')
+        setPendingImage(null)
+        setPendingAttachment(null)
+      }
       return
     }
 
@@ -2313,14 +2346,20 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     } else if (droppedDeletedIds.has(open)) {
       const isAvailable = (id?: string) =>
         Boolean(id) && !(id! in closedTabIdsRef.current) && !droppedDeletedIds.has(id!)
-      const nextActive =
+      const rawNext =
         (isAvailable(data.active_tab_id) && serverTabs.some(t => t.id === data.active_tab_id)
           ? data.active_tab_id
           : serverTabs.find(t => isAvailable(t.id))?.id) ??
         localTabs.find(t => isAvailable(t.id))?.id
+      const nextActive = rawNext ? (rescuedMap.get(rawNext) ?? rawNext) : undefined
       if (nextActive) {
         activeTabIdRef.current = nextActive
         setActiveTabId(nextActive)
+        if (nextActive !== open) {
+          setInput(draftByTabRef.current[nextActive] ?? '')
+          setPendingImage(null)
+          setPendingAttachment(null)
+        }
       }
     }
   }, [])
@@ -2631,6 +2670,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     replyIdByTabRef.current[tabId] = name
     send({ type: 'rejoin', tab_id: tabId, assistant_message_id: name })
   }
+  rejoinReplyRef.current = rejoinReply
 
   const clearRejoinTimer = (tabId: string) => {
     const existing = rejoinTimersRef.current[tabId]
@@ -4586,6 +4626,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   useEffect(() => {
     if (!historyHydrated || isDemoMode()) return
+    if (
+      revOnlyTabsRef.current &&
+      revOnlyTabsRef.current.tabs === tabs &&
+      revOnlyTabsRef.current.activeTabId === activeTabId
+    ) {
+      revOnlyTabsRef.current = null
+      return
+    }
     let cancelled = false
     const handle = setTimeout(() => {
       // Strip base64 images before sending so we never blow past the
@@ -4616,18 +4664,60 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         tabsToSave = kept
       }
       const savedTabIds = tabsToSave.map((t) => t.id)
+      const saveEpoch = privacyEpoch()
       api
-        .put('/chat/history', {
+        .put<ChatHistoryPayload>('/chat/history', {
           tabs: tabsToSave,
           active_tab_id: activeTabId,
           deleted_tab_ids: closedTabIdsRef.current,
         })
-        .then(() => {
-          if (cancelled) return
-          for (const id of savedTabIds) {
-            renamedHereRef.current.delete(id)
-            archivedHereRef.current.delete(id)
-            usedHereRef.current.delete(id)
+        .then((saved) => {
+          if (cancelled || privacyEpoch() !== saveEpoch) return
+          if (saved && Array.isArray(saved.tabs)) {
+            const acceptedIds = new Set<string>()
+            const savedRevById = new Map<string, number>()
+            for (const t of saved.tabs) {
+              acceptedIds.add(t.id)
+              if (typeof t.revision === 'number') {
+                savedRevById.set(t.id, t.revision)
+              }
+            }
+            if (savedRevById.size > 0) {
+              setTabs(prev => {
+                let changed = false
+                const next = prev.map(tab => {
+                  const nextRev = savedRevById.get(tab.id)
+                  if (nextRev !== undefined && nextRev > (tab.revision ?? 0)) {
+                    changed = true
+                    return { ...tab, revision: nextRev }
+                  }
+                  return tab
+                })
+                if (!changed) return prev
+                revOnlyTabsRef.current = { tabs: next, activeTabId: activeTabIdRef.current }
+                return next
+              })
+            }
+            for (const id of savedTabIds) {
+              if (acceptedIds.has(id)) {
+                renamedHereRef.current.delete(id)
+                archivedHereRef.current.delete(id)
+                usedHereRef.current.delete(id)
+              }
+            }
+            const serverDeleted =
+              saved.deleted_tab_ids && typeof saved.deleted_tab_ids === 'object'
+                ? saved.deleted_tab_ids
+                : null
+            if (serverDeleted && savedTabIds.some(id => id in serverDeleted && !(id in closedTabIdsRef.current))) {
+              applyServerHistory(saved, { initial: false })
+            }
+          } else {
+            for (const id of savedTabIds) {
+              renamedHereRef.current.delete(id)
+              archivedHereRef.current.delete(id)
+              usedHereRef.current.delete(id)
+            }
           }
         })
         .catch(() => {
@@ -4638,7 +4728,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       cancelled = true
       clearTimeout(handle)
     }
-  }, [tabs, activeTabId, historyHydrated])
+  }, [tabs, activeTabId, historyHydrated, applyServerHistory])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -5821,6 +5911,16 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       danger: true,
     })
     if (!ok) return
+    if (isDemoMode()) {
+      demoTurnCancelRef.current?.()
+      demoTurnCancelRef.current = null
+    } else {
+      for (const tabId of Object.keys(streamingByTabRef.current)) {
+        if (!streamingByTabRef.current[tabId]) continue
+        const replyId = replyIdByTabRef.current[tabId]
+        send({ type: 'cancel', tab_id: tabId, ...(replyId ? { assistant_message_id: replyId } : {}) })
+      }
+    }
     const freshTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
     setPlans({})
     setTabs([freshTab])
@@ -5935,7 +6035,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const trimmed = newName.trim()
     if (!trimmed) return
     usedHereRef.current.add(tabId)
-    renamedHereRef.current.add(tabId)
+    if (!renamedHereRef.current.has(tabId)) {
+      const currentName = tabsRef.current.find(t => t.id === tabId)?.name ?? ''
+      renamedHereRef.current.set(tabId, currentName)
+    }
     setTabs(prev =>
       prev.map(tab =>
         tab.id === tabId
@@ -5947,7 +6050,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const handleArchiveTab = (tabId: string, archived: boolean) => {
     usedHereRef.current.add(tabId)
-    archivedHereRef.current.add(tabId)
+    if (!archivedHereRef.current.has(tabId)) {
+      const currentArchived = Boolean(tabsRef.current.find(t => t.id === tabId)?.archived)
+      archivedHereRef.current.set(tabId, currentArchived)
+    }
     if (archived && activeTabId === tabId) {
       const remainingUnarchived = tabs.filter(t => t.id !== tabId && !t.archived)
       if (remainingUnarchived.length > 0) {

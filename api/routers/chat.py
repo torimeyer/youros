@@ -1192,7 +1192,28 @@ async def delete_chat_history_tab(tab_id: str):
 
 @router.delete("/api/chat/history")
 async def clear_chat_history():
-    """Clear all saved chat tabs."""
+    """Clear all saved chat tabs after stopping any in-flight replies."""
+    active_turns: list[_RunningTurn] = []
+    seen_tasks: set[int] = set()
+    for turn in list(_running_turns.values()) + list(_turns_by_reply.values()):
+        tid = id(turn.task)
+        if tid in seen_tasks:
+            continue
+        seen_tasks.add(tid)
+        turn.stop_requested = True
+        turn.skip_persist = True
+        active_turns.append(turn)
+        if not turn.task.done():
+            turn.task.cancel()
+    for _ws, queued in list(_not_started):
+        queued.clear()
+    if active_turns:
+        await asyncio.gather(
+            *(turn.task for turn in active_turns if not turn.task.done()),
+            return_exceptions=True,
+        )
+    _turns_by_reply.clear()
+    _running_turns.clear()
     chat_history_store.clear()
     for path in plan_path("chat", "").parents[1].glob("*/task.md"):
         path.unlink(missing_ok=True)
@@ -1793,6 +1814,8 @@ class _RunningTurn:
     # Group replies stream several bubbles at once and cannot be replayed as one.
     can_rejoin: bool
     stop_requested: bool = False
+    save_tab_id: str = ""
+    skip_persist: bool = False
 
 
 # tab id -> the reply in progress. A phone that lost its connection finds its
@@ -1885,6 +1908,8 @@ async def _rejoin_turn(websocket: WebSocket, tab_id: str, message_id: str) -> No
             "data": {"running": False, **({"plan": plan} if plan else {})},
         })
         return
+    if tab_id and tab_id != turn.tab_id:
+        turn.save_tab_id = tab_id
     # Once the ending went out there is nothing live to join. The saved reply
     # is ready a moment later, when the phone asks again.
     if turn.message_id != message_id or not turn.can_rejoin or turn.ws.terminal_sent:
@@ -1978,6 +2003,8 @@ class _TerminalTrackingWS:
         self.collected_tokens: list[str] = []
         # Distinct provider keys observed running tools or delegated steps in this turn.
         self.execution_providers: list[str] = []
+        # Attached _RunningTurn once registered in _run_cancellable_turn.
+        self.turn: Optional[_RunningTurn] = None
 
     @property
     def collected_text(self) -> str:
@@ -2544,6 +2571,7 @@ async def chat_websocket(websocket: WebSocket):
             task=turn_task,
             can_rejoin=can_rejoin,
         )
+        tracked_ws.turn = turn
         if message_id:
             _turns_by_reply[message_id] = turn
 
@@ -2661,7 +2689,7 @@ async def chat_websocket(websocket: WebSocket):
             options["force_plan_mode"] = True
         saved_model_id = (
             plan["model_id"]
-            if "model_id" in plan and plan["model_id"] is not None
+            if "model_id" in plan
             else _resolve_ws_model_id(None, provider)
         )
         saved_claude_tier = str(plan.get("claude_tier") or "")
@@ -2689,10 +2717,12 @@ async def chat_websocket(websocket: WebSocket):
         finally:
             chat_place.current_tab.reset(tab_token)
             chat_revision.current_chat.reset(chat_token)
-            if tab and name and reply.collected_text.strip():
+            skip_persist = bool(reply.turn is not None and reply.turn.skip_persist)
+            save_tab = (reply.turn.save_tab_id if reply.turn else "") or tab
+            if not skip_persist and save_tab and name and reply.collected_text.strip():
                 try:
                     chat_history_store.append_server_turn(
-                        tab, None,
+                        save_tab, None,
                         {
                             "role": "assistant", "id": name, "message_id": name, "content": reply.collected_text,
                             **({"cancelled": True} if cancelled else {}),
@@ -2701,7 +2731,7 @@ async def chat_websocket(websocket: WebSocket):
                         model=provider,
                     )
                 except Exception:
-                    _context_log.warning("Could not save a plan's answer for chat %s", tab, exc_info=True)
+                    _context_log.warning("Could not save a plan's answer for chat %s", save_tab, exc_info=True)
             if not reply.terminal_sent:
                 try:
                     await reply.send_json(reply._ending or {"type": "done"})
@@ -3116,7 +3146,7 @@ async def chat_websocket(websocket: WebSocket):
                 "turn_id": None,
                 "persisted": False,
             }
-            def _persist_bubbles(*, cancelled: bool) -> None:
+            def _persist_bubbles(*, cancelled: bool, target_tab_id: str) -> None:
                 """Save each assistant's part of a group reply as its own message."""
                 question = raw_last_message
                 for place, bubble in enumerate(tracked_ws.bubbles, 1):
@@ -3133,7 +3163,7 @@ async def chat_websocket(websocket: WebSocket):
                         part["timestamp"] = later.isoformat(timespec="milliseconds").replace("+00:00", "Z")
                     try:
                         chat_history_store.append_server_turn(
-                            tab_id,
+                            target_tab_id,
                             question,
                             part,
                             title=data.get("tab_title") if isinstance(data.get("tab_title"), str) else None,
@@ -3141,15 +3171,18 @@ async def chat_websocket(websocket: WebSocket):
                         question = None
                         turn_state["persisted"] = True
                     except Exception:
-                        _context_log.warning("Failed to save a group reply for tab %s", tab_id, exc_info=True)
+                        _context_log.warning("Failed to save a group reply for tab %s", target_tab_id, exc_info=True)
 
             def _persist_server_turn(*, cancelled: bool = False) -> None:
                 if turn_state["persisted"]:
                     return
-                if not isinstance(tab_id, str) or not tab_id.strip():
+                if tracked_ws.turn is not None and tracked_ws.turn.skip_persist:
+                    return
+                save_tab_id = (tracked_ws.turn.save_tab_id if tracked_ws.turn else "") or tab_id
+                if not isinstance(save_tab_id, str) or not save_tab_id.strip():
                     return
                 if tracked_ws.bubbles:
-                    _persist_bubbles(cancelled=cancelled)
+                    _persist_bubbles(cancelled=cancelled, target_tab_id=save_tab_id)
                     return
                 raw_reply = turn_state["reply_text"]
                 if not (isinstance(raw_reply, str) and raw_reply.strip()):
@@ -3175,7 +3208,7 @@ async def chat_websocket(websocket: WebSocket):
                     assistant_msg["cancelled"] = True
                 try:
                     chat_history_store.append_server_turn(
-                        tab_id,
+                        save_tab_id,
                         raw_last_message,
                         assistant_msg,
                         model=turn_state.get("model") or None,
@@ -3183,7 +3216,7 @@ async def chat_websocket(websocket: WebSocket):
                     )
                     turn_state["persisted"] = True
                 except Exception:
-                    _context_log.warning("Failed to persist server chat turn for tab %s", tab_id, exc_info=True)
+                    _context_log.warning("Failed to persist server chat turn for tab %s", save_tab_id, exc_info=True)
 
             async def _execute_turn() -> None:
                 if trigger_multi_ai:

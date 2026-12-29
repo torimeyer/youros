@@ -827,6 +827,76 @@ def test_structured_with_clause_clock_times_and_strict_next_prefix():
 
     # "My next one Thursday with Alex" (2027-01-07 is a Thursday).
     wed_alex = ev(6, 10, 0, "Wednesday sync", [alex])
+    wed_thu_prep = ev(6, 11, 0, "Thursday prep", [alex])
     thu_sam = ev(7, 9, 0, "Thursday call", [sam])
     thu_alex = ev(7, 14, 0, "Thursday roadmap", [alex])
-    assert agent_context._pick("My next one Thursday with Alex", [wed_alex, thu_sam, thu_alex])[0]["summary"] == "Thursday roadmap"
+    assert agent_context._pick("My next one Thursday with Alex", [wed_alex, wed_thu_prep, thu_sam, thu_alex])[0]["summary"] == "Thursday roadmap"
+    assert agent_context._pick("My next one Thursday with Alex", [wed_thu_prep]) == agent_context._NOT_FOUND
+
+
+def test_per_guest_comma_lists_nameless_guests_teams_and_natural_next_recall():
+    from services import agent_context
+
+    alex_chen = {"displayName": "Alex Chen", "email": "achen@acme.com"}
+    alex_lee = {"displayName": "Alex Lee", "email": "alee@acme.com"}
+    sam_chen = {"displayName": "Sam Chen", "email": "schen@acme.com"}
+    sam_lee = {"displayName": "Sam Lee", "email": "sam@corp.example"}
+    nameless_alex = {"email": "achen@acme.com"}
+    jane_smith = {"displayName": "Jane Smith", "email": "jsmith@clinic.example"}
+    local_tz = datetime.now().astimezone().tzinfo
+
+    def ev(day, hour, minute, summary, guests):
+        return (
+            {
+                "summary": summary,
+                "start": {"dateTime": datetime(2027, 1, day, hour, minute, tzinfo=local_tz).isoformat()},
+            },
+            list(guests),
+        )
+
+    # Per-guest matching: "Alex Chen" never matches Alex Lee + Sam Chen across two different guests.
+    split_names = ev(4, 9, 0, "Quarterly planning", [alex_lee, sam_chen])
+    real_alex_chen = ev(4, 11, 0, "Roadmap sync", [alex_chen])
+    assert agent_context._pick("Next meeting with Alex Chen", [split_names]) == agent_context._NOT_FOUND
+    assert agent_context._pick("Next meeting with Alex Chen", [split_names, real_alex_chen])[0]["summary"] == "Roadmap sync"
+
+    # Comma-separated guest list: requires both Alex and Sam as actual guests.
+    sam_review_only_alex = ev(4, 9, 0, "Sam review", [alex_chen])
+    both_alex_and_sam = ev(4, 14, 0, "Project review", [alex_chen, sam_lee])
+    assert agent_context._pick("next meeting with Alex, Sam", [sam_review_only_alex]) == agent_context._NOT_FOUND
+    assert agent_context._pick("next meeting with Alex, Sam", [sam_review_only_alex, both_alex_and_sam])[0]["summary"] == "Project review"
+
+    # Nameless guest fallback: matches title when guest has no displayName, never when named guest differs.
+    nameless_1on1 = ev(4, 10, 0, "Alex 1:1", [nameless_alex])
+    about_alex_named = ev(4, 9, 0, "Confidential call about Alex", [sam_lee])
+    assert agent_context._pick("my next meeting with Alex", [about_alex_named, nameless_1on1])[0]["summary"] == "Alex 1:1"
+    assert agent_context._pick("my next meeting with Alex", [about_alex_named]) == agent_context._NOT_FOUND
+
+    # Team/group fallback and honorifics ("Dr. Smith").
+    design_team_sync = ev(4, 13, 0, "Design team sync", [alex_chen])
+    assert agent_context._pick("sync with the design team", [design_team_sync])[0]["summary"] == "Design team sync"
+    dr_smith_appt = ev(4, 15, 0, "Dr. Smith checkup", [jane_smith])
+    about_dr_smith = ev(4, 12, 0, "Notes about Dr. Smith", [alex_chen])
+    assert agent_context._pick("meeting with Dr. Smith", [about_dr_smith, dr_smith_appt])[0]["summary"] == "Dr. Smith checkup"
+    assert agent_context._pick("meeting with Dr. Smith", [about_dr_smith]) == agent_context._NOT_FOUND
+
+    # Natural "my next ..." recall: nouns, single modifier + core noun, and clock times.
+    interview = ev(4, 9, 0, "Frontend interview", [alex_chen])
+    demo = ev(4, 10, 0, "Product demo", [sam_lee])
+    client_mtg = ev(4, 11, 0, "Client meeting", [alex_chen])
+    team_mtg = ev(4, 13, 0, "Team meeting", [alex_chen, sam_lee])
+    design_rev = ev(4, 14, 0, "Design review", [sam_lee])
+    three_pm = ev(4, 15, 0, "Afternoon chat", [alex_chen])
+    lineup = [interview, demo, client_mtg, team_mtg, design_rev, three_pm]
+    assert agent_context._pick("my next interview", lineup)[0]["summary"] == "Frontend interview"
+    assert agent_context._pick("my next demo", lineup)[0]["summary"] == "Product demo"
+    assert agent_context._pick("my next client meeting", lineup)[0]["summary"] == "Client meeting"
+    assert agent_context._pick("our next team meeting", lineup)[0]["summary"] == "Team meeting"
+    assert agent_context._pick("my next design review", lineup)[0]["summary"] == "Design review"
+    assert agent_context._pick("my next 3pm", lineup)[0]["summary"] == "Afternoon chat"
+    assert agent_context._pick("my next 10:00", lineup)[0]["summary"] == "Product demo"
+
+    # Privacy guardrails remain intact for "One Medical appointment".
+    private_med = ev(4, 9, 0, "Private medical appointment", [alex_chen])
+    assert agent_context._pick("next One Medical appointment", [private_med]) == agent_context._NOT_FOUND
+    assert agent_context._pick("my next One Medical appointment", [private_med]) == agent_context._NOT_FOUND

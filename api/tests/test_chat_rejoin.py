@@ -1192,3 +1192,163 @@ async def test_multi_ai_turn_tags_tokens_with_model_and_message_id():
     single = router._TerminalTrackingWS(single_out, tab_id="tab-1", reply_id="s1")
     await single.send_json({"type": "token", "data": "solo"})
     assert "message_id" not in single_out.sent[0]
+
+
+def test_clear_history_tombstones_all_tabs_so_stale_device_cannot_resurrect(tmp_path):
+    from services.chat_history_store import ChatHistoryStore
+
+    store = ChatHistoryStore(tmp_path / "chat_history.json")
+    store.save({
+        "tabs": [
+            {"id": "tab-a", "name": "A", "messages": [{"id": "m1", "role": "user", "content": "hi"}]},
+            {"id": "tab-b", "name": "B", "messages": [{"id": "m2", "role": "user", "content": "yo"}]},
+        ],
+        "active_tab_id": "tab-a",
+        "deleted_tab_ids": {"tab-old": "2026-12-01T00:00:00Z"},
+    })
+
+    cleared = store.clear()
+    assert cleared["tabs"] == []
+    assert cleared["active_tab_id"] == ""
+    assert "tab-a" in cleared["deleted_tab_ids"]
+    assert "tab-b" in cleared["deleted_tab_ids"]
+    assert "tab-old" in cleared["deleted_tab_ids"]
+
+    # A stale device pushing its pre-clear tabs must not resurrect them.
+    after_stale = store.save({
+        "tabs": [
+            {"id": "tab-a", "name": "A", "messages": [{"id": "m1", "role": "user", "content": "hi"}]},
+            {"id": "tab-b", "name": "B", "messages": [{"id": "m2", "role": "user", "content": "yo"}]},
+        ],
+        "active_tab_id": "tab-a",
+    })
+    assert after_stale["tabs"] == []
+    assert after_stale["active_tab_id"] == ""
+
+
+@pytest.mark.asyncio
+async def test_delete_chat_history_cancels_running_turn_and_prevents_writeback(chat):
+    router, turn, store = chat
+    store.save({
+        "tabs": [{"id": "tab-1", "name": "First", "messages": [{"id": "u-a1", "role": "user", "content": "hi"}]}],
+        "active_tab_id": "tab-1",
+    })
+    phone = _AsyncFakeWS()
+    ws_task = asyncio.create_task(router.chat_websocket(phone))
+    await phone.inbox.put(_ask(tab="tab-1", reply_id="a1"))
+    await asyncio.wait_for(turn.started.wait(), 2)
+    assert "tab-1" in router._running_turns
+
+    result = await router.clear_chat_history()
+    assert result == {"result": "cleared"}
+    assert router._running_turns == {}
+    assert router._turns_by_reply == {}
+
+    await phone.inbox.put(None)
+    await asyncio.wait_for(ws_task, 2)
+
+    loaded = store.load()
+    assert loaded["tabs"] == []
+    assert "tab-1" in loaded["deleted_tab_ids"]
+
+
+@pytest.mark.asyncio
+async def test_rejoin_with_rescued_tab_id_saves_completed_reply_to_rescued_tab(chat):
+    router, turn, store = chat
+    store.save({
+        "tabs": [{"id": "tab-1", "name": "First", "messages": [{"id": "u-a1", "role": "user", "content": "hi"}]}],
+        "active_tab_id": "tab-1",
+    })
+    first, back, second = await _drop_mid_reply(router, turn)
+
+    # Another device deletes tab-1 while the reply is still streaming.
+    store.delete_tab_tombstone("tab-1")
+    assert "tab-1" in store.load()["deleted_tab_ids"]
+
+    # Phone rescues the live chat onto a fresh tab id and rejoins by reply_id.
+    await back.inbox.put({"type": "rejoin", "tab_id": "tab-rescued", "assistant_message_id": "a1"})
+    await asyncio.sleep(0.02)
+    assert back.sent[0]["tab_id"] == "tab-rescued"
+
+    turn.release.set()
+    await asyncio.wait_for(first, 2)
+    await back.inbox.put(None)
+    await second
+
+    loaded = store.load()
+    assert "tab-1" in loaded["deleted_tab_ids"]
+    rescued_tabs = [t for t in loaded["tabs"] if t["id"] == "tab-rescued"]
+    assert len(rescued_tabs) == 1
+    assistant_msgs = [m for m in rescued_tabs[0]["messages"] if m["role"] == "assistant"]
+    assert len(assistant_msgs) == 1
+    assert assistant_msgs[0]["content"] == "Part 1. Part 2."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["plan_confirm", "plan_revise"])
+async def test_plan_preserves_builtin_default_none_model_across_settings_changes(
+    tmp_path, monkeypatch, action
+):
+    import routers.chat as router
+    from services.chat_history_store import ChatHistoryStore
+    from services.plan_mode_store import plan_mode_store
+
+    store = ChatHistoryStore(tmp_path / "chat_history.json")
+
+    async def fake_stream_anthropic(messages, websocket, **kwargs):
+        await websocket.send_json({"type": "token", "data": "<plan>Step 1: ship it</plan>"})
+        return "<plan>Step 1: ship it</plan>"
+
+    monkeypatch.setattr(router, "chat_history_store", store)
+    monkeypatch.setattr(router.chat_service, "stream_anthropic", fake_stream_anthropic)
+    monkeypatch.setattr(router, "remote_tools_allowed", lambda: True)
+    monkeypatch.delenv("YOUROS_MOCK_LLM", raising=False)
+    # Built-in provider default: _resolve_ws_model_id returns None.
+    monkeypatch.setattr(router, "_resolve_ws_model_id", lambda raw, provider: None)
+
+    propose_ws = _AsyncFakeWS()
+    await router.call_model(
+        "claude",
+        [{"role": "user", "content": "Implement token refresh for the auth service"}],
+        propose_ws,
+        tab_id="tab-builtin",
+        plan_mode=True,
+        model_id=None,
+    )
+    banner = next(f for f in propose_ws.sent if f.get("type") == "plan_banner")
+    plan_id = banner["data"]["id"]
+    stored = plan_mode_store._plans[plan_id]
+    assert "model_id" in stored
+    assert stored["model_id"] is None
+
+    # User configures a specific model in Settings before clicking Approve / Revise.
+    monkeypatch.setattr(router, "_resolve_ws_model_id", lambda raw, provider: "claude-sonnet-4-6")
+
+    answered: dict = {}
+
+    async def fake_call_model(provider, messages, websocket, **kwargs):
+        answered["provider"] = provider
+        answered["kwargs"] = dict(kwargs)
+        await websocket.send_json({"type": "token", "data": "Done."})
+        await websocket.send_json({"type": "done"})
+        return "Done."
+
+    monkeypatch.setattr(router, "call_model", fake_call_model)
+
+    screen = _AsyncFakeWS()
+    task = asyncio.create_task(router.chat_websocket(screen))
+    payload = {
+        "type": action,
+        "id": plan_id,
+        "tab_id": "tab-builtin",
+        "assistant_message_id": "r-builtin",
+    }
+    if action == "plan_revise":
+        payload["comment"] = "Make it tighter"
+    await screen.inbox.put(payload)
+    await asyncio.sleep(0.05)
+    await screen.inbox.put(None)
+    await asyncio.wait_for(task, 2)
+
+    assert answered["provider"] == "claude"
+    assert answered["kwargs"].get("model_id") is None
