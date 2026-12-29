@@ -387,7 +387,7 @@ def _approve_command(command: str, purpose: str = "", **kw):
 
 @pytest.mark.asyncio
 async def test_a_failed_command_says_so_even_behind_a_pipe(notes):
-    # Tori's build failed, but "| tail" made it look like it had worked.
+    # A real build failed, but "| tail" made it look like it had worked.
     aid, run = _approve_command("(echo \"error: 'App.xcworkspace' does not exist.\"; exit 66) | tail -5", "Build the app")
     result = await run
     assert result["status"] == "failed" and result["succeeded"] is False

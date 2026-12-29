@@ -197,7 +197,7 @@ describe('ChatPanel tool approval card', () => {
     expect(last.content).toContain('already run once')
     expect(last.content).toContain('Exit code: 0')
     expect(last.content).not.toContain('approval_id=')
-    // Tori sees one short line, not the message written for the assistant.
+    // The person sees one short line, not the message written for the assistant.
     expect(screen.getByTestId('chat-note')).toHaveTextContent('Approved: Clear the old build')
     expect(screen.queryByText(/already run once/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()

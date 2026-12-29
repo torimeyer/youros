@@ -6,6 +6,12 @@ import Capacitor
 class AppViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         super.capacitorDidLoad()
+        if #available(iOS 26.0, *) {
+            // The app draws its own header and bottom nav. The system's scroll
+            // edge effect blurred the chat title sitting under it.
+            webView?.scrollView.topEdgeEffect.isHidden = true
+            webView?.scrollView.bottomEdgeEffect.isHidden = true
+        }
         bridge?.registerPluginInstance(KeychainPlugin())
         bridge?.registerPluginInstance(QrScannerPlugin())
         bridge?.registerPluginInstance(DeviceCheckPlugin())

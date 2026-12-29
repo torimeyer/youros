@@ -236,7 +236,7 @@ async def test_handoff_passes_unfinished_checklist_steps_to_successor(tmp_path, 
 
 @pytest.mark.asyncio
 async def test_step_headings_count_too(tmp_path, monkeypatch):
-    """Tori's phone said 0 of 7 because only checkbox lines were counted."""
+    """A phone said 0 of 7 because only checkbox lines were counted."""
     monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
     ws = _TerminalTrackingWS(AsyncMock(), tab_id="t")
     steps = "".join(f"- [ ] {n}. Step number {n} (~1m)\n" for n in range(1, 8))
