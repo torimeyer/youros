@@ -243,7 +243,8 @@ export default function LiveChatView({
     }
   }, [chat.source, antigravitySessionId])
 
-  useEffect(() => {
+  // Before the messages are seen, or pressing Continue at once would start an empty chat.
+  useLayoutEffect(() => {
     onMessagesChangeRef.current?.(page.messages)
   }, [page.messages])
 
