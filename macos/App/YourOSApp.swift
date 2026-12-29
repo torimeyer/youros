@@ -77,6 +77,8 @@ struct BundledPythonBackupRunner: PreUpdateBackupRunning {
             "YOUROS_HOME=\(yourosHome.path)",
             "PYTHONPATH=\(apiDir):\(siteDir)",
             pythonExec,
+            // -B: never leave compiled files inside the signed app, which breaks its signature.
+            "-B",
             "-c",
             script,
         ] + arguments

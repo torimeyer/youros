@@ -633,6 +633,35 @@ final class EngineCoordinatorTests: XCTestCase {
         )
     }
 
+    /// Compiled files left inside the signed app break its signature, so every
+    /// backup step must start the bundled Python with -B.
+    func testBackupStepsNeverWriteCompiledFilesIntoTheSignedApp() async throws {
+        let bundle = tempDir.appendingPathComponent("Signed/yourOS.app", isDirectory: true)
+        let binDir = bundle.appendingPathComponent("Contents/Resources/runtime/python/bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let python = binDir.appendingPathComponent("python3.13")
+        try Data("#!/bin/bash\nexit 0\n".utf8).write(to: python)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.path)
+
+        let recorder = MockCoordinatorCommandRunner()
+        _ = try await BundledSelectiveBackupRunner(commandRunner: recorder).runPreUpdateBackup(
+            previousVersion: "0.1.0",
+            targetVersion: "0.2.0",
+            profile: profile,
+            bundleURL: bundle
+        )
+        XCTAssertEqual(recorder.commands.first.map { Array($0.prefix(3)) }, [python.path, "-B", "-c"])
+
+        // The app target has its own backup step, which this package cannot import.
+        let appSource = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("App/YourOSApp.swift")
+        let source = try String(contentsOf: appSource, encoding: .utf8)
+        let launch = try XCTUnwrap(source.range(of: "            pythonExec,"))
+        let script = try XCTUnwrap(source.range(of: "\"-c\",", range: launch.upperBound..<source.endIndex))
+        XCTAssertTrue(source[launch.upperBound..<script.lowerBound].contains("\"-B\","))
+    }
+
     func testConfirmReversibleMigrationSuccessAndRestartRotatesBridgeToken() async throws {
         let probe = MockEngineProbe(secret: testSecret)
         let terminalIdentity = EngineIdentity(

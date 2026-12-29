@@ -505,6 +505,8 @@ public struct BundledSelectiveBackupRunner: PreUpdateBackupRunning, Sendable {
 
         let result = try await commandRunner.run([
             pythonURL.path,
+            // -B: never leave compiled files inside the signed app, which breaks its signature.
+            "-B",
             "-c",
             inlineScript,
             apiDir.path,
