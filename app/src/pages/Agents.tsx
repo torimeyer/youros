@@ -3882,7 +3882,7 @@ export default function Agents() {
 
           <PageExplainer
             testId="agents-page-subtitle"
-            description="Workers you send off to run jobs. They edit files, run tests, and commit code in the background."
+            description="Give one a job and carry on. It goes and gets what it needs, works in the background, and shows you the result here."
             chatHint="Add them here or tell an AI to in chat."
             className="mb-5"
           />

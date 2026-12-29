@@ -70,6 +70,8 @@ _NOTIFICATION_TYPE_TO_TOGGLE: dict[str, str] = {
     "agent_needs_input": "agent_needs_input",
     "needs_input": "agent_needs_input",
     "input_needed": "agent_needs_input",
+    "waiting_for_input": "agent_needs_input",
+    "agent_input": "agent_needs_input",
     "agent_question": "agent_needs_input",
     "agent_attention": "agent_needs_input",
     "approval_needed": "approval_needed",
@@ -102,6 +104,8 @@ _MANDATORY_IN_APP_TOGGLE_KEYS: frozenset[str] = frozenset({"approval_needed"})
 def _resolve_notification_toggle_key(notification_type: str) -> Optional[str]:
     """Return the canonical Settings toggle category for ``notification_type``."""
     normalized = (notification_type or "").strip().lower()
+    if normalized.startswith("approval:") or normalized.startswith("tool_approval"):
+        return "approval_needed"
     return _NOTIFICATION_TYPE_TO_TOGGLE.get(normalized)
 
 

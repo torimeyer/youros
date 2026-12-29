@@ -989,3 +989,16 @@ class TestNotificationSettingsToggles:
             assert len(published) == 4
             for batch in published:
                 assert [ev[0] for ev in batch] == ["notification_added", "snapshot"]
+
+    def test_extra_needs_input_and_approval_tag_aliases_respect_switches(self):
+        from services.notifications import is_notification_type_enabled
+
+        needs_input_off = {"notifications": {"Agent Needs Input": False}}
+        assert is_notification_type_enabled("agent_input", settings=needs_input_off) is False
+        assert is_notification_type_enabled("waiting_for_input", settings=needs_input_off) is False
+        assert is_notification_type_enabled("agent_complete", settings=needs_input_off) is True
+
+        approval_off = {"notifications": {"Approval Needed": False}}
+        assert is_notification_type_enabled("approval:abc123", settings=approval_off) is False
+        assert is_notification_type_enabled("tool_approval", settings=approval_off) is False
+        assert is_notification_type_enabled("agent_failed", settings=approval_off) is True

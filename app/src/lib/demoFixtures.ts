@@ -322,7 +322,7 @@ function createInitialState(): DemoWorkspaceState {
         name: 'Seasonal cabin rate check',
         friendly_title: 'Seasonal cabin rate check',
         friendly_preview:
-          'Verified weekend and holiday nightly rates across all four Pine & Peak cabins.',
+          'Verified weekend and holiday nightly rates across all three Pine & Peak cabins.',
         repo: 'pine-and-peak',
         project: 'pine-and-peak',
         cwd: '/demo/pine-and-peak',
@@ -342,7 +342,7 @@ function createInitialState(): DemoWorkspaceState {
           },
           {
             role: 'assistant',
-            text: 'Checked Cedar Loft, Birch Ridge, Aspen Creek, and Summit A-Frame. Nightly totals and weekend rates are aligned and fit cleanly on 390px phone screens.',
+            text: 'Checked Cedar Ridge, Timberline Loft, and Alpine Creek. Nightly totals and weekend rates are aligned and fit cleanly on 390px phone screens.',
             tool_uses: ['read_file(docs/spec/pine-and-peak-booking-calendar.md)'],
             timestamp: formatDemoUtcTimestamp(threeDaysAgo),
           },
@@ -424,7 +424,7 @@ function createInitialState(): DemoWorkspaceState {
         created_at: isoAgo(72 * 60, nowMs),
         closed_at: isoAgo(120, nowMs),
         closed_reason: 'Completed',
-        description: 'Verified weekend and holiday rates for Cedar Loft, Birch Ridge, Aspen Creek, and Summit A-Frame.',
+        description: 'Verified weekend and holiday rates for Cedar Ridge, Timberline Loft, and Alpine Creek.',
         tags: ['rates'],
         label_ids: [],
         clear_to_build: true,
@@ -459,7 +459,7 @@ function createInitialState(): DemoWorkspaceState {
         token_usage_pct: 10,
         task: 'Run automated booking and double-booking regression tests',
         description: 'Run automated booking and double-booking regression tests',
-        current_step: 'Verifying overlapping stay dates stay blocked for Cedar Loft',
+        current_step: 'Verifying overlapping stay dates stay blocked for Cedar Ridge',
       },
       {
         name: 'codex-overlap-review',
@@ -488,9 +488,10 @@ function createInitialState(): DemoWorkspaceState {
         token_limit: 100000,
         token_usage_pct: 6,
         badge: 'clean',
-        task: 'Verify seasonal rates and mobile layout for all four cabins',
-        description: 'Verify seasonal rates and mobile layout for all four cabins',
-        actionable_doc: 'All 4 cabin rate tables and 390px phone previews passed with zero layout issues.',
+        task: 'Review mobile date-picker tap targets and contrast across all three cabins',
+        description: 'Review mobile date-picker tap targets and contrast across all three cabins',
+        actionable_doc:
+          'Flagged two tight mobile tap targets (36px -> 44px) and low contrast on disabled dates in the cabin date picker, then confirmed the updated build passed across Cedar Ridge, Timberline Loft, and Alpine Creek with zero layout issues.',
       },
     ],
     reviews: {
@@ -501,7 +502,7 @@ function createInitialState(): DemoWorkspaceState {
         task_id: 'T-2',
         spec_path: 'docs/spec/pine-and-peak-booking-calendar.md',
         state: 'needs_you',
-        reason: 'Approve committing the booking calendar and double-booking fix?',
+        reason: 'Approve committing the booking calendar with Codex and Gemini review fixes?',
         revisions_used: 1,
         max_revisions: 2,
         reviewer_runtime: 'codex',
@@ -527,6 +528,12 @@ function createInitialState(): DemoWorkspaceState {
                 result: 'not_met',
                 evidence: 'src/lib/bookingValidation.ts:38',
               },
+              {
+                id: 'req-3',
+                text: 'Mobile date-picker tap targets and contrast pass 390px phone checks',
+                result: 'not_met',
+                evidence: 'src/components/BookingCalendar.tsx:58',
+              },
             ],
             findings: [
               {
@@ -534,11 +541,19 @@ function createInitialState(): DemoWorkspaceState {
                 file: 'src/lib/bookingValidation.ts',
                 line: 38,
                 message:
-                  'Overlapping dates double-booking bug: two guests could reserve the same cabin when a new stay starts before an existing checkout.',
+                  'Codex: Overlapping dates double-booking bug. Two guests could reserve the same cabin when a new stay starts before an existing checkout.',
+              },
+              {
+                blocking: true,
+                file: 'src/components/BookingCalendar.tsx',
+                line: 58,
+                message:
+                  'Gemini: Two mobile date-picker tap targets are too tight (36px -> 44px) on 390px screens and disabled dates need higher contrast.',
               },
             ],
             outcome: 'changes_needed',
-            reason: 'Codex caught an overlapping dates double-booking bug before merge.',
+            reason:
+              'Codex caught an overlapping dates double-booking bug and Gemini flagged mobile date-picker tap targets and contrast.',
             created_at: isoAgo(18, nowMs),
             previews: [],
             preview_status: 'captured',
@@ -558,13 +573,19 @@ function createInitialState(): DemoWorkspaceState {
               },
               {
                 id: 'req-2',
-                text: 'Overlapping dates double-booking bug fixed and covered by regression tests',
+                text: 'Codex overlap fix incorporated and covered by 18 passing regression tests',
                 result: 'met',
                 evidence: 'src/lib/bookingValidation.ts:44',
               },
               {
                 id: 'req-3',
-                text: 'Approve committing the booking calendar and double-booking fix?',
+                text: 'Gemini mobile tap targets (44px) and contrast fixes verified at 390px',
+                result: 'met',
+                evidence: 'src/components/BookingCalendar.tsx:58',
+              },
+              {
+                id: 'req-4',
+                text: 'Approve committing the booking calendar with Codex and Gemini review fixes?',
                 result: 'cannot_tell',
                 evidence: 'src/components/BookingCalendar.tsx:58',
                 human_confirmation: null,
@@ -576,17 +597,17 @@ function createInitialState(): DemoWorkspaceState {
                 file: 'src/lib/bookingValidation.ts',
                 line: 44,
                 message:
-                  'Codex verified the overlapping dates double-booking fix and all 18 regression tests pass. Waiting for your final approval.',
+                  'Both Codex (double-booking guard) and Gemini (mobile tap targets and contrast) fixes are incorporated and all 18 tests pass. Waiting for your final approval.',
               },
             ],
             outcome: 'needs_you',
-            reason: 'Approve committing the booking calendar and double-booking fix?',
+            reason: 'Approve committing the booking calendar with Codex and Gemini review fixes?',
             created_at: isoAgo(8, nowMs),
             previews: [
               {
                 filename: 'desktop-booking-calendar.png',
                 viewport: 'Desktop 1280x800',
-                url: 'http://127.0.0.1:5173/cabins/cedar-loft',
+                url: 'http://127.0.0.1:5173/cabins/cedar-ridge',
                 commit_sha: 'a1b2c3d4e5f67890',
                 captured_at: isoAgo(9, nowMs),
                 verified_commit: true,
@@ -595,7 +616,7 @@ function createInitialState(): DemoWorkspaceState {
               {
                 filename: 'mobile-booking-calendar.png',
                 viewport: 'Mobile 390x844',
-                url: 'http://127.0.0.1:5173/cabins/cedar-loft',
+                url: 'http://127.0.0.1:5173/cabins/cedar-ridge',
                 commit_sha: 'a1b2c3d4e5f67890',
                 captured_at: isoAgo(9, nowMs),
                 verified_commit: true,
@@ -737,7 +758,7 @@ function createInitialState(): DemoWorkspaceState {
         body: '# Cabin photo gallery & seasonal rates\n\nDisplay crisp cabin photography and verified nightly pricing across desktop and mobile.',
         task_summary: { total: 1, open: 0, closed: 1 },
         acceptance_criteria: [
-          { text: 'All four cabins display updated seasonal nightly rates', checked: true },
+          { text: 'All three cabins display updated seasonal nightly rates', checked: true },
           { text: 'Photo cards load cleanly on 390px phone screens', checked: true },
         ],
         task_ids: ['T-4'],
@@ -760,14 +781,14 @@ function createInitialState(): DemoWorkspaceState {
           'Add an online booking calendar so guests can pick a cabin, select check-in and check-out dates, and confirm their stay without double-booking.',
           '',
           '## Checklist',
-          '- [x] Build cabin date-range picker and availability grid',
-          '- [x] Connect check-in and check-out selection to nightly rate totals',
-          '- [x] Fix overlapping dates double-booking bug caught by Codex review',
-          '- [/] Run automated booking and overlap regression tests',
-          '- [ ] Approve committing the booking calendar and double-booking fix',
+          '- [x] Build cabin date-range picker and availability grid for Cedar Ridge, Timberline Loft, and Alpine Creek (Claude)',
+          '- [x] Catch overlapping-dates double-booking bug in review (Codex)',
+          '- [x] Audit mobile date-picker tap targets (36px -> 44px) and disabled-date contrast (Gemini)',
+          '- [x] Incorporate double-booking fix and mobile tap-target polish with all 18 tests passing (Claude)',
+          '- [x] Confirm updated build passes desktop and 390px phone checks with zero layout issues (Gemini)',
           '',
           '## Verification',
-          '- Pick Cedar Loft, book open dates, and confirm the reservation summary appears.',
+          '- Pick Cedar Ridge, book open dates, and confirm the reservation summary appears.',
           '- Try booking overlapping dates on the same cabin and verify those dates are blocked.',
         ].join('\n'),
       },
@@ -809,7 +830,7 @@ function createInitialState(): DemoWorkspaceState {
           '## Steps',
           '- [x] Replace exact check-in match with full date-interval overlap validation',
           '- [x] Return a clear conflict message when requested dates intersect an existing stay',
-          '- [/] Verify same-day checkout/check-in turnover stays allowed in regression tests',
+          '- [x] Verify same-day checkout/check-in turnover stays allowed in all 18 regression tests',
         ].join('\n'),
       },
     ],
@@ -875,7 +896,7 @@ function createInitialState(): DemoWorkspaceState {
             id: 'demo-msg-1',
             role: 'user',
             content:
-              'Continue building the Pine & Peak Cabins booking calendar from Claude Code and run the double-booking tests.',
+              'Build the online booking calendar for Pine & Peak Cabins, and have Codex and Gemini review it.',
             timestamp: isoAgo(6, nowMs),
           },
           {
@@ -886,7 +907,7 @@ function createInitialState(): DemoWorkspaceState {
             model_label: 'Claude Sonnet',
             execution_providers: ['claude'],
             content:
-              'Here is your Pine & Peak Cabins demo workspace snapshot: 3 open tasks, 2 active Claude agents building the booking calendar and overlap tests, and Codex reviewing the branch. Open [pine-and-peak-booking-plan.md](plans/pine-and-peak-booking-plan.md) for the live checklist. I prepared the test run and paused for your approval.',
+              'Here is your Pine & Peak Cabins demo workspace snapshot: 3 open tasks, 2 active Claude agents building the booking calendar and overlap tests, with Codex checking double-booking edge cases and Gemini auditing mobile tap targets and contrast. Open [pine-and-peak-booking-plan.md](plans/pine-and-peak-booking-plan.md) for the live checklist. I prepared the test run and paused for your approval.',
             toolCalls: [
               {
                 id: 'demo-tc-1',

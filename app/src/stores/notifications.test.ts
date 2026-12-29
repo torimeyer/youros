@@ -10,6 +10,7 @@ beforeEach(() => {
     firedKeys: new Set<string>(),
     persistentToastIds: new Set<string>(),
     lastFeatureLive: null,
+    notificationPreferences: {},
   })
   vi.useRealTimers()
 })
@@ -607,6 +608,125 @@ describe('notifications store', () => {
       })
 
       expect(useNotificationStore.getState().notifications).toHaveLength(2)
+    })
+  })
+
+  describe('notification switch preferences', () => {
+    it('suppresses addNotification toasts when matching switches are disabled', () => {
+      const store = useNotificationStore.getState()
+      store.setNotificationPreferences({
+        'Agent Complete': false,
+        'Agent Failed': false,
+        'Agent Needs Input': false,
+        'Approval Needed': false,
+      })
+
+      store.addNotification({ name: 'worker-1', source: 'claude-code' }, 'running', 'completed')
+      store.addNotification({ name: 'worker-2', source: 'claude-code' }, 'running', 'failed')
+      store.addNotification({ name: 'worker-3', source: 'claude-code' }, 'running', 'needs_input')
+      store.addNotification({ name: 'worker-4', source: 'claude-code' }, 'running', 'approval_needed')
+
+      const s = useNotificationStore.getState()
+      expect(s.notifications).toHaveLength(0)
+      expect(s.toastIds).toHaveLength(0)
+      expect(s.firedKeys.size).toBe(0)
+    })
+
+    it('only suppresses the category that was switched off and supports snake_case keys', () => {
+      const store = useNotificationStore.getState()
+      store.setNotificationPreferences({
+        agent_complete: false,
+        agent_failed: true,
+        agent_needs_input: true,
+        approval_needed: true,
+      })
+
+      store.addNotification({ name: 'worker-done', source: 'claude-code' }, 'running', 'completed')
+      store.addNotification({ name: 'worker-fail', source: 'claude-code' }, 'running', 'failed')
+      store.addNotification({ name: 'worker-ask', source: 'claude-code' }, 'running', 'waiting_for_input')
+
+      const s = useNotificationStore.getState()
+      expect(s.notifications).toHaveLength(2)
+      expect(s.notifications.map((n) => n.agentName)).toEqual(['worker-ask', 'worker-fail'])
+    })
+
+    it('addPersistentToast respects switches while never blocking system errors or non-switch types', () => {
+      const store = useNotificationStore.getState()
+      store.setNotificationPreferences({
+        'Agent Complete': false,
+        'Agent Failed': false,
+        'Agent Needs Input': false,
+        'Approval Needed': false,
+      })
+
+      store.addPersistentToast({
+        id: 'p-agent-done',
+        type: 'agent',
+        title: 'Agent done: worker-a',
+        body: 'Finished',
+      })
+      store.addPersistentToast({
+        id: 'p-agent-fail',
+        type: 'agent_failed',
+        title: 'Agent failed',
+        body: 'Crashed',
+      })
+      store.addPersistentToast({
+        id: 'p-needs-input',
+        type: 'agent_needs_input',
+        title: 'Needs input',
+        body: 'Question',
+      })
+      store.addPersistentToast({
+        id: 'p-approval',
+        type: 'approval_needed',
+        title: 'Approval needed',
+        body: 'Run command',
+      })
+
+      expect(useNotificationStore.getState().notifications).toHaveLength(0)
+
+      // System errors (e.g. settings save error) and non-switch types still toast.
+      store.addPersistentToast({
+        id: 'p-sys-error',
+        type: 'error',
+        title: "Couldn't save",
+        body: 'Check that the app is running.',
+      })
+      store.addPersistentToast({
+        id: 'p-roadmap',
+        type: 'roadmap_ready',
+        title: 'Roadmap ready',
+        body: 'Open roadmap.md',
+      })
+
+      const s = useNotificationStore.getState()
+      expect(s.notifications).toHaveLength(2)
+      expect(s.notifications.map((n) => n.id)).toEqual(['p-roadmap', 'p-sys-error'])
+    })
+
+    it('refreshNotificationPreferences loads switches from /settings and applies them', async () => {
+      const { api } = await import('../lib/api')
+      const getSpy = vi.spyOn(api, 'get').mockResolvedValueOnce({
+        notifications: {
+          'Agent Complete': true,
+          'Agent Failed': false,
+          'Agent Needs Input': false,
+          'Approval Needed': true,
+        },
+      })
+
+      await useNotificationStore.getState().refreshNotificationPreferences()
+      getSpy.mockRestore()
+
+      const store = useNotificationStore.getState()
+      store.addNotification({ name: 'worker-ok', source: 'claude-code' }, 'running', 'completed')
+      store.addNotification({ name: 'worker-err', source: 'claude-code' }, 'running', 'failed')
+      store.addNotification({ name: 'worker-q', source: 'claude-code' }, 'running', 'agent_needs_input')
+
+      const s = useNotificationStore.getState()
+      expect(s.notifications).toHaveLength(1)
+      expect(s.notifications[0].agentName).toBe('worker-ok')
     })
   })
 })

@@ -4716,7 +4716,7 @@ describe('ChatPanel', () => {
         await waitFor(() => {
           expect(screen.queryByTestId('live-chat-view')).toBeNull()
         })
-        expect(screen.getByText('Sure, let us split the token helper.')).toBeInTheDocument()
+        expect(await screen.findByText('Sure, let us split the token helper.')).toBeInTheDocument()
         expect(useAppStore.getState().defaultChatModel).toBe('claude')
 
         // Clicking the same external chat again offers to reopen the continued tab

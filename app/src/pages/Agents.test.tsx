@@ -826,7 +826,7 @@ describe('Agents page - page-level subtitle', () => {
     await waitFor(() => {
       expect(screen.getByTestId('agents-page-subtitle')).toBeInTheDocument()
     })
-    expect(screen.getByTestId('agents-page-subtitle')).toHaveTextContent(/workers you send off to run jobs/i)
+    expect(screen.getByTestId('agents-page-subtitle')).toHaveTextContent('It goes and gets what it needs')
     expect(screen.getByTestId('agents-page-subtitle')).toHaveTextContent('Add them here or tell an AI to in chat.')
   })
 

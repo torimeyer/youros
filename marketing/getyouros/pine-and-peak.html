@@ -440,6 +440,10 @@
     cursor: not-allowed;
   }
 
+  .day-cell.is-unavailable.is-checkout-eligible {
+    cursor: pointer;
+  }
+
   .day-cell.is-unavailable .day-num {
     text-decoration: line-through;
     opacity: 0.85;
@@ -735,7 +739,7 @@
     <div class="hero-strip">
       <div>
         <h1>Reserve your mountain getaway</h1>
-        <p>Pick a cabin and choose your arrival and departure dates. Reserved dates lock automatically across all guests.</p>
+        <p>Pick a cabin and choose your arrival and departure dates. Demo reservations are saved locally in this browser and block overlapping dates on the calendar.</p>
       </div>
     </div>
 
@@ -1096,6 +1100,27 @@
   function handleDayClick(iso, unavailable) {
     var cabin = getCabin(selectedCabinId);
     var existing = bookings[selectedCabinId] || [];
+    var selectingCheckOut = Boolean(checkIn && !checkOut && iso > checkIn);
+
+    if (selectingCheckOut) {
+      if (hasOverlap(existing, checkIn, iso)) {
+        showError(
+          "Dates unavailable (already reserved)",
+          cabin.name + " already has a reservation overlapping " + formatShort(checkIn) + " to " + formatShort(iso) + ". Please choose open dates."
+        );
+        checkIn = null;
+        checkOut = null;
+        renderCalendar();
+        renderSummary();
+        return;
+      }
+
+      hideBanners();
+      checkOut = iso;
+      renderCalendar();
+      renderSummary();
+      return;
+    }
 
     if (unavailable) {
       showError(
@@ -1106,36 +1131,8 @@
     }
 
     hideBanners();
-
-    if (!checkIn || (checkIn && checkOut)) {
-      checkIn = iso;
-      checkOut = null;
-      renderCalendar();
-      renderSummary();
-      return;
-    }
-
-    if (iso <= checkIn) {
-      checkIn = iso;
-      checkOut = null;
-      renderCalendar();
-      renderSummary();
-      return;
-    }
-
-    if (hasOverlap(existing, checkIn, iso)) {
-      showError(
-        "Dates unavailable (already reserved)",
-        cabin.name + " already has a reservation overlapping " + formatShort(checkIn) + " to " + formatShort(iso) + ". Please choose open dates."
-      );
-      checkIn = null;
-      checkOut = null;
-      renderCalendar();
-      renderSummary();
-      return;
-    }
-
-    checkOut = iso;
+    checkIn = iso;
+    checkOut = null;
     renderCalendar();
     renderSummary();
   }
@@ -1159,6 +1156,8 @@
       (function (d) {
         var iso = toIso(viewYear, viewMonth, d);
         var booked = isNightBooked(existing, iso);
+        var isSelectedEdge = checkIn === iso || checkOut === iso;
+        var canCheckOutHere = Boolean(booked && checkIn && !checkOut && iso > checkIn && !hasOverlap(existing, checkIn, iso));
         var btn = document.createElement("button");
         btn.type = "button";
         btn.className = "day-cell";
@@ -1168,23 +1167,29 @@
         numSpan.textContent = String(d);
         btn.appendChild(numSpan);
 
-        if (booked) {
+        if (isSelectedEdge) {
+          btn.classList.add("is-edge");
+          btn.setAttribute("aria-label", formatShort(iso) + (checkIn === iso ? ", selected check-in" : ", selected check-out"));
+          var edgeSub = document.createElement("span");
+          edgeSub.className = "day-sub";
+          edgeSub.textContent = checkIn === iso ? "In" : "Out";
+          btn.appendChild(edgeSub);
+        } else if (booked) {
           btn.classList.add("is-unavailable");
-          btn.setAttribute("aria-disabled", "true");
-          btn.setAttribute("aria-label", formatShort(iso) + ", unavailable, already reserved");
+          if (canCheckOutHere) {
+            btn.classList.add("is-checkout-eligible");
+            btn.setAttribute("aria-label", formatShort(iso) + ", booked overnight, available for check-out");
+          } else {
+            btn.setAttribute("aria-disabled", "true");
+            btn.setAttribute("aria-label", formatShort(iso) + ", unavailable, already reserved");
+          }
           var sub = document.createElement("span");
           sub.className = "day-sub";
           sub.textContent = "Booked";
           btn.appendChild(sub);
         } else {
           btn.setAttribute("aria-label", formatShort(iso) + ", available");
-          if (checkIn === iso || checkOut === iso) {
-            btn.classList.add("is-edge");
-            var edgeSub = document.createElement("span");
-            edgeSub.className = "day-sub";
-            edgeSub.textContent = checkIn === iso ? "In" : "Out";
-            btn.appendChild(edgeSub);
-          } else if (checkIn && checkOut && iso > checkIn && iso < checkOut) {
+          if (checkIn && checkOut && iso > checkIn && iso < checkOut) {
             btn.classList.add("is-in-range");
           }
         }

@@ -328,7 +328,13 @@ def set_notification_hook(hook: NotificationHook | None) -> None:
 
 
 def _dispatch_approval_notification(public_record: dict[str, Any]) -> None:
-    """Best-effort, non-blocking notification when a new approval is requested."""
+    """Best-effort, non-blocking notification when a new approval is requested.
+
+    Respects the user's ``Approval Needed`` notification switch before sending
+    phone/push/desktop alerts. Mandatory in-app approval records remain stored
+    in ``_pending`` regardless of alert preferences so approval cards in chat
+    always stay visible.
+    """
     hook = _notify_hook
     if hook is not None:
         try:
@@ -340,6 +346,14 @@ def _dispatch_approval_notification(public_record: dict[str, Any]) -> None:
     # Avoid real push network calls or touching ~/.youros/push_subscriptions.json during unit tests.
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return
+
+    try:
+        from services.notifications import is_notification_type_enabled
+
+        if not is_notification_type_enabled("approval_needed"):
+            return
+    except Exception as exc:
+        logger.debug("Approval notification preference check failed: %s", exc)
 
     try:
         from services.push import push_service
