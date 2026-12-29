@@ -48,6 +48,17 @@ describe('Typography root scale and light-mode dark-button contrast', () => {
     expect(css).toMatch(/html\[data-font-size="large"\]\s*\{\s*font-size:\s*16px;\s*\}/)
   })
 
+  it('keeps the smallest text step at 11px or larger at every font size setting', () => {
+    const css = readFileSync(indexCssPath, 'utf8')
+    const step = css.match(/--text-xs:\s*max\(([\d.]+)rem,\s*([\d.]+)px\);/)
+    expect(step, 'Missing --text-xs with a pixel minimum').not.toBeNull()
+    const roots = [...css.matchAll(/html\[data-font-size="\w+"\]\s*\{\s*font-size:\s*([\d.]+)px;/g)].map((m) => Number(m[1]))
+    expect(roots).toHaveLength(3)
+    for (const root of roots) {
+      expect(Math.max(Number(step![1]) * root, Number(step![2]))).toBeGreaterThanOrEqual(11)
+    }
+  })
+
   it('excludes bg-black and dark neutral surfaces from light-mode .text-white and .hover:text-white overrides', () => {
     const css = readFileSync(indexCssPath, 'utf8')
 

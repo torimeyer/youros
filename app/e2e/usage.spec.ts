@@ -346,7 +346,7 @@ const plans: UsageProvidersResponse = {
   },
 }
 
-async function openUsage(page: Page, tab: (typeof TABS)[number], dark = false) {
+async function openUsage(page: Page, tab: (typeof TABS)[number], dark = false, fontSize = 'medium') {
   await ensurePinnedClock(page)
   await page.route('**/api/costs?*', (route) => route.fulfill({ json: costs }))
   await page.route('**/api/costs/savings*', (route) =>
@@ -373,7 +373,7 @@ async function openUsage(page: Page, tab: (typeof TABS)[number], dark = false) {
     const response = await route.fetch()
     return route.fulfill({
       response,
-      json: { ...(await response.json()), onboarded: true, dark_mode: dark },
+      json: { ...(await response.json()), onboarded: true, dark_mode: dark, font_size: fontSize },
     })
   })
   await page.goto(`/costs?tab=${tab}`)
@@ -483,6 +483,32 @@ test('phone inputs use 16px text so Safari does not zoom in', async ({ page }) =
     await expect(page.getByTestId(id)).toHaveCSS('font-size', '16px')
   }
 })
+
+for (const fontSize of ['small', 'large'] as const) {
+  test(`no text drops below 11px or runs off a phone at the ${fontSize} text setting`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.addInitScript((size) => localStorage.setItem('myos-font-size', size), fontSize)
+    for (const tab of TABS) {
+      await openUsage(page, tab, false, fontSize)
+      await expect(page.locator('html')).toHaveAttribute('data-font-size', fontSize)
+      const problems = await panel(page).evaluate((root) => {
+        const found: string[] = []
+        const width = document.documentElement.clientWidth
+        for (const el of root.querySelectorAll('*')) {
+          const r = el.getBoundingClientRect()
+          const text = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent?.trim())
+          if (!text || r.width <= 1 || el.classList.contains('material-symbols-outlined')) continue
+          const label = el.textContent!.trim().slice(0, 60)
+          if (parseFloat(getComputedStyle(el).fontSize) < 11) found.push(`small text: ${label}`)
+          if (!el.closest('.overflow-x-auto') && r.right > width + 1) found.push(`off screen: ${label}`)
+        }
+        return found
+      })
+      expect(problems, tab).toEqual([])
+      await page.unrouteAll({ behavior: 'ignoreErrors' })
+    }
+  })
+}
 
 test('arrow keys move between tabs on desktop and 390x844 phone and the address follows', async ({ page }) => {
   for (const vp of [

@@ -44,6 +44,10 @@
   --color-text-primary: #18181b;
   --color-text-secondary: #52525b;
   --color-text-muted: #a1a1aa;
+
+  /* Smallest text step. It follows the font size setting but never drops below
+     11px, which 0.75rem would at the Small (13px) and Medium (14px) settings. */
+  --text-xs: max(0.75rem, 11px);
 }
 
 html {
