@@ -151,6 +151,8 @@ async def test_stop_leaves_nothing_running(agy):
     agy.mode("hang")
     task = asyncio.create_task(say([user("hi")]))
     while not agy.prompts():
+        if task.done():
+            await task  # it never started: say why instead of waiting forever
         await asyncio.sleep(0.02)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
