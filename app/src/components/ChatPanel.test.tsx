@@ -5364,6 +5364,29 @@ describe('ChatPanel', () => {
         expect(screen.getByTestId('live-chat-view')).toHaveTextContent('old outside')
       })
 
+      it('to a chat that is gone leaves the address even when older chats were already loading', async () => {
+        let resolveOlder = (_: unknown) => {}
+        const olderPromise = new Promise((resolve) => { resolveOlder = resolve })
+        const { api } = await import('../lib/api')
+        const get = vi.mocked(api.get)
+        const before = get.getMockImplementation()
+        restore = () => { if (before) get.mockImplementation(before) }
+        get.mockImplementation(((path: string) => {
+          if (path === '/chat/history') return new Promise((resolve) => { historyArrives = resolve })
+          if (path === '/sessions/chats') return Promise.resolve({ chats: [outside('recent')], unavailable: [] })
+          if (path.startsWith('/sessions/chats?')) return olderPromise
+          if (path.startsWith('/sessions/chats/')) return new Promise(() => {})
+          return Promise.resolve({})
+        }) as never)
+        render(<StrictMode><MemoryRouter initialEntries={['/chat?live=codex:old']}><ChatPanel fullPage /><Address /></MemoryRouter></StrictMode>)
+        await screen.findByTestId('external-chat-codex:recent')
+        // Older chats are currently loading for ?live=codex:old; user clicks a dead ?live= link while loadingOlder is true.
+        fireEvent.click(screen.getByText('a dead link'))
+        expect(address()).toBe('/chat?live=codex:deleted')
+        await act(async () => resolveOlder({ chats: [outside('old')] }))
+        await waitFor(() => expect(address()).toBe('/chat'))
+      })
+
       it('gives way to a suggestion the person tapped while waiting for it', async () => {
         await open('/chat?tab=beta')
         fireEvent.click(screen.getByText('Catch me up'))

@@ -37,6 +37,7 @@ import { useWebSocket, type WSMessage } from '../hooks/useWebSocket'
 import { apiFetch } from '../lib/remoteCsrf'
 import { getServerOrigin, isNativeIos } from '../lib/serverOrigin'
 import { isDemoMode, useDemoMode } from '../lib/demoMode'
+import { privacyEpoch } from '../lib/privacyEpoch'
 import { createDemoChatTurn } from '../lib/demoFixtures'
 import { renderMarkdown, renderTextWithMarkdown } from '../lib/markdown'
 import { PRReviewCard, type PRReviewData } from './PRReviewCard'
@@ -98,6 +99,10 @@ function getActiveChatCacheOrigin(): string | null {
 
 function getChatCacheKeyForOrigin(origin: string): string {
   return origin === 'local' ? CHAT_CACHE_KEY : `${CHAT_CACHE_PREFIX}${origin}`
+}
+
+function getChatCacheTabIdKeyForOrigin(origin: string): string {
+  return `${CHAT_CACHE_PREFIX}tabId:${origin}`
 }
 
 function clearAllChatCacheKeys(): void {
@@ -1284,7 +1289,7 @@ function ChatSelectionQueryBridge({
       onSelectExternalChat(match.key)
       done()
     } else if (here.older === 'not asked') {
-      here.older = 'asked'
+      here.older = loadingOlder ? 'loading' : 'asked'
       if (!onNeedDays(LINK_LOOKS_BACK_DAYS)) done()
     } else if (loadingOlder) {
       here.older = 'loading'
@@ -1578,6 +1583,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // First paint reads cached messages from localStorage (scoped by Mac origin)
   // so the panel is never blank, then hydrateChatHistory below fetches the
   // authoritative copy from the server and replaces it.
+  // Tracks a temporary random ID created for a cached opening tab when no
+  // saved server tab ID was persisted in localStorage yet, so typing a draft
+  // before /chat/history arrives re-points to the matching server tab instead
+  // of forking a duplicate chat.
+  const cachedOpeningTabIdRef = useRef<string | null>(null)
   const [tabs, setTabs] = useState<ChatTab[]>(() => {
     try {
       const origin = getActiveChatCacheOrigin()
@@ -1587,6 +1597,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       const cacheKey = getChatCacheKeyForOrigin(origin)
       const saved = safeChatLsGet(cacheKey)
       let msgs: Message[] = []
+      let savedTabId: string | null = safeChatLsGet(getChatCacheTabIdKeyForOrigin(origin))
       if (saved) {
         const parsed = JSON.parse(saved)
         if (origin === 'local') {
@@ -1599,6 +1610,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             Array.isArray(parsed.messages)
           ) {
             msgs = normalizeMessages(parsed.messages)
+            if (typeof parsed.tabId === 'string' && parsed.tabId.trim()) {
+              savedTabId = parsed.tabId.trim()
+            }
           }
         } else if (
           parsed &&
@@ -1607,11 +1621,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           Array.isArray(parsed.messages)
         ) {
           msgs = normalizeMessages(parsed.messages)
+          if (typeof parsed.tabId === 'string' && parsed.tabId.trim()) {
+            savedTabId = parsed.tabId.trim()
+          }
         } else {
           safeChatLsRemove(cacheKey)
         }
       }
-      const firstTab: ChatTab = { id: genId(), name: deriveTabName(msgs), messages: msgs }
+      const tabId = savedTabId && savedTabId.trim() ? savedTabId.trim() : genId()
+      if (!savedTabId && msgs.length > 0) {
+        cachedOpeningTabIdRef.current = tabId
+      }
+      const firstTab: ChatTab = { id: tabId, name: deriveTabName(msgs), messages: msgs }
       return [firstTab]
     } catch {
       return [{ id: genId(), name: 'New Chat', messages: [] }]
@@ -1986,19 +2007,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
   }, [continueMenuOpen])
 
-  // Id of the assistant bubble currently receiving streaming tokens.
-  // During a single-model reply this stays null so the token handler
-  // falls back to the append-to-last-assistant path. During a multi-AI
-  // exchange this points at the freshly created bubble for the model
-  // that is currently speaking, and is updated on every
-  // multi_ai_turn_start so tokens never leak into the wrong bubble.
-  // Held in a ref so updating it does not re-run the lastMessage
-  // effect, which would otherwise loop on the same event.
-  const currentBubbleIdRef = useRef<string | null>(null)
+  // Per-tab id of the assistant bubble currently receiving streaming tokens.
+  // Kept per chat so switching tabs never wipes a background group reply's
+  // bubble routing.
+  const currentBubbleIdByTabRef = useRef<Record<string, string | null>>({})
   // Turn queue: if a second message is sent while the first is still
   // streaming, it goes here and fires after the done event clears the
   // in-flight flag. Prevents two simultaneous turns from colliding on
-  // the shared currentBubbleIdRef and routing tokens to the wrong bubble.
+  // the shared bubble pointer and routing tokens to the wrong bubble.
   // Kept per chat, so switching chats never throws a waiting message away.
   const turnQueuesRef = useRef<Record<string, QueuedMessage[]>>({})
   const turnInFlightRef = useRef(false)
@@ -2006,19 +2022,53 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // call it without capturing a stale closure.
   const sendMessageRef = useRef<(text: string, options?: { queued?: QueuedMessage; note?: string; followUpOf?: string }) => void>(() => {})
   const tackKeyHandlerRef = useRef<((e: React.KeyboardEvent) => boolean) | null>(null)
-  // Maps model name ("claude", "gemini") to the bubble id currently
-  // receiving that model's tokens. Populated on multi_ai_turn_start and
-  // cleared on multi_ai_turn_end. Used by parallel broadcast fan-out:
-  // when the backend sends a token frame with a `model` field, we route
-  // the text into the bubble that matches, rather than the most recently
-  // opened bubble. Without this map, two parallel streams would collide
-  // inside a single bubble.
-  const bubbleIdByModelRef = useRef<Map<string, string>>(new Map())
-  // State-backed mirror of bubbleIdByModelRef so bubble renders can show
-  // a thinking indicator for every model currently in flight, not just
-  // the most recently opened bubble. Populated on multi_ai_turn_start,
-  // cleared on multi_ai_turn_end. Drives the parallel thinking-dots
-  // render path for the All pill.
+  // Per-tab map from model name ("claude", "gemini") to the bubble id
+  // currently receiving that model's tokens. Populated on multi_ai_turn_start
+  // and cleared on multi_ai_turn_end / turn completion / tab close.
+  const bubbleIdByModelByTabRef = useRef<Record<string, Map<string, string>>>({})
+  const getBubbleMapForTab = (tabId: string): Map<string, string> => {
+    let map = bubbleIdByModelByTabRef.current[tabId]
+    if (!map) {
+      map = new Map()
+      bubbleIdByModelByTabRef.current[tabId] = map
+    }
+    return map
+  }
+  const clearBubbleTrackingForTab = (tabId: string) => {
+    delete currentBubbleIdByTabRef.current[tabId]
+    delete bubbleIdByModelByTabRef.current[tabId]
+  }
+  const findBubbleIndexForTab = (
+    msgs: Message[],
+    tabId: string,
+    model?: string,
+  ): number => {
+    const normalizedModel = model?.trim().toLowerCase()
+    const map = bubbleIdByModelByTabRef.current[tabId]
+    const mappedId =
+      (model && map?.get(model)) ||
+      (normalizedModel && map?.get(normalizedModel)) ||
+      undefined
+    if (mappedId) {
+      const idx = msgs.findIndex(m => m.id === mappedId)
+      if (idx !== -1) return idx
+    }
+    if (normalizedModel) {
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        if (msgs[i].role === 'assistant' && msgs[i].model?.trim().toLowerCase() === normalizedModel) {
+          return i
+        }
+      }
+    }
+    const currentId = currentBubbleIdByTabRef.current[tabId]
+    if (currentId) {
+      const idx = msgs.findIndex(m => m.id === currentId)
+      if (idx !== -1) return idx
+    }
+    return msgs.length - 1
+  }
+  // State-backed mirror of the active tab's bubbleIdByModelByTabRef so bubble
+  // renders can show a thinking indicator for every model currently in flight.
   const [activeStreamingBubbleIds, setActiveStreamingBubbleIds] = useState<Set<string>>(new Set())
   const [replyingTo, setReplyingTo] = useState<string | null>(null)
   // Set of thread root ids that are currently collapsed.
@@ -2066,10 +2116,41 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (serverTabs.length === 0) return
     const { writing, tabIds } = draftsRef.current
     const open = activeTabIdRef.current
+    const cachedOpeningId = cachedOpeningTabIdRef.current
+    cachedOpeningTabIdRef.current = null
+    // If the opening tab was hydrated from cached messages under a temporary
+    // random ID (no saved tabId yet) and the user only typed a draft without
+    // sending/renaming/archiving, re-point it to the matching server tab
+    // instead of forking a duplicate chat.
+    let matchedCachedServerId: string | null = null
+    if (cachedOpeningId && open === cachedOpeningId && !usedHereRef.current.has(open)) {
+      const openTab = tabsRef.current.find(t => t.id === open)
+      const cachedMsgIds = new Set((openTab?.messages ?? []).map(m => m.id).filter(Boolean))
+      if (cachedMsgIds.size > 0) {
+        const activeServer = serverTabs.find(t => t.id === data.active_tab_id && t.messages.some(m => cachedMsgIds.has(m.id)))
+        const anyServer = activeServer ?? serverTabs.find(t => t.messages.some(m => cachedMsgIds.has(m.id)))
+        if (anyServer && !(anyServer.id in closedTabIdsRef.current)) {
+          matchedCachedServerId = anyServer.id
+        }
+      }
+    }
     const used = new Set([...usedHereRef.current, ...tabIds, ...(writing ? [open] : [])])
+    if (matchedCachedServerId) {
+      used.delete(open)
+      setDraftByTab(prev => {
+        if (!(open in prev)) return prev
+        const next = { ...prev, [matchedCachedServerId!]: prev[open] }
+        delete next[open]
+        return next
+      })
+    }
     setTabs(prev => mergeServerHistoryTabs(
       prev.filter(t => used.has(t.id)), serverTabs, closedTabIdsRef.current, streamingByTabRef.current,
     ))
+    if (matchedCachedServerId) {
+      setActiveTabId(matchedCachedServerId)
+      return
+    }
     const isThere = (id?: string) => Boolean(id) && !(id! in closedTabIdsRef.current) && (used.has(id!) || serverTabs.some(t => t.id === id))
     if (isThere(open) && (used.has(open) || picksRef.current !== picksBefore)) return
     setActiveTabId(isThere(data.active_tab_id) ? data.active_tab_id! : (serverTabs.find(t => isThere(t.id)) ?? serverTabs[0]).id)
@@ -2080,6 +2161,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     Object.values(rejoinTimersRef.current).forEach(clearTimeout)
     rejoinTimersRef.current = {}
     replyIdByTabRef.current = {}
+    stoppedRepliesRef.current.clear()
+    currentBubbleIdByTabRef.current = {}
+    bubbleIdByModelByTabRef.current = {}
     pendingCancelAcksRef.current.clear()
     usedHereRef.current.clear()
     setPlanToAnswer({})
@@ -2369,7 +2453,17 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     send({ type: 'rejoin', tab_id: tabId, assistant_message_id: name })
   }
 
+  const clearRejoinTimer = (tabId: string) => {
+    const existing = rejoinTimersRef.current[tabId]
+    if (existing !== undefined) {
+      clearTimeout(existing)
+      delete rejoinTimersRef.current[tabId]
+    }
+  }
+
   const endTurn = (tabId: string) => {
+    clearRejoinTimer(tabId)
+    clearBubbleTrackingForTab(tabId)
     setTabStreaming(tabId, false)
     setTabQueued(tabId, false)
     setTabAwaitingServer(tabId, false)
@@ -2380,19 +2474,48 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setLiveElapsedSec(null)
       setMultiAiStatus(null)
       setActiveStreamingBubbleIds(new Set())
-      currentBubbleIdRef.current = null
-      bubbleIdByModelRef.current.clear()
     }
   }
 
   const handleRejoin = (
     tabId: string,
     reply: { running: boolean; live?: boolean; message_id?: string; text?: string; plan?: { id: string; plan: string } },
+    topLevelReplyId?: string,
   ) => {
+    if (!reply) return
     if (!streamingByTabRef.current[tabId] && !queuedByTabRef.current[tabId]) return
+    const rejoinReplyId = topLevelReplyId || reply.message_id
+    if (rejoinReplyId && stoppedRepliesRef.current.has(rejoinReplyId)) return
+    if (reply.message_id && stoppedRepliesRef.current.has(reply.message_id)) return
+    const waitingFor = replyIdByTabRef.current[tabId]
+    if (waitingFor) {
+      if (topLevelReplyId) {
+        if (
+          topLevelReplyId !== waitingFor &&
+          !topLevelReplyId.startsWith(`${waitingFor}-`) &&
+          reply.message_id !== waitingFor
+        ) {
+          return
+        }
+      } else if (reply.message_id) {
+        // Without a top-level reply_id (older servers), allow group-reply name
+        // discovery (running && !live) when the reply wasn't stopped; otherwise
+        // require a match with the reply we are waiting for.
+        if (
+          !(reply.running && !reply.live) &&
+          reply.message_id !== waitingFor &&
+          !reply.message_id.startsWith(`${waitingFor}-`)
+        ) {
+          return
+        }
+      }
+    }
     // The computer knows the reply's name. A group reply shows it as several bubbles.
-    if (reply.message_id) replyIdByTabRef.current[tabId] = reply.message_id
+    if (reply.message_id && !stoppedRepliesRef.current.has(reply.message_id)) {
+      replyIdByTabRef.current[tabId] = reply.message_id
+    }
     if (reply.running && reply.live) {
+      clearRejoinTimer(tabId)
       // Everything written so far. New words follow as usual.
       setMessagesForTab(tabId, prev => prev.some(m => m.id === reply.message_id)
         ? prev.map(m => m.id === reply.message_id ? { ...m, content: reply.text ?? m.content, isError: undefined } : m)
@@ -2401,6 +2524,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
     if (reply.running) {
       // Several assistants are answering at once. Wait for all of them.
+      clearRejoinTimer(tabId)
       rejoinTimersRef.current[tabId] = setTimeout(() => rejoinReply(tabId), 3000)
       return
     }
@@ -2412,9 +2536,19 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
     // It finished while this device was away. Show the saved reply.
     const waitingId = tabsRef.current.find(t => t.id === tabId)?.messages.at(-1)?.id
+    const fromEpoch = privacyEpoch()
+    const expectedReply = replyIdByTabRef.current[tabId]
+    const isStaleRejoinFetch = () =>
+      privacyEpoch() !== fromEpoch ||
+      (!streamingByTabRef.current[tabId] && !queuedByTabRef.current[tabId]) ||
+      Boolean(
+        expectedReply &&
+          (stoppedRepliesRef.current.has(expectedReply) || replyIdByTabRef.current[tabId] !== expectedReply),
+      )
     api
       .get<ChatHistoryPayload>('/chat/history')
       .then((data) => {
+        if (isStaleRejoinFetch()) return
         const saved = (Array.isArray(data?.tabs) ? data.tabs : []).filter(t => t.id === tabId)
         endTurn(tabId)
         setTabs(prev => mergeServerHistoryTabs(prev, [...prev.filter(t => t.id !== tabId), ...saved], closedTabIdsRef.current, {})
@@ -2427,6 +2561,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           }))
       })
       .catch(() => {
+        if (isStaleRejoinFetch()) return
+        clearRejoinTimer(tabId)
         rejoinTimersRef.current[tabId] = setTimeout(() => rejoinReply(tabId), 3000)
       })
   }
@@ -2473,6 +2609,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       handleRejoin(
         lastMessage.tab_id ?? '',
         lastMessage.data as unknown as Parameters<typeof handleRejoin>[1],
+        (lastMessage as unknown as { reply_id?: string }).reply_id,
       )
       return
     }
@@ -2498,8 +2635,77 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (replyId && (stoppedRepliesRef.current.has(replyId) || (waitingFor && waitingFor !== replyId))) {
       const cancelled = (lastMessage as unknown as { cancelled?: boolean }).cancelled === true
       if (lastMessage.type === 'token') {
-        setMessagesForTab(targetTabId, prev => prev.map(m =>
-          m.id === replyId ? { ...m, content: (m.isError ? '' : m.content) + (lastMessage.data as string), isError: undefined } : m))
+        const tokenModel = (lastMessage as unknown as { model?: string }).model?.trim().toLowerCase()
+        const mappedId = tokenModel ? bubbleIdByModelByTabRef.current[targetTabId]?.get(tokenModel) : undefined
+        setMessagesForTab(targetTabId, prev => prev.map(m => {
+          const matches =
+            (mappedId && m.id === mappedId) ||
+            (tokenModel
+              ? (m.id === replyId || m.id.startsWith(`${replyId}-`)) && m.model?.trim().toLowerCase() === tokenModel
+              : m.id === replyId)
+          return matches
+            ? { ...m, content: (m.isError ? '' : m.content) + (lastMessage.data as string), isError: undefined }
+            : m
+        }))
+      } else if (lastMessage.type === 'tool_result') {
+        const data = lastMessage.data as unknown as {
+          id: string
+          result: string
+          actor?: string
+          delegated_by?: string
+        }
+        const actor =
+          typeof data?.actor === 'string' && data.actor.trim()
+            ? data.actor.trim().toLowerCase()
+            : undefined
+        const delegatedBy =
+          typeof data?.delegated_by === 'string' && data.delegated_by.trim()
+            ? data.delegated_by.trim().toLowerCase()
+            : undefined
+        let matchedToolName: string | undefined
+        setMessagesForTab(targetTabId, prev => {
+          const ownerIdx = prev.findIndex(
+            m => m.role === 'assistant' && m.toolCalls?.some(tc => tc.id === data.id),
+          )
+          if (ownerIdx === -1) return prev
+          const updated = [...prev]
+          const target = updated[ownerIdx]
+          const calls = target.toolCalls!.map(tc => {
+            if (tc.id === data.id) {
+              matchedToolName = tc.tool
+              return {
+                ...tc,
+                result: data.result,
+                ...(actor && !tc.actor ? { actor } : {}),
+                ...(delegatedBy && !tc.delegatedBy ? { delegatedBy } : {}),
+              }
+            }
+            return tc
+          })
+          updated[ownerIdx] = {
+            ...target,
+            toolCalls: calls,
+            execution_providers: appendExecutionProvider(target.execution_providers, actor),
+          }
+          return updated
+        })
+        if (
+          matchedToolName === 'create_calendar_event' &&
+          typeof data.result === 'string' &&
+          data.result.startsWith('Created calendar event')
+        ) {
+          bumpCalendar()
+        }
+      } else if (lastMessage.type === 'memory_added') {
+        useMemoryToastStore.getState().trigger(lastMessage.data as string)
+        setMemoryRefreshKey(k => k + 1)
+      } else if (lastMessage.type === 'memory_removed') {
+        useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
+        setMemoryRefreshKey(k => k + 1)
+      } else if (lastMessage.type === 'memory_remove_ambiguous') {
+        useMemoryToastStore.getState().triggerForgotAmbiguous(lastMessage.data as unknown as string[])
+      } else if (lastMessage.type === 'memory_remove_failed') {
+        useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
       } else if (lastMessage.type === 'done' && cancelled && stillRunning && !waitingFor && !stoppedRepliesRef.current.has(stillRunning)) {
         // What was stopped had already ended, and another reply is running
         // here. Show that one, so it can be stopped too.
@@ -2509,7 +2715,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         rejoinReply(targetTabId)
       }
       if (lastMessage.type === 'done' && cancelled) heardAboutStop(targetTabId)
-      if (!lastMessage.type.startsWith('memory_') && lastMessage.type !== 'tool_result') return
+      return
     }
 
     if (lastMessage.type === 'plan_banner') {
@@ -2530,7 +2736,15 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       (lastMessage as unknown as { cancelled?: boolean }).cancelled === true
     ) {
       // An older computer does not say which reply it means, so count.
-      if (heardAboutStop(targetTabId)) return
+      if (heardAboutStop(targetTabId)) {
+        if (stillRunning && !waitingFor && !stoppedRepliesRef.current.has(stillRunning)) {
+          setTabStreaming(targetTabId, true)
+          replyIdByTabRef.current[targetTabId] = stillRunning
+          streamingByTabRef.current = { ...streamingByTabRef.current, [targetTabId]: true }
+          rejoinReply(targetTabId)
+        }
+        return
+      }
     }
 
     // The server has spoken for this turn. Drop the instant-dots gate and
@@ -2636,10 +2850,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         .toLowerCase()
       setTabModel(targetTabId, normalizedProvider || null)
       const frameModel = (lastMessage as unknown as { model?: string }).model?.toLowerCase()
+      const tabBubbleMap = bubbleIdByModelByTabRef.current[targetTabId]
       const routedBubbleId =
-        (frameModel && bubbleIdByModelRef.current.get(frameModel)) ||
-        (normalizedProvider && bubbleIdByModelRef.current.get(normalizedProvider)) ||
-        currentBubbleIdRef.current ||
+        (frameModel && tabBubbleMap?.get(frameModel)) ||
+        (normalizedProvider && tabBubbleMap?.get(normalizedProvider)) ||
+        currentBubbleIdByTabRef.current[targetTabId] ||
         undefined
       setMessages(prev => applyModelLabelUpdate(prev, routedBubbleId))
     } else if (lastMessage.type === 'template_matched') {
@@ -2669,9 +2884,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // opened bubble. Without this, two parallel streams collide
       // inside one bubble and the other bubble stays blank.
       const tokenModel = (lastMessage as unknown as { model?: string }).model
+      const tabBubbleMap = bubbleIdByModelByTabRef.current[targetTabId]
       const routedBubbleId =
-        (tokenModel && bubbleIdByModelRef.current.get(tokenModel)) ||
-        currentBubbleIdRef.current
+        (tokenModel && (tabBubbleMap?.get(tokenModel) || tabBubbleMap?.get(tokenModel.trim().toLowerCase()))) ||
+        currentBubbleIdByTabRef.current[targetTabId] ||
+        null
       setMessages(prev => {
         // When a multi-AI turn is active, route the token into the
         // bubble for the speaker so the tokens never bleed into a
@@ -2696,9 +2913,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           })
         }
         const updated = [...prev]
-        const last = updated[updated.length - 1]
+        const targetIdx = findBubbleIndexForTab(updated, targetTabId, tokenModel)
+        const last = updated[targetIdx]
         if (last && last.role === 'assistant') {
-          // Cancel any pending Done. grace timer for the last bubble.
+          // Cancel any pending Done. grace timer for the target bubble.
           const existingTimer = doneGraceTimersRef.current.get(last.id)
           if (existingTimer !== undefined) {
             clearTimeout(existingTimer)
@@ -2711,7 +2929,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           // model DID produce content. Clear the error state and reset
           // content so the real text replaces the error message.
           const baseContent = last.isError ? '' : last.content
-          updated[updated.length - 1] = {
+          updated[targetIdx] = {
             ...last,
             content: baseContent + lastMessage.data,
             isError: undefined,
@@ -2724,7 +2942,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // remove it so the "Done." label disappears and the text shows instead.
       setConfirmedDoneIds(prev => {
         if (prev.size === 0) return prev
-        const bubbleId = currentBubbleIdRef.current
+        const bubbleId = routedBubbleId ?? currentBubbleIdByTabRef.current[targetTabId]
         if (bubbleId) {
           // Multi-AI path: remove the specific bubble.
           if (prev.has(bubbleId)) {
@@ -2789,9 +3007,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // render side by side from the first commit. If that placeholder
       // already exists, reuse it instead of pushing a new bubble. This
       // keeps the two optimistic bubbles stable while tokens arrive.
-      const existingBubbleId = bubbleIdByModelRef.current.get(data.model)
+      const tabBubbleMap = getBubbleMapForTab(targetTabId)
+      const existingBubbleId = tabBubbleMap.get(data.model)
       if (existingBubbleId) {
-        currentBubbleIdRef.current = existingBubbleId
+        currentBubbleIdByTabRef.current[targetTabId] = existingBubbleId
         setActiveStreamingBubbleIds(prev => {
           if (prev.has(existingBubbleId)) return prev
           const next = new Set(prev)
@@ -2809,7 +3028,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         : undefined
       const turnModelLabel =
         resolveModelDisplayLabel(normalizedTurnModel, turnModelId) ?? undefined
-      const canReusePlaceholder = bubbleIdByModelRef.current.size === 0
+      const canReusePlaceholder = tabBubbleMap.size === 0
       setMessages(prev => {
         const last = prev[prev.length - 1]
         if (
@@ -2844,8 +3063,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           },
         ]
       })
-      currentBubbleIdRef.current = newBubbleId
-      bubbleIdByModelRef.current.set(data.model, newBubbleId)
+      currentBubbleIdByTabRef.current[targetTabId] = newBubbleId
+      tabBubbleMap.set(data.model, newBubbleId)
       setActiveStreamingBubbleIds(prev => {
         const next = new Set(prev)
         next.add(newBubbleId)
@@ -2858,8 +3077,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // turn_end is dropped, which is the safe behavior.
       const endData = lastMessage.data as unknown as { model?: string }
       if (endData?.model) {
-        const endedBubbleId = bubbleIdByModelRef.current.get(endData.model)
-        bubbleIdByModelRef.current.delete(endData.model)
+        const tabBubbleMap = bubbleIdByModelByTabRef.current[targetTabId]
+        const endedBubbleId = tabBubbleMap?.get(endData.model)
+        tabBubbleMap?.delete(endData.model)
         if (endedBubbleId) {
           setActiveStreamingBubbleIds(prev => {
             if (!prev.has(endedBubbleId)) return prev
@@ -2869,7 +3089,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           })
         }
       }
-      currentBubbleIdRef.current = null
+      currentBubbleIdByTabRef.current[targetTabId] = null
     } else if (lastMessage.type === 'pr_review') {
       const reviewData = lastMessage.data as unknown as PRReviewData
       setIsStreaming(false)
@@ -2959,7 +3179,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // turn_start fired second. Falls back to the last assistant
       // bubble for the single-model path where no model tag is sent.
       const toolModel = (lastMessage as unknown as { model?: string }).model
-      const routedBubbleId = toolModel ? bubbleIdByModelRef.current.get(toolModel) : undefined
+      const routedBubbleId = toolModel ? bubbleIdByModelByTabRef.current[targetTabId]?.get(toolModel) : undefined
       setMessages(prev => {
         const updated = [...prev]
         let idx = updated.length - 1
@@ -3010,7 +3230,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     } else if (lastMessage.type === 'mcp_tool_use') {
       const data = lastMessage.data as unknown as { tool: string; server: string; input: Record<string, unknown>; id: string }
       const toolModel = (lastMessage as unknown as { model?: string }).model
-      const routedBubbleId = toolModel ? bubbleIdByModelRef.current.get(toolModel) : undefined
+      const routedBubbleId = toolModel ? bubbleIdByModelByTabRef.current[targetTabId]?.get(toolModel) : undefined
       setMessages(prev => {
         const updated = [...prev]
         let idx = updated.length - 1
@@ -3143,7 +3363,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           ? data.actor.trim().toLowerCase()
           : undefined
       const frameModel = (lastMessage as unknown as { model?: string }).model
-      const routedBubbleId = frameModel ? bubbleIdByModelRef.current.get(frameModel) : undefined
+      const routedBubbleId = frameModel ? bubbleIdByModelByTabRef.current[targetTabId]?.get(frameModel) : undefined
       if (actor) {
         setMessages(prev => {
           const updated = [...prev]
@@ -3316,11 +3536,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // before done, but if the backend ever drops it the pill must
       // still go away when the stream ends.
       setMultiAiStatus(null)
-      currentBubbleIdRef.current = null
-      // Clear per-model tracking so stale thinking indicators from a
-      // stream that did not emit a proper turn_end (e.g. backend
-      // crashed mid-stream) do not leak into the next turn.
-      bubbleIdByModelRef.current.clear()
+      clearBubbleTrackingForTab(targetTabId)
       setActiveStreamingBubbleIds(new Set())
       // Mark the turn as finished. The drain useEffect below picks up
       // any queued messages when both isStreaming and placeholderAwaitingServer
@@ -3391,12 +3607,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // running. Only globally reset when the error is ungrouped
       // (single-model flow) or when it's the last outstanding model.
       const errorModel = (lastMessage as unknown as { model?: string }).model
+      const tabBubbleMap = bubbleIdByModelByTabRef.current[targetTabId]
       const targetBubbleId = errorModel
-        ? bubbleIdByModelRef.current.get(errorModel)
+        ? tabBubbleMap?.get(errorModel)
         : undefined
       const hasOtherModelStreaming =
         errorModel &&
-        Array.from(bubbleIdByModelRef.current.keys()).some(m => m !== errorModel)
+        tabBubbleMap &&
+        Array.from(tabBubbleMap.keys()).some(m => m !== errorModel)
 
       if (!hasOtherModelStreaming) {
         setTabStreaming(targetTabId, false)
@@ -3406,7 +3624,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         setTabModel(targetTabId, null)
         setTabProgress(targetTabId, null)
         setMultiAiStatus(null)
-        currentBubbleIdRef.current = null
+        clearBubbleTrackingForTab(targetTabId)
       }
       setMessages(prev => {
         const updated = [...prev]
@@ -3451,7 +3669,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           .trim()
           .toLowerCase()
         setTabModel(targetTabId, normalizedProvider || null)
-        setMessagesForTab(targetTabId, prev => applyModelLabelUpdate(prev))
+        const frameModel = (lastMessage as unknown as { model?: string }).model?.toLowerCase()
+        const tabBubbleMap = bubbleIdByModelByTabRef.current[targetTabId]
+        const routedBubbleId =
+          (frameModel && tabBubbleMap?.get(frameModel)) ||
+          (normalizedProvider && tabBubbleMap?.get(normalizedProvider)) ||
+          currentBubbleIdByTabRef.current[targetTabId] ||
+          undefined
+        setMessagesForTab(targetTabId, prev => applyModelLabelUpdate(prev, routedBubbleId))
       } else if (lastMessage.type === 'backend_active') {
         const data = lastMessage.data as unknown as { name: string; label: string }
         if (data?.name) {
@@ -3464,15 +3689,77 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         if (data?.step && data?.max_steps) {
           setTabProgress(targetTabId, { step: data.step, maxSteps: data.max_steps })
         }
+      } else if (lastMessage.type === 'multi_ai_turn_start') {
+        const data = lastMessage.data as unknown as { model: string; round: number; message_id?: string }
+        if (!data?.model) return
+        const tabBubbleMap = getBubbleMapForTab(targetTabId)
+        const existingBubbleId = tabBubbleMap.get(data.model)
+        if (existingBubbleId) {
+          currentBubbleIdByTabRef.current[targetTabId] = existingBubbleId
+          setTabStreaming(targetTabId, true)
+          return
+        }
+        const newBubbleId = data.message_id || genId()
+        const normalizedTurnModel = data.model.trim().toLowerCase()
+        const turnModelId = isPickerProvider(normalizedTurnModel)
+          ? (selectedModels[normalizedTurnModel] || undefined)
+          : undefined
+        const turnModelLabel =
+          resolveModelDisplayLabel(normalizedTurnModel, turnModelId) ?? undefined
+        const canReusePlaceholder = tabBubbleMap.size === 0
+        setMessagesForTab(targetTabId, prev => {
+          const last = prev[prev.length - 1]
+          if (
+            canReusePlaceholder &&
+            last &&
+            last.role === 'assistant' &&
+            !last.content &&
+            !last.toolCalls?.length
+          ) {
+            const reused: Message = {
+              ...last,
+              id: newBubbleId,
+              model: normalizedTurnModel,
+              ...(turnModelId ? { model_id: turnModelId } : {}),
+              ...(turnModelLabel ? { model_label: turnModelLabel } : {}),
+            }
+            return [...prev.slice(0, -1), reused]
+          }
+          const inheritedThreadId = last?.role === 'assistant' ? last?.thread_id : undefined
+          return [
+            ...prev,
+            {
+              id: newBubbleId,
+              role: 'assistant',
+              content: '',
+              model: normalizedTurnModel,
+              ...(turnModelId ? { model_id: turnModelId } : {}),
+              ...(turnModelLabel ? { model_label: turnModelLabel } : {}),
+              thread_id: inheritedThreadId,
+            },
+          ]
+        })
+        currentBubbleIdByTabRef.current[targetTabId] = newBubbleId
+        tabBubbleMap.set(data.model, newBubbleId)
+        setTabStreaming(targetTabId, true)
+      } else if (lastMessage.type === 'multi_ai_turn_end') {
+        const endData = lastMessage.data as unknown as { model?: string }
+        if (endData?.model) {
+          bubbleIdByModelByTabRef.current[targetTabId]?.delete(endData.model)
+        }
+        currentBubbleIdByTabRef.current[targetTabId] = null
       } else if (lastMessage.type === 'token') {
         setTabStreaming(targetTabId, true)
+        const tokenModel = (lastMessage as unknown as { model?: string }).model
         setMessagesForTab(targetTabId, prev => {
           const updated = [...prev]
-          const last = updated[updated.length - 1]
-          if (last && last.role === 'assistant') {
-            const baseContent = last.isError ? '' : last.content
-            updated[updated.length - 1] = {
-              ...last,
+          const targetIdx = findBubbleIndexForTab(updated, targetTabId, tokenModel)
+          const target = updated[targetIdx]
+          if (target && target.role === 'assistant') {
+            bubbleGotTokensRef.current.add(target.id)
+            const baseContent = target.isError ? '' : target.content
+            updated[targetIdx] = {
+              ...target,
               content: baseContent + (lastMessage.data as string),
               isError: undefined,
             }
@@ -3495,9 +3782,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           typeof data?.delegated_by === 'string' && data.delegated_by.trim()
             ? data.delegated_by.trim().toLowerCase()
             : undefined
+        const toolModel = (lastMessage as unknown as { model?: string }).model
         setMessagesForTab(targetTabId, prev => {
           const updated = [...prev]
-          const target = updated[updated.length - 1]
+          const targetIdx = findBubbleIndexForTab(updated, targetTabId, toolModel)
+          const target = updated[targetIdx]
           if (target && target.role === 'assistant') {
             const calls = [...(target.toolCalls ?? [])]
             calls.push({
@@ -3507,7 +3796,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               ...(actor ? { actor } : {}),
               ...(delegatedBy ? { delegatedBy } : {}),
             })
-            updated[updated.length - 1] = {
+            updated[targetIdx] = {
               ...target,
               toolCalls: calls,
               execution_providers: appendExecutionProvider(target.execution_providers, actor),
@@ -3724,10 +4013,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         setTabAwaitingServer(targetTabId, false)
         setTabProgress(targetTabId, null)
         setTabModel(targetTabId, null)
+        clearBubbleTrackingForTab(targetTabId)
       } else if (lastMessage.type === 'error') {
+        const errorModel = (lastMessage as unknown as { model?: string }).model
+        const tabBubbleMap = bubbleIdByModelByTabRef.current[targetTabId]
+        const hasOtherModelStreaming =
+          errorModel &&
+          tabBubbleMap &&
+          Array.from(tabBubbleMap.keys()).some(m => m !== errorModel)
         setMessagesForTab(targetTabId, prev => {
           const updated = [...prev]
-          const target = updated[updated.length - 1]
+          const targetIdx = findBubbleIndexForTab(updated, targetTabId, errorModel)
+          const target = updated[targetIdx]
           if (target && target.role === 'assistant') {
             const hasCategory = Boolean(
               (lastMessage as unknown as { category?: string }).category
@@ -3735,15 +4032,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             const errorContent = hasCategory
               ? String(lastMessage.data)
               : `Connection error${lastMessage.data ? `: ${lastMessage.data}` : ''}`
-            updated[updated.length - 1] = { ...target, content: errorContent, isError: true }
+            updated[targetIdx] = { ...target, content: errorContent, isError: true }
           }
           return updated
         })
-        setTabStreaming(targetTabId, false)
-        setTabQueued(targetTabId, false)
-        setTabAwaitingServer(targetTabId, false)
-        setTabProgress(targetTabId, null)
-        setTabModel(targetTabId, null)
+        if (!hasOtherModelStreaming) {
+          setTabStreaming(targetTabId, false)
+          setTabQueued(targetTabId, false)
+          setTabAwaitingServer(targetTabId, false)
+          setTabProgress(targetTabId, null)
+          setTabModel(targetTabId, null)
+          clearBubbleTrackingForTab(targetTabId)
+        }
       }
     }
   }, [lastMessage, currentModel])
@@ -3833,9 +4133,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setMultiAiStatus(null)
     setPeerChatPending(null)
     setInlinePrompt(null)
-    setActiveStreamingBubbleIds(new Set())
-    currentBubbleIdRef.current = null
-    bubbleIdByModelRef.current.clear()
+    const activeMap = bubbleIdByModelByTabRef.current[activeTabId]
+    setActiveStreamingBubbleIds(activeMap ? new Set(activeMap.values()) : new Set())
     setQueuedMessages([...(turnQueuesRef.current[activeTabId] ?? [])])
     turnInFlightRef.current = Boolean(
       streamingByTabRef.current[activeTabId] ||
@@ -3870,11 +4169,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // stale cached local messages to a newly connected Mac.
   useEffect(() => {
     let cancelled = false
+    const fromEpoch = privacyEpoch()
     const picksBefore = picksRef.current
     api
       .get<ChatHistoryPayload>('/chat/history')
       .then((data) => {
-        if (cancelled) return
+        if (cancelled || privacyEpoch() !== fromEpoch) return
         takeSavedChats(data, picksBefore)
         setHistoryHydrated(true)
       })
@@ -3893,9 +4193,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const prevConnectedRef = useRef(isConnected)
   const prevChatOpenRef = useRef(panelVisible)
   const syncHistoryFromServer = useCallback(() => {
+    const fromEpoch = privacyEpoch()
     api
       .get<ChatHistoryPayload>('/chat/history')
       .then((data) => {
+        if (privacyEpoch() !== fromEpoch) return
         const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
         if (serverTabs.length > 0) {
           setTabs(prev =>
@@ -3996,12 +4298,15 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     turnInFlightRef.current = false
     turnQueuesRef.current = {}
     forgetReplies()
+    closedTabIdsRef.current = {}
     setQueuedMessages([])
     setStreamingByTab({})
     setQueuedByTab({})
     setAwaitingServerByTab({})
     setDraftByTab({})
     setInput('')
+    setPendingImage(null)
+    setPendingAttachment(null)
     clearAllDoneGraceTimers()
 
     const freshTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
@@ -4010,11 +4315,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setHistoryHydrated(false)
 
     let cancelled = false
+    const fromEpoch = privacyEpoch()
     const picksBefore = picksRef.current
     api
       .get<ChatHistoryPayload>('/chat/history')
       .then((data) => {
-        if (cancelled) return
+        if (cancelled || privacyEpoch() !== fromEpoch) return
         takeSavedChats(data, picksBefore)
         setHistoryHydrated(true)
       })
@@ -4034,12 +4340,15 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       turnInFlightRef.current = false
       turnQueuesRef.current = {}
       forgetReplies()
+      closedTabIdsRef.current = {}
       setQueuedMessages([])
       setStreamingByTab({})
       setQueuedByTab({})
       setAwaitingServerByTab({})
       setDraftByTab({})
       setInput('')
+      setPendingImage(null)
+      setPendingAttachment(null)
       clearAllDoneGraceTimers()
       clearAllChatCacheKeys()
       const freshTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
@@ -4066,12 +4375,15 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       if (origin === 'local') {
         safeChatLsSet(cacheKey, JSON.stringify(toSave))
       } else {
-        safeChatLsSet(cacheKey, JSON.stringify({ origin, messages: toSave }))
+        safeChatLsSet(cacheKey, JSON.stringify({ origin, tabId: activeTabId, messages: toSave }))
+      }
+      if (historyHydrated && activeTabId) {
+        safeChatLsSet(getChatCacheTabIdKeyForOrigin(origin), activeTabId)
       }
     } catch {
       /* quota exceeded, skip */
     }
-  }, [messages])
+  }, [messages, activeTabId, historyHydrated])
 
   useEffect(() => {
     if (!historyHydrated || isDemoMode()) return
@@ -4680,6 +4992,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return true
     }
 
+    clearBubbleTrackingForTab(activeTabId)
     replyIdByTabRef.current[activeTabId] = assistantMessage.id
     send({
       model: wsModel,
@@ -4974,6 +5287,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       content: m.gifUrl ? `[gif:${m.gifUrl}]` : (m.content || ''),
     }))
 
+    clearBubbleTrackingForTab(activeTabId)
     replyIdByTabRef.current[activeTabId] = assistantMessage.id
     send({
       model: `@${defaultChatModel}`,
@@ -5098,6 +5412,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   const handleStopTab = (tabId: string) => {
+    clearRejoinTimer(tabId)
+    clearBubbleTrackingForTab(tabId)
     if (isDemoMode()) {
       demoTurnCancelRef.current?.()
       demoTurnCancelRef.current = null
@@ -5123,8 +5439,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setMultiAiStatus(null)
       setEtaMs(null)
       setActiveStreamingBubbleIds(new Set())
-      currentBubbleIdRef.current = null
-      bubbleIdByModelRef.current.clear()
       turnInFlightRef.current = false
       clearAllDoneGraceTimers()
     }
@@ -5272,11 +5586,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setActiveTemplate(null)
     setPeerChatPending(null)
     setActiveStreamingBubbleIds(new Set())
-    currentBubbleIdRef.current = null
-    bubbleIdByModelRef.current.clear()
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
+    setPendingImage(null)
+    setPendingAttachment(null)
   }
 
   const handleClearHistory = async () => {
@@ -5335,6 +5649,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       delete next[tabId]
       return next
     })
+    clearRejoinTimer(tabId)
+    clearBubbleTrackingForTab(tabId)
+    setPlanToAnswer(prev => {
+      if (!(tabId in prev)) return prev
+      const next = { ...prev }
+      delete next[tabId]
+      return next
+    })
     setTabStreaming(tabId, false)
     setTabQueued(tabId, false)
     setTabAwaitingServer(tabId, false)
@@ -5376,18 +5698,19 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setMultiAiStatus(null)
     setActiveTemplate(null)
     setPeerChatPending(null)
-    setActiveStreamingBubbleIds(new Set())
-    currentBubbleIdRef.current = null
-    bubbleIdByModelRef.current.clear()
+    const nextMap = bubbleIdByModelByTabRef.current[tabId]
+    setActiveStreamingBubbleIds(nextMap ? new Set(nextMap.values()) : new Set())
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
     setPendingImage(null)
+    setPendingAttachment(null)
   }
 
   const handleRenameTab = (tabId: string, newName: string) => {
     const trimmed = newName.trim()
     if (!trimmed) return
+    usedHereRef.current.add(tabId)
     setTabs(prev =>
       prev.map(tab =>
         tab.id === tabId
@@ -5398,6 +5721,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   const handleArchiveTab = (tabId: string, archived: boolean) => {
+    usedHereRef.current.add(tabId)
     if (archived && activeTabId === tabId) {
       const remainingUnarchived = tabs.filter(t => t.id !== tabId && !t.archived)
       if (remainingUnarchived.length > 0) {
@@ -5419,6 +5743,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           messages: [],
           updatedAt: new Date().toISOString(),
         }
+        usedHereRef.current.add(newTab.id)
+        picksRef.current += 1
         setTabs(prev => [
           ...prev.map(t =>
             t.id === tabId ? { ...t, archived: true, updatedAt: new Date().toISOString() } : t,
@@ -5581,6 +5907,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             continued_from: continueDraft.continued_from,
           }
 
+    usedHereRef.current.add(newTabId)
+    picksRef.current += 1
     setTabs((prev) => [...prev, newTab])
     setActiveTabId(newTabId)
     setDefaultChatModel(targetProvider)
@@ -5593,12 +5921,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setActiveTemplate(null)
     setPeerChatPending(null)
     setActiveStreamingBubbleIds(new Set())
-    currentBubbleIdRef.current = null
-    bubbleIdByModelRef.current.clear()
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
     setPendingImage(null)
+    setPendingAttachment(null)
     if (artifactsToPreserve.length > 0) {
       openAntigravityArtifactsInWorkspace(artifactsToPreserve, { autoOpenDesktop: true })
     }

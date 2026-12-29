@@ -16,18 +16,25 @@ export function useOlderChats(recent: LiveChat[]) {
   const latest = useRef(0)
   const have = useRef(older)
   have.current = older
+  const inFlight = useRef<{ epoch: number; days: number } | null>(null)
 
   const wanted = useRef(1)
 
   /** False when those days are here already. */
   const needDays = useCallback((days: number): boolean => {
     wanted.current = days
-    const ask = ++latest.current
     const asked = privacyEpoch()
     if (days <= (have.current.epoch === asked ? have.current.days : 1)) {
+      inFlight.current = null
       setLoadingEpoch(null)
       return false
     }
+    if (inFlight.current && inFlight.current.epoch === asked && days <= inFlight.current.days) {
+      setLoadingEpoch(asked)
+      return true
+    }
+    const ask = ++latest.current
+    inFlight.current = { epoch: asked, days }
     setLoadingEpoch(asked)
     api
       .get<{ chats?: LiveChat[] }>(`/sessions/chats?days=${days}`)
@@ -39,7 +46,10 @@ export function useOlderChats(recent: LiveChat[]) {
         // The recent chats still show, and choosing the filter again retries.
       })
       .finally(() => {
-        if (ask === latest.current) setLoadingEpoch(null)
+        if (ask === latest.current) {
+          inFlight.current = null
+          setLoadingEpoch(null)
+        }
       })
     return true
   }, [])

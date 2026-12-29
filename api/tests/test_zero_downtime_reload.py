@@ -302,7 +302,16 @@ def _stop_fake_server(pid: int, worker_script: Path) -> None:
     """
     who = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
     if str(worker_script) in who:
-        subprocess.run(["/bin/kill", "-9", str(pid)], check=True)
+        subprocess.run(["/bin/kill", "-9", str(pid)], check=False)
+
+
+def _stop_fake_server_from_file(pid_file: Path, worker_script: Path) -> None:
+    try:
+        raw = pid_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        return
+    if raw.isdigit():
+        _stop_fake_server(int(raw), worker_script)
 
 
 def test_reload_agent_state_from_disk_merges_without_clobbering_active_procs(tmp_path):
@@ -579,8 +588,7 @@ def test_zero_downtime_reload_under_continuous_http_bombardment(tmp_path):
         stop_bombard.set()
         proxy.close()
         primary_v1.kill()
-        if primary_v2_pid_file.exists():
-            _stop_fake_server(int(primary_v2_pid_file.read_text().strip()), worker_script)
+        _stop_fake_server_from_file(primary_v2_pid_file, worker_script)
 
 
 def test_zero_downtime_reload_aborts_safely_when_standby_fails_healthcheck(tmp_path):
@@ -729,8 +737,7 @@ def test_zero_downtime_reload_cold_starts_primary_directly_when_primary_is_down(
         health = _wait_http_200(primary_port)
         assert health["role"] == "cold-primary"
     finally:
-        if primary_pid_file.exists():
-            _stop_fake_server(int(primary_pid_file.read_text().strip()), worker_script)
+        _stop_fake_server_from_file(primary_pid_file, worker_script)
 
 
 def test_restart_backend_delegates_to_zero_downtime_unless_hard_passed(tmp_path):

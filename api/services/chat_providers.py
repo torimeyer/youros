@@ -307,6 +307,7 @@ async def _send_backend_active(
     provider: str = "",
     model_id: str = "",
     model_label: str = "",
+    reply_id: str = "",
 ) -> None:
     """Notify the chat panel which pathway is powering this response."""
     label = _BACKEND_LABELS.get(backend, _BACKEND_LABEL_ANTHROPIC_API)
@@ -323,6 +324,8 @@ async def _send_backend_active(
     }
     if tab_id:
         payload["tab_id"] = tab_id
+    if reply_id:
+        payload["reply_id"] = reply_id
     try:
         await websocket.send_json(payload)
     except Exception:
@@ -5245,6 +5248,7 @@ async def stream_multi_ai_conversation(
     })
 
     transcript: list[dict] = []
+    cancelled = False
     try:
         for round_index in range(1, rounds + 1):
             for model in models:
@@ -5275,12 +5279,16 @@ async def stream_multi_ai_conversation(
                 )
                 if reply_text.strip():
                     transcript.append({"model": model, "text": reply_text})
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     finally:
-        await websocket.send_json({
-            "type": "multi_ai_status",
-            "data": {"phase": "complete"},
-        })
-        await websocket.send_json({"type": "done"})
+        if not cancelled:
+            await websocket.send_json({
+                "type": "multi_ai_status",
+                "data": {"phase": "complete"},
+            })
+            await websocket.send_json({"type": "done"})
 
 
 def _transform_messages_for_provider(
@@ -5461,6 +5469,7 @@ async def stream_group_broadcast(
                 "data": {"model": model, "round": 1},
             })
 
+    cancelled = False
     try:
         # return_exceptions=True so a single raised task never prevents
         # the other from finishing. _run_one already converts exceptions
@@ -5469,8 +5478,12 @@ async def stream_group_broadcast(
             *(_run_one(m) for m in models),
             return_exceptions=True,
         )
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     finally:
-        await _safe_send({"type": "done"})
+        if not cancelled:
+            await _safe_send({"type": "done"})
 
 
 chat_service = ChatService()

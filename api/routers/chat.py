@@ -918,6 +918,7 @@ async def call_model(
     tab_id: str = "",
     claude_tier: str = "",
     plan_mode: bool = False,
+    force_plan_mode: bool = False,
     gemini_pathway: Optional[str] = None,
     claude_pathway: Optional[str] = None,
     model_id: Optional[str] = None,
@@ -1003,7 +1004,7 @@ async def call_model(
         elif plan_mode and provider in ("claude", "codex", "gemini"):
             from services.plan_mode_store import extract_plan, is_trivial, plan_mode_store
 
-            if not is_trivial(last_user):
+            if force_plan_mode or not is_trivial(last_user):
                 plan_messages = _append_plan_mode_instruction(messages)
                 plan_ws = _PlanCaptureWS(websocket)
                 if provider == "claude":
@@ -1843,7 +1844,10 @@ async def _rejoin_turn(websocket: WebSocket, tab_id: str, message_id: str) -> No
     turn = _running_turns.get(tab_id)
     if _find_not_started(message_id) is not None:
         # Its turn has not come yet, so there is nothing to join. Ask again soon.
-        await websocket.send_json({"type": "rejoin", "tab_id": tab_id, "data": {"running": True, "live": False}})
+        await websocket.send_json({
+            "type": "rejoin", "tab_id": tab_id, "reply_id": message_id,
+            "data": {"running": True, "live": False},
+        })
         return
     if turn is None or turn.task.done():
         from services.plan_mode_store import plan_mode_store
@@ -1851,14 +1855,15 @@ async def _rejoin_turn(websocket: WebSocket, tab_id: str, message_id: str) -> No
         # It may have ended with a plan that nobody was there to see.
         plan = plan_mode_store.waiting_from(message_id)
         await websocket.send_json({
-            "type": "rejoin", "tab_id": tab_id, "data": {"running": False, **({"plan": plan} if plan else {})},
+            "type": "rejoin", "tab_id": tab_id, "reply_id": message_id,
+            "data": {"running": False, **({"plan": plan} if plan else {})},
         })
         return
     # Once the ending went out there is nothing live to join. The saved reply
     # is ready a moment later, when the phone asks again.
     if turn.message_id != message_id or not turn.can_rejoin or turn.ws.terminal_sent:
         await websocket.send_json({
-            "type": "rejoin", "tab_id": tab_id,
+            "type": "rejoin", "tab_id": tab_id, "reply_id": message_id,
             "data": {
                 "running": True, "live": False,
                 # A group reply shows as several bubbles, "a1", "a1-2" and so on.
@@ -1977,6 +1982,7 @@ class _TerminalTrackingWS:
                 websocket.send_json({
                     "type": "rejoin",
                     "tab_id": self._tab_id,
+                    "reply_id": message_id,
                     "data": {"running": True, "live": True, "message_id": message_id, "text": self.collected_text},
                 }),
                 timeout=_HAND_OVER_LIMIT,
@@ -2072,6 +2078,11 @@ class _TerminalTrackingWS:
                 if update and data.get("type") == "todo-list":
                     data = update
                 elif update:
+                    if isinstance(update, dict):
+                        if self._tab_id and "tab_id" not in update:
+                            update = {**update, "tab_id": self._tab_id}
+                        if self._reply_id and "reply_id" not in update:
+                            update = {**update, "reply_id": self._reply_id}
                     await self._deliver("send_json", update, is_text=False)
             except (OSError, ValueError, TypeError):
                 _context_log.warning("Could not update task checklist", exc_info=True)
@@ -2582,15 +2593,24 @@ async def chat_websocket(websocket: WebSocket):
         This is a reply like any other: it has a name, can be stopped and
         joined again, and is saved even when nobody is connected any more.
         """
-        said = "Plan approved. Please proceed." if approved else (data.get("comment") or "Please revise the plan.")
+        comment = str(data.get("comment") or "").strip()
+        said = "Plan approved. Please proceed." if approved else (comment or "Please revise the plan.")
         tab = str(plan.get("tab_id") or "")
         name = str(data.get("assistant_message_id") or "")
-        chat_place.current_tab.set(tab)
         provider = str(plan.get("model") or "claude").strip().lower() or "claude"
+        proposed = str(plan.get("plan") or "").strip()
+        turn_messages = list(plan["messages"])
+        if proposed:
+            turn_messages.append({"role": "assistant", "content": f"<plan>\n{proposed}\n</plan>", "model": provider})
+        turn_messages.append({"role": "user", "content": said})
+        tab_token = chat_place.current_tab.set(tab)
+        chat_token = chat_revision.current_chat.set(list(turn_messages))
         reply = _TerminalTrackingWS(websocket, tab_id=tab, reply_id=name)
         options: dict[str, Any] = {
-            "label": provider.capitalize(), "use_tools": True, "tab_id": tab, "plan_mode": not approved,
+            "label": provider.capitalize(), "use_tools": approved, "tab_id": tab, "plan_mode": not approved,
         }
+        if not approved and _accepts_kwarg(call_model, "force_plan_mode"):
+            options["force_plan_mode"] = True
         extras = {
             "model_id": _resolve_ws_model_id(None, provider),
             "gemini_pathway": _resolve_ws_gemini_pathway(None),
@@ -2602,7 +2622,7 @@ async def chat_websocket(websocket: WebSocket):
         cancelled = False
         try:
             cancelled = await _run_cancellable_turn(
-                call_model(provider, [*plan["messages"], {"role": "user", "content": said}], reply, **options),
+                call_model(provider, turn_messages, reply, **options),
                 reply, tab, message_id=name, can_rejoin=bool(name),
             )
         except WebSocketDisconnect:
@@ -2611,6 +2631,8 @@ async def chat_websocket(websocket: WebSocket):
             _context_log.warning("A plan's answer failed", exc_info=True)
             await reply.send_json({"type": "error", "data": str(exc)})
         finally:
+            chat_place.current_tab.reset(tab_token)
+            chat_revision.current_chat.reset(chat_token)
             if tab and name and reply.collected_text.strip():
                 try:
                     chat_history_store.append_server_turn(
@@ -2640,7 +2662,11 @@ async def chat_websocket(websocket: WebSocket):
 
                 if not tool_approvals.confirm_follow_up(data["follow_up_of"]):
                     # Another device already carried the chat on from this.
-                    await _TerminalTrackingWS(websocket, tab_id=str(data.get("tab_id") or "")).send_json(
+                    await _TerminalTrackingWS(
+                        websocket,
+                        tab_id=str(data.get("tab_id") or ""),
+                        reply_id=str(data.get("assistant_message_id") or ""),
+                    ).send_json(
                         {"type": "done", "cancelled": True}
                     )
                     continue
@@ -2866,18 +2892,21 @@ async def chat_websocket(websocket: WebSocket):
             )
             _early_broadcast = (collective or side_by_side_flag) and not _early_multi_ai
             _early_provider = mentioned_models[0] if mentioned_models else "claude"
+            _early_reply_id = str(data.get("assistant_message_id") or "")
             try:
                 if _early_multi_ai or _early_broadcast:
-                    await _send_backend_active(websocket, "multi_model", tab_id=tab_id)
+                    await _send_backend_active(websocket, "multi_model", tab_id=tab_id, reply_id=_early_reply_id)
                 elif _early_provider == "claude":
                     _early_backend = await _resolve_chat_backend()
-                    await _send_backend_active(websocket, _early_backend, tab_id=tab_id)
+                    await _send_backend_active(websocket, _early_backend, tab_id=tab_id, reply_id=_early_reply_id)
                 elif _early_provider == "codex":
-                    await _send_backend_active(websocket, "codex", tab_id=tab_id)
+                    await _send_backend_active(websocket, "codex", tab_id=tab_id, reply_id=_early_reply_id)
                 else:
                     hb_frame: dict = {"type": "heartbeat"}
                     if tab_id:
                         hb_frame["tab_id"] = tab_id
+                    if _early_reply_id:
+                        hb_frame["reply_id"] = _early_reply_id
                     await websocket.send_json(hb_frame)
             except Exception:
                 pass

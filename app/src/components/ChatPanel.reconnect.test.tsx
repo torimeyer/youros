@@ -219,6 +219,105 @@ describe('ChatPanel when the connection drops', () => {
     expect(await screen.findByText(/didn't reach your computer/)).toBeInTheDocument()
     expect(screen.getByTestId('retry-last-turn')).toBeInTheDocument()
   })
+
+  it('a late rejoin after Stop and a new question never overwrites the new reply or steals the next Stop', () => {
+    const { frame, type, ask } = start()
+    // Reconnect starts a rejoin for the first reply, then the user stops it and asks a new question.
+    frame({ type: 'connection_lost' })
+    frame({ type: 'connection_restored' })
+    fireEvent.click(screen.getByTestId('chat-stop-btn'))
+    type('second question')
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const second = sent().filter((m) => !m.type).at(-1)!
+    expect(second.assistant_message_id).not.toBe(ask.assistant_message_id)
+
+    // A late rejoin for the stopped first reply arrives (both running and finished variants).
+    frame({
+      type: 'rejoin',
+      tab_id: ask.tab_id,
+      reply_id: ask.assistant_message_id,
+      data: { running: true, live: true, message_id: ask.assistant_message_id, text: 'Stale first reply' },
+    })
+    frame({
+      type: 'rejoin',
+      tab_id: ask.tab_id,
+      reply_id: ask.assistant_message_id,
+      data: { running: false },
+    })
+
+    // The new reply keeps streaming and pressing Stop still targets the second reply.
+    frame({ type: 'token', tab_id: ask.tab_id, reply_id: second.assistant_message_id, data: 'Fresh second answer' })
+    expect(screen.getByText('Fresh second answer')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('chat-stop-btn'))
+    expect(sent().filter((m) => m.type === 'cancel').at(-1)).toEqual({
+      type: 'cancel',
+      tab_id: ask.tab_id,
+      assistant_message_id: second.assistant_message_id,
+    })
+  })
+
+  it('a group reply keeps each assistant in its own bubble while viewing another chat', () => {
+    const { rerender } = render(<ChatPanel />)
+    const frame = (f: Record<string, unknown>) => {
+      last = f
+      rerender(<ChatPanel />)
+    }
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'ask both' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const ask = sent()[0]
+
+    // Group reply opens two bubbles on tab 1, then user switches to a new chat.
+    frame({ type: 'multi_ai_turn_start', tab_id: ask.tab_id, data: { model: 'claude', round: 1, message_id: `${ask.assistant_message_id}-claude` } })
+    frame({ type: 'multi_ai_turn_start', tab_id: ask.tab_id, data: { model: 'gemini', round: 1, message_id: `${ask.assistant_message_id}-gemini` } })
+    fireEvent.click(screen.getByTestId('new-tab-button'))
+
+    // Tokens for both assistants arrive while tab 1 is in the background.
+    frame({ type: 'token', tab_id: ask.tab_id, model: 'claude', data: 'FIRST' })
+    frame({ type: 'token', tab_id: ask.tab_id, model: 'gemini', data: 'SECOND' })
+    frame({ type: 'token', tab_id: ask.tab_id, model: 'claude', data: '-CLAUDE' })
+    frame({ type: 'token', tab_id: ask.tab_id, model: 'gemini', data: '-GEMINI' })
+    frame({ type: 'done', tab_id: ask.tab_id })
+
+    // Switch back to tab 1 and verify each assistant kept its own bubble with zero mixing.
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    fireEvent.click(screen.getByTestId(`tab-${ask.tab_id}`))
+    expect(screen.getByText('FIRST-CLAUDE')).toBeInTheDocument()
+    expect(screen.getByText('SECOND-GEMINI')).toBeInTheDocument()
+    expect(screen.queryByText(/FIRST.*SECOND/)).toBeNull()
+  })
+
+  it('renaming and archiving the opening chat before saved chats arrive preserves both', async () => {
+    let arrive = (_: unknown) => {}
+    const late = new Promise((resolve) => { arrive = resolve })
+    mockGet.mockImplementation((path: string) => path === '/chat/history' ? late : Promise.resolve({}))
+    render(<ChatPanel />)
+
+    // Open the switcher to find the opening tab's id, rename it, and archive it before /chat/history resolves.
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    const menuBtn = document.querySelector<HTMLButtonElement>('[data-testid^="chat-row-menu-"]')!
+    const openingId = menuBtn.getAttribute('data-testid')!.replace('chat-row-menu-', '')
+    fireEvent.click(menuBtn)
+    fireEvent.click(screen.getByTestId(`rename-session-${openingId}`))
+    const renameInput = screen.getByTestId(`rename-input-${openingId}`)
+    fireEvent.change(renameInput, { target: { value: 'Kept Title' } })
+    fireEvent.keyDown(renameInput, { key: 'Enter' })
+
+    fireEvent.click(screen.getByTestId(`chat-row-menu-${openingId}`))
+    fireEvent.click(screen.getByTestId(`archive-session-${openingId}`))
+
+    // Now /chat/history arrives late with another saved tab.
+    await act(async () => arrive({
+      active_tab_id: 'alpha',
+      tabs: [{ id: 'alpha', name: 'Alpha', messages: [{ id: 'm1', role: 'user', content: 'alpha message' }] }],
+    }))
+
+    // The archived opening chat is still present with its renamed title and archived state.
+    expect(screen.getByTestId('tab-alpha')).toBeInTheDocument()
+    expect(screen.queryByTestId(`tab-${openingId}`)).toBeNull()
+    const archivedToggle = screen.getByRole('button', { name: /archived/i })
+    fireEvent.click(archivedToggle)
+    expect(screen.getByTestId(`tab-${openingId}`)).toHaveTextContent('Kept Title')
+  })
 })
 
 describe('ChatPanel while a reply is running', () => {

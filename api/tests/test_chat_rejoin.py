@@ -92,7 +92,7 @@ async def test_rejoining_too_late_says_it_is_over(chat):
     await back.inbox.put({"type": "rejoin", "tab_id": "tab-1", "assistant_message_id": "a1"})
     await back.inbox.put(None)
     await second
-    assert back.sent == [{"type": "rejoin", "tab_id": "tab-1", "data": {"running": False}}]
+    assert back.sent == [{"type": "rejoin", "tab_id": "tab-1", "reply_id": "a1", "data": {"running": False}}]
     assert router._running_turns == {}
 
 
@@ -542,7 +542,7 @@ async def test_the_same_follow_up_sent_twice_is_answered_once(chat):
         await screen.inbox.put(None)
     await asyncio.wait_for(asyncio.gather(*tasks), 2)
     assert turn.calls == 1
-    assert phone.sent == [{"type": "done", "cancelled": True, "tab_id": "tab-1"}]
+    assert phone.sent == [{"type": "done", "cancelled": True, "tab_id": "tab-1", "reply_id": "a1"}]
 
 
 @pytest.mark.asyncio
@@ -782,3 +782,218 @@ async def test_a_plan_is_answered_in_its_own_chat_whichever_one_is_open(chat):
     assert {(f["tab_id"], f["reply_id"]) for f in screen.sent[-2:]} == {("tab-a", "r8")}
     await screen.inbox.put(None)
     await asyncio.wait_for(task, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("comment", ["Skip step two.", ""])
+async def test_plan_revise_keeps_plan_mode_with_real_call_model(tmp_path, monkeypatch, comment):
+    import routers.chat as router
+    from services import chat_place, chat_revision
+    from services.chat_history_store import ChatHistoryStore
+    from services.plan_mode_store import plan_mode_store
+
+    store = ChatHistoryStore(tmp_path / "chat_history.json")
+    captured: dict = {}
+    agent_called = False
+
+    async def fake_stream_anthropic(messages, websocket, **kwargs):
+        captured["messages"] = list(messages)
+        captured["kwargs"] = dict(kwargs)
+        captured["tab"] = chat_place.current_tab.get()
+        captured["chat_snapshot"] = chat_revision.current_chat.get()
+        await websocket.send_json({"type": "token", "data": "<plan>Revised step 1</plan>"})
+        return "<plan>Revised step 1</plan>"
+
+    async def fake_agent_anthropic(*args, **kwargs):
+        nonlocal agent_called
+        agent_called = True
+        return "should not run"
+
+    monkeypatch.setattr(router, "chat_history_store", store)
+    monkeypatch.setattr(router.chat_service, "stream_anthropic", fake_stream_anthropic)
+    monkeypatch.setattr(router.chat_service, "agent_anthropic", fake_agent_anthropic)
+    monkeypatch.setattr(router, "remote_tools_allowed", lambda: True)
+    monkeypatch.delenv("YOUROS_MOCK_LLM", raising=False)
+
+    plan_mode_store.store(
+        "p-rev",
+        [{"role": "user", "content": "Refactor the settings panel"}],
+        "tab-plan",
+        "claude",
+        plan="1. Read file\n2. Edit file\n3. Run tests",
+    )
+
+    before_tab = chat_place.current_tab.get()
+    before_chat = chat_revision.current_chat.get()
+
+    screen = _AsyncFakeWS()
+    task = asyncio.create_task(router.chat_websocket(screen))
+    await screen.inbox.put({
+        "type": "plan_revise",
+        "id": "p-rev",
+        "tab_id": "tab-plan",
+        "assistant_message_id": "r-rev",
+        "comment": comment,
+    })
+    await asyncio.sleep(0.05)
+    await screen.inbox.put(None)
+    await asyncio.wait_for(task, 2)
+
+    assert agent_called is False
+    assert captured["kwargs"].get("disable_tools") is True
+    assert captured["tab"] == "tab-plan"
+    assert isinstance(captured["chat_snapshot"], list) and len(captured["chat_snapshot"]) == 3
+    assert any(
+        m.get("role") == "assistant" and "1. Read file" in m.get("content", "")
+        for m in captured["messages"]
+    )
+    expected_user = comment or "Please revise the plan."
+    assert expected_user in captured["messages"][-1]["content"]
+    banner = next((f for f in screen.sent if f.get("type") == "plan_banner"), None)
+    assert banner is not None and banner["data"]["plan"] == "Revised step 1"
+    assert chat_place.current_tab.get() == before_tab
+    assert chat_revision.current_chat.get() == before_chat
+
+
+@pytest.mark.asyncio
+async def test_plan_approve_includes_proposed_plan_and_resets_context(tmp_path, monkeypatch):
+    import routers.chat as router
+    from services import chat_place, chat_revision
+    from services.chat_history_store import ChatHistoryStore
+    from services.plan_mode_store import plan_mode_store
+
+    store = ChatHistoryStore(tmp_path / "chat_history.json")
+    captured: dict = {}
+
+    async def fake_call_model(provider, messages, websocket, **kwargs):
+        captured["provider"] = provider
+        captured["messages"] = list(messages)
+        captured["kwargs"] = dict(kwargs)
+        captured["tab"] = chat_place.current_tab.get()
+        captured["chat_snapshot"] = chat_revision.current_chat.get()
+        await websocket.send_json({"type": "token", "data": "Done executing."})
+        await websocket.send_json({"type": "done"})
+        return "Done executing."
+
+    monkeypatch.setattr(router, "chat_history_store", store)
+    monkeypatch.setattr(router, "call_model", fake_call_model)
+    plan_mode_store.store(
+        "p-ok",
+        [{"role": "user", "content": "Build the widget"}],
+        "tab-ok",
+        "claude",
+        plan="Step A: create widget\nStep B: wire tests",
+    )
+
+    before_tab = chat_place.current_tab.get()
+    before_chat = chat_revision.current_chat.get()
+
+    screen = _AsyncFakeWS()
+    task = asyncio.create_task(router.chat_websocket(screen))
+    await screen.inbox.put({
+        "type": "plan_confirm",
+        "id": "p-ok",
+        "tab_id": "tab-ok",
+        "assistant_message_id": "r-ok",
+    })
+    await asyncio.sleep(0.05)
+    await screen.inbox.put(None)
+    await asyncio.wait_for(task, 2)
+
+    assert captured["kwargs"].get("plan_mode") is False
+    assert captured["kwargs"].get("use_tools") is True
+    assert captured["tab"] == "tab-ok"
+    assert [m["role"] for m in captured["messages"]] == ["user", "assistant", "user"]
+    assert "Step A: create widget" in captured["messages"][1]["content"]
+    assert captured["messages"][2]["content"] == "Plan approved. Please proceed."
+    assert chat_place.current_tab.get() == before_tab
+    assert chat_revision.current_chat.get() == before_chat
+
+
+@pytest.mark.asyncio
+async def test_rejoin_echoes_reply_id_across_all_four_paths(chat):
+    router, turn, _store = chat
+    screen = _AsyncFakeWS()
+
+    # 1. Done / not running
+    await router._rejoin_turn(screen, "tab-1", "r-done")
+    assert screen.sent[-1]["reply_id"] == "r-done"
+    assert screen.sent[-1]["data"] == {"running": False}
+
+    # 2. Live running turn (hand_over) and 3. Non-live running turn (different message_id)
+    mac = _AsyncFakeWS()
+    first = asyncio.create_task(router.chat_websocket(mac))
+    await mac.inbox.put(_ask(tab="tab-1", reply_id="r-live"))
+    await asyncio.wait_for(turn.started.wait(), 2)
+
+    # Queue a second turn so path 4 (not started) is also exercised
+    await mac.inbox.put(_ask(tab="tab-2", reply_id="r-queued"))
+    await asyncio.sleep(0.02)
+
+    await router._rejoin_turn(screen, "tab-2", "r-queued")
+    assert screen.sent[-1]["reply_id"] == "r-queued"
+    assert screen.sent[-1]["data"] == {"running": True, "live": False}
+
+    await router._rejoin_turn(screen, "tab-1", "r-live-2")
+    assert screen.sent[-1]["reply_id"] == "r-live-2"
+    assert screen.sent[-1]["data"] == {"running": True, "live": False, "message_id": "r-live"}
+
+    await router._rejoin_turn(screen, "tab-1", "r-live")
+    assert screen.sent[-1]["reply_id"] == "r-live"
+    assert screen.sent[-1]["data"]["live"] is True
+
+    turn.release.set()
+    await mac.inbox.put(None)
+    await asyncio.wait_for(first, 2)
+
+
+@pytest.mark.asyncio
+async def test_cancelling_group_broadcast_and_multi_ai_never_emits_bare_done(monkeypatch):
+    from services import chat_providers
+
+    started = asyncio.Event()
+    never = asyncio.Event()
+
+    async def slow_stream(messages, ws, **kwargs):
+        started.set()
+        await never.wait()
+        return ""
+
+    monkeypatch.setattr(chat_providers.chat_service, "stream_anthropic", slow_stream)
+    monkeypatch.setattr(chat_providers.chat_service, "stream_gemini", slow_stream)
+    monkeypatch.setattr(chat_providers, "remote_tools_allowed", lambda: True)
+    monkeypatch.delenv("YOUROS_MOCK_LLM", raising=False)
+
+    # 1. stream_group_broadcast
+    ws1 = _AsyncFakeWS()
+    task1 = asyncio.create_task(chat_providers.stream_group_broadcast(
+        websocket=ws1,
+        models=["claude", "gemini"],
+        messages=[{"role": "user", "content": "hi"}],
+    ))
+    await asyncio.wait_for(started.wait(), 2)
+    task1.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task1
+    assert not any(f.get("type") == "done" and not f.get("cancelled") for f in ws1.sent)
+
+    # 2. stream_multi_ai_conversation
+    started.clear()
+
+    async def slow_multi_turn(**kwargs):
+        started.set()
+        await never.wait()
+        return ""
+
+    monkeypatch.setattr(chat_providers, "_run_multi_ai_turn", slow_multi_turn)
+    ws2 = _AsyncFakeWS()
+    task2 = asyncio.create_task(chat_providers.stream_multi_ai_conversation(
+        websocket=ws2,
+        models=["claude", "gemini"],
+        user_message="discuss",
+    ))
+    await asyncio.wait_for(started.wait(), 2)
+    task2.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task2
+    assert not any(f.get("type") == "done" and not f.get("cancelled") for f in ws2.sent)

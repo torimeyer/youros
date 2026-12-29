@@ -613,21 +613,23 @@ async def test_a_day_says_which_meeting_too():
 def test_only_what_was_asked_for_reaches_an_agent_that_can_search_the_web(monkeypatch, asked, picked):
     from services import agent_context
 
+    local_tz = datetime.now().astimezone().tzinfo
+
     class Now(datetime):
         @classmethod
         def now(cls, tz=None):
-            return cls(2026, 12, 29, 9, 0, tzinfo=tz or timezone.utc)
+            return cls(2026, 12, 29, 9, 0, tzinfo=tz or local_tz)
 
     monkeypatch.setattr(agent_context, "datetime", Now)
     alex = {"displayName": "Alex", "email": "alex@corp.example"}
-    private = {"summary": "Confidential HR investigation", "start": {"dateTime": "2027-01-01T15:00:00+00:00"}}
-    others = [({"summary": name, "start": {"dateTime": "2027-01-02T15:00:00+00:00"}}, [])
+    private = {"summary": "Confidential HR investigation", "start": {"dateTime": datetime(2027, 1, 1, 15, 0, tzinfo=local_tz).isoformat()}}
+    others = [({"summary": name, "start": {"dateTime": datetime(2027, 1, 2, 15, 0, tzinfo=local_tz).isoformat()}}, [])
               for name in ("Capital raise", "Medical leave", "Project budget", "Steps challenge")]
     found = agent_context._pick(asked, [(private, [alex]), *others])
     assert (found[0]["summary"] if isinstance(found, tuple) else None) == picked
 
 
-@pytest.mark.parametrize("asked", ["1:1", "One on One with Alex", "alex 1-on-1", "my next 1:1"])
+@pytest.mark.parametrize("asked", ["1:1", "One on One with Alex", "alex 1-on-1", "my next 1:1", "Alex's 1:1"])
 @pytest.mark.parametrize("title", ["Alex 1:1", "1:1", "One-on-one", "1 on 1"])
 def test_a_one_on_one_is_found_however_it_is_written(asked, title):
     from services import agent_context
@@ -636,3 +638,68 @@ def test_a_one_on_one_is_found_however_it_is_written(asked, title):
     event = {"summary": title, "start": {"dateTime": "2027-01-04T15:00:00+00:00"}}
     first = {"summary": "Private", "start": {"dateTime": "2027-01-01T15:00:00+00:00"}}
     assert agent_context._pick(asked, [(first, [alex]), (event, [alex])])[0]["summary"] == title
+
+
+def test_bare_month_name_and_morning_24h_time_never_leak_wrong_meeting():
+    from services import agent_context
+
+    alex = {"displayName": "Alex", "email": "alex@corp.example"}
+    june_private = {
+        "summary": "Confidential HR review",
+        "start": {"dateTime": datetime(2027, 6, 5, 21, 0).astimezone().isoformat()},
+    }
+    # "meeting with June" must never match a meeting with Alex just because it is in June.
+    assert isinstance(agent_context._pick("meeting with June", [(june_private, [alex])]), str)
+    # "Alex 09:00" is morning and must never match a 21:00 (9 PM) meeting with Alex.
+    assert isinstance(agent_context._pick("Alex 09:00", [(june_private, [alex])]), str)
+    # Explicit evening times still match the 21:00 meeting, and 09:00 matches a 9 AM meeting.
+    assert agent_context._pick("Alex 21:00", [(june_private, [alex])])[0]["summary"] == "Confidential HR review"
+    assert agent_context._pick("Alex 9pm", [(june_private, [alex])])[0]["summary"] == "Confidential HR review"
+    morning = {
+        "summary": "Alex morning sync",
+        "start": {"dateTime": datetime(2027, 6, 5, 9, 0).astimezone().isoformat()},
+    }
+    assert agent_context._pick("Alex 09:00", [(june_private, [alex]), (morning, [alex])])[0]["summary"] == "Alex morning sync"
+
+
+def test_one_on_one_with_time_possessives_and_natural_next_queries(monkeypatch):
+    from services import agent_context
+
+    local_tz = datetime.now().astimezone().tzinfo
+
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2027, 1, 4, 8, 0, tzinfo=local_tz)
+
+    monkeypatch.setattr(agent_context, "datetime", Now)
+    alex = {"displayName": "Alex", "email": "alex@corp.example"}
+    sam = {"displayName": "Sam", "email": "sam@corp.example"}
+    standup_today = {"summary": "Team standup", "start": {"dateTime": datetime(2027, 1, 4, 9, 0, tzinfo=local_tz).isoformat()}}
+    alex_1on1 = {"summary": "Alex 1:1", "start": {"dateTime": datetime(2027, 1, 4, 15, 0, tzinfo=local_tz).isoformat()}}
+    standup_tomorrow = {"summary": "Team standup", "start": {"dateTime": datetime(2027, 1, 5, 9, 0, tzinfo=local_tz).isoformat()}}
+    sam_call = {"summary": "Budget call", "start": {"dateTime": datetime(2027, 1, 5, 11, 0, tzinfo=local_tz).isoformat()}}
+    steps = {"summary": "Steps review", "start": {"dateTime": datetime(2027, 1, 6, 10, 0, tzinfo=local_tz).isoformat()}}
+    releases = {"summary": "Releases sync", "start": {"dateTime": datetime(2027, 1, 6, 14, 0, tzinfo=local_tz).isoformat()}}
+    coming = [
+        (standup_today, [alex]),
+        (alex_1on1, [alex]),
+        (standup_tomorrow, [alex]),
+        (sam_call, [sam]),
+        (steps, [alex]),
+        (releases, [alex]),
+    ]
+
+    assert agent_context._pick("Alex 1:1 3pm", coming)[0] is alex_1on1
+    assert "oneonone" not in agent_context._every_word("1:10")
+    assert "oneonone" not in agent_context._every_word("1:15")
+    assert agent_context._pick("my next standup", coming)[0] is standup_today
+    assert agent_context._pick("my next meeting tomorrow", coming)[0] is standup_tomorrow
+    assert agent_context._pick("my next meeting at 9am", coming)[0] is standup_today
+    assert agent_context._pick("my next meeting.", coming)[0] is standup_today
+    assert agent_context._pick("next call with Sam", coming)[0] is sam_call
+    assert agent_context._pick("tomorrow's standup", coming)[0] is standup_tomorrow
+    assert agent_context._pick("Alex's 1:1", coming)[0] is alex_1on1
+    # Bare "Next Steps" and "Upcoming Releases" must never strip "next"/"upcoming".
+    assert isinstance(agent_context._pick("Next Steps", coming), str)
+    assert isinstance(agent_context._pick("Upcoming Releases", coming), str)

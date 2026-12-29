@@ -2463,7 +2463,8 @@ async def _commit_everything(message: str) -> str:
         if code != 0:
             return f"Commit failed: {err}"
         before = await head()
-        _, files, _ = await _git("write-tree", timeout=COMMAND_TIMEOUT)
+        tree_code, tree_out, _ = await _git("write-tree", timeout=COMMAND_TIMEOUT)
+        files = tree_out if tree_code == 0 else ""
     except asyncio.TimeoutError:
         return "Commit failed: git took too long to look at the changes. Nothing was committed."
     except Exception as e:
@@ -2475,7 +2476,7 @@ async def _commit_everything(message: str) -> str:
         unsure = "Could not confirm whether the commit was made. Look at the project's history before trying again."
         try:
             after = await head()
-            mine = await _commit_with(message, files, before) if after != before else ""
+            mine = await _commit_with(message, files, before) if files and after != before else ""
         except Exception:
             after, mine = "unknown", ""
         if mine:
