@@ -118,11 +118,27 @@
   <main id="main" class="install-guide container container-narrow">
     <header class="page-hero">
       <h1>Install yourOS</h1>
-      <p>Run yourOS locally on macOS, Linux, or Windows 10 and 11. No Homebrew, WSL2, or yourOS account required.</p>
+      <p>Download the native Mac app, or run yourOS locally on Linux and Windows 10 and 11. No Homebrew, WSL2, or yourOS account required.</p>
     </header>
 
+    <section id="mac-app">
+      <h2>Mac desktop app (Apple Silicon)</h2>
+      <p>The fastest way to install on a Mac. Includes a standalone engine, signed and notarized by Apple, with no Python, Node, or Terminal setup required.</p>
+      <div class="hero-actions" style="justify-content: flex-start; margin: 1.25rem 0 0.75rem;">
+        <a class="btn btn-primary btn-lg" href="https://github.com/torimeyer/youros/releases/download/v5.19.2/yourOS-v5.19.2-arm64.dmg">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          Download for Mac (v5.19.2)
+        </a>
+      </div>
+      <p>Open <code>yourOS-v5.19.2-arm64.dmg</code>, drag <strong>yourOS</strong> into <strong>Applications</strong>, and launch it. For Intel Macs, Linux, or Windows, use the script installer below.</p>
+    </section>
+
     <section id="requirements">
-      <h2>Check requirements</h2>
+      <h2>Terminal installer requirements (Intel Mac, Linux, Windows)</h2>
       <ul class="requirements-list">
         <li><a href="https://www.python.org/downloads/">Python 3.11+</a> with venv and pip</li>
         <li><a href="https://nodejs.org/">Node.js 18+</a> with npm</li>
