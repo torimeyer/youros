@@ -903,3 +903,28 @@ async def test_a_normal_first_commit_still_works(notes, tmp_path):
     log = _repo(tmp_path)
     assert (await _approve("git_commit", {"message": "First"}, tmp_path))["succeeded"] is True
     assert log() == "First"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_words, says", [(False, "Could not confirm"), (True, "Add it")])
+async def test_another_agents_commit_is_never_taken_for_this_one(monkeypatch, notes, tmp_path, same_words, says):
+    import subprocess
+
+    from services import tool_executor
+
+    log = _repo(tmp_path)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-q", "--allow-empty", "-m", "Start"], check=True)
+    # While this commit waits on its checks, another agent commits.
+    hook = tmp_path / ".git/hooks/pre-commit"
+    other = "Add it" if same_words else "Somebody else's work"
+    hook.write_text(
+        f'#!/bin/sh\n[ -n "$OTHER" ] && exit 0\nunset GIT_INDEX_FILE\n'
+        f'tree=$(git rev-parse HEAD^{{tree}}); sha=$(git commit-tree "$tree" -p HEAD -m "{other}")\n'
+        f'git update-ref HEAD "$sha"\nsleep 20\n'
+    )
+    hook.chmod(0o755)
+    monkeypatch.setattr(tool_executor, "_COMMIT_TIMEOUT", 1)
+    result = await _approve("git_commit", {"message": "Add it"}, tmp_path)
+    assert log().splitlines()[0] == other
+    assert says in (result["execution_error"] if not same_words else result["execution_result"])
+    assert result["succeeded"] is same_words

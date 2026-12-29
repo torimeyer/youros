@@ -159,7 +159,7 @@ export interface LiveChatViewProps {
   showReadOnlyBanner?: boolean
   /** Optional custom footer (e.g. "Continue here" bar). Omit for the default read-only footer. */
   footer?: ReactNode
-  /** Notified whenever the loaded messages change (used by "Continue here"). */
+  /** Notified once the chat has loaded, and whenever its messages change (used by "Continue here"). */
   onMessagesChange?: (messages: LiveChatMessage[]) => void
   /** Open a local file path (e.g. Antigravity task.md or implementation_plan.md) in the right Workspace pane. */
   onOpenFileInWorkspace?: (path: string) => boolean | void
@@ -245,8 +245,8 @@ export default function LiveChatView({
 
   // Before the messages are seen, or pressing Continue at once would start an empty chat.
   useLayoutEffect(() => {
-    onMessagesChangeRef.current?.(page.messages)
-  }, [page.messages])
+    if (loaded) onMessagesChangeRef.current?.(page.messages)
+  }, [loaded, page.messages])
 
   useEffect(() => {
     let stopped = false

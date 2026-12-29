@@ -54,6 +54,13 @@ _active_headless_approval_id: contextvars.ContextVar[str | None] = contextvars.C
     "_active_headless_approval_id", default=None
 )
 
+
+
+def runs_by_itself() -> bool:
+    """True while an approved action runs on its own, not as part of a chat reply."""
+    return _active_headless_approval_id.get() is not None
+
+
 NotificationHook = Callable[[dict[str, Any]], Any]
 _notify_hook: NotificationHook | None = None
 

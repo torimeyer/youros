@@ -1000,7 +1000,7 @@
   var checkOut = null;
   // Carry on after the highest code already given out, also after a reload.
   var bookingCounter = Object.keys(bookings).reduce(function (highest, cabinId) {
-    return bookings[cabinId].reduce(function (most, booking) {
+    return (Array.isArray(bookings[cabinId]) ? bookings[cabinId] : []).reduce(function (most, booking) {
       return Math.max(most, Number(String(booking.code).replace("PP-", "")) || 0);
     }, highest);
   }, 4820);

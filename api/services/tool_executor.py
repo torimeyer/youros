@@ -2426,6 +2426,23 @@ async def _git(*args: str, timeout: float) -> tuple[int, str, str]:
     return proc.returncode or 0, out.decode(errors="replace").strip(), err.decode(errors="replace").strip()
 
 
+async def _commit_with(message: str, since: str) -> str:
+    """The commit with exactly this message made after ``since``, if there is one.
+
+    Several agents can commit to one project, so a changed history alone does
+    not say whose commit it was.
+    """
+    span = f"{since}..HEAD" if since else "HEAD"
+    code, out, _ = await _git("log", span, "--format=%H%x00%B%x01", timeout=10)
+    if code != 0:
+        raise RuntimeError("could not read the history")
+    for entry in out.split("\x01"):
+        sha, _, text = entry.strip().partition("\x00")
+        if text.strip() == message.strip():
+            return sha
+    return ""
+
+
 async def _commit_everything(message: str) -> str:
     """Commit, and say what git really did.
 
@@ -2448,13 +2465,23 @@ async def _commit_everything(message: str) -> str:
     try:
         code, out, err = await _git("commit", "-m", message, timeout=_COMMIT_TIMEOUT)
     except (asyncio.TimeoutError, asyncio.CancelledError) as why:
+        stopped = isinstance(why, asyncio.CancelledError)
+        unsure = "Could not confirm whether the commit was made. Look at the project's history before trying again."
         try:
             after = await head()
+            mine = await _commit_with(message, before) if after != before else ""
         except Exception:
-            return "Could not confirm whether the commit was made. Look at the project's history before trying again."
+            after, mine = "unknown", ""
+        if mine:
+            if stopped:
+                await _then_stop(f"The commit was made before you stopped: {message}")
+            return Worked(f"[{mine[:8]}] {message}\nThe commit was made. What the project runs after a commit was stopped.")
         if after != before:
-            return Worked(f"[{after[:8]}] {message}\nThe commit was made. What the project runs after a commit was stopped.")
-        if isinstance(why, asyncio.CancelledError):
+            # Something else changed the history meanwhile, such as another agent.
+            if stopped:
+                await _then_stop(unsure)
+            return unsure
+        if stopped:
             raise
         return f"Commit failed: the project's checks ran longer than {_COMMIT_TIMEOUT // 60} minutes. Nothing was committed."
     except Exception as e:
@@ -2633,6 +2660,26 @@ async def _see_through(work: Awaitable[Any]) -> tuple[Any, Optional[Exception], 
     return (None if error else task.result()), error, stopped
 
 
+async def _then_stop(said: str) -> None:
+    """Let a Stop that had to wait take effect now.
+
+    Seeing something through swallows the Stop. An approved action on its own
+    just reports what happened. Inside a chat reply there is more to come, so
+    say what was done, where the person will see it, and stop the reply.
+    """
+    from services import tool_approvals
+
+    if tool_approvals.runs_by_itself():
+        return
+    screen = current_ws.get()
+    if screen is not None:
+        try:
+            await screen.send_json({"type": "token", "data": f"\n\n{said}"})
+        except Exception:
+            pass
+    raise asyncio.CancelledError
+
+
 def _surely_not_sent(exc: Exception) -> bool:
     """True when Gmail said no, or was never reached. A broken connection proves nothing."""
     status = getattr(getattr(exc, "resp", None), "status", None)
@@ -2697,14 +2744,21 @@ async def _send_email(to: str, subject: str, body: str, approval_id: str = "") -
                 .execute()
             )
 
-        _, error, _ = await _see_through(asyncio.get_running_loop().run_in_executor(None, _send_sync))
+        _, error, stopped = await _see_through(asyncio.get_running_loop().run_in_executor(None, _send_sync))
+        said = f"The email to {to} was sent before you stopped."
         if error is not None:
             if _surely_not_sent(error):
+                if stopped:
+                    await _then_stop(f"The email to {to} was not sent.")
                 raise error
-            return (
+            said = (
                 f"Could not confirm whether the email to {to} was sent. "
                 "Look in your Sent folder before sending it again."
             )
+        if stopped:
+            await _then_stop(said)
+        if error is not None:
+            return said
 
         # Invalidate inbox cache so the sent message shows up.
         try:
@@ -2798,6 +2852,7 @@ async def _delete_emails(
 
         succeeded: list[str] = []
         failed: list[tuple[str, str]] = []
+        stopped = False
         for message_id in clean_ids:
             act = gmail_service.permanent_delete_message if permanent else gmail_service.trash_message
             _, error, stopped = await _see_through(act(message_id))
@@ -2811,6 +2866,8 @@ async def _delete_emails(
                 break
 
         verb = "permanently deleted" if permanent else "moved to Trash"
+        if stopped:
+            await _then_stop(f"{len(succeeded)} of {len(clean_ids)} emails were {verb} before you stopped.")
         if not failed:
             return Worked(f"{len(succeeded)} messages {verb}.")
         return "\n".join([

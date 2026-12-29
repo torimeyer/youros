@@ -1,11 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, within, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import Agents, {
   friendlyAgentName,
   isMainSession,
   isUserSpawnedAgent,
-  shouldFireBrowserNotification,
+  tryBrowserNotification,
 } from './Agents'
 import Sessions from './Sessions'
 import Activity from './Activity'
@@ -13,7 +13,9 @@ import { useLocksStore } from '../stores/locksStore'
 import userEvent from '@testing-library/user-event'
 import { TodayDigestPanel, type DigestData } from './TodayDigestPanel'
 import { agentTitleParts } from '../lib/agentUtils'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
 import { useAppStore } from '../stores/app'
+import { useNotificationStore } from '../stores/notifications'
 
 // Use importOriginal so the real ApiError and ApiTimeoutError classes
 // are still exported by the mocked module. handleNudge does an
@@ -8203,14 +8205,36 @@ describe('Agents page - stale lock separation, reservation details, idle state, 
     expect(await screen.findByTestId('today-digest-panel')).toBeInTheDocument()
   })
 
-  it('respects Agent Complete and Agent Failed settings preferences for direct browser notifications', () => {
-    expect(shouldFireBrowserNotification('completed', undefined)).toBe(true)
-    expect(shouldFireBrowserNotification('failed', {})).toBe(true)
-    expect(shouldFireBrowserNotification('completed', { 'Agent Complete': false })).toBe(false)
-    expect(shouldFireBrowserNotification('failed', { 'Agent Complete': false })).toBe(true)
-    expect(shouldFireBrowserNotification('failed', { 'Agent Failed': false })).toBe(false)
-    expect(shouldFireBrowserNotification('completed', { 'Agent Failed': false })).toBe(true)
-    expect(shouldFireBrowserNotification('completed', { notify_agent_complete: false })).toBe(false)
-    expect(shouldFireBrowserNotification('failed', { notify_agent_failed: false })).toBe(false)
+  describe('browser notifications', () => {
+    const shown = vi.fn()
+    const saved = (settings: unknown) => mockedApiGet.mockImplementation((async (path: string) => path === '/settings' ? settings : {}) as never)
+    const known = (loaded: boolean) => useNotificationStore.setState({ preferencesLoaded: loaded, notificationPreferences: {} })
+
+    beforeEach(() => {
+      shown.mockClear()
+      vi.stubGlobal('Notification', Object.assign(function (title: string) { shown(title) }, { permission: 'granted' }))
+    })
+    afterEach(() => { vi.unstubAllGlobals(); known(true) })
+
+    it('wait for the saved switches, and follow the same rule as the pop-ups', async () => {
+      known(false)
+      saved({ notifications: { 'Agent Complete': false, 'Agent Failed': true, agent_failed: false } })
+      tryBrowserNotification('builder', 'completed')
+      tryBrowserNotification('tester', 'failed')
+      expect(shown).not.toHaveBeenCalled()
+      await waitFor(() => expect(shown).toHaveBeenCalledWith('tester failed'))
+      expect(shown).toHaveBeenCalledTimes(1)
+    })
+
+    it('that are still waiting are dropped when Demo Mode turns on', async () => {
+      known(false)
+      let answer = (_settings: unknown) => {}
+      mockedApiGet.mockImplementation((() => new Promise((resolve) => { answer = resolve })) as never)
+      tryBrowserNotification('private-agent', 'completed')
+      act(() => enterDemoMode())
+      await act(async () => answer({}))
+      act(() => exitDemoMode())
+      expect(shown).not.toHaveBeenCalled()
+    })
   })
 })

@@ -135,7 +135,7 @@ def _clear_cache() -> None:
         EVENTS_CACHE_PATH.unlink(missing_ok=True)
 
 
-_DETAIL_FIELDS = ",description,attendees(displayName,email,self,resource,responseStatus)"
+_DETAIL_FIELDS = ",description,recurringEventId,attendees(displayName,email,self,resource,responseStatus)"
 
 
 def _fetch_events_sync(days: int = 7, details: bool = False) -> list[dict]:

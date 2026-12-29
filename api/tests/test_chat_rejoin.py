@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from starlette.websockets import WebSocketState
@@ -303,7 +303,8 @@ async def test_a_late_stop_never_stops_the_next_reply(chat, from_phone):
     screen = phone if from_phone else mac
     await screen.inbox.put({"type": "cancel", "tab_id": "tab-1", "assistant_message_id": "a1"})
     await asyncio.sleep(0.03)
-    assert screen.sent[-1] == {"type": "done", "cancelled": True, "tab_id": "tab-1"}
+    # It says which reply is running, so a screen that did not know can show it.
+    assert screen.sent[-1] == {"type": "done", "cancelled": True, "still_running": "a2", "tab_id": "tab-1"}
     assert router._running_turns["tab-1"].message_id == "a2"
     # The right name still stops it.
     await screen.inbox.put({"type": "cancel", "tab_id": "tab-1", "assistant_message_id": "a2"})
@@ -619,3 +620,118 @@ def test_a_real_stop_and_a_real_error_still_save():
         {"id": "a2", "role": "assistant", "content": "Gemini is signed out.", "isError": True},
     )
     assert fresh["isError"] is True and fresh["content"] == "Gemini is signed out."
+
+
+PLAN = {"messages": [{"role": "user", "content": "Build it"}], "tab_id": "tab-1", "model": "claude"}
+
+
+def _plan(answer="plan_confirm", name="p1"):
+    return {"type": answer, "id": "plan", "assistant_message_id": name}
+
+
+def _plans():
+    from services.plan_mode_store import plan_mode_store
+
+    return patch.object(type(plan_mode_store), "consume", return_value=PLAN)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["plan_confirm", "plan_revise"])
+async def test_an_approved_plan_can_be_stopped_after_the_phone_reconnects(chat, answer):
+    """Approve, start, drop, reconnect, Stop. It used to say stopped and carry on."""
+    router, turn, store = chat
+    phone, back = _AsyncFakeWS(), _AsyncFakeWS()
+    with _plans():
+        first = asyncio.create_task(router.chat_websocket(phone))
+        await phone.inbox.put(_plan(answer))
+        await asyncio.wait_for(turn.started.wait(), 2)
+        await phone.inbox.put(None)
+        await asyncio.sleep(0.02)
+        second = asyncio.create_task(router.chat_websocket(back))
+        await back.inbox.put({"type": "rejoin", "tab_id": "tab-1", "assistant_message_id": "p1"})
+        await asyncio.sleep(0.02)
+        assert back.sent[0]["data"] == {"running": True, "live": True, "message_id": "p1", "text": "Part 1. "}
+        await back.inbox.put({"type": "cancel", "tab_id": "tab-1", "assistant_message_id": "p1"})
+        await asyncio.wait_for(first, 2)
+    assert [f["type"] for f in back.sent][-2:] == ["cancelled", "done"]
+    assert router._running_turns == {}
+    turn.release.set()
+    await asyncio.sleep(0.02)
+    saved = _saved(store)[0]
+    assert saved["id"] == "p1" and saved["content"] == "Part 1. " and saved["cancelled"] is True
+    await back.inbox.put(None)
+    await second
+
+
+@pytest.mark.asyncio
+async def test_a_plan_that_finishes_with_nobody_connected_is_saved(chat):
+    router, turn, store = chat
+    phone = _AsyncFakeWS()
+    with _plans():
+        task = asyncio.create_task(router.chat_websocket(phone))
+        await phone.inbox.put(_ask(tab="tab-2", reply_id="a1"))
+        await asyncio.wait_for(turn.started.wait(), 2)
+        await phone.inbox.put(_plan())  # waits behind the other chat
+        await asyncio.sleep(0.02)
+        phone.client_state = WebSocketState.DISCONNECTED
+        phone.send_json = AsyncMock(side_effect=RuntimeError("closed"))
+        await phone.inbox.put(None)
+        await asyncio.sleep(0.02)
+        turn.release.set()
+        await asyncio.wait_for(task, 2)
+    saved = {t["id"]: t["messages"][-1] for t in store.load()["tabs"]}
+    assert saved["tab-1"]["id"] == "p1" and saved["tab-1"]["content"] == "Part 1. Part 2."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("from_phone", [False, True])
+@pytest.mark.parametrize("works", [True, False])
+async def test_stop_during_an_email_ends_the_reply_and_says_what_happened(chat, from_phone, works):
+    """The email is seen through. The assistant used to carry on to its next step after it."""
+    import threading
+
+    from services import tool_approvals, tool_executor
+
+    router, _turn, store = chat
+    sending, let_go = threading.Event(), threading.Event()
+    google = MagicMock()
+
+    def send():
+        sending.set()
+        let_go.wait(5)
+        if not works:
+            raise ConnectionRefusedError("refused")
+
+    google.users().messages().send().execute.side_effect = send
+    email = {"to": "sam@example.com", "subject": "Hi", "body": "Hello"}
+    approval = tool_approvals.request_approval("send_email", email)
+    tool_approvals.approve(approval)
+
+    async def model(provider, messages, websocket, *args, **kwargs):
+        with tool_executor.tool_turn_context(websocket=websocket, tab_id="tab-1", provider="claude"):
+            result = await tool_executor.execute_tool("send_email", {**email, "approval_id": approval})
+            await websocket.send_json({"type": "token", "data": f"NEXT STEP {result}"})
+        await websocket.send_json({"type": "done"})
+        return "NEXT STEP"
+
+    mac, phone = _AsyncFakeWS(), _AsyncFakeWS()
+    with patch.object(router, "call_model", new=model), patch(
+        "services.google_auth.is_authenticated", return_value=True
+    ), patch("services.google_auth.get_email", return_value="me@example.com"), patch(
+        "services.gmail_reply.has_send_scope", return_value=True
+    ), patch("services.gmail_reply._build_gmail_service", return_value=google):
+        tasks = [asyncio.create_task(router.chat_websocket(s)) for s in (mac, phone)]
+        await mac.inbox.put(_ask())
+        await asyncio.to_thread(sending.wait, 5)
+        stopper = phone if from_phone else mac
+        await stopper.inbox.put({"type": "cancel", "tab_id": "tab-1", "assistant_message_id": "a1"})
+        await asyncio.sleep(0.03)
+        let_go.set()
+        await asyncio.sleep(0.1)
+        assert [f["type"] for f in stopper.sent][-2:] == ["cancelled", "done"]
+        for screen in (mac, phone):
+            await screen.inbox.put(None)
+        await asyncio.wait_for(asyncio.gather(*tasks), 2)
+    reply = _saved(store)[0]
+    assert "NEXT STEP" not in reply["content"] and reply["cancelled"] is True
+    assert f"The email to sam@example.com was {'sent before you stopped' if works else 'not sent'}." in reply["content"]

@@ -1,4 +1,5 @@
-import { demoStorageGuard, isDemoMode, subscribeDemoMode } from './demoMode'
+import { demoStorageGuard, isDemoMode } from './demoMode'
+import { subscribePrivacyEpoch } from './privacyEpoch'
 
 const STORAGE_KEY = 'myos-project-prefs'
 
@@ -15,7 +16,7 @@ function save(value: string): void {
   else demoStorageGuard.writeLocalStorage(STORAGE_KEY, value)
 }
 
-subscribeDemoMode(() => {
+subscribePrivacyEpoch(() => {
   demoSaved = null
   // Anything on screen reads its own set again.
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(PROJECT_PREFS_CHANGED_EVENT))

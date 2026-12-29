@@ -123,10 +123,9 @@ async def _calendar() -> str:
     return "\n".join(lines) or "Nothing on the calendar in the next 7 days."
 
 
-# How people say "the next one", and words that fit almost any meeting. The
-# second kind may be missing from a title, but only when no title has it.
-_ANY_MEETING = frozenset("a an the my our with one for about on at in and to of next upcoming meeting".split())
-_COMMON = frozenset("call sync chat catch up weekly daily monthly review check team time".split())
+# Words around a name that say nothing about which meeting it is.
+_FILLER = frozenset("a an the my our with one for about on at in and to of next upcoming meeting is this that".split())
+_NEXT = frozenset(("next", "upcoming", "meeting"))
 
 _PERSONAL_MAIL = frozenset(
     "gmail googlemail icloud me mac outlook hotmail live msn yahoo ymail rocketmail aol proton protonmail pm fastmail "
@@ -134,18 +133,26 @@ _PERSONAL_MAIL = frozenset(
 )
 
 
-def _words(text: Any) -> set[str]:
-    return set(re.findall(r"[^\W_]+", str(text or "").lower())) - _ANY_MEETING
+_CLOCK = re.compile(r"\b(\d{1,2})(?:[:.](\d{2}))?\s*(?:([ap])\.?\s?m\b\.?)|\b(\d{1,2}):(\d{2})\b", re.IGNORECASE)
+
+
+def _every_word(text: Any) -> set[str]:
+    """The words, with each time of day as one word: "3 pm", "3pm" and "3:00 PM" are the same."""
+    def clock(found: re.Match) -> str:
+        hour, minute, half = found[1] or found[4], found[2] or found[5] or "00", (found[3] or "").lower()
+        return f" {int(hour)}h{minute}{half} "
+
+    return set(re.findall(r"[^\W_]+", _CLOCK.sub(clock, str(text or "").lower())))
 
 
 def _day_and_time(event: dict) -> str:
-    """The ways a person may point at when it is: Thursday, tomorrow, 3pm."""
+    """The ways a person may point at when it is: Thursday, tomorrow, 3pm, 15:00."""
     begins = _when(event.get("start", {}).get("dateTime") or "")
     if begins is None:
         return ""
     days = (begins.date() - datetime.now().astimezone().date()).days
     near = {0: "today", 1: "tomorrow"}.get(days, "")
-    return f"{begins:%A} {begins:%a} {near} {begins:%-I}{begins:%p}"
+    return f"{begins:%A} {begins:%a} {begins:%B} {begins:%b} {begins:%-d} {near} {begins:%-I:%M%p} {begins:%-I:%M} {begins:%-H:%M}"
 
 
 def _company(guest: dict) -> str:
@@ -162,34 +169,54 @@ def _public_name(guest: dict) -> str:
     return f"someone at {_company(guest)}" if _company(guest) else "a guest without a name on the invite"
 
 
-def _the_one_meant(typed: set[str], asked: str, coming: list[tuple[dict, list[dict]]]) -> "tuple[dict, list[dict]] | str":
-    """The meeting someone named, or what to tell them. Never a guess between two."""
+_NOT_FOUND = (
+    "No meeting in the next 7 days matches what the person typed. Do not prepare another one. Tell them, and say they "
+    "can type its name, a guest's name or its day, or leave the box empty for the next meeting."
+)
+_UNCLEAR = (
+    "More than one meeting in the next 7 days matches what the person typed. Do not prepare any of them. Tell them, "
+    "and say they can add a guest's name, its day or its time."
+)
+
+
+def _pick(asked: str, coming: list[tuple[dict, list[dict]]]) -> "tuple[dict, list[dict]] | str":
+    """The meeting to prepare for, or what to tell the person.
+
+    What this returns goes to an agent that can search the web. So every word
+    someone typed has to fit, and it never settles for the closest one.
+    """
     def title(event: dict) -> str:
         return " ".join(str(event.get("summary") or "").lower().split())
 
-    def has(words: set[str], event: dict, guests: list[dict]) -> bool:
+    def fits(event: dict, guests: list[dict]) -> bool:
         people = " ".join(f"{g.get('displayName', '')} {g.get('email', '')}" for g in guests)
-        return bool(words) and words <= _words(f"{title(event)} {people} {_day_and_time(event)}")
+        return wanted <= _every_word(f"{title(event)} {people} {_day_and_time(event)}")
 
     named = " ".join(asked.lower().split())
-    best = (
-        [m for m in coming if title(m[0]) == named]
-        or [m for m in coming if has(typed, *m)]
-        or [m for m in coming if has(typed - _COMMON, *m)]
-    )
-    if not best:
-        return (
-            "No meeting in the next 7 days matches what the person typed. Do not prepare another one. Tell them, and "
-            "say they can type a word from its name or a guest's name, or leave the box empty for the next meeting."
-        )
+    typed = _every_word(named)
+    wanted = typed - _FILLER
+    matches = [m for m in coming if named and title(m[0]) == named]
+    if not matches:
+        if not typed or (not wanted and typed & _NEXT):
+            # Nothing was named: the next meeting with somebody else in it.
+            return next(
+                ((e, guests) for e, guests in coming if guests and e.get("start", {}).get("dateTime")),
+                "No meeting with other people in the next 7 days.",
+            )
+        wanted = wanted or typed  # only small words, such as "One on One with"
+        matches = [m for m in coming if fits(*m)]
+    if not matches:
+        return _NOT_FOUND
     # A real meeting before an all-day note such as "Alex away".
-    best = [m for m in best if m[0].get("start", {}).get("dateTime")] or best
-    if len({title(event) for event, _ in best}) > 1:
-        return (
-            "More than one meeting in the next 7 days matches what the person typed. Do not prepare any of them. Tell "
-            "them, and say they can type more of its name, or its day."
+    matches = [m for m in matches if m[0].get("start", {}).get("dateTime")] or matches
+
+    def which(event: dict, guests: list[dict]) -> Any:
+        """The same for every date of one repeating meeting, and different for two that only share a title."""
+        return event.get("recurringEventId") or (
+            title(event), frozenset(str(g.get("email") or g.get("displayName")).lower() for g in guests)
         )
-    return best[0]  # the same meeting on several days: the first one
+
+    return matches[0] if len({which(*m) for m in matches}) == 1 else _UNCLEAR
 
 
 async def _one_meeting(asked: str) -> str:
@@ -213,15 +240,9 @@ async def _one_meeting(asked: str) -> str:
         if not _event_time(event) or declined or (ends is not None and ends <= now):
             continue
         coming.append((event, [p for p in people if not p.get("self") and not p.get("resource")]))
-    typed = _words(asked)
-    if typed:
-        found = _the_one_meant(typed, asked, coming)
-        if isinstance(found, str):
-            return found
-    else:
-        found = next(((e, guests) for e, guests in coming if guests and e.get("start", {}).get("dateTime")), None)
-        if found is None:
-            return "No meeting with other people in the next 7 days."
+    found = _pick(asked, coming)
+    if isinstance(found, str):
+        return found
     event, guests = found
     title = re.sub(r"\S+@\S+", "(email address)", str(event.get("summary") or "Untitled"))
     companies = sorted({_company(g) for g in guests} - {""})

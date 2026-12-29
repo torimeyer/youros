@@ -478,7 +478,7 @@ WEEK = [
     # What the person wants out of it never decides which meeting it is.
     ("What do you want out of it?: Budget renewal with Priya", "Budget review"),
     ("Which meeting?: the Roadmap one with Acme\nWhat do you want out of it?: Budget renewal", "Roadmap call"),
-    ("Which meeting?: roadmap sync", "Roadmap call"),
+    ("Which meeting?: roadmap sync", None),  # there is a roadmap call, but nobody asked for it
     # Two meetings with Priya. Picking one would be a guess.
     ("Which meeting?: Priya", None),
     ("Which meeting?: the one with Acme", None),
@@ -534,26 +534,58 @@ def _on(days, hour, title, guests=(PRIYA,)):
             "end": {"dateTime": (begins + timedelta(minutes=30)).isoformat()}}
 
 
+DANA = {"displayName": "Dana Private", "email": "dana@acme.com"}
+ALICE, BOB = {"displayName": "Alice", "email": "alice@one.example"}, {"displayName": "Bob", "email": "bob@two.example"}
+PRIVATE = _on(2, 10, "Acme confidential HR discussion", [DANA])
+NOT_FOUND, UNCLEAR = "No meeting in the next 7 days matches", "More than one meeting"
+
+
+def _half_past(event):
+    return {**event, "start": {"dateTime": event["start"]["dateTime"].replace(":00:00", ":30:00", 1)}}
+
+
 @pytest.mark.asyncio
-async def test_a_meeting_is_found_by_its_whole_name_its_day_or_its_time():
-    private = _on(2, 10, "Acme confidential HR discussion", [{"displayName": "Dana Private", "email": "dana@acme.com"}])
-    review, again = _on(2, 11, "Acme weekly review"), _on(4, 11, "Acme weekly review")
+@pytest.mark.parametrize("typed, events, found", [
+    ("Acme weekly review", [PRIVATE, _on(2, 11, "Acme weekly review")], "Acme weekly review"),
+    ("the acme  Weekly review", [PRIVATE, _on(2, 11, "Acme weekly review")], "Acme weekly review"),
+    # It was cancelled. What is left with the same company is not a stand-in.
+    ("Acme weekly review", [PRIVATE], NOT_FOUND),
+    ("Acme sync", [PRIVATE], NOT_FOUND),
+    ("Acme", [PRIVATE, _on(3, 13, "Acme lunch")], UNCLEAR),
+    # One repeating meeting is one meeting, also when its guests change.
+    ("Stand-up", [{**_on(1, 9, "Stand-up", [ALICE]), "recurringEventId": "r"}, {**_on(2, 9, "Stand-up", [ALICE, BOB]), "recurringEventId": "r"}], "Alice"),
+    ("Stand-up", [_on(1, 9, "Stand-up", [ALICE]), _on(2, 9, "Stand-up", [ALICE])], "Alice"),
+    # Two meetings can share a title and nothing else.
+    ("Intro call", [_on(1, 9, "Intro call", [ALICE]), _on(2, 9, "Intro call", [BOB])], UNCLEAR),
+    ("Intro call with Bob", [_on(1, 9, "Intro call", [ALICE]), _on(2, 9, "Intro call", [BOB])], "Bob"),
+    ("1:1", [PRIVATE, _on(1, 9, "1:1", [ALICE]), _on(2, 9, "1:1", [BOB])], UNCLEAR),
+    # A title made only of small words is still a title.
+    ("One on One", [PRIVATE, _on(3, 9, "One on One", [BOB])], "Bob"),
+    ("One on One", [PRIVATE], NOT_FOUND),
+    ("my next meeting", [PRIVATE], "Dana Private"),
+    ("", [PRIVATE], "Dana Private"),
+    ("Acme 3:30pm", [PRIVATE, _half_past(_on(3, 15, "Acme lunch"))], "Acme lunch"),
+    ("Acme 3:30 PM", [PRIVATE, _half_past(_on(3, 15, "Acme lunch"))], "Acme lunch"),
+    ("Acme 15:30", [PRIVATE, _half_past(_on(3, 15, "Acme lunch"))], "Acme lunch"),
+    ("Acme 3pm", [PRIVATE, _half_past(_on(3, 15, "Acme lunch"))], NOT_FOUND),
+    ("Acme 3 p.m.", [PRIVATE, _on(3, 15, "Acme lunch")], "Acme lunch"),
+])
+async def test_only_the_meeting_that_was_asked_for_is_ever_shared(typed, events, found):
+    with patch("services.google_auth.is_authenticated", return_value=True), patch(
+        "services.calendar.fetch_events_uncached", new=AsyncMock(return_value=events)
+    ):
+        text = await agent_context._one_meeting(typed)
+    assert found in text
+    if found != "Dana Private":
+        assert "Dana" not in text and "HR" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_day_says_which_meeting_too():
     lunch = _on(3, 13, "Acme lunch")
     day = datetime.fromisoformat(lunch["start"]["dateTime"])
-
-    async def ask(text, events=(private, review, lunch, again)):
-        with patch("services.google_auth.is_authenticated", return_value=True), patch(
-            "services.calendar.fetch_events_uncached", new=AsyncMock(return_value=list(events))
-        ):
-            return await agent_context._one_meeting(text)
-
-    for text in ("Acme weekly review", "the acme  weekly review", "Acme review"):
-        found = await ask(text)
-        # The same meeting on two days is one meeting. The first one is meant.
-        assert "Acme weekly review" in found and f"{day - timedelta(days=1):%b %-d}" in found, text
-        assert "Dana" not in found and "HR" not in found
-    for text in (f"Acme {day:%A}", f"acme {day:%a}", "acme 1pm"):
-        assert "Acme lunch" in await ask(text), text
-    unclear = await ask("Acme")
-    assert "More than one meeting" in unclear and "HR" not in unclear and "Dana" not in unclear
-    assert "Acme review of plans" in await ask("Acme review of plans", (_on(1, 9, "Acme review of plans and budget"), _on(2, 9, "Acme review of plans")))
+    with patch("services.google_auth.is_authenticated", return_value=True), patch(
+        "services.calendar.fetch_events_uncached", new=AsyncMock(return_value=[PRIVATE, lunch])
+    ):
+        for typed in (f"Acme {day:%A}", f"acme on {day:%a}", f"Acme {day:%B %-d}"):
+            assert "Acme lunch" in await agent_context._one_meeting(typed), typed

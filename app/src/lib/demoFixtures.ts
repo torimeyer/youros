@@ -2842,7 +2842,7 @@ export function createDemoChatTurn(
 
     const chunks = [
       `Demo reply from ${modelLabel}: `,
-      `your sample workspace currently has ${openCount} open tasks `,
+      `your sample workspace currently has ${openCount} open ${openCount === 1 ? 'task' : 'tasks'} `,
       `and ${runningCount} ${runningCount === 1 ? 'agent' : 'agents'} running. `,
       'Pair your computer anytime to chat with your real projects and files.',
     ]

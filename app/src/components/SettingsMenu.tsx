@@ -156,7 +156,7 @@ export default function SettingsMenu({ sections, active, onChange, children }: S
                 <span className="sr-only">Settings section</span>
                 <select
                   value={selectValue}
-                  onChange={(e) => onChange(e.target.value)}
+                  onChange={(e) => { if (e.target.value) onChange(e.target.value) }}
                   data-testid="settings-menu-select"
                   className="w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
                 >

@@ -1882,11 +1882,15 @@ async def _stop_reply(websocket: WebSocket, tab_id: str, message_id: str) -> Non
         queued.remove(item)
         if asked_from is not websocket:
             screens.append(asked_from)  # it still shows the question as waiting
+    # When another reply is running here, say which. A screen that did not know
+    # shows it again, with a Stop that works, instead of looking finished.
+    other = _running_turns.get(tab_id)
+    running = {"still_running": other.message_id} if other and other.message_id and not other.task.done() else {}
     for screen in screens:
         answer = _TerminalTrackingWS(screen, tab_id=tab_id)
         try:
             await answer.send_json({"type": "cancelled"})
-            await answer.send_json({"type": "done", "cancelled": True})
+            await answer.send_json({"type": "done", "cancelled": True, **running})
         except Exception:
             _context_log.debug("A screen left before it heard about the stop", exc_info=True)
 
@@ -2556,6 +2560,59 @@ async def chat_websocket(websocket: WebSocket):
             if _turns_by_reply.get(message_id) is turn:
                 del _turns_by_reply[message_id]
 
+    async def _answer_plan(data: dict, plan: dict, *, approved: bool) -> None:
+        """Carry out an approved plan, or write a new one.
+
+        This is a reply like any other: it has a name, can be stopped and
+        joined again, and is saved even when nobody is connected any more.
+        """
+        said = "Plan approved. Please proceed." if approved else (data.get("comment") or "Please revise the plan.")
+        tab = str(plan.get("tab_id") or "")
+        name = str(data.get("assistant_message_id") or "")
+        provider = str(plan.get("model") or "claude").strip().lower() or "claude"
+        reply = _TerminalTrackingWS(websocket, tab_id=tab, reply_id=name)
+        options: dict[str, Any] = {
+            "label": provider.capitalize(), "use_tools": True, "tab_id": tab, "plan_mode": not approved,
+        }
+        extras = {
+            "model_id": _resolve_ws_model_id(None, provider),
+            "gemini_pathway": _resolve_ws_gemini_pathway(None),
+            "claude_pathway": _resolve_ws_claude_pathway(None),
+        }
+        for key, value in extras.items():
+            if _accepts_kwarg(call_model, key) and (key != "model_id" or value is not None):
+                options[key] = value
+        cancelled = False
+        try:
+            cancelled = await _run_cancellable_turn(
+                call_model(provider, [*plan["messages"], {"role": "user", "content": said}], reply, **options),
+                reply, tab, message_id=name, can_rejoin=bool(name),
+            )
+        except WebSocketDisconnect:
+            raise
+        except Exception as exc:
+            _context_log.warning("A plan's answer failed", exc_info=True)
+            await reply.send_json({"type": "error", "data": str(exc)})
+        finally:
+            if tab and name and reply.collected_text.strip():
+                try:
+                    chat_history_store.append_server_turn(
+                        tab, None,
+                        {
+                            "role": "assistant", "id": name, "message_id": name, "content": reply.collected_text,
+                            **({"cancelled": True} if cancelled else {}),
+                            **({"execution_providers": list(reply.execution_providers)} if reply.execution_providers else {}),
+                        },
+                        model=provider,
+                    )
+                except Exception:
+                    _context_log.warning("Could not save a plan's answer for chat %s", tab, exc_info=True)
+            if not reply.terminal_sent:
+                try:
+                    await reply.send_json(reply._ending or {"type": "done"})
+                except Exception:
+                    _context_log.debug("Nobody was left to hear a plan's answer end", exc_info=True)
+
     try:
         while True:
             data = await _next_message()
@@ -2615,80 +2672,8 @@ async def chat_websocket(websocket: WebSocket):
                 if _msg_type == "plan_cancel":
                     await websocket.send_json({"type": "token", "data": "Plan cancelled."})
                     await websocket.send_json({"type": "done"})
-
-                elif _msg_type == "plan_confirm" and _pending:
-                    _resume_messages = list(_pending["messages"]) + [
-                        {"role": "user", "content": "Plan approved. Please proceed."}
-                    ]
-                    _resume_tab = _pending.get("tab_id", tab_id if "tab_id" in dir() else "")
-                    _target_model = str(_pending.get("model") or "claude").strip().lower() or "claude"
-                    _target_model_id = _resolve_ws_model_id(None, _target_model)
-                    _tracked = _TerminalTrackingWS(websocket, tab_id=_resume_tab)
-                    _confirm_kwargs = {
-                        "label": _target_model.capitalize(),
-                        "use_tools": True,
-                        "tab_id": _resume_tab,
-                        "plan_mode": False,
-                    }
-                    if _target_model_id is not None and _accepts_kwarg(call_model, "model_id"):
-                        _confirm_kwargs["model_id"] = _target_model_id
-                    if _accepts_kwarg(call_model, "gemini_pathway"):
-                        _confirm_kwargs["gemini_pathway"] = _resolve_ws_gemini_pathway(None)
-                    if _accepts_kwarg(call_model, "claude_pathway"):
-                        _confirm_kwargs["claude_pathway"] = _resolve_ws_claude_pathway(None)
-                    try:
-                        await _run_cancellable_turn(
-                            call_model(
-                                _target_model,
-                                _resume_messages,
-                                _tracked,
-                                **_confirm_kwargs,
-                            ),
-                            _tracked,
-                            _resume_tab,
-                            message_id=str(data.get("assistant_message_id") or ""),
-                        )
-                    finally:
-                        if not _tracked.terminal_sent:
-                            await websocket.send_json({"type": "done"})
-
-                elif _msg_type == "plan_revise" and _pending:
-                    _comment = data.get("comment", "")
-                    _revise_messages = list(_pending["messages"]) + [
-                        {"role": "user", "content": _comment or "Please revise the plan."}
-                    ]
-                    _revise_tab = _pending.get("tab_id", "")
-                    _target_model = str(_pending.get("model") or "claude").strip().lower() or "claude"
-                    _target_model_id = _resolve_ws_model_id(None, _target_model)
-                    _tracked = _TerminalTrackingWS(websocket, tab_id=_revise_tab)
-                    _revise_kwargs = {
-                        "label": _target_model.capitalize(),
-                        "use_tools": True,
-                        "tab_id": _revise_tab,
-                        "plan_mode": True,
-                    }
-                    if _target_model_id is not None and _accepts_kwarg(call_model, "model_id"):
-                        _revise_kwargs["model_id"] = _target_model_id
-                    if _accepts_kwarg(call_model, "gemini_pathway"):
-                        _revise_kwargs["gemini_pathway"] = _resolve_ws_gemini_pathway(None)
-                    if _accepts_kwarg(call_model, "claude_pathway"):
-                        _revise_kwargs["claude_pathway"] = _resolve_ws_claude_pathway(None)
-                    try:
-                        await _run_cancellable_turn(
-                            call_model(
-                                _target_model,
-                                _revise_messages,
-                                _tracked,
-                                **_revise_kwargs,
-                            ),
-                            _tracked,
-                            _revise_tab,
-                            message_id=str(data.get("assistant_message_id") or ""),
-                        )
-                    finally:
-                        if not _tracked.terminal_sent:
-                            await websocket.send_json({"type": "done"})
-
+                elif _pending:
+                    await _answer_plan(data, _pending, approved=_msg_type == "plan_confirm")
                 else:
                     # Plan not found (expired or double-clicked): just ack
                     await websocket.send_json({"type": "done"})

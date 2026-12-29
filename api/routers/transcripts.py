@@ -1262,6 +1262,8 @@ def _is_between(when: str, since: Optional[datetime], until: Optional[datetime])
         return False
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
+    # A plain date means the day where the person is.
+    since, until = (edge.astimezone() if edge and edge.tzinfo is None else edge for edge in (since, until))
     return (since is None or moment >= since) and (until is None or moment < until)
 
 

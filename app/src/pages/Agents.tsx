@@ -16,7 +16,8 @@ import { onAgentsChange, addDismissed, isDismissed, clearDismissed } from "../li
 import { useRunningAgentsStore } from "../stores/runningAgents";
 import { useGrantsStore } from "../stores/grantsStore";
 import { useLocksStore, type LockSnapshot } from "../stores/locksStore";
-import { useNotificationStore } from "../stores/notifications";
+import { isAgentStatusNotificationEnabled, useNotificationStore, whenSwitchesAreKnown } from "../stores/notifications";
+import { privacyEpoch } from "../lib/privacyEpoch";
 import { useAppStore, type CustomAgentTemplate } from "../stores/app";
 import { AGENT_GROUPS, AGENT_LINEUP, type AgentQuestion } from "../data/agentLineup";
 import { TimePill } from "../lib/timePill";
@@ -1795,38 +1796,14 @@ const statusColor = (status: string) => {
   }
 };
 
-export function shouldFireBrowserNotification(
-  status: string,
-  prefs?: Record<string, boolean>,
-): boolean {
-  if (!prefs) return true;
-  if (status === "completed") {
-    if (
-      prefs["Agent Complete"] === false ||
-      prefs["notify_agent_complete"] === false ||
-      prefs["agent_complete"] === false
-    ) {
-      return false;
-    }
-  }
-  if (status === "failed") {
-    if (
-      prefs["Agent Failed"] === false ||
-      prefs["notify_agent_failed"] === false ||
-      prefs["agent_failed"] === false
-    ) {
-      return false;
-    }
-  }
-  return true;
+/** The same rule and the same wait as the pop-ups on the page. */
+export function tryBrowserNotification(agentName: string, status: string) {
+  whenSwitchesAreKnown((prefs) => {
+    if (isAgentStatusNotificationEnabled(status, prefs)) showBrowserNotification(agentName, status);
+  });
 }
 
-function tryBrowserNotification(
-  agentName: string,
-  status: string,
-  prefs?: Record<string, boolean>,
-) {
-  if (!shouldFireBrowserNotification(status, prefs)) return;
+function showBrowserNotification(agentName: string, status: string) {
   if (typeof window === "undefined" || !("Notification" in window)) return;
   const messages: Record<string, string> = {
     completed: "finished successfully",
@@ -1840,9 +1817,10 @@ function tryBrowserNotification(
     if (Notification.permission === "granted") {
       new Notification(`${agentName} ${msg}`, { silent: true });
     } else if (Notification.permission !== "denied") {
+      const from = privacyEpoch();
       Promise.resolve(Notification.requestPermission())
         .then((perm) => {
-          if (perm === "granted") {
+          if (perm === "granted" && privacyEpoch() === from) {
             try {
               new Notification(`${agentName} ${msg}`, { silent: true });
             } catch {
@@ -2797,7 +2775,7 @@ export default function Agents() {
             // the store dedupes on (name, status) so the same terminal
             // transition cannot fire twice (bug 2).
             addNotification(agent, prevStatus, newStatus);
-            tryBrowserNotification(agent.name, newStatus, useNotificationStore.getState().notificationPreferences);
+            tryBrowserNotification(agent.name, newStatus);
             // Auto-switch from Active to Recent so the row moves without
             // requiring a manual tab click or page reload.
             if (activeTabRef.current === "Active" &&

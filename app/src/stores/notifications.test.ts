@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../lib/api'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
 import { useNotificationStore } from './notifications'
 
 // Reset the zustand store between tests so firedKeys, notifications, and
@@ -770,5 +771,36 @@ describe('the saved switches', () => {
     finish()
     await vi.waitFor(() => expect(shown()).toBe(1))
     get.mockRestore()
+  })
+  it('"Could not save" never waits for them', () => {
+    useNotificationStore.setState({ preferencesLoaded: false })
+    useNotificationStore.getState().addPersistentToast({ id: 'e', type: 'error', title: "Couldn't save", body: '' })
+    expect(shown()).toBe(1)
+  })
+
+  it.each([
+    ['Demo Mode turns on', () => enterDemoMode()],
+    ['another computer is chosen', () => { window.dispatchEvent(new Event('youros-session-switch')) }],
+  ])('nothing private is left, waiting or on screen, when %s', async (_what, change) => {
+    const store = useNotificationStore.getState()
+    let end = (_error: Error) => {}
+    const get = vi.spyOn(api, 'get').mockImplementationOnce((() => new Promise((_, reject) => { end = reject })) as never)
+      .mockResolvedValue({ notifications: {} } as never)
+    useNotificationStore.setState({ preferencesLoaded: false })
+    store.addPersistentToast({ id: 'seen', type: 'error', title: 'Private, on screen', body: '' })
+    finish()
+    store.addPersistentToast({ id: 'waiting', type: 'approval_needed', title: 'Private, waiting', body: '' })
+    change()
+    end(new Error('Session changed'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const { notifications, toastIds, persistentToastIds, firedKeys } = useNotificationStore.getState()
+    expect(notifications).toEqual([])
+    expect(toastIds).toEqual([])
+    expect(persistentToastIds.size + firedKeys.size).toBe(0)
+    // The new place asks for its own switches, and its alerts show.
+    useNotificationStore.getState().addPersistentToast({ id: 'new', type: 'agent_failed', title: 'New place', body: '' })
+    await vi.waitFor(() => expect(shown()).toBe(1))
+    get.mockRestore()
+    exitDemoMode()
   })
 })

@@ -54,6 +54,7 @@ import {
   unregisterNativeApnsPush,
 } from '../lib/nativeBridge';
 import { isDemoMode, useDemoMode } from '../lib/demoMode';
+import { savedSwitch } from '../lib/notificationSwitches';
 import { ResizableTextarea } from '../components/ui/ResizableTextarea';
 
 const PUSH_OPT_OUT_FALLBACK_KEY = 'youros_native_push_opted_out';
@@ -473,11 +474,11 @@ export default function Settings() {
         if (typeof (data as any).gemini_model === 'string' && (data as any).gemini_model) {
           setSelectedGeminiModel((data as any).gemini_model);
         }
-        if (data.notifications) {
+        {
           setNotifications((prev) =>
             prev.map((n) => ({
               ...n,
-              enabled: data.notifications![n.label] ?? n.enabled,
+              enabled: savedSwitch(n.label, { ...data, ...data.notifications }) ?? n.enabled,
             }))
           );
         }

@@ -1214,13 +1214,18 @@ function ChatFileQueryBridge({
 
 /**
  * Opens the chat a link points at, once, and then takes it out of the address.
- * Left there, it would pull the person back to that chat after a refresh.
+ * Left there, it would pull the person back to that chat after a refresh. The
+ * chat can take a while to arrive. Anyone who chose something else meanwhile
+ * keeps their choice.
  */
 function ChatSelectionQueryBridge({
   tabs,
   activeTabId,
   historyHydrated,
   externalChats,
+  loadingOlder,
+  picks,
+  onNeedDays,
   onSelectTab,
   onSelectExternalChat,
 }: {
@@ -1228,46 +1233,59 @@ function ChatSelectionQueryBridge({
   activeTabId: string
   historyHydrated: boolean
   externalChats: LiveChat[]
+  loadingOlder: boolean
+  /** Counts what the person themselves opened, started or sent. */
+  picks: { current: number }
+  onNeedDays: (days: number) => void
   onSelectTab: (tabId: string) => void
   onSelectExternalChat: (key: string) => void
 }) {
   const location = useLocation()
   const navigate = useNavigate()
-  // Opened from the chats saved on this device. The full history can still
-  // replace that choice when it arrives, unless the person moved on first.
-  const early = useRef<{ link: string; tabId: string; movedOn: boolean } | null>(null)
+  const link = useRef<{ key: string; picks: number; opened: boolean; older: 'not asked' | 'asked' | 'loading' } | null>(null)
 
   useEffect(() => {
     const params = new URLSearchParams(location.search)
     const tabParam = params.get('tab')?.trim()
     const liveParam = params.get('live')?.trim()
+    if (!tabParam && !liveParam) {
+      link.current = null
+      return
+    }
+    if (link.current?.key !== location.key) {
+      link.current = { key: location.key, picks: picks.current, opened: false, older: 'not asked' }
+    }
+    const here = link.current
     const done = () => {
-      early.current = null
       params.delete('tab')
       params.delete('live')
       const rest = params.toString()
       navigate({ pathname: location.pathname, search: rest ? `?${rest}` : '' }, { replace: true })
     }
+    if (picks.current !== here.picks) return done()
 
     if (tabParam) {
-      const opened = early.current?.link === location.key ? early.current : null
-      if (opened && !historyHydrated) {
-        if (activeTabId !== opened.tabId) opened.movedOn = true
-        return
-      }
-      if (opened?.movedOn) return done()
       const match = tabs.find((t) => t.id === tabParam)
-      if (!match) return
-      onSelectTab(match.id)
+      // Open it from the chats saved on this device, and once more when the
+      // full history arrives, because that brings its own open chat.
+      if (match && (historyHydrated || !here.opened)) {
+        here.opened = true
+        onSelectTab(match.id)
+      }
       if (historyHydrated) done()
-      else early.current = { link: location.key, tabId: match.id, movedOn: false }
       return
     }
-    if (liveParam) {
-      const match = externalChats.find((c) => c.key === liveParam || `${c.source}:${c.id}` === liveParam)
-      if (!match) return
+    const match = externalChats.find((c) => c.key === liveParam || `${c.source}:${c.id}` === liveParam)
+    if (match) {
       onSelectExternalChat(match.key)
       done()
+    } else if (here.older === 'not asked') {
+      here.older = 'asked'
+      onNeedDays(LINK_LOOKS_BACK_DAYS)
+    } else if (loadingOlder) {
+      here.older = 'loading'
+    } else if (here.older === 'loading') {
+      done() // looked everywhere, and it is not there
     }
   }, [
     location.key,
@@ -1277,6 +1295,9 @@ function ChatSelectionQueryBridge({
     activeTabId,
     historyHydrated,
     externalChats,
+    loadingOlder,
+    picks,
+    onNeedDays,
     onSelectTab,
     onSelectExternalChat,
     navigate,
@@ -1284,6 +1305,8 @@ function ChatSelectionQueryBridge({
 
   return null
 }
+
+const LINK_LOOKS_BACK_DAYS = 30
 
 function ChatExpandButton({
   activeExternalChat,
@@ -1681,7 +1704,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const stepProgress = progressByTab[activeTabId] ?? null
   const currentModel = modelByTab[activeTabId] ?? null
 
+  // The reply each chat is waiting for. Stop and rejoining use this name, so it
+  // is kept through a lost connection and forgotten when the reply ends.
+  const replyIdByTabRef = useRef<Record<string, string>>({})
+
   const setTabStreaming = useCallback((tabId: string, value: boolean) => {
+    if (!value && !queuedByTabRef.current[tabId]) delete replyIdByTabRef.current[tabId]
     setStreamingByTab(prev => {
       if (Boolean(prev[tabId]) === value) return prev
       if (!value) {
@@ -2098,7 +2126,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const { chats: allExternalChats, needDays, loadingOlder } = useOlderChats(recentExternalChats)
   const [selectedExternalChatKey, setSelectedExternalChatKey] = useState<string | null>(null)
   const [resolvedApprovalIds, setResolvedApprovalIds] = useState<Set<string>>(() => new Set())
-  const [externalMessages, setExternalMessages] = useState<LiveChatMessage[]>([])
+  const [externalMessages, setExternalMessages] = useState<LiveChatMessage[] | null>(null) // null until the chat has loaded
   const [modelLimits, setModelLimits] = useState<ModelLimitsResponse | null>(null)
   const modelLimitsFetchedAtRef = useRef<number>(0)
   const [continueConfirmEvict, setContinueConfirmEvict] = useState<{ provider: Provider } | null>(null)
@@ -2110,7 +2138,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }, [allExternalChats, selectedExternalChatKey])
 
   useEffect(() => {
-    setExternalMessages([])
+    setExternalMessages(null)
     setContinueConfirmEvict(null)
   }, [selectedExternalChatKey])
 
@@ -2147,13 +2175,20 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (!selectedExternalChat) return null
     return buildContinuedChatDraft({
       chat: selectedExternalChat,
-      messages: externalMessages,
+      messages: externalMessages ?? [],
       existingTabs: tabs,
       modelLimits,
       availableProviders,
       artifacts: externalAntigravityArtifacts,
     })
   }, [selectedExternalChat, externalMessages, tabs, modelLimits, availableProviders, externalAntigravityArtifacts])
+
+  /** Why Continue has to wait, or null when there is something to carry over. */
+  const continueWait = !continueDraft || continueDraft.kind === 'reopen' ? null
+    : externalMessages === null ? 'You can continue this chat once it has opened.'
+    : continueDraft.kind === 'prefill_draft' && !continueDraft.draftText && externalAntigravityArtifacts.length === 0
+      ? 'There is nothing in this chat to continue yet.'
+      : null
 
   const continueMenuProviders = useMemo<Provider[]>(() => {
     const base: Provider[] =
@@ -2248,24 +2283,26 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
-  // The reply each chat last asked for, so Stop names it and can never reach the next one.
-  const replyIdByTabRef = useRef<Record<string, string>>({})
   const rejoinTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   useEffect(() => () => Object.values(rejoinTimersRef.current).forEach(clearTimeout), [])
 
-  /** A plan's answer continues without a new message, so give Stop a name for it here. */
-  const nameNextReply = () => {
+  /** A plan's answer is a reply of its own, with its own bubble and name. */
+  const startPlanReply = () => {
     const id = genId()
-    replyIdByTabRef.current[activeTabIdRef.current] = id
+    const tabId = activeTabIdRef.current
+    setMessagesForTab(tabId, prev => [...prev, { id, role: 'assistant', content: '', model: '', timestamp: new Date().toISOString() }])
+    setTabStreaming(tabId, true)
+    replyIdByTabRef.current[tabId] = id
     return id
   }
 
   const rejoinReply = (tabId: string) => {
     const last = tabsRef.current.find(t => t.id === tabId)?.messages.at(-1)
-    if (last?.role !== 'assistant') return
+    const name = replyIdByTabRef.current[tabId] ?? (last?.role === 'assistant' ? last.id : undefined)
+    if (!name) return
     receivedAnyServerEventByTabRef.current[tabId] = true
-    replyIdByTabRef.current[tabId] = last.id
-    send({ type: 'rejoin', tab_id: tabId, assistant_message_id: last.id })
+    replyIdByTabRef.current[tabId] = name
+    send({ type: 'rejoin', tab_id: tabId, assistant_message_id: name })
   }
 
   const endTurn = (tabId: string) => {
@@ -2293,9 +2330,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (reply.message_id) replyIdByTabRef.current[tabId] = reply.message_id
     if (reply.running && reply.live) {
       // Everything written so far. New words follow as usual.
-      setMessagesForTab(tabId, prev => prev.map(m =>
-        m.id === reply.message_id ? { ...m, content: reply.text ?? m.content, isError: undefined } : m,
-      ))
+      setMessagesForTab(tabId, prev => prev.some(m => m.id === reply.message_id)
+        ? prev.map(m => m.id === reply.message_id ? { ...m, content: reply.text ?? m.content, isError: undefined } : m)
+        : [...prev, { id: reply.message_id ?? genId(), role: 'assistant', content: reply.text ?? '', model: '' }])
       return
     }
     if (reply.running) {
@@ -2391,6 +2428,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       lastMessage.type === 'done' &&
       (lastMessage as unknown as { cancelled?: boolean }).cancelled === true
     ) {
+      const running = (lastMessage as unknown as { still_running?: string }).still_running
+      if (running && replyIdByTabRef.current[targetTabId] !== running) {
+        // What was stopped had already ended, and another reply is running
+        // here. Show that one, so it can be stopped too.
+        processedMessageRef.current = lastMessage
+        pendingCancelAcksRef.current.delete(targetTabId)
+        setTabStreaming(targetTabId, true)
+        replyIdByTabRef.current[targetTabId] = running
+        streamingByTabRef.current = { ...streamingByTabRef.current, [targetTabId]: true }
+        rejoinReply(targetTabId)
+        return
+      }
       const pending = pendingCancelAcksRef.current.get(targetTabId) ?? 0
       if (pending > 0) {
         if (pending === 1) pendingCancelAcksRef.current.delete(targetTabId)
@@ -4256,8 +4305,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   )
 
   const handleSwitchTabRef = useRef<(tabId: string) => void>(() => {})
+  const picksRef = useRef(0)
   const selectTabFromQuery = useCallback((tabId: string) => {
+    const before = picksRef.current
     handleSwitchTabRef.current(tabId)
+    picksRef.current = before // opened by the link, not by the person
   }, [])
   const selectExternalChatFromQuery = useCallback((key: string) => {
     setSelectedExternalChatKey(key)
@@ -4968,6 +5020,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setInputForActiveTab('')
       return
     }
+    picksRef.current += 1
     const sent = sendMessage(input, { fromComposer: true })
     if (sent) {
       setInputForActiveTab('')
@@ -5124,6 +5177,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   const handleNewConversation = () => {
+    picksRef.current += 1
     setSelectedExternalChatKey(null)
     setContinueConfirmEvict(null)
     setContinueMenuOpen(false)
@@ -5228,6 +5282,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   const handleSwitchTab = (tabId: string) => {
+    picksRef.current += 1
     setSelectedExternalChatKey(null)
     setContinueConfirmEvict(null)
     setContinueMenuOpen(false)
@@ -5405,7 +5460,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   })
 
   const handleContinueExternalChat = (chosenProvider?: Provider, confirmedEvict = false) => {
-    if (!selectedExternalChat || !continueDraft) return
+    if (!selectedExternalChat || !continueDraft || continueWait) return
     const artifactsToPreserve = externalAntigravityArtifacts
     if (continueDraft.kind === 'reopen') {
       handleSwitchTab(continueDraft.tabId)
@@ -5524,7 +5579,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           tabs={tabs}
           activeTabId={activeTabId}
           historyHydrated={historyHydrated}
-          externalChats={recentExternalChats}
+          externalChats={allExternalChats}
+          loadingOlder={loadingOlder}
+          picks={picksRef}
+          onNeedDays={needDays}
           onSelectTab={selectTabFromQuery}
           onSelectExternalChat={selectExternalChatFromQuery}
         />
@@ -5651,7 +5709,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 externalUnavailable={externalUnavailable}
                 onCollapse={() => setChatListOpen(false)}
                 onSelectTab={handleSwitchTab}
-                onSelectExternalChat={(chat) => setSelectedExternalChatKey(chat.key)}
+                onSelectExternalChat={(chat) => { picksRef.current += 1; setSelectedExternalChatKey(chat.key) }}
                 onNewChat={handleNewConversation}
                 onRenameTab={handleRenameTab}
                 onStopTab={handleStopTab}
@@ -5708,7 +5766,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             selectedExternalChatId={selectedExternalChat?.key ?? null}
             externalUnavailable={externalUnavailable}
             onSelectSession={handleSwitchTab}
-            onSelectExternalChat={(chat) => setSelectedExternalChatKey(chat.key)}
+            onSelectExternalChat={(chat) => { picksRef.current += 1; setSelectedExternalChatKey(chat.key) }}
             onNewSession={handleNewConversation}
             onRenameSession={handleRenameTab}
             onStopSession={handleStopTab}
@@ -5719,6 +5777,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
           {selectedExternalChat && continueDraft ? (
             <LiveChatView
+              key={selectedExternalChat.key}
               chat={selectedExternalChat}
               headerRight={
                 <ChatUsagePill
@@ -5749,6 +5808,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                               key={alt}
                               type="button"
                               data-testid={`continue-alt-${alt}`}
+                              disabled={continueWait !== null}
                               onClick={() => handleContinueExternalChat(alt)}
                               className="rounded-lg border border-amber-600/30 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-slate-100 hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                             >
@@ -5812,8 +5872,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                         <button
                           type="button"
                           data-testid="continue-here-button"
+                          disabled={continueWait !== null}
                           onClick={() => handleContinueExternalChat()}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-l-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition-colors cursor-pointer"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-l-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           <span>Continue with {PROVIDER_SHORT_LABEL[continueDraft.provider]}</span>{' '}
                           <span aria-hidden="true">↗</span>
@@ -5824,8 +5885,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                           aria-label="Choose AI to continue with"
                           aria-haspopup="menu"
                           aria-expanded={continueMenuOpen}
+                          disabled={continueWait !== null}
                           onClick={() => setContinueMenuOpen((open) => !open)}
-                          className="inline-flex min-h-[38px] items-center justify-center rounded-r-lg border-l border-blue-500/60 bg-blue-600 px-2 text-white hover:bg-blue-500 transition-colors cursor-pointer"
+                          className="inline-flex min-h-[38px] items-center justify-center rounded-r-lg border-l border-blue-500/60 bg-blue-600 px-2 text-white hover:bg-blue-500 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           <Icon name="expand_more" size={16} />
                         </button>
@@ -5864,7 +5926,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                         data-testid="continue-here-helper"
                         className="text-xs text-slate-600 dark:text-slate-400"
                       >
-                        Starts a new yourOS chat with recent messages. Files, images, and command output stay in the original chat.
+                        {continueWait ?? 'Starts a new yourOS chat with recent messages. Files, images, and command output stay in the original chat.'}
                       </p>
                     </div>
                   )}
@@ -6503,7 +6565,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             onConfirm={() => {
               const { id } = planBannerPending
               setPlanBannerPending(null)
-              send({ type: 'plan_confirm', id, assistant_message_id: nameNextReply() })
+              send({ type: 'plan_confirm', id, assistant_message_id: startPlanReply() })
             }}
             onCancel={() => {
               const { id } = planBannerPending
@@ -6514,7 +6576,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             onRevise={(comment: string) => {
               const { id } = planBannerPending
               setPlanBannerPending(null)
-              send({ type: 'plan_revise', id, comment, assistant_message_id: nameNextReply() })
+              send({ type: 'plan_revise', id, comment, assistant_message_id: startPlanReply() })
             }}
           />
         )}

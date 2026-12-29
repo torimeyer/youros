@@ -102,6 +102,35 @@ describe('ChatPanel when the connection drops', () => {
     expect(stop()).toBe(plan.assistant_message_id)
   })
 
+  it('approve a plan, lose the connection, reconnect, Stop: it stops the plan', () => {
+    const { frame, ask } = start()
+    frame({ type: 'plan_banner', tab_id: ask.tab_id, data: { id: 'p1', plan: 'Do the work' } })
+    fireEvent.click(screen.getByTestId('plan-banner-confirm'))
+    const plan = sent().find((m) => m.type === 'plan_confirm')!.assistant_message_id
+    expect(plan).not.toBe(ask.assistant_message_id)
+    // Dropped before its first word, when the last thing on screen is still the question's reply.
+    frame({ type: 'connection_lost' })
+    frame({ type: 'connection_restored' })
+    expect(sent().at(-1)).toEqual({ type: 'rejoin', tab_id: ask.tab_id, assistant_message_id: plan })
+    frame({ type: 'rejoin', tab_id: ask.tab_id, data: { running: true, live: true, message_id: plan, text: 'Working on it. ' } })
+    frame({ type: 'token', tab_id: ask.tab_id, data: 'Half done.' })
+    expect(screen.getByText('Working on it. Half done.')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('chat-stop-btn'))
+    expect(sent().at(-1)).toEqual({ type: 'cancel', tab_id: ask.tab_id, assistant_message_id: plan })
+  })
+
+  it('shows a reply that is still running after a Stop that came too late, and can stop it', () => {
+    const { frame, ask } = start()
+    fireEvent.click(screen.getByTestId('chat-stop-btn'))
+    frame({ type: 'cancelled', tab_id: ask.tab_id })
+    frame({ type: 'done', cancelled: true, still_running: 'from-the-phone', tab_id: ask.tab_id })
+    expect(sent().at(-1)).toEqual({ type: 'rejoin', tab_id: ask.tab_id, assistant_message_id: 'from-the-phone' })
+    frame({ type: 'rejoin', tab_id: ask.tab_id, data: { running: true, live: true, message_id: 'from-the-phone', text: 'Asked on the phone' } })
+    expect(screen.getByText('Asked on the phone')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('chat-stop-btn'))
+    expect(sent().at(-1)).toMatchObject({ type: 'cancel', assistant_message_id: 'from-the-phone' })
+  })
+
   it('offers Retry only when the message never arrived', async () => {
     const { rerender } = render(<ChatPanel />)
     fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'hello?' } })

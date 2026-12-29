@@ -179,6 +179,7 @@ async def test_recall_filters_before_it_limits_and_survives_a_deleted_chat(clien
         assert "old" not in await ids("")
         assert await ids("&app=claude") == ["old"]
         assert await ids("&until=2026-02-01T00:00:00Z") == ["old"]
+        assert await ids("&until=2026-02-01") == ["old"]  # a plain date, without a time zone
         assert await ids("&since=2026-01-01T00:00:00Z&until=2026-02-01T00:00:00Z&app=youros") == []
         with patch("routers.transcripts._written_in", side_effect=FileNotFoundError("gone")):
             assert await ids("") == []
