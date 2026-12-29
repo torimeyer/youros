@@ -19,13 +19,14 @@ export function useOlderChats(recent: LiveChat[]) {
 
   const wanted = useRef(1)
 
-  const needDays = useCallback((days: number) => {
+  /** False when those days are here already. */
+  const needDays = useCallback((days: number): boolean => {
     wanted.current = days
     const ask = ++latest.current
     const asked = privacyEpoch()
     if (days <= (have.current.epoch === asked ? have.current.days : 1)) {
       setLoadingEpoch(null)
-      return
+      return false
     }
     setLoadingEpoch(asked)
     api
@@ -40,6 +41,7 @@ export function useOlderChats(recent: LiveChat[]) {
       .finally(() => {
         if (ask === latest.current) setLoadingEpoch(null)
       })
+    return true
   }, [])
 
   // The chosen time still stands after a switch, so load it for the new place.

@@ -123,12 +123,88 @@ describe('ChatPanel when the connection drops', () => {
     const { frame, ask } = start()
     fireEvent.click(screen.getByTestId('chat-stop-btn'))
     frame({ type: 'cancelled', tab_id: ask.tab_id })
-    frame({ type: 'done', cancelled: true, still_running: 'from-the-phone', tab_id: ask.tab_id })
+    frame({ type: 'done', cancelled: true, still_running: 'from-the-phone', tab_id: ask.tab_id, reply_id: ask.assistant_message_id })
     expect(sent().at(-1)).toEqual({ type: 'rejoin', tab_id: ask.tab_id, assistant_message_id: 'from-the-phone' })
     frame({ type: 'rejoin', tab_id: ask.tab_id, data: { running: true, live: true, message_id: 'from-the-phone', text: 'Asked on the phone' } })
     expect(screen.getByText('Asked on the phone')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('chat-stop-btn'))
     expect(sent().at(-1)).toMatchObject({ type: 'cancel', assistant_message_id: 'from-the-phone' })
+  })
+
+  it('a late answer to an old Stop never touches the question asked since', () => {
+    const { frame, type, ask } = start()
+    fireEvent.click(screen.getByTestId('chat-stop-btn'))
+    type('something new')
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const next = sent().at(-1)!
+    expect(next.messages.at(-1)!.content).toBe('something new')
+    const old = { tab_id: ask.tab_id, reply_id: ask.assistant_message_id }
+    frame({ type: 'done', ...old })
+    frame({ type: 'cancelled', ...old })
+    frame({ type: 'done', cancelled: true, still_running: 'other-device', ...old })
+    expect(sent().at(-1)).toBe(next) // it did not go and join the other one
+    frame({ type: 'token', tab_id: ask.tab_id, reply_id: next.assistant_message_id, data: 'Answer to the new one' })
+    expect(screen.getByText('Answer to the new one')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('chat-stop-btn'))
+    expect(sent().at(-1)).toMatchObject({ type: 'cancel', assistant_message_id: next.assistant_message_id })
+  })
+
+  it('Stop during an email or a commit says what happened, stays stopped, and sends what was waiting', async () => {
+    const { frame, ask } = start()
+    fireEvent.click(screen.getByTestId('chat-stop-btn'))
+    const old = { tab_id: ask.tab_id, reply_id: ask.assistant_message_id }
+    frame({ type: 'thinking', data: true, ...old })
+    frame({ type: 'token', data: 'The email was sent before you stopped.', ...old })
+    expect(screen.queryByTestId('chat-stop-btn')).toBeNull()
+    frame({ type: 'cancelled', ...old })
+    frame({ type: 'done', cancelled: true, ...old })
+    expect(screen.getByText('Part 1. The email was sent before you stopped.')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-stop-btn')).toBeNull()
+  })
+
+  it('a plan stays in the chat that asked for it, and is answered and stopped there', () => {
+    const { frame, ask } = start()
+    fireEvent.click(screen.getByTestId('new-tab-button'))
+    // It arrives while another chat is open.
+    frame({ type: 'plan_banner', tab_id: ask.tab_id, reply_id: ask.assistant_message_id, data: { id: 'p1', plan: 'Do the work' } })
+    expect(screen.queryByTestId('plan-banner-confirm')).toBeNull()
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    fireEvent.click(screen.getByTestId(`tab-${ask.tab_id}`))
+    fireEvent.click(screen.getByTestId('plan-banner-confirm'))
+    const plan = sent().at(-1)!
+    expect(plan).toMatchObject({ type: 'plan_confirm', id: 'p1', tab_id: ask.tab_id })
+    fireEvent.click(screen.getByTestId('chat-stop-btn'))
+    expect(sent().at(-1)).toEqual({ type: 'cancel', tab_id: ask.tab_id, assistant_message_id: plan.assistant_message_id })
+  })
+
+  it('shows a plan that was finished while this device was away', () => {
+    const { frame, ask } = start()
+    frame({ type: 'connection_lost' })
+    frame({ type: 'connection_restored' })
+    frame({ type: 'rejoin', tab_id: ask.tab_id, data: { running: false, plan: { id: 'p2', plan: 'The better plan' } } })
+    expect(screen.getByText('The better plan')).toBeInTheDocument()
+    expect(screen.queryByText(/didn't reach your computer/)).toBeNull()
+    expect(screen.queryByTestId('chat-stop-btn')).toBeNull()
+  })
+
+  it.each(['a new chat', 'the chat it opened with'])('saved chats that arrive late never take over %s', async (where) => {
+    let arrive = (_: unknown) => {}
+    const late = new Promise((resolve) => { arrive = resolve })
+    mockGet.mockImplementation((path: string) => path === '/chat/history' ? late : Promise.resolve({}))
+    render(<ChatPanel />)
+    if (where === 'a new chat') fireEvent.click(screen.getByTestId('new-tab-button'))
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'private question' } })
+    await act(async () => arrive({
+      active_tab_id: 'alpha',
+      tabs: [{ id: 'alpha', name: 'Alpha', messages: [{ id: 'm1', role: 'user', content: 'alpha message' }] }],
+    }))
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    expect(screen.getByTestId('tab-alpha')).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('Close chats'))
+    expect(screen.getByTestId('chat-input')).toHaveValue('private question')
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    expect(sent().at(-1)!.tab_id).not.toBe('alpha')
+    expect(sent().at(-1)!.messages.map((m) => m.content)).toEqual(['private question'])
   })
 
   it('offers Retry only when the message never arrived', async () => {

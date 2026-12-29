@@ -906,8 +906,8 @@ async def test_a_normal_first_commit_still_works(notes, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("same_words, says", [(False, "Could not confirm"), (True, "Add it")])
-async def test_another_agents_commit_is_never_taken_for_this_one(monkeypatch, notes, tmp_path, same_words, says):
+@pytest.mark.parametrize("same_words", [False, True])
+async def test_another_agents_commit_is_never_taken_for_this_one(monkeypatch, notes, tmp_path, same_words):
     import subprocess
 
     from services import tool_executor
@@ -926,5 +926,16 @@ async def test_another_agents_commit_is_never_taken_for_this_one(monkeypatch, no
     monkeypatch.setattr(tool_executor, "_COMMIT_TIMEOUT", 1)
     result = await _approve("git_commit", {"message": "Add it"}, tmp_path)
     assert log().splitlines()[0] == other
-    assert says in (result["execution_error"] if not same_words else result["execution_result"])
-    assert result["succeeded"] is same_words
+    assert "Could not confirm" in result["execution_error"]
+    assert result["succeeded"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_commit_message_git_tidies_up_is_still_ours(monkeypatch, notes, tmp_path):
+    from services import tool_executor
+
+    log = _repo(tmp_path, "post-commit", "sleep 20")
+    monkeypatch.setattr(tool_executor, "_COMMIT_TIMEOUT", 1)
+    result = await _approve("git_commit", {"message": "Add it  \n\n\n\nWhy: it was missing. \n"}, tmp_path)
+    assert log() == "Add it"
+    assert result["succeeded"] is True, result

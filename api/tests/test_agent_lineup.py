@@ -477,7 +477,9 @@ WEEK = [
     ("Which meeting?: my next meeting", "Budget review"),
     # What the person wants out of it never decides which meeting it is.
     ("What do you want out of it?: Budget renewal with Priya", "Budget review"),
-    ("Which meeting?: the Roadmap one with Acme\nWhat do you want out of it?: Budget renewal", "Roadmap call"),
+    ("Which meeting?: the Roadmap call with Acme\nWhat do you want out of it?: Budget renewal", "Roadmap call"),
+    # "One" can be part of a name, as in Capital One, so it is never thrown away.
+    ("Which meeting?: the Roadmap one with Acme", None),
     ("Which meeting?: roadmap sync", None),  # there is a roadmap call, but nobody asked for it
     # Two meetings with Priya. Picking one would be a guess.
     ("Which meeting?: Priya", None),
@@ -589,3 +591,48 @@ async def test_a_day_says_which_meeting_too():
     ):
         for typed in (f"Acme {day:%A}", f"acme on {day:%a}", f"Acme {day:%B %-d}"):
             assert "Acme lunch" in await agent_context._one_meeting(typed), typed
+
+
+@pytest.mark.parametrize("asked, picked", [
+    # Every way to write it, when it is not on the calendar.
+    *((words, None) for words in (
+        "One on One with Alex", "One on One meeting", "one-on-one", "1:1", "1:1 with Alex", "1-1", "1 on 1", "1x1",
+        "Capital One", "One Medical", "the One Medical visit", "Project One", "Next Steps", "Next Steps with Alex",
+        "meeting", "the meeting", "with", "1",
+    )),
+    ("", "Confidential HR investigation"),
+    ("my next meeting", "Confidential HR investigation"),
+    ("the next one", "Confidential HR investigation"),
+    ("next meeting with Alex", "Confidential HR investigation"),
+    ("my next 1:1", None),
+    ("next week", None),
+    ("Alex January 1st", "Confidential HR investigation"),
+    ("Alex on Jan 1", "Confidential HR investigation"),
+    ("Alex on Jan 2", None),
+])
+def test_only_what_was_asked_for_reaches_an_agent_that_can_search_the_web(monkeypatch, asked, picked):
+    from services import agent_context
+
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 29, 9, 0, tzinfo=tz or timezone.utc)
+
+    monkeypatch.setattr(agent_context, "datetime", Now)
+    alex = {"displayName": "Alex", "email": "alex@corp.example"}
+    private = {"summary": "Confidential HR investigation", "start": {"dateTime": "2027-01-01T15:00:00+00:00"}}
+    others = [({"summary": name, "start": {"dateTime": "2027-01-02T15:00:00+00:00"}}, [])
+              for name in ("Capital raise", "Medical leave", "Project budget", "Steps challenge")]
+    found = agent_context._pick(asked, [(private, [alex]), *others])
+    assert (found[0]["summary"] if isinstance(found, tuple) else None) == picked
+
+
+@pytest.mark.parametrize("asked", ["1:1", "One on One with Alex", "alex 1-on-1", "my next 1:1"])
+@pytest.mark.parametrize("title", ["Alex 1:1", "1:1", "One-on-one", "1 on 1"])
+def test_a_one_on_one_is_found_however_it_is_written(asked, title):
+    from services import agent_context
+
+    alex = {"displayName": "Alex", "email": "alex@corp.example"}
+    event = {"summary": title, "start": {"dateTime": "2027-01-04T15:00:00+00:00"}}
+    first = {"summary": "Private", "start": {"dateTime": "2027-01-01T15:00:00+00:00"}}
+    assert agent_context._pick(asked, [(first, [alex]), (event, [alex])])[0]["summary"] == title

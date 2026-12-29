@@ -304,7 +304,7 @@ async def test_a_late_stop_never_stops_the_next_reply(chat, from_phone):
     await screen.inbox.put({"type": "cancel", "tab_id": "tab-1", "assistant_message_id": "a1"})
     await asyncio.sleep(0.03)
     # It says which reply is running, so a screen that did not know can show it.
-    assert screen.sent[-1] == {"type": "done", "cancelled": True, "still_running": "a2", "tab_id": "tab-1"}
+    assert screen.sent[-1] == {"type": "done", "cancelled": True, "still_running": "a2", "tab_id": "tab-1", "reply_id": "a1"}
     assert router._running_turns["tab-1"].message_id == "a2"
     # The right name still stops it.
     await screen.inbox.put({"type": "cancel", "tab_id": "tab-1", "assistant_message_id": "a2"})
@@ -326,7 +326,7 @@ async def test_a_question_that_has_not_started_can_be_stopped(chat):
     await mac.inbox.put(_ask(tab="tab-2", reply_id="b1"))
     await mac.inbox.put({"type": "cancel", "tab_id": "tab-2", "assistant_message_id": "b1"})
     await asyncio.sleep(0.03)
-    assert mac.sent[-1] == {"type": "done", "cancelled": True, "tab_id": "tab-2"}
+    assert mac.sent[-1] == {"type": "done", "cancelled": True, "tab_id": "tab-2", "reply_id": "b1"}
     turn.release.set()
     await mac.inbox.put(None)
     await asyncio.wait_for(task, 2)
@@ -369,7 +369,7 @@ async def test_a_question_waiting_on_one_device_can_be_stopped_from_another(chat
     await phone.inbox.put({"type": "cancel", "tab_id": "tab-2", "assistant_message_id": "b1"})
     await asyncio.sleep(0.02)
     for screen in (mac, phone):
-        assert screen.sent[-1] == {"type": "done", "cancelled": True, "tab_id": "tab-2"}
+        assert screen.sent[-1] == {"type": "done", "cancelled": True, "tab_id": "tab-2", "reply_id": "b1"}
     turn.release.set()
     for screen in (mac, phone):
         await screen.inbox.put(None)
@@ -392,7 +392,7 @@ async def test_a_plan_cancelled_while_it_waits_never_runs(chat, answer):
         await mac.inbox.put({"type": answer, "id": "p", "assistant_message_id": "b1"})
         await mac.inbox.put({"type": "cancel", "tab_id": "tab-2", "assistant_message_id": "b1"})
         await asyncio.sleep(0.03)
-        assert mac.sent[-1] == {"type": "done", "cancelled": True, "tab_id": "tab-2"}
+        assert mac.sent[-1] == {"type": "done", "cancelled": True, "tab_id": "tab-2", "reply_id": "b1"}
         turn.release.set()
         await asyncio.sleep(0.05)
         await mac.inbox.put(None)
@@ -735,3 +735,50 @@ async def test_stop_during_an_email_ends_the_reply_and_says_what_happened(chat, 
     reply = _saved(store)[0]
     assert "NEXT STEP" not in reply["content"] and reply["cancelled"] is True
     assert f"The email to sam@example.com was {'sent before you stopped' if works else 'not sent'}." in reply["content"]
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_is_already_stopping_is_not_offered_again(chat):
+    router, turn, _store = chat
+    screen = _AsyncFakeWS()
+    stopping = router._RunningTurn(tab_id="tab-1", message_id="a1", ws=None, task=asyncio.create_task(asyncio.sleep(5)), can_rejoin=True)
+    stopping.stop_requested = True
+    with patch.dict(router._running_turns, {"tab-1": stopping}):
+        await router._stop_reply(screen, "tab-1", "a2")
+    stopping.task.cancel()
+    assert screen.sent[-1] == {"type": "done", "cancelled": True, "tab_id": "tab-1", "reply_id": "a2"}
+
+
+@pytest.mark.asyncio
+async def test_a_plan_nobody_saw_is_shown_to_the_screen_that_comes_back(chat):
+    from services.plan_mode_store import plan_mode_store
+
+    router, _turn, _store = chat
+    gone, back = _AsyncFakeWS(), _AsyncFakeWS()
+    plan_mode_store.store("p9", [], "tab-9", "claude", plan="The better plan")
+    reply = router._TerminalTrackingWS(gone, tab_id="tab-9", reply_id="r9")
+    reply.client_gone = True
+    await reply.send_json({"type": "plan_banner", "data": {"id": "p9", "plan": "The better plan"}})
+    await router._rejoin_turn(back, "tab-9", "another-reply")
+    assert back.sent[-1]["data"] == {"running": False}
+    await router._rejoin_turn(back, "tab-9", "r9")
+    assert back.sent[-1]["data"] == {"running": False, "plan": {"id": "p9", "plan": "The better plan"}}
+    plan_mode_store.consume("p9")  # answered
+    await router._rejoin_turn(back, "tab-9", "r9")
+    assert back.sent[-1]["data"] == {"running": False}
+
+
+@pytest.mark.asyncio
+async def test_a_plan_is_answered_in_its_own_chat_whichever_one_is_open(chat):
+    from services.plan_mode_store import plan_mode_store
+
+    router, _turn, _store = chat
+    screen = _AsyncFakeWS()
+    task = asyncio.create_task(router.chat_websocket(screen))
+    plan_mode_store.store("p8", [{"role": "user", "content": "hi"}], "tab-a", "claude", plan="x")
+    await screen.inbox.put({"type": "plan_cancel", "id": "p8", "tab_id": "tab-b", "assistant_message_id": "r8"})
+    await asyncio.sleep(0.03)
+    assert [f["type"] for f in screen.sent[-2:]] == ["token", "done"]
+    assert {(f["tab_id"], f["reply_id"]) for f in screen.sent[-2:]} == {("tab-a", "r8")}
+    await screen.inbox.put(None)
+    await asyncio.wait_for(task, 2)

@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { Link, MemoryRouter, useLocation } from 'react-router-dom'
 import { ChatPanel } from './ChatPanel'
 import { useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
@@ -5294,7 +5294,10 @@ describe('ChatPanel', () => {
     })
 
     describe('a link to a chat', () => {
-      const Address = () => <p data-testid="address">{useLocation().pathname + useLocation().search}</p>
+      const Address = () => {
+        const at = useLocation()
+        return <><p data-testid="address">{at.pathname + at.search}</p><Link to="/chat?live=codex:deleted">a dead link</Link></>
+      }
       const chatWith = (id: string) => ({
         id, name: `${id} chat`, updatedAt: '2026-12-28T10:00:00.000Z', messages: [{ id: `m-${id}`, role: 'user', content: `${id} message` }],
       })
@@ -5351,6 +5354,23 @@ describe('ChatPanel', () => {
         await open('/chat?live=codex:old', [outside('old')])
         expect(await screen.findByTestId('live-chat-view')).toHaveTextContent('old outside')
         await waitFor(() => expect(address()).toBe('/chat'))
+      })
+
+      it('to a chat that is gone leaves the address even when older chats were loaded before', async () => {
+        await open('/chat?live=codex:old', [outside('old')])
+        await waitFor(() => expect(address()).toBe('/chat'))
+        fireEvent.click(screen.getByText('a dead link'))
+        await waitFor(() => expect(address()).toBe('/chat'))
+        expect(screen.getByTestId('live-chat-view')).toHaveTextContent('old outside')
+      })
+
+      it('gives way to a suggestion the person tapped while waiting for it', async () => {
+        await open('/chat?tab=beta')
+        fireEvent.click(screen.getByText('Catch me up'))
+        await history('alpha', 'beta')
+        await waitFor(() => expect(address()).toBe('/chat'))
+        expect(screen.queryByText('beta message')).not.toBeInTheDocument()
+        expect(screen.getAllByText('Catch me up').length).toBeGreaterThan(0)
       })
 
       it('cannot be continued before it has loaded', async () => {

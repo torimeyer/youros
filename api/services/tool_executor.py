@@ -2426,19 +2426,24 @@ async def _git(*args: str, timeout: float) -> tuple[int, str, str]:
     return proc.returncode or 0, out.decode(errors="replace").strip(), err.decode(errors="replace").strip()
 
 
-async def _commit_with(message: str, since: str) -> str:
-    """The commit with exactly this message made after ``since``, if there is one.
+def _as_git_saves(message: str) -> str:
+    """Git trims line ends and squeezes empty lines when it saves a message."""
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in message.splitlines())).strip()
 
-    Several agents can commit to one project, so a changed history alone does
-    not say whose commit it was.
+
+async def _commit_with(message: str, files: str, since: str) -> str:
+    """The commit of exactly these files with this message, made after ``since``.
+
+    Several agents can commit to one project, even with the same words, so
+    neither a changed history nor the message alone says whose commit it was.
     """
     span = f"{since}..HEAD" if since else "HEAD"
-    code, out, _ = await _git("log", span, "--format=%H%x00%B%x01", timeout=10)
+    code, out, _ = await _git("log", span, "--format=%H%x00%T%x00%B%x01", timeout=10)
     if code != 0:
         raise RuntimeError("could not read the history")
     for entry in out.split("\x01"):
-        sha, _, text = entry.strip().partition("\x00")
-        if text.strip() == message.strip():
+        sha, tree, text = (entry.strip().split("\x00", 2) + ["", ""])[:3]
+        if tree == files and _as_git_saves(text) == _as_git_saves(message):
             return sha
     return ""
 
@@ -2458,6 +2463,7 @@ async def _commit_everything(message: str) -> str:
         if code != 0:
             return f"Commit failed: {err}"
         before = await head()
+        _, files, _ = await _git("write-tree", timeout=COMMAND_TIMEOUT)
     except asyncio.TimeoutError:
         return "Commit failed: git took too long to look at the changes. Nothing was committed."
     except Exception as e:
@@ -2469,7 +2475,7 @@ async def _commit_everything(message: str) -> str:
         unsure = "Could not confirm whether the commit was made. Look at the project's history before trying again."
         try:
             after = await head()
-            mine = await _commit_with(message, before) if after != before else ""
+            mine = await _commit_with(message, files, before) if after != before else ""
         except Exception:
             after, mine = "unknown", ""
         if mine:

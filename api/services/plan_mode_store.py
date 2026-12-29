@@ -62,12 +62,30 @@ class PlanModeStore:
         messages: list[dict],
         tab_id: str,
         model: str,
+        plan: str = "",
     ) -> None:
+        # A chat has one plan to answer. A newer one takes the older one's place.
+        if tab_id:
+            self._plans = {k: p for k, p in self._plans.items() if p["tab_id"] != tab_id}
         self._plans[plan_id] = {
             "messages": messages,
             "tab_id": tab_id,
             "model": model,
+            "plan": plan,
         }
+
+    def came_with(self, plan_id: str, reply_id: str) -> None:
+        """Remember which reply ended with this plan."""
+        if plan_id in self._plans:
+            self._plans[plan_id]["reply_id"] = reply_id
+
+    def waiting_from(self, reply_id: str) -> Optional[dict]:
+        """The unanswered plan this reply ended with, for a screen that missed it."""
+        return next(
+            ({"id": k, "plan": p["plan"]} for k, p in self._plans.items()
+             if reply_id and p.get("reply_id") == reply_id and p.get("plan")),
+            None,
+        )
 
     def consume(self, plan_id: str) -> Optional[dict]:
         """Remove and return the pending plan, or None if not found."""

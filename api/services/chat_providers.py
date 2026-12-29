@@ -3602,6 +3602,7 @@ class ChatService:
                     messages=list(messages),
                     tab_id=tab_id,
                     model="claude",
+                    plan=plan_text,
                 )
 
                 await websocket.send_json({

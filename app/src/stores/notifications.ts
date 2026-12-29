@@ -187,7 +187,7 @@ export const useNotificationStore = create<NotificationStore>((set, get) => ({
         if (typeof settings.notify_approval_needed === 'boolean') {
           nextPrefs.notify_approval_needed = settings.notify_approval_needed
         }
-        set({ notificationPreferences: nextPrefs, preferencesLoaded: true })
+        if (privacyEpoch() === from) set({ notificationPreferences: nextPrefs, preferencesLoaded: true })
         return nextPrefs
       } catch {
         return get().notificationPreferences

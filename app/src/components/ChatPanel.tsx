@@ -1225,6 +1225,7 @@ function ChatSelectionQueryBridge({
   externalChats,
   loadingOlder,
   picks,
+  openExternalKey,
   onNeedDays,
   onSelectTab,
   onSelectExternalChat,
@@ -1236,7 +1237,10 @@ function ChatSelectionQueryBridge({
   loadingOlder: boolean
   /** Counts what the person themselves opened, started or sent. */
   picks: { current: number }
-  onNeedDays: (days: number) => void
+  /** The outside chat that is open, so choosing one is noticed right away. */
+  openExternalKey: string | null
+  /** False when those days are here already, so there is nothing to wait for. */
+  onNeedDays: (days: number) => boolean
   onSelectTab: (tabId: string) => void
   onSelectExternalChat: (key: string) => void
 }) {
@@ -1281,7 +1285,7 @@ function ChatSelectionQueryBridge({
       done()
     } else if (here.older === 'not asked') {
       here.older = 'asked'
-      onNeedDays(LINK_LOOKS_BACK_DAYS)
+      if (!onNeedDays(LINK_LOOKS_BACK_DAYS)) done()
     } else if (loadingOlder) {
       here.older = 'loading'
     } else if (here.older === 'loading') {
@@ -1297,6 +1301,7 @@ function ChatSelectionQueryBridge({
     externalChats,
     loadingOlder,
     picks,
+    openExternalKey,
     onNeedDays,
     onSelectTab,
     onSelectExternalChat,
@@ -1707,6 +1712,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // The reply each chat is waiting for. Stop and rejoining use this name, so it
   // is kept through a lost connection and forgotten when the reply ends.
   const replyIdByTabRef = useRef<Record<string, string>>({})
+  const rejoinTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
 
   const setTabStreaming = useCallback((tabId: string, value: boolean) => {
     if (!value && !queuedByTabRef.current[tabId]) delete replyIdByTabRef.current[tabId]
@@ -1851,7 +1857,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     multiSelect?: boolean
   } | null>(null)
   const [inlinePrompt, setInlinePrompt] = useState<{ label: string; placeholder: string; prefix: string } | null>(null)
-  const [planBannerPending, setPlanBannerPending] = useState<{ id: string; plan: string } | null>(null)
+  // Each chat's own plan waiting for an answer.
+  const [planToAnswer, setPlanToAnswer] = useState<Record<string, { id: string; plan: string }>>({})
   const [plans, setPlans] = useState<Record<string, TaskPlan>>({})
 
   // Per-provider explicit model selections (persisted to localStorage and /settings).
@@ -2040,6 +2047,44 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const [lastCacheRatio, setLastCacheRatio] = useState<number | null>(null)
   const [showAttachmentPicker, setShowAttachmentPicker] = useState(false)
   const [pendingAttachment, setPendingAttachment] = useState<AttachmentFile | null>(null)
+
+  /** Counts what the person themselves opened, started or sent. */
+  const picksRef = useRef(0)
+  // Chats started or written in since this screen opened, before or after the
+  // saved ones arrived.
+  const usedHereRef = useRef<Set<string>>(new Set())
+  const draftsRef = useRef<{ writing: boolean; tabIds: string[] }>({ writing: false, tabIds: [] })
+  draftsRef.current = { writing: Boolean(input || pendingImage || pendingAttachment), tabIds: Object.keys(draftByTab) }
+
+  /**
+   * Shows the chats saved on the computer. They can arrive late, so what the
+   * person did meanwhile stays: their chats, their drafts and the chat they are
+   * in. Untouched copies this device kept are replaced.
+   */
+  const takeSavedChats = useCallback((data: ChatHistoryPayload, picksBefore: number) => {
+    const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
+    if (serverTabs.length === 0) return
+    const { writing, tabIds } = draftsRef.current
+    const open = activeTabIdRef.current
+    const used = new Set([...usedHereRef.current, ...tabIds, ...(writing ? [open] : [])])
+    setTabs(prev => mergeServerHistoryTabs(
+      prev.filter(t => used.has(t.id)), serverTabs, closedTabIdsRef.current, streamingByTabRef.current,
+    ))
+    const isThere = (id?: string) => Boolean(id) && !(id! in closedTabIdsRef.current) && (used.has(id!) || serverTabs.some(t => t.id === id))
+    if (isThere(open) && (used.has(open) || picksRef.current !== picksBefore)) return
+    setActiveTabId(isThere(data.active_tab_id) ? data.active_tab_id! : (serverTabs.find(t => isThere(t.id)) ?? serverTabs[0]).id)
+  }, [])
+
+  /** Nothing that was running or waiting carries over to another computer or the demo. */
+  const forgetReplies = useCallback(() => {
+    Object.values(rejoinTimersRef.current).forEach(clearTimeout)
+    rejoinTimersRef.current = {}
+    replyIdByTabRef.current = {}
+    pendingCancelAcksRef.current.clear()
+    usedHereRef.current.clear()
+    setPlanToAnswer({})
+    setReconnecting(false)
+  }, [])
   const [commandHistory, setCommandHistory] = useState<string[]>([])
   const [historyIndex, setHistoryIndex] = useState(-1)
   const lastEscRef = useRef(0)
@@ -2087,6 +2132,15 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // Per-tab count of Stop presses whose server ack (done, cancelled:true)
   // has not arrived yet.
   const pendingCancelAcksRef = useRef<Map<string, number>>(new Map())
+  /** Takes one answer to a Stop off the list. False when none was expected. */
+  const heardAboutStop = (tabId: string): boolean => {
+    const pending = pendingCancelAcksRef.current.get(tabId) ?? 0
+    if (pending > 1) pendingCancelAcksRef.current.set(tabId, pending - 1)
+    else pendingCancelAcksRef.current.delete(tabId)
+    return pending > 0
+  }
+  // Replies the person stopped. Their last words may still arrive.
+  const stoppedRepliesRef = useRef<Set<string>>(new Set())
   const processedMessageRef = useRef<unknown>(null)
   // Tracked background agents spawned from chat via the spawn_agent
   // tool. Each entry is polled every ~30s; on a terminal transition
@@ -2283,17 +2337,27 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
-  const rejoinTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   useEffect(() => () => Object.values(rejoinTimersRef.current).forEach(clearTimeout), [])
 
-  /** A plan's answer is a reply of its own, with its own bubble and name. */
-  const startPlanReply = () => {
+  const showPlan = (tabId: string, plan: { id: string; plan: string }) => {
+    setPlanToAnswer(prev => ({ ...prev, [tabId]: plan }))
+    // The plan is the reply, so an empty bubble would only wait for nothing.
+    setMessagesForTab(tabId, prev => {
+      const last = prev.at(-1)
+      return last?.role === 'assistant' && !last.content?.trim() && !last.toolCalls?.length ? prev.slice(0, -1) : prev
+    })
+  }
+
+  /** Answers the plan in the chat that asked for it. The answer is a reply of its own, with its own bubble and name. */
+  const answerPlan = (tabId: string, type: 'plan_confirm' | 'plan_cancel' | 'plan_revise', comment?: string) => {
+    const plan = planToAnswer[tabId]
+    if (!plan) return
+    setPlanToAnswer(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => id !== tabId)))
     const id = genId()
-    const tabId = activeTabIdRef.current
     setMessagesForTab(tabId, prev => [...prev, { id, role: 'assistant', content: '', model: '', timestamp: new Date().toISOString() }])
     setTabStreaming(tabId, true)
     replyIdByTabRef.current[tabId] = id
-    return id
+    send({ type, id: plan.id, tab_id: tabId, ...(comment === undefined ? {} : { comment }), assistant_message_id: id })
   }
 
   const rejoinReply = (tabId: string) => {
@@ -2323,7 +2387,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const handleRejoin = (
     tabId: string,
-    reply: { running: boolean; live?: boolean; message_id?: string; text?: string },
+    reply: { running: boolean; live?: boolean; message_id?: string; text?: string; plan?: { id: string; plan: string } },
   ) => {
     if (!streamingByTabRef.current[tabId] && !queuedByTabRef.current[tabId]) return
     // The computer knows the reply's name. A group reply shows it as several bubbles.
@@ -2338,6 +2402,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (reply.running) {
       // Several assistants are answering at once. Wait for all of them.
       rejoinTimersRef.current[tabId] = setTimeout(() => rejoinReply(tabId), 3000)
+      return
+    }
+    if (reply.plan) {
+      // It ended with a plan while this device was away.
+      endTurn(tabId)
+      showPlan(tabId, reply.plan)
       return
     }
     // It finished while this device was away. Show the saved reply.
@@ -2402,7 +2472,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       processedMessageRef.current = lastMessage
       handleRejoin(
         lastMessage.tab_id ?? '',
-        lastMessage.data as unknown as { running: boolean; live?: boolean; message_id?: string; text?: string },
+        lastMessage.data as unknown as Parameters<typeof handleRejoin>[1],
       )
       return
     }
@@ -2420,6 +2490,37 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (lastMessage === processedMessageRef.current) return
     processedMessageRef.current = lastMessage
 
+    // The computer says which reply each frame belongs to. One that was
+    // stopped, or that is not the one this chat waits for, may still finish
+    // its own bubble. It never starts, ends or renames the current reply.
+    const { reply_id: replyId, still_running: stillRunning } = lastMessage as unknown as { reply_id?: string; still_running?: string }
+    const waitingFor = replyIdByTabRef.current[targetTabId]
+    if (replyId && (stoppedRepliesRef.current.has(replyId) || (waitingFor && waitingFor !== replyId))) {
+      const cancelled = (lastMessage as unknown as { cancelled?: boolean }).cancelled === true
+      if (lastMessage.type === 'token') {
+        setMessagesForTab(targetTabId, prev => prev.map(m =>
+          m.id === replyId ? { ...m, content: (m.isError ? '' : m.content) + (lastMessage.data as string), isError: undefined } : m))
+      } else if (lastMessage.type === 'done' && cancelled && stillRunning && !waitingFor && !stoppedRepliesRef.current.has(stillRunning)) {
+        // What was stopped had already ended, and another reply is running
+        // here. Show that one, so it can be stopped too.
+        setTabStreaming(targetTabId, true)
+        replyIdByTabRef.current[targetTabId] = stillRunning
+        streamingByTabRef.current = { ...streamingByTabRef.current, [targetTabId]: true }
+        rejoinReply(targetTabId)
+      }
+      if (lastMessage.type === 'done' && cancelled) heardAboutStop(targetTabId)
+      if (!lastMessage.type.startsWith('memory_') && lastMessage.type !== 'tool_result') return
+    }
+
+    if (lastMessage.type === 'plan_banner') {
+      const data = lastMessage.data as unknown as { id: string; plan: string }
+      if (data?.id && data?.plan) {
+        endTurn(targetTabId)
+        showPlan(targetTabId, data)
+      }
+      return
+    }
+
     // A done frame with cancelled:true is the server's ack of a Stop the
     // user already pressed. handleStopStreaming reset the UI at click
     // time, so the ack must never touch state: if a newer turn has started
@@ -2428,24 +2529,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       lastMessage.type === 'done' &&
       (lastMessage as unknown as { cancelled?: boolean }).cancelled === true
     ) {
-      const running = (lastMessage as unknown as { still_running?: string }).still_running
-      if (running && replyIdByTabRef.current[targetTabId] !== running) {
-        // What was stopped had already ended, and another reply is running
-        // here. Show that one, so it can be stopped too.
-        processedMessageRef.current = lastMessage
-        pendingCancelAcksRef.current.delete(targetTabId)
-        setTabStreaming(targetTabId, true)
-        replyIdByTabRef.current[targetTabId] = running
-        streamingByTabRef.current = { ...streamingByTabRef.current, [targetTabId]: true }
-        rejoinReply(targetTabId)
-        return
-      }
-      const pending = pendingCancelAcksRef.current.get(targetTabId) ?? 0
-      if (pending > 0) {
-        if (pending === 1) pendingCancelAcksRef.current.delete(targetTabId)
-        else pendingCancelAcksRef.current.set(targetTabId, pending - 1)
-        return
-      }
+      // An older computer does not say which reply it means, so count.
+      if (heardAboutStop(targetTabId)) return
     }
 
     // The server has spoken for this turn. Drop the instant-dots gate and
@@ -3116,13 +3201,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         }
         return [...prev, { id: genId(), role: 'assistant', content: '', model: '' }]
       })
-    } else if (lastMessage.type === 'plan_banner') {
-      const data = lastMessage.data as unknown as { id: string; plan: string }
-      if (data?.id && data?.plan) {
-        setIsStreaming(false)
-        setPlaceholderAwaitingServer(false)
-        setPlanBannerPending({ id: data.id, plan: data.plan })
-      }
     } else if (lastMessage.type === 'todo-list') {
       const data = lastMessage as unknown as TaskPlan
       if (Array.isArray(data.todos)) {
@@ -3792,18 +3870,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // stale cached local messages to a newly connected Mac.
   useEffect(() => {
     let cancelled = false
+    const picksBefore = picksRef.current
     api
       .get<ChatHistoryPayload>('/chat/history')
       .then((data) => {
         if (cancelled) return
-        const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
-        if (serverTabs.length > 0) {
-          setTabs(serverTabs.map(tab => ({ ...tab, messages: normalizeMessages(tab.messages ?? []) })))
-          const activeId = data.active_tab_id && serverTabs.some((t) => t.id === data.active_tab_id)
-            ? data.active_tab_id
-            : serverTabs[0].id
-          setActiveTabId(activeId)
-        }
+        takeSavedChats(data, picksBefore)
         setHistoryHydrated(true)
       })
       .catch(() => {
@@ -3923,6 +3995,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setDemoLastMessage(null)
     turnInFlightRef.current = false
     turnQueuesRef.current = {}
+    forgetReplies()
     setQueuedMessages([])
     setStreamingByTab({})
     setQueuedByTab({})
@@ -3937,18 +4010,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setHistoryHydrated(false)
 
     let cancelled = false
+    const picksBefore = picksRef.current
     api
       .get<ChatHistoryPayload>('/chat/history')
       .then((data) => {
         if (cancelled) return
-        const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
-        if (serverTabs.length > 0) {
-          setTabs(serverTabs.map(tab => ({ ...tab, messages: normalizeMessages(tab.messages ?? []) })))
-          const activeId = data.active_tab_id && serverTabs.some((t) => t.id === data.active_tab_id)
-            ? data.active_tab_id
-            : serverTabs[0].id
-          setActiveTabId(activeId)
-        }
+        takeSavedChats(data, picksBefore)
         setHistoryHydrated(true)
       })
       .catch(() => {})
@@ -3966,6 +4033,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setDemoLastMessage(null)
       turnInFlightRef.current = false
       turnQueuesRef.current = {}
+      forgetReplies()
       setQueuedMessages([])
       setStreamingByTab({})
       setQueuedByTab({})
@@ -4305,7 +4373,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   )
 
   const handleSwitchTabRef = useRef<(tabId: string) => void>(() => {})
-  const picksRef = useRef(0)
   const selectTabFromQuery = useCallback((tabId: string) => {
     const before = picksRef.current
     handleSwitchTabRef.current(tabId)
@@ -4381,6 +4448,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const attachment = queued ? queued.attachment : options?.note ? null : pendingAttachment
     const note = queued?.note ?? options?.note
     const followUpOf = queued?.followUpOf ?? options?.followUpOf
+    if (!queued && !note) picksRef.current += 1 // the person chose this chat
+    usedHereRef.current.add(activeTabId)
     // Handle /giphy command
     if (!isNativeIos() && !demoMode && text.trim().toLowerCase().startsWith('/giphy')) {
       const searchTerm = text.trim().slice(6).trim()
@@ -4824,6 +4893,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   const sendGif = (gifUrl: string, options?: { skipConsentCheck?: boolean }) => {
+    picksRef.current += 1
+    usedHereRef.current.add(activeTabId)
     if (isNativeIos() && !options?.skipConsentCheck) {
       const targetProviders = resolveAiConsentProviders({
         text: '',
@@ -5020,7 +5091,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setInputForActiveTab('')
       return
     }
-    picksRef.current += 1
     const sent = sendMessage(input, { fromComposer: true })
     if (sent) {
       setInputForActiveTab('')
@@ -5035,6 +5105,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // Scope the stop to this tab so the server only cancels this tab's turn,
       // and remember that one cancelled-done ack is still on its way.
       const replyId = replyIdByTabRef.current[tabId]
+      if (replyId) stoppedRepliesRef.current.add(replyId)
+      delete replyIdByTabRef.current[tabId]
       send({ type: 'cancel', tab_id: tabId, ...(replyId ? { assistant_message_id: replyId } : {}) })
       pendingCancelAcksRef.current.set(
         tabId,
@@ -5192,6 +5264,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return { ...prev, [prevTabId]: input }
     })
     const newTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
+    usedHereRef.current.add(newTab.id)
     setTabs(prev => [...prev, newTab])
     setActiveTabId(newTab.id)
     setInput('')
@@ -5218,6 +5291,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setPlans({})
     setTabs([freshTab])
     setActiveTabId(freshTab.id)
+    forgetReplies()
     setHistoryTrimNoticeByTab({})
     setStreamingByTab({})
     setQueuedByTab({})
@@ -5582,6 +5656,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           externalChats={allExternalChats}
           loadingOlder={loadingOlder}
           picks={picksRef}
+          openExternalKey={selectedExternalChatKey}
           onNeedDays={needDays}
           onSelectTab={selectTabFromQuery}
           onSelectExternalChat={selectExternalChatFromQuery}
@@ -6559,25 +6634,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             onCancel={() => setInlinePrompt(null)}
           />
         )}
-        {planBannerPending && (
+        {planToAnswer[activeTabId] && (
           <PlanBanner
-            plan={planBannerPending.plan}
-            onConfirm={() => {
-              const { id } = planBannerPending
-              setPlanBannerPending(null)
-              send({ type: 'plan_confirm', id, assistant_message_id: startPlanReply() })
-            }}
-            onCancel={() => {
-              const { id } = planBannerPending
-              setPlanBannerPending(null)
-              send({ type: 'plan_cancel', id })
-              setIsStreaming(false)
-            }}
-            onRevise={(comment: string) => {
-              const { id } = planBannerPending
-              setPlanBannerPending(null)
-              send({ type: 'plan_revise', id, comment, assistant_message_id: startPlanReply() })
-            }}
+            key={planToAnswer[activeTabId].id}
+            plan={planToAnswer[activeTabId].plan}
+            onConfirm={() => answerPlan(activeTabId, 'plan_confirm')}
+            onCancel={() => answerPlan(activeTabId, 'plan_cancel')}
+            onRevise={(comment: string) => answerPlan(activeTabId, 'plan_revise', comment)}
           />
         )}
         <div ref={messagesEndRef} />
