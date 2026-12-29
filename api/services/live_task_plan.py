@@ -28,7 +28,10 @@ MARK = {"pending": " ", "in_progress": "/", "completed": "x"}
 STATUS = {v: k for k, v in MARK.items()}
 ITEM = re.compile(r"^- \[([ xX/])\]\s+(\d+)[.)]\s+(.+)$")
 # "**Plan: Step 5 of 7 (57% done, ...).**" also says where the work is up to.
-STEP = re.compile(r"^\W*(?:Plan:\s*)?Step\s+(\d+)\s+of\s+(\d+)\b", re.IGNORECASE)
+# "Plan:" or the percentage is needed, so ordinary sentences change nothing.
+STEP = re.compile(
+    r"^\W*(?:Plan:\s*Step\s+(\d+)\s+of\s+(\d+)\b|Step\s+(\d+)\s+of\s+(\d+)\s*\(\d+%)", re.IGNORECASE
+)
 TIME = re.compile(r"\s*\(?~(1|2|3|5)m\)?\s*$")
 
 
@@ -106,6 +109,8 @@ class TaskStream:
             self.title, self.todos = saved["title"], saved["todos"]
         if len(self.todos) != total or not 1 <= step <= total:
             return False
+        if all(t["status"] == "completed" for t in self.todos[step - 1:]):
+            return False  # already past this one
         before = [t["status"] for t in self.todos]
         for i, item in enumerate(self.todos, 1):
             if i < step:
@@ -143,7 +148,7 @@ class TaskStream:
                     changed = False
                     self.group = ""
                 elif m := STEP.match(line):
-                    changed = self._reach_step(int(m[1]), int(m[2])) or changed
+                    changed = self._reach_step(int(m[1] or m[3]), int(m[2] or m[4])) or changed
                 elif self.title and line.startswith("## "):
                     self.group = line[3:][:120]
                 elif m := ITEM.match(line):

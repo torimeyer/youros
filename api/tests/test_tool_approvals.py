@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -465,3 +466,105 @@ def test_the_plain_label_never_replaces_the_real_command():
     shown = tool_approvals.get_status(aid)
     assert shown["purpose"] == "Tidy up" and shown["full_action"] == "rm -rf build"
     assert "rm -rf build" in shown["summary"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command, code", [
+    ("(echo tests failed; exit 7) | yes | head -1", "7"),  # a middle part was cut short, the first really failed
+    ("yes | head -1 && echo deployed", "141"),  # the second half never ran
+    ("yes | head -1 && echo x | cat", "141"),
+    ("sh -c 'kill -PIPE $$'", "141"),  # died by itself, nobody cut it short
+    ("echo hi | cat; exit 3", "3"),
+    ("false | cat", "1"),
+])
+async def test_a_cut_short_pipe_never_hides_a_real_failure(notes, command, code):
+    _, run = _approve_command(command)
+    result = await run
+    assert result["succeeded"] is False
+    assert result["execution_result"].endswith(f"Exit code: {code}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [
+    "yes | head -1", "cd / && yes | head -1", "true; yes | head -1", "echo done # note", "cat <<'X'\nhi\nX", "echo a \\",
+])
+async def test_ordinary_commands_still_work(notes, command):
+    _, run = _approve_command(command)
+    result = await run
+    assert result["succeeded"] is True, result
+    cut_short = "yes" in command
+    assert ("cut short on purpose" in result["execution_result"]) is cut_short
+
+
+@pytest.mark.asyncio
+async def test_a_command_that_asks_a_question_does_not_hang(notes):
+    _, run = _approve_command("read -r answer; echo \"answer=[$answer]\"")
+    assert "answer=[]" in (await asyncio.wait_for(run, 3))["execution_result"]
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_command_gets_to_tidy_up(notes, tmp_path):
+    lock = tmp_path / "index.lock"
+    aid, run = _approve_command(f"touch {lock}; trap 'rm -f {lock}; exit 1' TERM; sleep 30 & wait", wait=0.3)
+    assert (await run)["status"] == "executing"
+    assert lock.exists()
+    assert await tool_approvals.stop(aid) is True
+    record = tool_approvals.get_status(aid)
+    assert record["status"] == "failed" and record["execution_error"] == "You stopped it."
+    assert not lock.exists()
+    assert await tool_approvals.stop(aid) is False
+
+
+@pytest.mark.asyncio
+async def test_stopping_right_away_still_answers_the_phone(notes):
+    aid, run = _approve_command("sleep 30", wait=5)
+    waiting = asyncio.create_task(run)
+    await asyncio.sleep(0.2)
+    assert await tool_approvals.stop(aid) is True
+    assert (await asyncio.wait_for(waiting, 2))["execution_error"] == "You stopped it."
+
+
+@pytest.mark.asyncio
+async def test_a_second_tap_does_not_lose_the_running_command(notes):
+    aid, first = _approve_command("sleep 0.5; echo built", wait=0.1)
+    assert (await first)["status"] == "executing"
+    assert (await tool_approvals.approve_and_run(aid))["ok"] is False
+    assert aid in tool_approvals._running  # still held, and can still be stopped
+    assert await tool_approvals.stop(aid) is True
+
+
+@pytest.mark.asyncio
+async def test_a_result_waits_for_its_own_chat_and_survives_a_dropped_device(notes, monkeypatch):
+    aid, run = _approve_command("echo hi")
+    await run
+    assert tool_approvals.list_follow_ups("t") == [aid]
+    assert tool_approvals.list_follow_ups("another chat") == []
+    assert tool_approvals.claim_follow_up(aid, "another chat") is None
+    assert tool_approvals.claim_follow_up(aid, "t")["execution_result"].startswith("hi")
+    assert tool_approvals.list_follow_ups("t") == []
+
+    # The phone dropped before sending it. A minute later it can be picked up.
+    later = time.time() + 61
+    monkeypatch.setattr(tool_approvals.time, "time", lambda: later)
+    assert tool_approvals.list_follow_ups("t") == [aid]
+    assert tool_approvals.claim_follow_up(aid, "t")
+    tool_approvals.confirm_follow_up(aid)
+    much_later = later + 600
+    monkeypatch.setattr(tool_approvals.time, "time", lambda: much_later)
+    assert tool_approvals.list_follow_ups("t") == []
+
+
+def test_follow_up_and_stop_routes(client):
+    assert client.get("/api/chat/tool-approvals/follow-ups", params={"chat_id": "t"}).json() == {"approval_ids": []}
+    assert client.post("/api/chat/tool-approvals/nope/stop").status_code == 409
+    assert client.post("/api/chat/tool-approvals/nope/follow-up", json={"chat_id": "t"}).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_an_older_phone_app_still_carries_the_chat_on_only_once(client, notes, monkeypatch):
+    aid, run = _approve_command("echo hi")
+    await run
+    assert client.post(f"/api/chat/tool-approvals/{aid}/follow-up").status_code == 200
+    later = time.time() + 120
+    monkeypatch.setattr(tool_approvals.time, "time", lambda: later)
+    assert tool_approvals.list_follow_ups("t") == []

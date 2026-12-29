@@ -259,17 +259,19 @@ async def _reply_on_claude_plan(messages: list[dict], websocket: WebSocket, **kw
     """Run one turn on the person's Claude subscription.
 
     Pictures reach Claude Code through a chat tab's own process. A call with
-    no tab has nowhere to send them, so it gets a throwaway one.
+    no tab has nowhere to send them, so it gets a throwaway one. Only the
+    newest message's pictures are sent, so an old one does not need it.
     """
     once_tab = ""
-    if not kwargs.get("tab_id") and _messages_contain_images(messages):
+    newest = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+    if not kwargs.get("tab_id") and newest and _messages_contain_images([newest]):
         once_tab = f"once-{_uuid.uuid4().hex}"
         kwargs["tab_id"] = once_tab
     try:
         return await claude_code_provider.stream_chat(messages, websocket, **kwargs)
     finally:
         if once_tab:
-            claude_code_provider.evict_warm_proc(once_tab)
+            claude_code_provider.forget_tab(once_tab)
 
 
 async def _send_backend_active(
@@ -2038,7 +2040,7 @@ def _system_prompt() -> str:
         "run shell commands, search code, manage tasks, search the web, fetch web pages, "
         "run git operations, spawn background agents, create Google Calendar events, "
         f"send emails via Gmail, delete Gmail messages (move to Trash), and upload files to Google Drive "
-        f"in the workspace at {PROJECT_ROOT}. "
+        f"in the workspace at {_workspace_folder()}. "
         "Read-only workspace tools run directly. For non-read-only shell commands and sending emails, "
         "preview the action first, ask the user to confirm, and only pass confirm=true after they approve. "
         f"Use these tools to help {owner} with whatever they need. "
@@ -2376,6 +2378,13 @@ def _compose_system_prompt(matched_template: Optional[dict], messages: "list[dic
     if not extra:
         return base
     return base + "\n\n---\nACTIVE TEMPLATE: " + str(matched_template.get("name", "")) + "\n" + extra
+
+
+def _workspace_folder() -> Path:
+    """The same folder the file tools use, so the prompt never names another."""
+    from services.tool_executor import _workspace_root
+
+    return _workspace_root()
 
 
 def _resolve_active_repo_root() -> Optional[Path]:

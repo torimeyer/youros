@@ -10,6 +10,7 @@ from contextvars import ContextVar
 import ipaddress
 import json
 import os
+import re
 import shlex
 import shutil
 import socket
@@ -28,23 +29,39 @@ from services.youros_paths import youros_home
 WORKSPACE = PROJECT_ROOT
 COMMAND_TIMEOUT = 120  # seconds, for commands nobody had to approve
 APPROVED_COMMAND_TIMEOUT = 45 * 60  # an approved app build can take a while
+_STOP_GRACE = 3  # seconds to tidy up before being stopped for good
 _OUTPUT_HEAD = 6_000
 _OUTPUT_TAIL = 24_000
 
 
-def _command_folder() -> Path:
-    """Where commands run and searches start.
+def _project_folder(folder: Path) -> Path:
+    """``folder``, or the active project when ``folder`` is the installed app.
 
     The installed app must never treat its own program folder as the
-    person's project, so it uses the active project instead.
+    person's project. Writing there would also break the app's signature.
     """
     from services.app_paths import is_inside_app_bundle
 
-    if not is_inside_app_bundle(WORKSPACE):
-        return Path(WORKSPACE)
+    if not is_inside_app_bundle(folder):
+        return Path(folder)
     from config import get_active_repo_path
 
     return Path(get_active_repo_path())
+
+
+def _command_folder() -> Path:
+    """Where commands run and searches start."""
+    return _project_folder(WORKSPACE)
+
+
+def _workspace_root() -> Path:
+    """The folder file tools may read and write.
+
+    Reads config.PROJECT_ROOT at call time so monkeypatching in tests works.
+    """
+    import config as _cfg
+
+    return _project_folder(_cfg.PROJECT_ROOT).resolve()
 
 
 class _BoundedOutput:
@@ -71,17 +88,63 @@ class _BoundedOutput:
         return self.head.decode(errors="replace") + middle + self.tail.decode(errors="replace")
 
 
-def _stop_command(proc: Any) -> None:
-    """Stop a command and everything it started."""
+async def _stop_command(proc: Any) -> None:
+    """Stop a command and everything it started.
+
+    It gets a moment to tidy up first, so git and build tools do not leave
+    lock files behind.
+    """
     import signal
 
-    try:
-        if os.name == "posix":
-            os.killpg(proc.pid, signal.SIGKILL)
-        else:
+    def _send(sig: int) -> None:
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    if os.name != "posix":
+        try:
             proc.kill()
-    except (ProcessLookupError, PermissionError):
+        except ProcessLookupError:
+            pass
+        return
+    _send(signal.SIGTERM)
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=_STOP_GRACE)
+    except asyncio.TimeoutError:
         pass
+    finally:
+        # Also reaches anything the command left running behind it.
+        _send(signal.SIGKILL)
+
+
+# Runs after an approved command. pipefail makes "build | tail" report the
+# build's failure. It also makes "log | head" report 141, because head stops
+# reading. Those two are told apart here by looking at every part of the pipe.
+_PIPE_CHECK = """
+
+__youros_code=$? __youros_parts=("${PIPESTATUS[@]}")
+if [ "$__youros_code" -eq 141 ]; then
+  for __youros_part in "${__youros_parts[@]}"; do
+    if [ "$__youros_part" -ne 0 ] && [ "$__youros_part" -ne 141 ]; then exit "$__youros_part"; fi
+  done
+  if [ "$__youros_part" -eq 0 ] && [ "$YOUROS_ONE_PIPE" = 1 ]; then
+    echo "Note: the output was cut short on purpose, so an earlier part of this command may not have finished." >&2
+    exit 0
+  fi
+fi
+exit "$__youros_code"
+"""
+
+
+def _ends_in_its_only_pipe(command: str) -> bool:
+    """True when nothing after the first pipe could have been skipped.
+
+    In "log | head && deploy" a cut-short log skips the deploy, so that must
+    not count as success. Anything unclear counts as False.
+    """
+    steps = re.split(r"&&|\|\||[;&\n]", command.strip())
+    return not any("|" in step for step in steps[:-1])
 
 
 async def _finish_command(proc: Any, timeout: float) -> str:
@@ -102,10 +165,10 @@ async def _finish_command(proc: Any, timeout: float) -> str:
         code = await asyncio.wait_for(_all(), timeout=timeout)
     except asyncio.TimeoutError:
         timed_out = True
-        _stop_command(proc)
+        await _stop_command(proc)
         await proc.wait()
     except asyncio.CancelledError:
-        _stop_command(proc)
+        await _stop_command(proc)
         raise
     parts = [text for text in (out.text(),) if text]
     if errors := err.text():
@@ -113,8 +176,7 @@ async def _finish_command(proc: Any, timeout: float) -> str:
     if timed_out:
         parts.append(f"Command timed out after {int(timeout)} seconds")
     else:
-        # With pipefail, "command | head" ends as 141 when head has enough.
-        parts.append(f"Exit code: {0 if code == 141 else code}")
+        parts.append(f"Exit code: {code}")
     return "\n".join(parts)
 
 # Tools that mutate files, workspace state, external services, background tasks,
@@ -245,10 +307,8 @@ def _safe_path(raw_path: str) -> Path:
     """Resolve a path and ensure it stays within the workspace.
 
     Raises ValueError if the resolved path escapes the workspace.
-    Uses config.PROJECT_ROOT at call time so monkeypatching in tests works.
     """
-    import config as _cfg
-    workspace_resolved = Path(_cfg.PROJECT_ROOT).resolve()
+    workspace_resolved = _workspace_root()
     candidate = Path(raw_path).expanduser()
     if candidate.is_absolute():
         resolved = candidate.resolve()
@@ -286,7 +346,7 @@ def _allowed_read_roots() -> list[Path]:
     import config as _cfg
     home_dir = youros_home().resolve()
     roots = [
-        Path(_cfg.PROJECT_ROOT).resolve(),
+        _workspace_root(),
         (home_dir / "specs").resolve(),
         (home_dir / "drafts").resolve(),
         (home_dir / "files").resolve(),
@@ -311,7 +371,7 @@ def _safe_read_path(raw_path: str) -> Path:
     if not stripped:
         raise ValueError("Path cannot be empty")
 
-    workspace_resolved = Path(_cfg.PROJECT_ROOT).resolve()
+    workspace_resolved = _workspace_root()
     raw_candidate = Path(stripped).expanduser()
     resolved = (
         raw_candidate.resolve()
@@ -344,8 +404,6 @@ def _is_safe_readonly_arg(arg: str) -> bool:
     outside the workspace or at a secret: ~ paths, absolute paths outside the
     workspace, ``..`` escapes, and secret names (also after ``rev:`` in
     ``git show HEAD:.env``)."""
-    import config as _cfg
-
     value = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
     if arg.startswith("-") and "=" not in arg:
         return True
@@ -358,7 +416,7 @@ def _is_safe_readonly_arg(arg: str) -> bool:
         return True
     if _is_secret_path(Path(path_part)):
         return False
-    workspace = Path(_cfg.PROJECT_ROOT).resolve()
+    workspace = _workspace_root()
     candidate = Path(path_part)
     resolved = candidate.resolve() if candidate.is_absolute() else (workspace / candidate).resolve()
     if not resolved.is_relative_to(workspace):
@@ -1583,6 +1641,9 @@ async def _run_command(command: str, approval_id: str = "", purpose: str = "") -
                 "or was for a different command. Call run_command without approval_id to ask again."
             )
     spawn: dict[str, Any] = {
+        # Nobody can type an answer here. A command that asks a question gets
+        # "no answer" at once instead of waiting until it runs out of time.
+        "stdin": asyncio.subprocess.DEVNULL,
         "stdout": asyncio.subprocess.PIPE,
         "stderr": asyncio.subprocess.PIPE,
         "cwd": str(_command_folder()),
@@ -1595,8 +1656,11 @@ async def _run_command(command: str, approval_id: str = "", purpose: str = "") -
         return await _finish_command(proc, COMMAND_TIMEOUT)
     bash = shutil.which("bash") if os.name == "posix" else None
     if bash:
-        # pipefail: "build | tail" must report the build's failure, not tail's success.
-        proc = await asyncio.create_subprocess_exec(bash, "-o", "pipefail", "-c", command, **spawn)
+        one_pipe = "1" if _ends_in_its_only_pipe(command) else "0"
+        proc = await asyncio.create_subprocess_exec(
+            bash, "-o", "pipefail", "-c", command + _PIPE_CHECK, **spawn,
+            env={**os.environ, "YOUROS_ONE_PIPE": one_pipe},
+        )
     else:
         proc = await asyncio.create_subprocess_shell(command, **spawn)
     return await _finish_command(proc, APPROVED_COMMAND_TIMEOUT)
@@ -1675,11 +1739,7 @@ async def _semantic_search(query: str, scope: str = "code", limit: int = 20) -> 
         return raw or f"No semantic search results for: {query}"
     except Exception:
         # ostk unavailable, fall back to literal grep so the tool still works.
-        # Re-read config.PROJECT_ROOT at call time so monkeypatching in tests
-        # (and future runtime root changes) takes effect instead of using the
-        # module-level WORKSPACE constant that was captured at import time.
-        import config as _cfg
-        return await _search_files(query, str(_cfg.PROJECT_ROOT))
+        return await _search_files(query, str(_workspace_root()))
 
 
 async def _list_tasks() -> str:

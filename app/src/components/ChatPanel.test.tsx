@@ -3864,6 +3864,8 @@ describe('ChatPanel', () => {
       const resolvers: Array<(value: Response) => void> = []
 
       globalThis.fetch = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+        // Only GIF searches count here. The chat also asks about finished approvals.
+        if (String(_url).includes('/tool-approvals/')) return Promise.resolve(new Response('{}'))
         if (init?.signal) signals.push(init.signal)
         return new Promise<Response>((resolve) => {
           resolvers.push(resolve)

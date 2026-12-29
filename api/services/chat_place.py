@@ -85,7 +85,8 @@ def where_you_are() -> str:
         lines.append(f"Active project folder in yourOS: {active}")
     else:
         lines.append(f"Project folder: {active}")
-    if is_youros_source(active):
-        lines.append(f"yourOS's own source code: {active}")
+    source = next((f for f in (active, earlier) if f and is_youros_source(f)), None)
+    if source:
+        lines.append(f"yourOS's own source code: {source}")
     lines.append("Use these folders. Do not ask the person for a path you have been given here.")
     return "\n".join(lines)

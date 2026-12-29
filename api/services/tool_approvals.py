@@ -35,6 +35,12 @@ logger = logging.getLogger(__name__)
 
 APPROVAL_TTL_SECONDS = 15 * 60
 _TOMBSTONE_TTL_SECONDS = 15 * 60
+# A finished action whose chat has not carried on yet is kept longer, so
+# opening that chat a while later still picks it up.
+_FOLLOW_UP_TTL_SECONDS = 2 * 60 * 60
+# How long a device has to actually send the follow-up it took. After that
+# another device, or the same one after reconnecting, may take it.
+_FOLLOW_UP_LEASE_SECONDS = 60
 _MAX_PENDING = 200
 _MAX_DECIDED = 200
 _SUMMARY_PREVIEW_LIMIT = 120
@@ -269,6 +275,15 @@ def _store_decided_unlocked(entry: dict[str, Any], now: float) -> None:
         _decided.pop(oldest, None)
 
 
+def _needs_follow_up(entry: dict[str, Any]) -> bool:
+    """True when an action finished and its chat has not heard about it."""
+    return (
+        bool(entry.get("_ran_here"))
+        and entry["status"] in ("completed", "failed")
+        and not entry.get("_followed_up")
+    )
+
+
 def _prune(now: float) -> None:
     """Expire stale pending approvals and bound both maps. Caller holds _lock."""
     expired_keys = [
@@ -298,7 +313,8 @@ def _prune(now: float) -> None:
     stale_decided = [
         k
         for k, v in _decided.items()
-        if now - v.get("_decided_stored_at", v["created"]) > _TOMBSTONE_TTL_SECONDS
+        if now - v.get("_decided_stored_at", v["created"])
+        > (_FOLLOW_UP_TTL_SECONDS if _needs_follow_up(v) else _TOMBSTONE_TTL_SECONDS)
     ]
     for k in stale_decided:
         _decided.pop(k, None)
@@ -635,7 +651,8 @@ async def approve_and_continue(
         error = _failure_line(raw_result) if _tool_failed(tool, raw_result) else None
         result = _format_execution_result(raw_result)
     except asyncio.CancelledError:
-        _finish(approval_id, entry, chat_id, None, "yourOS closed before this finished.")
+        why = "You stopped it." if entry.get("_stopped") else "yourOS closed before this finished."
+        _finish(approval_id, entry, chat_id, None, why)
         raise
     except Exception as exc:
         result, error = None, str(exc) or exc.__class__.__name__
@@ -665,6 +682,7 @@ def _finish(
         current["succeeded"] = not error
         current["execution_result"] = result
         current["execution_error"] = error
+        current["_ran_here"] = True
         _store_decided_unlocked(current, time.time())
     _append_chat_outcome(
         chat_id=chat_id,
@@ -697,22 +715,72 @@ async def approve_and_run(approval_id: str, *, wait: float = 5.0) -> dict[str, A
     ``get_status``.
     """
     task = asyncio.create_task(approve_and_continue(approval_id, headless=True))
-    _running[approval_id] = task
-    task.add_done_callback(lambda _t: _running.pop(approval_id, None))
+    # A second tap must not replace the task that is really running.
+    if approval_id not in _running:
+        _running[approval_id] = task
+
+        def _forget(_t: asyncio.Task) -> None:
+            if _running.get(approval_id) is task:
+                del _running[approval_id]
+
+        task.add_done_callback(_forget)
     done, _ = await asyncio.wait({task}, timeout=wait)
+    if task.cancelled():
+        return {"ok": True, **(get_status(approval_id) or {"approval_id": approval_id, "status": "failed"})}
     if done:
         return task.result()
     return {"ok": True, "approval_id": approval_id, "status": "executing", "execution_result": None}
 
 
-def claim_follow_up(approval_id: str) -> dict[str, Any] | None:
-    """Hand the finished result to one device, once, so the chat carries on once."""
+async def stop(approval_id: str) -> bool:
+    """Stop an approved action that is still running, with everything it started."""
+    task = _running.get(approval_id)
+    with _lock:
+        entry = _pending.get(approval_id)
+        if task is None or task.done() or entry is None or entry["status"] != "executing":
+            return False
+        entry["_stopped"] = True
+    task.cancel()
+    await asyncio.wait({task}, timeout=10)
+    return True
+
+
+def _can_be_claimed(entry: dict[str, Any], now: float) -> bool:
+    return _needs_follow_up(entry) and now - entry.get("_claimed_at", 0) > _FOLLOW_UP_LEASE_SECONDS
+
+
+def list_follow_ups(chat_id: str) -> list[str]:
+    """Finished actions this chat has not carried on from, oldest first."""
+    now = time.time()
+    with _lock:
+        _prune(now)
+        found = [e for e in _decided.values() if e.get("chat_id") == chat_id and _can_be_claimed(e, now)]
+    return [e["approval_id"] for e in sorted(found, key=lambda e: e["_decided_stored_at"])]
+
+
+def claim_follow_up(approval_id: str, chat_id: str | None = None) -> dict[str, Any] | None:
+    """Hand the finished result to one device, so the chat carries on once.
+
+    ``chat_id`` is the chat that device has open. A result for another chat
+    stays here until that chat is opened. ``confirm_follow_up`` settles it.
+    """
+    now = time.time()
     with _lock:
         entry = _decided.get(approval_id)
-        if entry is None or entry["status"] not in ("completed", "failed") or entry.get("_followed_up"):
+        if entry is None or not _can_be_claimed(entry, now):
             return None
-        entry["_followed_up"] = True
+        if chat_id and entry.get("chat_id") and entry["chat_id"] != chat_id:
+            return None
+        entry["_claimed_at"] = now
         return _public_view(entry)
+
+
+def confirm_follow_up(approval_id: str) -> None:
+    """The follow-up reached this computer, so nobody needs to send it again."""
+    with _lock:
+        entry = _decided.get(approval_id)
+        if entry is not None:
+            entry["_followed_up"] = True
 
 
 def list_pending() -> list[dict[str, Any]]:

@@ -6,11 +6,13 @@ import os
 import re
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocketState
 
 from services import ai_models, chat_place, chat_revision
 from services.chat_history_store import chat_history_store
@@ -1787,27 +1789,22 @@ class _RunningTurn:
 _running_turns: dict[str, _RunningTurn] = {}
 
 
+_HAND_OVER_LIMIT = 10  # seconds for a new connection to take the reply so far
+_WATCHER_LIMIT = 2  # a second screen this slow is dropped, not waited for
+
+
 async def _rejoin_turn(websocket: WebSocket, tab_id: str, message_id: str) -> None:
     """Point a reply in progress at a new connection, or say it is over."""
     turn = _running_turns.get(tab_id)
     if turn is None or turn.task.done():
         await websocket.send_json({"type": "rejoin", "tab_id": tab_id, "data": {"running": False}})
         return
-    if turn.message_id != message_id or not turn.can_rejoin:
+    # Once the ending went out there is nothing live to join. The saved reply
+    # is ready a moment later, when the phone asks again.
+    if turn.message_id != message_id or not turn.can_rejoin or turn.ws.terminal_sent:
         await websocket.send_json({"type": "rejoin", "tab_id": tab_id, "data": {"running": True, "live": False}})
         return
-    # Send what was written so far, then switch over. Tokens that arrive while
-    # sending are caught by comparing lengths afterwards.
-    sent = turn.ws.collected_text
-    await websocket.send_json({
-        "type": "rejoin",
-        "tab_id": tab_id,
-        "data": {"running": True, "live": True, "message_id": message_id, "text": sent},
-    })
-    missed = turn.ws.collected_text[len(sent):]
-    turn.ws.move_to(websocket)
-    if missed:
-        await websocket.send_json({"type": "token", "tab_id": tab_id, "data": missed})
+    await turn.ws.hand_over(websocket, message_id)
 
 
 class _TerminalTrackingWS:
@@ -1826,8 +1823,15 @@ class _TerminalTrackingWS:
     delegated via ``__getattr__``.
     """
 
-    def __init__(self, inner: WebSocket, tab_id: str = "") -> None:
+    def __init__(self, inner: WebSocket, tab_id: str = "", reply_id: str = "") -> None:
         self._inner = inner
+        # Other screens still showing this same reply.
+        self._also_watching: list[WebSocket] = []
+        # Set while the reply is being handed to another connection.
+        self._handing_over: Optional[asyncio.Event] = None
+        # A group reply writes several bubbles, each saved on its own.
+        self._reply_id = reply_id
+        self.bubbles: list[dict] = []
         self.terminal_sent: bool = False
         self._tab_id = tab_id
         self._plan = TaskStream(tab_id) if tab_id else None
@@ -1845,9 +1849,94 @@ class _TerminalTrackingWS:
         return "".join(self.collected_tokens)
 
     def move_to(self, websocket: WebSocket) -> None:
-        """Continue on a new connection after the old one dropped."""
+        """Continue on another connection. A screen that is still there keeps watching."""
+        before = self._inner
+        if websocket is before:
+            self.client_gone = False
+            return
+        still_there = (
+            not self.client_gone
+            and getattr(before, "client_state", None) != WebSocketState.DISCONNECTED
+        )
+        self._also_watching = [w for w in self._also_watching if w is not websocket]
+        if still_there:
+            self._also_watching.append(before)
         self._inner = websocket
         self.client_gone = False
+
+    async def hand_over(self, websocket: WebSocket, message_id: str) -> None:
+        """Show another connection the reply so far, then continue there.
+
+        Anything written meanwhile waits, so no word is lost, repeated or out
+        of order, and a reply that ends right now still ends on the new screen.
+        """
+        while self._handing_over is not None:
+            await self._handing_over.wait()
+        moved = self._handing_over = asyncio.Event()
+        try:
+            await asyncio.wait_for(
+                websocket.send_json({
+                    "type": "rejoin",
+                    "tab_id": self._tab_id,
+                    "data": {"running": True, "live": True, "message_id": message_id, "text": self.collected_text},
+                }),
+                timeout=_HAND_OVER_LIMIT,
+            )
+            self.move_to(websocket)
+        finally:
+            self._handing_over = None
+            moved.set()
+
+    async def _deliver(self, how: str, data: Any, *, is_text: bool) -> bool:
+        """Send one frame to every screen on this reply. True when one got it."""
+        while self._handing_over is not None:
+            await self._handing_over.wait()
+        got_it = False
+        inner = self._inner
+        try:
+            await getattr(inner, how)(data)
+            got_it = True
+        except Exception:
+            # The connection died before anyone noticed. The reply keeps
+            # going and is saved; only this connection is given up on.
+            if self._inner is inner:
+                self.client_gone = True
+        if self._inner is not inner and not is_text:
+            # It moved while this was on its way to the old connection. Words
+            # were already part of the hand over. Everything else was not.
+            try:
+                await getattr(self._inner, how)(data)
+                got_it = True
+            except Exception:
+                self.client_gone = True
+        for screen in list(self._also_watching):
+            try:
+                await asyncio.wait_for(getattr(screen, how)(data), timeout=_WATCHER_LIMIT)
+                got_it = True
+            except Exception:
+                if screen in self._also_watching:
+                    self._also_watching.remove(screen)
+        return got_it
+
+    def _collect(self, data: dict, chunk: str) -> None:
+        self.collected_tokens.append(chunk)
+        model = data.get("model")
+        for bubble in reversed(self.bubbles):
+            if bubble["model"] == model or not model:
+                bubble["text"] += chunk
+                break
+
+    def _open_bubble(self, data: dict) -> dict:
+        """Name a group reply's bubble, so every device and the saved copy agree."""
+        info = data.get("data")
+        if not isinstance(info, dict) or not info.get("model"):
+            return data
+        number = len(self.bubbles) + 1
+        bubble_id = ""
+        if self._reply_id:
+            bubble_id = self._reply_id if number == 1 else f"{self._reply_id}-{number}"
+        self.bubbles.append({"model": info["model"], "id": bubble_id, "text": ""})
+        return {**data, "data": {**info, "message_id": bubble_id}} if bubble_id else data
 
     def _record_execution_provider(self, actor: object) -> None:
         if isinstance(actor, str) and actor.strip():
@@ -1861,20 +1950,22 @@ class _TerminalTrackingWS:
                 update = self._plan.consume(data)
                 if update and data.get("type") == "todo-list":
                     data = update
-                elif update and not self.client_gone:
-                    await self._inner.send_json(update)
+                elif update:
+                    await self._deliver("send_json", update, is_text=False)
             except (OSError, ValueError, TypeError):
                 _context_log.warning("Could not update task checklist", exc_info=True)
         # Inject tab_id into every streaming frame so the frontend can filter by tab
         is_terminal = (
             isinstance(data, dict) and data.get("type") in _TERMINAL_FRAME_TYPES
         )
+        msg_type = data.get("type") if isinstance(data, dict) else None
         if isinstance(data, dict):
-            msg_type = data.get("type")
             if msg_type in ("token", "text"):
                 chunk = data.get("data")
                 if isinstance(chunk, str) and chunk:
-                    self.collected_tokens.append(chunk)
+                    self._collect(data, chunk)
+            elif msg_type == "multi_ai_turn_start":
+                data = self._open_bubble(data)
             elif msg_type == "tool_use":
                 inner = data.get("data")
                 actor = inner.get("actor") if isinstance(inner, dict) else data.get("actor")
@@ -1894,50 +1985,30 @@ class _TerminalTrackingWS:
         # backup done because it thought the client got one. The client
         # then saw the socket close with no terminal frame and surfaced
         # "Connection dropped before the response finished" (→1290).
-        if self.client_gone:
-            # Client already went away: still try (a half-open socket may
-            # deliver), but never let a failed send kill the running turn.
-            try:
-                await self._inner.send_json(data)
-            except Exception:
-                return
-        else:
-            inner = self._inner
-            try:
-                await inner.send_json(data)
-            except Exception:
-                # The connection died before anyone noticed. The reply keeps
-                # going and is saved; only this connection is given up on.
-                if self._inner is inner:
-                    self.client_gone = True
-                return
-        if is_terminal:
+        got_it = await self._deliver("send_json", data, is_text=msg_type in ("token", "text"))
+        if is_terminal and got_it:
             self.terminal_sent = True
 
     async def send_text(self, data: str) -> None:
         # Best-effort peek at the type field so raw send_text callers are
         # tracked too. If the payload is not JSON or not a dict with a
         # known terminal type, just forward untouched.
-        is_terminal = False
+        is_terminal = is_text = False
         try:
             parsed = _json.loads(data)
-            if isinstance(parsed, dict) and parsed.get("type") in _TERMINAL_FRAME_TYPES:
-                is_terminal = True
+            if isinstance(parsed, dict):
+                is_terminal = parsed.get("type") in _TERMINAL_FRAME_TYPES
+                is_text = parsed.get("type") in ("token", "text")
         except Exception:
             pass
         # Same ordering rule as send_json: flip terminal_sent only after
         # the inner send returns successfully so a failed send does not
         # falsely advertise that the client received a terminal frame.
-        if self.client_gone:
-            # Client already went away: still try (a half-open socket may
-            # deliver), but never let a failed send kill the running turn.
-            try:
-                await self._inner.send_text(data)
-            except Exception:
-                return
-        else:
-            await self._inner.send_text(data)
-        if is_terminal:
+        was_gone = self.client_gone
+        got_it = await self._deliver("send_text", data, is_text=is_text)
+        if not got_it and not was_gone:
+            raise RuntimeError("The connection closed before this was sent.")
+        if is_terminal and got_it:
             self.terminal_sent = True
 
     async def receive_json(self) -> dict:
@@ -2157,7 +2228,8 @@ def _shorten_older_messages(older: list[dict]) -> dict:
             continue
         if len(text) > _OLDER_MESSAGE_CHARS:
             text = text[:_OLDER_MESSAGE_CHARS].rstrip() + "..."
-        who = "Person" if msg.get("role") == "user" else str(msg.get("model") or "assistant").capitalize()
+        role = msg.get("role")
+        who = {"user": "Person", "system": "Note"}.get(role) or str(msg.get("model") or "assistant").capitalize()
         line = f"{who}: {text}"
         if used + len(line) > _OLDER_TOTAL_CHARS:
             break
@@ -2215,7 +2287,6 @@ def _trim_chat_history(
 @router.websocket("/ws/chat")
 async def chat_websocket(websocket: WebSocket):
     from collections import deque
-    from starlette.websockets import WebSocketState
 
     await websocket.accept()
     # Register this socket in the process-wide active set so the shutdown
@@ -2340,6 +2411,10 @@ async def chat_websocket(websocket: WebSocket):
             data = await _next_message()
             fallback_model = data.get("model", "@claude").lstrip("@")
             messages = data.get("messages", [])
+            if isinstance(data.get("follow_up_of"), str):
+                from services import tool_approvals
+
+                tool_approvals.confirm_follow_up(data["follow_up_of"])
             # Thread-scoped reply support. When replyToId is provided, the
             # message belongs to a thread. thread_id is the id of the root
             # message that started that thread (same as replyToId on the
@@ -2768,7 +2843,12 @@ async def chat_websocket(websocket: WebSocket):
             # finished" in the UI on backend reload / subprocess crash.
             # Also inject tab_id into all streaming frames so the frontend
             # can route them to the correct tab.
-            tracked_ws = _TerminalTrackingWS(websocket, tab_id=tab_id)
+            client_assistant_msg_id = (
+                data["assistant_message_id"].strip()
+                if isinstance(data.get("assistant_message_id"), str)
+                else ""
+            )
+            tracked_ws = _TerminalTrackingWS(websocket, tab_id=tab_id, reply_id=client_assistant_msg_id)
             turn_state: dict = {
                 "model": mentioned_models[0] if mentioned_models else fallback_model,
                 "model_id": "",
@@ -2777,16 +2857,40 @@ async def chat_websocket(websocket: WebSocket):
                 "turn_id": None,
                 "persisted": False,
             }
-            client_assistant_msg_id = (
-                data.get("assistant_message_id")
-                if isinstance(data.get("assistant_message_id"), str)
-                else ""
-            )
+            def _persist_bubbles(*, cancelled: bool) -> None:
+                """Save each assistant's part of a group reply as its own message."""
+                question = raw_last_message
+                for place, bubble in enumerate(tracked_ws.bubbles, 1):
+                    if not bubble["text"].strip():
+                        continue
+                    part: dict = {"role": "assistant", "content": bubble["text"], "model": bubble["model"]}
+                    if bubble["id"]:
+                        part["id"] = part["message_id"] = bubble["id"]
+                    if cancelled:
+                        part["cancelled"] = True
+                    if question is None:
+                        # Saved in the same instant as the one before, but shown after it.
+                        later = datetime.now(timezone.utc) + timedelta(milliseconds=place)
+                        part["timestamp"] = later.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                    try:
+                        chat_history_store.append_server_turn(
+                            tab_id,
+                            question,
+                            part,
+                            title=data.get("tab_title") if isinstance(data.get("tab_title"), str) else None,
+                        )
+                        question = None
+                        turn_state["persisted"] = True
+                    except Exception:
+                        _context_log.warning("Failed to save a group reply for tab %s", tab_id, exc_info=True)
 
             def _persist_server_turn(*, cancelled: bool = False) -> None:
                 if turn_state["persisted"]:
                     return
                 if not isinstance(tab_id, str) or not tab_id.strip():
+                    return
+                if tracked_ws.bubbles:
+                    _persist_bubbles(cancelled=cancelled)
                     return
                 raw_reply = turn_state["reply_text"]
                 if not (isinstance(raw_reply, str) and raw_reply.strip()):
@@ -2797,9 +2901,9 @@ async def chat_websocket(websocket: WebSocket):
                     "role": "assistant",
                     "content": raw_reply,
                 }
-                if client_assistant_msg_id.strip():
-                    assistant_msg["id"] = client_assistant_msg_id.strip()
-                    assistant_msg["message_id"] = client_assistant_msg_id.strip()
+                if client_assistant_msg_id:
+                    assistant_msg["id"] = client_assistant_msg_id
+                    assistant_msg["message_id"] = client_assistant_msg_id
                 if turn_state.get("turn_id"):
                     assistant_msg["turn_id"] = turn_state["turn_id"]
                 if turn_state.get("model_id"):
@@ -3017,7 +3121,7 @@ async def chat_websocket(websocket: WebSocket):
                     _execute_turn(),
                     tracked_ws,
                     tab_id,
-                    message_id=client_assistant_msg_id.strip(),
+                    message_id=client_assistant_msg_id,
                     can_rejoin=not (trigger_multi_ai or trigger_broadcast),
                 )
             except WebSocketDisconnect:

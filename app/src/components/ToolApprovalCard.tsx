@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
-import { followApproval, showApprovalInChat, type ApprovalAnswer } from '../lib/approvals'
+import { followApproval, showApprovalInChat, stopApproved, type ApprovalAnswer } from '../lib/approvals'
 
 /** Marker the backend puts in the preview of a risky tool call. */
 const APPROVAL_MARKER = /\[approval_required tool=([A-Za-z0-9_.-]+) approval_id=([A-Za-z0-9_-]+)\]/
@@ -207,7 +207,16 @@ export function ToolApprovalCard({ request, input, onDecided }: Props) {
           </button>
         </div>
       )}
-      {state === 'running' && <div role="status" className="text-xs text-slate-600 dark:text-slate-300">Approved. Running it now.</div>}
+      {state === 'running' && <div className="flex items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+          <span role="status">Approved. Running it now.</span>
+          <button
+            type="button"
+            onClick={() => void stopApproved(request.approvalId)}
+            className="px-3 py-1 pointer-coarse:min-h-11 pointer-coarse:px-5 rounded-md bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 text-xs font-medium"
+          >
+            Stop
+          </button>
+        </div>}
       {state === 'approved' && <div role="status" className="text-xs text-green-700 dark:text-green-400">Done.</div>}
       {state === 'failed' && (
         <div role="alert" className="text-xs text-red-700 dark:text-red-300 break-words">That didn't work. {error}</div>

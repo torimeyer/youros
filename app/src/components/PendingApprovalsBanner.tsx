@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch, getRemoteCsrfToken } from '../lib/remoteCsrf';
-import { followApproval, useApprovalsShownInChat, type ApprovalAnswer } from '../lib/approvals';
+import { followApproval, stopApproved, useApprovalsShownInChat, type ApprovalAnswer } from '../lib/approvals';
 
 export interface PendingToolApproval {
   approval_id: string;
@@ -66,7 +66,7 @@ export function PendingApprovalsBanner({
   const [approvals, setApprovals] = useState<PendingToolApproval[]>([]);
   const [inFlight, setInFlight] = useState<Record<string, 'approve' | 'deny'>>({});
   const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
-  const [running, setRunning] = useState<string | null>(null);
+  const [running, setRunning] = useState<{ id: string; title: string } | null>(null);
   const mountedRef = useRef(true);
   const shownInChat = useApprovalsShownInChat();
   const waiting = approvals.filter((a) => !shownInChat.has(a.approval_id));
@@ -169,7 +169,7 @@ export function PendingApprovalsBanner({
       onDecision?.(id, 'approved');
 
       const title = approvalTitle(approval);
-      setRunning(title);
+      setRunning({ id, title });
       const outcome = await followApproval(id, body);
       if (!mountedRef.current) return;
       setRunning(null);
@@ -277,11 +277,17 @@ export function PendingApprovalsBanner({
 
       {running && (
         <div
-          role="status"
           data-testid="approval-running"
-          className="rounded-xl px-3 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 break-words"
+          className="flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 break-words"
         >
-          Running: {running}
+          <span role="status" className="min-w-0">Running: {running.title}</span>
+          <button
+            type="button"
+            onClick={() => void stopApproved(running.id)}
+            className="shrink-0 px-2 pointer-coarse:min-h-11 pointer-coarse:px-4 underline hover:no-underline cursor-pointer"
+          >
+            Stop
+          </button>
         </div>
       )}
 

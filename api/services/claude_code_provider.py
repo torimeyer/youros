@@ -287,6 +287,13 @@ def evict_warm_proc(tab_id: str) -> None:
             pass
 
 
+def forget_tab(tab_id: str) -> None:
+    """Drop everything kept for a tab that will never be used again."""
+    evict_warm_proc(tab_id)
+    _warm_proc_locks.pop(tab_id, None)
+    _known_sessions.discard(_session_id_for_tab(tab_id))
+
+
 def evict_all_warm_procs() -> None:
     """Evict every warm chat process across all tabs.
 
@@ -713,8 +720,10 @@ async def is_claude_code_available(force: bool = False) -> bool:
     if not force and _detection_cache["result"] is not None and now < _detection_cache["expires_at"]:
         return bool(_detection_cache["result"])
 
+    # Kept local until the end. Two checks can overlap, and one that is still
+    # running must never hide that the other one failed.
     global _sign_in_check_failed
-    _sign_in_check_failed = False
+    check_failed = False
     try:
         claude_path = _find_claude_binary()
         if not claude_path:
@@ -723,7 +732,7 @@ async def is_claude_code_available(force: bool = False) -> bool:
             status = await _run_auth_status(claude_path)
             if not status:
                 result = False
-                _sign_in_check_failed = True
+                check_failed = True
             else:
                 api_provider = str(status.get("apiProvider", "")).lower()
                 subscription_raw = status.get("subscriptionType")
@@ -747,8 +756,9 @@ async def is_claude_code_available(force: bool = False) -> bool:
     except Exception:
         # Never let detection throw.
         result = False
-        _sign_in_check_failed = True
+        check_failed = True
 
+    _sign_in_check_failed = check_failed
     _detection_cache["result"] = result
     _detection_cache["expires_at"] = now + _DETECTION_CACHE_TTL_SECONDS
     return result
@@ -1517,6 +1527,9 @@ async def stream_chat(
         if not _is_warm_turn and image_blocks:
             # The one-shot launch below only takes text. Say so instead of
             # answering as if no picture had been sent.
+            if session_uuid and not is_resume:
+                # Nothing was started, so sending it again must start fresh.
+                _known_sessions.discard(session_uuid)
             await _send_safe(
                 websocket,
                 {

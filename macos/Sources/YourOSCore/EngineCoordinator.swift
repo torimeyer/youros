@@ -491,6 +491,7 @@ public struct BundledSelectiveBackupRunner: PreUpdateBackupRunning, Sendable {
         from pathlib import Path
         sys.path.insert(0, sys.argv[1])
         os.environ["YOUROS_HOME"] = sys.argv[2]
+        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
         from services import selective_backup
         target_dir = Path(sys.argv[3])
         data_dir = Path(sys.argv[2])

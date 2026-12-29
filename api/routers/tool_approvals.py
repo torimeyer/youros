@@ -27,6 +27,12 @@ async def list_pending_tool_approvals():
     return {"approvals": tool_approvals.list_pending()}
 
 
+@router.get("/chat/tool-approvals/follow-ups")
+async def list_tool_follow_ups(chat_id: str):
+    """Finished actions the given chat still has to carry on from."""
+    return {"approval_ids": tool_approvals.list_follow_ups(chat_id)}
+
+
 @router.get("/chat/tool-approvals/{approval_id}")
 async def get_tool_approval_status(approval_id: str):
     record = tool_approvals.get_status(approval_id)
@@ -62,12 +68,28 @@ async def approve_tool_action(
     return response
 
 
+@router.post("/chat/tool-approvals/{approval_id}/stop")
+async def stop_tool_action(approval_id: str):
+    """Stop an approved action that is still running."""
+    if not await tool_approvals.stop(approval_id):
+        raise HTTPException(status_code=409, detail="This action is not running any more.")
+    return {"ok": True, "approval_id": approval_id}
+
+
+class FollowUpRequest(BaseModel):
+    chat_id: Optional[str] = None
+
+
 @router.post("/chat/tool-approvals/{approval_id}/follow-up")
-async def claim_tool_follow_up(approval_id: str):
+async def claim_tool_follow_up(approval_id: str, payload: Optional[FollowUpRequest] = Body(default=None)):
     """Let exactly one device tell the chat how an approved action ended."""
-    record = tool_approvals.claim_follow_up(approval_id)
+    record = tool_approvals.claim_follow_up(approval_id, payload.chat_id if payload else None)
     if record is None:
         raise HTTPException(status_code=409, detail="This action is still running or was already reported.")
+    if payload is None:
+        # An older phone app never confirms, so its claim is final. Otherwise a
+        # second device would carry the chat on again a minute later.
+        tool_approvals.confirm_follow_up(approval_id)
     return record
 
 

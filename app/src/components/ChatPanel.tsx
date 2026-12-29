@@ -42,7 +42,7 @@ import { renderMarkdown, renderTextWithMarkdown } from '../lib/markdown'
 import { PRReviewCard, type PRReviewData } from './PRReviewCard'
 import { formatTime, formatElapsed, formatTokenCount } from '../lib/time'
 import { api } from '../lib/api'
-import { claimFollowUp, deniedMessage, followUpMessage, onApprovalFinished } from '../lib/approvals'
+import { claimFollowUp, deniedMessage, followUpMessage, listFollowUps, onApprovalFinished } from '../lib/approvals'
 import { ToolApprovalCard, parseApprovalRequest, type ApprovalRequest } from './ToolApprovalCard'
 import ChatUsagePill from './ChatUsagePill'
 import ChatWorkspacePane, {
@@ -1306,6 +1306,8 @@ interface QueuedMessage {
   attachment: AttachmentFile | null
   /** Set for messages the app writes itself, shown as a small note. */
   note?: string
+  /** The approved action this message reports on. */
+  followUpOf?: string
 }
 
 export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
@@ -1508,7 +1510,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     | {
         kind: 'message'
         text: string
-        options?: { modelOverride?: string; forceSingleModel?: boolean }
+        options?: {
+          modelOverride?: string
+          forceSingleModel?: boolean
+          queued?: QueuedMessage
+          note?: string
+          followUpOf?: string
+        }
         providers: AiConsentProviderInfo[]
         fromComposer?: boolean
       }
@@ -1936,7 +1944,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const turnInFlightRef = useRef(false)
   // Stable ref to the latest sendMessage so the done-handler drain can
   // call it without capturing a stale closure.
-  const sendMessageRef = useRef<(text: string, options?: { queued?: QueuedMessage; note?: string }) => void>(() => {})
+  const sendMessageRef = useRef<(text: string, options?: { queued?: QueuedMessage; note?: string; followUpOf?: string }) => void>(() => {})
   const tackKeyHandlerRef = useRef<((e: React.KeyboardEvent) => boolean) | null>(null)
   // Maps model name ("claude", "gemini") to the bubble id currently
   // receiving that model's tokens. Populated on multi_ai_turn_start and
@@ -2600,7 +2608,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // would reuse the first model's empty bubble (both model labels
       // get mapped to the same bubble id) and the parallel fan-out
       // collapses to a single bubble that both streams dump into.
-      const data = lastMessage.data as unknown as { model: string; round: number }
+      const data = lastMessage.data as unknown as { model: string; round: number; message_id?: string }
       if (!data?.model) return
       // Optimistic-placeholder reconciliation: in broadcast mode
       // sendMessage pre-creates one bubble per model so thinking dots
@@ -2619,7 +2627,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         setIsStreaming(true)
         return
       }
-      const newBubbleId = genId()
+      // The computer saves each part under this id, so both copies stay one.
+      const newBubbleId = data.message_id || genId()
       const normalizedTurnModel = data.model.trim().toLowerCase()
       const turnModelId = isPickerProvider(normalizedTurnModel)
         ? (selectedModels[normalizedTurnModel] || undefined)
@@ -3650,20 +3659,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     return () => clearInterval(id)
   }, [isStreaming, placeholderAwaitingServer])
 
-  // Drain the turn queue: when a turn finishes for any reason (done,
-  // error, timeout, plan_banner, etc.), isStreaming and
-  // placeholderAwaitingServer both settle to false. This effect fires at
-  // that point and sends the next queued message so callers never need to
-  // think about the queue; they just call sendMessage and it happens.
-  useEffect(() => {
-    if (isStreaming || placeholderAwaitingServer) return
-    turnInFlightRef.current = false
-    const queue = turnQueuesRef.current[activeTabId] ?? []
-    const next = queue.shift()
-    setQueuedMessages([...queue])  // UAT item 11: reflect drain
-    if (next !== undefined) sendMessageRef.current(next.text, { queued: next })
-  }, [isStreaming, placeholderAwaitingServer, activeTabId])
-
   // Reset panel-local overlays when the active tab changes while preserving
   // per-tab streaming, queued, progress, model, backend, and draft state maps.
   useEffect(() => {
@@ -3684,6 +3679,22 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     turnStartRef.current = null
     turnDurationHistoryRef.current = []
   }, [activeTabId])
+
+  // Drain the turn queue: when a turn finishes for any reason (done,
+  // error, timeout, plan_banner, etc.), isStreaming and
+  // placeholderAwaitingServer both settle to false. This effect fires at
+  // that point and sends the next queued message so callers never need to
+  // think about the queue; they just call sendMessage and it happens.
+  // Must stay below the reset above: switching to a chat with a waiting message
+  // runs both, and the reset would forget the turn this one just started.
+  useEffect(() => {
+    if (isStreaming || placeholderAwaitingServer) return
+    turnInFlightRef.current = false
+    const queue = turnQueuesRef.current[activeTabId] ?? []
+    const next = queue.shift()
+    setQueuedMessages([...queue])  // UAT item 11: reflect drain
+    if (next !== undefined) sendMessageRef.current(next.text, { queued: next })
+  }, [isStreaming, placeholderAwaitingServer, activeTabId])
 
   // Hydrate chat history from the server on first mount. The server is
   // the source of truth, so anything it returns replaces what was in the
@@ -4212,8 +4223,19 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setSelectedExternalChatKey(key)
   }, [])
 
-  const carryOnRef = useRef<(approvalId: string) => Promise<void>>(async () => {})
-  useEffect(() => onApprovalFinished((id) => void carryOnRef.current(id)), [])
+  // Approved actions that finished while this screen was watching.
+  const finishedHereRef = useRef<string[]>([])
+  const carryingOnRef = useRef(false)
+  const carryOnRef = useRef<() => Promise<void>>(async () => {})
+  useEffect(() => onApprovalFinished((id) => {
+    finishedHereRef.current.push(id)
+    void carryOnRef.current()
+  }), [])
+  // Also look when a chat opens, a reply ends or the phone comes back, so a
+  // result that finished meanwhile is never forgotten.
+  useEffect(() => {
+    if (isConnected && !isStreaming && !placeholderAwaitingServer) void carryOnRef.current()
+  }, [activeTabId, chatOpen, isConnected, isStreaming, placeholderAwaitingServer])
 
   if (!fullPage && !chatOpen) return null
 
@@ -4258,6 +4280,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       fromComposer?: boolean
       queued?: QueuedMessage
       note?: string
+      followUpOf?: string
     },
   ): boolean => {
     // Only the composer, or a message that waited, carries a picture or file.
@@ -4265,6 +4288,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const image = queued ? queued.image : options?.note ? null : pendingImage
     const attachment = queued ? queued.attachment : options?.note ? null : pendingAttachment
     const note = queued?.note ?? options?.note
+    const followUpOf = queued?.followUpOf ?? options?.followUpOf
     // Handle /giphy command
     if (!isNativeIos() && !demoMode && text.trim().toLowerCase().startsWith('/giphy')) {
       const searchTerm = text.trim().slice(6).trim()
@@ -4320,6 +4344,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           options: {
             modelOverride: options?.modelOverride,
             forceSingleModel: options?.forceSingleModel,
+            queued,
+            note: options?.note,
+            followUpOf: options?.followUpOf,
           },
           providers: unconsented,
           fromComposer: options?.fromComposer,
@@ -4331,7 +4358,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     // If a turn is already in flight, hold this message until done fires.
     if (turnInFlightRef.current) {
       const queue = (turnQueuesRef.current[activeTabId] ??= [])
-      queue.push({ text, image, attachment, note })
+      queue.push({ text, image, attachment, note, followUpOf })
       setQueuedMessages([...queue])  // UAT item 11: reflect enqueue
       if (!note) {
         setPendingImage(null)
@@ -4514,6 +4541,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       gemini_pathway: geminiPathway,
       // Plan mode: when on, backend asks model to write a plan first.
       plan_mode: safeChatLsGet('plan_mode') === '1',
+      ...(followUpOf ? { follow_up_of: followUpOf } : {}),
     })
     return true
   }
@@ -4570,17 +4598,39 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   // Carry on after an approved action finishes. The server hands each result
-  // to one device only, so two open screens never both reply.
-  carryOnRef.current = async (approvalId: string) => {
-    const done = await claimFollowUp(approvalId)
-    if (!done) return
-    setResolvedApprovalIds((prev) => new Set(prev).add(approvalId))
-    const { text, note } = followUpMessage(done)
-    const chatId = done.chat_id || activeTabIdRef.current
-    if (chatId === activeTabIdRef.current) {
-      sendMessageRef.current(text, { note })
-    } else if (tabs.some((t) => t.id === chatId)) {
-      ;(turnQueuesRef.current[chatId] ??= []).push({ text, image: null, attachment: null, note })
+  // to one device only, so two open screens never both reply. Nothing is taken
+  // until this chat is free to send it, so a dropped phone or a reload never
+  // loses one.
+  carryOnRef.current = async () => {
+    const chatId = activeTabIdRef.current
+    const busy = () =>
+      turnInFlightRef.current || streamingByTabRef.current[chatId] || Boolean(turnQueuesRef.current[chatId]?.length)
+    if (demoMode || carryingOnRef.current || busy()) return
+    carryingOnRef.current = true
+    try {
+      const here = finishedHereRef.current
+      finishedHereRef.current = []
+      const ids = [...new Set([...here, ...(await listFollowUps(chatId))])]
+      while (ids.length > 0) {
+        if (busy() || activeTabIdRef.current !== chatId) {
+          finishedHereRef.current.push(...ids.filter((id) => here.includes(id)))
+          return
+        }
+        const id = ids.shift()!
+        const done = await claimFollowUp(id, chatId)
+        if (!done) continue
+        setResolvedApprovalIds((prev) => new Set(prev).add(id))
+        const { text, note } = followUpMessage(done)
+        if (activeTabIdRef.current === chatId) {
+          sendMessageRef.current(text, { note, followUpOf: id })
+        } else {
+          ;(turnQueuesRef.current[chatId] ??= []).push({ text, image: null, attachment: null, note, followUpOf: id })
+        }
+        return
+      }
+    } finally {
+      carryingOnRef.current = false
+      if (finishedHereRef.current.length > 0) void carryOnRef.current()
     }
   }
 
@@ -4848,6 +4898,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   const handleAiConsentCancel = () => {
+    // A message that was waiting goes back to the box instead of vanishing.
+    const waiting = pendingAiConsent?.kind === 'message' ? pendingAiConsent.options?.queued : undefined
+    if (waiting && !waiting.note && !input.trim()) {
+      setInputForActiveTab(waiting.text)
+      setPendingImage(waiting.image)
+      setPendingAttachment(waiting.attachment)
+    }
     setPendingAiConsent(null)
   }
 
